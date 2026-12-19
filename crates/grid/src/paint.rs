@@ -9,6 +9,7 @@ use zenkai_types::{
 };
 
 use crate::center_runs::{LaidRun, RunRows};
+use crate::editor_lines;
 use crate::extra_areas::VisibleExtras;
 use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as ButtonRect};
 use crate::grid::{EditMode, Editor, GridCell};
@@ -1660,23 +1661,35 @@ fn paint_editor(
     };
     let font_size = px(BASE_FONT_SIZE * frame.zoom);
     let line_height = font_size * 1.3;
-    let run = TextRun {
-        len: editor.text.len(),
-        font: font(frame.font.clone()),
-        color: c.foreground,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window.text_system().shape_line(
-        SharedString::from(editor.text.clone()),
-        font_size,
-        &[run],
-        None,
-    );
+    let lines: Vec<ShapedLine> = editor
+        .text
+        .split('\n')
+        .map(|text| {
+            let run = TextRun {
+                len: text.len(),
+                font: font(frame.font.clone()),
+                color: c.foreground,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window.text_system().shape_line(
+                SharedString::from(text.to_string()),
+                font_size,
+                &[run],
+                None,
+            )
+        })
+        .collect();
     let padding = px(CELL_PADDING * frame.zoom);
-    let width = (line.width + padding * 3.0).max(area.size.width);
-    let editor_area = Bounds::new(area.origin, size(width, area.size.height));
+    let text_width = lines
+        .iter()
+        .map(|line| line.width)
+        .fold(px(0.0), |widest, width| widest.max(width));
+    let width = (text_width + padding * 3.0).max(area.size.width);
+    let margin = px(2.0 * frame.zoom);
+    let height = (line_height * lines.len() as f32 + margin * 2.0).max(area.size.height);
+    let editor_area = Bounds::new(area.origin, size(width, height));
     window.paint_quad(quad(
         editor_area,
         px(0.0),
@@ -1685,22 +1698,30 @@ fn paint_editor(
         c.accent,
         BorderStyle::Solid,
     ));
-    let text_origin = point(
-        editor_area.origin.x + padding,
-        editor_area.origin.y + editor_area.size.height - line_height - px(2.0 * frame.zoom),
-    );
-    if let Err(error) = line.paint(text_origin, line_height, TextAlign::Left, None, window, cx)
-        && PaintFailure::EditorText.first_occurrence()
-    {
-        tracing::warn!(%error, "failed to paint editor text");
+    let top = editor_area.origin.y + height - line_height * lines.len() as f32 - margin;
+    for (index, line) in lines.iter().enumerate() {
+        let text_origin = point(
+            editor_area.origin.x + padding,
+            top + line_height * index as f32,
+        );
+        if let Err(error) = line.paint(text_origin, line_height, TextAlign::Left, None, window, cx)
+            && PaintFailure::EditorText.first_occurrence()
+        {
+            tracing::warn!(%error, "failed to paint editor text");
+        }
     }
-    let caret_x = text_origin.x + line.x_for_index(editor.caret);
+    let caret_line = editor_lines::line_index(&editor.text, editor.caret).min(lines.len() - 1);
+    let caret_in_line = editor.caret - editor_lines::line_start(&editor.text, editor.caret);
+    let caret_x = editor_area.origin.x + padding + lines[caret_line].x_for_index(caret_in_line);
     let caret_color = match editor.mode {
         EditMode::Enter => c.foreground,
         EditMode::Edit => c.accent,
     };
     window.paint_quad(fill(
-        Bounds::new(point(caret_x, text_origin.y), size(px(1.5), line_height)),
+        Bounds::new(
+            point(caret_x, top + line_height * caret_line as f32),
+            size(px(1.5), line_height),
+        ),
         caret_color,
     ));
 }
