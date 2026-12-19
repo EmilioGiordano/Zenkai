@@ -85,6 +85,30 @@ fn replace_all_replaces_every_match_and_one_undo_takes_it_back(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn replace_all_over_many_cells_is_one_undo_and_one_redo(cx: &mut TestAppContext) {
+    let mut book = column(&["north", "x", "north 1", "=\"north\"", "north", "south"]);
+    book.set_input(SHEET, CellPos::parse_a1("A7").unwrap(), "north north")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    let before = ["north", "x", "north 1", "=\"north\"", "north", "south", "north north"];
+    let after = ["Up", "x", "Up 1", "=\"Up\"", "Up", "south", "Up Up"];
+    let inputs = |app: &mut Harness<'_>| -> Vec<String> {
+        (1..=7).map(|row| app.input(&format!("A{row}"))).collect()
+    };
+    open_replace(&mut app, "north", "Up");
+    let depth = undo_depth(&mut app);
+    app.dispatch(actions::ReplaceAllMatches);
+    assert_eq!(inputs(&mut app), after);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert_eq!(inputs(&mut app), before);
+    assert_eq!(undo_depth(&mut app), depth);
+    app.dispatch(actions::Redo);
+    assert_eq!(inputs(&mut app), after);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+}
+
+#[gpui_kit::test]
 fn replace_all_over_the_workbook_crosses_sheets_in_one_undo_step(cx: &mut TestAppContext) {
     let mut book = column(&["North"]);
     let second = book.add_sheet().unwrap();
