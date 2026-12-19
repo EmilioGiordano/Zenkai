@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Alignment, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue,
-    Style, VerticalAlignment,
+    Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
+    SpillValue, Style, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -48,19 +49,19 @@ use crate::table_xml::format_table_range;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
-    DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
-    MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
-    SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
+    BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
+    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp,
+    LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo,
+    SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
-pub(crate) const MAX_FILL_CELLS: u64 = 1_000_000;
+pub const MAX_FILL_CELLS: u64 = 1_000_000;
 // IronCalc's undo history keeps about 1.5 KB per styled cell (measured: 2.8M cells cost
 // 4.3 GB, 6.4 GB peak on undo), so styling is capped by memory, not by what the sheet holds.
 const STYLE_HISTORY_BYTES_PER_CELL: u64 = 1536;
 const STYLE_HISTORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
-const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
+pub(crate) const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
 pub(crate) const LANGUAGE: &str = "en";
 // Stored heights are in points, which give Excel's pixels; widths are in `column_units`.
 const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
@@ -317,6 +318,13 @@ pub trait Engine: Send {
         sheet: SheetId,
         heights: &[(RowIdx, f32)],
     ) -> Result<(), EngineError>;
+    // The heights the content needs, stored without the set-by-hand mark so a later fit can
+    // change them. A row set by hand or hidden keeps its height; a taller row shows it.
+    fn fit_row_heights(
+        &mut self,
+        sheet: SheetId,
+        heights: &[(RowIdx, f32)],
+    ) -> Result<(), EngineError>;
     fn set_column_widths(
         &mut self,
         sheet: SheetId,
@@ -531,6 +539,16 @@ pub(crate) fn rejected(message: impl ToString) -> EngineError {
     EngineError::Rejected(message.to_string())
 }
 
+// The heights IronCalc (16) and the reader (14.5, a row the file gives no height) store for
+// rows nobody sized say nothing about their content, so they never show.
+const UNSIZED_ROW_POINTS: [f64; 2] = [16.0, 14.5];
+const AUTOMATIC_SHOWN_ABOVE_PIXELS: f32 = 2.0;
+
+fn shows_automatic(points: f64, default_pixels: f32) -> bool {
+    !UNSIZED_ROW_POINTS.contains(&points)
+        && row_pixels(points) >= default_pixels + AUTOMATIC_SHOWN_ABOVE_PIXELS
+}
+
 // A file can say anything: what is not a height is hidden, and what is too tall is the
 // tallest row.
 fn row_pixels(points: f64) -> f32 {
@@ -576,6 +594,31 @@ fn visible_pixels(pixels: f32) -> Result<f64, EngineError> {
 }
 
 impl Workbook {
+    // `rows` into `range` but for the rows a filter hides, as one undo step.
+    pub(crate) fn fill_rows(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        rows: &[Vec<String>],
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        if skipped.is_empty() {
+            return self.set_inputs(sheet, range.start, rows);
+        }
+        let runs = crate::auto_filter::rows_around(range, skipped);
+        self.as_one_undo_step(|book| {
+            runs.iter().try_for_each(|(first, last)| {
+                let offset = (first.get() - range.start.row.get()) as usize;
+                let count = (last.get() - first.get()) as usize + 1;
+                book.set_inputs(
+                    sheet,
+                    CellPos::new(*first, range.start.col),
+                    &rows[offset..offset + count],
+                )
+            })
+        })
+    }
+
     // What a column and a row with no size of their own measure, when the sheet says.
     fn default_sizes_of(
         &self,
@@ -1867,6 +1910,8 @@ impl Workbook {
     // count; a failed replay may have stopped anywhere, so it counts every sheet.
     fn history_replayed(&mut self, moved: Option<Vec<u32>>, replayed: bool, step: HistoryStep) {
         let depth = self.model.undo_depth();
+        // Before the ignored errors, which write into the settings a delete's undo restores.
+        self.carried.deletes_replayed(step, depth, replayed);
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
             if replayed {
                 self.carried.move_replayed(step);
@@ -2126,6 +2171,10 @@ impl Workbook {
         h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
     }
 
+    fn border_color(&self, side: &Option<BorderItem>) -> Option<Rgb> {
+        side.as_ref().and_then(|item| self.resolve(&item.color))
+    }
+
     pub(crate) fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
         let valign = v_align_of(style.alignment.as_ref());
@@ -2149,6 +2198,12 @@ impl Workbook {
             border_left: style.border.left.is_some(),
             border_bottom: style.border.bottom.is_some(),
             border_right: style.border.right.is_some(),
+            border_colors: BorderColors {
+                top: self.border_color(&style.border.top),
+                left: self.border_color(&style.border.left),
+                bottom: self.border_color(&style.border.bottom),
+                right: self.border_color(&style.border.right),
+            },
             num_fmt: style.num_fmt.clone(),
         }
     }
@@ -2475,21 +2530,7 @@ impl Engine for Workbook {
                 .collect::<Result<Vec<_>, _>>()
         })?;
         let skipped = self.skipped_rows(sheet, range)?;
-        if skipped.is_empty() {
-            return self.set_inputs(sheet, range.start, &rows);
-        }
-        let runs = crate::auto_filter::rows_around(range, &skipped);
-        self.as_one_undo_step(|book| {
-            runs.iter().try_for_each(|(first, last)| {
-                let offset = (first.get() - range.start.row.get()) as usize;
-                let count = (last.get() - first.get()) as usize + 1;
-                book.set_inputs(
-                    sheet,
-                    CellPos::new(*first, range.start.col),
-                    &rows[offset..offset + count],
-                )
-            })
-        })
+        self.fill_rows(sheet, range, &rows, &skipped)
     }
 
     fn extend(
@@ -2588,6 +2629,8 @@ impl Engine for Workbook {
         let source_sheet: u32 = serde_json::from_value(field("sheet")?).map_err(parse)?;
         let source_range: (i32, i32, i32, i32) =
             serde_json::from_value(field("range")?).map_err(parse)?;
+        let conditional_formats: Vec<(String, CfRule)> =
+            serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
         let (first_row, first_col, last_row, last_col) = source_range;
         let (height, width) = (
             i64::from(last_row) - i64::from(first_row),
@@ -2614,7 +2657,13 @@ impl Engine for Workbook {
         }
         let pasted = self
             .model
-            .paste_from_clipboard(source_sheet, source_range, &data, cut)
+            .paste_from_clipboard_with_conditional_formats(
+                source_sheet,
+                source_range,
+                &data,
+                &conditional_formats,
+                cut,
+            )
             .map_err(rejected)
             .inspect(|()| {
                 if copied.styled {
@@ -3122,16 +3171,17 @@ impl Engine for Workbook {
             })
             .collect();
         columns.sort_by_key(|span| span.first);
+        let (default_column_width, default_row_height) = self.default_sizes_of(ws);
+        let default_pixels = default_row_height.unwrap_or(zenkai_types::DEFAULT_ROW_HEIGHT);
         let rows = ws
             .rows
             .iter()
-            .filter(|r| r.custom_height || r.hidden)
+            .filter(|r| r.custom_height || r.hidden || shows_automatic(r.height, default_pixels))
             .map(|r| {
                 let height = if r.hidden { 0.0 } else { row_pixels(r.height) };
                 (RowIdx::clamped(i64::from(r.r) - 1), height)
             })
             .collect();
-        let (default_column_width, default_row_height) = self.default_sizes_of(ws);
         SheetSizes {
             columns,
             rows,
@@ -3264,6 +3314,24 @@ impl Engine for Workbook {
             .inspect(|()| self.model.count_style_edit())
     }
 
+    fn fit_row_heights(
+        &mut self,
+        sheet: SheetId,
+        heights: &[(RowIdx, f32)],
+    ) -> Result<(), EngineError> {
+        if heights.is_empty() {
+            return Ok(());
+        }
+        let heights: Vec<(i32, f64)> = heights
+            .iter()
+            .map(|(row, pixels)| (row_i32(*row), height_of(*pixels)))
+            .collect();
+        self.model
+            .edit_keeping_cells(|model| model.fit_row_heights(sheet.0, &heights))
+            .map_err(rejected)
+            .inspect(|()| self.model.count_style_edit())
+    }
+
     fn set_column_widths(
         &mut self,
         sheet: SheetId,
@@ -3346,6 +3414,10 @@ impl Engine for Workbook {
                 Some(entry) if entry.custom_height => LineSize {
                     pixels: row_pixels(entry.height),
                     own: true,
+                },
+                Some(entry) if shows_automatic(entry.height, by_default.pixels) => LineSize {
+                    pixels: row_pixels(entry.height),
+                    own: false,
                 },
                 _ => by_default,
             })
@@ -3797,6 +3869,7 @@ impl Engine for Workbook {
             if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
                 self.write_ignored_xml(id);
             }
+            self.carried.sheet_deleted(id, depth);
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.

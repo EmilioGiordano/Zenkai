@@ -3,7 +3,9 @@ use gpui_kit::component::command::{CommandGroup, CommandItem};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use zenkai_grid::{CycleReference, EditCell, InsertLineBreak, SelectAll, SelectColumn, SelectRow};
+use zenkai_grid::{
+    CycleReference, EditCell, InsertLineBreak, ScrollToActive, SelectAll, SelectColumn, SelectRow,
+};
 
 use crate::actions::*;
 
@@ -323,6 +325,7 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.select_column"), SelectColumn),
                 item(t!("palette.select_row"), SelectRow),
                 item(t!("palette.edit_cell"), EditCell),
+                item(t!("palette.scroll_to_active"), ScrollToActive),
                 item(t!("palette.cycle_reference"), CycleReference),
                 item(t!("palette.insert_line_break"), InsertLineBreak),
                 item(t!("palette.select_region"), SelectCurrentRegion),
@@ -451,6 +454,7 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.move_sheet_left"), MoveSheetLeft),
                 item(t!("palette.move_sheet_right"), MoveSheetRight),
                 item(t!("palette.duplicate_sheet"), DuplicateSheet),
+                item(t!("palette.move_or_copy_sheet"), MoveOrCopySheet),
                 item(t!("palette.tab_color"), TabColor),
                 item(t!("palette.hide_sheet"), HideSheet),
                 item(t!("palette.unhide_sheet"), UnhideSheet),

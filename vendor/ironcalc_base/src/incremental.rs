@@ -212,6 +212,12 @@ impl Model<'_> {
         self.full_evaluations
     }
 
+    /// How many times every conditional formatting rule was evaluated, since the model was
+    /// created. An incremental evaluation that reaches only some rules leaves it alone.
+    pub fn conditional_formatting_evaluations(&self) -> u64 {
+        self.conditional_formatting_evaluations
+    }
+
     /// How many SUMIF, SUMIFS, COUNTIF and COUNTIFS results were updated by what changed
     /// instead of reading their whole ranges again, since the model was created.
     pub fn criteria_deltas(&self) -> u64 {

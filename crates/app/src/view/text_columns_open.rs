@@ -43,6 +43,7 @@ impl Workspace {
             || self.paste_special.is_some()
             || self.unhide.is_some()
             || self.tab_color.is_some()
+            || self.move_copy.is_some()
             || self.generate.is_some()
             || !matches!(self.duplicates, super::remove_duplicates::Duplicates::Idle)
             || !matches!(self.goal_seek, super::goal_seek::Session::Idle)
@@ -97,6 +98,7 @@ impl Workspace {
             destination_error: None,
             destination_valid: None,
             marks: NumberMarks::default(),
+            dates: super::yearless_dates(),
             decimal_text: input_state(".", window, cx),
             thousands_text: input_state(",", window, cx),
             trailing_minus: true,

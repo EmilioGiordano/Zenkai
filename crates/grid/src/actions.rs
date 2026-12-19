@@ -43,5 +43,6 @@ actions!(
         Cancel,
         DeleteForward,
         DeleteBackward,
+        ScrollToActive,
     ]
 );
