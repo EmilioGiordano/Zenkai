@@ -221,6 +221,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_array_formula_of_exactly_one_million_cells_is_accepted`,
   `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
   `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
+- The export writes the range a structured reference reads, as before, wherever no table
+  part goes with it: cell formulas of `save_xlsx_to_writer` and defined names. A formula that
+  still names a table is never written as a shared formula, as Excel writes it
+  (`src/export/mod.rs`, `src/export/workbook.rs`, `src/export/worksheets.rs`). Needs the
+  structured reference patches in `ironcalc_base`. Tests:
+  `structured_references_are_kept_and_exported_as_their_ranges` and
+  `a_formula_that_names_a_table_is_written_whole` in `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -262,6 +269,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   illegal token instead of a reference to a column named `Qty`
   (`src/expressions/lexer/structured_references.rs`). Stands on its own. Test:
   `table_reference_without_its_closing_bracket_is_illegal` in
+  `src/expressions/lexer/test/test_tables.rs`.
+- Structured references are written back as they were read, such as `Sales[Qty]` or
+  `Sales[[#This Row],[Qty]]`, instead of as the absolute range they resolve to (#552).
+  The parser keeps a `StructuredReference` on the `ReferenceKind` or `RangeKind` it
+  resolves to, which evaluation ignores (`src/expressions/parser/structured_reference.rs`,
+  `src/expressions/parser/mod.rs`). Stringify writes it while a displacement leaves its
+  cells in place and the moved range otherwise, as tables do not grow or move yet;
+  `[#This Row]` is kept while whole rows move with its formula (`stringify.rs`). Cut and
+  paste keep it while its cells stay (`move_formula.rs`). The R1C1 lexer reads structured
+  references, so the internal form stores them (`src/expressions/lexer/mod.rs`).
+  `[#This Row]` resolves to the row of the formula's cell instead of the row it was typed
+  in, so a copied or filled formula reads its own row, as in Excel. A structured reference
+  into a deleted sheet is `#REF!`. Renaming a sheet moves its tables with it, and a
+  duplicated sheet reads its own cells instead of the table it copied
+  (`src/new_empty.rs`). Names and conditional formats keep storing ranges, as Excel
+  refuses a table in a conditional format (`src/model.rs`).
+  `forget_structured_references` lets a caller write ranges for tables a file drops.
+  Needs the lexer patch above. Tests: `src/test/test_structured_references.rs`,
+  `src/expressions/parser/tests/test_tables.rs` and
   `src/expressions/lexer/test/test_tables.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
