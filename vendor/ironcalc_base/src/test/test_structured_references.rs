@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::expressions::types::{Area, CellReferenceIndex};
 use crate::model::Model;
 use crate::types::{Table, TableColumn, TableStyleInfo};
 
@@ -240,4 +241,103 @@ fn a_this_row_formula_copied_down_reads_its_own_row() {
     model.set_user_input(0, 4, 6, copied).unwrap();
     model.evaluate();
     assert_eq!(model._get_text("F4"), "28");
+}
+
+// Deliberate: as in Excel, a copy on another sheet still reads the table, not the cells at
+// the same address on its own sheet.
+#[test]
+fn a_formula_copied_to_another_sheet_still_reads_the_table() {
+    let mut model = sales_model();
+    model.add_sheet("Other").unwrap();
+    let source = CellReferenceIndex {
+        sheet: 0,
+        row: 1,
+        column: 4,
+    };
+    let target = CellReferenceIndex {
+        sheet: 1,
+        row: 1,
+        column: 4,
+    };
+    let copied = model
+        .extend_copied_value("=SUM(Sales[Qty])", &source, &target)
+        .unwrap();
+    assert_eq!(copied, "=SUM(Sales[Qty])");
+    model.set_user_input(1, 1, 4, copied).unwrap();
+    model.evaluate();
+    assert_eq!(model._get_text_at(1, 1, 4), "36");
+}
+
+fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
+    Area {
+        sheet: 0,
+        row,
+        column,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn a_cut_away_from_the_table_leaves_structured_references_alone() {
+    let mut model = sales_model();
+    let updates = model
+        .get_external_formula_updates_for_cut(&area(20, 20, 2, 2), 30, 30)
+        .unwrap();
+    assert_eq!(updates, vec![]);
+}
+
+#[test]
+fn a_cut_of_table_cells_writes_the_moved_range() {
+    let mut model = sales_model();
+    let updates = model
+        .get_external_formula_updates_for_cut(&area(1, 1, 2, 5), 1, 21)
+        .unwrap();
+    let written = |row, column| {
+        updates
+            .iter()
+            .find(|(sheet, r, c, _)| (*sheet, *r, *c) == (0, row, column))
+            .map(|(_, _, _, formula)| formula.as_str())
+    };
+    assert_eq!(written(1, 4), Some("=SUM($V$2:$V$4)"));
+    assert_eq!(written(1, 5), Some("=SUM($V$2:$V$4)"));
+}
+
+#[test]
+fn a_moved_formula_keeps_its_structured_reference() {
+    let mut model = sales_model();
+    let source = CellReferenceIndex {
+        sheet: 0,
+        row: 1,
+        column: 4,
+    };
+    let target = CellReferenceIndex {
+        sheet: 0,
+        row: 30,
+        column: 4,
+    };
+    let moved = model
+        .move_cell_value_to_area("=SUM(Sales[Qty])", &source, &target, &area(1, 4, 1, 1))
+        .unwrap();
+    assert_eq!(moved, "=SUM(Sales[Qty])");
+    // [#This Row] reads the row of its cell, so a moved one keeps reading the row it read.
+    let source = CellReferenceIndex {
+        sheet: 0,
+        row: 3,
+        column: 6,
+    };
+    let target = CellReferenceIndex {
+        sheet: 0,
+        row: 30,
+        column: 6,
+    };
+    let moved = model
+        .move_cell_value_to_area(
+            "=Sales[[#This Row],[Qty]]*2",
+            &source,
+            &target,
+            &area(3, 6, 1, 1),
+        )
+        .unwrap();
+    assert_eq!(moved, "=$B3*2");
 }

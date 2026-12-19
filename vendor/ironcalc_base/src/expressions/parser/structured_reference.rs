@@ -10,6 +10,60 @@ pub struct StructuredReference {
     pub table_reference: Option<TableReference>,
 }
 
+impl StructuredReference {
+    /// The text as Excel writes it in a file, which reads back the same: `Sales[Qty]`,
+    /// `Sales[#Totals]` or `Sales[[#This Row],[Jan]:[Dec]]`.
+    pub fn to_formula_text(&self) -> String {
+        let table = &self.table_name;
+        let bracketed = |column: &str| format!("[{}]", escape_column(column));
+        match (&self.specifier, &self.table_reference) {
+            (None, None) => format!("{table}[]"),
+            (Some(specifier), None) => format!("{table}[{}]", specifier_text(specifier)),
+            // Excel writes a lone column in one pair of brackets unless its name starts or
+            // ends with a space.
+            (None, Some(TableReference::ColumnReference(column))) if column.trim() == column => {
+                format!("{table}[{}]", escape_column(column))
+            }
+            (specifier, Some(reference)) => {
+                let columns = match reference {
+                    TableReference::ColumnReference(column) => bracketed(column),
+                    TableReference::RangeReference((first, last)) => {
+                        format!("{}:{}", bracketed(first), bracketed(last))
+                    }
+                };
+                match specifier {
+                    Some(specifier) => {
+                        format!("{table}[[{}],{columns}]", specifier_text(specifier))
+                    }
+                    None => format!("{table}[{columns}]"),
+                }
+            }
+        }
+    }
+}
+
+fn specifier_text(specifier: &TableSpecifier) -> &'static str {
+    match specifier {
+        TableSpecifier::All => "#All",
+        TableSpecifier::Data => "#Data",
+        TableSpecifier::Headers => "#Headers",
+        TableSpecifier::ThisRow => "#This Row",
+        TableSpecifier::Totals => "#Totals",
+    }
+}
+
+// Inside a column name `'` escapes the characters a structured reference uses itself.
+fn escape_column(name: &str) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for character in name.chars() {
+        if matches!(character, '[' | ']' | '#' | '\'') {
+            escaped.push('\'');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 /// Forgets the structured references to the tables `keeps` refuses, so they are written as
 /// the ranges they read: a file without the table cannot hold them. The walk keeps its own
 /// stack, as formulas can nest deeply.
