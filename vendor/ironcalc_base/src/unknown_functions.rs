@@ -617,4 +617,67 @@ mod tests {
         assert!(is_cached(&model, 2, 1));
         assert_eq!(model.get_formatted_cell_value(0, 2, 1).unwrap(), "185.5");
     }
+
+    #[test]
+    fn formulas_that_do_not_parse_keep_their_cached_values() {
+        let book = book_with_cached(
+            &[],
+            &[
+                (1, 1, "=Missing[Qty]", FormulaValue::Number(42.0)),
+                (
+                    2,
+                    1,
+                    "=Sales[[#Data],[#Totals],[Qty]]",
+                    FormulaValue::Text("total".to_string()),
+                ),
+                (3, 1, "=Missing[Flag]", FormulaValue::Boolean(true)),
+                (
+                    4,
+                    1,
+                    "=Missing[Rate]",
+                    FormulaValue::error(Error::DIV, "Sheet1!A4".to_string(), "#DIV/0!".to_string()),
+                ),
+                (5, 1, "=A1*2", FormulaValue::Number(84.0)),
+                (6, 1, "=Missing[Qty]+A10", FormulaValue::Unevaluated),
+            ],
+        );
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        // No function is unknown: there is no name to report.
+        assert!(model.unknown_functions().is_empty());
+        model.evaluate_opened().unwrap();
+
+        for row in 1..=4 {
+            assert!(is_cached(&model, row, 1), "A{row}");
+        }
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "42");
+        assert_eq!(model.get_formatted_cell_value(0, 2, 1).unwrap(), "total");
+        assert_eq!(model.get_formatted_cell_value(0, 3, 1).unwrap(), "TRUE");
+        assert_eq!(model.get_formatted_cell_value(0, 4, 1).unwrap(), "#DIV/0!");
+        assert_eq!(
+            model.get_cell_formula(0, 1, 1).unwrap().as_deref(),
+            Some("=Missing[Qty]")
+        );
+        assert_eq!(
+            model.get_cell_formula(0, 2, 1).unwrap().as_deref(),
+            Some("=Sales[[#Data],[#Totals],[Qty]]")
+        );
+        // A dependent reads the kept value, as Excel computed it.
+        assert_eq!(model.get_formatted_cell_value(0, 5, 1).unwrap(), "84");
+        // Without a value from the file there is nothing to keep.
+        assert!(!is_cached(&model, 6, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 6, 1).unwrap(), "#ERROR!");
+
+        model.set_user_input(0, 10, 1, "5".to_string()).unwrap();
+        model.evaluate();
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "42");
+        assert_eq!(model.get_formatted_cell_value(0, 5, 1).unwrap(), "84");
+
+        let mut user = UserModel::from_model(model);
+        user.set_user_input(0, 1, 1, "5").unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 5, 1).unwrap(), "10");
+        user.undo().unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 1, 1).unwrap(), "42");
+        assert_eq!(user.get_formatted_cell_value(0, 5, 1).unwrap(), "84");
+        assert!(is_cached(user.get_model(), 1, 1));
+    }
 }
