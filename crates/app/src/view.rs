@@ -6094,7 +6094,7 @@ mod tests {
     #[test]
     fn a_three_line_entry_grows_its_row_to_three_lines_and_saves_it_as_automatic() {
         let mut wb = Workbook::new_empty().unwrap();
-        enter_text(&mut wb, SHEET, a1(), "uno\ndos\ntres").unwrap();
+        enter_text(&mut wb, SHEET, a1(), "uno\ndos\ntres", IN_2026).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         let three_lines = crate::autofit::height_of_lines(3.0);
         assert!(
