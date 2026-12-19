@@ -1,5 +1,5 @@
 use super::Node;
-use crate::expressions::token::{TableReference, TableSpecifier};
+use crate::expressions::token::{Error, TableReference, TableSpecifier};
 
 /// A structured reference as a formula wrote it, such as `Sales[[#Data],[Qty]]`. The parser
 /// keeps it on the reference or range it resolves to.
@@ -118,14 +118,49 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
 
 /// Whether the formula holds a structured reference it writes as such.
 pub fn has_structured_reference(node: &Node) -> bool {
+    any_node(node, &|node| match node {
+        Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => {
+            structured.is_some()
+        }
+        _ => false,
+    })
+}
+
+/// Whether the formula holds a structured reference to a table `names` accepts.
+pub fn names_table(node: &Node, names: &dyn Fn(&str) -> bool) -> bool {
+    any_node(node, &|node| match node {
+        Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => structured
+            .as_ref()
+            .is_some_and(|reference| names(&reference.table_name)),
+        _ => false,
+    })
+}
+
+/// Whether reading the formula again may give another result once the tables `changed`
+/// accepts are defined anew: it names one of them, or did not parse, as it may name one
+/// the parser did not know. With `sheets_gone`, a `#REF!` counts too, as it may be a
+/// table whose sheet was deleted.
+pub fn may_read_tables(node: &Node, changed: &dyn Fn(&str) -> bool, sheets_gone: bool) -> bool {
+    any_node(node, &|node| match node {
+        Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => structured
+            .as_ref()
+            .is_some_and(|reference| changed(&reference.table_name)),
+        Node::TableNameKind(name) | Node::NamedVariableKind { name, .. } => changed(name),
+        Node::ErrorKind(Error::REF) => sheets_gone,
+        Node::ParseErrorKind { .. } => true,
+        _ => false,
+    })
+}
+
+// Whether `found` holds for the node or any node inside it. The walk keeps its own stack,
+// as formulas can nest deeply.
+fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
+        if found(node) {
+            return true;
+        }
         match node {
-            Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => {
-                if structured.is_some() {
-                    return true;
-                }
-            }
             Node::OpRangeKind { left, right }
             | Node::OpConcatenateKind { left, right }
             | Node::OpSumKind { left, right, .. }
@@ -146,7 +181,9 @@ pub fn has_structured_reference(node: &Node) -> bool {
             | Node::ImplicitIntersection { child, .. }
             | Node::SpillRangeOperator { child }
             | Node::UnaryKind { right: child, .. } => pending.push(child),
-            Node::BooleanKind(_)
+            Node::ReferenceKind { .. }
+            | Node::RangeKind { .. }
+            | Node::BooleanKind(_)
             | Node::NumberKind(_)
             | Node::StringKind(_)
             | Node::WrongReferenceKind { .. }
