@@ -554,6 +554,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   recalculates what reads rows hidden or shown (`src/line_entries.rs`,
   `src/user_model/common.rs`, `history.rs`, `undo_redo.rs`, `recalculation.rs`). Tests:
   `src/test/user_model/test_line_entries.rs`.
+- `UserModel::fit_row_heights` gives rows the height their content needs without marking them
+  as set by hand (`plan_row_heights` takes a `by_hand` flag; `set_row_heights` passes true):
+  a row with a custom height or hidden keeps its entry, a row without one gets the height
+  with `custom_height` false and keeps its style, and undo restores or removes the entry. One
+  pass, one diff. Builds on the bulk row and column entry edits above (`src/line_entries.rs`,
+  `src/user_model/common.rs`). Test:
+  `a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others` in
+  `src/test/user_model/test_line_entries.rs`.
 - `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where

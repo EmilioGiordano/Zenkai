@@ -2440,6 +2440,21 @@ impl<'a> UserModel<'a> {
     /// [UserModel::set_rows_height], in one pass and one diff. The per-row setters scan the
     /// entries for every row.
     pub fn set_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, true)
+    }
+
+    /// Like [UserModel::set_row_heights] for the heights the content needs: the rows are not
+    /// marked as set by hand, and a row that is, or is hidden, keeps its height.
+    pub fn fit_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, false)
+    }
+
+    fn change_row_heights(
+        &mut self,
+        sheet: u32,
+        heights: &[(i32, f64)],
+        by_hand: bool,
+    ) -> Result<(), String> {
         if heights
             .iter()
             .any(|(_, height)| !height.is_finite() || *height < 0.0)
@@ -2450,7 +2465,7 @@ impl<'a> UserModel<'a> {
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_row_heights(heights);
+            .plan_row_heights(heights, by_hand);
         self.apply_row_changes(sheet, changes, None)
     }
 
