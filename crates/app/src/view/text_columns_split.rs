@@ -198,11 +198,17 @@ mod tests {
 
     use zenkai_engine::{
         Consecutive, Delimiter, Engine, EngineError, Qualifier, Split, TextToColumns, Workbook,
+        YearlessDates,
     };
-    use zenkai_types::{CellPos, Range, SheetId};
+    use zenkai_types::{CellPos, Language, Range, SheetId};
 
     use super::{Settled, run_split, settle};
     use crate::view::text_columns::{SplitOutcome, SplitSlot};
+
+    const IN_2026: YearlessDates = YearlessDates {
+        language: Language::English,
+        this_year: 2026,
+    };
 
     fn cell(a1: &str) -> CellPos {
         CellPos::parse_a1(a1).unwrap()
@@ -220,7 +226,7 @@ mod tests {
     }
 
     fn job(source: &str) -> TextToColumns {
-        let mut job = TextToColumns::new(Range::parse_a1(source).unwrap());
+        let mut job = TextToColumns::new(Range::parse_a1(source).unwrap(), IN_2026);
         job.destination = cell("B1");
         job.split = Split::Delimited {
             delimiters: vec![Delimiter::Semicolon],

@@ -91,9 +91,10 @@ fn get_border(
 
 pub(super) fn load_styles<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
+    path: &str,
     theme: &Theme,
 ) -> Result<Styles, XlsxError> {
-    let mut file = archive.by_name("xl/styles.xml")?;
+    let mut file = archive.by_name(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     let doc = roxmltree::Document::parse(&text)?;
@@ -725,7 +726,7 @@ mod indexed_color_tests {
     #[test]
     fn indexed_override_wins_over_default_palette() {
         let mut archive = archive_of(&styles_xml(OVERRIDE));
-        let styles = load_styles(&mut archive, &Theme::default()).unwrap();
+        let styles = load_styles(&mut archive, "xl/styles.xml", &Theme::default()).unwrap();
         // fill 2: fgColor indexed=13 -> the file's #FFD931 (default 13 is #FFFF00).
         assert_eq!(styles.fills[2].color, Color::Rgb("#FFD931".to_string()));
         // font 1: color indexed=14 -> the file's #FE634D (default 14 is #FF00FF).
@@ -736,7 +737,7 @@ mod indexed_color_tests {
     #[test]
     fn no_override_keeps_default_palette() {
         let mut archive = archive_of(&styles_xml(""));
-        let styles = load_styles(&mut archive, &Theme::default()).unwrap();
+        let styles = load_styles(&mut archive, "xl/styles.xml", &Theme::default()).unwrap();
         assert_eq!(styles.fills[2].color, Color::Rgb("#FFFF00".to_string()));
         assert_eq!(styles.fonts[1].color, Color::Rgb("#FF00FF".to_string()));
     }
