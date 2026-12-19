@@ -421,6 +421,24 @@ fn values_that_make_no_rule_are_refused_by_field() {
 }
 
 #[test]
+fn a_rule_formula_with_text_left_over_is_refused() {
+    let mut book = column_a(&["1"]);
+    let selection = areas("A1:A5");
+    for typed in ["=$A$1)", "=$A$1;2", "=$A$1 $A$2"] {
+        let rule = HighlightRule::GreaterThan(text(typed));
+        assert_eq!(
+            book.highlight_rule_refusal(SHEET, &selection, &rule)
+                .unwrap(),
+            Some(ValueRefused {
+                field: ValueField::First,
+                problem: ValueProblem::NotAFormula
+            }),
+            "{typed}"
+        );
+    }
+}
+
+#[test]
 fn refusal_mirrors_every_add_time_check() {
     let mut book = column_a(&["1"]);
     let rule = HighlightRule::GreaterThan(text("1"));

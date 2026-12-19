@@ -177,9 +177,10 @@ fn text_a_table_named_like_a_cell_cannot_read_is_kept() {
             "{formula}"
         );
     }
-    // A trailing '[' after a cell was already dropped before tables named like cells.
+    // A trailing '[' after a cell is text left over, so the formula keeps all its text.
     let t = parser.parse("A1[", &cell_reference);
-    assert_eq!(to_english_localized_string(&t, &cell_reference), "A1");
+    assert!(matches!(t, Node::ParseErrorKind { .. }));
+    assert_eq!(to_english_localized_string(&t, &cell_reference), "A1[");
 
     parser.set_lexer_mode(LexerMode::R1C1);
     for formula in ["SUM(Tbl1[Qty])", "R[1]C[1]"] {
