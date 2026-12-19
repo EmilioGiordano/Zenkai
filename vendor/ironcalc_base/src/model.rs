@@ -4977,7 +4977,7 @@ mod tests {
             .new_defined_name("Named", None, "=Sales[Price]")
             .is_err());
         model
-            .new_defined_name("Prices", None, "=Sheet1!$C$6:$C$7")
+            .new_defined_name("Prices", None, "Sheet1!$C$6:$C$7")
             .expect("name");
         let stored = model.workbook.defined_names[0].formula.clone();
 
