@@ -5,7 +5,7 @@ use zenkai_types::{CellPos, SheetId};
 
 use super::matcher::Rewrite;
 use super::scan::{self, Cancelled};
-use super::{Found, LookIn, Matcher, Scope, Search};
+use super::{Found, LookIn, Matcher, Matches, Scope, Search};
 
 // Replace All refuses more cells than this whole rather than cutting the replace short.
 pub const MAX_REPLACE_CELLS: usize = 100_000;
@@ -25,7 +25,7 @@ pub enum Replaced {
     Failed(Leftover),
     One {
         refused: Option<EngineError>,
-        next: Result<Vec<Found>, Cancelled>,
+        next: Result<Matches, Cancelled>,
     },
 }
 
@@ -369,7 +369,12 @@ mod tests {
             panic!("{outcome:?}");
         };
         assert!(refused.is_none());
-        let left: Vec<String> = next.unwrap().iter().map(|f| f.pos.to_string()).collect();
+        let left: Vec<String> = next
+            .unwrap()
+            .found
+            .iter()
+            .map(|f| f.pos.to_string())
+            .collect();
         assert_eq!(left, ["A2"]);
         assert_eq!(input(&book, SHEET, "A1"), "Upper");
     }

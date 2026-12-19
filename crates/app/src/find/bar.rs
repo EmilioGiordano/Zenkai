@@ -6,8 +6,8 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::{
-    Case, Extent, FindOptions, FindResults, Found, LookIn, Mode, OptionsRow, Replaced, Search,
-    SearchOrder, Within,
+    Case, Extent, FindOptions, FindResults, Found, LookIn, Mode, OptionsRow, Replaced, ResultRow,
+    Search, SearchOrder, Within,
 };
 use crate::document::EditMark;
 
@@ -154,6 +154,13 @@ impl Job {
     }
 }
 
+// Find All's rows and how far the list is scrolled.
+pub struct ResultList {
+    pub book: SharedString,
+    pub rows: Vec<ResultRow>,
+    pub scroll: UniformListScrollHandle,
+}
+
 pub struct FindFocus {
     pub bar: FocusHandle,
     pub options: FocusHandle,
@@ -164,8 +171,10 @@ pub struct FindFocus {
     pub match_entire: FocusHandle,
     pub replace_all: FocusHandle,
     pub replace_one: FocusHandle,
+    pub find_all: FocusHandle,
     pub find_next: FocusHandle,
     pub close: FocusHandle,
+    pub results: FocusHandle,
 }
 
 impl FindFocus {
@@ -180,8 +189,10 @@ impl FindFocus {
             match_entire: stop(),
             replace_all: stop(),
             replace_one: stop(),
+            find_all: stop(),
             find_next: stop(),
             close: stop(),
+            results: stop(),
             bar: cx.focus_handle(),
         }
     }
@@ -282,7 +293,7 @@ impl FindBar {
 
     // How many controls Tab visits, in the order they are drawn; disabled ones are skipped and
     // a busy bar locks every control but Cancel.
-    pub fn tab_stops(&self, has_query: bool, read_only: bool) -> usize {
+    pub fn tab_stops(&self, has_query: bool, read_only: bool, list: bool) -> usize {
         if self.job.is_busy_shown() {
             return 1;
         }
@@ -294,7 +305,8 @@ impl FindBar {
         };
         let fields = 2 + usize::from(replace);
         let replace_buttons = if replace && has_query { 2 } else { 0 };
-        fields + options + replace_buttons + usize::from(has_query) + 1
+        let find_buttons = if has_query { 2 } else { 0 };
+        fields + options + replace_buttons + find_buttons + 1 + usize::from(list)
     }
 }
 

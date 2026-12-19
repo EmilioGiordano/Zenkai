@@ -263,6 +263,7 @@ actions!(
         FindPrevious,
         ReplaceMatch,
         ReplaceAllMatches,
+        FindAll,
         ToggleFindOptions,
         CancelFormulaBar,
         TogglePalette,

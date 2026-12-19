@@ -541,6 +541,9 @@ fn tab_walks_the_bar_and_wraps(cx: &mut TestAppContext) {
     let options = app.update(|workspace, _| workspace.find_bar().unwrap().focus.options.clone());
     assert!(app.is_focused(&options));
     app.press("tab");
+    let all = app.update(|workspace, _| workspace.find_bar().unwrap().focus.find_all.clone());
+    assert!(app.is_focused(&all));
+    app.press("tab");
     let next = app.update(|workspace, _| workspace.find_bar().unwrap().focus.find_next.clone());
     assert!(app.is_focused(&next));
     app.press("tab");

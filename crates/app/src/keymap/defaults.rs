@@ -2346,6 +2346,7 @@ mod tests {
             <FindPrevious as Action>::name_for_type(),
             <ReplaceMatch as Action>::name_for_type(),
             <ReplaceAllMatches as Action>::name_for_type(),
+            <FindAll as Action>::name_for_type(),
             <ToggleFindOptions as Action>::name_for_type(),
             <CancelFind as Action>::name_for_type(),
         ] {
