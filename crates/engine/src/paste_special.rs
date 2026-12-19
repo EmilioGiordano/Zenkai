@@ -487,8 +487,11 @@ fn swap_relative_offsets(root: &mut Node) {
                 structured,
                 ..
             } => {
-                // Transposing moves what [#This Row] reads, so a pasted reference is a range.
-                *structured = None;
+                // Only [#This Row] is relative among table references, and transposing moves
+                // what it reads, so it is pasted as a range; the others stay where they are.
+                if !*absolute_row || !*absolute_column {
+                    *structured = None;
+                }
                 swap_reference(absolute_row, absolute_column, row, column);
             }
             Node::RangeKind {
@@ -503,7 +506,9 @@ fn swap_relative_offsets(root: &mut Node) {
                 structured,
                 ..
             } => {
-                *structured = None;
+                if !(*absolute_row1 && *absolute_column1 && *absolute_row2 && *absolute_column2) {
+                    *structured = None;
+                }
                 let whole_column = *absolute_row1
                     && *absolute_row2
                     && *row1 == 1
