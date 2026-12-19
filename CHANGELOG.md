@@ -13,6 +13,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   preset of conditional formatting draws a red border instead of one in the text colour; a
   border without a colour keeps following the theme
   ([#443](https://github.com/EmilioGiordano/Zenkai/issues/443)).
+- The context menus gain Excel's entries: Format cells… (Ctrl+1) in the cell, row header
+  and column header menus, and Move or copy… in the sheet tab menu with a Move or Copy
+  dialog. The dialog moves the active sheet before a chosen sheet or to the end, or copies
+  it there in one undo step named like Duplicate, and grid menus scroll instead of running
+  past a short window
+  ([#144](https://github.com/EmilioGiordano/Zenkai/issues/144)).
+- The CSV Open dialog no longer cuts or overlaps its texts: no block that holds wrapping text
+  has a fixed height any more, so a long label, hint, note or warning grows its block instead
+  of spilling over the next one, and the warning that tells you to choose Text is never clipped.
+  The dialog can be resized with its left, right and bottom edges and both bottom corners (a
+  grip marks the bottom-right one) between 760 x 640 and the window, and the preview shows
+  more rows and columns as it grows, up to 40 rows. The size is kept while the dialog is open
+  and Esc during a drag puts it back
+  ([#490](https://github.com/EmilioGiordano/Zenkai/issues/490)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the

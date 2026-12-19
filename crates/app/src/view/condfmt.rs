@@ -112,6 +112,7 @@ impl Workspace {
             || self.paste_special.is_some()
             || self.unhide.is_some()
             || self.tab_color.is_some()
+            || self.move_copy.is_some()
             || self.generate.is_some()
             || !matches!(self.duplicates, super::remove_duplicates::Duplicates::Idle)
             || !matches!(self.goal_seek, super::goal_seek::Session::Idle)

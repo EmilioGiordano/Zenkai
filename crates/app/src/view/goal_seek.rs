@@ -87,6 +87,7 @@ impl Workspace {
             || self.size_dialog.is_some()
             || self.unhide.is_some()
             || self.tab_color.is_some()
+            || self.move_copy.is_some()
             || self.generate.is_some()
             || !matches!(self.duplicates, Duplicates::Idle)
             || self.condfmt_sheet_locked()
