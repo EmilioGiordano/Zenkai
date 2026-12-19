@@ -315,6 +315,14 @@ pub struct AlignmentSummary {
     pub rotation: Uniform<Rotation>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct BorderColors {
+    pub top: Option<Rgb>,
+    pub left: Option<Rgb>,
+    pub bottom: Option<Rgb>,
+    pub right: Option<Rgb>,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CellStyle {
     pub bold: bool,
@@ -334,6 +342,7 @@ pub struct CellStyle {
     pub border_left: bool,
     pub border_bottom: bool,
     pub border_right: bool,
+    pub border_colors: BorderColors,
     pub num_fmt: String,
 }
 
@@ -556,6 +565,53 @@ mod tests {
             Some(range("B2:C10"))
         );
         assert_eq!(range("A1:B2").intersection(&range("C3:D4")), None);
+    }
+
+    #[test]
+    fn range_sizes_count_rows_columns_and_cells() {
+        for (text, rows, cols, cells) in [
+            ("B2", 1, 1, 1),
+            ("B2:F2", 1, 5, 5),
+            ("B2:B7", 6, 1, 6),
+            ("B2:F7", 6, 5, 30),
+            ("XFD1048576", 1, 1, 1),
+            ("XFC1048575:XFD1048576", 2, 2, 4),
+            ("A1048576:XFD1048576", 1, 16_384, 16_384),
+            ("XFD1:XFD1048576", 1_048_576, 1, 1_048_576),
+        ] {
+            let range = Range::parse_a1(text).unwrap();
+            assert_eq!(range.rows(), rows, "{text}");
+            assert_eq!(range.cols(), cols, "{text}");
+            assert_eq!(range.cell_count(), cells, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_whole_sheet_counts_every_cell_without_overflowing() {
+        let range = Range::parse_a1("A1:XFD1048576").unwrap();
+        assert_eq!(range.rows(), 1_048_576);
+        assert_eq!(range.cols(), 16_384);
+        assert_eq!(range.cell_count(), 1_048_576_u64 * 16_384);
+    }
+
+    #[test]
+    fn reversed_corners_give_the_same_size_as_ordered_corners() {
+        let start = CellPos::parse_a1("B2").unwrap();
+        let end = CellPos::parse_a1("F7").unwrap();
+        let ordered = Range::new(start, end);
+        for range in [
+            Range::new(end, start),
+            Range::new(
+                CellPos::parse_a1("F2").unwrap(),
+                CellPos::parse_a1("B7").unwrap(),
+            ),
+            Range::parse_a1("F7:B2").unwrap(),
+        ] {
+            assert_eq!(range, ordered);
+            assert_eq!(range.rows(), 6);
+            assert_eq!(range.cols(), 5);
+            assert_eq!(range.cell_count(), 30);
+        }
     }
 
     #[test]

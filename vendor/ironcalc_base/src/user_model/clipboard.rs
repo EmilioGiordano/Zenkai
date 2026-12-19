@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cell::CellValue,
-    cf_types::ConditionalFormatting,
+    cf_types::{CfRule, ConditionalFormatting},
+    cut_paste::map_cf_sqref_to_target,
     expressions::types::{Area, CellReferenceIndex},
     model::CellStructure,
     types::{Cell, Style},
@@ -76,6 +77,9 @@ pub struct Clipboard {
     pub(crate) data: ClipboardData,
     pub(crate) sheet: u32,
     pub(crate) range: (i32, i32, i32, i32),
+    // Each conditional format over the copied area, with the part of its range inside it.
+    #[serde(default)]
+    pub(crate) conditional_formats: Vec<(String, CfRule)>,
 }
 
 impl<'a> UserModel<'a> {
@@ -148,6 +152,15 @@ impl<'a> UserModel<'a> {
             data,
             sheet,
             range: (row_start, column_start, row_end, column_end),
+            conditional_formats: self.model.get_cf_rules_to_copy(
+                sheet,
+                row_start,
+                column_start,
+                row_end,
+                column_end,
+                row_start,
+                column_start,
+            ),
         })
     }
 
@@ -157,6 +170,36 @@ impl<'a> UserModel<'a> {
         source_sheet: u32,
         source_range: ClipboardTuple,
         clipboard: &ClipboardData,
+        is_cut: bool,
+    ) -> Result<(), String> {
+        let (first_row, first_column, last_row, last_column) = source_range;
+        let conditional_formats = self.model.get_cf_rules_to_copy(
+            source_sheet,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            first_row,
+            first_column,
+        );
+        self.paste_from_clipboard_with_conditional_formats(
+            source_sheet,
+            source_range,
+            clipboard,
+            &conditional_formats,
+            is_cut,
+        )
+    }
+
+    /// Paste text that we copied, with the conditional formats the copy took
+    /// (`Clipboard::conditional_formats`) instead of those of the source now, which an
+    /// earlier paste over the source may have changed. A cut moves the source's own.
+    pub fn paste_from_clipboard_with_conditional_formats(
+        &mut self,
+        source_sheet: u32,
+        source_range: ClipboardTuple,
+        clipboard: &ClipboardData,
+        conditional_formats: &[(String, CfRule)],
         is_cut: bool,
     ) -> Result<(), String> {
         let mut diff_list = Vec::new();
@@ -570,21 +613,27 @@ impl<'a> UserModel<'a> {
             }
         } else {
             // Copy-paste: duplicate CF rules from the source area to the target.
-            let cf_copies = self.model.get_cf_rules_to_copy(
-                source_sheet,
-                source_first_row,
-                source_first_column,
-                source_last_row,
-                source_last_column,
-                selected_row,
-                selected_column,
-            );
-            for (new_range, new_rule) in cf_copies {
-                let priority = self
-                    .model
-                    .workbook
-                    .worksheet(sheet)?
-                    .conditional_formatting
+            for (range, rule) in conditional_formats {
+                let new_range = map_cf_sqref_to_target(
+                    range,
+                    source_first_row,
+                    source_first_column,
+                    source_last_row,
+                    source_last_column,
+                    selected_row,
+                    selected_column,
+                );
+                let existing = &self.model.workbook.worksheet(sheet)?.conditional_formatting;
+                // A block pasted back onto its own place keeps each of its rules once.
+                if new_range.is_empty()
+                    || existing
+                        .iter()
+                        .any(|cf| cf.range == new_range && cf.cf_rule == *rule)
+                {
+                    continue;
+                }
+                let new_rule = rule.clone();
+                let priority = existing
                     .iter()
                     .map(|cf| cf.priority)
                     .max()

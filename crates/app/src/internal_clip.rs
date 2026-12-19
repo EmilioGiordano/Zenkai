@@ -40,7 +40,7 @@ pub struct CopyStamp {
     pub generation: u64,
 }
 
-fn is_whole_line(range: Range) -> bool {
+pub fn is_whole_line(range: Range) -> bool {
     let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
     let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
     whole_rows || whole_cols

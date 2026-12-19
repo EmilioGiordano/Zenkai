@@ -14,6 +14,12 @@ use crate::internal_clip::InternalClip;
 use crate::job_pill::LongJob;
 use crate::paste_special::State;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteKind {
+    Special,
+    Plain,
+}
+
 pub(super) type CancelPaste = Arc<AtomicBool>;
 
 // What an OK on the dialog set going. The state and the copy are kept so that a Cancel in the
@@ -21,6 +27,7 @@ pub(super) type CancelPaste = Arc<AtomicBool>;
 pub(super) struct Pasting {
     pub(super) origin: Origin,
     pub(super) state: State,
+    pub(super) kind: PasteKind,
     pub(super) clip: Arc<InternalClip>,
     // The area the paste covers, and the runs of it that are written: the visible ones
     // when a filter hides rows of a selection one copied cell fills.
@@ -52,6 +59,15 @@ pub(super) enum Stage {
     Checking,
     Alert(Alert),
     Writing { outcome: Outcome, mark: EditMark },
+}
+
+impl Pasting {
+    pub(super) fn cancelled_text(&self) -> &'static str {
+        match self.kind {
+            PasteKind::Special => t!("notice.paste_special_cancelled"),
+            PasteKind::Plain => t!("notice.paste_cancelled"),
+        }
+    }
 }
 
 pub(super) struct PasteRun {

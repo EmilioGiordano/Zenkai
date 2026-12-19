@@ -161,6 +161,7 @@ impl Workspace {
             && self.format_dialog.is_none()
             && self.tab_color.is_none()
             && self.unhide.is_none()
+            && self.move_copy.is_none()
             && self.size_dialog.is_none()
             && self.paste_special.is_none()
             && matches!(self.duplicates, Duplicates::Idle)

@@ -533,3 +533,32 @@ fn test_to_string_displaced_too_high() {
     );
     assert_eq!(t, "#REF!".to_string());
 }
+
+// A1 text is what the user typed; reading only its start would store a shorter formula.
+#[test]
+fn a1_text_left_after_the_expression_is_a_parse_error() {
+    let worksheets = vec!["Sheet1".to_string()];
+    let mut parser = new_parser(worksheets, vec![], HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    for formula in [
+        "A1:B2 C1:D3",
+        "SUM(A1))",
+        "1;2",
+        "A1,B1",
+        "LAMBDA(x,x*2) 3",
+        "CELL(\"address\";A1)",
+    ] {
+        let node = parser.parse(formula, &cell_reference);
+        match &node {
+            Node::ParseErrorKind { formula: text, .. } => assert_eq!(text, formula),
+            other => panic!("{formula} parsed as {other:?}"),
+        }
+        assert_eq!(to_rc_format(&node), formula);
+    }
+    let node = parser.parse("A1 ", &cell_reference);
+    assert_eq!(to_rc_format(&node), "R[0]C[0]");
+}
