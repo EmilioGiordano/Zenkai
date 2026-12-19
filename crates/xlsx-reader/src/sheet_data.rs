@@ -291,6 +291,7 @@ impl<'a> Scanner<'a, '_> {
             self.cells.rows.push(Row {
                 r,
                 height,
+                has_height,
                 s: style,
                 custom_height,
                 custom_format,

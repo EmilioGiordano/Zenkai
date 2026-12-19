@@ -11,6 +11,8 @@ use super::badge;
 use super::slash::{Entry, Target};
 use super::{ChatPanel, MONO, Menu};
 use crate::actions::*;
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_in_use;
 use crate::interface_scale::rem_px;
 use crate::keymap;
 
@@ -260,6 +262,7 @@ impl ChatPanel {
             cx.listener(|this, _, window, cx| this.open_picker(Menu::Agent, window, cx)),
         )
         .selected(self.menu == Some(Menu::Agent));
+        let keyboard = focused && keyboard_in_use(cx);
         let theme = cx.theme();
         let border = if focused {
             theme.border.blend(theme.foreground.opacity(FOCUSED_EDGE))
@@ -277,6 +280,11 @@ impl ChatPanel {
             .border_1()
             .border_color(border)
             .bg(theme.background)
+            .when(keyboard, |card| {
+                let calm = Calm::of(cx);
+                card.border_color(calm.focus_border)
+                    .shadow(calm.flush_focus())
+            })
             .children(slash)
             .child(
                 Textarea::new(&self.composer)

@@ -1161,6 +1161,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/mod.rs`, `src/model.rs`, `src/user_model/common.rs`). Stands on
   its own. Test: `test_set_parser_tables_updates_structured_references_and_display` in
   `src/model.rs`.
+- A row entry records whether it holds a height of its own (`Row::has_height`). Hiding a
+  row that had no entry makes one without a height, and showing it again (Unhide or a
+  filter, with undo and redo through `FlipRowsHidden`'s `dropped`) takes back an entry
+  that holds nothing, so a save no longer writes `ht="16"` for every row a filter touched.
+  The import reads a `hidden="1"` row without `ht` as having no height, and the export
+  writes no `ht` for such an entry (`src/types.rs`, `src/line_entries.rs`,
+  `src/auto_filter.rs`, `src/worksheet.rs`, `src/user_model/`, `ironcalc/src/import/worksheets.rs`,
+  `ironcalc/src/export/worksheets.rs`).
+  Tests: `showing_rows_takes_back_the_entries_hiding_gave_and_undo_and_redo_give_them_again`
+  and `a_row_the_file_hides_without_a_height_has_no_entry_once_shown_and_one_with_a_height_keeps_it`
+  in `src/test/user_model/test_line_entries.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
   `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
   pastes those instead of reading the source again, so pasting the copy several times

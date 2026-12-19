@@ -696,6 +696,7 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
     worksheet.rows.push(Row {
         r: 7,
         height: 30.0,
+        has_height: true,
         custom_format: false,
         custom_height: true,
         s: 0,
@@ -726,6 +727,47 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
             r#"<row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" ref="B2:C9" si="5">A2*2</f><v>4</v></c></row>"#,
             r#"<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f>A3*2</f><v>6</v></c></row>"#,
             r#"<row r="7" s="0" ht="30" customHeight="1" customFormat="0" hidden="1"></row>"#,
+        )
+    );
+}
+
+#[test]
+fn a_row_entry_without_a_height_is_written_without_ht() {
+    use ironcalc_base::types::Row;
+
+    let model = new_empty_model();
+    let mut worksheet = model.workbook.worksheets[0].clone();
+    let entry = |r, has_height, custom_format, hidden| Row {
+        r,
+        height: 16.0,
+        has_height,
+        custom_format,
+        custom_height: false,
+        s: if custom_format { 3 } else { 0 },
+        hidden,
+    };
+    worksheet.rows = vec![
+        entry(7, false, false, true),
+        entry(8, false, true, false),
+        entry(9, true, false, false),
+    ];
+    let mut written = Vec::new();
+    crate::export::write_rows_xml(
+        &mut written,
+        &worksheet,
+        &[],
+        &crate::export::row_styles(&worksheet),
+        &[7, 8, 9],
+        |_, _| crate::export::SharedFormula::No,
+        crate::export::ValueMetadata::Dropped,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        concat!(
+            r#"<row r="7" s="0" customHeight="0" customFormat="0" hidden="1"></row>"#,
+            r#"<row r="8" s="3" customHeight="0" customFormat="1"></row>"#,
+            r#"<row r="9" s="0" ht="16" customHeight="0" customFormat="0"></row>"#,
         )
     );
 }
