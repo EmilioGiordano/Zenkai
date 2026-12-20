@@ -881,38 +881,43 @@ fn calculated_column_formula_stays_anchored_at_first_data_row_and_drops_when_amb
     assert!(!sheet_xml.contains("<tableParts"), "{sheet_xml}");
 }
 
-// Sheet2 holds the table Sales over B2:D6, whose Price column sums to 60.
-fn open_sales_on_second_sheet(path: &Path) -> Workbook {
+// A book of two sheets where each listed sheet holds a table of that name over B2:D6, whose
+// Price column sums to 60.
+fn open_with_tables(path: &Path, tables: &[(u32, &str)]) -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
     book.add_sheet().unwrap();
-    book.set_inputs(
-        SheetId(1),
-        pos("B2"),
-        &[
-            vec!["Item".to_string(), "Price".to_string(), "Total".to_string()],
-            vec!["A".to_string(), "10".to_string(), "20".to_string()],
-            vec!["B".to_string(), "20".to_string(), "40".to_string()],
-            vec!["C".to_string(), "30".to_string(), "60".to_string()],
-            vec!["Total".to_string(), "60".to_string(), "120".to_string()],
-        ],
-    )
-    .unwrap();
-    let table_xml = sample_table_xml(1, "Sales", "B2:D6", "B2:D5", "B3:D5", "C3:C5");
-    write_book_with_tables(
-        path,
-        &book,
-        &[ExtraSheetParts {
-            sheet_index: 1,
+    let mut extras = Vec::new();
+    for (id, (sheet, name)) in (1..).zip(tables) {
+        book.set_inputs(
+            SheetId(*sheet),
+            pos("B2"),
+            &[
+                vec!["Item".to_string(), "Price".to_string(), "Total".to_string()],
+                vec!["A".to_string(), "10".to_string(), "20".to_string()],
+                vec!["B".to_string(), "20".to_string(), "40".to_string()],
+                vec!["C".to_string(), "30".to_string(), "60".to_string()],
+                vec!["Total".to_string(), "60".to_string(), "120".to_string()],
+            ],
+        )
+        .unwrap();
+        extras.push(ExtraSheetParts {
+            sheet_index: *sheet as usize,
             merge_cells: Vec::new(),
             table_parts: vec![(
                 "rId1".to_string(),
-                "xl/tables/table1.xml".to_string(),
-                table_xml,
+                format!("xl/tables/table{id}.xml"),
+                sample_table_xml(id, name, "B2:D6", "B2:D5", "B3:D5", "C3:C5"),
             )],
             drawing_rel: None,
-        }],
-    );
+        });
+    }
+    write_book_with_tables(path, &book, &extras);
     open_xlsx(path).unwrap().workbook
+}
+
+// Sheet2 holds the table Sales.
+fn open_sales_on_second_sheet(path: &Path) -> Workbook {
+    open_with_tables(path, &[(1, "Sales")])
 }
 
 #[test]
@@ -993,6 +998,42 @@ fn deleting_the_sheet_of_a_table_is_no_loss_to_warn_about_on_save() {
         "{:?}",
         snapshot.dropped()
     );
+}
+
+// A save that writes every part writes no table part, so a table on a sheet left is still lost.
+#[test]
+fn deleting_a_table_sheet_still_warns_about_the_table_of_a_sheet_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two_tables.xlsx");
+    let mut book = open_with_tables(&path, &[(0, "Costs"), (1, "Sales")]);
+
+    book.delete_sheet(SheetId(1)).unwrap();
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(
+        snapshot.dropped().contains(&Unsupported::Tables),
+        "{:?}",
+        snapshot.dropped()
+    );
+}
+
+#[test]
+fn undoing_the_delete_of_a_table_sheet_saves_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("undo_delete.xlsx");
+    let mut book = open_sales_on_second_sheet(&path);
+
+    book.delete_sheet(SheetId(1)).unwrap();
+    book.undo().unwrap();
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
+    save_xlsx(snapshot).unwrap();
+    let sheet_xml = read_zip_text(&path, "xl/worksheets/sheet2.xml").unwrap();
+    assert!(sheet_xml.contains("<tablePart "), "{sheet_xml}");
+    let mut reopened = open_xlsx(&path).unwrap().workbook;
+    reopened
+        .set_input(SheetId(0), pos("A1"), "=SUM(Sales[Price])")
+        .unwrap();
+    assert_eq!(reopened.cell(SheetId(0), pos("A1")).number, Some(60.0));
 }
 
 // A column inserted inside the table drops it. A formula that still named the table keeps
