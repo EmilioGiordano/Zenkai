@@ -360,9 +360,9 @@ impl SheetSettings {
     // The kinds of elements the model holds that a save into a file holding `remains` of the
     // sheet cannot write, such as hyperlinks whose relationships part an earlier save left out.
     pub(crate) fn unwritable(&self, remains: Remains) -> BTreeSet<Unsupported> {
-        let written = self.elements.left_in(remains).kinds();
+        let written = self.elements.left_in(remains).restored_kinds();
         self.elements
-            .kinds()
+            .restored_kinds()
             .difference(&written)
             .copied()
             .collect()
@@ -758,7 +758,7 @@ impl Carried {
                     let put_back = taken.elements.is_some();
                     let inverse = taken.exchange(settings);
                     if put_back {
-                        self.restored.add(id, settings.elements.kinds());
+                        self.restored.add(id, settings.elements.restored_kinds());
                     }
                     Some((id, inverse))
                 }
