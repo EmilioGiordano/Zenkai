@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Several whole columns and rows, edge cases (Zenkai Dark)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px 24px 32px;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:24px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 14px;color:#a3a5ab;font-size:12px;max-width:1040px;line-height:1.5}
+code,.k{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--on:#262626;--text:#fafafa;--muted:#a3a3a3;--hdrt:#a3a3a3;--line:#262626;--grid:#1b1b1b;--accent:#4caf7a;--fill:rgba(76,175,122,.14)}
+.win{box-sizing:content-box;display:flex;flex-direction:column;position:relative;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:12px;overflow:hidden}
+.fb{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line)}
+.nm{min-width:48px;height:20px;padding:0 8px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center}
+.fx{color:var(--muted);font-style:italic}
+.ct{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.g{position:relative;display:grid;grid-auto-rows:20px;flex:none;overflow:hidden}
+.g>b,.g>i{display:flex;align-items:center;font-style:normal;overflow:hidden;white-space:nowrap;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.g>b{justify-content:center;font-weight:400;background:var(--bar);color:var(--hdrt)}
+.g>b.on{background:var(--on);color:var(--accent)}
+.g>i{padding:0 6px}
+.g>i.r{justify-content:flex-end}
+.ov{position:absolute;pointer-events:none}
+.sel{background:var(--fill);border:2px solid var(--accent)}
+.act{border:2px solid var(--accent)}
+.sb{height:24px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 8px;border-top:1px solid var(--line);background:var(--bar);color:var(--muted)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:6}
+.n{display:inline-flex;width:16px;height:16px;border-radius:8px;background:#e6b450;color:#111;font-size:10.5px;font-weight:600;align-items:center;justify-content:center;vertical-align:1px}
+.cur{position:absolute;z-index:5;color:var(--text);pointer-events:none}
+.row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.5;color:#b5b5b5;max-width:520px}
+figcaption b{font-weight:600;color:#e4e4e6}
+table.t{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:6px 0;max-width:1040px}
+table.t td,table.t th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+table.t th{color:#e4e4e6;font-weight:600}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="ptr" viewBox="0 0 16 20"><path d="M2 1v14l3.5-3.2L8 18l2.6-1.2-2.5-6H13z" fill="currentColor" stroke="var(--bg)" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+</defs></svg>
+<h1>Several whole columns and rows, edge cases (Zenkai Dark)</h1>
+<p class="sub">Light, High Contrast and Spanish render these the same way as the figures of Main.html; only the geometry is new here.</p>
+<div class="row">
+
+<figure><div class="win t-dark" style="width:418px;height:192px"><div class="fb"><div class="nm">B1</div><span class="fx">fx</span><span class="ct">Jan</span></div>
+<div class="g" style="grid-template-columns:34px 64px 64px 64px 0 64px 64px 64px">
+<b></b><b>A</b><b class=on>B</b><b class=on>C</b><b></b><b class=on>E</b><b>F</b><b>G</b>
+<b>1</b><i>Item</i><i>Jan</i><i>Feb</i><i>Mar</i><i>Apr</i><i>Total</i><i>Note</i>
+<b>2</b><i>Tea</i><i class=r>12</i><i class=r>15</i><i class=r>11</i><i class=r>9</i><i class=r>47</i><i>ok</i>
+<b>3</b><i>Rice</i><i class=r>30</i><i class=r>28</i><i class=r>31</i><i class=r>27</i><i class=r>116</i><i></i>
+<b>4</b><i>Salt</i><i class=r>5</i><i class=r>4</i><i class=r>6</i><i class=r>5</i><i class=r>20</i><i></i>
+<b>5</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<b>6</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:98px;top:20px;width:192px;height:120px"></div>
+<div class="ov act" style="left:98px;top:20px;width:64px;height:20px"></div>
+<svg class="cur" style="left:262px;top:3px" width="16" height="20"><use href="#ptr"/></svg>
+<div class="num" style="left:226px;top:2px">1</div>
+</div>
+<div class="sb"><span>Ready</span><span>Average: 15.25 &nbsp; Count: 16 &nbsp; Sum: 183</span></div></div>
+<figcaption><b>E1. Drag from B to E over a hidden column D.</b> <span class="n">1</span> D has no width and no letter, so the headers read C, E. The selection is B:E: the hidden column is inside it and stays hidden, as in Excel. Hide, Unhide and Column Width treat it like any other column of the range; Delete Columns removes it too.</figcaption></figure>
+
+<figure><div class="win t-dark" style="width:418px;height:192px"><div class="fb"><div class="nm">A3</div><span class="fx">fx</span><span class="ct">Rice</span></div>
+<div class="g" style="grid-template-columns:34px repeat(6,64px)">
+<b></b><b>A</b><b class=on>B</b><b>C</b><b>D</b><b>E</b><b>F</b>
+<b>1</b><i>Item</i><i>Jan</i><i>Feb</i><i>Mar</i><i>Apr</i><i>Total</i>
+<b>2</b><i>Tea</i><i class=r>12</i><i class=r>15</i><i class=r>11</i><i class=r>9</i><i class=r>47</i>
+<b class="on rw">3</b><i>Rice</i><i class=r>30</i><i class=r>28</i><i class=r>31</i><i class=r>27</i><i class=r>116</i>
+<b>4</b><i>Salt</i><i class=r>5</i><i class=r>4</i><i class=r>6</i><i class=r>5</i><i class=r>20</i>
+<b>5</b><i></i><i></i><i></i><i></i><i></i><i></i>
+<b>6</b><i></i><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:98px;top:20px;width:64px;height:120px"></div>
+<div class="ov sel" style="left:34px;top:60px;width:384px;height:20px"></div>
+<div class="ov act" style="left:34px;top:60px;width:64px;height:20px"></div>
+<div class="num" style="left:130px;top:100px">1</div><div class="num" style="left:300px;top:61px">2</div>
+</div>
+<div class="sb"><span>Ready</span><span>Average: 34.875 &nbsp; Count: 10 &nbsp; Sum: 279</span></div></div>
+<figcaption><b>E2. Column B, then Ctrl+click row header 3.</b> <span class="n">1</span> A whole column and <span class="n">2</span> a whole row are two areas; the cell where they cross (B3 = 30) is inside both and shows a stronger tint, and the status bar totals count it once per area (Sum 279, Count 10, Average 34.875, as Excel does). Header B and header 3 are highlighted. Copy, Cut, Insert and Delete refuse this selection (Card A); Hide rows and Hide columns are also refused with the Hide-all card (<code>notice.cannot_hide_everything</code>) because row 3 touches every column and column B touches every row. Delete (clear contents), formatting, Unhide and the size commands act on both areas. Column Width then applies to all columns, because row 3 touches every column (Dialog.html, figure 4).</figcaption></figure>
+
+<figure><div class="win t-dark" style="width:546px;height:192px"><div class="fb"><div class="nm">F1</div><span class="fx">fx</span><span class="ct">Total</span></div>
+<div class="g" style="grid-template-columns:34px repeat(8,64px)">
+<b></b><b>A</b><b>B</b><b>C</b><b>D</b><b>E</b><b class=on>F</b><b class=on>G</b><b class=on>H</b>
+<b>1</b><i>Item</i><i>Jan</i><i>Feb</i><i>Mar</i><i>Apr</i><i>Total</i><i>Note</i><i></i>
+<b>2</b><i>Tea</i><i class=r>12</i><i class=r>15</i><i class=r>11</i><i class=r>9</i><i class=r>47</i><i>ok</i><i></i>
+<b>3</b><i>Rice</i><i class=r>30</i><i class=r>28</i><i class=r>31</i><i class=r>27</i><i class=r>116</i><i></i><i></i>
+<b>4</b><i>Salt</i><i class=r>5</i><i class=r>4</i><i class=r>6</i><i class=r>5</i><i class=r>20</i><i></i><i></i>
+<b>5</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<b>6</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:354px;top:20px;width:192px;height:120px"></div>
+<div class="ov act" style="left:354px;top:20px;width:64px;height:20px"></div>
+<svg class="cur" style="left:510px;top:3px" width="16" height="20"><use href="#ptr"/></svg>
+<div class="num" style="left:130px;top:50px">1</div><div class="num" style="left:450px;top:50px">2</div>
+</div>
+<div class="sb"><span>Ready</span><span>Average: 61 &nbsp; Count: 6 &nbsp; Sum: 183</span></div></div>
+<figcaption><b>E3. Shift+click on header H while B:C and F are selected.</b> <span class="n">1</span> B:C is dropped, matching Excel. <span class="n">2</span> Only the active area (holding F1) remains and extends from F to F:H; its anchor stays F. Shift+Right and Shift+Left on the keyboard do the same, and Shift+click to the left of F extends leftwards.</figcaption></figure>
+
+</div>
+
+<h2>Rules that need no figure</h2>
+<table class="t"><tr><th>State or gesture</th><th>Result</th></tr>
+<tr><td>Ctrl+click on a header already inside a selected area</td><td>Adds that line again as a new separate area (Excel 2016 behaviour) and moves the active cell to its first cell. Commands deduplicate lines (<code>Lines::union_of</code>); status totals count overlapping cells once per area. Deselecting with Ctrl+click (Microsoft 365) is out of scope for #272. A plain click or arrow key starts a new selection (<code>Esc</code> does not change the selection).</td></tr>
+<tr><td>Ctrl+click on a header next to a selected area (B selected, Ctrl+click C)</td><td>Keeps B and C as two separate areas, as Excel does; active cell moves to C1, keeping <code>Selection { active, corner }</code> valid in <code>grid.rs</code>. Commands merge touching runs when they run (<code>Lines::union_of</code>).</td></tr>
+<tr><td>Ctrl+drag over headers that cross a selected area</td><td>Adds the dragged range as a new separate area; active cell moves to the first cell of the dragged start line. Commands merge touching and overlapping runs when they run; overlapping cells show layered tint and count once per area in status totals.</td></tr>
+<tr><td>Plain click on a header, on a cell, or a plain arrow key</td><td>Collapses everything to the one line or cell, as today.</td></tr>
+<tr><td>Plain drag on a header</td><td>Replaces the selection with the dragged range, anchored on the line where the press began; dragging back across the anchor flips the range, the anchor stays.</td></tr>
+<tr><td>Drag that leaves the grid</td><td>The range stops at the last header the pointer crossed; there is no autoscroll, as for every drag in the grid today. Shift+click on a header after scrolling reaches the far end.</td></tr>
+<tr><td>Press within 4 px of a header border</td><td>That is the resize grip, never a selection: it wins over Shift+click and Ctrl+click, as today.</td></tr>
+<tr><td>Right-click on a header inside any whole-line area of that axis</td><td>Keeps the whole selection and opens the header menu, so Insert, Delete, Hide and Column Width act on all of it. Outside every whole-line area of that axis (for example, right-clicking column B while only row 3 is selected), it selects that line alone.</td></tr>
+<tr><td>Ctrl+Space or Shift+Space with several areas</td><td>Turns every area into the whole columns or whole rows it touches, keeping them as separate areas.</td></tr>
+<tr><td>Editing a cell, or clicking a header in edit mode</td><td>Typing does not collapse the selection, so <code>Ctrl+Enter</code> can fill every area (within the 1,000,000-cell limit). <code>Enter</code> and <code>Tab</code> commit and cycle inside the active area (<code>after_commit_move</code>, dropping extra areas as today). Clicking a header while editing commits the edit and selects that line (formula header-reference insertion is out of scope).</td></tr>
+<tr><td>Read-only workbook</td><td>Multi-line selection, status bar totals and Copy work as usual. Every editing command (Cut, Paste, Delete/Clear, Insert/Delete lines, Hide/Unhide, formatting, Ctrl+Enter, Column Width / Row Height Apply, resize drag and AutoFit) refuses with <code>notice.read_only_refused</code>. A refused resize drag restores the dragged line's visual layout so the sheet never stays visually resized.</td></tr>
+<tr><td>Column Width or Row Height dialog open</td><td>The dialog is modal over the sheet (as today; see README, Review round 2): clicking, dragging, resize-dragging or double-clicking headers behind it does not reach the grid, so the selection cannot drift from the dialog's scope line until the dialog closes.</td></tr>
+<tr><td>Format Painter armed or locked</td><td>Clicking or dragging headers ignores Ctrl and paints one range of whole lines, matching Excel (Shift+click paints one range from the active cell). Arming Format Painter while several areas are selected stays refused with Card A.</td></tr>
+<tr><td>Large-sheet limits across several areas</td><td>Status bar totals scan up to <code>MAX_SCANNED = 500,000</code> cells summed across clipped areas (showing <code>Selection too large to summarize</code> above). Copy caps at <code>MAX_COPY_BLOCKS = 2,000</code> blocks (<code>notice.copy_too_many_areas</code>) and the existing copy cell cap (<code>notice.selection_too_large_to_copy</code>). AutoFit scans up to <code>MAX_AUTOFIT_CELLS = 100,000</code> cells across the union. Styling exempts whole lines from the 1,000,000-cell limit (<code>Budget::Styled</code>); <code>Ctrl+Enter</code> counts every cell of every area (<code>Budget::Filled</code>, <code>notice.fill_too_many_cells</code>), so whole columns are refused.</td></tr>
+<tr><td>Selection after multi-area Insert and Delete</td><td>Insert shifts later areas by the lines inserted before them so the new blank lines are selected, as Excel: inserting before <code>B:C, F</code> selects <code>B:C, H</code> (rows <code>2:3, 6</code> -&gt; <code>2:3, 8</code>). Delete keeps each area's address and width (clamped at the sheet edge), as Excel and single-area Delete: deleting <code>B:C, F</code> leaves <code>B:C, F</code> selected.</td></tr>
+<tr><td>Frozen panes, merged cells, filtered rows</td><td>Handled inside the grid element as for one area; headers of frozen lines take part in the drag in the order the layout draws them.</td></tr></table>
+</body></html>

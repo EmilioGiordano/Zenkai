@@ -269,7 +269,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_filter(
+    pub(super) fn apply_filter(
         &mut self,
         sheet: SheetId,
         col: ColIdx,
@@ -282,14 +282,14 @@ impl Workspace {
             Outcome::Clear => None,
             Outcome::Set(shown) => Some(shown),
         };
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.refuse_read_only(cx) {
             return;
         }
         let Some(id) = self.documents.active_id() else {
             return;
         };
         if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let outcome = Arc::new(JobOutcome::default());

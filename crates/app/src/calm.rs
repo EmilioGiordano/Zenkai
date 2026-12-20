@@ -331,6 +331,20 @@ impl Calm {
         ruled.border_color(self.hairline)
     }
 
+    // The size tip beside a dragged border: a small label on the dialog's surface and lift.
+    pub(crate) fn tip<E: Styled>(&self, tip: E) -> E {
+        tip.px(rem_px(8.0))
+            .py(rem_px(3.0))
+            .bg(self.dialog_bg)
+            .text_color(self.ink)
+            .text_xs()
+            .whitespace_nowrap()
+            .border_1()
+            .border_color(self.control_border)
+            .rounded(rem_px(4.0))
+            .shadow(self.lift())
+    }
+
     // A lift under a light field in place of the darker fill a dark theme gives it.
     pub(crate) fn rest_shadow(&self) -> Vec<BoxShadow> {
         if self.light_shadow {
