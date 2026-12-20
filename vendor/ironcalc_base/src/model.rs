@@ -3279,14 +3279,25 @@ impl<'a> Model<'a> {
         row: i32,
         column: i32,
     ) -> Result<String, String> {
+        self.get_formatted_cell_value_with_locale(sheet_index, row, column, self.locale)
+    }
+
+    /// Returns the formatted value of a cell as [Model::get_formatted_cell_value] does, with
+    /// the names and symbols of `locale` instead of the model's own.
+    pub fn get_formatted_cell_value_with_locale(
+        &self,
+        sheet_index: u32,
+        row: i32,
+        column: i32,
+        locale: &Locale,
+    ) -> Result<String, String> {
         match self.workbook.worksheet(sheet_index)?.cell(row, column) {
             Some(cell) => {
                 let format = self.get_style_for_cell(sheet_index, row, column)?.num_fmt;
                 let date_system = self.workbook.settings.date_system;
                 let formatted_value =
                     cell.formatted_value(&self.workbook.shared_strings, self.language, |value| {
-                        format_number_with_date_system(value, &format, self.locale, date_system)
-                            .text
+                        format_number_with_date_system(value, &format, locale, date_system).text
                     });
                 Ok(formatted_value)
             }

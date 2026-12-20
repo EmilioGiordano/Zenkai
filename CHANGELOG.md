@@ -27,6 +27,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A cell emptied by an empty fill (Ctrl+Enter with nothing typed) over a text cell that had
   been extended with the fill handle reads back empty, as in Excel, instead of a lone
   apostrophe in the formula bar, Find and Go To ([#622](https://github.com/EmilioGiordano/Zenkai/issues/622)).
+- Under the Spanish interface a typed date such as `1/2/2026` reads day first and dates show
+  Spanish month names, as in Excel; `1/2` typed into a fraction cell is one half
+  ([#531](https://github.com/EmilioGiordano/Zenkai/issues/531)).
+- AutoFit Row Height fits every row of the selection, as in Excel, however many rows hold wrapped text
+  beside merged cells, and a selection too large to fit says so instead of leaving rows at their old
+  height ([#619](https://github.com/EmilioGiordano/Zenkai/issues/619)).
 - VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find exact matches by one rule, as in Excel: a
   blank cell no longer matches FALSE, 0 or "", and case and number rounding agree across them
   ([#213](https://github.com/EmilioGiordano/Zenkai/issues/213)).

@@ -1,7 +1,7 @@
 // Excel's Convert Text to Columns, step 3: what each piece becomes under its column's data
 // format, as the text a cell is given.
 
-use ironcalc::base::formatter::lexer::is_likely_date_number_format;
+use ironcalc::base::formatter::lexer::{Lexer, Token, is_likely_date_number_format};
 
 use crate::date_system::DateSystem;
 use crate::text_numbers::{CalendarDate, read_date, read_number};
@@ -121,6 +121,7 @@ pub(crate) enum TargetFormat {
     General,
     Text,
     Date,
+    Fraction,
     Other,
 }
 
@@ -132,8 +133,23 @@ impl TargetFormat {
             TargetFormat::General
         } else if is_likely_date_number_format(code) {
             TargetFormat::Date
+        } else if is_fraction_format(code) {
+            TargetFormat::Fraction
         } else {
             TargetFormat::Other
+        }
+    }
+}
+
+// A `/` right after a digit placeholder, as in `# ?/?` or `# ??/16`, in the first section.
+fn is_fraction_format(code: &str) -> bool {
+    let mut lexer = Lexer::new(code);
+    let mut after_digit = false;
+    loop {
+        match lexer.next_token() {
+            Token::EOF | Token::Separator => return false,
+            Token::Literal('/') if after_digit => return true,
+            token => after_digit = token.is_digit(),
         }
     }
 }
@@ -228,7 +244,7 @@ pub(crate) fn cell_input(
             formatting = CellFormatting::DayMonth;
             date.iso()
         }
-        (Converted::YearlessDate(_), TargetFormat::Other) => {
+        (Converted::YearlessDate(_), TargetFormat::Fraction | TargetFormat::Other) => {
             kept_text(piece, format, spaces).to_string()
         }
         (Converted::Text(text), _) => format!("'{text}"),
@@ -519,15 +535,18 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_format_is_general_text_a_date_or_other() {
+    fn a_cell_format_is_general_text_a_date_a_fraction_or_other() {
         for (code, target) in [
             ("general", TargetFormat::General),
             ("General", TargetFormat::General),
             ("@", TargetFormat::Text),
             ("dd/mm/yyyy", TargetFormat::Date),
             ("d-mmm", TargetFormat::Date),
-            ("# ?/?", TargetFormat::Other),
+            ("# ?/?", TargetFormat::Fraction),
+            ("# ??/16", TargetFormat::Fraction),
+            ("?/?", TargetFormat::Fraction),
             ("0.00", TargetFormat::Other),
+            ("0\"/\"0", TargetFormat::Other),
         ] {
             assert_eq!(TargetFormat::of_code(code), target, "{code}");
         }
