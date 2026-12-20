@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::expressions::types::{Area, CellReferenceIndex};
 use crate::test::util::new_empty_model;
 
 // Excel keeps every pair of parentheses a formula is written with, needed or not.
@@ -104,4 +105,72 @@ fn a_filled_formula_keeps_the_parentheses() {
     model._set("A1", "=(B1*2)+1");
     model.evaluate();
     assert_eq!(model.extend_to(0, 1, 1, 3, 1).unwrap(), "=(B3*2)+1");
+}
+
+// Excel refuses parentheses inside an array constant and around a LAMBDA parameter, while
+// parentheses around a whole array constant are an ordinary expression.
+#[test]
+fn parentheses_where_excel_refuses_them_are_parse_errors() {
+    let mut model = new_empty_model();
+    model._set("A1", "={(1),2}");
+    model._set("A2", "=LAMBDA((x),x)(2)");
+    model._set("A3", "=SUM(({1,2}))");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "#ERROR!");
+    assert_eq!(model._get_formula("A1"), "={(1),2}");
+    assert_eq!(model._get_text("A2"), "#ERROR!");
+    assert_eq!(model._get_formula("A3"), "=SUM(({1,2}))");
+    assert_eq!(model._get_text("A3"), "3");
+    assert!(model
+        .new_defined_name("double", None, "=(LAMBDA(x,x*2))")
+        .is_err());
+}
+
+#[test]
+fn a_renamed_sheet_is_renamed_inside_parentheses() {
+    let mut model = new_empty_model();
+    model.add_sheet("Data").unwrap();
+    model._set("A1", "=(Data!A1*2)+1");
+    model.rename_sheet("Data", "Input").unwrap();
+    assert_eq!(model._get_formula("A1"), "=(Input!A1*2)+1");
+}
+
+#[test]
+fn a_renamed_defined_name_is_renamed_inside_parentheses() {
+    let mut model = new_empty_model();
+    model._set("A1", "4");
+    model.new_defined_name("rate", None, "Sheet1!$A$1").unwrap();
+    model._set("B1", "=(rate*2)+1");
+    model
+        .update_defined_name("rate", None, "price", None, "Sheet1!$A$1")
+        .unwrap();
+    model.evaluate();
+    assert_eq!(model._get_formula("B1"), "=(price*2)+1");
+    assert_eq!(model._get_text("B1"), "9");
+}
+
+#[test]
+fn a_moved_formula_keeps_the_parentheses() {
+    let mut model = new_empty_model();
+    let source = CellReferenceIndex {
+        sheet: 0,
+        row: 1,
+        column: 1,
+    };
+    let target = CellReferenceIndex {
+        sheet: 0,
+        row: 10,
+        column: 10,
+    };
+    let area = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 2,
+        height: 2,
+    };
+    let moved = model
+        .move_cell_value_to_area("=(A2*2)+(-B1)", &source, &target, &area)
+        .unwrap();
+    assert_eq!(moved, "=(J11*2)+(-K10)");
 }
