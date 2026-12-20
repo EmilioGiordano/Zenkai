@@ -88,21 +88,6 @@ fn undoing_an_insert_over_several_areas_selects_the_original_columns(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn undoing_an_older_step_leaves_the_selection_alone(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, lettered());
-    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
-    app.dispatch(actions::InsertColumns);
-    app.select_areas(&[&columns("A", "A")]);
-    app.dispatch(actions::InsertColumns);
-    app.select_areas(&[&columns("B", "C"), &columns("H", "H")]);
-    app.undo();
-    assert_eq!(
-        areas(&mut app),
-        [range(&columns("B", "C")), range(&columns("H", "H"))]
-    );
-}
-
-#[gpui_kit::test]
 fn undoing_a_session_only_ignore_after_an_insert_leaves_the_selection_alone(
     cx: &mut TestAppContext,
 ) {
@@ -132,4 +117,38 @@ fn undoing_a_session_only_ignore_after_an_insert_leaves_the_selection_alone(
     app.undo();
     assert!(!app.with_workbook(|workbook, sheet| workbook.number_text_ignored(sheet, at("A2"))));
     assert_eq!(areas(&mut app), selected);
+}
+
+#[gpui_kit::test]
+fn only_the_last_insert_gives_its_selection_back_on_undo(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
+    app.dispatch(actions::InsertColumns);
+    app.select_areas(&[&columns("A", "A"), &columns("J", "J")]);
+    app.dispatch(actions::InsertColumns);
+    assert_eq!(
+        areas(&mut app),
+        [range(&columns("A", "A")), range(&columns("K", "K"))]
+    );
+    app.undo();
+    assert_eq!(
+        areas(&mut app),
+        [range(&columns("A", "A")), range(&columns("J", "J"))]
+    );
+    app.undo();
+    assert_eq!(
+        areas(&mut app),
+        [range(&columns("A", "A")), range(&columns("J", "J"))]
+    );
+}
+
+#[gpui_kit::test]
+fn undoing_an_insert_over_several_row_areas_selects_the_original_rows(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    let rows = |first: u32, last: u32| format!("A{first}:XFD{last}");
+    app.select_areas(&[&rows(2, 3), &rows(6, 6)]);
+    app.dispatch(actions::InsertRows);
+    assert_eq!(areas(&mut app), [range(&rows(2, 3)), range(&rows(8, 8))]);
+    app.undo();
+    assert_eq!(areas(&mut app), [range(&rows(2, 3)), range(&rows(6, 6))]);
 }
