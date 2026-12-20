@@ -25,7 +25,7 @@ use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
-use crate::table_references::{forget_dropped_tables, kept_tables};
+use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::SheetTables;
 
 enum SheetPatch {
@@ -168,92 +168,140 @@ pub(crate) fn patch_plan(
     for (_, (sheet, &in_file)) in copied {
         dropped.extend(carried.unwritable_restored(sheet, in_file));
     }
+    let linked_in_file = kept_tables(data.book, &saved.held);
     let mut sheets = Vec::with_capacity(changed.len());
     let mut notes = Vec::new();
-    for index in changed {
-        let (Some(part), Some(&in_file)) = (saved.worksheets.get(index), remains.get(index)) else {
-            return Err(rejected("a changed sheet is not in the saved file"));
-        };
-        let part = part.clone();
-        let intact = tables_intact(data, carried, &held, index);
-        // A sheet written row by row keeps everything the file holds around its rows, which
-        // is only right while its tables still match their headers.
-        let blocks = if intact && !base.unspliceable.contains(&part) {
-            dirty_blocks(&saved.sheets[index], &prints[index])
-        } else {
-            None
-        };
-        tracing::debug!(
-            sheet = index,
-            intact,
-            dirty_blocks = blocks.as_ref().map(BTreeSet::len),
-            "a changed sheet is written"
-        );
-        if let Some(blocks) = blocks {
+    let mut whole = BTreeSet::new();
+    let mut written_whole = BTreeSet::new();
+    let mut pending = changed;
+    // A sheet that names a table this save unlinks is written whole, also when it did not
+    // change: a copy of its rows would name a table the file no longer holds.
+    let kept = loop {
+        for index in std::mem::take(&mut pending) {
+            let (Some(part), Some(&in_file)) = (saved.worksheets.get(index), remains.get(index))
+            else {
+                return Err(rejected("a changed sheet is not in the saved file"));
+            };
+            let part = part.clone();
+            let intact = tables_intact(data, carried, &held, index);
+            // A sheet written row by row keeps everything the file holds around its rows, which
+            // is only right while its tables still match their headers.
+            let blocks = if intact && !whole.contains(&index) && !base.unspliceable.contains(&part)
+            {
+                dirty_blocks(&saved.sheets[index], &prints[index])
+            } else {
+                None
+            };
+            tracing::debug!(
+                sheet = index,
+                intact,
+                dirty_blocks = blocks.as_ref().map(BTreeSet::len),
+                "a changed sheet is written"
+            );
+            if let Some(blocks) = blocks {
+                if let Some(sheet) = data.book.worksheets.get(index) {
+                    dropped.extend(carried.unwritable_restored(sheet, in_file));
+                }
+                sheets.push(SheetPatch::Rows(Box::new(row_job(
+                    data,
+                    carried,
+                    index,
+                    part,
+                    blocks,
+                    &prints[index].bounds(),
+                )?)));
+                continue;
+            }
+            let in_file = match intact {
+                true => in_file,
+                false => in_file.unlinked(),
+            };
+            let mut job = sheet_job(data, carried, index, part, index == saved.selected, in_file)?;
+            if let Some(Some(allowed)) = kept_table_rels.get(index)
+                && let Some(settings) = &mut job.settings
+            {
+                let (filtered, lost_table) = settings.elements.with_allowed_table_rels(allowed);
+                if lost_table {
+                    settings.elements = filtered;
+                    dropped.insert(Unsupported::Tables);
+                }
+            }
+            let written = job
+                .settings
+                .as_ref()
+                .map(|settings| settings.elements.kinds())
+                .unwrap_or_default();
+            let relationships = job.relationships();
+            let moved_notes = job
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.elements.notes())
+                .filter(|_| prints[index].notes_moved_since(&saved.sheets[index]));
+            notes.extend(moved_notes.cloned());
+            dropped.extend(held.rewrite(index, written, relationships)?);
             if let Some(sheet) = data.book.worksheets.get(index) {
                 dropped.extend(carried.unwritable_restored(sheet, in_file));
             }
-            sheets.push(SheetPatch::Rows(Box::new(row_job(
-                data,
-                carried,
-                index,
-                part,
-                blocks,
-                &prints[index].bounds(),
-            )?)));
-            continue;
-        }
-        let in_file = match intact {
-            true => in_file,
-            false => in_file.unlinked(),
-        };
-        let mut job = sheet_job(data, carried, index, part, index == saved.selected, in_file)?;
-        if let Some(Some(allowed)) = kept_table_rels.get(index)
-            && let Some(settings) = &mut job.settings
-        {
-            let (filtered, lost_table) = settings.elements.with_allowed_table_rels(allowed);
-            if lost_table {
-                settings.elements = filtered;
-                dropped.insert(Unsupported::Tables);
+            if relationships == Relationships::TablesOnly {
+                let keep_ids = job
+                    .settings
+                    .as_ref()
+                    .map(|settings| settings.elements.table_part_rel_ids())
+                    .unwrap_or_default();
+                kept_rels.push((relationships_part(&job.part), keep_ids.clone()));
+                if let Some(slot) = kept_table_rels.get_mut(index) {
+                    *slot = Some(keep_ids.into_iter().collect());
+                }
+            } else if relationships == Relationships::Dropped
+                && let Some(slot) = kept_table_rels.get_mut(index)
+            {
+                *slot = Some(BTreeSet::new());
             }
+            *remains
+                .get_mut(index)
+                .ok_or_else(|| rejected("a changed sheet is not in the saved file"))? =
+                in_file.rewritten(relationships);
+            sheets.push(SheetPatch::Whole(Box::new(job)));
+            written_whole.insert(index);
         }
-        let written = job
-            .settings
-            .as_ref()
-            .map(|settings| settings.elements.kinds())
-            .unwrap_or_default();
-        let relationships = job.relationships();
-        let moved_notes = job
-            .settings
-            .as_ref()
-            .and_then(|settings| settings.elements.notes())
-            .filter(|_| prints[index].notes_moved_since(&saved.sheets[index]));
-        notes.extend(moved_notes.cloned());
-        dropped.extend(held.rewrite(index, written, relationships)?);
-        if let Some(sheet) = data.book.worksheets.get(index) {
-            dropped.extend(carried.unwritable_restored(sheet, in_file));
+        let kept = kept_tables(data.book, &held);
+        let unlinked: BTreeSet<String> = linked_in_file.difference(&kept).cloned().collect();
+        if unlinked.is_empty() {
+            break kept;
         }
-        if relationships == Relationships::TablesOnly {
-            let keep_ids = job
-                .settings
-                .as_ref()
-                .map(|settings| settings.elements.table_part_rel_ids())
-                .unwrap_or_default();
-            kept_rels.push((relationships_part(&job.part), keep_ids.clone()));
-            if let Some(slot) = kept_table_rels.get_mut(index) {
-                *slot = Some(keep_ids.into_iter().collect());
-            }
-        } else if relationships == Relationships::Dropped
-            && let Some(slot) = kept_table_rels.get_mut(index)
-        {
-            *slot = Some(BTreeSet::new());
+        pending = data
+            .formulas
+            .iter()
+            .enumerate()
+            .filter(|(index, formulas)| {
+                !written_whole.contains(index) && names_any_table(formulas, &unlinked)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if pending.is_empty() {
+            break kept;
         }
-        *remains
-            .get_mut(index)
-            .ok_or_else(|| rejected("a changed sheet is not in the saved file"))? =
-            in_file.rewritten(relationships);
-        sheets.push(SheetPatch::Whole(Box::new(job)));
-    }
+        let new_arrays = pending.iter().any(|&index| {
+            prints
+                .get(index)
+                .is_some_and(|print| print.dynamic_arrays() == DynamicArrays::Present)
+        });
+        if new_arrays && saved.metadata == Metadata::Unknown {
+            tracing::info!(
+                "a sheet naming an unlinked table holds a dynamic array; the save writes everything"
+            );
+            return Ok(None);
+        }
+        sheets.retain(|job| {
+            !pending.iter().any(|&index| {
+                saved
+                    .worksheets
+                    .get(index)
+                    .is_some_and(|part| part == job.part())
+            })
+        });
+        whole.extend(pending.iter().copied());
+    };
     let mut tables = Vec::new();
     for (index, sheet) in data.book.worksheets.iter().enumerate() {
         let in_file = remains.get(index).copied().unwrap_or(Remains::Nothing);
@@ -274,7 +322,6 @@ pub(crate) fn patch_plan(
             }
         }
     }
-    let kept = kept_tables(data.book, &held);
     for sheet in &mut sheets {
         let formulas = match sheet {
             SheetPatch::Whole(job) => &mut job.formulas,

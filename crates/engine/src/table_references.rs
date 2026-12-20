@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
-use ironcalc::base::expressions::parser::structured_reference::forget_structured_references;
+use ironcalc::base::expressions::parser::structured_reference::{
+    forget_structured_references, names_table,
+};
 use ironcalc::base::types::Workbook;
 
 use crate::file::Unsupported;
@@ -39,4 +41,13 @@ pub(crate) fn forget_dropped_tables(
     for (node, _) in formulas {
         forget_structured_references(node, &|table| kept.contains(table));
     }
+}
+
+pub(crate) fn names_any_table(
+    formulas: &[(Node, StaticResult)],
+    tables: &BTreeSet<String>,
+) -> bool {
+    formulas
+        .iter()
+        .any(|(node, _)| names_table(node, &|table| tables.contains(table)))
 }

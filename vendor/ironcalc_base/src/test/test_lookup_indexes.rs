@@ -9,7 +9,7 @@ const LOOKUPS: i32 = 80;
 
 // Values typed into the searched vectors: duplicates, case and Unicode case pairs, numbers
 // around the magnitudes where equality stops being exact, booleans, errors and blanks.
-const TABLE_VALUES: [&str; 34] = [
+const TABLE_VALUES: [&str; 38] = [
     "P0098",
     "p0098",
     "C00477",
@@ -17,6 +17,8 @@ const TABLE_VALUES: [&str; 34] = [
     "Straße",
     "STRASSE",
     "ss",
+    "ß",
+    "SS",
     "ΟΔΟΣ",
     "οδος",
     "İstanbul",
@@ -35,6 +37,8 @@ const TABLE_VALUES: [&str; 34] = [
     "0.30000000000000004",
     "123456789012345678",
     "123456789012345680",
+    "1234567890.12345",
+    "1234567890.123451",
     "-7.25",
     "1048576",
     "TRUE",
@@ -276,30 +280,151 @@ fn a_spill_into_the_searched_vector_is_seen() {
     assert_eq!(indexed._get_text("B12"), "3");
 }
 
-// `compare_values` reads a blank as FALSE and as "", so VLOOKUP and XLOOKUP find them in a
-// blank; MATCH does not. The cell by cell search does the same; kept until it changes.
-#[test]
-fn blanks_equal_false_and_empty_text_as_in_the_cell_by_cell_search() {
-    let mut model = new_empty_model();
-    model._set("A1", "x");
-    model._set("A3", "FALSE");
-    for row in 1..=3 {
-        model._set(&format!("B{row}"), "=VLOOKUP(FALSE,$A$1:$A$4,1,FALSE)");
-        model._set(&format!("C{row}"), "=MATCH(FALSE,$A$1:$A$4,0)");
-        model._set(
-            &format!("D{row}"),
-            "=XLOOKUP(\"\",$A$1:$A$4,$A$1:$A$4,\"none\")",
-        );
+// What every exact lookup function finds for the lookup values of the tables above that it
+// reads the same way: no wildcards, no error and not blank.
+fn exact_lookups(model: &mut Model) -> Vec<[String; 4]> {
+    let last = TABLE_VALUES.len();
+    for (row, value) in (1..).zip(TABLE_VALUES) {
+        if !value.is_empty() {
+            model._set(&format!("A{row}"), value);
+        }
+        model._set(&format!("B{row}"), &row.to_string());
+    }
+    let lookups: Vec<&str> = TABLE_VALUES
+        .iter()
+        .chain(LOOKUP_VALUES.iter())
+        .copied()
+        .filter(|value| !value.is_empty() && !value.starts_with('#'))
+        .filter(|value| !value.contains(['*', '?', '~']))
+        .collect();
+    for (row, value) in (1..).zip(&lookups) {
+        model._set(&format!("D{row}"), value);
         model._set(
             &format!("E{row}"),
-            "=XLOOKUP(FALSE,$A$1:$A$4,$A$1:$A$4,\"none\",0,-1)",
+            &format!("=MATCH(D{row},$A$1:$A${last},0)"),
+        );
+        model._set(
+            &format!("F{row}"),
+            &format!("=XMATCH(D{row},$A$1:$A${last})"),
+        );
+        model._set(
+            &format!("G{row}"),
+            &format!("=XLOOKUP(D{row},$A$1:$A${last},$B$1:$B${last})"),
+        );
+        model._set(
+            &format!("H{row}"),
+            &format!("=VLOOKUP(D{row},$A$1:$B${last},2,FALSE)"),
         );
     }
     model.evaluate();
-    assert_eq!(model._get_text("B3"), "0");
-    assert_eq!(model._get_text("C3"), "3");
-    assert_eq!(model._get_text("D3"), "0");
-    assert_eq!(model._get_text("E3"), "0");
+    (1..=lookups.len())
+        .map(|row| ["E", "F", "G", "H"].map(|column| model._get_text(&format!("{column}{row}"))))
+        .collect()
+}
+
+#[test]
+fn every_exact_lookup_finds_the_same_value() {
+    let mut indexed = new_empty_model();
+    let mut searched = new_empty_model();
+    searched.lookup_indexes.set_enabled(false);
+    let found = exact_lookups(&mut indexed);
+    assert_eq!(found, exact_lookups(&mut searched));
+    for (row, results) in (1..).zip(&found) {
+        assert!(
+            results.iter().all(|result| *result == results[0]),
+            "D{row}: {results:?}"
+        );
+    }
+}
+
+// The result of `formula` over A1:A7 = x, blank, FALSE, 0, STRASSE, 1234567890.12345, ß
+// with B holding each row's number, checked to be the same with and without indexes.
+fn exact_lookup(formula: &str) -> String {
+    let mut indexed = new_empty_model();
+    let mut searched = new_empty_model();
+    searched.lookup_indexes.set_enabled(false);
+    let values = ["x", "", "FALSE", "0", "STRASSE", "1234567890.12345", "ß"];
+    for model in [&mut indexed, &mut searched] {
+        for (row, value) in (1..).zip(values) {
+            if !value.is_empty() {
+                model._set(&format!("A{row}"), value);
+            }
+            model._set(&format!("B{row}"), &row.to_string());
+        }
+        for row in 1..=3 {
+            model._set(&format!("Z{row}"), formula);
+        }
+        model.evaluate();
+    }
+    let results: Vec<String> = [&indexed, &searched]
+        .iter()
+        .flat_map(|model| (1..=3).map(move |row| model._get_text(&format!("Z{row}"))))
+        .collect();
+    assert!(
+        results.iter().all(|result| *result == results[0]),
+        "{formula}: {results:?}"
+    );
+    results[0].clone()
+}
+
+#[test]
+fn a_blank_cell_is_not_false_zero_or_empty_text() {
+    for function in [
+        "VLOOKUP({},A1:B7,2,FALSE)",
+        "MATCH({},A1:A7,0)",
+        "XMATCH({},A1:A7)",
+        "XLOOKUP({},A1:A7,B1:B7)",
+        "XLOOKUP({},A1:A7,B1:B7,,0,-1)",
+    ] {
+        for (value, found) in [("FALSE", "3"), ("0", "4"), ("\"\"", "#N/A")] {
+            let formula = format!("={}", function.replace("{}", value));
+            assert_eq!(exact_lookup(&formula), found, "{formula}");
+        }
+    }
+}
+
+// Excel's XLOOKUP finds a blank cell for a blank lookup value, while MATCH does not
+// (XLOOKUP.xlsx and MATCH.xlsx in the ironcalc tests); VLOOKUP follows MATCH.
+#[test]
+fn only_xlookup_finds_a_blank_for_a_blank_value() {
+    assert_eq!(exact_lookup("=XLOOKUP(Y1,A1:A7,B1:B7)"), "2");
+    assert_eq!(exact_lookup("=XLOOKUP(Y1,A1:A7,B1:B7,,0,-1)"), "2");
+    assert_eq!(exact_lookup("=MATCH(Y1,A1:A7,0)"), "#N/A");
+    assert_eq!(exact_lookup("=VLOOKUP(Y1,A1:B7,2,FALSE)"), "#N/A");
+}
+
+#[test]
+fn every_exact_lookup_folds_case_the_same_way() {
+    for function in [
+        "VLOOKUP({},A1:B7,2,FALSE)",
+        "MATCH({},A1:A7,0)",
+        "XMATCH({},A1:A7)",
+        "XLOOKUP({},A1:A7,B1:B7)",
+    ] {
+        for (value, found) in [("\"strasse\"", "5"), ("\"ß\"", "7"), ("\"SS\"", "#N/A")] {
+            let formula = format!("={}", function.replace("{}", value));
+            assert_eq!(exact_lookup(&formula), found, "{formula}");
+        }
+    }
+}
+
+#[test]
+fn every_exact_lookup_rounds_numbers_to_15_digits() {
+    for function in [
+        "VLOOKUP({},A1:B7,2,FALSE)",
+        "MATCH({},A1:A7,0)",
+        "XMATCH({},A1:A7)",
+        "XLOOKUP({},A1:A7,B1:B7)",
+    ] {
+        for (value, found) in [
+            ("1234567890.12345+0.000001", "6"),
+            ("1E-17", "#N/A"),
+            ("\"0\"", "#N/A"),
+        ] {
+            let formula = format!("={}", function.replace("{}", value));
+            assert_eq!(exact_lookup(&formula), found, "{formula}");
+        }
+    }
 }
 
 fn user_model() -> UserModel<'static> {
