@@ -14,6 +14,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows and their formulas ([#624](https://github.com/EmilioGiordano/Zenkai/issues/624)).
 ### Fixed
 
+- Undoing an insert of several column or row areas selects the original areas again ([#523](https://github.com/EmilioGiordano/Zenkai/issues/523)).
 - Saving after an edit that unlinks an Excel table, such as renaming one of its headers, no
   longer leaves another sheet naming that table, which Excel had to repair: those formulas are
   written as the ranges they read ([#611](https://github.com/EmilioGiordano/Zenkai/issues/611)).

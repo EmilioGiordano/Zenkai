@@ -142,6 +142,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
         }
+        self.inserted_lines = None;
         self.flush_edits(document, cx);
         true
     }

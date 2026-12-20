@@ -442,6 +442,8 @@ pub struct Workspace {
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
     lines_inserting: Option<line_edit::LinesInserting>,
+    inserted_lines: Option<line_edit::InsertedLines>,
+    undoing_insert: Option<line_edit::UndoingInsert>,
     fill_status: fill_handle::FillStatus,
     fill_series: fill_series::Session,
     fill_series_requests: u64,
@@ -740,6 +742,8 @@ impl Workspace {
             goal_seek_requests: 0,
             fill_run: None,
             lines_inserting: None,
+            inserted_lines: None,
+            undoing_insert: None,
             fill_status: fill_handle::FillStatus::default(),
             fill_series: fill_series::Session::default(),
             fill_series_requests: 0,
@@ -1546,6 +1550,7 @@ impl Workspace {
         if self.goal_seek_previews(id) {
             return false;
         }
+        self.inserted_lines = None;
         let shown = self.documents.active_id() == Some(id);
         let Some(document) = self.documents.get_mut(id) else {
             return false;
@@ -1696,6 +1701,7 @@ impl Workspace {
                 this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
                 this.finish_lines_inserting(id, cx);
+                this.finish_insert_undo(id, cx);
                 this.finish_condfmt(id, cx);
                 this.finish_find_replace(id, cx);
                 this.finish_fill_series(id, cx);
