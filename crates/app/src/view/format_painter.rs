@@ -172,12 +172,26 @@ impl Workspace {
             .active()
             .map(|document| (document.id, document.edit_mark()));
         let edit_slot = slot.clone();
+        let undoing_insert = if redo {
+            None
+        } else {
+            self.prepare_undoing_insert(cx)
+        };
+        let undone = undoing_insert
+            .as_ref()
+            .map(|undoing| std::sync::Arc::clone(&undoing.undone));
         let queued = self.edit_keeping_format_painter(window, cx, move |wb| {
             if redo { wb.redo() } else { wb.undo() }?;
+            if let Some(undone) = undone {
+                undone.store(true, std::sync::atomic::Ordering::Release);
+            }
             edit_slot.fill(wb.take_transient_undo_step());
             Ok(())
         });
         if queued {
+            if undoing_insert.is_some() {
+                self.undoing_insert = undoing_insert;
+            }
             self.undo_transient = mark.map(|(id, mark)| (id, mark, slot));
         }
     }
