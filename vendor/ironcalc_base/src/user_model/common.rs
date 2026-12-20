@@ -11,7 +11,10 @@ use crate::{
         LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MAX_ROW_HEIGHT, MIN_FONT_SIZE, ROW_HEIGHT_FACTOR,
     },
     expressions::{
-        parser::{structured_reference::has_structured_reference, CompletionContext},
+        parser::{
+            structured_reference::{names_table, TableMoves},
+            CompletionContext,
+        },
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
@@ -991,11 +994,23 @@ impl<'a> UserModel<'a> {
     /// * [Model::delete_sheet]
     pub fn delete_sheet(&mut self, sheet: u32) -> Result<(), String> {
         let worksheet = self.model.workbook.worksheet(sheet)?;
-
-        self.push_diff_list(vec![Diff::DeleteSheet {
+        // Formulas naming a table of the sheet read #REF! once it is gone, and a row or
+        // column edit then writes them so; undo gives them back as they were.
+        let tables = self.model.parser_tables();
+        let restored = self.formulas_naming_tables(
+            &|name| {
+                tables
+                    .get(name)
+                    .is_some_and(|table| table.sheet_name == worksheet.name)
+            },
+            None,
+        );
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteSheet {
             sheet,
             old_data: Box::new(worksheet.clone()),
-        }]);
+        });
+        self.push_diff_list(diff_list);
 
         let sheet_count = self.model.workbook.worksheets.len() as u32;
         // If we are deleting the last sheet we need to change the selected sheet
@@ -1125,14 +1140,24 @@ impl<'a> UserModel<'a> {
     // The step that gives back, on undo, every formula holding a structured reference as it
     // is now, before a row or column edit rewrites some of them as ranges.
     fn structured_formulas(&self) -> Result<Option<Diff>, String> {
+        Ok(self.formulas_naming_tables(&|_| true, self.model.table_moves.clone()))
+    }
+
+    // As `structured_formulas`, for the formulas naming a table `names` accepts. Redo hands
+    // `table_moves` to the edit the step precedes.
+    fn formulas_naming_tables(
+        &self,
+        names: &dyn Fn(&str) -> bool,
+        table_moves: Option<TableMoves>,
+    ) -> Option<Diff> {
         if self.model.workbook.tables.is_empty() {
-            return Ok(None);
+            return None;
         }
         let mut formulas = Vec::new();
         for (index, worksheet) in self.model.workbook.worksheets.iter().enumerate() {
             let structured: Vec<bool> = self.model.parsed_formulas[index]
                 .iter()
-                .map(|(node, _)| has_structured_reference(node))
+                .map(|(node, _)| names_table(node, names))
                 .collect();
             if !structured.contains(&true) {
                 continue;
@@ -1146,26 +1171,33 @@ impl<'a> UserModel<'a> {
                 if !holds_one {
                     continue;
                 }
-                if let Some(formula) = self.model.get_cell_formula(sheet, row, column)? {
+                let stored = cell
+                    .get_formula()
+                    .and_then(|f| worksheet.shared_formulas.get(f as usize));
+                if let Some(formula) = stored {
                     formulas.push(KeptFormula {
                         sheet,
                         row,
                         column,
-                        formula,
+                        formula: formula.clone(),
                     });
                 }
             }
         }
-        Ok((!formulas.is_empty()).then_some(Diff::RestoreFormulas { formulas }))
+        (!formulas.is_empty()).then_some(Diff::RestoreFormulas {
+            formulas,
+            table_moves,
+        })
     }
 
-    // Writes each kept formula back into its cell, which keeps its style and kind.
+    // Writes each kept formula back into its cell, which keeps its style and kind. It is
+    // stored as it was, not read again: a table the edit dropped may only come back to the
+    // parser once the whole step is undone.
     pub(crate) fn restore_formulas(&mut self, formulas: &[KeptFormula]) -> Result<(), String> {
         for kept in formulas {
-            let body = kept.formula.strip_prefix('=').unwrap_or(&kept.formula);
-            let (index, _) = self
+            let index = self
                 .model
-                .store_formula(kept.sheet, kept.row, kept.column, body)?;
+                .store_internal_formula(kept.sheet, &kept.formula)?;
             if let Some(cell) = self
                 .model
                 .workbook
@@ -3141,10 +3173,47 @@ impl<'a> UserModel<'a> {
         self.model.set_timezone(timezone)
     }
 
+    /// Hands the next row or column insert or delete the tables it carries along. Redo of that
+    /// edit carries them again.
+    ///
+    /// See also:
+    /// * [Model::carry_tables]
+    pub fn carry_tables(&mut self, table_moves: TableMoves) {
+        self.model.carry_tables(table_moves);
+    }
+
     /// Replaces the table definitions the formula parser resolves structured references against
-    /// without changing `workbook.tables`.
+    /// without changing `workbook.tables`, parses again the formulas that may read them
+    /// otherwise, and evaluates what depends on those, unless evaluation is paused.
+    ///
+    /// See also:
+    /// * [Model::set_parser_tables]
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
-        self.model.set_parser_tables(tables);
+        let reparsed = self.model.set_parser_tables(tables);
+        self.evaluate_reparsed(&reparsed);
+    }
+
+    /// As [UserModel::set_parser_tables], first writing the formulas that name a table
+    /// `tables` drops as the ranges they read.
+    ///
+    /// See also:
+    /// * [Model::set_parser_tables_keeping_dropped_reads]
+    pub fn set_parser_tables_keeping_dropped_reads(&mut self, tables: HashMap<String, Table>) {
+        let reparsed = self.model.set_parser_tables_keeping_dropped_reads(tables);
+        self.evaluate_reparsed(&reparsed);
+    }
+
+    // Only the cells holding the formulas parsed again changed; a pending evaluation of the
+    // whole workbook covers them already.
+    fn evaluate_reparsed(&mut self, reparsed: &[(u32, Vec<i32>)]) {
+        if reparsed.is_empty() {
+            return;
+        }
+        if !matches!(self.pending_recalculation, PendingRecalculation::Workbook) {
+            let cells = self.model.cells_with_formulas(reparsed);
+            self.pending_recalculation.add_cells(cells);
+        }
+        self.evaluate_if_not_paused();
     }
 
     /// Sets the locale for the model

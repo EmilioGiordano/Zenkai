@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
 use zenkai_types::{LineOp, Range};
 use zenkai_xlsx_reader::SheetTablePart;
@@ -9,7 +10,8 @@ use zenkai_xlsx_reader::SheetTablePart;
 use crate::table_headers::header_matches_at;
 use crate::table_range::{mark_range_conflicts, shift_table_range};
 use crate::table_xml::{
-    ParsedTable, parse_table, rewrite_table_other_sheet, rewrite_table_same_sheet,
+    ParsedTable, format_table_range, parse_table, rewrite_table_other_sheet,
+    rewrite_table_same_sheet,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +117,27 @@ pub(crate) fn build_sheet_tables(
         });
     }
     SheetTables::Tracked(ordered)
+}
+
+// The tables of the edited sheet that `op` moves or resizes, with the range each covers
+// after it, known before the edit runs. A table the checks after the edit drop is still in:
+// formulas naming it are then written as the ranges it covered there. A column inserted or
+// deleted inside a table is left out, as the table's columns would no longer match it.
+pub(crate) fn table_moves(state: &SheetTables, op: LineOp) -> TableMoves {
+    let mut moves = TableMoves::default();
+    let SheetTables::Tracked(tables) = state else {
+        return moves;
+    };
+    for table in tables {
+        if let Some(range) =
+            shift_table_range(table.range, table.header_rows, table.totals_rows, op)
+            && range != table.range
+            && range.cols() == table.range.cols()
+        {
+            moves.insert(&table.name, format_table_range(range));
+        }
+    }
+    moves
 }
 
 pub(crate) fn move_same_sheet(

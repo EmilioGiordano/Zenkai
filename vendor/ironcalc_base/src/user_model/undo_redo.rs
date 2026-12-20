@@ -668,7 +668,7 @@ impl<'a> UserModel<'a> {
                         .move_rows_action(*sheet, *row + *delta, *row_count, -*delta)?;
                     needs_evaluation = true;
                 }
-                Diff::RestoreFormulas { formulas } => {
+                Diff::RestoreFormulas { formulas, .. } => {
                     needs_evaluation = true;
                     self.restore_formulas(formulas)?;
                 }
@@ -1274,7 +1274,9 @@ impl<'a> UserModel<'a> {
                         .move_rows_action(*sheet, *row, *row_count, *delta)?;
                     needs_evaluation = true;
                 }
-                Diff::RestoreFormulas { .. } => {}
+                Diff::RestoreFormulas { table_moves, .. } => {
+                    self.model.table_moves = table_moves.clone();
+                }
                 Diff::SetLocale {
                     old_value: _,
                     new_value,

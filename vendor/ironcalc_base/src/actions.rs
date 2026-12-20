@@ -4,8 +4,9 @@ use crate::cf_types::{CfRule, Cfvo};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::cut_paste::cf_sqref_anchor;
 use crate::expressions::parser::stringify::{
-    to_localized_string, to_string_displaced, DisplaceData,
+    to_localized_string, to_string_displaced, to_string_displaced_carrying, DisplaceData,
 };
+use crate::expressions::parser::structured_reference::TableMoves;
 use crate::expressions::parser::Parser as ExprParser;
 use crate::expressions::types::CellReferenceRC;
 use crate::expressions::utils;
@@ -296,6 +297,7 @@ impl<'a> Model<'a> {
         row: i32,
         column: i32,
         displace_data: &DisplaceData,
+        table_moves: Option<&TableMoves>,
     ) -> Result<(), String> {
         let existing = self.workbook.worksheet(sheet)?.cell(row, column);
         let cached = existing.is_some_and(Cell::is_cached_value);
@@ -311,13 +313,23 @@ impl<'a> Model<'a> {
             // one is written back through the (localized) parser, and comparing
             // against an English rendering would flag every formula as changed.
             let formula = to_localized_string(node, &cell_reference, self.locale, self.language);
-            let formula_displaced = to_string_displaced(
-                node,
-                &cell_reference,
-                displace_data,
-                self.locale,
-                self.language,
-            );
+            let formula_displaced = match table_moves {
+                Some(tables) => to_string_displaced_carrying(
+                    node,
+                    &cell_reference,
+                    displace_data,
+                    tables,
+                    self.locale,
+                    self.language,
+                ),
+                None => to_string_displaced(
+                    node,
+                    &cell_reference,
+                    displace_data,
+                    self.locale,
+                    self.language,
+                ),
+            };
             if formula != formula_displaced && cached {
                 // A cached value cannot be computed again, so only the formula changes: the
                 // cell keeps its value and, for an array, its kind and range.
@@ -444,12 +456,39 @@ impl<'a> Model<'a> {
     /// # Arguments
     ///
     /// * `displace_data` - A reference to `DisplaceData` describing the displacement's direction and magnitude.
-    fn displace_cells(&mut self, displace_data: &DisplaceData) -> Result<(), String> {
+    /// * `table_moves` - The tables the edit carries along, whose structured references keep
+    ///   their text. The parser reads them at their new ranges afterwards.
+    fn displace_cells(
+        &mut self,
+        displace_data: &DisplaceData,
+        table_moves: Option<&TableMoves>,
+    ) -> Result<(), String> {
         let cells = self.get_all_cells();
         for cell in cells {
-            self.shift_cell_formula(cell.index, cell.row, cell.column, displace_data)?;
+            self.shift_cell_formula(
+                cell.index,
+                cell.row,
+                cell.column,
+                displace_data,
+                table_moves,
+            )?;
+        }
+        if let Some(table_moves) = table_moves {
+            self.move_parser_tables(table_moves);
         }
         Ok(())
+    }
+
+    // Points the parser at the ranges the edit carried the tables to, parsing again the
+    // formulas that name them. The edit evaluates the workbook afterwards.
+    fn move_parser_tables(&mut self, table_moves: &TableMoves) {
+        let mut tables = self.parser.tables().clone();
+        for table in tables.values_mut() {
+            if let Some(reference) = table_moves.reference(&table.name) {
+                table.reference = reference.clone();
+            }
+        }
+        self.set_parser_tables(tables);
     }
 
     /// Updates the `range` field and formula fields of every CF rule on `sheet` according to `displace_data`.
@@ -712,6 +751,7 @@ impl<'a> Model<'a> {
         column: i32,
         column_count: i32,
     ) -> Result<(), String> {
+        let table_moves = self.table_moves.take();
         if column_count <= 0 {
             return Err("Cannot add a negative number of cells :)".to_string());
         }
@@ -746,7 +786,7 @@ impl<'a> Model<'a> {
             column,
             delta: column_count,
         };
-        self.displace_cells(&disp)?;
+        self.displace_cells(&disp, table_moves.as_ref())?;
         self.displace_cf_ranges(sheet, &disp);
 
         // In the list of columns:
@@ -792,6 +832,7 @@ impl<'a> Model<'a> {
         column: i32,
         column_count: i32,
     ) -> Result<(), String> {
+        let table_moves = self.table_moves.take();
         if column_count <= 0 {
             return Err("Please use insert columns instead".to_string());
         }
@@ -845,7 +886,7 @@ impl<'a> Model<'a> {
             column,
             delta: -column_count,
         };
-        self.displace_cells(&disp)?;
+        self.displace_cells(&disp, table_moves.as_ref())?;
         self.displace_cf_ranges(sheet, &disp);
         let worksheet = &mut self.workbook.worksheet_mut(sheet)?;
 
@@ -1025,6 +1066,7 @@ impl<'a> Model<'a> {
     /// * `row` - The index at which the new rows should be inserted.
     /// * `row_count` - The number of rows to insert.
     pub fn insert_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
+        let table_moves = self.table_moves.take();
         if row_count <= 0 {
             return Err("Cannot add a negative number of cells :)".to_string());
         }
@@ -1085,7 +1127,7 @@ impl<'a> Model<'a> {
             row,
             delta: row_count,
         };
-        self.displace_cells(&disp)?;
+        self.displace_cells(&disp, table_moves.as_ref())?;
         self.displace_cf_ranges(sheet, &disp);
 
         Ok(())
@@ -1099,6 +1141,7 @@ impl<'a> Model<'a> {
     /// * `row` - The index of the first row to delete.
     /// * `row_count` - The number of rows to delete.
     pub fn delete_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
+        let table_moves = self.table_moves.take();
         if row_count <= 0 {
             return Err("Please use insert rows instead".to_string());
         }
@@ -1164,7 +1207,7 @@ impl<'a> Model<'a> {
             row,
             delta: -row_count,
         };
-        self.displace_cells(&disp)?;
+        self.displace_cells(&disp, table_moves.as_ref())?;
         self.displace_cf_ranges(sheet, &disp);
         Ok(())
     }
@@ -1295,7 +1338,7 @@ impl<'a> Model<'a> {
             column,
             delta,
         };
-        self.displace_cells(&disp)?;
+        self.displace_cells(&disp, None)?;
         self.displace_cf_ranges(sheet, &disp);
         Ok(())
     }
@@ -1418,7 +1461,7 @@ impl<'a> Model<'a> {
         new_rows.sort_by_key(|r| r.r);
         worksheet.rows = new_rows;
         let disp = DisplaceData::RowMove { sheet, row, delta };
-        self.displace_cells(&disp)?;
+        self.displace_cells(&disp, None)?;
         self.displace_cf_ranges(sheet, &disp);
         Ok(())
     }

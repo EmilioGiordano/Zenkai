@@ -848,16 +848,12 @@ fn calculated_column_formula_stays_anchored_at_first_data_row_and_drops_when_amb
     assert!(!sheet_xml.contains("<tableParts"), "{sheet_xml}");
 }
 
-#[test]
-fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_undo() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("delete_sheet.xlsx");
+// Sheet2 holds the table Sales over B2:D6, whose Price column sums to 60.
+fn open_sales_on_second_sheet(path: &Path) -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
     book.add_sheet().unwrap();
-    let s1 = SheetId(0);
-    let s2 = SheetId(1);
     book.set_inputs(
-        s2,
+        SheetId(1),
         pos("B2"),
         &[
             vec!["Item".to_string(), "Price".to_string(), "Total".to_string()],
@@ -870,7 +866,7 @@ fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_un
     .unwrap();
     let table_xml = sample_table_xml(1, "Sales", "B2:D6", "B2:D5", "B3:D5", "C3:C5");
     write_book_with_tables(
-        &path,
+        path,
         &book,
         &[ExtraSheetParts {
             sheet_index: 1,
@@ -883,8 +879,16 @@ fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_un
             drawing_rel: None,
         }],
     );
+    open_xlsx(path).unwrap().workbook
+}
 
-    let mut book = open_xlsx(&path).unwrap().workbook;
+#[test]
+fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_sheet.xlsx");
+    let s1 = SheetId(0);
+    let s2 = SheetId(1);
+    let mut book = open_sales_on_second_sheet(&path);
     let orig_s2_id = book.sheet_key(s2).unwrap();
     book.set_input(s1, pos("A1"), "=SUM(Sales[Price])").unwrap();
     assert_eq!(book.cell(s1, pos("A1")).number, Some(60.0));
@@ -916,4 +920,325 @@ fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_un
     book.redo().unwrap();
     book.set_input(s1, pos("A5"), "=SUM(Sales[Price])").unwrap();
     assert_eq!(book.cell(s1, pos("A5")).kind, ValueKind::Error);
+}
+
+// Deliberate: as in Excel, deleting the sheet of a table turns the formulas naming it into
+// #REF!, also in the file; undo gives them back.
+#[test]
+fn deleting_the_sheet_of_a_table_makes_references_to_it_ref_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_sheet.xlsx");
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let mut book = open_sales_on_second_sheet(&path);
+    book.set_input(s1, pos("A1"), "=SUM(Sales[Price])").unwrap();
+
+    book.delete_sheet(s2).unwrap();
+    assert_eq!(book.input(s1, pos("A1")), "=SUM(#REF!)");
+    assert_eq!(book.cell(s1, pos("A1")).text, "#REF!");
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let sheet_xml = read_zip_text(&saved, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(sheet_xml.contains("<f>SUM(#REF!)</f>"), "{sheet_xml}");
+
+    book.undo().unwrap();
+    assert_eq!(book.input(s1, pos("A1")), "=SUM(Sales[Price])");
+    assert_eq!(book.cell(s1, pos("A1")).number, Some(60.0));
+}
+
+// A column inserted inside the table drops it. A formula that still named the table keeps
+// reading the same cells, written as their range, and undo gives back the structured text.
+#[test]
+fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drop.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    let assert_reads = |book: &Workbook, expected: [(&str, &str, f64); 2]| {
+        for (cell, formula, value) in expected {
+            assert_eq!(book.input(sheet, pos(cell)), formula, "{cell}");
+            assert_eq!(book.cell(sheet, pos(cell)).number, Some(value), "{cell}");
+        }
+    };
+    let named = [
+        ("A1", "=COUNTA(Sales[Item])", 3.0),
+        ("A2", "=SUM(Sales[Price])", 60.0),
+    ];
+    let dropped = [
+        ("A1", "=COUNTA($B$3:$B$5)", 3.0),
+        ("A2", "=SUM($D$3:$D$5)", 60.0),
+    ];
+    for (cell, formula, _) in named {
+        book.set_input(sheet, pos(cell), formula).unwrap();
+    }
+    assert_reads(&book, named);
+
+    book.insert_columns(sheet, ColIdx::new(2).unwrap(), 1)
+        .unwrap();
+    assert_reads(&book, dropped);
+    book.undo().unwrap();
+    assert_reads(&book, named);
+    book.redo().unwrap();
+    assert_reads(&book, dropped);
+}
+
+// A transposed [#This Row] is pasted as the range it reads, which is where the table is now.
+#[test]
+fn a_transposed_this_row_reference_reads_the_table_where_a_move_left_it() {
+    use crate::paste_special::{Blanks, Orientation, PasteContent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moved.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    // Sales moves to C2:E6, so the Price of row 3 is D3.
+    book.insert_columns(sheet, ColIdx::new(0).unwrap(), 1)
+        .unwrap();
+    let transposed = |book: &mut Workbook, formula: &str| {
+        book.set_input(sheet, pos("G3"), formula).unwrap();
+        let copied = book.copy(sheet, Range::single(pos("G3"))).unwrap();
+        book.paste_special(
+            sheet,
+            Range::single(pos("G8")),
+            &copied,
+            PasteContent::All,
+            Orientation::Transposed,
+            Blanks::Paste,
+        )
+        .unwrap();
+        book.input(sheet, pos("G8"))
+    };
+    let named = transposed(&mut book, "=Sales[[#This Row],[Price]]*2");
+    let plain = transposed(&mut book, "=$D3*2");
+    assert_eq!(named, plain);
+}
+
+// A row inserted above the totals row grows the table, and a formula naming its column
+// reads the new row, as in Excel. The edit and its undo each evaluate the workbook once:
+// the table that moved only sends the formulas naming it back to evaluation.
+#[test]
+fn a_row_edit_that_grows_a_table_evaluates_the_workbook_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grow.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    book.set_input(sheet, pos("A1"), "=SUM(Sales[Price])")
+        .unwrap();
+    let full_evaluations = |book: &Workbook| book.model.get_model().full_evaluations();
+
+    let before = full_evaluations(&book);
+    book.insert_rows(sheet, RowIdx::new(5).unwrap(), 1).unwrap();
+    assert_eq!(full_evaluations(&book), before + 1);
+    assert_eq!(book.input(sheet, pos("A1")), "=SUM(Sales[Price])");
+    book.set_input(sheet, pos("C6"), "5").unwrap();
+    assert_eq!(book.cell(sheet, pos("A1")).number, Some(65.0));
+
+    book.undo().unwrap();
+    let before = full_evaluations(&book);
+    book.undo().unwrap();
+    assert_eq!(full_evaluations(&book), before + 1);
+    assert_eq!(book.cell(sheet, pos("A1")).number, Some(60.0));
+}
+
+// Deliberate: as in Excel, a formula naming a table of a deleted sheet reads #REF!, and a
+// row edit after the delete writes it so; undoing both gives back the table's name.
+#[test]
+fn undoing_a_row_edit_and_a_sheet_delete_gives_back_a_formula_naming_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_then_insert.xlsx");
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let mut book = open_sales_on_second_sheet(&path);
+    book.set_input(s1, pos("A5"), "1").unwrap();
+    book.set_input(s1, pos("B1"), "=SUM(Sales[Price])+A5")
+        .unwrap();
+
+    book.delete_sheet(s2).unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(#REF!)+A5");
+    book.insert_rows(s1, RowIdx::new(3).unwrap(), 1).unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(#REF!)+A6");
+
+    book.undo().unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(#REF!)+A5");
+    book.undo().unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(Sales[Price])+A5");
+    assert_eq!(book.cell(s1, pos("B1")).number, Some(61.0));
+}
+
+// Excel keeps a structured reference as written when a row edit grows the table, also from a
+// row inserted at its first data row, which a range written out instead would leave out.
+#[test]
+fn a_row_inserted_at_the_first_data_row_keeps_the_references_to_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first_row.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    let named = [
+        ("F1", "=SUM(Sales[Price])"),
+        ("H1", "=COUNTA(Sales[#All])"),
+        ("I1", "=COUNTA(Sales[#Data])"),
+        ("J1", "=SUM(Sales[#Totals])"),
+    ];
+    for (cell, formula) in named {
+        book.set_input(sheet, pos(cell), formula).unwrap();
+    }
+    let assert_reads = |book: &Workbook, values: [f64; 4]| {
+        for ((cell, formula), value) in named.into_iter().zip(values) {
+            assert_eq!(book.input(sheet, pos(cell)), formula, "{cell}");
+            assert_eq!(book.cell(sheet, pos(cell)).number, Some(value), "{cell}");
+        }
+    };
+    let before = [60.0, 15.0, 9.0, 180.0];
+    // The totals row holds `=SUM(C3:C5)`, a plain range that does not grow.
+    let filled = [65.0, 16.0, 10.0, 180.0];
+    assert_reads(&book, before);
+    let full_evaluations = |book: &Workbook| book.model.get_model().full_evaluations();
+
+    let evaluated = full_evaluations(&book);
+    book.insert_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
+    assert_eq!(full_evaluations(&book), evaluated + 1);
+    assert_reads(&book, before);
+    book.set_input(sheet, pos("C3"), "5").unwrap();
+    assert_reads(&book, filled);
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let sheet_xml = read_zip_text(&saved, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(
+        sheet_xml.contains("<f>SUM(Sales[Price])</f>"),
+        "{sheet_xml}"
+    );
+    let table_xml = read_zip_text(&saved, "xl/tables/table1.xml").unwrap();
+    assert!(table_xml.contains(r#"ref="B2:D7""#), "{table_xml}");
+
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_reads(&book, before);
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_reads(&book, filled);
+}
+
+#[test]
+fn row_and_column_edits_that_move_a_table_keep_the_references_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moves.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    book.set_input(sheet, pos("F1"), "=SUM(Sales[Price])+G1")
+        .unwrap();
+    let assert_reads = |book: &Workbook, cell: &str, formula: &str, value: f64| {
+        assert_eq!(book.input(sheet, pos(cell)), formula, "{cell}");
+        assert_eq!(book.cell(sheet, pos(cell)).number, Some(value), "{cell}");
+    };
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 62.0);
+
+    // Row 4, the middle data row with Price 20, goes.
+    book.delete_rows(sheet, RowIdx::new(3).unwrap(), 1).unwrap();
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 42.0);
+    book.insert_columns(sheet, ColIdx::new(0).unwrap(), 1)
+        .unwrap();
+    assert_reads(&book, "G1", "=SUM(Sales[Price])+H1", 42.0);
+    book.delete_columns(sheet, ColIdx::new(0).unwrap(), 1)
+        .unwrap();
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 42.0);
+
+    book.undo().unwrap();
+    assert_reads(&book, "G1", "=SUM(Sales[Price])+H1", 42.0);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 62.0);
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_reads(&book, "G1", "=SUM(Sales[Price])+H1", 42.0);
+}
+
+// A table the edit moves but a check after it drops, here for a header that no longer
+// matches, leaves its formulas the range it covered where the edit took it.
+#[test]
+fn a_table_dropped_after_a_row_edit_leaves_the_range_it_grew_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dropped_after.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    book.set_input(sheet, pos("F1"), "=SUM(Sales[Price])")
+        .unwrap();
+
+    book.insert_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
+    assert_eq!(book.input(sheet, pos("F1")), "=SUM($C$3:$C$6)");
+    assert_eq!(book.cell(sheet, pos("F1")).number, Some(60.0));
+    book.undo().unwrap();
+    assert_eq!(book.input(sheet, pos("F1")), "=SUM(Sales[Price])");
+    assert_eq!(book.cell(sheet, pos("F1")).number, Some(60.0));
+    book.redo().unwrap();
+    assert_eq!(book.input(sheet, pos("F1")), "=SUM($C$3:$C$6)");
+    assert_eq!(book.cell(sheet, pos("F1")).number, Some(60.0));
+}
+
+fn parser_reference(book: &Workbook, table: &str) -> Option<String> {
+    book.model
+        .get_model()
+        .parser_tables()
+        .values()
+        .find(|known| known.name == table)
+        .map(|known| known.reference.clone())
+}
+
+// An insert refused after it was handed the tables it would move leaves no move behind for
+// the next edit, which moves no table.
+#[test]
+fn a_refused_row_insert_leaves_the_tables_and_formulas_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refused.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let other = book.add_sheet().unwrap();
+    assert_eq!(other, s2);
+    book.set_input(s1, pos("F1"), "=SUM(Sales[Price])").unwrap();
+    book.set_input(s2, pos("A3"), "=SUM(Sales[Price])+A1")
+        .unwrap();
+    // A CSE array over H3:H5 that an insert at row 4 would split.
+    book.model
+        .set_user_array_formula(0, 3, 8, 1, 3, "=ROW()")
+        .unwrap();
+
+    assert!(book.insert_rows(s1, RowIdx::new(3).unwrap(), 1).is_err());
+    book.insert_rows(s2, RowIdx::new(1).unwrap(), 1).unwrap();
+    assert_eq!(book.input(s1, pos("F1")), "=SUM(Sales[Price])");
+    assert_eq!(book.cell(s1, pos("F1")).number, Some(60.0));
+    assert_eq!(book.input(s2, pos("A4")), "=SUM(Sales[Price])+A1");
+    assert_eq!(book.cell(s2, pos("A4")).number, Some(60.0));
+    assert_eq!(parser_reference(&book, "Sales").as_deref(), Some("B2:D6"));
+}
+
+// A formula on another sheet names the table the same way through the edit that moves it.
+#[test]
+fn a_formula_on_another_sheet_keeps_naming_a_table_a_row_edit_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other_sheet.xlsx");
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let mut book = open_sales_on_second_sheet(&path);
+    book.set_input(s1, pos("A1"), "=SUM(Sales[Price])").unwrap();
+    let assert_reads = |book: &Workbook, value: f64, reference: &str| {
+        assert_eq!(book.input(s1, pos("A1")), "=SUM(Sales[Price])");
+        assert_eq!(book.cell(s1, pos("A1")).number, Some(value));
+        assert_eq!(parser_reference(book, "Sales").as_deref(), Some(reference));
+    };
+    assert_reads(&book, 60.0, "B2:D6");
+
+    // Row 3 is the first data row of Sales.
+    book.insert_rows(s2, RowIdx::new(2).unwrap(), 1).unwrap();
+    book.set_input(s2, pos("C3"), "5").unwrap();
+    assert_reads(&book, 65.0, "B2:D7");
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_reads(&book, 60.0, "B2:D6");
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_reads(&book, 65.0, "B2:D7");
 }

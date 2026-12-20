@@ -20,7 +20,9 @@ use crate::{
             stringify::{
                 rename_defined_name_in_node, to_english_string, to_localized_string, to_rc_format,
             },
-            structured_reference::forget_structured_references,
+            structured_reference::{
+                forget_structured_references, has_structured_reference, may_read_tables, TableMoves,
+            },
             ArrayNode, CompletionContext, NamedVariable, Node, Parser,
         },
         token::{get_error_by_name, Error, OpProduct, OpSum, OpUnary},
@@ -264,6 +266,8 @@ pub struct Model<'a> {
     pub(crate) result_text: ResultText,
     /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
     pub(crate) unknown_functions: Vec<String>,
+    /// The tables the next row or column insert or delete carries along, taken by that edit.
+    pub(crate) table_moves: Option<TableMoves>,
 }
 
 // FIXME: Maybe this should be the same as CellReference
@@ -1916,6 +1920,7 @@ impl<'a> Model<'a> {
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            table_moves: None,
         };
 
         model.parse_formulas();
@@ -3001,6 +3006,41 @@ impl<'a> Model<'a> {
         let static_result = run_static_analysis_on_node(&parsed_formula);
         let s = to_rc_format(&parsed_formula);
         Ok((parsed_formula, static_result, s))
+    }
+
+    /// Stores `formula`, already in the internal R1C1 form, as a shared formula of `sheet`
+    /// unless the sheet holds it already, and returns its index. Unlike
+    /// [Model::store_formula] the text is kept as given, not written again from what the
+    /// parser reads in it.
+    pub(crate) fn store_internal_formula(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+    ) -> Result<i32, String> {
+        let worksheet = self.workbook.worksheet(sheet)?;
+        if let Some(index) = worksheet
+            .shared_formulas
+            .iter()
+            .position(|stored| stored == formula)
+        {
+            return Ok(index as i32);
+        }
+        let cell_reference = CellReferenceRC {
+            sheet: worksheet.get_name(),
+            row: 1,
+            column: 1,
+        };
+        let locale = self.locale;
+        let language = self.language;
+        self.parser.set_locale(get_default_locale());
+        self.parser.set_language(get_default_language());
+        self.parser.set_lexer_mode(LexerMode::R1C1);
+        let parsed_formula = self.parser.parse(formula, &cell_reference);
+        self.parser.set_lexer_mode(LexerMode::A1);
+        self.parser.set_locale(locale);
+        self.parser.set_language(language);
+        let static_result = run_static_analysis_on_node(&parsed_formula);
+        self.push_shared_formula(sheet, formula.to_string(), parsed_formula, static_result)
     }
 
     fn push_shared_formula(
@@ -4420,9 +4460,209 @@ impl<'a> Model<'a> {
     }
 
     /// Replaces the table definitions the formula parser resolves structured references against
-    /// without changing `self.workbook.tables`.
-    pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+    /// without changing `self.workbook.tables`. Formulas store a structured reference as its
+    /// text, so the shared formulas whose reading may change with the tables that changed are
+    /// parsed again, and defined names too when one holds a LAMBDA. Returns those shared
+    /// formulas, `(sheet, indices)`: the cells holding them must be evaluated again, which
+    /// is left to the caller.
+    pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) -> Vec<(u32, Vec<i32>)> {
+        let old = self.parser.tables();
+        if old == &tables {
+            return Vec::new();
+        }
+        // Every definition that left, came or differs, from before and after.
+        let changed: Vec<&Table> = old
+            .iter()
+            .filter(|(name, table)| tables.get(*name) != Some(*table))
+            .chain(
+                tables
+                    .iter()
+                    .filter(|(name, table)| old.get(*name) != Some(*table)),
+            )
+            .map(|(_, table)| table)
+            .collect();
+        let sheets = self.workbook.get_worksheet_names();
+        let sheets_gone = changed
+            .iter()
+            .any(|table| !sheets.contains(&table.sheet_name));
+        let changed: Vec<String> = changed
+            .iter()
+            .map(|table| table.name.to_lowercase())
+            .collect();
         self.parser.set_tables(tables);
+
+        let is_changed = |name: &str| {
+            let name = name.to_lowercase();
+            changed.iter().any(|table| *table == name)
+        };
+        let locale = self.locale;
+        let language = self.language;
+        self.parser.set_locale(get_default_locale());
+        self.parser.set_language(get_default_language());
+        self.parser.set_lexer_mode(LexerMode::R1C1);
+        let mut reparsed = Vec::new();
+        for (sheet, worksheet) in self.workbook.worksheets.iter().enumerate() {
+            let Some(parsed) = self.parsed_formulas.get_mut(sheet) else {
+                continue;
+            };
+            let indices: Vec<usize> = parsed
+                .iter()
+                .enumerate()
+                .filter(|(_, (node, _))| may_read_tables(node, &is_changed, sheets_gone))
+                .map(|(index, _)| index)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            let cell_reference = CellReferenceRC {
+                sheet: worksheet.get_name(),
+                row: 1,
+                column: 1,
+            };
+            let parsed = Arc::make_mut(parsed);
+            for &index in &indices {
+                let (Some(formula), Some(entry)) =
+                    (worksheet.shared_formulas.get(index), parsed.get_mut(index))
+                else {
+                    continue;
+                };
+                let node = self.parser.parse(formula, &cell_reference);
+                let static_result = run_static_analysis_on_node(&node);
+                *entry = (node, static_result);
+            }
+            reparsed.push((sheet as u32, indices.iter().map(|&i| i as i32).collect()));
+        }
+        self.parser.set_lexer_mode(LexerMode::A1);
+        self.parser.set_locale(locale);
+        self.parser.set_language(language);
+        let has_lambda = self
+            .parsed_defined_names
+            .values()
+            .any(|name| matches!(name, ParsedDefinedName::LambdaDefinition(..)));
+        if has_lambda {
+            self.parse_defined_names();
+        }
+        reparsed
+    }
+
+    /// The cells holding the shared formulas listed, `(sheet, indices)`, as
+    /// [Model::set_parser_tables] returns them.
+    pub fn cells_with_formulas(&self, formulas: &[(u32, Vec<i32>)]) -> Vec<(u32, i32, i32)> {
+        let mut cells = Vec::new();
+        for (sheet, indices) in formulas {
+            let Ok(worksheet) = self.workbook.worksheet(*sheet) else {
+                continue;
+            };
+            let indices: HashSet<i32> = indices.iter().copied().collect();
+            for (row, column, cell) in worksheet.sheet_data.iter() {
+                if cell.get_formula().is_some_and(|f| indices.contains(&f)) {
+                    cells.push((*sheet, row, column));
+                }
+            }
+        }
+        cells
+    }
+
+    /// The table definitions the formula parser resolves structured references against.
+    pub fn parser_tables(&self) -> &HashMap<String, Table> {
+        self.parser.tables()
+    }
+
+    /// Hands the next row or column insert or delete the tables it carries along, each to the
+    /// range it covers after the edit: structured references to them keep their text, and the
+    /// parser reads them at those ranges. Only such an edit takes them, so a caller sets them
+    /// right before it and clears them, with empty moves, if it did not run.
+    pub fn carry_tables(&mut self, table_moves: TableMoves) {
+        self.table_moves = (!table_moves.is_empty()).then_some(table_moves);
+    }
+
+    /// As [Model::set_parser_tables], for a caller that drops tables the formulas still read,
+    /// such as after a row or column edit a table could not follow: each formula that names a
+    /// table the parser knows and `tables` lacks is first written as the ranges it reads, so
+    /// it keeps reading the same cells. Formulas must have been parsed against the parser's
+    /// current tables at the cells they are in now. The shared formulas returned include
+    /// those the cells now point at.
+    pub fn set_parser_tables_keeping_dropped_reads(
+        &mut self,
+        tables: HashMap<String, Table>,
+    ) -> Vec<(u32, Vec<i32>)> {
+        let dropped: Vec<String> = self
+            .parser
+            .tables()
+            .keys()
+            .filter(|name| !tables.contains_key(*name))
+            .cloned()
+            .collect();
+        let mut written = Vec::new();
+        if !dropped.is_empty() {
+            let keeps = |name: &str| !dropped.iter().any(|gone| gone == name);
+            for sheet in 0..self.workbook.worksheets.len() {
+                let indices = self.write_ranges_for_tables(sheet, &keeps);
+                if !indices.is_empty() {
+                    written.push((sheet as u32, indices));
+                }
+            }
+        }
+        let mut reparsed = self.set_parser_tables(tables);
+        reparsed.extend(written);
+        reparsed
+    }
+
+    // Points every cell of the sheet at `sheet` whose formula names a table `keeps` refuses at
+    // that formula written with the ranges it reads. The shared formula itself stays as it
+    // is: cells kept by the undo history may still point at it.
+    fn write_ranges_for_tables(&mut self, sheet: usize, keeps: &dyn Fn(&str) -> bool) -> Vec<i32> {
+        let (Some(worksheet), Some(parsed)) = (
+            self.workbook.worksheets.get_mut(sheet),
+            self.parsed_formulas.get_mut(sheet),
+        ) else {
+            return Vec::new();
+        };
+        let mut written = Vec::new();
+        for (index, ((node, _), stored)) in
+            parsed.iter().zip(&worksheet.shared_formulas).enumerate()
+        {
+            if !has_structured_reference(node) {
+                continue;
+            }
+            let mut node = node.clone();
+            forget_structured_references(&mut node, keeps);
+            let text = to_rc_format(&node);
+            if &text != stored {
+                written.push((index as i32, text, node));
+            }
+        }
+        if written.is_empty() {
+            return Vec::new();
+        }
+        let parsed = Arc::make_mut(parsed);
+        let mut moved_to = HashMap::with_capacity(written.len());
+        for (index, text, node) in written {
+            let at = match worksheet.shared_formulas.iter().position(|f| *f == text) {
+                Some(at) => at,
+                None => {
+                    let static_result = run_static_analysis_on_node(&node);
+                    worksheet.shared_formulas.push(text);
+                    parsed.push((node, static_result));
+                    worksheet.shared_formulas.len() - 1
+                }
+            };
+            moved_to.insert(index, at as i32);
+        }
+        let cells: Vec<(i32, i32, i32)> = worksheet
+            .sheet_data
+            .iter()
+            .filter_map(|(row, column, cell)| {
+                let at = moved_to.get(&cell.get_formula()?)?;
+                Some((row, column, *at))
+            })
+            .collect();
+        for (row, column, at) in cells {
+            if let Some(cell) = worksheet.cell_mut(row, column) {
+                cell.set_formula(at);
+            }
+        }
+        moved_to.into_values().collect()
     }
 
     /// Cycles the references touched by the cursor through the four
@@ -4612,11 +4852,22 @@ mod tests {
         };
         assert_eq!(
             model.internal_formula_to_display("=SUM(Sales[Price])", &context),
-            "=SUM($C$5:$C$6)"
+            "=SUM(Sales[Price])"
         );
 
         let mut user = UserModel::from_model(model);
         user.set_parser_tables(HashMap::new());
+        let stored = user
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .expect("sheet 0")
+            .cell(1, 1)
+            .expect("cell A1");
+        assert!(matches!(
+            stored.formula_value(),
+            Some(FormulaValue::Error(_))
+        ));
         assert_eq!(
             user.get_model()
                 .internal_formula_to_display("=SUM(Sales[Price])", &context),
@@ -4632,5 +4883,271 @@ mod tests {
             .cell(1, 2)
             .expect("cell B1");
         assert!(matches!(cell.formula_value(), Some(FormulaValue::Error(_))));
+    }
+
+    // The table Sales of Sheet1 over `reference`: a header row and a column Price.
+    fn price_tables_at(reference: &str) -> std::collections::HashMap<String, crate::types::Table> {
+        use crate::types::{Table, TableColumn, TableStyleInfo};
+
+        let table = Table {
+            name: "Sales".to_string(),
+            display_name: "Sales".to_string(),
+            sheet_name: "Sheet1".to_string(),
+            reference: reference.to_string(),
+            totals_row_count: 0,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns: vec![TableColumn {
+                id: 1,
+                name: "Price".to_string(),
+                ..Default::default()
+            }],
+            style_info: TableStyleInfo::default(),
+            has_filters: false,
+        };
+        std::collections::HashMap::from([("Sales".to_string(), table)])
+    }
+
+    // A formula typed like one already stored shares its parsed form, so moving the table
+    // must parse the stored one again or the new one reads where the table was.
+    #[test]
+    fn test_set_parser_tables_moves_stored_structured_references() {
+        let mut model = new_empty_model();
+        model._set("C2", "10");
+        model._set("C3", "20");
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.set_parser_tables(price_tables_at("C1:C3"));
+        model._set("A1", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "30");
+
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "300");
+        model._set("A2", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A2"), "300");
+        assert_eq!(model._get_formula("A2"), "=SUM(Sales[Price])");
+    }
+
+    // Moving one table parses again only the formulas naming it, and the user model
+    // evaluates what depends on them instead of the whole workbook.
+    #[test]
+    fn test_set_parser_tables_parses_again_only_formulas_naming_changed_tables() {
+        use crate::UserModel;
+
+        let mut tables = price_tables_at("C1:C3");
+        let mut other = tables["Sales"].clone();
+        other.name = "Other".to_string();
+        other.display_name = "Other".to_string();
+        other.reference = "F1:F3".to_string();
+        tables.insert("Other".to_string(), other);
+        let mut moved = tables.clone();
+        if let Some(sales) = moved.get_mut("Sales") {
+            sales.reference = "C5:C7".to_string();
+        }
+
+        let mut model = new_empty_model();
+        model._set("C2", "10");
+        model._set("C6", "100");
+        model._set("F2", "7");
+        model.set_parser_tables(tables);
+        model._set("A1", "=SUM(Sales[Price])");
+        model._set("A2", "=SUM(Other[Price])");
+        model._set("A3", "=A1+1");
+        model._set("A4", "=1+1");
+        let mut user = UserModel::from_model(model);
+        user.evaluate();
+        assert_eq!(user.get_model()._get_text("A3"), "11");
+
+        let full = user.get_model().full_evaluations();
+        user.set_parser_tables(moved.clone());
+        assert_eq!(user.get_model().full_evaluations(), full);
+        assert_eq!(user.get_model()._get_text("A1"), "100");
+        assert_eq!(user.get_model()._get_text("A2"), "7");
+        assert_eq!(user.get_model()._get_text("A3"), "101");
+
+        let mut model = new_empty_model();
+        model.set_parser_tables(price_tables_at("C1:C3"));
+        model._set("A1", "=SUM(Sales[Price])");
+        model._set("A4", "=1+1");
+        let reparsed = model.set_parser_tables(price_tables_at("C5:C7"));
+        assert_eq!(model.cells_with_formulas(&reparsed), vec![(0, 1, 1)]);
+    }
+
+    // A defined name must be a reference or a LAMBDA, so it cannot name a table: a table
+    // leaving the parser leaves nothing in names to write as ranges.
+    #[test]
+    fn test_defined_names_hold_no_table_to_drop() {
+        let mut model = new_empty_model();
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        assert!(model
+            .new_defined_name("Named", None, "=Sales[Price]")
+            .is_err());
+        model
+            .new_defined_name("Prices", None, "Sheet1!$C$6:$C$7")
+            .expect("name");
+        let stored = model.workbook.defined_names[0].formula.clone();
+
+        model.set_parser_tables_keeping_dropped_reads(std::collections::HashMap::new());
+        assert_eq!(model.workbook.defined_names.len(), 1);
+        assert_eq!(model.workbook.defined_names[0].formula, stored);
+    }
+
+    #[test]
+    fn test_rename_sheet_keeps_the_parser_tables() {
+        let mut model = new_empty_model();
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        assert!(model.workbook.tables.is_empty());
+        model._set("A1", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "300");
+
+        model.rename_sheet("Sheet1", "Data").expect("rename");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "300");
+        assert_eq!(model._get_formula("A1"), "=SUM(Sales[Price])");
+    }
+
+    #[test]
+    fn test_dropped_parser_tables_leave_their_ranges_in_formulas() {
+        let mut model = new_empty_model();
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model._set("E1", "=SUM(Sales[Price])");
+        model._set("E2", "=SUM(Sales[Price])");
+        model._set("E3", "=SUM(C6:C7)");
+        model.evaluate();
+
+        model.set_parser_tables_keeping_dropped_reads(std::collections::HashMap::new());
+        model.evaluate();
+        for cell in ["E1", "E2"] {
+            assert_eq!(model._get_formula(cell), "=SUM($C$6:$C$7)", "{cell}");
+            assert_eq!(model._get_text(cell), "300", "{cell}");
+        }
+        assert_eq!(model._get_formula("E3"), "=SUM(C6:C7)");
+        // Cells the undo history keeps may still point at the formula that named the table.
+        let shared = &model
+            .workbook
+            .worksheet(0)
+            .expect("sheet 0")
+            .shared_formulas;
+        assert!(
+            shared.iter().any(|f| f == "SUM(Sales[Price])"),
+            "{shared:?}"
+        );
+
+        model._set("E4", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert!(model._get_text("E4").starts_with('#'));
+    }
+
+    // Undoing an edit after which the table left the parser writes the formula back before
+    // the table returns, so it must not be read again then: its `B1` would be lost.
+    #[test]
+    fn test_undo_restores_structured_formulas_while_the_table_is_away() {
+        use crate::UserModel;
+
+        let mut model = new_empty_model();
+        model._set("B1", "1");
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.workbook.tables = price_tables_at("C5:C7");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model._set("E1", "=SUM(Sales[Price])+B1");
+        model.evaluate();
+        assert_eq!(model._get_text("E1"), "301");
+
+        let mut user = UserModel::from_model(model);
+        user.insert_rows(0, 3, 2).expect("insert rows");
+        user.set_parser_tables(std::collections::HashMap::new());
+        user.undo().expect("undo");
+        user.set_parser_tables(price_tables_at("C5:C7"));
+        assert_eq!(user.get_model()._get_formula("E1"), "=SUM(Sales[Price])+B1");
+        assert_eq!(user.get_model()._get_text("E1"), "301");
+    }
+
+    // Excel keeps a structured reference as written when a row edit grows its table, also
+    // from a row inserted at the first data row, which a range written instead would miss.
+    #[test]
+    fn test_row_edit_carrying_a_table_keeps_its_structured_references() {
+        use crate::expressions::parser::structured_reference::TableMoves;
+        use crate::UserModel;
+
+        let mut model = new_empty_model();
+        model._set("B6", "1");
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.workbook.tables = price_tables_at("C5:C7");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model._set("E1", "=SUM(Sales[Price])+B6");
+        model._set("E2", "=SUM(Sales[[#All],[Price]])");
+        model._set("E3", "=SUM(C6:C7)");
+        model.evaluate();
+        assert_eq!(model._get_text("E1"), "301");
+
+        let mut user = UserModel::from_model(model);
+        let mut moves = TableMoves::default();
+        moves.insert("SALES", "C5:C8".to_string());
+        user.carry_tables(moves);
+        user.insert_rows(0, 6, 1).expect("insert rows");
+        let shown = |user: &UserModel, cell: &str| {
+            let model = user.get_model();
+            (model._get_formula(cell), model._get_text(cell))
+        };
+        let inserted = [
+            ("=SUM(Sales[Price])+B7".to_string(), "301".to_string()),
+            ("=SUM(Sales[[#All],[Price]])".to_string(), "300".to_string()),
+            ("=SUM(C7:C8)".to_string(), "300".to_string()),
+        ];
+        let after_insert = |user: &UserModel| ["E1", "E2", "E3"].map(|cell| shown(user, cell));
+        assert_eq!(after_insert(&user), inserted);
+        assert!(user.get_model().table_moves.is_none());
+
+        user.set_user_input(0, 6, 3, "5").expect("set C6");
+        assert_eq!(user.get_model()._get_text("E1"), "306");
+        assert_eq!(user.get_model()._get_text("E3"), "300");
+
+        user.undo().expect("undo C6");
+        user.undo().expect("undo insert");
+        user.set_parser_tables(price_tables_at("C5:C7"));
+        assert_eq!(
+            shown(&user, "E1"),
+            ("=SUM(Sales[Price])+B6".to_string(), "301".to_string())
+        );
+        assert_eq!(
+            shown(&user, "E3"),
+            ("=SUM(C6:C7)".to_string(), "300".to_string())
+        );
+
+        user.redo().expect("redo insert");
+        assert_eq!(after_insert(&user), inserted);
+        user.redo().expect("redo C6");
+        assert_eq!(user.get_model()._get_text("E1"), "306");
+    }
+
+    // Without moves an edit writes the range a reference reads once it changes, as before.
+    #[test]
+    fn test_row_edit_carrying_no_table_writes_the_moved_range() {
+        use crate::UserModel;
+
+        let mut model = new_empty_model();
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.workbook.tables = price_tables_at("C5:C7");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model._set("E1", "=SUM(Sales[Price])");
+        model.evaluate();
+
+        let mut user = UserModel::from_model(model);
+        user.insert_rows(0, 6, 1).expect("insert rows");
+        assert_eq!(user.get_model()._get_formula("E1"), "=SUM($C$7:$C$8)");
+        assert_eq!(user.get_model()._get_text("E1"), "300");
     }
 }
