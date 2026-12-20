@@ -95,9 +95,13 @@ impl Workspace {
         let (title, body) = match dialog.tab {
             FormatTab::Number => {
                 let code = dialog.code.read(cx).value().to_string();
-                let preview =
-                    zenkai_engine::format_preview(dialog.sample, &code, dialog.date_system)
-                        .unwrap_or_else(|_| t!("format.invalid_preview").to_string());
+                let preview = zenkai_engine::format_preview(
+                    dialog.sample,
+                    &code,
+                    dialog.date_system,
+                    zenkai_i18n::active().language(),
+                )
+                .unwrap_or_else(|_| t!("format.invalid_preview").to_string());
                 let input = dialog.code.clone();
                 let on_category = move |code: &'static str, window: &mut Window, cx: &mut App| {
                     input.update(cx, |state, cx| state.set_value(code, window, cx));

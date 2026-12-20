@@ -7,6 +7,7 @@ mod column_units;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
+mod date_names;
 mod date_system;
 mod day_first_date;
 mod duplicates;

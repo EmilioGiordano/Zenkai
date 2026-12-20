@@ -850,7 +850,12 @@ impl Workspace {
         // A fixed in-range sample: a date code is valid even when the active cell holds
         // a number no date can show, as Excel accepts it and shows ####.
         if let Some(code) = &number
-            && let Err(error) = zenkai_engine::format_preview(1234.5678, code, dialog.date_system)
+            && let Err(error) = zenkai_engine::format_preview(
+                1234.5678,
+                code,
+                dialog.date_system,
+                zenkai_i18n::active().language(),
+            )
         {
             self.notify(
                 Severity::Warning,

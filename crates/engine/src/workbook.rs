@@ -51,9 +51,9 @@ use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
     BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
-    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp,
-    LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo,
-    SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
+    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language, LineAxis,
+    LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange,
+    SheetId, SheetInfo, SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -431,6 +431,7 @@ pub struct Workbook {
     // Shared with what a hibernated workbook keeps, so resting copies nothing.
     pub(crate) ignored: Arc<IgnoredNumbers>,
     pub(crate) number_separators: Separators,
+    pub(crate) display_language: Language,
 }
 
 // What a copy produced: the text Excel and other apps understand, plus the engine's
@@ -1596,6 +1597,7 @@ impl Workbook {
             last_sheet_change: SheetChangeCause::Command,
             ignored: Arc::default(),
             number_separators: ENGLISH,
+            display_language: Language::English,
         })
     }
 
@@ -2354,7 +2356,7 @@ impl Engine for Workbook {
     fn cell(&self, sheet: SheetId, pos: CellPos) -> CellView {
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
         let model = self.model.get_model();
-        let Some(text) = self.formatted_text(sheet, pos) else {
+        let Some(text) = self.shown_text(sheet, pos) else {
             return CellView {
                 text: UNREADABLE_CELL.to_string(),
                 kind: ValueKind::Error,
@@ -4377,9 +4379,13 @@ pub fn format_preview(
     value: f64,
     code: &str,
     date_system: DateSystem,
+    language: Language,
 ) -> Result<String, EngineError> {
     check_format_code(code)?;
-    let locale = ironcalc::base::locale::get_locale(LOCALE).map_err(rejected)?;
+    let locale = match language {
+        Language::English => ironcalc::base::locale::get_locale(LOCALE).map_err(rejected)?,
+        Language::Spanish => crate::date_names::spanish_names(),
+    };
     let formatted = ironcalc::base::formatter::format::format_number_with_date_system(
         value,
         code,
@@ -4452,6 +4458,7 @@ fn warmed(
         last_sheet_change: SheetChangeCause::Command,
         ignored,
         number_separators: ENGLISH,
+        display_language: Language::English,
     };
     tracing::info_span!("open_warm_used_areas").in_scope(|| workbook.warm_used_areas());
     workbook
