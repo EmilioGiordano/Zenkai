@@ -1,0 +1,194 @@
+// Rows inserted into a table's data body take the formula of each calculated column, as in
+// Excel, in the same undo step as the insert.
+
+use ironcalc::base::expressions::parser::Node;
+use ironcalc::base::expressions::parser::stringify::to_english_string;
+use ironcalc::base::expressions::types::CellReferenceRC;
+use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, RowIdx, SheetId};
+
+use crate::error::EngineError;
+use crate::paste_special::formula_parser;
+use crate::table_shift::{CarriedTable, SheetTables};
+use crate::table_xml::calculated_column_formulas;
+use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, rejected, row_i32};
+
+// The text written by one insert: a fill of MAX_FILL_CELLS cells at 64 bytes, a long table
+// formula such as `SUM(Table1[[#This Row],[January]:[December]])*Rates[Tax]`.
+const MAX_CALCULATED_FILL_BYTES: u64 = MAX_FILL_CELLS * 64;
+
+struct ColumnFill {
+    col: ColIdx,
+    first_data_row: RowIdx,
+    formula: String,
+}
+
+impl Workbook {
+    pub(crate) fn insert_rows_filling_tables(
+        &mut self,
+        sheet: SheetId,
+        op: LineOp,
+        insert: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let growing = self.tables_growing_with(sheet, op)?;
+        if growing.is_empty() {
+            return self.edit_lines(sheet, op, insert);
+        }
+        // Inside a caller's step the caller owns the step, so only an insert that opens its
+        // own takes it back.
+        let owns_step = !self.model.is_edit_group_open();
+        let depth = self.undo_depth();
+        let inserted = self.as_one_undo_step(|book| {
+            book.edit_lines(sheet, op, insert)?;
+            book.fill_calculated_columns(sheet, op, &growing)
+        });
+        if inserted.is_err() && owns_step {
+            self.take_back_past(depth)?;
+        }
+        inserted
+    }
+
+    // The tables with a calculated column that `op` adds data rows to, known before it
+    // runs. A fill past the budgets refuses the insert before anything is written.
+    fn tables_growing_with(&self, sheet: SheetId, op: LineOp) -> Result<Vec<String>, EngineError> {
+        let Some(SheetTables::Tracked(tables)) = self
+            .sheet_key(sheet)
+            .and_then(|id| self.carried.sheet_tables(id))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut names = Vec::new();
+        let mut lengths = Vec::new();
+        for table in tables.iter().filter(|table| adds_data_rows(table, op)) {
+            let formulas = calculated_column_formulas(&table.xml);
+            if formulas.is_empty() {
+                continue;
+            }
+            lengths.extend(formulas.iter().map(|(_, formula)| formula.len()));
+            names.push(table.name.clone());
+        }
+        if !fill_fits(op.count, &lengths) {
+            return Err(EngineError::FillTooManyCells);
+        }
+        Ok(names)
+    }
+
+    // Reads each table as it stands after the insert, so the formula is the one the table
+    // keeps for its first data row, references already shifted by the insert. Every cell is
+    // built and checked before the first is written, so a refusal writes none.
+    fn fill_calculated_columns(
+        &mut self,
+        sheet: SheetId,
+        op: LineOp,
+        growing: &[String],
+    ) -> Result<(), EngineError> {
+        let Some(SheetTables::Tracked(tables)) = self
+            .sheet_key(sheet)
+            .and_then(|id| self.carried.sheet_tables(id))
+        else {
+            return Ok(());
+        };
+        let fills: Vec<ColumnFill> = tables
+            .iter()
+            .filter(|table| growing.contains(&table.name))
+            .flat_map(column_fills)
+            .collect();
+        if fills.is_empty() {
+            return Ok(());
+        }
+        let sheet_name = self
+            .model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(rejected)?
+            .get_name();
+        let mut parser = formula_parser(self);
+        let first_new = RowIdx::clamped(i64::from(op.at));
+        let mut writes = Vec::with_capacity(fills.len());
+        for fill in fills {
+            let context = |row: RowIdx| CellReferenceRC {
+                sheet: sheet_name.clone(),
+                row: row_i32(row),
+                column: col_i32(fill.col),
+            };
+            // Checked before parsing: the parser recurses once per level of nesting.
+            check_input(&format!("={}", fill.formula))?;
+            let node = parser.parse(&fill.formula, &context(fill.first_data_row));
+            if matches!(node, Node::ParseErrorKind { .. }) {
+                tracing::warn!(
+                    formula = %fill.formula,
+                    "a calculated column formula does not parse; its new rows stay empty"
+                );
+                continue;
+            }
+            let inputs: Vec<Vec<String>> = (0..op.count)
+                .map(|offset| {
+                    let row = first_new.offset(i64::from(offset));
+                    vec![format!("={}", to_english_string(&node, &context(row)))]
+                })
+                .collect();
+            inputs
+                .iter()
+                .flatten()
+                .try_for_each(|text| check_input(text))?;
+            writes.push((CellPos::new(first_new, fill.col), inputs));
+        }
+        writes
+            .iter()
+            .try_for_each(|(origin, inputs)| self.set_inputs(sheet, *origin, inputs))
+    }
+}
+
+// Whether `rows` new rows in columns whose formulas are `lengths` bytes long stay within the
+// fill budgets.
+fn fill_fits(rows: u32, lengths: &[usize]) -> bool {
+    let rows = u64::from(rows);
+    let cells = rows.saturating_mul(lengths.len() as u64);
+    let bytes = lengths.iter().fold(0u64, |sum, length| {
+        sum.saturating_add(rows.saturating_mul(*length as u64 + 1))
+    });
+    cells <= MAX_FILL_CELLS && bytes <= MAX_CALCULATED_FILL_BYTES
+}
+
+// Rows inserted below the header row and up to the totals row join the data body; at the
+// header row they move the table, below the totals row they leave it alone.
+fn adds_data_rows(table: &CarriedTable, op: LineOp) -> bool {
+    op.axis == LineAxis::Row
+        && op.change == LineChange::Insert
+        && op.count > 0
+        && table.range.start.row.get() < op.at
+        && op.at <= table.range.end.row.get()
+}
+
+fn column_fills(table: &CarriedTable) -> Vec<ColumnFill> {
+    let Some(first_data_row) = RowIdx::new(table.range.start.row.get() + table.header_rows) else {
+        return Vec::new();
+    };
+    calculated_column_formulas(&table.xml)
+        .into_iter()
+        .filter_map(|(offset, formula)| {
+            let col = ColIdx::new(table.range.start.col.get().checked_add(offset)?)?;
+            Some(ColumnFill {
+                col,
+                first_data_row,
+                formula,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fill_fits;
+
+    #[test]
+    fn fill_budget_holds_a_million_cells_and_64_bytes_per_cell() {
+        assert!(fill_fits(1_000_000, &[10]));
+        assert!(!fill_fits(1_000_001, &[10]));
+        assert!(fill_fits(500_000, &[10, 10]));
+        assert!(!fill_fits(500_001, &[10, 10]));
+        assert!(fill_fits(1_000_000, &[63]));
+        assert!(!fill_fits(1_000_000, &[64]));
+        assert!(fill_fits(0, &[]));
+    }
+}

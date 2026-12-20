@@ -210,7 +210,7 @@ fn write_table_book(path: &Path) {
             r#"<tableColumns count="3">"#,
             r#"<tableColumn id="1" name="Item" totalsRowLabel="Total"/>"#,
             r#"<tableColumn id="2" name="Qty" totalsRowFunction="sum"><totalsRowFormula>SUM(D5:D8)</totalsRowFormula></tableColumn>"#,
-            r#"<tableColumn id="3" name="Amt" totalsRowFunction="custom"><calculatedColumnFormula>[@Qty]*2</calculatedColumnFormula><totalsRowFormula>SUBTOTAL(109,[Amt])</totalsRowFormula></tableColumn>"#,
+            r#"<tableColumn id="3" name="Amt" totalsRowFunction="custom"><calculatedColumnFormula>Grid[[#This Row],[Qty]]*2</calculatedColumnFormula><totalsRowFormula>SUBTOTAL(109,[Amt])</totalsRowFormula></tableColumn>"#,
             r#"</tableColumns><tableStyleInfo name="TableStyleMedium2"/></table>"#
         ),
         MAIN = MAIN,
@@ -356,6 +356,25 @@ fn verify_cells_read_as_after_a_load(book: &Workbook, dir: &Path) -> Result<(), 
     Ok(())
 }
 
+// Rows inserted into the data body hold the Amt column's calculated formula, as in Excel.
+fn verify_rows_take_the_calculated_formula(
+    book: &Workbook,
+    table: &ModelTable,
+    op: LineOp,
+) -> Result<(), TestCaseError> {
+    let amt = ColIdx::new(u16::try_from(table.c1 + 2).unwrap()).unwrap();
+    for row in op.at..op.at + op.count {
+        let at = CellPos::new(RowIdx::new(row).unwrap(), amt);
+        prop_assert_eq!(
+            book.input(SheetId(0), at),
+            "=Grid[[#This Row],[Qty]]*2",
+            "{:?}",
+            at
+        );
+    }
+    Ok(())
+}
+
 // While the table survives every edit, the formulas naming it keep their structured text, as
 // in Excel: none reads it as a range written out, which is always absolute.
 fn verify_formulas_keep_naming_the_table(book: &Workbook) -> Result<(), TestCaseError> {
@@ -423,6 +442,7 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
     let shrank = AtomicUsize::new(0);
     let shifted_cols = AtomicUsize::new(0);
     let undos = AtomicUsize::new(0);
+    let filled = AtomicUsize::new(0);
 
     let config = ProptestConfig {
         cases: 40,
@@ -443,6 +463,7 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
 
                 for step in steps {
                     let cur = history.last().unwrap().clone();
+                    let inside = matches!(step, SafeStep::InsertRowInside { .. });
                     let op = match step {
                         SafeStep::InsertRowAbove(count) => Some(LineOp {
                             axis: LineAxis::Row,
@@ -538,6 +559,10 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
                     };
                     if let Some(op) = op {
                         run_move(&mut book, op);
+                        if inside {
+                            verify_rows_take_the_calculated_formula(&book, &cur, op)?;
+                            filled.fetch_add(1, Ordering::Relaxed);
+                        }
                         history.push(cur.apply(op).unwrap());
                         redo.clear();
                     }
@@ -550,20 +575,22 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
         )
         .unwrap();
 
-    let (g, s, c, u) = (
+    let (g, s, c, u, f) = (
         grew.load(Ordering::Relaxed),
         shrank.load(Ordering::Relaxed),
         shifted_cols.load(Ordering::Relaxed),
         undos.load(Ordering::Relaxed),
+        filled.load(Ordering::Relaxed),
     );
     let _ = writeln!(
         std::io::stderr(),
-        "table_shift_property (surviving): grew={g} shrank={s} shifted_cols={c} undos={u}"
+        "table_shift_property (surviving): grew={g} shrank={s} shifted_cols={c} undos={u} filled={f}"
     );
     assert!(g >= 10, "grew={g}");
     assert!(s >= 10, "shrank={s}");
     assert!(c >= 10, "shifted_cols={c}");
     assert!(u >= 10, "undos={u}");
+    assert!(f >= 10, "filled={f}");
 }
 
 #[test]

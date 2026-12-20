@@ -7,6 +7,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### New in the spreadsheet
+
+- Rows inserted inside an Excel table take the formula of each calculated column, as in Excel,
+  so a total such as `SUM(Table1[@[Jan]:[Dec]])` reaches the new rows; one undo takes back the
+  rows and their formulas ([#624](https://github.com/EmilioGiordano/Zenkai/issues/624)).
 ### Fixed
 
 - A formula keeps the parentheses it was typed with, as in Excel: `=(A1*2)+1` no longer reads
