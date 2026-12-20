@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,6 +9,7 @@ use ironcalc::export::ValueMetadata;
 use zenkai_xlsx_reader::{PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
+use crate::file::Unsupported;
 use crate::fingerprint::{
     FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, sheet_print,
 };
@@ -17,6 +18,7 @@ use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
 use crate::style_growth::StylesBase;
+use crate::table_headers::tables_on;
 
 // A file is taken as unchanged on disk while its length and modification time are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +127,8 @@ pub(crate) struct Contents {
     pub(crate) held: Held,
     // By position, as `worksheets`.
     pub(crate) remains: Vec<Remains>,
+    // The model's id of each sheet, by position, as `worksheets`.
+    pub(crate) sheet_ids: Vec<u32>,
     // Table part digests currently on disk, keyed by exact archive part name.
     pub(crate) table_digests: HashMap<String, u64>,
     // For sheets pruned to TablesOnly, the table relationship IDs still present in `.rels`.
@@ -132,6 +136,40 @@ pub(crate) struct Contents {
     // The losses `Carried` counted when the file was written: it lacks those, and only
     // later ones are still in it.
     pub(crate) losses_through: u64,
+}
+
+impl Contents {
+    // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
+    // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
+    pub(crate) fn held_after_deletes(
+        &self,
+        data: ModelData<'_>,
+        carried: &Carried,
+    ) -> BTreeSet<Unsupported> {
+        let mut held = self.held.all();
+        let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
+        let linking_live: Vec<bool> = self
+            .sheet_ids
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.held.links_to(*index, Unsupported::Tables))
+            .map(|(_, id)| live.contains(id))
+            .collect();
+        let live_tables = carried.holds_tables()
+            || data
+                .book
+                .worksheets
+                .iter()
+                .any(|sheet| !tables_on(data.book, sheet).is_empty());
+        if !linking_live.is_empty() && !linking_live.contains(&true) && !live_tables {
+            held.remove(&Unsupported::Tables);
+        }
+        held
+    }
+}
+
+pub(crate) fn sheet_ids(book: &Workbook) -> Vec<u32> {
+    book.worksheets.iter().map(|sheet| sheet.sheet_id).collect()
 }
 
 // The workbook's file on disk as it was last read or written, so a save can copy the
@@ -308,6 +346,7 @@ pub(crate) fn opened(
             stamp,
             contents: Contents {
                 remains: vec![Remains::All; layout.worksheets.len()],
+                sheet_ids: sheet_ids(data.book),
                 kept_table_rels: vec![None; layout.worksheets.len()],
                 table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,

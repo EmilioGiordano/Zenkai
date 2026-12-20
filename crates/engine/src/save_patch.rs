@@ -19,7 +19,7 @@ use crate::held::Held;
 use crate::save::{ModelData, SheetJob, rejected, sheet_job, write_sheet};
 use crate::save_parts::PartWriter;
 use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
-use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings};
+use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings, sheet_ids};
 use crate::sheet_elements::Relationships;
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
@@ -340,6 +340,7 @@ pub(crate) fn patch_plan(
         metadata: saved.metadata,
         held,
         remains,
+        sheet_ids: sheet_ids(data.book),
         table_digests,
         kept_table_rels,
         losses_through: carried.losses(),
@@ -601,7 +602,9 @@ mod tests {
     use crate::fingerprint::{book_print, filter_areas};
     use crate::held::Held;
     use crate::save::ModelData;
-    use crate::saved::{Contents, Metadata, Remains, SavedFile, Stamp, Strings, sheet_prints};
+    use crate::saved::{
+        Contents, Metadata, Remains, SavedFile, Stamp, Strings, sheet_ids, sheet_prints,
+    };
     use crate::sheet_settings::Carried;
     use crate::style_growth::StylesBase;
 
@@ -631,6 +634,7 @@ mod tests {
                 metadata: Metadata::Written,
                 held: Held::written_whole(1),
                 remains: vec![Remains::All],
+                sheet_ids: sheet_ids(data.book),
                 table_digests: std::collections::HashMap::new(),
                 kept_table_rels: vec![None],
                 losses_through: 0,

@@ -22,7 +22,7 @@ use crate::save_patch::{PatchPlan, Patched, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
     Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, Stamp, Strings, same_file,
-    selected_sheet, sheet_prints,
+    selected_sheet, sheet_ids, sheet_prints,
 };
 use crate::sheet_copy::copied_sheet;
 use crate::sheet_elements::Relationships;
@@ -235,6 +235,7 @@ fn full_contents(
     Ok(Contents {
         worksheets: (0..sheets.len()).map(full_part).collect(),
         remains: vec![Remains::Nothing; sheets.len()],
+        sheet_ids: sheet_ids(data.book),
         table_digests: HashMap::new(),
         kept_table_rels: vec![None; sheets.len()],
         held: Held::written_whole(sheets.len()),
@@ -276,7 +277,7 @@ fn choose(
         .map_or(0, |file| file.contents.losses_through);
     let lost: BTreeSet<Unsupported> = carried.dropped_after(through).collect();
     let held = match &source {
-        Some(file) => file.contents.held.all(),
+        Some(file) => file.contents.held_after_deletes(data, carried),
         None => opened.iter().copied().collect(),
     };
     let base = source.filter(|base| base.same_kind(path));

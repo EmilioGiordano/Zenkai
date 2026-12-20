@@ -14,6 +14,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows and their formulas ([#624](https://github.com/EmilioGiordano/Zenkai/issues/624)).
 ### Fixed
 
+- The warning shown when a workbook opens with content Zenkai cannot edit no longer stays on screen
+  over the next workbook after switching tabs, and saving after deleting a sheet that holds an
+  Excel table no longer warns that Excel tables will be lost: as in Excel, the table goes with
+  its sheet ([#547](https://github.com/EmilioGiordano/Zenkai/issues/547)).
 - Undoing an insert of several column or row areas selects the original areas again ([#523](https://github.com/EmilioGiordano/Zenkai/issues/523)).
 - Saving after an edit that unlinks an Excel table, such as renaming one of its headers, no
   longer leaves another sheet naming that table, which Excel had to repair: those formulas are
