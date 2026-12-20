@@ -5,7 +5,7 @@ use bitcode::{Decode, Encode};
 use crate::{
     auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
-    expressions::types::Area,
+    expressions::{parser::structured_reference::TableMoves, types::Area},
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
         Worksheet,
@@ -22,6 +22,15 @@ pub(crate) struct RowData {
 pub(crate) struct ColumnData {
     pub(crate) column: Option<Col>,
     pub(crate) data: HashMap<i32, Cell>,
+}
+
+// The formula a cell held, in the internal form its sheet stores it in.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct KeptFormula {
+    pub(crate) sheet: u32,
+    pub(crate) row: i32,
+    pub(crate) column: i32,
+    pub(crate) formula: String,
 }
 
 // A cell as it was at `row`, `column`.
@@ -442,6 +451,13 @@ pub(crate) enum Diff {
         old_cells: Vec<KeptCell>,
         empty_rows: Vec<i32>,
     },
+    // The formulas holding a structured reference before a row or column edit. Undoing the
+    // edit moves their ranges back but cannot tell which were written as a table, so undo
+    // writes these back once the edit is undone. Redo hands the edit the tables it carried.
+    RestoreFormulas {
+        formulas: Vec<KeptFormula>,
+        table_moves: Option<TableMoves>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -632,6 +648,11 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::DeleteColumns { sheet, .. }
             | Diff::MoveColumns { sheet, .. }
             | Diff::MoveRows { sheet, .. } => cells.sheets.push(*sheet),
+            Diff::RestoreFormulas { formulas, .. } => cells.areas.extend(
+                formulas
+                    .iter()
+                    .map(|kept| cell_area(kept.sheet, kept.row, kept.column, 1, 1)),
+            ),
             Diff::SetColumnWidth { .. }
             | Diff::SetColumnHidden { .. }
             | Diff::SetRowHeight { .. }

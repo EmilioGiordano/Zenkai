@@ -66,6 +66,12 @@ impl PendingRecalculation {
         }
     }
 
+    pub(crate) fn add_cells(&mut self, edited: Vec<(u32, i32, i32)>) {
+        if let Some(cells) = self.cells_mut() {
+            cells.extend(edited);
+        }
+    }
+
     pub(crate) fn add_area(&mut self, area: &Area) {
         if let Some(cells) = self.cells_mut() {
             for row in area.row..area.row.saturating_add(area.height) {
@@ -213,6 +219,7 @@ impl PendingRecalculation {
                 | Diff::DeleteColumns { .. }
                 | Diff::MoveColumns { .. }
                 | Diff::MoveRows { .. }
+                | Diff::RestoreFormulas { .. }
                 | Diff::NewSheet { .. }
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }

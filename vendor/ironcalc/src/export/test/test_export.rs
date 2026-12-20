@@ -1341,3 +1341,132 @@ fn typed_formulas_that_give_one_value_are_written_as_plain_formulas() {
         }
     }
 }
+
+fn worksheet_part(bytes: &[u8], name: &str) -> String {
+    use std::io::Read as _;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut part = String::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_string(&mut part)
+        .unwrap();
+    part
+}
+
+// The model keeps the structured references a file holds. This export writes no table
+// parts, so it writes the ranges they read.
+#[test]
+fn structured_references_are_kept_and_exported_as_their_ranges() {
+    let model = load_from_xlsx("tests/calc_test_no_export/tables.xlsx", "en", "UTC", "en").unwrap();
+    for (row, column, formula) in [
+        (2, 6, "=SUM(Table1[[#This Row],[Jan]:[Dec]])"),
+        (3, 9, "=SUM(Table1[#This Row])"),
+        (3, 10, "=SUM(Table1[#All])"),
+        (3, 12, "=SUM(Table1[[#Data],[Jan]:[Mar]])"),
+        (5, 2, "=SUBTOTAL(109,Table1[Feb])"),
+        (9, 1, "=SUM(Table1[[#Totals],[Year]])"),
+        (14, 6, "=SUM(Table1[#Totals])"),
+        (15, 6, "=SUM(Table1[#Headers])"),
+        (17, 6, "=SUM(Table1[#Data])"),
+    ] {
+        assert_eq!(
+            model.get_cell_formula(0, row, column).unwrap().as_deref(),
+            Some(formula),
+            "{row},{column}"
+        );
+    }
+
+    let bytes = crate::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let part = worksheet_part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(!part.contains("Table1["), "{part}");
+    assert!(part.contains("<f>SUM($A$1:$F$5)</f>"), "{part}");
+    assert!(part.contains("<f>SUM($A$2:$F$4)</f>"), "{part}");
+    assert!(part.contains("<f>SUBTOTAL(109,$B$2:$B$4)</f>"), "{part}");
+}
+
+// A table Sales over A1:B4 with Qty 10, 12 and 14, and Sales[Qty] summed in D1 to D3.
+fn sales_model() -> Model<'static> {
+    let mut model = new_empty_model();
+    for (row, (item, qty)) in (1..).zip([("Item", "Qty"), ("a", "10"), ("b", "12"), ("c", "14")]) {
+        model.set_user_input(0, row, 1, item.to_string()).unwrap();
+        model.set_user_input(0, row, 2, qty.to_string()).unwrap();
+    }
+    let columns = ["Item", "Qty"]
+        .iter()
+        .zip(1..)
+        .map(|(name, id)| ironcalc_base::types::TableColumn {
+            id,
+            name: name.to_string(),
+            ..Default::default()
+        })
+        .collect();
+    let mut workbook = model.workbook;
+    workbook.tables.insert(
+        "Sales".to_string(),
+        ironcalc_base::types::Table {
+            name: "Sales".to_string(),
+            display_name: "Sales".to_string(),
+            sheet_name: "Sheet1".to_string(),
+            reference: "A1:B4".to_string(),
+            totals_row_count: 0,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns,
+            style_info: Default::default(),
+            has_filters: false,
+        },
+    );
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    for row in 1..=3 {
+        model
+            .set_user_input(0, row, 4, "=SUM(Sales[Qty])".to_string())
+            .unwrap();
+    }
+    for row in 2..=3 {
+        model
+            .set_user_input(0, row, 5, "=Sales[[#This Row],[Qty]]*2".to_string())
+            .unwrap();
+    }
+    model.evaluate();
+    model
+}
+
+// Written for a file that keeps the table, a formula naming it keeps its text, and is never
+// shared with the cells below.
+#[test]
+fn a_formula_that_names_a_table_is_written_whole() {
+    let model = sales_model();
+    let mut written = Vec::new();
+    crate::export::write_worksheet_xml(
+        &mut written,
+        &model.workbook.worksheets[0],
+        &model.parsed_formulas[0],
+        "A1:E4",
+        true,
+        crate::export::ValueMetadata::Dropped,
+    )
+    .unwrap();
+    let part = String::from_utf8(written).unwrap();
+    for cell in ["D1", "D2", "D3"] {
+        assert!(
+            part.contains(&format!(
+                r#"<c r="{cell}"><f>SUM(Sales[Qty])</f><v>36</v></c>"#
+            )),
+            "{part}"
+        );
+    }
+    assert!(part.contains(r#"<c r="E2"><f>Sales[[#This Row],[Qty]]*2</f><v>20</v></c>"#));
+    assert!(part.contains(r#"<c r="E3"><f>Sales[[#This Row],[Qty]]*2</f><v>24</v></c>"#));
+    assert!(!part.contains("t=\"shared\""), "{part}");
+
+    let bytes = crate::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let part = worksheet_part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(!part.contains("Sales["), "{part}");
+}

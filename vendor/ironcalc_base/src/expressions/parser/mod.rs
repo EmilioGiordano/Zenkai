@@ -48,12 +48,14 @@ use super::token::TokenType;
 use super::types::*;
 use super::utils::number_to_column;
 
+use structured_reference::StructuredReference;
 use token::OpCompare;
 
 mod lambda;
 pub mod move_formula;
 pub mod static_analysis;
 pub mod stringify;
+pub mod structured_reference;
 
 #[cfg(test)]
 mod tests;
@@ -152,6 +154,8 @@ pub enum Node {
         absolute_column: bool,
         row: i32,
         column: i32,
+        // The structured reference it was read from, if any.
+        structured: Option<Box<StructuredReference>>,
     },
     RangeKind {
         sheet_name: Option<String>,
@@ -164,6 +168,8 @@ pub enum Node {
         absolute_column2: bool,
         row2: i32,
         column2: i32,
+        // The structured reference it was read from, if any.
+        structured: Option<Box<StructuredReference>>,
     },
     WrongReferenceKind {
         sheet_name: Option<String>,
@@ -845,6 +851,7 @@ impl<'a> Parser<'a> {
                         column,
                         absolute_row,
                         absolute_column,
+                        structured: None,
                     },
                     None => Node::WrongReferenceKind {
                         sheet_name: sheet,
@@ -909,6 +916,7 @@ impl<'a> Parser<'a> {
                         absolute_column2,
                         absolute_row1,
                         absolute_row2,
+                        structured: None,
                     },
                     None => Node::WrongRangeKind {
                         sheet_name: sheet,
@@ -1222,14 +1230,8 @@ impl<'a> Parser<'a> {
                 };
                 let table_sheet_index = match self.get_sheet_index_by_name(&table.sheet_name) {
                     Some(i) => i,
-                    None => {
-                        return Node::ParseErrorKind {
-                            formula: self.lexer.get_formula(),
-                            expecting: vec![ExpectedTokens::Other],
-                            position: 0,
-                            message: format!("table sheet not found: {}", table.sheet_name),
-                        };
-                    }
+                    // The sheet that held the table was deleted, as a range into it would be.
+                    None => return Node::ErrorKind(token::Error::REF),
                 };
 
                 let sheet_name = if table_sheet_index == context_sheet_index {
@@ -1247,10 +1249,18 @@ impl<'a> Parser<'a> {
                 let header_row_count = table.header_row_count as i32;
                 row_end -= totals_row_count;
 
+                let absolute_row = specifier != Some(token::TableSpecifier::ThisRow);
+                let structured = Some(Box::new(StructuredReference {
+                    table_name: table_name.clone(),
+                    specifier: specifier.clone(),
+                    table_reference: table_reference.clone(),
+                }));
                 match specifier {
+                    // The row of the formula's own cell, kept relative so one stored formula
+                    // reads its own row in every cell that holds it.
                     Some(token::TableSpecifier::ThisRow) => {
-                        row_start = context.row;
-                        row_end = context.row;
+                        row_start = 0;
+                        row_end = 0;
                     }
                     Some(token::TableSpecifier::Totals) => {
                         if totals_row_count != 0 {
@@ -1281,14 +1291,15 @@ impl<'a> Parser<'a> {
                     None => Node::RangeKind {
                         sheet_name,
                         sheet_index: table_sheet_index,
-                        absolute_row1: true,
+                        absolute_row1: absolute_row,
                         absolute_column1: true,
                         row1: row_start,
                         column1: column_start,
-                        absolute_row2: true,
+                        absolute_row2: absolute_row,
                         absolute_column2: true,
                         row2: row_end,
                         column2: column_end,
+                        structured,
                     },
                     Some(TableReference::ColumnReference(s)) => {
                         let column_index = match get_table_column_by_name(&s, table) {
@@ -1306,23 +1317,25 @@ impl<'a> Parser<'a> {
                             return Node::ReferenceKind {
                                 sheet_name,
                                 sheet_index: table_sheet_index,
-                                absolute_row: true,
+                                absolute_row,
                                 absolute_column: true,
                                 row: row_start,
                                 column: column_index,
+                                structured,
                             };
                         }
                         Node::RangeKind {
                             sheet_name,
                             sheet_index: table_sheet_index,
-                            absolute_row1: true,
+                            absolute_row1: absolute_row,
                             absolute_column1: true,
                             row1: row_start,
                             column1: column_index,
-                            absolute_row2: true,
+                            absolute_row2: absolute_row,
                             absolute_column2: true,
                             row2: row_end,
                             column2: column_index,
+                            structured,
                         }
                     }
                     Some(TableReference::RangeReference((left, right))) => {
@@ -1356,14 +1369,15 @@ impl<'a> Parser<'a> {
                         Node::RangeKind {
                             sheet_name,
                             sheet_index: table_sheet_index,
-                            absolute_row1: true,
+                            absolute_row1: absolute_row,
                             absolute_column1: true,
                             row1: row_start,
                             column1: left_column_index,
-                            absolute_row2: true,
+                            absolute_row2: absolute_row,
                             absolute_column2: true,
                             row2: row_end,
                             column2: right_column_index,
+                            structured,
                         }
                     }
                 }

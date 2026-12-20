@@ -18,7 +18,7 @@ use crate::ignored_errors::IgnoredNumbers;
 use crate::preflight::run_with_engine_stack;
 use crate::saved::SavedSlot;
 use crate::sheet_settings::Carried;
-use crate::workbook::{LANGUAGE, Workbook, evaluated_user_model};
+use crate::workbook::{DroppedTables, LANGUAGE, Workbook, evaluated_user_model};
 
 // The largest workbook the app opens is charged about 2.7 GB of memory (38 million cells at
 // 70 bytes), and the undo history of styled cells is capped near 1.5 GB (`workbook.rs`);
@@ -99,7 +99,7 @@ impl Workbook {
                 kept.opened.clone(),
             );
             workbook.ignored = Arc::clone(&kept.ignored);
-            workbook.sync_parser_tables();
+            workbook.sync_parser_tables(DroppedTables::Unresolved);
             Ok(workbook)
         })
     }

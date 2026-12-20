@@ -428,8 +428,10 @@ fn width_of(span: i32) -> usize {
     usize::try_from(span).unwrap_or(0) + 1
 }
 
+// The parser's tables, not the file's: tables move with row and column edits.
 fn formula_parser(book: &Workbook) -> Parser<'static> {
-    let workbook = &book.model.get_model().workbook;
+    let model = book.model.get_model();
+    let workbook = &model.workbook;
     new_parser_english(
         workbook
             .worksheets
@@ -437,7 +439,7 @@ fn formula_parser(book: &Workbook) -> Parser<'static> {
             .map(|sheet| sheet.get_name())
             .collect(),
         workbook.get_defined_names_with_scope(),
-        workbook.tables.clone(),
+        model.parser_tables().clone(),
     )
 }
 
@@ -484,8 +486,16 @@ fn swap_relative_offsets(root: &mut Node) {
                 absolute_column,
                 row,
                 column,
+                structured,
                 ..
-            } => swap_reference(absolute_row, absolute_column, row, column),
+            } => {
+                // Only [#This Row] is relative among table references, and transposing moves
+                // what it reads, so it is pasted as a range; the others stay where they are.
+                if !*absolute_row || !*absolute_column {
+                    *structured = None;
+                }
+                swap_reference(absolute_row, absolute_column, row, column);
+            }
             Node::RangeKind {
                 absolute_row1,
                 absolute_column1,
@@ -495,8 +505,12 @@ fn swap_relative_offsets(root: &mut Node) {
                 absolute_column2,
                 row2,
                 column2,
+                structured,
                 ..
             } => {
+                if !(*absolute_row1 && *absolute_column1 && *absolute_row2 && *absolute_column2) {
+                    *structured = None;
+                }
                 let whole_column = *absolute_row1
                     && *absolute_row2
                     && *row1 == 1

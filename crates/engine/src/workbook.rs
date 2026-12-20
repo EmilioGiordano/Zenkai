@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
+use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
@@ -44,7 +45,7 @@ use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
-use crate::table_shift::{SheetTables, build_sheet_tables};
+use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::format_table_range;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
@@ -391,6 +392,17 @@ pub trait Engine: Send {
         col: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError>;
+}
+
+// What becomes of the formulas naming a table that leaves the parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DroppedTables {
+    // Right after a row or column edit every formula still reads the cells it read, which a
+    // formula naming a table the edit dropped keeps as ranges.
+    KeepTheirReads,
+    // The parser may hold tables formulas no longer read, as right after a load, which
+    // knows every table of the file: a formula naming a dropped one stays unresolved.
+    Unresolved,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1830,15 +1842,45 @@ impl Workbook {
         self.model.sheet_key(sheet.0)
     }
 
+    // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
+    // it carries along, then shifts the tables, settings and ignored errors kept outside the
+    // model.
+    fn edit_lines(
+        &mut self,
+        sheet: SheetId,
+        op: LineOp,
+        edit: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let moves = self
+            .sheet_key(sheet)
+            .and_then(|id| self.carried.sheet_tables(id))
+            .map(|tables| table_moves(tables, op))
+            .filter(|moves| !moves.is_empty());
+        if let Some(moves) = moves {
+            self.model
+                .edit_keeping_cells(|model| model.carry_tables(moves));
+        }
+        if let Err(error) = edit(self) {
+            // An edit that stopped before taking the moves must not leave them to the next.
+            self.model
+                .edit_keeping_cells(|model| model.carry_tables(TableMoves::default()));
+            return Err(error);
+        }
+        self.log_lines(sheet, op);
+        self.lines_moved(sheet, op);
+        self.shift_ignores(sheet, op);
+        Ok(())
+    }
+
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
             self.carried
                 .lines_moved(id, op, &self.model.get_model().workbook);
-            self.sync_parser_tables();
+            self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
 
-    pub(crate) fn sync_parser_tables(&mut self) {
+    pub(crate) fn sync_parser_tables(&mut self, dropped: DroppedTables) {
         let book = &self.model.get_model().workbook;
         if book.tables.is_empty() {
             return;
@@ -1876,16 +1918,32 @@ impl Workbook {
             let owner = sheet_by_name
                 .get(&orig.sheet_name.to_ascii_lowercase())
                 .copied();
-            let keep_unmodified = match owner.and_then(|id| self.carried.sheet_tables(id)) {
-                Some(SheetTables::Tracked(_)) | None => false,
-                Some(SheetTables::Unmanaged { dropped_by_move }) => !dropped_by_move,
-            };
-            if keep_unmodified {
-                parser_tables.insert(key.clone(), orig.clone());
+            match owner.map(|id| self.carried.sheet_tables(id)) {
+                Some(Some(SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                })) => {
+                    parser_tables.insert(key.clone(), orig.clone());
+                }
+                // A row or column edit dropped it.
+                Some(Some(SheetTables::Tracked(_) | SheetTables::Unmanaged { .. })) => {}
+                // No sheet holds the table any more: its sheet was deleted, maybe for a new
+                // one that took its name. Deliberate: known under no sheet, formulas naming it
+                // read #REF! as in Excel, and the new sheet does not inherit it.
+                Some(None) | None => {
+                    let orphan = ironcalc::base::types::Table {
+                        sheet_name: String::new(),
+                        ..orig.clone()
+                    };
+                    parser_tables.insert(key.clone(), orphan);
+                }
             }
         }
-        self.model
-            .edit_keeping_cells(|model| model.set_parser_tables(parser_tables));
+        self.model.edit_keeping_cells(|model| match dropped {
+            DroppedTables::KeepTheirReads => {
+                model.set_parser_tables_keeping_dropped_reads(parser_tables)
+            }
+            DroppedTables::Unresolved => model.set_parser_tables(parser_tables),
+        });
     }
 
     // The ids of the sheets a replayed step moves rows or columns on, read before the
@@ -1936,7 +1994,12 @@ impl Workbook {
             }
         };
         self.carried.history_replayed(sheet_ids);
-        self.sync_parser_tables();
+        // A replay that failed part way may have left formulas reading anything.
+        self.sync_parser_tables(if replayed {
+            DroppedTables::KeepTheirReads
+        } else {
+            DroppedTables::Unresolved
+        });
     }
 
     // Called after `lines_moved`, which takes the sheet's elements as they were.
@@ -3484,37 +3547,33 @@ impl Engine for Workbook {
     }
 
     fn insert_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let count = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .insert_rows(sheet.0, row_i32(at), count)
-            .map_err(rejected)?;
+        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Insert,
             at: at.get(),
-            count: count.unsigned_abs(),
+            count,
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .insert_rows(sheet.0, row_i32(at), rows)
+                .map_err(rejected)
+        })
     }
 
     fn delete_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let count = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .delete_rows(sheet.0, row_i32(at), count)
-            .map_err(rejected)?;
+        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Delete,
             at: at.get(),
-            count: count.unsigned_abs(),
+            count,
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .delete_rows(sheet.0, row_i32(at), rows)
+                .map_err(rejected)
+        })
     }
 
     fn insert_columns(
@@ -3523,19 +3582,17 @@ impl Engine for Workbook {
         at: ColIdx,
         count: u16,
     ) -> Result<(), EngineError> {
-        self.model
-            .insert_columns(sheet.0, col_i32(at), i32::from(count))
-            .map_err(rejected)?;
         let op = LineOp {
             axis: LineAxis::Column,
             change: LineChange::Insert,
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .insert_columns(sheet.0, col_i32(at), i32::from(count))
+                .map_err(rejected)
+        })
     }
 
     fn delete_columns(
@@ -3549,24 +3606,22 @@ impl Engine for Workbook {
                 .delete_columns(sheet.0, col_i32(at), i32::from(count))
                 .map_err(rejected)
         };
-        if self.deletes_criteria(sheet, at, count)? {
-            self.as_one_undo_step(|book| {
-                delete(book)?;
-                book.reapply_filter(sheet)
-            })?;
-        } else {
-            delete(self)?;
-        }
         let op = LineOp {
             axis: LineAxis::Column,
             change: LineChange::Delete,
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        if self.deletes_criteria(sheet, at, count)? {
+            // The filter is applied again only once the tables kept outside the model moved
+            // with the delete, so its failure cannot leave them apart from the parser's.
+            self.as_one_undo_step(|book| {
+                book.edit_lines(sheet, op, delete)?;
+                book.reapply_filter(sheet)
+            })
+        } else {
+            self.edit_lines(sheet, op, delete)
+        }
     }
 
     fn merged(&self, sheet: SheetId) -> Vec<Range> {
@@ -3829,7 +3884,7 @@ impl Engine for Workbook {
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
         self.model.new_sheet().map_err(rejected)?;
         self.last_sheet_change = SheetChangeCause::Command;
-        self.sync_parser_tables();
+        self.sync_parser_tables(DroppedTables::Unresolved);
         let count = self.model.get_worksheets_properties().len();
         Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
     }
@@ -3840,7 +3895,7 @@ impl Engine for Workbook {
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
-        self.sync_parser_tables();
+        self.sync_parser_tables(DroppedTables::Unresolved);
         Ok(())
     }
 
@@ -3853,7 +3908,7 @@ impl Engine for Workbook {
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
         if changed {
             self.last_sheet_change = SheetChangeCause::Command;
-            self.sync_parser_tables();
+            self.sync_parser_tables(DroppedTables::Unresolved);
         }
         Ok(())
     }
@@ -3880,7 +3935,7 @@ impl Engine for Workbook {
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.keep_selection_visible();
-        self.sync_parser_tables();
+        self.sync_parser_tables(DroppedTables::Unresolved);
         Ok(())
     }
 

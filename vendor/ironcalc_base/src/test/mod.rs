@@ -151,6 +151,7 @@ mod test_recalculation_fallbacks;
 mod test_set_functions_error_handling;
 mod test_sheet_names;
 mod test_spill_functions;
+mod test_structured_references;
 mod test_today;
 mod test_trigonometric_reciprocals;
 mod test_typed_formula_kind;

@@ -375,6 +375,7 @@ impl<'a> Model<'a> {
                 absolute_row,
                 sheet_index,
                 sheet_name: _,
+                structured: _,
             } => {
                 let left = CellReferenceIndex {
                     sheet: *sheet_index,

@@ -15,6 +15,7 @@ use crate::{
             stringify::{
                 rename_sheet_in_node, to_english_string, to_localized_string, to_rc_format,
             },
+            structured_reference::forget_structured_references,
             Node, Parser,
         },
         types::CellReferenceRC,
@@ -374,9 +375,17 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
+        // The tables of the source stay with it, so the copy reads its own cells instead.
+        let tables = &self.workbook.tables;
+        let keeps = |table_name: &str| {
+            tables
+                .get(table_name)
+                .is_some_and(|table| table.sheet_name != source_name)
+        };
         let mut shared_formulas = Vec::with_capacity(new_worksheet.shared_formulas.len());
         for formula in &new_worksheet.shared_formulas {
             let mut t = self.parser.parse(formula, &cell_reference);
+            forget_structured_references(&mut t, &keeps);
             rename_sheet_in_node(&mut t, source_index, &new_name);
             shared_formulas.push(to_rc_format(&t));
         }
@@ -531,6 +540,20 @@ impl<'a> Model<'a> {
 
         // Update the name of the worksheet
         self.workbook.worksheet_mut(sheet_index)?.set_name(new_name);
+        // Formulas reach a table by its name, and the table names its sheet. The parser may
+        // hold other tables than the workbook (`set_parser_tables`), so each is renamed in place.
+        for table in self.workbook.tables.values_mut() {
+            if table.sheet_name == old_name {
+                table.sheet_name = new_name.to_string();
+            }
+        }
+        let mut parser_tables = self.parser.tables().clone();
+        for table in parser_tables.values_mut() {
+            if table.sheet_name == old_name {
+                table.sheet_name = new_name.to_string();
+            }
+        }
+        self.parser.set_tables(parser_tables);
         self.reset_parsed_structures();
         Ok(())
     }
@@ -720,6 +743,7 @@ impl<'a> Model<'a> {
             open_allowance: None,
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            table_moves: None,
         };
         model.parse_formulas();
         model.evaluate_conditional_formatting();

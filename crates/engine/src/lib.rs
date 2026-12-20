@@ -61,6 +61,7 @@ mod table_formula;
 mod table_formula_scan;
 mod table_headers;
 mod table_range;
+mod table_references;
 mod table_shift;
 #[cfg(test)]
 mod table_shift_property;

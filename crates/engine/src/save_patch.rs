@@ -25,6 +25,7 @@ use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
+use crate::table_references::{forget_dropped_tables, kept_tables};
 use crate::table_shift::SheetTables;
 
 enum SheetPatch {
@@ -272,6 +273,14 @@ pub(crate) fn patch_plan(
                 table_digests.insert(table.part.clone(), table.digest);
             }
         }
+    }
+    let kept = kept_tables(data.book, &held);
+    for sheet in &mut sheets {
+        let formulas = match sheet {
+            SheetPatch::Whole(job) => &mut job.formulas,
+            SheetPatch::Rows(job) => &mut job.formulas,
+        };
+        forget_dropped_tables(formulas, data.book, &kept);
     }
     let contents = Contents {
         worksheets: saved.worksheets.clone(),

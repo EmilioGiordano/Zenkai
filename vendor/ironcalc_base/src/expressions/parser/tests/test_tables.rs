@@ -76,7 +76,7 @@ fn simple_table() {
     let t = parser.parse(formula, &cell_reference);
     assert_eq!(
         to_english_localized_string(&t, &cell_reference),
-        "SUM($A$2:$E$2)"
+        "SUM(tblIncome[[#This Row],[Jan]:[Dec]])"
     );
 
     // Cell A3
@@ -89,7 +89,7 @@ fn simple_table() {
     let t = parser.parse(formula, &cell_reference);
     assert_eq!(
         to_english_localized_string(&t, &cell_reference),
-        "SUBTOTAL(109,$A$2:$A$3)"
+        "SUBTOTAL(109,tblIncome[Jan])"
     );
 
     // Cell A3 in 'Second Sheet'
@@ -102,7 +102,7 @@ fn simple_table() {
     let t = parser.parse(formula, &cell_reference);
     assert_eq!(
         to_english_localized_string(&t, &cell_reference),
-        "SUBTOTAL(109,'Sheet One'!$A$2:$A$3)"
+        "SUBTOTAL(109,tblIncome[Jan])"
     );
 }
 
@@ -150,12 +150,12 @@ fn table_named_like_a_cell() {
     let t = parser.parse("SUM(Tbl1[Qty])+Tbl1", &cell_reference);
     assert_eq!(
         to_english_localized_string(&t, &cell_reference),
-        "SUM($B$2:$B$4)+TBL1"
+        "SUM(Tbl1[Qty])+TBL1"
     );
     let t = parser.parse("SUM(Tbl1[[#Data],[Qty]])", &cell_reference);
     assert_eq!(
         to_english_localized_string(&t, &cell_reference),
-        "SUM($B$2:$B$4)"
+        "SUM(Tbl1[[#Data],[Qty]])"
     );
 }
 
@@ -187,4 +187,91 @@ fn text_a_table_named_like_a_cell_cannot_read_is_kept() {
         let t = parser.parse(formula, &cell_reference);
         assert_eq!(to_rc_format(&t), formula, "{formula}");
     }
+}
+
+// Read in A1 at a cell, stored in R1C1 and read again from there, a structured reference
+// is the text the formula wrote, from the table's own sheet and from another one.
+fn assert_written_as_read(tables: HashMap<String, Table>, formulas: &[&str]) {
+    let worksheets = vec!["Sheet One".to_string(), "Second Sheet".to_string()];
+    let mut parser = new_parser(worksheets, vec![], tables);
+    for sheet in ["Sheet One", "Second Sheet"] {
+        let cell_reference = CellReferenceRC {
+            sheet: sheet.to_string(),
+            row: 2,
+            column: 9,
+        };
+        for formula in formulas {
+            parser.set_lexer_mode(LexerMode::A1);
+            let t = parser.parse(formula, &cell_reference);
+            assert_eq!(
+                to_english_localized_string(&t, &cell_reference),
+                *formula,
+                "{sheet}: {formula}"
+            );
+            let stored = to_rc_format(&t);
+            assert_eq!(stored, *formula, "{sheet}: {formula}");
+            parser.set_lexer_mode(LexerMode::R1C1);
+            let t = parser.parse(&stored, &cell_reference);
+            assert_eq!(
+                to_english_localized_string(&t, &cell_reference),
+                *formula,
+                "{sheet}: {formula} stored"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_structured_reference_is_written_as_read() {
+    let column_names = ["Jan", "Feb", "Mar", "Apr", "Dec", "Year"];
+    let mut tables = create_test_table("tblIncome", &column_names, "A1", 4);
+    tables.get_mut("tblIncome").unwrap().totals_row_count = 1;
+    assert_written_as_read(
+        tables,
+        &[
+            "SUM(tblIncome[Jan])",
+            "SUM(tblIncome[[Jan]:[Dec]])",
+            "SUM(tblIncome[#All])",
+            "SUM(tblIncome[#Data])",
+            "SUM(tblIncome[#Headers])",
+            "SUM(tblIncome[#Totals])",
+            "SUM(tblIncome[#This Row])",
+            "SUM(tblIncome[[#All],[Jan]])",
+            "SUM(tblIncome[[#Data],[Jan]:[Mar]])",
+            "SUM(tblIncome[[#Headers],[Feb]])",
+            "SUM(tblIncome[[#Totals],[Year]])",
+            "SUM(tblIncome[[#This Row],[Jan]:[Dec]])",
+            "tblIncome[[#This Row],[Feb]]*2",
+        ],
+    );
+}
+
+// The column names and escapes Excel writes in a file.
+#[test]
+fn column_names_are_escaped_as_excel_writes_them() {
+    let column_names = [
+        "Hi, 'This",
+        "[Not me]",
+        "#Shame",
+        "the two ",
+        "Totals []^&*@#$,,<>",
+    ];
+    let tables = create_test_table("Table9", &column_names, "A1", 4);
+    assert_written_as_read(
+        tables,
+        &[
+            "SUM(Table9[Hi, ''This])",
+            "SUM(Table9['[Not me']])",
+            "SUM(Table9['#Shame])",
+            "SUM(Table9[[the two ]])",
+            "SUM(Table9[Totals '[']^&*@'#$,,<>])",
+            "SUM(Table9[[#This Row],[Hi, ''This]:['[Not me']]])",
+        ],
+    );
+}
+
+#[test]
+fn a_table_named_like_a_cell_is_written_as_read() {
+    let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
+    assert_written_as_read(tables, &["SUM(Tbl1[Qty])", "SUM(Tbl1[[#Data],[Qty]])"]);
 }

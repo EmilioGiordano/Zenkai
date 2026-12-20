@@ -29,6 +29,7 @@ use ironcalc_base::{
         parser::{
             static_analysis::StaticResult,
             stringify::{to_excel_array_string, to_excel_string},
+            structured_reference::has_structured_reference,
             Node,
         },
         token::Error,
@@ -150,11 +151,12 @@ pub enum SharedFormula {
 // Cells down a column that hold the same formula have it shifted by their row, which
 // is what a shared formula stands for. The first cell of a run of two or more writes the
 // text and the range, the rest only point at it.
-// A formula that did not parse is its raw text, which does not shift with the row, so it
-// is always written whole.
+// A formula that did not parse is its raw text, which does not shift with the row, and a
+// formula that names a table is written whole in each cell, as Excel writes it: both are
+// flagged in `written_whole`, indexed by formula.
 fn shared_formula_of(
     worksheet: &Worksheet,
-    unparsed: &[bool],
+    written_whole: &[bool],
     row: i32,
     column: i32,
     cell: &Cell,
@@ -166,7 +168,7 @@ fn shared_formula_of(
     };
     if usize::try_from(*f)
         .ok()
-        .and_then(|index| unparsed.get(index))
+        .and_then(|index| written_whole.get(index))
         .copied()
         .unwrap_or(false)
     {
@@ -369,9 +371,9 @@ pub fn write_worksheet_xml<W: Write>(
     )?;
 
     let sheet_name = worksheet.get_name();
-    let unparsed: Vec<bool> = parsed_formulas
+    let written_whole: Vec<bool> = parsed_formulas
         .iter()
-        .map(|(node, _)| has_parse_error(node))
+        .map(|(node, _)| has_parse_error(node) || has_structured_reference(node))
         .collect();
     let mut shared_runs = HashMap::new();
     let mut next_si = 0;
@@ -387,7 +389,7 @@ pub fn write_worksheet_xml<W: Write>(
             |column_index, cell| {
                 shared_formula_of(
                     worksheet,
-                    &unparsed,
+                    &written_whole,
                     *row_index,
                     column_index,
                     cell,

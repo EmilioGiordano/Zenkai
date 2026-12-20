@@ -1,8 +1,9 @@
+use super::structured_reference::{StructuredReference, TableMoves};
 use super::{super::utils::quote_name, unknown_function_name, Node, Reference};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::move_formula::to_string_array_node;
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
-use crate::expressions::token::{OpSum, OpUnary};
+use crate::expressions::token::{OpSum, OpUnary, TableSpecifier};
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
@@ -51,7 +52,7 @@ pub fn to_rc_format(node: &Node) -> String {
     let locale = get_locale("en").expect("");
     #[allow(clippy::expect_used)]
     let language = get_language("en").expect("");
-    stringify(node, None, &DisplaceData::None, false, locale, language)
+    stringify(node, None, &Displacement::NONE, false, locale, language)
 }
 
 pub fn to_english_string(node: &Node, context: &CellReferenceRC) -> String {
@@ -62,7 +63,7 @@ pub fn to_english_string(node: &Node, context: &CellReferenceRC) -> String {
     stringify(
         node,
         Some(context),
-        &DisplaceData::None,
+        &Displacement::NONE,
         false,
         locale,
         language,
@@ -79,7 +80,7 @@ pub fn to_localized_string(
     stringify(
         node,
         Some(context),
-        &DisplaceData::None,
+        &Displacement::NONE,
         false,
         locale,
         language,
@@ -114,7 +115,7 @@ fn to_excel_string_as_is(mut node: Node, context: &CellReferenceRC) -> String {
     stringify(
         &node,
         Some(context),
-        &DisplaceData::None,
+        &Displacement::NONE,
         true,
         locale,
         language,
@@ -211,6 +212,57 @@ fn prefix_bound_variables(node: &mut Node, bound: &mut Vec<String>) {
     }
 }
 
+// A displacement, and the tables the edit behind it carries along.
+struct Displacement<'a> {
+    data: &'a DisplaceData,
+    tables: Option<&'a TableMoves>,
+}
+
+impl Displacement<'_> {
+    const NONE: Displacement<'static> = Displacement {
+        data: &DisplaceData::None,
+        tables: None,
+    };
+}
+
+/// Writes a structured reference as it was read while the edit carries its table or the
+/// displacement leaves the cells it reads in place, and otherwise the range it moves to.
+fn structured_or_plain(
+    structured: &Option<Box<StructuredReference>>,
+    sheet_name: &Option<String>,
+    displacement: &Displacement,
+    plain: impl Fn(&DisplaceData) -> String,
+) -> String {
+    let displace_data = displacement.data;
+    let Some(structured) = structured else {
+        return plain(displace_data);
+    };
+    // The reference names the table wherever the edit takes it.
+    let carried = displacement
+        .tables
+        .is_some_and(|tables| tables.reference(&structured.table_name).is_some());
+    let this_row = structured.specifier == Some(TableSpecifier::ThisRow);
+    let kept = carried
+        || match displace_data {
+            DisplaceData::None => true,
+            // Rows that move on the sheet of the formula carry the formula with them, and
+            // [#This Row] reads its own row wherever that ends up.
+            DisplaceData::Row { .. } | DisplaceData::RowMove { .. } => {
+                this_row && sheet_name.is_none()
+            }
+            _ => false,
+        };
+    if kept {
+        return structured.to_formula_text();
+    }
+    let displaced = plain(displace_data);
+    if displaced == plain(&DisplaceData::None) {
+        structured.to_formula_text()
+    } else {
+        displaced
+    }
+}
+
 pub fn to_string_displaced(
     node: &Node,
     context: &CellReferenceRC,
@@ -218,7 +270,28 @@ pub fn to_string_displaced(
     locale: &Locale,
     language: &Language,
 ) -> String {
-    stringify(node, Some(context), displace_data, false, locale, language)
+    let displacement = Displacement {
+        data: displace_data,
+        tables: None,
+    };
+    stringify(node, Some(context), &displacement, false, locale, language)
+}
+
+/// As [to_string_displaced], for an edit that carries the tables in `tables`: structured
+/// references to them keep their text.
+pub fn to_string_displaced_carrying(
+    node: &Node,
+    context: &CellReferenceRC,
+    displace_data: &DisplaceData,
+    tables: &TableMoves,
+    locale: &Locale,
+    language: &Language,
+) -> String {
+    let displacement = Displacement {
+        data: displace_data,
+        tables: Some(tables),
+    };
+    stringify(node, Some(context), &displacement, false, locale, language)
 }
 
 /// Converts a local reference to a string applying some displacement if needed.
@@ -428,7 +501,7 @@ fn format_function(
     name: &str,
     args: &Vec<Node>,
     context: Option<&CellReferenceRC>,
-    displace_data: &DisplaceData,
+    displacement: &Displacement,
     export_to_excel: bool,
     locale: &Locale,
     language: &Language,
@@ -446,25 +519,11 @@ fn format_function(
                 "{}{}{}",
                 arguments,
                 arg_separator,
-                stringify(
-                    el,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language
-                )
+                stringify(el, context, displacement, export_to_excel, locale, language)
             );
         } else {
             first = false;
-            arguments = stringify(
-                el,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language,
-            );
+            arguments = stringify(el, context, displacement, export_to_excel, locale, language);
         }
     }
     format!("{name}({arguments})")
@@ -498,7 +557,7 @@ fn format_function(
 fn stringify(
     node: &Node,
     context: Option<&CellReferenceRC>,
-    displace_data: &DisplaceData,
+    displacement: &Displacement,
     export_to_excel: bool,
     locale: &Locale,
     language: &Language,
@@ -548,20 +607,23 @@ fn stringify(
             row,
             absolute_row,
             absolute_column,
-        } => stringify_reference(
-            context,
-            displace_data,
-            &Reference {
-                sheet_name,
-                sheet_index: *sheet_index,
-                row: *row,
-                column: *column,
-                absolute_row: *absolute_row,
-                absolute_column: *absolute_column,
-            },
-            false,
-            false,
-        ),
+            structured,
+        } => structured_or_plain(structured, sheet_name, displacement, |data| {
+            stringify_reference(
+                context,
+                data,
+                &Reference {
+                    sheet_name,
+                    sheet_index: *sheet_index,
+                    row: *row,
+                    column: *column,
+                    absolute_row: *absolute_row,
+                    absolute_column: *absolute_column,
+                },
+                false,
+                false,
+            )
+        }),
         RangeKind {
             sheet_name,
             sheet_index,
@@ -573,6 +635,7 @@ fn stringify(
             absolute_column2,
             row2,
             column2,
+            structured,
         } => {
             // Note that open ranges SUM(A:A) or SUM(1:1) will be treated as normal ranges in the R1C1 (internal) representation
             // A:A will be R1C[0]:R1048576C[0]
@@ -582,35 +645,37 @@ fn stringify(
                 && *absolute_column2
                 && (*column1 == 1)
                 && (*column2 == LAST_COLUMN);
-            let s1 = stringify_reference(
-                context,
-                displace_data,
-                &Reference {
-                    sheet_name,
-                    sheet_index: *sheet_index,
-                    row: *row1,
-                    column: *column1,
-                    absolute_row: *absolute_row1,
-                    absolute_column: *absolute_column1,
-                },
-                full_row,
-                full_column,
-            );
-            let s2 = stringify_reference(
-                context,
-                displace_data,
-                &Reference {
-                    sheet_name: &None,
-                    sheet_index: *sheet_index,
-                    row: *row2,
-                    column: *column2,
-                    absolute_row: *absolute_row2,
-                    absolute_column: *absolute_column2,
-                },
-                full_row,
-                full_column,
-            );
-            format!("{s1}:{s2}")
+            structured_or_plain(structured, sheet_name, displacement, |data| {
+                let s1 = stringify_reference(
+                    context,
+                    data,
+                    &Reference {
+                        sheet_name,
+                        sheet_index: *sheet_index,
+                        row: *row1,
+                        column: *column1,
+                        absolute_row: *absolute_row1,
+                        absolute_column: *absolute_column1,
+                    },
+                    full_row,
+                    full_column,
+                );
+                let s2 = stringify_reference(
+                    context,
+                    data,
+                    &Reference {
+                        sheet_name: &None,
+                        sheet_index: *sheet_index,
+                        row: *row2,
+                        column: *column2,
+                        absolute_row: *absolute_row2,
+                        absolute_column: *absolute_column2,
+                    },
+                    full_row,
+                    full_column,
+                );
+                format!("{s1}:{s2}")
+            })
         }
         WrongRangeKind {
             sheet_name,
@@ -666,7 +731,7 @@ fn stringify(
             stringify(
                 left,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language
@@ -674,7 +739,7 @@ fn stringify(
             stringify(
                 right,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language
@@ -685,7 +750,7 @@ fn stringify(
             stringify(
                 left,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language
@@ -693,7 +758,7 @@ fn stringify(
             stringify(
                 right,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language
@@ -704,7 +769,7 @@ fn stringify(
             stringify(
                 left,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language
@@ -713,7 +778,7 @@ fn stringify(
             stringify(
                 right,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language
@@ -727,7 +792,7 @@ fn stringify(
                     stringify(
                         left,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -737,7 +802,7 @@ fn stringify(
                 stringify(
                     left,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language,
@@ -752,7 +817,7 @@ fn stringify(
                     stringify(
                         right,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -762,7 +827,7 @@ fn stringify(
                 stringify(
                     right,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language,
@@ -778,7 +843,7 @@ fn stringify(
                     stringify(
                         left,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -787,7 +852,7 @@ fn stringify(
                 _ => stringify(
                     left,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language,
@@ -799,7 +864,7 @@ fn stringify(
                     stringify(
                         right,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -808,7 +873,7 @@ fn stringify(
                 _ => stringify(
                     right,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language,
@@ -831,7 +896,7 @@ fn stringify(
                 | WrongRangeKind { .. } => stringify(
                     left,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language,
@@ -856,7 +921,7 @@ fn stringify(
                     stringify(
                         left,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -876,7 +941,7 @@ fn stringify(
                 | WrongRangeKind { .. } => stringify(
                     right,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language,
@@ -902,7 +967,7 @@ fn stringify(
                     stringify(
                         right,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -915,7 +980,7 @@ fn stringify(
             &unknown_function_name(language, name),
             args,
             context,
-            displace_data,
+            displacement,
             export_to_excel,
             locale,
             language,
@@ -930,7 +995,7 @@ fn stringify(
                 &name,
                 args,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language,
@@ -1005,7 +1070,7 @@ fn stringify(
                         stringify(
                             right,
                             context,
-                            displace_data,
+                            displacement,
                             export_to_excel,
                             locale,
                             language
@@ -1017,7 +1082,7 @@ fn stringify(
                         stringify(
                             right,
                             context,
-                            displace_data,
+                            displacement,
                             export_to_excel,
                             locale,
                             language
@@ -1031,7 +1096,7 @@ fn stringify(
                     stringify(
                         right,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -1049,7 +1114,7 @@ fn stringify(
                     stringify(
                         child,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -1061,7 +1126,7 @@ fn stringify(
                 stringify(
                     child,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language
@@ -1098,7 +1163,7 @@ fn stringify(
             parts.push(stringify(
                 body,
                 context,
-                displace_data,
+                displacement,
                 export_to_excel,
                 locale,
                 language,
@@ -1119,7 +1184,7 @@ fn stringify(
                 other => stringify(
                     other,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language,
@@ -1127,7 +1192,7 @@ fn stringify(
             };
             let call_args: Vec<String> = args
                 .iter()
-                .map(|a| stringify(a, context, displace_data, export_to_excel, locale, language))
+                .map(|a| stringify(a, context, displacement, export_to_excel, locale, language))
                 .collect();
             format!("{}({})", lambda_str, call_args.join(arg_sep))
         }
@@ -1144,7 +1209,7 @@ fn stringify(
                     stringify(
                         child,
                         context,
-                        displace_data,
+                        displacement,
                         export_to_excel,
                         locale,
                         language
@@ -1156,7 +1221,7 @@ fn stringify(
                 stringify(
                     child,
                     context,
-                    displace_data,
+                    displacement,
                     export_to_excel,
                     locale,
                     language
