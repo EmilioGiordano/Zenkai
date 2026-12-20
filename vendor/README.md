@@ -1368,6 +1368,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Locale` and the structs it holds derive `Clone`, so a caller can build a locale that
   differs from a bundled one in a few names (`src/locale/mod.rs`). Stands on its own. Test:
   `src/test/test_locale_names.rs`.
+- `Model::get_formatted_cell_value_with_locale` formats a cell as
+  `get_formatted_cell_value` does with the names and symbols of a locale the caller gives,
+  so a cell can be shown in another language without changing the model's locale, which
+  formulas and parsing also read (`src/model.rs`). Stands on its own. Test:
+  `a_cell_is_formatted_with_the_locale_given` in `src/test/test_locale_names.rs`.
 
 Zenkai-only, not for upstream:
 
