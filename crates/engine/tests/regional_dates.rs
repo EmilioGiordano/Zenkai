@@ -52,10 +52,10 @@ fn a_full_date_reads_in_the_order_of_the_language() {
     for (text, language, iso, code) in [
         ("1/2/2026", Language::Spanish, "2026-02-01", "d/m/yyyy"),
         ("1/2/2026", Language::English, "2026-01-02", "m/d/yyyy"),
-        ("31-12-2026", Language::Spanish, "2026-12-31", "d-m-yyyy"),
+        ("31-12-2026", Language::Spanish, "2026-12-31", "dd-mm-yyyy"),
         ("05/02/26", Language::Spanish, "2026-02-05", "dd/mm/yy"),
         ("1-feb-2026", Language::Spanish, "2026-02-01", "d-mmm-yyyy"),
-        ("1/13/2026", Language::English, "2026-01-13", "m/d/yyyy"),
+        ("1/13/2026", Language::English, "2026-01-13", "m/dd/yyyy"),
     ] {
         let cell = typed(text, language).cell(SHEET, at("A1"));
         assert_eq!(cell.number, Some(serial(iso)), "{text} in {language:?}");

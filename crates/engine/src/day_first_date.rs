@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn the_day_comes_first() {
         assert_eq!(read("1/2/2026"), date("2026-02-01", "d/m/yyyy"));
-        assert_eq!(read("31-12-2026"), date("2026-12-31", "d-m-yyyy"));
+        assert_eq!(read("31-12-2026"), date("2026-12-31", "dd-mm-yyyy"));
         assert_eq!(read("01.02.26"), date("2026-02-01", "dd.mm.yy"));
         assert_eq!(read("1/2/30"), date("1930-02-01", "d/m/yy"));
     }
