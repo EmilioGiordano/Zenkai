@@ -93,7 +93,7 @@ impl<'a> Model<'a> {
             Some(f) => {
                 let node = &self.parsed_formulas[sheet_index as usize][f as usize].0;
                 matches!(
-                    node,
+                    node.without_parentheses(),
                     Node::FunctionKind {
                         kind: Function::Subtotal,
                         args: _
@@ -112,7 +112,7 @@ impl<'a> Model<'a> {
     ) -> Result<Vec<f64>, CalcResult> {
         let mut result: Vec<f64> = Vec::new();
         for arg in args {
-            match arg {
+            match arg.without_parentheses() {
                 Node::FunctionKind {
                     kind: Function::Subtotal,
                     args: _,
@@ -364,7 +364,7 @@ impl<'a> Model<'a> {
     ) -> CalcResult {
         let mut counta = 0;
         for arg in args {
-            match arg {
+            match arg.without_parentheses() {
                 Node::FunctionKind {
                     kind: Function::Subtotal,
                     args: _,
@@ -450,7 +450,7 @@ impl<'a> Model<'a> {
     ) -> CalcResult {
         let mut count = 0;
         for arg in args {
-            match arg {
+            match arg.without_parentheses() {
                 Node::FunctionKind {
                     kind: Function::Subtotal,
                     args: _,

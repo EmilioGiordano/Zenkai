@@ -162,6 +162,7 @@ impl References {
             }
             Node::ImplicitIntersection { child, .. }
             | Node::SpillRangeOperator { child }
+            | Node::ParenthesesKind { child }
             | Node::UnaryKind { right: child, .. } => self.visit(child, cell),
             Node::BooleanKind(_)
             | Node::NumberKind(_)

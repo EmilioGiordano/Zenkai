@@ -239,3 +239,19 @@ fn array_formulas_keep_every_intersection() {
         assert_eq!(to_excel_array_string(&t, &cell_reference), formula);
     }
 }
+
+// Parentheses round-trip through the import and export: the automatic `@` goes inside them
+// and is dropped again on export.
+#[test]
+fn parentheses_survive_the_import_and_export() {
+    check(&[
+        ("(A1:A3)", "(@A1:A3)", "(A1:A3)"),
+        (
+            "SIN((A1:A3))+(B1*2)",
+            "SIN((@A1:A3))+(B1*2)",
+            "SIN((A1:A3))+(B1*2)",
+        ),
+        ("SUM((A1:A3))", "SUM((A1:A3))", "SUM((A1:A3))"),
+        ("-(1+2)", "-(1+2)", "-(1+2)"),
+    ]);
+}

@@ -306,7 +306,7 @@ impl Model<'_> {
             row,
             column,
             ..
-        } = anchor
+        } = anchor.without_parentheses()
         else {
             return None;
         };
@@ -430,7 +430,9 @@ impl Model<'_> {
                     }
                     stack.push(lambda);
                 }
-                Node::ImplicitIntersection { child, .. } | Node::UnaryKind { right: child, .. } => {
+                Node::ImplicitIntersection { child, .. }
+                | Node::ParenthesesKind { child }
+                | Node::UnaryKind { right: child, .. } => {
                     stack.push(child);
                 }
                 Node::BooleanKind(_)

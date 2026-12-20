@@ -168,7 +168,8 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                 }
                 Node::UnaryKind { right: child, .. }
                 | Node::ImplicitIntersection { child, .. }
-                | Node::SpillRangeOperator { child } => {
+                | Node::SpillRangeOperator { child }
+                | Node::ParenthesesKind { child } => {
                     stack.push(Step::Visit(child));
                 }
                 Node::DefinedNameKind((name, scope, _)) => {

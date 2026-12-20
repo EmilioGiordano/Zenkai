@@ -86,7 +86,8 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                 *node = new_node
             }
         }
-        Node::SpillRangeOperator { child } => {
+        // The operator goes inside the parentheses, where removing it again looks for it.
+        Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
             add_implicit_intersection(child, add);
         }
         Node::RangeKind {
@@ -263,7 +264,7 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
             // Meaningful operator: keep it, but still clean any nested ones.
             remove_redundant_implicit_intersection(child, false);
         }
-        Node::SpillRangeOperator { child } => {
+        Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
             remove_redundant_implicit_intersection(child, add);
         }
         Node::UnaryKind { right, .. } => remove_redundant_implicit_intersection(right, add),
@@ -407,6 +408,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args),
         Node::ImplicitIntersection { .. } => StaticResult::Scalar,
         Node::SpillRangeOperator { .. } => StaticResult::Unknown,
+        Node::ParenthesesKind { child } => run_static_analysis_on_node(child),
         Node::LambdaDefKind { .. } => StaticResult::Unknown,
         Node::LambdaCallKind { .. } => StaticResult::Unknown,
     }
@@ -463,7 +465,7 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
         // Actually an error
         return StaticResult::Scalar;
     }
-    if !matches!(args[0], Node::ReferenceKind { .. }) {
+    if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
         return StaticResult::Unknown;
     }
     if arg_count == 3 {
@@ -500,8 +502,11 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
 // A bare A1 address such as "B2" gives that cell, or #REF! past the sheet. Any other text,
 // a sheet-qualified one included, is left Unknown, as it may name a range.
 fn static_analysis_indirect(args: &[Node]) -> StaticResult {
-    let a1_style = matches!(args.get(1), None | Some(Node::BooleanKind(true)));
-    match args.first() {
+    let a1_style = matches!(
+        args.get(1).map(Node::without_parentheses),
+        None | Some(Node::BooleanKind(true))
+    );
+    match args.first().map(Node::without_parentheses) {
         Some(Node::StringKind(text))
             if a1_style && parse_reference_a1(&text.to_ascii_uppercase()).is_some() =>
         {
@@ -513,7 +518,7 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
 
 // INFO gives a single value; only this engine's "TIMEZONES", which Excel lacks, gives a list.
 fn static_analysis_info(args: &[Node]) -> StaticResult {
-    match args.first() {
+    match args.first().map(Node::without_parentheses) {
         Some(Node::StringKind(type_text)) if !type_text.eq_ignore_ascii_case("TIMEZONES") => {
             StaticResult::Scalar
         }
@@ -540,7 +545,7 @@ fn span(start: i32, absolute_start: bool, end: i32, absolute_end: bool) -> Span 
 }
 
 fn range_spans(node: &Node) -> Option<(Span, Span)> {
-    match node {
+    match node.without_parentheses() {
         Node::RangeKind {
             row1,
             column1,
@@ -563,7 +568,7 @@ fn range_spans(node: &Node) -> Option<(Span, Span)> {
 // constant or one cell is sure to be one.
 fn is_one_cell_or_constant(node: &Node) -> bool {
     matches!(
-        node,
+        node.without_parentheses(),
         Node::ReferenceKind { .. }
             | Node::BooleanKind(_)
             | Node::NumberKind(_)
@@ -574,7 +579,7 @@ fn is_one_cell_or_constant(node: &Node) -> bool {
 }
 
 fn spans_of(node: &Node) -> Option<(Span, Span)> {
-    match node {
+    match node.without_parentheses() {
         Node::ArrayKind(rows) => {
             let span = |count: usize| if count == 1 { Span::One } else { Span::Many };
             Some((
@@ -590,7 +595,7 @@ fn spans_of(node: &Node) -> Option<(Span, Span)> {
 // An index INDEX is sure to read as a position from 1: a 0, or one left out, reads every row
 // or column. MATCH and XMATCH give a position from 1 or an error.
 fn is_position(node: &Node) -> bool {
-    match node {
+    match node.without_parentheses() {
         Node::NumberKind(position) => *position >= 1.0,
         Node::FunctionKind { kind, .. } => matches!(kind, Function::Match | Function::Xmatch),
         _ => false,

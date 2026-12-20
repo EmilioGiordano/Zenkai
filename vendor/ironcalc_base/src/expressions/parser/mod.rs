@@ -254,6 +254,10 @@ pub enum Node {
     SpillRangeOperator {
         child: Box<Node>,
     },
+    // (A1*2): the parentheses a formula was written with, kept so it reads back as written.
+    ParenthesesKind {
+        child: Box<Node>,
+    },
     CompareKind {
         kind: OpCompare,
         left: Box<Node>,
@@ -272,6 +276,18 @@ pub enum Node {
         expecting: Vec<ExpectedTokens>,
     },
     EmptyArgKind,
+}
+
+impl Node {
+    /// The node inside any parentheses around this one. Parentheses never change what a node
+    /// means, so a check on the shape of a node looks through them.
+    pub fn without_parentheses(&self) -> &Node {
+        let mut node = self;
+        while let Node::ParenthesesKind { child } = node {
+            node = child;
+        }
+        node
+    }
 }
 
 /// The prefix Excel writes before a function it does not know whose name is one it knows,
@@ -785,7 +801,7 @@ impl<'a> Parser<'a> {
                         message: err.message,
                     };
                 }
-                t
+                Node::ParenthesesKind { child: Box::new(t) }
             }
             TokenType::Number(s) => Node::NumberKind(s),
             TokenType::String(s) => Node::StringKind(s),

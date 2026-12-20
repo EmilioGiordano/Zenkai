@@ -22,10 +22,14 @@ impl<'a> Model<'a> {
                 CalcResult::Number(value) => {
                     f(value);
                 }
-                CalcResult::Boolean(value) if !matches!(arg, Node::ReferenceKind { .. }) => {
+                CalcResult::Boolean(value)
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+                {
                     f(if value { 1.0 } else { 0.0 });
                 }
-                CalcResult::String(value) if !matches!(arg, Node::ReferenceKind { .. }) => {
+                CalcResult::String(value)
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+                {
                     if let Some(parsed) = self.cast_number(&value) {
                         f(parsed);
                     } else {
@@ -115,10 +119,14 @@ impl<'a> Model<'a> {
                 CalcResult::Number(value) => {
                     f(value);
                 }
-                CalcResult::Boolean(value) if !matches!(arg, Node::ReferenceKind { .. }) => {
+                CalcResult::Boolean(value)
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+                {
                     f(if value { 1.0 } else { 0.0 });
                 }
-                CalcResult::String(value) if !matches!(arg, Node::ReferenceKind { .. }) => {
+                CalcResult::String(value)
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+                {
                     if let Some(parsed) = self.cast_number(&value) {
                         f(parsed);
                     } else {
@@ -283,7 +291,7 @@ impl<'a> Model<'a> {
                     sum += value;
                 }
                 CalcResult::String(s) => {
-                    if let Node::ReferenceKind { .. } = arg {
+                    if let Node::ReferenceKind { .. } = arg.without_parentheses() {
                         // Do nothing
                         count += 1.0;
                     } else if let Ok(t) = s.parse::<f64>() {
@@ -334,11 +342,14 @@ impl<'a> Model<'a> {
                 CalcResult::Number(_) => {
                     result += 1.0;
                 }
-                CalcResult::Boolean(_) if !matches!(arg, Node::ReferenceKind { .. }) => {
+                CalcResult::Boolean(_)
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+                {
                     result += 1.0;
                 }
                 CalcResult::String(s)
-                    if !matches!(arg, Node::ReferenceKind { .. }) && s.parse::<f64>().is_ok() =>
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. })
+                        && s.parse::<f64>().is_ok() =>
                 {
                     result += 1.0;
                 }
@@ -875,7 +886,7 @@ impl<'a> Model<'a> {
                 Err(e) => return e,
             },
             CalcResult::Boolean(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
+                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     vec![Some(if value { 1.0 } else { 0.0 })]
                 } else {
                     return CalcResult::Error {
@@ -886,7 +897,7 @@ impl<'a> Model<'a> {
                 }
             }
             CalcResult::Number(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
+                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     vec![Some(value)]
                 } else {
                     return CalcResult::Error {
@@ -897,7 +908,7 @@ impl<'a> Model<'a> {
                 }
             }
             CalcResult::String(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
+                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     if let Some(parsed) = self.cast_number(&value) {
                         vec![Some(parsed)]
                     } else {
@@ -975,7 +986,7 @@ impl<'a> Model<'a> {
                 Err(e) => return e,
             },
             CalcResult::Boolean(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
+                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     vec![Some(if value { 1.0 } else { 0.0 })]
                 } else {
                     return CalcResult::Error {
@@ -986,7 +997,7 @@ impl<'a> Model<'a> {
                 }
             }
             CalcResult::Number(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
+                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     vec![Some(value)]
                 } else {
                     return CalcResult::Error {
@@ -997,7 +1008,7 @@ impl<'a> Model<'a> {
                 }
             }
             CalcResult::String(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
+                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     if let Some(parsed) = self.cast_number(&value) {
                         vec![Some(parsed)]
                     } else {

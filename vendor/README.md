@@ -1350,6 +1350,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `copy_keeps_the_part_of_each_rule_inside_the_copied_area`,
   `paste_takes_the_rules_the_copy_took` and `paste_onto_its_own_place_adds_no_rule` in
   `src/test/user_model/test_conditional_formatting.rs`.
+- A formula keeps the parentheses it was written with, as Excel does: the parser reads
+  `(expr)` as a `Node::ParenthesesKind` that stringifies, moves and exports as `(` and `)`
+  around its child, so `=(A1*2)+1` no longer reads back as `=A1*2+1`. Evaluation, static
+  analysis and every walker look through it; a check on a node's shape (a reference given
+  to SUM, COUNT, ISREF or `get_reference`, nested SUBTOTALs, OFFSET and INDEX analysis, LET
+  variables) uses `Node::without_parentheses`, so `=SUM((A1))` still reads A1 as a
+  reference. Parentheses inside an array constant (`{(1),2}`) or around a LAMBDA parameter
+  are now refused, as Excel does (`src/expressions/parser/`, `src/model.rs`, `src/cast.rs`,
+  `src/functions/`,
+  and the walkers in `src/dependency_index.rs`, `src/trace.rs`, `src/units.rs`,
+  `src/unknown_functions.rs`, `src/user_model/fill_formula.rs`). Stands on its own. Tests:
+  `src/test/test_parentheses.rs`,
+  `parentheses_survive_the_import_and_export` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`, and the stringify
+  tests updated to the text as written.
 
 Zenkai-only, not for upstream:
 
