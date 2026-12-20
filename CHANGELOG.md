@@ -16,12 +16,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The warning shown when a workbook opens with content Zenkai cannot edit no longer stays on screen
   over the next workbook after switching tabs ([#547](https://github.com/EmilioGiordano/Zenkai/issues/547)).
+- Saving after an edit that unlinks an Excel table, such as renaming one of its headers, no
+  longer leaves another sheet naming that table, which Excel had to repair: those formulas are
+  written as the ranges they read ([#611](https://github.com/EmilioGiordano/Zenkai/issues/611)).
 - A formula keeps the parentheses it was typed with, as in Excel: `=(A1*2)+1` no longer reads
   back as `=A1*2+1`, and Paste Special with an operation writes `=(C2*49)+10`
   ([#432](https://github.com/EmilioGiordano/Zenkai/issues/432)).
 - A cell emptied by an empty fill (Ctrl+Enter with nothing typed) over a text cell that had
   been extended with the fill handle reads back empty, as in Excel, instead of a lone
   apostrophe in the formula bar, Find and Go To ([#622](https://github.com/EmilioGiordano/Zenkai/issues/622)).
+- VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find exact matches by one rule, as in Excel: a
+  blank cell no longer matches FALSE, 0 or "", and case and number rounding agree across them
+  ([#213](https://github.com/EmilioGiordano/Zenkai/issues/213)).
 
 ## [0.1.3]
 

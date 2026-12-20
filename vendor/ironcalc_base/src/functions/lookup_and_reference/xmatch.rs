@@ -14,7 +14,7 @@ use crate::functions::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
-    util::{compare_values, wildcard_matcher},
+    util::{compare_values, exact_matcher, wildcard_matcher},
 };
 
 #[derive(PartialEq)]
@@ -54,9 +54,10 @@ fn linear_search(
 
     match match_mode {
         MatchMode::Exact => {
+            let matches = exact_matcher(lookup_value);
             for i in 0..len {
                 let idx = item(i);
-                if compare_values(&array[idx], lookup_value) == 0 {
+                if matches(&array[idx]) {
                     return Some(idx);
                 }
             }
@@ -94,7 +95,7 @@ fn linear_search(
                 if let CalcResult::String(s) = lookup_value {
                     wildcard_matcher(s)
                 } else {
-                    Box::new(move |x| compare_values(x, lookup_value) == 0)
+                    exact_matcher(lookup_value)
                 };
             for i in 0..len {
                 let idx = item(i);
@@ -319,7 +320,7 @@ impl<'a> Model<'a> {
                     Some(l) => {
                         if match_mode == MatchMode::Exact {
                             let v = &array[l as usize];
-                            if compare_values(v, &lookup_value) != 0 {
+                            if !exact_matcher(&lookup_value)(v) {
                                 return CalcResult::new_error(
                                     Error::NA,
                                     cell,

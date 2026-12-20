@@ -4,14 +4,14 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::implicit_intersection::implicit_intersection;
-use crate::lookup_indexes::{Equality, SearchFrom, Vector};
+use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
     utils::ParsedReference,
 };
 
 use super::binary_search::binary_search_on_array;
-use super::util::{compare_values, values_are_equal, wildcard_matcher};
+use super::util::{compare_values, exact_matcher, wildcard_matcher};
 
 mod address_areas;
 mod choosecols_chooserows;
@@ -117,7 +117,7 @@ impl LookupTable {
                 Vector::across(*left, self.columns())
             };
             if let Some(found) =
-                model.indexed_position(vector, Equality::Lookup, lookup_value, SearchFrom::First)
+                model.indexed_position(vector, Wildcards::Apply, lookup_value, SearchFrom::First)
             {
                 return found;
             }
@@ -147,13 +147,12 @@ fn lookup_index(
             l => Some(l as usize),
         }
     } else {
-        let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
-            if let CalcResult::String(s) = lookup_value {
-                wildcard_matcher(s)
-            } else {
-                let lookup_value = lookup_value.clone();
-                Box::new(move |x| compare_values(x, &lookup_value) == 0)
-            };
+        let result_matches = match lookup_value {
+            CalcResult::String(s) => wildcard_matcher(s),
+            // Unlike XLOOKUP, VLOOKUP and HLOOKUP do not find a blank cell for a blank value.
+            CalcResult::EmptyCell => return None,
+            _ => exact_matcher(lookup_value),
+        };
         search_vector.iter().position(result_matches)
     }
 }
@@ -445,7 +444,7 @@ impl<'a> Model<'a> {
         let match_range = self.evaluate_node_in_context(&args[1], cell);
         if let (0, CalcResult::Range { left, right }) = (match_type, &match_range) {
             let indexed = Vector::from_range(*left, *right).and_then(|vector| {
-                self.indexed_position(vector, Equality::Match, &target, SearchFrom::First)
+                self.indexed_position(vector, Wildcards::Apply, &target, SearchFrom::First)
             });
             match indexed {
                 Some(Some(position)) => return CalcResult::Number(position as f64 + 1.0),
@@ -499,7 +498,7 @@ impl<'a> Model<'a> {
                     if let CalcResult::String(s) = &target {
                         wildcard_matcher(s)
                     } else {
-                        Box::new(move |x| values_are_equal(x, &target))
+                        exact_matcher(&target)
                     };
                 for (l, value) in values.iter().enumerate() {
                     if result_matches(value) {
