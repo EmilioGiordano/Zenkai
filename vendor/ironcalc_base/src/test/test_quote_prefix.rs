@@ -172,3 +172,26 @@ fn dates_with_quote_prefix() {
         *"'2024-01-01"
     );
 }
+
+#[test]
+fn an_emptied_quote_prefixed_cell_reads_back_empty() {
+    let mut model = new_empty_model();
+    model._set("A1", "'00123");
+    model.evaluate();
+    assert_eq!(
+        model.get_localized_cell_content(0, 1, 1).unwrap(),
+        *"'00123"
+    );
+    model._cell_clear_contents(0, 1, 1).unwrap();
+    model.evaluate();
+    assert!(model.get_style_for_cell(0, 1, 1).unwrap().quote_prefix);
+    assert_eq!(model.get_localized_cell_content(0, 1, 1).unwrap(), "");
+}
+
+#[test]
+fn a_cell_typed_as_a_lone_apostrophe_keeps_it() {
+    let mut model = new_empty_model();
+    model._set("A1", "'");
+    model.evaluate();
+    assert_eq!(model.get_localized_cell_content(0, 1, 1).unwrap(), *"'");
+}
