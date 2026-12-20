@@ -238,6 +238,7 @@ pub(crate) fn keeps_cell_text(node: &Node) -> bool {
             Node::LambdaDefKind { body: child, .. }
             | Node::ImplicitIntersection { child, .. }
             | Node::SpillRangeOperator { child }
+            | Node::ParenthesesKind { child }
             | Node::UnaryKind { right: child, .. } => pending.push(child),
             Node::BooleanKind(_)
             | Node::NumberKind(_)
