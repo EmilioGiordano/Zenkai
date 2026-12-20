@@ -32,7 +32,7 @@ enum OpenSource {
 // rest; only the first is news worth a Protected View card, and the last showed its notices
 // when it first loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Opened {
+pub(super) enum Opened {
     Requested,
     Lazy,
     Woken,
@@ -651,7 +651,7 @@ impl Workspace {
         }
     }
 
-    fn announce_opened(
+    pub(super) fn announce_opened(
         &mut self,
         started: Option<Instant>,
         opened: Opened,
@@ -663,16 +663,16 @@ impl Workspace {
         };
         if document.read_only {
             let text = with_time(t!("notice.opened_read_only").to_string(), started);
-            self.notify(Severity::Warning, text, cx);
+            self.notify_until_open(Severity::Warning, text, cx);
         } else if !document.unsupported.is_empty() {
             let text = t!(
                 "notice.opened_unsupported",
                 list = document::labels(&document.unsupported)
             );
-            self.notify(Severity::Warning, with_time(text.to_string(), started), cx);
+            self.notify_until_open(Severity::Warning, with_time(text.to_string(), started), cx);
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
             let text = with_time(t!("notice.protected_view").to_string(), started);
-            self.notify(Severity::Warning, text, cx);
+            self.notify_until_open(Severity::Warning, text, cx);
         } else if let Some(started) = started.filter(|_| unknown.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
             self.notify(Severity::Info, text, cx);

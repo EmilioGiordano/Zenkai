@@ -14,6 +14,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows and their formulas ([#624](https://github.com/EmilioGiordano/Zenkai/issues/624)).
 ### Fixed
 
+- The warning shown when a workbook opens with content Zenkai cannot edit no longer stays on screen
+  over the next workbook after switching tabs ([#547](https://github.com/EmilioGiordano/Zenkai/issues/547)).
 - A formula keeps the parentheses it was typed with, as in Excel: `=(A1*2)+1` no longer reads
   back as `=A1*2+1`, and Paste Special with an operation writes `=(C2*49)+10`
   ([#432](https://github.com/EmilioGiordano/Zenkai/issues/432)).

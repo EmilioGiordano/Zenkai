@@ -117,6 +117,8 @@ mod multi_area_paths;
 mod name_box_paths;
 mod notice_card;
 mod notices;
+#[cfg(test)]
+mod open_notice_paths;
 mod pane_focus;
 #[cfg(test)]
 mod pane_focus_edges;
