@@ -179,6 +179,8 @@ mod text_save;
 mod text_watch;
 mod texts;
 mod trace_select;
+#[cfg(test)]
+mod typed_dates_paths;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
