@@ -70,6 +70,41 @@ pub(crate) fn parse_table(xml: &str) -> Option<ParsedTable> {
     })
 }
 
+// Each column's calculatedColumnFormula, by its offset from the table's first column, as
+// written for the first data row. Array formulas are left out: typed, they would not be.
+pub(crate) fn calculated_column_formulas(xml: &str) -> Vec<(u16, String)> {
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return Vec::new();
+    };
+    let Some(cols) = doc
+        .root_element()
+        .children()
+        .find(|n| is_main(*n, "tableColumns"))
+    else {
+        return Vec::new();
+    };
+    cols.children()
+        .filter(|n| is_main(*n, "tableColumn"))
+        .enumerate()
+        .filter_map(|(offset, col)| {
+            let node = col
+                .children()
+                .find(|n| is_main(*n, "calculatedColumnFormula"))?;
+            if matches!(node.attribute("array"), Some("1" | "true"))
+                || !node.children().all(|c| c.is_text())
+            {
+                return None;
+            }
+            let formula: String = node.children().filter_map(|c| c.text()).collect();
+            let formula = formula.trim();
+            if formula.is_empty() || formula.chars().count() > MAX_FORMULA_CHARS {
+                return None;
+            }
+            Some((u16::try_from(offset).ok()?, formula.to_string()))
+        })
+        .collect()
+}
+
 pub(crate) fn rewrite_table_same_sheet(
     xml: &str,
     parsed: &ParsedTable,
@@ -362,7 +397,10 @@ mod tests {
     use zenkai_types::{LineAxis, LineChange, LineOp, Range};
     use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
-    use super::{parse_table, rewrite_table_other_sheet, rewrite_table_same_sheet};
+    use super::{
+        calculated_column_formulas, parse_table, rewrite_table_other_sheet,
+        rewrite_table_same_sheet,
+    };
 
     const SAMPLE_TABLE: &str = concat!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -580,5 +618,29 @@ mod tests {
             .is_none()
         );
         assert!(rewrite_table_other_sheet(&xml, op, "Sheet1", "Sheet2", &sheets).is_none());
+    }
+
+    #[test]
+    fn reads_calculated_column_formulas_but_not_array_or_overlong_ones() {
+        assert_eq!(
+            calculated_column_formulas(SAMPLE_TABLE),
+            vec![(2, "IF([@Price]<$G$1,[@Price]*Sheet2!$A$1,0)".to_string())]
+        );
+        let huge = "1+".repeat(MAX_FORMULA_CHARS) + "1";
+        let xml = format!(
+            concat!(
+                r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="T" ref="A1:C3">"#,
+                r#"<tableColumns count="3">"#,
+                r#"<tableColumn id="1" name="A"><calculatedColumnFormula array="1">B2:B3*2</calculatedColumnFormula></tableColumn>"#,
+                r#"<tableColumn id="2" name="B"><calculatedColumnFormula>{huge}</calculatedColumnFormula></tableColumn>"#,
+                r#"<tableColumn id="3" name="C"><calculatedColumnFormula>T[[#This Row],[A]]+1</calculatedColumnFormula></tableColumn>"#,
+                r#"</tableColumns></table>"#,
+            ),
+            huge = huge
+        );
+        assert_eq!(
+            calculated_column_formulas(&xml),
+            vec![(2, "T[[#This Row],[A]]+1".to_string())]
+        );
     }
 }
