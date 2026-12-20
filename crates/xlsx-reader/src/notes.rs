@@ -1,7 +1,7 @@
 // The parts a sheet's notes live in, read whole when the sheet's relationships point at
-// nothing else, so a row or column move can write them again with the notes on their new
-// cells. Anything else in the relationships, or a part that cannot be read here, leaves the
-// sheet without them, and a move on it drops its relationships as before.
+// nothing else but tables, so a row or column move can write them again with the notes on
+// their new cells. Anything else in the relationships, or a part that cannot be read here,
+// leaves the sheet without them, and a move on it drops its relationships as before.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
@@ -37,6 +37,9 @@ pub struct NoteParts {
     // The relationship id the sheet's legacyDrawing names.
     pub drawing_id: String,
     pub threaded: Option<NotePart>,
+    // The ids of the table relationships beside the notes, which the sheet's tableParts
+    // must list for a move to shift them.
+    pub table_ids: Vec<String>,
 }
 
 // One relationship of a worksheet, with the part it points at inside the package; None for
@@ -83,21 +86,24 @@ struct Targets {
     drawing: String,
     drawing_id: String,
     threaded: Option<String>,
+    table_ids: Vec<String>,
 }
 
 // The note parts a sheet's relationships point at; None when they point at anything but
-// one comments part, one VML drawing, at most one threaded comments part and printer
-// settings, which name no cell.
+// one comments part, one VML drawing, at most one threaded comments part, tables, which a
+// move shifts on its own, and printer settings, which name no cell.
 fn note_targets(found: &[Relationship]) -> Option<Targets> {
     let mut comments = Vec::new();
     let mut drawings = Vec::new();
     let mut threaded = Vec::new();
+    let mut table_ids = Vec::new();
     for relationship in found {
         let part = relationship.part.clone()?;
         match relationship.kind.as_str() {
             "comments" => comments.push(part),
             "vmlDrawing" => drawings.push((part, relationship.id.clone()?)),
             "threadedComment" => threaded.push(part),
+            "table" => table_ids.push(relationship.id.clone()?),
             "printerSettings" => {}
             _ => return None,
         }
@@ -111,6 +117,7 @@ fn note_targets(found: &[Relationship]) -> Option<Targets> {
         drawing,
         drawing_id,
         threaded: threaded.pop(),
+        table_ids,
     })
 }
 
@@ -203,14 +210,15 @@ impl<R: Read + Seek> Reader<'_, R> {
             drawing,
             drawing_id: targets.drawing_id,
             threaded,
+            table_ids: targets.table_ids,
         }))
     }
 }
 
 // By position, as `worksheets`. Only sheets whose relationships are known to point at
-// notes alone are read. A note part any other relationship of any sheet points at too is
-// left alone, as a rewrite for one sheet would change what the other points at; so are all
-// of them when a sheet's relationships cannot be read to tell.
+// notes alone, or notes and tables, are read. A note part any other relationship of any
+// sheet points at too is left alone, as a rewrite for one sheet would change what the other
+// points at; so are all of them when a sheet's relationships cannot be read to tell.
 pub(crate) fn sheet_notes<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     meter: &CompressedMeter,
@@ -225,7 +233,10 @@ pub(crate) fn sheet_notes<R: Read + Seek>(
                 && links.iter().all(|link| {
                     matches!(
                         link,
-                        SheetLink::Comments | SheetLink::Drawing | SheetLink::PrinterSettings
+                        SheetLink::Comments
+                            | SheetLink::Drawing
+                            | SheetLink::PrinterSettings
+                            | SheetLink::Table
                     )
                 })
         }
@@ -376,13 +387,27 @@ mod tests {
     }
 
     #[test]
-    fn notes_beside_anything_else_are_not_read() {
+    fn notes_beside_tables_are_read() {
         let with_table = format!(
             "{}{}",
             noted(),
             relationship(3, "table", "../tables/table1.xml")
         );
-        assert_eq!(notes_of(&entries(rels(&with_table)), &NOTES), None);
+        let mut links = NOTES.to_vec();
+        links.push(SheetLink::Table);
+        let parts = notes_of(&entries(rels(&with_table)), &links).unwrap();
+        assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.table_ids, ["rId3"]);
+    }
+
+    #[test]
+    fn notes_beside_anything_but_tables_are_not_read() {
+        let with_chart = format!(
+            "{}{}",
+            noted(),
+            relationship(3, "chart", "../charts/chart1.xml")
+        );
+        assert_eq!(notes_of(&entries(rels(&with_chart)), &NOTES), None);
         let printer = format!(
             "{}{}",
             noted(),

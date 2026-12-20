@@ -9,6 +9,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.3]
 
+- Several whole columns or rows can be selected with the mouse, as in Excel: drag across the
+  headers, Shift+click to extend from the active cell, Ctrl+click (Cmd+click on macOS) to add
+  an area. Ctrl+Space and Shift+Space turn every area into whole columns or rows, and
+  Shift+arrows then keep one. Copy takes every area in sheet order as one clip that pastes side
+  by side or stacked, with one dashed frame per area; Insert and Delete rows or columns act on
+  every area in one undo step, and after an insert the new blank lines stay selected; the
+  status bar totals cover every area; a right click on a header inside any selected line keeps
+  the selection; and in a read-only workbook every editing command says so and Copy still works
+  ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).
+- With several whole columns or rows selected, dragging the border of one of them resizes it
+  live with a tip that reads its size as Excel does (`Width: 13.00 (96 pixels)`), and on release
+  every selected line takes that size in one undo step.
+  Double-clicking the border, AutoFit, Column Width and Row Height act on every selected line,
+  and the dialogs list the selected runs (`B:C, F, +3 more`)
+  ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).
 - The find bar (Ctrl+F, Ctrl+H) has Excel's Find and Replace options: Options >> shows Within
   (Sheet or Workbook), Search (By Rows or By Columns), Look in (Formulas or Values), Match case
   and Match entire cell contents, remembered until Zenkai closes. Look in: Formulas matches
@@ -350,9 +365,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them: each note, with its threaded comment and replies, moves with its cell as in Excel
   instead of being dropped on the next save. A note whose cell is deleted goes with it, with
   no warning, and Undo brings it back. A moved note shows at Excel's default size and
-  position. Notes beside pictures, charts, tables or links, or in parts Zenkai cannot read with
+  position. Notes beside pictures, charts or links, or in parts Zenkai cannot read with
   certainty, are still dropped and reported
   ([#247](https://github.com/EmilioGiordano/Zenkai/issues/247)).
+- On a sheet with both an Excel table and notes, inserting or deleting rows or columns moves
+  the notes and the table together, Undo and Redo bring both back, and the save keeps both
+  without a warning, as in Excel. A move that drops the table, such as a column inserted
+  inside it, still drops the notes with it and the save says so
+  ([#517](https://github.com/EmilioGiordano/Zenkai/issues/517)).
 - Formula AutoComplete offers every function Zenkai calculates, such as `TEXTBEFORE` and
   `REGEXEXTRACT` ([#336](https://github.com/EmilioGiordano/Zenkai/issues/336)).
 - The toolbar moves what does not fit into a More menu instead of cutting it off

@@ -5,6 +5,7 @@ use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::sheet_elements::Elements;
 use crate::sheet_settings::{Indexed, SheetSettings};
+use crate::table_shift::SheetTables;
 
 // What a row or column move took from one sheet. Exchanged with the sheet's settings by
 // every undo and redo of the move, so the other side of the exchange is what it took next.
@@ -33,6 +34,14 @@ impl Taken {
                 .map(|elements| std::mem::replace(&mut settings.elements, elements)),
         }
     }
+
+    // Each part is what a move found before it changed that part, so the first move that
+    // took a part holds what the step started from.
+    fn keep_first(&mut self, later: Taken) {
+        self.rows = self.rows.take().or(later.rows);
+        self.columns = self.columns.take().or(later.columns);
+        self.elements = self.elements.take().or(later.elements);
+    }
 }
 
 // A kind a move recorded as lost, with the loss count it had before (`None` if it had
@@ -46,26 +55,94 @@ pub(crate) struct LostKind {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MoveTaken {
     pub(crate) sheets: Vec<(u32, Taken)>,
+    pub(crate) tables: Vec<(u32, Option<SheetTables>)>,
     pub(crate) kinds: Vec<LostKind>,
 }
 
+// Tables removed when a sheet is deleted, keyed by the model's undo depth before the delete
+// so undoing and redoing that step swaps them back.
+#[derive(Clone, Debug)]
+pub(crate) struct DeletedSheetTables {
+    pub(crate) id: u32,
+    pub(crate) from: usize,
+    pub(crate) tables: Option<SheetTables>,
+}
+
+impl MoveTaken {
+    fn followed_by(mut self, later: MoveTaken) -> MoveTaken {
+        for (id, taken) in later.sheets {
+            match self.sheets.iter_mut().find(|(own, _)| *own == id) {
+                Some((_, first)) => first.keep_first(taken),
+                None => self.sheets.push((id, taken)),
+            }
+        }
+        for (id, saved) in later.tables {
+            if !self.tables.iter().any(|(own, _)| *own == id) {
+                self.tables.push((id, saved));
+            }
+        }
+        for lost in later.kinds {
+            if !self.kinds.iter().any(|own| own.kind == lost.kind) {
+                self.kinds.push(lost);
+            }
+        }
+        self
+    }
+}
+
 // What each row or column move took, for the undo and redo of that move. The entries line
-// up with the moves in the model's own history, so every move must be its own undo step
-// (the workbook never groups them) and only a new edit empties the redo side.
+// up with the steps that move rows or columns in the model's own history: the moves made
+// while a step is open are folded into one entry as they come, and only a new edit empties
+// the redo side.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Moves {
     undone: Vec<MoveTaken>,
     redone: Vec<MoveTaken>,
+    // The count of entries when the open step began. Folding each move in as it comes keeps
+    // one snapshot per sheet for the whole step, however many moves it makes.
+    step_from: Option<usize>,
 }
 
 impl Moves {
     pub(crate) fn push(&mut self, taken: MoveTaken) {
         self.redone.clear();
-        self.undone.push(taken);
+        if self.step_entry().is_some()
+            && let Some(entry) = self.undone.last_mut()
+        {
+            *entry = std::mem::take(entry).followed_by(taken);
+        } else {
+            self.undone.push(taken);
+        }
+    }
+
+    // The entry the open step has made so far, if it has moved anything yet.
+    fn step_entry(&self) -> Option<&MoveTaken> {
+        let from = self.step_from?;
+        self.undone.get(from..)?.last()
+    }
+
+    // Whether the open step already holds what the sheet's tables were when it began, so a
+    // later move of the step has no need to copy them.
+    pub(crate) fn step_holds_tables_of(&self, sheet_id: u32) -> bool {
+        self.step_entry()
+            .is_some_and(|entry| entry.tables.iter().any(|(id, _)| *id == sheet_id))
     }
 
     pub(crate) fn redo_emptied(&mut self) {
         self.redone.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.undone.len()
+    }
+
+    pub(crate) fn open_step(&mut self) {
+        self.step_from = Some(self.undone.len());
+    }
+
+    pub(crate) fn close_step(&mut self) {
+        self.step_from = None;
     }
 
     pub(crate) fn pop(&mut self, step: HistoryStep) -> Option<MoveTaken> {
@@ -138,5 +215,36 @@ impl Restored {
             sheet.retain(|_, count| *count > 0);
         }
         counts.retain(|_, sheet| !sheet.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MoveTaken, Moves};
+    use crate::table_shift::SheetTables;
+
+    fn tables_of(sheet_id: u32) -> MoveTaken {
+        MoveTaken {
+            tables: vec![(
+                sheet_id,
+                Some(SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                }),
+            )],
+            ..MoveTaken::default()
+        }
+    }
+
+    #[test]
+    fn only_the_open_step_holds_the_tables_it_took() {
+        let mut moves = Moves::default();
+        moves.push(tables_of(1));
+        moves.open_step();
+        assert!(!moves.step_holds_tables_of(1));
+        moves.push(tables_of(2));
+        assert!(moves.step_holds_tables_of(2));
+        assert!(!moves.step_holds_tables_of(1));
+        moves.close_step();
+        assert!(!moves.step_holds_tables_of(2));
     }
 }

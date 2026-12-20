@@ -71,9 +71,18 @@ enum Axis {
     Columns,
 }
 
+// What a move on the sheet does with its notes and the relationships they need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotesOnMove {
+    // Nothing else the relationships point at is left wrong by the move.
+    Shift,
+    Drop,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relationships {
     Kept,
+    TablesOnly,
     Dropped,
 }
 
@@ -166,9 +175,10 @@ fn digest(xml: &str) -> u64 {
 // What the parts the relationships point at may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Pointed {
-    // Cells on any sheet, as far as is known: chart series, table formulas, pivot sources,
-    // or parts never read.
+    // Cells on any sheet, as far as is known: chart series, pivot sources, or parts never read.
     AnySheet,
+    // Only cells of this sheet, plus tables whose formulas the carried layer can shift.
+    OwnSheetAndTables,
     // Only cells of this sheet, by anchor or position: drawings and pictures whose shapes
     // name no cell, notes and links out of the workbook.
     OwnSheet,
@@ -181,6 +191,10 @@ enum Linked {
     Kept {
         elements: Vec<Element>,
         pointed: Pointed,
+    },
+    // Only <tableParts> stays linked; the relationships part is rewritten to keep its tables.
+    TablesOnly {
+        table_parts: Element,
     },
     // The part and every element pointing into it are left out; the parts it pointed at
     // stay in the file, unreferenced.
@@ -197,9 +211,10 @@ impl Linked {
                 pointed: Pointed::OwnSheet,
             } => elements.iter().all(|e| e.reach != Reach::Workbook),
             Linked::Kept {
-                pointed: Pointed::AnySheet,
+                pointed: Pointed::OwnSheetAndTables | Pointed::AnySheet,
                 ..
-            } => false,
+            }
+            | Linked::TablesOnly { .. } => false,
             Linked::Dropped => true,
         }
     }
@@ -238,7 +253,7 @@ pub struct Elements {
     linked: Linked,
     standalone: Vec<Element>,
     // The notes the relationships point at, which a move takes to their new cells. Only
-    // while `linked` is kept and holds nothing else.
+    // while `linked` is kept and holds nothing else but the tables beside them.
     notes: Option<Notes>,
 }
 
@@ -336,6 +351,7 @@ impl Elements {
     fn all(&self) -> impl Iterator<Item = &Element> {
         let linked = match &self.linked {
             Linked::Kept { elements, .. } => elements.as_slice(),
+            Linked::TablesOnly { table_parts } => std::slice::from_ref(table_parts),
             Linked::Dropped => &[],
         };
         linked.iter().chain(&self.standalone)
@@ -354,11 +370,43 @@ impl Elements {
         self.all().filter_map(|e| element_kind(e.name)).collect()
     }
 
+    // What an undo that brings these elements back must report when a save cannot write
+    // them: the kinds, and the notes, which no element of the sheet names a kind for.
+    pub(crate) fn restored_kinds(&self) -> BTreeSet<Unsupported> {
+        let mut kinds = self.kinds();
+        if self.notes.is_some() {
+            kinds.insert(Unsupported::Comments);
+        }
+        kinds
+    }
+
     pub fn relationships(&self) -> Relationships {
         match self.linked {
             Linked::Kept { .. } => Relationships::Kept,
+            Linked::TablesOnly { .. } => Relationships::TablesOnly,
             Linked::Dropped => Relationships::Dropped,
         }
+    }
+
+    pub(crate) fn table_part_rel_ids(&self) -> Vec<String> {
+        let Some(element) = self.all().find(|element| element.name == "tableParts") else {
+            return Vec::new();
+        };
+        let declared = format!(
+            r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{}</worksheet>"#,
+            element.xml
+        );
+        let Ok(document) = roxmltree::Document::parse(&declared) else {
+            return Vec::new();
+        };
+        let Some(parts) = document.root_element().children().find(Node::is_element) else {
+            return Vec::new();
+        };
+        parts
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "tablePart")
+            .filter_map(|node| node.attribute((RELATIONSHIPS, "id")).map(str::to_string))
+            .collect()
     }
 
     // The sqref lists of the sheet's numberStoredAsText entries, and the kept text of
@@ -446,6 +494,23 @@ impl Elements {
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
         match remains {
             Remains::All => self.clone(),
+            Remains::TablesOnly => Elements {
+                linked: match &self.linked {
+                    Linked::TablesOnly { table_parts } => Linked::TablesOnly {
+                        table_parts: table_parts.clone(),
+                    },
+                    Linked::Kept { elements, .. } => elements
+                        .iter()
+                        .find(|element| element.name == "tableParts")
+                        .cloned()
+                        .map_or(Linked::Dropped, |table_parts| Linked::TablesOnly {
+                            table_parts,
+                        }),
+                    Linked::Dropped => Linked::Dropped,
+                },
+                standalone: self.standalone.clone(),
+                notes: None,
+            },
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
@@ -465,6 +530,33 @@ impl Elements {
         }
     }
 
+    // Restricts a TablesOnly <tableParts> element to relationship IDs still present on disk.
+    pub(crate) fn with_allowed_table_rels(&self, allowed: &BTreeSet<String>) -> (Elements, bool) {
+        if !matches!(self.linked, Linked::TablesOnly { .. }) {
+            return (self.clone(), false);
+        }
+        let existing = self.table_part_rel_ids();
+        let kept: Vec<String> = existing
+            .iter()
+            .filter(|id| allowed.contains(*id))
+            .cloned()
+            .collect();
+        if kept.len() == existing.len() {
+            return (self.clone(), false);
+        }
+        let linked = table_parts_element(&kept).map_or(Linked::Dropped, |table_parts| {
+            Linked::TablesOnly { table_parts }
+        });
+        (
+            Elements {
+                linked,
+                standalone: self.standalone.clone(),
+                notes: None,
+            },
+            true,
+        )
+    }
+
     // The file's relationships for this sheet point at `links`, as the package was read.
     pub fn links_read(&mut self, links: &SheetLinks) {
         let (Linked::Kept { elements, pointed }, SheetLinks::Known(links)) =
@@ -479,20 +571,30 @@ impl Elements {
         }
         if links.iter().all(|link| names_own_sheet_only(*link)) {
             *pointed = Pointed::OwnSheet;
+        } else if links
+            .iter()
+            .all(|link| names_own_sheet_only(*link) || *link == SheetLink::Table)
+        {
+            *pointed = Pointed::OwnSheetAndTables;
         }
     }
 
     // The note parts the relationships point at, as the package was read. Kept only when
-    // nothing else points into the relationships but the legacyDrawing that shows them.
+    // nothing else points into the relationships but the legacyDrawing that shows them and
+    // the tables tableParts lists: a table the relationships hold beside them is loaded too,
+    // and only listed tables shift with a move.
     pub fn notes_read(&mut self, parts: &NoteParts) {
         let Linked::Kept { elements, .. } = &self.linked else {
             return;
         };
-        let [drawing] = elements.as_slice() else {
-            return;
+        let drawing = match elements.as_slice() {
+            [drawing] => drawing,
+            [drawing, tables] if tables.name == "tableParts" => drawing,
+            _ => return,
         };
         if drawing.name != "legacyDrawing"
             || relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
+            || !same_ids(&self.table_part_rel_ids(), &parts.table_ids)
         {
             return;
         }
@@ -509,6 +611,14 @@ impl Elements {
     // cells. The ignored numbers go too, out of what an undo brings back: `IgnoredNumbers`
     // moves them, both ways, and the caller writes them again.
     pub fn moved(&mut self, op: LineOp) -> Option<Elements> {
+        let notes = match self.all().any(|element| element.name == "tableParts") {
+            true => NotesOnMove::Drop,
+            false => NotesOnMove::Shift,
+        };
+        self.moved_carrying_notes(op, notes)
+    }
+
+    fn moved_carrying_notes(&mut self, op: LineOp, notes: NotesOnMove) -> Option<Elements> {
         let axis = match op.axis {
             LineAxis::Row => Axis::Rows,
             LineAxis::Column => Axis::Columns,
@@ -522,10 +632,51 @@ impl Elements {
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
-        match &mut self.notes {
-            Some(notes) => notes.shift(op),
-            None => self.linked = Linked::Dropped,
+        match (&mut self.notes, notes) {
+            (Some(notes), NotesOnMove::Shift) => notes.shift(op),
+            _ => {
+                self.linked = Linked::Dropped;
+                self.notes = None;
+            }
         }
+        self.standalone.retain(|e| e.reach.survives(axis, from));
+        before
+    }
+
+    // Same as `moved`, except that the tables named by `rel_ids` shifted cleanly and stay
+    // linked while every other linked element on the sheet is dropped. Notes beside the
+    // tables move with their cells, and keep the relationships whole, only while every
+    // table the sheet points at shifted.
+    pub(crate) fn moved_keeping_tables(
+        &mut self,
+        op: LineOp,
+        rel_ids: &[String],
+    ) -> Option<Elements> {
+        if self.notes.is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
+            return self.moved_carrying_notes(op, NotesOnMove::Shift);
+        }
+        if rel_ids.is_empty() || self.linked == Linked::Dropped {
+            return self.moved(op);
+        }
+        let Some(table_parts) = table_parts_element(rel_ids) else {
+            return self.moved(op);
+        };
+        let axis = match op.axis {
+            LineAxis::Row => Axis::Rows,
+            LineAxis::Column => Axis::Columns,
+        };
+        // 1-based, the first row or column that moved.
+        let from = op.at.saturating_add(1);
+        self.set_number_text_ignores(None);
+        let next_linked = Linked::TablesOnly { table_parts };
+        let changed = self.linked != next_linked
+            || self
+                .standalone
+                .iter()
+                .any(|e| !e.reach.survives(axis, from));
+        let before = changed.then(|| self.clone());
+        self.linked = next_linked;
+        self.notes = None;
         self.standalone.retain(|e| e.reach.survives(axis, from));
         before
     }
@@ -544,6 +695,72 @@ impl Elements {
         self.standalone.retain(|e| e.reach != Reach::Workbook);
         before
     }
+
+    // Same as `moved_elsewhere`, when this sheet's tables were updated by the carried layer.
+    pub(crate) fn moved_elsewhere_with_tables(
+        &mut self,
+        all_survived: bool,
+        rel_ids: &[String],
+    ) -> Option<Elements> {
+        if rel_ids.is_empty() || self.linked == Linked::Dropped {
+            return self.moved_elsewhere();
+        }
+        let next_linked = if all_survived {
+            match &self.linked {
+                Linked::Kept {
+                    elements,
+                    pointed: Pointed::OwnSheet | Pointed::OwnSheetAndTables,
+                } if elements.iter().all(|e| e.reach != Reach::Workbook) => None,
+                Linked::TablesOnly { .. } | Linked::Dropped => None,
+                Linked::Kept { .. } => Some(
+                    table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
+                        Linked::TablesOnly { table_parts }
+                    }),
+                ),
+            }
+        } else {
+            Some(
+                table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
+                    Linked::TablesOnly { table_parts }
+                }),
+            )
+        };
+        let changed =
+            next_linked.is_some() || self.standalone.iter().any(|e| e.reach == Reach::Workbook);
+        let before = changed.then(|| self.clone());
+        if let Some(next_linked) = next_linked {
+            self.linked = next_linked;
+            self.notes = None;
+        }
+        self.standalone.retain(|e| e.reach != Reach::Workbook);
+        before
+    }
+}
+
+fn same_ids(some: &[String], others: &[String]) -> bool {
+    some.iter().collect::<BTreeSet<_>>() == others.iter().collect::<BTreeSet<_>>()
+}
+
+fn table_parts_element(rel_ids: &[String]) -> Option<Element> {
+    if rel_ids.is_empty() {
+        return None;
+    }
+    let mut xml = format!("<tableParts count=\"{}\">", rel_ids.len());
+    for id in rel_ids {
+        xml.push_str("<tablePart r:id=\"");
+        push_escaped(&mut xml, id, attribute_entity, MAX_ELEMENT_BYTES).ok()?;
+        xml.push_str("\"/>");
+    }
+    xml.push_str("</tableParts>");
+    let order = CARRIED.iter().position(|(name, _)| *name == "tableParts")?;
+    Some(Element {
+        order,
+        name: "tableParts",
+        place: Place::AfterBreaks,
+        digest: digest(&xml),
+        reach: Reach::SHEET,
+        xml: xml.into(),
+    })
 }
 
 fn in_main(node: Node) -> bool {
@@ -1478,7 +1695,7 @@ mod tests {
         }
     }
 
-    fn note_parts(drawing_id: &str) -> NoteParts {
+    fn note_parts(drawing_id: &str, table_ids: &[&str]) -> NoteParts {
         let part = |name: &str, text: &str| NotePart {
             name: name.to_string(),
             text: text.to_string(),
@@ -1505,13 +1722,14 @@ mod tests {
             ),
             drawing_id: drawing_id.to_string(),
             threaded: None,
+            table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
         }
     }
 
     fn noted(body: &str, drawing_id: &str) -> Elements {
         let mut sheet = elements(body);
         sheet.links_read(&known(&[SheetLink::Comments, SheetLink::Drawing]));
-        sheet.notes_read(&note_parts(drawing_id));
+        sheet.notes_read(&note_parts(drawing_id, &[]));
         sheet
     }
 
@@ -1544,10 +1762,81 @@ mod tests {
         assert_eq!(header.notes(), None);
     }
 
+    const NOTES_AND_TABLES: &str = concat!(
+        r#"<legacyDrawing r:id="rId1"/>"#,
+        r#"<tableParts count="2"><tablePart r:id="rId2"/><tablePart r:id="rId3"/></tableParts>"#
+    );
+
+    fn noted_beside_tables() -> Elements {
+        let mut sheet = elements(NOTES_AND_TABLES);
+        sheet.links_read(&known(&[
+            SheetLink::Comments,
+            SheetLink::Drawing,
+            SheetLink::Table,
+        ]));
+        sheet.notes_read(&note_parts("rId1", &["rId2", "rId3"]));
+        sheet
+    }
+
+    fn table_ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn notes_beside_tables_move_with_their_cells_while_every_table_shifts() {
+        let mut sheet = noted_beside_tables();
+        let read = sheet.notes().unwrap().print();
+        let before = sheet
+            .moved_keeping_tables(rows_from(1), &table_ids(&["rId3", "rId2"]))
+            .unwrap();
+        assert_eq!(before.notes().unwrap().print(), read);
+        assert_eq!(sheet.relationships(), Relationships::Kept);
+        assert_ne!(sheet.notes().unwrap().print(), read);
+        assert_eq!(written(&sheet), NOTES_AND_TABLES);
+        assert_eq!(
+            sheet.moved_elsewhere_with_tables(true, &table_ids(&["rId2", "rId3"])),
+            None
+        );
+        assert!(sheet.notes().is_some());
+    }
+
+    #[test]
+    fn notes_beside_a_table_a_move_drops_go_with_it() {
+        let mut one_left = noted_beside_tables();
+        one_left.moved_keeping_tables(rows_from(1), &table_ids(&["rId2"]));
+        assert_eq!(one_left.relationships(), Relationships::TablesOnly);
+        assert_eq!(one_left.notes(), None);
+        let mut none_left = noted_beside_tables();
+        none_left.moved_keeping_tables(rows_from(1), &[]);
+        assert_eq!(none_left.relationships(), Relationships::Dropped);
+        assert_eq!(none_left.notes(), None);
+        // Tables the carried layer cannot shift move through `moved`.
+        let mut unmanaged = noted_beside_tables();
+        unmanaged.moved(rows_from(1));
+        assert_eq!(unmanaged.relationships(), Relationships::Dropped);
+        assert_eq!(unmanaged.notes(), None);
+    }
+
+    // A table the relationships hold but tableParts does not list is loaded and never
+    // shifted, so the notes cannot keep the relationships whole.
+    #[test]
+    fn notes_beside_tables_the_sheet_does_not_list_are_not_kept() {
+        let mut unlisted = elements(r#"<legacyDrawing r:id="rId1"/>"#);
+        unlisted.notes_read(&note_parts("rId1", &["rId2"]));
+        assert_eq!(unlisted.notes(), None);
+        unlisted.moved(rows_from(1));
+        assert_eq!(unlisted.relationships(), Relationships::Dropped);
+        for table_ids in [&["rId2"][..], &["rId2", "rId3", "rId4"]] {
+            let mut other = elements(NOTES_AND_TABLES);
+            other.notes_read(&note_parts("rId1", table_ids));
+            assert_eq!(other.notes(), None, "{table_ids:?}");
+        }
+    }
+
     #[test]
     fn notes_go_with_relationships_a_move_elsewhere_drops() {
         let mut sheet = elements(r#"<legacyDrawing r:id="rId1"/>"#);
-        sheet.notes_read(&note_parts("rId1"));
+        sheet.notes_read(&note_parts("rId1", &[]));
         assert!(sheet.notes().is_some());
         sheet.moved_elsewhere();
         assert_eq!(sheet.relationships(), Relationships::Dropped);
