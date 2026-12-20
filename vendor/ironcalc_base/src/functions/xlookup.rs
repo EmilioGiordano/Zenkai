@@ -1,6 +1,6 @@
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
-use crate::lookup_indexes::{Equality, SearchFrom, Vector};
+use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -10,7 +10,7 @@ use super::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
-    util::{compare_values, wildcard_matcher},
+    util::{compare_values, exact_matcher, wildcard_matcher},
 };
 
 #[derive(PartialEq)]
@@ -40,7 +40,7 @@ fn linear_search(
 
     match match_mode {
         MatchMode::ExactMatch => {
-            // exact match
+            let result_matches = exact_matcher(lookup_value);
             for l in 0..length {
                 let index = if search_mode == SearchMode::StartAtFirstItem {
                     l
@@ -48,8 +48,7 @@ fn linear_search(
                     length - l - 1
                 };
 
-                let value = &array[index];
-                if compare_values(value, lookup_value) == 0 {
+                if result_matches(&array[index]) {
                     return Some(index);
                 }
             }
@@ -97,7 +96,7 @@ fn linear_search(
                 if let CalcResult::String(s) = &lookup_value {
                     wildcard_matcher(s)
                 } else {
-                    Box::new(move |x| compare_values(x, lookup_value) == 0)
+                    exact_matcher(lookup_value)
                 };
             for l in 0..length {
                 let index = if search_mode == SearchMode::StartAtFirstItem {
@@ -341,7 +340,7 @@ impl<'a> Model<'a> {
                                     };
                                     self.indexed_position(
                                         vector,
-                                        Equality::Xlookup,
+                                        Wildcards::Literal,
                                         &lookup_value,
                                         from,
                                     )
@@ -401,7 +400,7 @@ impl<'a> Model<'a> {
                                                 column: left.column
                                                     + if is_row_vector { 0 } else { l },
                                             });
-                                            if compare_values(&value, &lookup_value) == 0 {
+                                            if exact_matcher(&lookup_value)(&value) {
                                                 self.xlookup_result(
                                                     result_left,
                                                     result_right,

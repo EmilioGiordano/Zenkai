@@ -14,6 +14,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows and their formulas ([#624](https://github.com/EmilioGiordano/Zenkai/issues/624)).
 ### Fixed
 
+- Saving after an edit that unlinks an Excel table, such as renaming one of its headers, no
+  longer leaves another sheet naming that table, which Excel had to repair: those formulas are
+  written as the ranges they read ([#611](https://github.com/EmilioGiordano/Zenkai/issues/611)).
 - A formula keeps the parentheses it was typed with, as in Excel: `=(A1*2)+1` no longer reads
   back as `=A1*2+1`, and Paste Special with an operation writes `=(C2*49)+10`
   ([#432](https://github.com/EmilioGiordano/Zenkai/issues/432)).
@@ -23,6 +26,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Under the Spanish interface a typed date such as `1/2/2026` reads day first and dates show
   Spanish month names, as in Excel; `1/2` typed into a fraction cell is one half
   ([#531](https://github.com/EmilioGiordano/Zenkai/issues/531)).
+- VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find exact matches by one rule, as in Excel: a
+  blank cell no longer matches FALSE, 0 or "", and case and number rounding agree across them
+  ([#213](https://github.com/EmilioGiordano/Zenkai/issues/213)).
 
 ## [0.1.3]
 
