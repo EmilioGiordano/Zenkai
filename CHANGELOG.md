@@ -20,6 +20,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A cell emptied by an empty fill (Ctrl+Enter with nothing typed) over a text cell that had
   been extended with the fill handle reads back empty, as in Excel, instead of a lone
   apostrophe in the formula bar, Find and Go To ([#622](https://github.com/EmilioGiordano/Zenkai/issues/622)).
+- Under the Spanish interface a typed date such as `1/2/2026` reads day first and dates show
+  Spanish month names, as in Excel; `1/2` typed into a fraction cell is one half
+  ([#531](https://github.com/EmilioGiordano/Zenkai/issues/531)).
 
 ## [0.1.3]
 
