@@ -20,13 +20,17 @@ const IN_2026: YearlessDates = YearlessDates {
     language: Language::English,
     this_year: 2026,
 };
+const NUMBER_FORMATS: [&str; 3] = ["@", "# ?/?", "dd/mm/yyyy"];
 const FONT_NAMES: [&str; 3] = ["Arial", "Times New Roman", "A & <B>"];
 
 #[derive(Clone, Debug)]
 enum Op {
     Set(i64, i64, String),
-    // What typing into a cell writes, which reads a day and month as a date.
-    Type(i64, i64, String),
+    // What typing into a cell writes under an interface language, which reads dates in its
+    // order and fractions in a fraction cell.
+    Type(i64, i64, String, Language),
+    // Ctrl+Enter: what typing writes, in every cell of a range.
+    FillTyped(i64, i64, i64, i64, String, Language),
     Block(i64, i64, Vec<Vec<String>>),
     Clear(i64, i64, i64, i64),
     Fill(i64, i64, i64, i64, bool),
@@ -39,7 +43,7 @@ enum Op {
     // What one OK of Format Cells' Font tab writes: a name, a size in half points and an
     // underline, as one step.
     Font(i64, i64, i64, i64, usize, u16, bool),
-    TextFormat(i64, i64, i64, i64),
+    NumberFormat(i64, i64, i64, i64, usize),
     Width(i64, f32),
     HideColumn(i64, bool),
     Height(i64, f32),
@@ -72,6 +76,9 @@ fn value() -> impl Strategy<Value = String> {
         prop::sample::select(vec!["5%", "2024-01-15", "$5"]).prop_map(str::to_string),
         // Days and months that typing and Text to Columns turn into dates.
         prop::sample::select(vec!["1-2", "MAR1", "1-2,MAR1", "x,3/4"]).prop_map(str::to_string),
+        // Dates with a year, read day first under Spanish, and a fraction.
+        prop::sample::select(vec!["1/2/2026", "1/13/2026", "1-feb-2026", "1/2"])
+            .prop_map(str::to_string),
         "[a-z]{1,4}",
         (0..SIDE, 0..SIDE).prop_map(|(r, c)| format!("=A1+{}", cell_name(r, c))),
         Just("=SUM(A1:C3)".to_string()),
@@ -89,6 +96,17 @@ const SERIES_TYPES: [SeriesType; 7] = [
     SeriesType::Date(DateUnit::Year),
     SeriesType::AutoFill,
 ];
+
+fn language() -> impl Strategy<Value = Language> {
+    prop::sample::select(vec![Language::English, Language::Spanish])
+}
+
+fn typed_in(language: Language) -> YearlessDates {
+    YearlessDates {
+        language,
+        ..IN_2026
+    }
+}
 
 fn fill_mode() -> impl Strategy<Value = FillMode> {
     prop::sample::select(vec![FillMode::Auto, FillMode::Copy, FillMode::Series])
@@ -119,8 +137,11 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|((a, b, c, d), name, half_points, underline)| {
                 Op::Font(a, b, c, d, name, half_points, underline)
             }),
-        (at.clone(), at.clone(), at.clone(), at.clone())
-            .prop_map(|(a, b, c, d)| Op::TextFormat(a, b, c, d)),
+        (
+            (at.clone(), at.clone(), at.clone(), at.clone()),
+            0..NUMBER_FORMATS.len()
+        )
+            .prop_map(|((a, b, c, d), code)| Op::NumberFormat(a, b, c, d, code)),
     ];
     let lines = prop_oneof![
         (
@@ -138,7 +159,14 @@ fn op() -> impl Strategy<Value = Op> {
     ];
     prop_oneof![
         (at.clone(), at.clone(), value()).prop_map(|(r, c, v)| Op::Set(r, c, v)),
-        (at.clone(), at.clone(), value()).prop_map(|(r, c, v)| Op::Type(r, c, v)),
+        (at.clone(), at.clone(), value(), language())
+            .prop_map(|(r, c, v, language)| Op::Type(r, c, v, language)),
+        (
+            (at.clone(), at.clone(), at.clone(), at.clone()),
+            value(),
+            language()
+        )
+            .prop_map(|((a, b, c, d), v, language)| Op::FillTyped(a, b, c, d, v, language)),
         (
             at.clone(),
             at.clone(),
@@ -216,7 +244,11 @@ fn highlight_rule(kind: usize) -> HighlightRule {
 fn apply(book: &mut Workbook, op: &Op) -> bool {
     let result = match op {
         Op::Set(r, c, v) => book.set_input(SHEET, pos(*r, *c), v),
-        Op::Type(r, c, v) => book.enter_typed(SHEET, pos(*r, *c), v, IN_2026),
+        Op::Type(r, c, v, language) => book.enter_typed(SHEET, pos(*r, *c), v, typed_in(*language)),
+        Op::FillTyped(a, b, c, d, text, language) => {
+            let target = range(*a, *b, *c, *d);
+            book.fill_typed(SHEET, target.start, text, target, typed_in(*language))
+        }
         Op::Block(r, c, rows) => book.set_inputs(SHEET, pos(*r, *c), rows),
         // A clear over cells without contents records no undo step, as in Excel. Counted by
         // depth: an emptied quote-prefixed cell holds no contents but keeps its style.
@@ -281,7 +313,9 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
                 book.apply_style(SHEET, target, StyleChange::Underline(*underline))
             })
         }
-        Op::TextFormat(a, b, c, d) => book.set_number_format(SHEET, range(*a, *b, *c, *d), "@"),
+        Op::NumberFormat(a, b, c, d, code) => {
+            book.set_number_format(SHEET, range(*a, *b, *c, *d), NUMBER_FORMATS[*code])
+        }
         Op::Width(c, pixels) => book.set_column_width(SHEET, ColIdx::clamped(*c), *pixels),
         Op::HideColumn(c, hidden) => book.set_columns_hidden(SHEET, range(0, *c, 0, *c), *hidden),
         Op::Height(r, pixels) => book.set_row_height(SHEET, RowIdx::clamped(*r), *pixels),

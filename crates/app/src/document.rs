@@ -191,8 +191,10 @@ impl Document {
         path: Option<PathBuf>,
         unsupported: Vec<Unsupported>,
     ) -> Document {
-        // Error flags follow the interface language; a restart applies a new one.
-        workbook.set_number_separators(Separators::of(zenkai_i18n::active().language()));
+        // Error flags and month names follow the interface language; a restart applies a new one.
+        let language = zenkai_i18n::active().language();
+        workbook.set_number_separators(Separators::of(language));
+        workbook.set_display_language(language);
         let sheets = workbook.sheets();
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);

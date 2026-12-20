@@ -181,6 +181,8 @@ mod text_save;
 mod text_watch;
 mod texts;
 mod trace_select;
+#[cfg(test)]
+mod typed_dates_paths;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
@@ -1214,7 +1216,9 @@ impl Workspace {
                     crate::filter::visible::filtered_out(self.filter_view()),
                 );
             }
-            self.active_input = wb.input(sheet, selection.active).into();
+            self.active_input = wb
+                .edit_text(sheet, selection.active, zenkai_i18n::active().language())
+                .into();
             self.active_style = wb.cell(sheet, selection.active).style;
             let formula = self.active_input.clone();
             let formula = if formula.starts_with('=') {
@@ -1371,7 +1375,7 @@ impl Workspace {
                     .documents
                     .active()
                     .and_then(|document| Some((document.workbook()?, document.sheet)))
-                    .map(|(wb, sheet)| wb.input(sheet, *pos))
+                    .map(|(wb, sheet)| wb.edit_text(sheet, *pos, zenkai_i18n::active().language()))
                 else {
                     self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
                     return;
@@ -3746,7 +3750,10 @@ impl Workspace {
         let pos = self.grid.read(cx).selection().active;
         // While a recalculation has the workbook the cell's text is unknown; opening
         // with an empty bar would then clear the cell on Enter.
-        let Some(original) = document.workbook().map(|wb| wb.input(document.sheet, pos)) else {
+        let Some(original) = document
+            .workbook()
+            .map(|wb| wb.edit_text(document.sheet, pos, zenkai_i18n::active().language()))
+        else {
             return;
         };
         let (sheet, generation) = (document.sheet, document.generation());
