@@ -48,7 +48,7 @@ use super::token::TokenType;
 use super::types::*;
 use super::utils::number_to_column;
 
-use structured_reference::StructuredReference;
+use structured_reference::{without_cells, StructuredReference};
 use token::OpCompare;
 
 mod lambda;
@@ -196,6 +196,8 @@ pub enum Node {
         absolute_column2: bool,
         row2: i32,
         column2: i32,
+        // The structured reference it was read from, if any.
+        structured: Option<Box<StructuredReference>>,
     },
     OpRangeKind {
         left: Box<Node>,
@@ -936,6 +938,7 @@ impl<'a> Parser<'a> {
                         absolute_column2,
                         absolute_row1,
                         absolute_row2,
+                        structured: None,
                     },
                 }
             }
@@ -1260,6 +1263,7 @@ impl<'a> Parser<'a> {
                 let (column_start, mut row_start, column_end, mut row_end) =
                     parse_range(&table.reference).expect("Failed parsing range");
 
+                let mut names_no_cells = false;
                 let totals_row_count = table.totals_row_count as i32;
                 let header_row_count = table.header_row_count as i32;
                 row_end -= totals_row_count;
@@ -1295,11 +1299,14 @@ impl<'a> Parser<'a> {
                             row_start = row_end + 1;
                             row_end = row_start;
                         } else {
-                            // Table1[#Totals] is #REF! if Table1 does not have totals
-                            return Node::ErrorKind(token::Error::REF);
+                            // Table1[#Totals] is #REF! if Table1 does not have totals, and
+                            // Excel keeps its text.
+                            names_no_cells = true;
                         }
                     }
                     Some(token::TableSpecifier::Headers) => {
+                        // Same for [#Headers] on a table without a header row.
+                        names_no_cells = header_row_count == 0;
                         row_end = row_start;
                     }
                     Some(token::TableSpecifier::Data) => {
@@ -1315,7 +1322,7 @@ impl<'a> Parser<'a> {
                         row_start += header_row_count;
                     }
                 }
-                match table_reference {
+                let node = match table_reference {
                     None => Node::RangeKind {
                         sheet_name,
                         sheet_index: table_sheet_index,
@@ -1342,7 +1349,7 @@ impl<'a> Parser<'a> {
                             }
                         };
                         if row_start == row_end {
-                            return Node::ReferenceKind {
+                            Node::ReferenceKind {
                                 sheet_name,
                                 sheet_index: table_sheet_index,
                                 absolute_row,
@@ -1350,20 +1357,21 @@ impl<'a> Parser<'a> {
                                 row: row_start,
                                 column: column_index,
                                 structured,
-                            };
-                        }
-                        Node::RangeKind {
-                            sheet_name,
-                            sheet_index: table_sheet_index,
-                            absolute_row1: absolute_row,
-                            absolute_column1: true,
-                            row1: row_start,
-                            column1: column_index,
-                            absolute_row2: absolute_row,
-                            absolute_column2: true,
-                            row2: row_end,
-                            column2: column_index,
-                            structured,
+                            }
+                        } else {
+                            Node::RangeKind {
+                                sheet_name,
+                                sheet_index: table_sheet_index,
+                                absolute_row1: absolute_row,
+                                absolute_column1: true,
+                                row1: row_start,
+                                column1: column_index,
+                                absolute_row2: absolute_row,
+                                absolute_column2: true,
+                                row2: row_end,
+                                column2: column_index,
+                                structured,
+                            }
                         }
                     }
                     Some(TableReference::RangeReference((left, right))) => {
@@ -1408,6 +1416,11 @@ impl<'a> Parser<'a> {
                             structured,
                         }
                     }
+                };
+                if names_no_cells {
+                    without_cells(node)
+                } else {
+                    node
                 }
             }
         }

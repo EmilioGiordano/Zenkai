@@ -352,6 +352,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in `src/expressions/parser/tests/test_tables.rs` and
   `names_typed_in_any_case_evaluate_and_are_written_in_the_tables_case` in
   `src/test/test_structured_references.rs`.
+- A structured reference to rows its table lacks, such as `[#Totals]` without a totals row
+  or `[#Headers]` without a header row, evaluates to #REF! and keeps its text, as in Excel:
+  `WrongRangeKind` carries the `StructuredReference` (`src/expressions/parser/mod.rs`,
+  `structured_reference.rs`, `stringify.rs`, `move_formula.rs`) (#618). Needs the structured
+  references patch above. Tests: `a_reference_to_rows_the_table_lacks_is_written_as_read` in
+  `src/expressions/parser/tests/test_tables.rs` and
+  `a_reference_to_rows_the_table_lacks_is_a_ref_error_that_keeps_its_text` in
+  `src/test/test_structured_references.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on

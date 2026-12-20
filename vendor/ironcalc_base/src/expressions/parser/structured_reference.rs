@@ -99,6 +99,17 @@ fn escape_column(name: &str) -> String {
 pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> bool) {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
+        if let Node::WrongRangeKind {
+            structured: Some(reference),
+            ..
+        } = &*node
+        {
+            // Without its table the text is gone and only the error is left.
+            if !keeps(&reference.table_name) {
+                *node = Node::ErrorKind(Error::REF);
+            }
+            continue;
+        }
         match node {
             Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => {
                 if structured
@@ -144,12 +155,64 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
     }
 }
 
+/// The same structured reference as a node that evaluates to #REF! and keeps its text, for
+/// one that names rows its table lacks.
+pub fn without_cells(node: Node) -> Node {
+    match node {
+        Node::ReferenceKind {
+            sheet_name,
+            absolute_row,
+            absolute_column,
+            row,
+            column,
+            structured,
+            ..
+        } => Node::WrongRangeKind {
+            sheet_name,
+            absolute_row1: absolute_row,
+            absolute_column1: absolute_column,
+            row1: row,
+            column1: column,
+            absolute_row2: absolute_row,
+            absolute_column2: absolute_column,
+            row2: row,
+            column2: column,
+            structured,
+        },
+        Node::RangeKind {
+            sheet_name,
+            absolute_row1,
+            absolute_column1,
+            row1,
+            column1,
+            absolute_row2,
+            absolute_column2,
+            row2,
+            column2,
+            structured,
+            ..
+        } => Node::WrongRangeKind {
+            sheet_name,
+            absolute_row1,
+            absolute_column1,
+            row1,
+            column1,
+            absolute_row2,
+            absolute_column2,
+            row2,
+            column2,
+            structured,
+        },
+        other => other,
+    }
+}
+
 /// Whether the formula holds a structured reference it writes as such.
 pub fn has_structured_reference(node: &Node) -> bool {
     any_node(node, &|node| match node {
-        Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => {
-            structured.is_some()
-        }
+        Node::ReferenceKind { structured, .. }
+        | Node::RangeKind { structured, .. }
+        | Node::WrongRangeKind { structured, .. } => structured.is_some(),
         _ => false,
     })
 }
@@ -157,7 +220,9 @@ pub fn has_structured_reference(node: &Node) -> bool {
 /// Whether the formula holds a structured reference to a table `names` accepts.
 pub fn names_table(node: &Node, names: &dyn Fn(&str) -> bool) -> bool {
     any_node(node, &|node| match node {
-        Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => structured
+        Node::ReferenceKind { structured, .. }
+        | Node::RangeKind { structured, .. }
+        | Node::WrongRangeKind { structured, .. } => structured
             .as_ref()
             .is_some_and(|reference| names(&reference.table_name)),
         _ => false,
@@ -170,7 +235,9 @@ pub fn names_table(node: &Node, names: &dyn Fn(&str) -> bool) -> bool {
 /// table whose sheet was deleted.
 pub fn may_read_tables(node: &Node, changed: &dyn Fn(&str) -> bool, sheets_gone: bool) -> bool {
     any_node(node, &|node| match node {
-        Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => structured
+        Node::ReferenceKind { structured, .. }
+        | Node::RangeKind { structured, .. }
+        | Node::WrongRangeKind { structured, .. } => structured
             .as_ref()
             .is_some_and(|reference| changed(&reference.table_name)),
         Node::TableNameKind(name) | Node::NamedVariableKind { name, .. } => changed(name),
