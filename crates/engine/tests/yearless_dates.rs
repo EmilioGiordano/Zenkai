@@ -147,12 +147,15 @@ fn one_undo_takes_back_the_date_and_its_format() {
     assert_eq!(book.cell(SHEET, a1()), entered);
 }
 
-// Excel reads a day and month as a date only in a General cell; a number format such as a
-// fraction reads `1/2` as it always does, so the text goes in as plain typing.
+// Excel reads a day and month as a date only in a General cell; in a number format the text
+// goes in as plain typing, but for `1/2` in a fraction cell, which is the number one half.
 #[test]
 fn only_a_general_cell_reads_a_day_and_month() {
     for format in ["# ?/?", "0.00", "$#,##0.00"] {
         for text in ["1/2", "1-2", "MAR1"] {
+            if (format, text) == ("# ?/?", "1/2") {
+                continue;
+            }
             let formatted = || {
                 let mut book = Workbook::new_empty().unwrap();
                 book.set_number_format(SHEET, Range::single(a1()), format)

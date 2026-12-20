@@ -42,6 +42,11 @@ fn typed_write(
     if target == TargetFormat::Text {
         return None;
     }
+    if target == TargetFormat::Fraction
+        && let Some(value) = read_fraction(text)
+    {
+        return Some(CellWrite::keeping_format(value));
+    }
     // Excel reads a day and month as a date only in a General or date cell.
     if let Some(date) = read_yearless_date(text, dates).filter(|date| date.fits(days)) {
         return match target {
@@ -68,6 +73,37 @@ fn typed_write(
         // month first.
         DayFirst::Text => Some(CellWrite::keeping_format(format!("'{text}"))),
     }
+}
+
+// Excel reads `1/2`, `3 1/4` or `-1/2` typed into a cell with a fraction format as its value.
+// Each number has at most 15 digits, which a double holds exactly.
+fn read_fraction(text: &str) -> Option<String> {
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = match rest.split_once(' ') {
+        Some((whole, fraction)) => (digits(whole)?, fraction),
+        None => (0.0, rest),
+    };
+    let (numerator, denominator) = fraction.split_once('/')?;
+    let (numerator, denominator) = (digits(numerator)?, digits(denominator)?);
+    if denominator == 0.0 {
+        return None;
+    }
+    let value = whole + numerator / denominator;
+    Some(if negative && value != 0.0 {
+        (-value).to_string()
+    } else {
+        value.to_string()
+    })
+}
+
+fn digits(text: &str) -> Option<f64> {
+    if !(1..=15).contains(&text.len()) || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 impl Workbook {
@@ -112,8 +148,9 @@ impl Workbook {
         let write_in = |target| typed_write(text, dates, days, target);
         let general = write_in(TargetFormat::General);
         let date = write_in(TargetFormat::Date);
+        let fraction = write_in(TargetFormat::Fraction);
         let other = write_in(TargetFormat::Other);
-        if general.is_none() && date.is_none() && other.is_none() {
+        if general.is_none() && date.is_none() && fraction.is_none() && other.is_none() {
             return self.fill_with(sheet, from, text, range);
         }
         if range.cell_count() > MAX_FILL_CELLS {
@@ -133,6 +170,7 @@ impl Workbook {
                             let write = match targets.at(ws, pos) {
                                 TargetFormat::General => general.as_ref(),
                                 TargetFormat::Date => date.as_ref(),
+                                TargetFormat::Fraction => fraction.as_ref(),
                                 TargetFormat::Other => other.as_ref(),
                                 TargetFormat::Text => None,
                             };
@@ -160,5 +198,59 @@ impl Workbook {
             })?;
             book.fill_rows(sheet, range, &rows, &skipped)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn a_fraction_reads_as_its_value() {
+        assert_eq!(read_fraction("1/2").as_deref(), Some("0.5"));
+        assert_eq!(read_fraction("3 1/4").as_deref(), Some("3.25"));
+        assert_eq!(read_fraction("-1/2").as_deref(), Some("-0.5"));
+        assert_eq!(read_fraction("3/2").as_deref(), Some("1.5"));
+        assert_eq!(read_fraction("-0/2").as_deref(), Some("0"));
+        assert_eq!(
+            read_fraction("1/3").map(|text| text.parse::<f64>().unwrap()),
+            Some(1.0 / 3.0)
+        );
+    }
+
+    #[test]
+    fn anything_else_is_no_fraction() {
+        for text in [
+            "",
+            "1",
+            "1/0",
+            "1/",
+            "/2",
+            "1 /2",
+            "1/ 2",
+            "1  1/2",
+            " 1/2",
+            "1/2 ",
+            "+1/2",
+            "1.5/2",
+            "1/2/3",
+            "a/b",
+            "1 2",
+            "--1/2",
+            "1234567890123456/2",
+        ] {
+            assert_eq!(read_fraction(text), None, "{text:?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn any_text_reads_as_a_fraction_without_panicking(text in any::<String>()) {
+            if let Some(value) = read_fraction(&text) {
+                prop_assert!(value.parse::<f64>().is_ok_and(f64::is_finite));
+            }
+        }
     }
 }
