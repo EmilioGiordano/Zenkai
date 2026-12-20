@@ -129,7 +129,7 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        match &args[0] {
+        match args[0].without_parentheses() {
             Node::ReferenceKind { .. } | Node::RangeKind { .. } | Node::OpRangeKind { .. } => {
                 CalcResult::Boolean(true)
             }
@@ -615,8 +615,8 @@ impl<'a> Model<'a> {
 // SHEET and SHEETS resolve a name, a table or INDEX by the node itself, so a typed `@`
 // must not hide which one it is.
 fn without_implicit_intersection(node: &Node) -> &Node {
-    match node {
-        Node::ImplicitIntersection { child, .. } => child.as_ref(),
+    match node.without_parentheses() {
+        Node::ImplicitIntersection { child, .. } => child.without_parentheses(),
         node => node,
     }
 }

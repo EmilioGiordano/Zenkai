@@ -543,6 +543,7 @@ fn swap_relative_offsets(root: &mut Node) {
             Node::LambdaDefKind { body: child, .. }
             | Node::ImplicitIntersection { child, .. }
             | Node::SpillRangeOperator { child }
+            | Node::ParenthesesKind { child }
             | Node::UnaryKind { right: child, .. } => pending.push(child),
             Node::BooleanKind(_)
             | Node::NumberKind(_)

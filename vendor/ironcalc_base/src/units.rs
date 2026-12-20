@@ -288,6 +288,7 @@ impl<'a> Model<'a> {
                 // What happens if kind => OpUnary::Percentage?
                 self.compute_node_units(right, cell)
             }
+            Node::ParenthesesKind { child } => self.compute_node_units(child, cell),
             // The rest of the nodes return None
             Node::BooleanKind(_) => None,
             Node::NumberKind(_) => None,

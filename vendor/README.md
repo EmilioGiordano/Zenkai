@@ -893,6 +893,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_extending_a_text_cell_gives_text_to_type_again` and
   `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
   `src/test/test_actions.rs`.
+- `Model::get_localized_cell_content` returns the empty string for an empty cell with the quote
+  prefix style instead of a lone `'`, so a cell whose contents were cleared (the style stays)
+  reads back empty to the formula bar, Find and the fill handle; a cell holding an empty string
+  typed as `'` keeps it (`src/model.rs`). Stands on its own. Tests:
+  `an_emptied_quote_prefixed_cell_reads_back_empty` and
+  `a_cell_typed_as_a_lone_apostrophe_keeps_it` in `src/test/test_quote_prefix.rs`.
 - `Model::set_user_input` checks the cell's effective number format (cell style, else row
   style, else column style) for `@` before leading-apostrophe handling, as Excel does, so
   typing `0008`, `08/10/2026`, `=1+1` or `'abc` into a Text-formatted cell, row or column
@@ -1344,6 +1350,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `copy_keeps_the_part_of_each_rule_inside_the_copied_area`,
   `paste_takes_the_rules_the_copy_took` and `paste_onto_its_own_place_adds_no_rule` in
   `src/test/user_model/test_conditional_formatting.rs`.
+- A formula keeps the parentheses it was written with, as Excel does: the parser reads
+  `(expr)` as a `Node::ParenthesesKind` that stringifies, moves and exports as `(` and `)`
+  around its child, so `=(A1*2)+1` no longer reads back as `=A1*2+1`. Evaluation, static
+  analysis and every walker look through it; a check on a node's shape (a reference given
+  to SUM, COUNT, ISREF or `get_reference`, nested SUBTOTALs, OFFSET and INDEX analysis, LET
+  variables) uses `Node::without_parentheses`, so `=SUM((A1))` still reads A1 as a
+  reference. Parentheses inside an array constant (`{(1),2}`) or around a LAMBDA parameter
+  are now refused, as Excel does (`src/expressions/parser/`, `src/model.rs`, `src/cast.rs`,
+  `src/functions/`,
+  and the walkers in `src/dependency_index.rs`, `src/trace.rs`, `src/units.rs`,
+  `src/unknown_functions.rs`, `src/user_model/fill_formula.rs`). Stands on its own. Tests:
+  `src/test/test_parentheses.rs`,
+  `parentheses_survive_the_import_and_export` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`, and the stringify
+  tests updated to the text as written.
 
 Zenkai-only, not for upstream:
 

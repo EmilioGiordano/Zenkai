@@ -1385,6 +1385,33 @@ line 2"
         }
     }
 
+    #[test]
+    fn a_cell_typed_as_a_lone_apostrophe_survives_copy_and_paste() {
+        let at = |a1: &str| CellPos::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SheetId(0), at("A1"), "'").unwrap();
+        let copied = book.copy(SheetId(0), Range::single(at("A1"))).unwrap();
+        book.paste(SheetId(0), at("B1"), &copied, false).unwrap();
+        assert_eq!(book.input(SheetId(0), at("B1")), "'");
+        assert_eq!(book.filled_cells(SheetId(0)), [at("A1"), at("B1")]);
+    }
+
+    #[test]
+    fn an_empty_fill_over_an_extended_quote_prefixed_cell_leaves_it_empty() {
+        let at = |a1: &str| CellPos::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SheetId(0), at("A1"), "'00123").unwrap();
+        let target = Range::parse_a1("A1:A2").unwrap();
+        book.extend(SheetId(0), Range::single(at("A1")), target, FillMode::Auto)
+            .unwrap();
+        assert_eq!(book.input(SheetId(0), at("A2")), "'00124");
+        let emptied = Range::single(at("A2"));
+        book.fill_with(SheetId(0), at("A2"), "", emptied).unwrap();
+        assert_eq!(book.input(SheetId(0), at("A2")), "");
+        assert_eq!(book.filled_cells(SheetId(0)), [at("A1")]);
+        assert_eq!(book.filled_cells_within(SheetId(0), target, 10), [at("A1")]);
+    }
+
     // Ctrl+Enter reads a day and month as Enter does, each cell by its own format.
     #[test]
     fn fill_typed_puts_in_every_cell_what_typing_it_there_would() {

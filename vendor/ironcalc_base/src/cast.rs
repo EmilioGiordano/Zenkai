@@ -367,7 +367,7 @@ impl<'a> Model<'a> {
         node: &Node,
         cell: CellReferenceIndex,
     ) -> Result<Range, CalcResult> {
-        match node {
+        match node.without_parentheses() {
             Node::ReferenceKind {
                 column,
                 absolute_column,
