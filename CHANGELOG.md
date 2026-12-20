@@ -12,6 +12,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A formula keeps the parentheses it was typed with, as in Excel: `=(A1*2)+1` no longer reads
   back as `=A1*2+1`, and Paste Special with an operation writes `=(C2*49)+10`
   ([#432](https://github.com/EmilioGiordano/Zenkai/issues/432)).
+- A cell emptied by an empty fill (Ctrl+Enter with nothing typed) over a text cell that had
+  been extended with the fill handle reads back empty, as in Excel, instead of a lone
+  apostrophe in the formula bar, Find and Go To ([#622](https://github.com/EmilioGiordano/Zenkai/issues/622)).
 
 ## [0.1.3]
 
