@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A cell emptied by an empty fill (Ctrl+Enter with nothing typed) over a text cell that had
+  been extended with the fill handle reads back empty, as in Excel, instead of a lone
+  apostrophe in the formula bar, Find and Go To ([#622](https://github.com/EmilioGiordano/Zenkai/issues/622)).
+
 ## [0.1.3]
 
 - Several whole columns or rows can be selected with the mouse, as in Excel: drag across the
