@@ -15,7 +15,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The warning shown when a workbook opens with content Zenkai cannot edit no longer stays on screen
-  over the next workbook after switching tabs ([#547](https://github.com/EmilioGiordano/Zenkai/issues/547)).
+  over the next workbook after switching tabs, and saving after deleting a sheet that holds an
+  Excel table no longer warns that Excel tables will be lost: as in Excel, the table goes with
+  its sheet ([#547](https://github.com/EmilioGiordano/Zenkai/issues/547)).
 - Saving after an edit that unlinks an Excel table, such as renaming one of its headers, no
   longer leaves another sheet naming that table, which Excel had to repair: those formulas are
   written as the ranges they read ([#611](https://github.com/EmilioGiordano/Zenkai/issues/611)).
