@@ -42,3 +42,13 @@ fn a_part_that_is_not_a_reference_is_reported_and_nothing_is_selected(cx: &mut T
     let refused = t!("notice.not_a_reference", target = "C3,1abc");
     assert!(app.notice_texts().contains(&refused.to_string()));
 }
+
+#[gpui_kit::test]
+fn whole_columns_in_a_comma_list_are_all_selected(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, open());
+    submit(&mut app, "B:B,D:D");
+    assert_eq!(
+        areas(&mut app),
+        [range("B1:B1048576"), range("D1:D1048576")]
+    );
+}
