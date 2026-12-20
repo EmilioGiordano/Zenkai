@@ -514,6 +514,14 @@ impl Carried {
         digests
     }
 
+    // A sheet whose tables could not be read may still hold some.
+    pub(crate) fn holds_tables(&self) -> bool {
+        self.tables.values().any(|tables| match tables {
+            SheetTables::Tracked(list) => !list.is_empty(),
+            SheetTables::Unmanaged { .. } => true,
+        })
+    }
+
     fn has_surviving_tables(&self, sheet_id: u32) -> bool {
         matches!(
             self.tables.get(&sheet_id),
