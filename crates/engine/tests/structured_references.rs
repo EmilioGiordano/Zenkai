@@ -61,7 +61,11 @@ fn rename_table(path: &Path, table_name: &str) {
 }
 
 fn cell_element(path: &Path, cell: &str) -> String {
-    let xml = part_text(path, "xl/worksheets/sheet1.xml");
+    cell_element_in(path, "xl/worksheets/sheet1.xml", cell)
+}
+
+fn cell_element_in(path: &Path, part: &str, cell: &str) -> String {
+    let xml = part_text(path, part);
     let start = xml.find(&format!("<c r=\"{cell}\"")).unwrap();
     xml[start..start + xml[start..].find("</c>").unwrap()].to_string()
 }
@@ -405,4 +409,63 @@ fn a_row_inserted_inside_a_table_keeps_a_reference_to_all_of_it() {
     book.undo().unwrap();
     assert_eq!(book.input(SHEET, at("J3")), "=SUM(Table1[#All])");
     assert_eq!(book.cell(SHEET, at("J3")).text, "24");
+}
+
+// Sheet1 holds Table1 over A1:B4 and Sheet2 sums its Qty column in A1.
+fn table_read_from_another_sheet(path: &Path) {
+    let mut book = Source::new();
+    let sheet = book.add_worksheet();
+    for (row, qty) in [10.0, 12.0, 14.0].iter().enumerate() {
+        let row = u32::try_from(row).unwrap() + 1;
+        sheet.write_string(row, 0, "x").unwrap();
+        sheet.write_number(row, 1, *qty).unwrap();
+    }
+    let columns = [
+        TableColumn::new().set_header("Item"),
+        TableColumn::new().set_header("Qty"),
+    ];
+    let table = Table::new().set_name("Table1").set_columns(&columns);
+    sheet.add_table(0, 0, 3, 1, &table).unwrap();
+    book.add_worksheet()
+        .write_formula(0, 0, Formula::new("=SUM(Table1[Qty])").set_result("36"))
+        .unwrap();
+    book.save(path).unwrap();
+}
+
+// A header edit unlinks the table of Sheet1. A copy of the rows of Sheet2 would name a table
+// the file no longer holds, which Excel repairs, so its formula is written as the range.
+fn unlinking_a_table_writes_ranges_on_another_sheet(edit_on_reader: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_read_from_another_sheet(&path);
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    let reader = SheetId(1);
+    assert_eq!(book.cell(reader, at("A1")).text, "36");
+    book.set_input(SHEET, at("A1"), "Renamed").unwrap();
+    if let Some(cell) = edit_on_reader {
+        book.set_input(reader, at(cell), "7").unwrap();
+    }
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    assert!(!part_text(&saved, "xl/worksheets/sheet1.xml").contains("tableParts"));
+    let element = cell_element_in(&saved, "xl/worksheets/sheet2.xml", "A1");
+    assert!(
+        element.contains("<f>SUM(Sheet1!$B$2:$B$4)</f>"),
+        "{element}"
+    );
+    assert!(element.contains("<v>36</v>"), "{element}");
+    let reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
+    assert_eq!(reopened.input(reader, at("A1")), "=SUM(Sheet1!$B$2:$B$4)");
+    assert_eq!(reopened.cell(reader, at("A1")).text, "36");
+}
+
+#[test]
+fn unlinking_a_table_writes_ranges_on_a_sheet_the_save_copies() {
+    unlinking_a_table_writes_ranges_on_another_sheet(None);
+}
+
+#[test]
+fn unlinking_a_table_writes_ranges_on_a_sheet_written_row_by_row() {
+    unlinking_a_table_writes_ranges_on_another_sheet(Some("C40"));
 }
