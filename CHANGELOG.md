@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A formula keeps the parentheses it was typed with, as in Excel: `=(A1*2)+1` no longer reads
+  back as `=A1*2+1`, and Paste Special with an operation writes `=(C2*49)+10`
+  ([#432](https://github.com/EmilioGiordano/Zenkai/issues/432)).
+
 ## [0.1.3]
 
 - Several whole columns or rows can be selected with the mouse, as in Excel: drag across the
