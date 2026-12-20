@@ -10,7 +10,7 @@ use crate::error::EngineError;
 use crate::paste_special::formula_parser;
 use crate::table_shift::{CarriedTable, SheetTables};
 use crate::table_xml::calculated_column_formulas;
-use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, rejected, row_i32};
+use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, rejected, row_i32};
 
 // The text written by one insert: a fill of MAX_FILL_CELLS cells at 64 bytes, a long table
 // formula such as `SUM(Table1[[#This Row],[January]:[December]])*Rates[Tax]`.
@@ -33,10 +33,18 @@ impl Workbook {
         if growing.is_empty() {
             return self.edit_lines(sheet, op, insert);
         }
-        self.as_one_undo_step(|book| {
+        // Inside a caller's step the caller owns the step, so only an insert that opens its
+        // own takes it back.
+        let owns_step = !self.model.is_edit_group_open();
+        let depth = self.undo_depth();
+        let inserted = self.as_one_undo_step(|book| {
             book.edit_lines(sheet, op, insert)?;
             book.fill_calculated_columns(sheet, op, &growing)
-        })
+        });
+        if inserted.is_err() && owns_step {
+            self.take_back_past(depth)?;
+        }
+        inserted
     }
 
     // The tables with a calculated column that `op` adds data rows to, known before it
@@ -65,7 +73,8 @@ impl Workbook {
     }
 
     // Reads each table as it stands after the insert, so the formula is the one the table
-    // keeps for its first data row, references already shifted by the insert.
+    // keeps for its first data row, references already shifted by the insert. Every cell is
+    // built and checked before the first is written, so a refusal writes none.
     fn fill_calculated_columns(
         &mut self,
         sheet: SheetId,
@@ -95,6 +104,7 @@ impl Workbook {
             .get_name();
         let mut parser = formula_parser(self);
         let first_new = RowIdx::clamped(i64::from(op.at));
+        let mut writes = Vec::with_capacity(fills.len());
         for fill in fills {
             let context = |row: RowIdx| CellReferenceRC {
                 sheet: sheet_name.clone(),
@@ -115,9 +125,15 @@ impl Workbook {
                     vec![format!("={}", to_english_string(&node, &context(row)))]
                 })
                 .collect();
-            self.set_inputs(sheet, CellPos::new(first_new, fill.col), &inputs)?;
+            inputs
+                .iter()
+                .flatten()
+                .try_for_each(|text| check_input(text))?;
+            writes.push((CellPos::new(first_new, fill.col), inputs));
         }
-        Ok(())
+        writes
+            .iter()
+            .try_for_each(|(origin, inputs)| self.set_inputs(sheet, *origin, inputs))
     }
 }
 
