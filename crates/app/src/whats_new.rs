@@ -57,8 +57,8 @@ impl NotesView {
         view
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+    pub fn focus_target(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     pub fn zoom_in(&mut self, cx: &mut Context<Self>) {

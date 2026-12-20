@@ -1,5 +1,5 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::component::Icon;
 use gpui_kit::*;
 use zenkai_engine::{Loss, Operation};
 use zenkai_i18n::t;
@@ -98,9 +98,8 @@ impl Workspace {
         let Stage::Alert(alert) = &run.stage else {
             return None;
         };
-        let theme = cx.theme();
         let calm = Calm::of(cx);
-        let (icon, color) = severity_icon(Severity::Warning, theme);
+        let (icon, color) = severity_icon(Severity::Warning, &calm);
         let scope = self.paste_scope_text(run);
         let rows = alert.losses.iter().map(|loss| {
             h_flex()

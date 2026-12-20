@@ -180,13 +180,14 @@ impl Workspace {
         &self,
         pane: Entity<MarkdownPane>,
         busy: Option<SharedString>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .children(self.render_held_settings(cx))
+            .children(self.render_held_settings(window, cx))
             .child(pane)
             .child(self.render_status(busy, cx))
     }
@@ -209,8 +210,12 @@ impl Workspace {
         self.stats = None;
         self.forget_find_results();
         window.set_window_title(&self.window_title());
-        if let Some(entry) = self.text_panes.get(&id) {
-            entry.pane.update(cx, |pane, cx| pane.focus(window, cx));
+        let target = self
+            .text_panes
+            .get(&id)
+            .map(|entry| entry.pane.read(cx).focus_target(cx));
+        if let Some(target) = target {
+            self.focus_unless_held_strip_has_it(target, window, cx);
         }
         cx.notify();
     }

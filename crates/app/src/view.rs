@@ -38,6 +38,12 @@ mod alignment_paths;
 #[cfg(test)]
 mod announced_paths;
 mod areas;
+#[cfg(test)]
+mod calm_panels_paths;
+#[cfg(test)]
+mod calm_panels_strips;
+#[cfg(test)]
+mod calm_panels_writes;
 mod chat_dock;
 mod close_dialog;
 mod closing;
@@ -190,7 +196,7 @@ use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
 use crate::autofit::{AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, grow_rows};
-use crate::calm::Calm;
+use crate::calm::{Calm, Rule};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
@@ -270,6 +276,7 @@ mod whole_line_paths;
 mod whole_line_table_paths;
 mod workbooks;
 use crate::job_pill::{JobPill, LongJob, SHOW_AFTER};
+use dialog_controls::{FieldState, text_field};
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::TitleBar;
@@ -334,6 +341,7 @@ const SAVE_AGAIN_LIMIT: Duration = Duration::from_secs(300);
 const CHANGED_FILE_REPLACE: usize = 1;
 const CHANGED_FILE_SAVE_AS: usize = 2;
 const MAX_AUTOSUM_SCAN: usize = 10_000;
+const BAR_FIELD_HEIGHT: f32 = 28.0;
 
 // A single copied cell pasted over this many visible cells or fewer keeps its formats.
 const MAX_FORMATTED_FILL: u64 = 5_000;
@@ -356,6 +364,7 @@ pub struct Workspace {
     active_style: CellStyle,
     notices: Notices,
     notice_focus: FocusHandle,
+    review_focus: FocusHandle,
     notice_hovered: bool,
     notice_focused: Cell<bool>,
     messages: Option<messages::MessagesPanel>,
@@ -660,6 +669,7 @@ impl Workspace {
             active_style: CellStyle::default(),
             notices: Notices::default(),
             notice_focus: cx.focus_handle(),
+            review_focus: cx.focus_handle(),
             notice_hovered: false,
             notice_focused: Cell::new(false),
             messages: None,
@@ -4021,25 +4031,30 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_rename(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_rename(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (input, _) = self.rename.as_ref()?;
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
+        let field = text_field(
+            "rename-input",
+            t!("rename.label"),
+            input,
+            (BAR_FIELD_HEIGHT, FieldState::Editable),
+            window,
+            cx,
+        );
         Some(
-            h_flex()
+            calm.band(h_flex(), Rule::Top)
                 .key_context("RenameBar")
                 .h(rem_px(36.0))
                 .px_2()
                 .gap_2()
                 .items_center()
-                .border_t_1()
-                .border_color(theme.border)
-                .bg(theme.background)
                 .child(div().text_sm().child(t!("rename.label")))
-                .child(div().w(rem_px(260.0)).child(Input::new(input)))
+                .child(div().w(rem_px(260.0)).child(field))
                 .child(
                     div()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_color(calm.muted_text)
                         .child(t!("rename.hint")),
                 ),
         )
@@ -4232,7 +4247,8 @@ impl Workspace {
                     .child(hint.clone()),
             );
         } else if let Some(notice) = self.notices.status() {
-            let (icon, color) = severity_icon(notice.severity, theme);
+            let calm = Calm::of(cx);
+            let (icon, color) = severity_icon(notice.severity, &calm);
             let summary = notice.text.replace('\n', " ");
             let label = format!("{}: {summary}", severity_title(notice.severity));
             left = left.child(
@@ -4244,7 +4260,7 @@ impl Workspace {
                     .gap_1()
                     .items_center()
                     .cursor_pointer()
-                    .text_color(color)
+                    .text_color(calm.ink)
                     .tooltip(move |window, cx| {
                         Tooltip::new(keymap::labeled(
                             cx,
@@ -4254,7 +4270,7 @@ impl Workspace {
                         .build(window, cx)
                     })
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMessages), cx))
-                    .child(Icon::new(icon).size_3().flex_none())
+                    .child(Icon::new(icon).size_3().flex_none().text_color(color))
                     .child(div().min_w_0().truncate().child(summary)),
             );
         } else if let Some(found) = self.filter_view().and_then(records_found) {
@@ -4468,7 +4484,7 @@ impl Workspace {
     fn render_workbook(
         &self,
         busy: Option<SharedString>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let painter = self.format_painter_button(cx);
@@ -4501,8 +4517,8 @@ impl Workspace {
                 (display::formula_bar_shown(cx) || self.go_to.is_some())
                     .then(|| self.render_formula_bar(window, cx)),
             )
-            .children(self.render_agent_review(cx))
-            .children(self.render_held_settings(cx))
+            .children(self.render_agent_review(window, cx))
+            .children(self.render_held_settings(window, cx))
             .children(self.render_find(window, cx))
             .child(
                 h_flex()
@@ -4547,17 +4563,22 @@ impl Workspace {
                             .map(|panel| chart_panel::render(panel, cx)),
                     ),
             )
-            .children(self.render_rename(cx))
+            .children(self.render_rename(window, cx))
             .child(self.render_tabs(window, cx))
             .child(self.render_status(busy, cx))
     }
 
-    fn render_empty(&self, busy: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_empty(
+        &self,
+        busy: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .children(self.render_held_settings(cx))
+            .children(self.render_held_settings(window, cx))
             .child(div().flex_1().min_h_0().child(start_view::render(
                 &self.recent,
                 &self.focus,
@@ -4575,6 +4596,7 @@ impl Render for Workspace {
             window.focus(&focus, cx);
         }
         self.focus_pending_paste_alert(window, cx);
+        self.release_review_focus(window, cx);
         if std::mem::take(&mut self.retitle) {
             window.set_window_title(&self.window_title());
         }
@@ -5424,7 +5446,7 @@ impl Render for Workspace {
             }))
             .child(focus_ring::pointer_listener())
             .child(self.render_title_bar(cx))
-            .children(self.render_agent_approval(cx))
+            .children(self.render_agent_approval(window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -5438,16 +5460,17 @@ impl Render for Workspace {
                             self.render_workbook(busy_label.clone(), window, cx)
                                 .into_any_element()
                         } else if let Some(entry) = self.shown_pane() {
-                            self.render_text(entry.pane.clone(), busy_label.clone(), cx)
+                            self.render_text(entry.pane.clone(), busy_label.clone(), window, cx)
                                 .into_any_element()
                         } else if let Some(view) = self.shown_pdf_view() {
-                            self.render_pdf(view, busy_label.clone(), cx)
+                            self.render_pdf(view, busy_label.clone(), window, cx)
                                 .into_any_element()
                         } else if let Some(view) = self.shown_notes_view() {
-                            self.render_notes(view, busy_label.clone(), cx)
+                            self.render_notes(view, busy_label.clone(), window, cx)
                                 .into_any_element()
                         } else {
-                            self.render_empty(busy_label.clone(), cx).into_any_element()
+                            self.render_empty(busy_label.clone(), window, cx)
+                                .into_any_element()
                         }
                     }))
                     .children(self.render_chat(window, cx)),

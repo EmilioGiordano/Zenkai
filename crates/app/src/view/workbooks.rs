@@ -425,7 +425,7 @@ impl Workspace {
         self.refresh_cells(cx);
         window.set_window_title(&self.window_title());
         let focus = self.grid.focus_handle(cx);
-        window.focus(&focus, cx);
+        self.focus_unless_held_strip_has_it(focus, window, cx);
     }
 
     fn show_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -434,7 +434,7 @@ impl Workspace {
         self.filter_bar = None;
         self.forget_find_results();
         window.set_window_title(&self.window_title());
-        window.focus(&self.focus, cx);
+        self.focus_unless_held_strip_has_it(self.focus.clone(), window, cx);
         cx.notify();
     }
 

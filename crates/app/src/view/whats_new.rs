@@ -49,8 +49,12 @@ impl Workspace {
         self.stats = None;
         self.forget_find_results();
         window.set_window_title(&self.window_title());
-        if let Some(pane) = &self.notes_pane {
-            pane.view.update(cx, |view, cx| view.focus(window, cx));
+        let target = self
+            .notes_pane
+            .as_ref()
+            .map(|pane| pane.view.read(cx).focus_target());
+        if let Some(target) = target {
+            self.focus_unless_held_strip_has_it(target, window, cx);
         }
         cx.notify();
     }
@@ -65,13 +69,14 @@ impl Workspace {
         &self,
         view: Entity<NotesView>,
         busy: Option<SharedString>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .children(self.render_held_settings(cx))
+            .children(self.render_held_settings(window, cx))
             .child(view)
             .child(self.render_status(busy, cx))
     }
