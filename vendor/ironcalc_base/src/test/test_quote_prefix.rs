@@ -187,3 +187,11 @@ fn an_emptied_quote_prefixed_cell_reads_back_empty() {
     assert!(model.get_style_for_cell(0, 1, 1).unwrap().quote_prefix);
     assert_eq!(model.get_localized_cell_content(0, 1, 1).unwrap(), "");
 }
+
+#[test]
+fn a_cell_typed_as_a_lone_apostrophe_keeps_it() {
+    let mut model = new_empty_model();
+    model._set("A1", "'");
+    model.evaluate();
+    assert_eq!(model.get_localized_cell_content(0, 1, 1).unwrap(), *"'");
+}
