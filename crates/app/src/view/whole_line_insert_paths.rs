@@ -101,3 +101,35 @@ fn undoing_an_older_step_leaves_the_selection_alone(cx: &mut TestAppContext) {
         [range(&columns("B", "C")), range(&columns("H", "H"))]
     );
 }
+
+#[gpui_kit::test]
+fn undoing_a_session_only_ignore_after_an_insert_leaves_the_selection_alone(
+    cx: &mut TestAppContext,
+) {
+    let book = Workbook::from_inputs_with_text(
+        &[
+            ["a1", "b1", "c1", "d1", "e1", "f1"]
+                .map(String::from)
+                .to_vec(),
+            vec!["49".to_string()],
+        ],
+        |_| true,
+    )
+    .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.update(|workspace, _| {
+        if let Some(document) = workspace.documents.active_mut() {
+            document.csv = Some(crate::csv_options::CsvBinding::unresolved());
+        }
+    });
+    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
+    app.dispatch(actions::InsertColumns);
+    app.select("A2");
+    app.dispatch(actions::IgnoreError);
+    assert!(app.with_workbook(|workbook, sheet| workbook.number_text_ignored(sheet, at("A2"))));
+    let selected = [range(&columns("B", "C")), range(&columns("H", "H"))];
+    app.select_areas(&[&columns("B", "C"), &columns("H", "H")]);
+    app.undo();
+    assert!(!app.with_workbook(|workbook, sheet| workbook.number_text_ignored(sheet, at("A2"))));
+    assert_eq!(areas(&mut app), selected);
+}
