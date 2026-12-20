@@ -173,10 +173,9 @@ impl Workspace {
             .map(|document| (document.id, document.edit_mark()));
         let edit_slot = slot.clone();
         let undoing_insert = if redo {
-            self.inserted_lines = None;
             None
         } else {
-            self.take_undoing_insert(cx)
+            self.prepare_undoing_insert(cx)
         };
         let undone = undoing_insert
             .as_ref()
@@ -190,7 +189,9 @@ impl Workspace {
             Ok(())
         });
         if queued {
-            self.undoing_insert = undoing_insert;
+            if undoing_insert.is_some() {
+                self.undoing_insert = undoing_insert;
+            }
             self.undo_transient = mark.map(|(id, mark)| (id, mark, slot));
         }
     }

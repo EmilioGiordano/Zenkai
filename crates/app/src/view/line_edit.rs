@@ -30,6 +30,7 @@ pub(super) struct LinesInserting {
 // it puts that selection back instead of leaving the shifted one.
 pub(super) struct InsertedLines {
     document: WorkbookId,
+    sheet: SheetId,
     depth: usize,
     before: Shifted,
     after: Vec<Range>,
@@ -43,6 +44,7 @@ pub(super) struct UndoingInsert {
 }
 
 // The selection after the insert: the active area keeps its active cell and its drag direction.
+#[derive(Clone)]
 struct Shifted {
     selection: Selection,
     rest: Vec<Range>,
@@ -261,6 +263,7 @@ impl Workspace {
             after.extend(pending.shifted.rest.iter().copied());
             self.inserted_lines = Some(InsertedLines {
                 document: id,
+                sheet: pending.sheet,
                 depth: pending.depth.load(Ordering::Acquire),
                 before: pending.before,
                 after,
@@ -268,19 +271,20 @@ impl Workspace {
         }
     }
 
-    // Taken before an undo or redo is queued: only an undo of the very insert that moved
-    // the selection gives it back.
-    pub(super) fn take_undoing_insert(&mut self, cx: &mut Context<Self>) -> Option<UndoingInsert> {
-        let inserted = self.inserted_lines.take()?;
+    // Read before an undo is queued, kept only once it is: only an undo of the very insert
+    // that moved the selection gives it back.
+    pub(super) fn prepare_undoing_insert(&self, cx: &App) -> Option<UndoingInsert> {
+        let inserted = self.inserted_lines.as_ref()?;
         let document = self.documents.active()?;
         let on_top = document.id == inserted.document
+            && document.sheet == inserted.sheet
             && document
                 .workbook()
                 .is_some_and(|workbook| workbook.undo_depth() == inserted.depth);
         (on_top && self.selected_areas(cx) == inserted.after).then(|| UndoingInsert {
             document: inserted.document,
-            before: inserted.before,
-            after: inserted.after,
+            before: inserted.before.clone(),
+            after: inserted.after.clone(),
             undone: Arc::new(AtomicBool::new(false)),
         })
     }
