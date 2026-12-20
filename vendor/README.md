@@ -462,12 +462,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   search a row or column of cells without formulas through an index from each value to its
   first and last position, built the second time an evaluation searches it and dropped when
   the evaluation ends or a spill writes cells (`src/lookup_indexes.rs`, the hooks in
-  `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). Each index compares as its
-  function does cell by cell; text with wildcards, numbers below 1 (or 2 for MATCH), whose
-  equality is not exact there, blank lookup values and sorted searches are still searched
+  `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). Each index keys values as
+  the exact lookup rule below compares them; text with wildcards (in VLOOKUP, HLOOKUP and
+  MATCH), infinite numbers, blank lookup values and sorted searches are still searched
   cell by cell. Needs the incremental recalculation for the `evaluate_incremental` hooks;
   without it, only the hooks in `Model::evaluate` remain. Tests:
   `src/test/test_lookup_indexes.rs`, `src/lookup_indexes.rs`.
+- VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find an exact match by one rule, as Excel
+  does: numbers rounded to 15 significant digits, text in lowercase, booleans as they are,
+  and a blank cell only for XLOOKUP's and XMATCH's blank lookup value, never for FALSE, 0
+  or "". Upstream compared blanks as FALSE, 0 and "", text in uppercase in XLOOKUP and
+  numbers unrounded in MATCH (`LookupKey` and `exact_matcher` in `src/functions/util.rs`,
+  used by the functions and by `src/lookup_indexes.rs`). Needs the lookup index patch
+  above, whose keys it replaces. Tests: `src/test/test_lookup_indexes.rs`,
+  `src/functions/util.rs`, `src/lookup_indexes.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
