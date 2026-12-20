@@ -2,8 +2,11 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 use crate::{
-    calc_result::CalcResult, expressions::types::CellReferenceIndex,
-    functions::util::has_wildcards, model::Model, number_format::to_excel_precision, types::Cell,
+    calc_result::CalcResult,
+    expressions::types::CellReferenceIndex,
+    functions::util::{has_wildcards, LookupKey},
+    model::Model,
+    types::Cell,
 };
 
 // Bounds what the indexes of one evaluation hold. An entry costs `ENTRY_BYTES` plus its
@@ -14,7 +17,7 @@ const INDEX_BYTES: usize = 64 << 20;
 // is 7/8 full, so a slot is at worst this much per entry.
 const ENTRY_BYTES: usize = (size_of::<LookupKey>() + size_of::<Span>() + 1) * 8 / 7;
 // What remembering a vector without an index costs.
-const VECTOR_BYTES: usize = (size_of::<(Vector, Equality)>() + size_of::<Kept>() + 1) * 8 / 7;
+const VECTOR_BYTES: usize = (size_of::<Vector>() + size_of::<Kept>() + 1) * 8 / 7;
 
 /// A single row or column of cells searched by a lookup function.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -70,73 +73,13 @@ impl Vector {
     }
 }
 
-/// How a lookup function decides that a value in the vector equals the value it looks for.
-/// Each matches the comparison the function makes when it searches cell by cell.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum Equality {
-    /// VLOOKUP and HLOOKUP: text as `wildcard_matcher`, anything else as `compare_values`.
-    Lookup,
-    /// MATCH: text as `wildcard_matcher`, anything else as `values_are_equal`.
-    Match,
-    /// XLOOKUP: everything as `compare_values`.
-    Xlookup,
-}
-
-impl Equality {
-    fn text_key(self, text: &str) -> Box<str> {
-        match self {
-            Equality::Lookup | Equality::Match => text.to_lowercase().into(),
-            Equality::Xlookup => text.to_uppercase().into(),
-        }
-    }
-
-    // Both comparisons hold numbers within `f64::EPSILON` equal, which is not transitive near
-    // zero. From these magnitudes on, distinct values are at least that far apart, so equal
-    // means equal bits; smaller numbers are searched cell by cell. So are infinities, which
-    // equal nothing there because their difference is NaN.
-    fn number_key(self, value: f64) -> Option<u64> {
-        if !value.is_finite() {
-            return None;
-        }
-        match self {
-            Equality::Lookup | Equality::Xlookup => {
-                let rounded = to_excel_precision(value, 15);
-                (rounded.abs() >= 1.0).then(|| rounded.to_bits())
-            }
-            Equality::Match => (value.abs() >= 2.0).then(|| value.to_bits()),
-        }
-    }
-
-    // The key a lookup value is found by, and whether a blank cell equals it too, or None
-    // when an index cannot answer.
-    fn wanted(self, value: &CalcResult) -> Option<(LookupKey, bool)> {
-        match value {
-            CalcResult::String(text) => match self {
-                Equality::Lookup | Equality::Match if has_wildcards(text) => None,
-                Equality::Lookup | Equality::Match => {
-                    Some((LookupKey::Text(self.text_key(text)), false))
-                }
-                // `compare_values` reads a blank as "". Kept as the cell by cell search does.
-                Equality::Xlookup => Some((LookupKey::Text(self.text_key(text)), text.is_empty())),
-            },
-            CalcResult::Number(number) => {
-                Some((LookupKey::Number(self.number_key(*number)?), false))
-            }
-            // `compare_values` reads a blank as FALSE. Kept as the cell by cell search does.
-            CalcResult::Boolean(boolean) => Some((
-                LookupKey::Boolean(*boolean),
-                !boolean && self != Equality::Match,
-            )),
-            _ => None,
-        }
-    }
-}
-
-#[derive(PartialEq, Eq, Hash)]
-enum LookupKey {
-    Text(Box<str>),
-    Number(u64),
-    Boolean(bool),
+/// Whether `*`, `?` and `~` in a lookup text are wildcards, as in VLOOKUP, HLOOKUP and
+/// MATCH, or plain characters, as in XLOOKUP's exact match. Otherwise every function
+/// compares as `exact_matcher` does.
+#[derive(Clone, Copy)]
+pub(crate) enum Wildcards {
+    Apply,
+    Literal,
 }
 
 /// Which match a lookup function returns when several values are equal.
@@ -154,30 +97,12 @@ struct Span {
 }
 
 impl Span {
-    fn add(span: &mut Option<Span>, position: usize) {
-        match span {
-            Some(span) => span.last = position,
-            None => {
-                *span = Some(Span {
-                    first: position,
-                    last: position,
-                })
-            }
-        }
-    }
-
-    fn pick(spans: [Option<Span>; 2], from: SearchFrom) -> Option<usize> {
-        let positions = spans.into_iter().flatten();
+    fn pick(self, from: SearchFrom) -> usize {
         match from {
-            SearchFrom::First => positions.map(|span| span.first).min(),
-            SearchFrom::Last => positions.map(|span| span.last).max(),
+            SearchFrom::First => self.first,
+            SearchFrom::Last => self.last,
         }
     }
-}
-
-struct LookupIndex {
-    spans: HashMap<LookupKey, Span>,
-    blanks: Option<Span>,
 }
 
 enum Kept {
@@ -186,7 +111,7 @@ enum Kept {
     Seen,
     // Holds a formula, or did not fit the budget.
     Unindexed,
-    Indexed(LookupIndex),
+    Indexed(HashMap<LookupKey, Span>),
 }
 
 /// Indexes of the vectors that lookup functions search for an exact match, built from cells
@@ -197,7 +122,7 @@ enum Kept {
 pub(crate) struct LookupIndexes {
     active: bool,
     enabled: bool,
-    kept: HashMap<(Vector, Equality), Kept>,
+    kept: HashMap<Vector, Kept>,
     budget: usize,
     bytes_left: usize,
 }
@@ -256,42 +181,44 @@ impl Model<'_> {
     pub(crate) fn indexed_position(
         &mut self,
         vector: Vector,
-        equality: Equality,
+        wildcards: Wildcards,
         value: &CalcResult,
         from: SearchFrom,
     ) -> Option<Option<usize>> {
         if !self.lookup_indexes.active || vector.length < 1 {
             return None;
         }
-        let (key, blanks_match) = equality.wanted(value)?;
+        if let (Wildcards::Apply, CalcResult::String(text)) = (wildcards, value) {
+            if has_wildcards(text) {
+                return None;
+            }
+        }
+        // A blank lookup value, which only XLOOKUP matches, finds blank cells the index lacks.
+        let key = LookupKey::of(value)?;
         let indexes = &mut self.lookup_indexes;
-        match indexes.kept.get(&(vector, equality)) {
-            Some(Kept::Indexed(index)) => {
-                let blanks = if blanks_match { index.blanks } else { None };
-                return Some(Span::pick([index.spans.get(&key).copied(), blanks], from));
+        match indexes.kept.get(&vector) {
+            Some(Kept::Indexed(spans)) => {
+                return Some(spans.get(&key).map(|span| span.pick(from)));
             }
             Some(Kept::Unindexed) => return None,
             Some(Kept::Seen) => {}
             None => {
                 if indexes.spend(VECTOR_BYTES) {
-                    indexes.kept.insert((vector, equality), Kept::Seen);
+                    indexes.kept.insert(vector, Kept::Seen);
                 }
                 return None;
             }
         }
-        let built = self.build_lookup_index(vector, equality);
+        let built = self.build_lookup_index(vector);
         let indexes = &mut self.lookup_indexes;
         match built {
-            Some(index) => {
-                let blanks = if blanks_match { index.blanks } else { None };
-                let position = Span::pick([index.spans.get(&key).copied(), blanks], from);
-                indexes
-                    .kept
-                    .insert((vector, equality), Kept::Indexed(index));
+            Some(spans) => {
+                let position = spans.get(&key).map(|span| span.pick(from));
+                indexes.kept.insert(vector, Kept::Indexed(spans));
                 Some(position)
             }
             None => {
-                indexes.kept.insert((vector, equality), Kept::Unindexed);
+                indexes.kept.insert(vector, Kept::Unindexed);
                 None
             }
         }
@@ -299,12 +226,11 @@ impl Model<'_> {
 
     // None when a cell holds a formula, whose value may still change during the evaluation,
     // or when the index does not fit the budget.
-    fn build_lookup_index(&mut self, vector: Vector, equality: Equality) -> Option<LookupIndex> {
+    fn build_lookup_index(&mut self, vector: Vector) -> Option<HashMap<LookupKey, Span>> {
         let worksheet = self.workbook.worksheets.get(vector.sheet as usize)?;
         let store = &worksheet.sheet_data;
-        let length = vector.length as usize;
         let cells: Vec<(usize, &Cell)> = match vector.along {
-            Along::Rows if length <= store.row_count() => (0..vector.length)
+            Along::Rows if vector.length as usize <= store.row_count() => (0..vector.length)
                 .filter_map(|offset| {
                     let cell = store.get(vector.row + offset, vector.column)?;
                     Some((offset as usize, cell))
@@ -328,34 +254,23 @@ impl Model<'_> {
                 .collect(),
         };
         let mut spans: HashMap<LookupKey, Span> = HashMap::new();
-        let mut blanks = None;
         let mut bytes = 0;
-        let mut next = 0;
         for (position, cell) in cells {
-            if position > next {
-                Span::add(&mut blanks, next);
-                Span::add(&mut blanks, position - 1);
-            }
-            next = position + 1;
             let key = match cell {
-                Cell::EmptyCell { .. } => {
-                    Span::add(&mut blanks, position);
-                    continue;
-                }
                 Cell::BooleanCell { v, .. } => LookupKey::Boolean(*v),
-                Cell::NumberCell { v, .. } => match equality.number_key(*v) {
-                    Some(bits) => LookupKey::Number(bits),
+                Cell::NumberCell { v, .. } => match LookupKey::number(*v) {
+                    Some(key) => key,
                     None => continue,
                 },
                 Cell::SharedString { si, .. } => {
                     match self.workbook.shared_strings.get(*si as usize) {
-                        Some(text) => LookupKey::Text(equality.text_key(text)),
+                        Some(text) => LookupKey::text(text),
                         // Reads as an error, which equals no lookup value an index answers.
                         None => continue,
                     }
                 }
-                // An error equals no lookup value an index answers.
-                Cell::ErrorCell { .. } => continue,
+                // A blank or an error equals no lookup value an index answers.
+                Cell::EmptyCell { .. } | Cell::ErrorCell { .. } => continue,
                 Cell::CellFormula { .. } | Cell::ArrayFormula(_) | Cell::SpillCell(_) => {
                     return None
                 }
@@ -380,14 +295,10 @@ impl Model<'_> {
                 },
             );
         }
-        if next < length {
-            Span::add(&mut blanks, next);
-            Span::add(&mut blanks, length - 1);
-        }
         if !self.lookup_indexes.spend(bytes) {
             return None;
         }
-        Some(LookupIndex { spans, blanks })
+        Some(spans)
     }
 }
 
@@ -395,7 +306,7 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Equality, LookupIndexes, SearchFrom, Vector, ENTRY_BYTES, VECTOR_BYTES};
+    use super::{LookupIndexes, SearchFrom, Vector, Wildcards, ENTRY_BYTES, VECTOR_BYTES};
     use crate::calc_result::CalcResult;
     use crate::expressions::types::CellReferenceIndex;
     use crate::test::util::new_empty_model;
@@ -426,7 +337,7 @@ mod tests {
 
     fn find(model: &mut Model, number: f64) -> Option<Option<usize>> {
         let value = CalcResult::Number(number);
-        model.indexed_position(column_a(), Equality::Match, &value, SearchFrom::First)
+        model.indexed_position(column_a(), Wildcards::Apply, &value, SearchFrom::First)
     }
 
     #[test]
@@ -453,10 +364,24 @@ mod tests {
     }
 
     #[test]
-    fn small_numbers_are_searched_cell_by_cell() {
+    fn every_finite_number_is_answered_by_the_index() {
         let mut model = numbers(super::INDEX_BYTES);
         find(&mut model, 50.0);
-        assert_eq!(find(&mut model, 1.5), None);
-        assert_eq!(find(&mut model, 0.0), None);
+        assert_eq!(find(&mut model, 1.5), Some(None));
+        assert_eq!(find(&mut model, 0.0), Some(None));
+        assert_eq!(find(&mut model, 1E-300), Some(None));
+        assert_eq!(find(&mut model, 7.000000000000001), Some(Some(5)));
+        assert_eq!(find(&mut model, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn vlookup_match_and_xlookup_share_one_index() {
+        let mut model = numbers(super::INDEX_BYTES);
+        let value = CalcResult::Number(9.0);
+        let wildcards = [Wildcards::Apply, Wildcards::Literal, Wildcards::Apply];
+        let found = wildcards.map(|wildcards| {
+            model.indexed_position(column_a(), wildcards, &value, SearchFrom::First)
+        });
+        assert_eq!(found, [None, Some(Some(7)), Some(Some(7))]);
     }
 }
