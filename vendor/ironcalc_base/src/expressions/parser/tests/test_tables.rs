@@ -169,7 +169,13 @@ fn text_a_table_named_like_a_cell_cannot_read_is_kept() {
         row: 1,
         column: 5,
     };
-    for formula in ["SUM(Tbl1[])", "SUM(A1[])", "SUM(tbl1[qty])", "XFD1048576"] {
+    for formula in [
+        "SUM(Tbl1[])",
+        "SUM(A1[])",
+        "SUM(Tbl1[Missing])",
+        "SUM(Other[Qty])",
+        "XFD1048576",
+    ] {
         let t = parser.parse(formula, &cell_reference);
         assert_eq!(
             to_english_localized_string(&t, &cell_reference),
@@ -274,4 +280,53 @@ fn column_names_are_escaped_as_excel_writes_them() {
 fn a_table_named_like_a_cell_is_written_as_read() {
     let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
     assert_written_as_read(tables, &["SUM(Tbl1[Qty])", "SUM(Tbl1[[#Data],[Qty]])"]);
+}
+
+// Excel ignores the case of table names, column names and special items, and writes the
+// table's own case back.
+#[test]
+fn table_and_column_names_match_ignoring_case() {
+    let worksheets = vec!["Sheet One".to_string(), "Second Sheet".to_string()];
+    let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let cases = [
+        ("SUM(tbl1[qty])", "SUM(Tbl1[Qty])"),
+        ("SUM(TBL1[QTY])", "SUM(Tbl1[Qty])"),
+        ("SUM(tbl1[[#data],[qty]])", "SUM(Tbl1[[#Data],[Qty]])"),
+        ("SUM(tbl1[#ALL])", "SUM(Tbl1[#All])"),
+        ("SUM(tbl1[#headers])", "SUM(Tbl1[#Headers])"),
+        (
+            "SUM(tbl1[[#this row],[item]:[qty]])",
+            "SUM(Tbl1[[#This Row],[Item]:[Qty]])",
+        ),
+        (
+            "SUM(tbl1[[#Data],[item]:[QTY]])",
+            "SUM(Tbl1[[#Data],[Item]:[Qty]])",
+        ),
+    ];
+    for sheet in ["Sheet One", "Second Sheet"] {
+        let cell_reference = CellReferenceRC {
+            sheet: sheet.to_string(),
+            row: 2,
+            column: 9,
+        };
+        for (typed, written) in cases {
+            parser.set_lexer_mode(LexerMode::A1);
+            let t = parser.parse(typed, &cell_reference);
+            assert_eq!(
+                to_english_localized_string(&t, &cell_reference),
+                written,
+                "{sheet}: {typed}"
+            );
+            let stored = to_rc_format(&t);
+            parser.set_lexer_mode(LexerMode::R1C1);
+            let t = parser.parse(&stored, &cell_reference);
+            assert_eq!(
+                to_english_localized_string(&t, &cell_reference),
+                written,
+                "{sheet}: {typed} stored as {stored}"
+            );
+            assert_eq!(to_rc_format(&t), stored, "{sheet}: {typed}");
+        }
+    }
 }
