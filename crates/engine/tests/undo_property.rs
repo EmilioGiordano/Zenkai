@@ -219,7 +219,7 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
         Op::Type(r, c, v) => book.enter_typed(SHEET, pos(*r, *c), v, IN_2026),
         Op::Block(r, c, rows) => book.set_inputs(SHEET, pos(*r, *c), rows),
         // A clear over cells without contents records no undo step, as in Excel. Counted by
-        // depth: an emptied quote-prefixed cell still reads as `'` but holds no contents.
+        // depth: an emptied quote-prefixed cell holds no contents but keeps its style.
         Op::Clear(a, b, c, d) => {
             let depth = book.undo_depth();
             return book.clear(SHEET, range(*a, *b, *c, *d)).is_ok() && book.undo_depth() > depth;
