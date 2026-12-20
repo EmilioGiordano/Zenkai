@@ -1,14 +1,8 @@
 // A day and month entered without a year, which Excel reads as that day of the current year.
 
-use zenkai_types::{CellPos, Language, Range, SheetId};
+use zenkai_types::Language;
 
-use crate::auto_filter::worksheet;
-use crate::error::EngineError;
-use crate::rectangles::covering_rectangles;
-use crate::text_convert::TargetFormat;
 use crate::text_numbers::CalendarDate;
-use crate::text_write::TargetFormats;
-use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
 
 // Excel's built-in format 16, which it gives a day and month typed into a General cell.
 pub(crate) const DAY_MONTH_FORMAT: &str = "d-mmm";
@@ -36,7 +30,7 @@ const ENGLISH_MONTHS: [&str; 12] = [
     "december",
 ];
 
-const SPANISH_MONTHS: [&str; 12] = [
+pub(crate) const SPANISH_MONTHS: [&str; 12] = [
     "enero",
     "febrero",
     "marzo",
@@ -84,7 +78,7 @@ fn named(first: &str, second: &str, language: Language) -> Option<(u32, u32)> {
     }
 }
 
-fn small_number(text: &str) -> Option<u32> {
+pub(crate) fn small_number(text: &str) -> Option<u32> {
     if !(1..=2).contains(&text.len()) || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -92,7 +86,7 @@ fn small_number(text: &str) -> Option<u32> {
 }
 
 // The full name or its first three letters, in any case.
-fn month_named(name: &str, language: Language) -> Option<u32> {
+pub(crate) fn month_named(name: &str, language: Language) -> Option<u32> {
     if name.len() < 3 || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
         return None;
     }
@@ -105,90 +99,6 @@ fn month_named(name: &str, language: Language) -> Option<u32> {
         .zip(months)
         .find(|(_, month)| **month == name || (name.len() == 3 && month.starts_with(&name)))
         .map(|(number, _)| number)
-}
-
-impl Workbook {
-    fn yearless_date(&self, text: &str, dates: YearlessDates) -> Option<CalendarDate> {
-        read_yearless_date(text, dates).filter(|date| date.fits(self.date_system()))
-    }
-
-    // What typing `text` into a cell writes. A day and month is written as the date's ISO
-    // text, which the engine reads in the workbook's date system, as `cell_input` decides
-    // by the cell's format.
-    pub fn enter_typed(
-        &mut self,
-        sheet: SheetId,
-        pos: CellPos,
-        text: &str,
-        dates: YearlessDates,
-    ) -> Result<(), EngineError> {
-        let Some(date) = self.yearless_date(text, dates) else {
-            return self.set_input(sheet, pos, text);
-        };
-        match TargetFormat::of_code(&self.cell(sheet, pos).style.num_fmt) {
-            TargetFormat::General => self.as_one_undo_step(|book| {
-                book.without_counting(|book| {
-                    book.set_number_format(sheet, Range::single(pos), DAY_MONTH_FORMAT)
-                })?;
-                book.set_input(sheet, pos, &date.iso())
-            }),
-            TargetFormat::Date => self.set_input(sheet, pos, &date.iso()),
-            TargetFormat::Text | TargetFormat::Other => self.set_input(sheet, pos, text),
-        }
-    }
-
-    // Ctrl+Enter: what typing `text` writes, in every cell of `range` by that cell's format,
-    // as one undo step. Rows a filter hides are skipped, as `fill_with` skips them.
-    pub fn fill_typed(
-        &mut self,
-        sheet: SheetId,
-        from: CellPos,
-        text: &str,
-        range: Range,
-        dates: YearlessDates,
-    ) -> Result<(), EngineError> {
-        let Some(date) = self.yearless_date(text, dates) else {
-            return self.fill_with(sheet, from, text, range);
-        };
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::FillTooManyCells);
-        }
-        let skipped = self.skipped_rows(sheet, range)?;
-        let iso = date.iso();
-        let mut day_months = Vec::new();
-        let rows: Vec<Vec<String>> = {
-            let ws = worksheet(self.model.get_model(), sheet)?;
-            let targets = TargetFormats::of(self, ws, range);
-            (0..i64::from(range.rows()))
-                .map(|down| {
-                    let row = range.start.row.offset(down);
-                    (0..i64::from(range.cols()))
-                        .map(|across| {
-                            let pos = CellPos::new(row, range.start.col.offset(across));
-                            match targets.at(ws, pos) {
-                                TargetFormat::General => {
-                                    if !skipped.contains(&row.get()) {
-                                        day_months.push(pos);
-                                    }
-                                    iso.clone()
-                                }
-                                TargetFormat::Date => iso.clone(),
-                                TargetFormat::Text | TargetFormat::Other => text.to_string(),
-                            }
-                        })
-                        .collect()
-                })
-                .collect()
-        };
-        self.as_one_undo_step(|book| {
-            book.without_counting(|book| {
-                covering_rectangles(day_months)
-                    .into_iter()
-                    .try_for_each(|cells| book.set_number_format(sheet, cells, DAY_MONTH_FORMAT))
-            })?;
-            book.fill_rows(sheet, range, &rows, &skipped)
-        })
-    }
 }
 
 #[cfg(test)]

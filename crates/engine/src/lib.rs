@@ -8,6 +8,7 @@ mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
 mod date_system;
+mod day_first_date;
 mod duplicates;
 mod edit_profile;
 mod error;
@@ -80,6 +81,7 @@ mod text_to_columns;
 mod text_write;
 mod theme_slots;
 mod trace;
+mod typed_entry;
 #[cfg(test)]
 mod used_end_property;
 mod watch;
