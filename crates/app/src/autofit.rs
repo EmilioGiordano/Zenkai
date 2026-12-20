@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_i18n::t;
 use zenkai_types::{
     CellPos, CellView, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, LineSize, MAX_COLS,
     Range, Rotation, RowIdx, SheetId, SheetSizes, ValueKind,
@@ -11,6 +12,8 @@ use crate::line_size::Lines;
 
 pub const MAX_AUTOFIT_CELLS: usize = 100_000;
 const MAX_MERGED_WORK: usize = 4 * MAX_AUTOFIT_CELLS;
+const BAND_CELLS: usize = 1_000_000;
+const FIT_BAND_ROWS: u32 = 65_536;
 pub const AUTOFIT_CHAR_WIDTH: f32 = 7.5;
 const CELL_PADDING: f32 = 12.0;
 const MIN_FITTED_WIDTH: f32 = 24.0;
@@ -128,22 +131,41 @@ pub fn fit_lines(
     }
 }
 
-// The cells holding something in `lines`, which must not overlap. The first
-// MAX_AUTOFIT_CELLS of all of them are read, however many separate runs there are.
-fn filled_cells_in(wb: &Workbook, sheet: SheetId, lines: &[Lines]) -> Vec<CellPos> {
-    let mut cells = Vec::new();
-    for run in lines {
-        let room = MAX_AUTOFIT_CELLS - cells.len();
-        if room == 0 {
-            break;
-        }
-        cells.extend(wb.filled_cells_within(sheet, run.range(), room));
+fn too_many_merged_areas() -> EngineError {
+    EngineError::Rejected(t!("notice.autofit_too_many_merged_areas").to_string())
+}
+
+// Reads the filled cells of `range` one band of rows at a time, so memory is bounded by
+// BAND_CELLS however large the range is. A band that holds more is halved until it fits.
+fn for_each_band(
+    wb: &Workbook,
+    sheet: SheetId,
+    range: Range,
+    mut each: impl FnMut(u32, u32, Vec<CellPos>) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let mut first = range.start.row.get();
+    let mut band_rows = FIT_BAND_ROWS;
+    while first <= range.end.row.get() {
+        let (last, cells) = loop {
+            let last = first.saturating_add(band_rows - 1).min(range.end.row.get());
+            let band = Range::new(
+                CellPos::new(RowIdx::clamped(i64::from(first)), range.start.col),
+                CellPos::new(RowIdx::clamped(i64::from(last)), range.end.col),
+            );
+            let cells = wb.filled_cells_within(sheet, band, BAND_CELLS + 1);
+            if cells.len() <= BAND_CELLS || band_rows == 1 {
+                break (last, cells);
+            }
+            band_rows /= 2;
+        };
+        each(first, last, cells)?;
+        first = last + 1;
     }
-    cells
+    Ok(())
 }
 
 // Each column of the runs gets the width of its longest displayed text. A column with no
-// cells or hidden stays as it is. Only the first MAX_AUTOFIT_CELLS cells are read.
+// cells or hidden stays as it is.
 pub fn fit_columns(
     wb: &mut Workbook,
     sheet: SheetId,
@@ -151,10 +173,15 @@ pub fn fit_columns(
 ) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
     let mut longest: BTreeMap<ColIdx, usize> = BTreeMap::new();
-    for pos in filled_cells_in(wb, sheet, columns) {
-        let characters = wb.cell(sheet, pos).text.chars().count();
-        let entry = longest.entry(pos.col).or_insert(0);
-        *entry = (*entry).max(characters);
+    for run in columns {
+        for_each_band(wb, sheet, run.range(), |_, _, cells| {
+            for pos in cells {
+                let characters = wb.cell(sheet, pos).text.chars().count();
+                let entry = longest.entry(pos.col).or_insert(0);
+                *entry = (*entry).max(characters);
+            }
+            Ok(())
+        })?;
     }
     let runs: Vec<(ColIdx, ColIdx, f32)> = longest
         .into_iter()
@@ -257,21 +284,32 @@ fn outside_merged(wb: &Workbook, sheet: SheetId, cells: Vec<CellPos>) -> Option<
 
 // Each row of the runs gets the height of its tallest wrapped or turned cell, or the sheet's
 // own row height when nothing needs more. A row with no cells or hidden stays as it is, and
-// a cell in a hidden column or a merged area does not count.
+// a cell in a hidden column or a merged area does not count. Rows are read in bands, and
+// only a band with more merged areas than MAX_MERGED_WORK refuses the fit.
 pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
+    let merged = wb.merged(sheet);
     let mut tallest: BTreeMap<RowIdx, f32> = BTreeMap::new();
-    let Some(cells) = outside_merged(wb, sheet, filled_cells_in(wb, sheet, rows)) else {
-        return Ok(());
-    };
-    for pos in cells {
-        let width = measures.width(pos.col);
-        if width <= 0.0 {
-            continue;
-        }
-        let height = cell_height(&wb.cell(sheet, pos), width, measures.default_height);
-        let entry = tallest.entry(pos.row).or_insert(measures.default_height);
-        *entry = entry.max(height);
+    for run in rows {
+        for_each_band(wb, sheet, run.range(), |first, last, cells| {
+            let touching: Vec<Range> = merged
+                .iter()
+                .filter(|area| area.start.row.get() <= last && area.end.row.get() >= first)
+                .copied()
+                .collect();
+            let cells = outside_merged_within(cells, touching, MAX_MERGED_WORK)
+                .ok_or_else(too_many_merged_areas)?;
+            for pos in cells {
+                let width = measures.width(pos.col);
+                if width <= 0.0 {
+                    continue;
+                }
+                let height = cell_height(&wb.cell(sheet, pos), width, measures.default_height);
+                let entry = tallest.entry(pos.row).or_insert(measures.default_height);
+                *entry = entry.max(height);
+            }
+            Ok(())
+        })?;
     }
     let heights: Vec<(RowIdx, f32)> = tallest
         .into_iter()
@@ -546,6 +584,34 @@ mod tests {
         let all = lines(LineAxis::Row, 0, zenkai_types::MAX_ROWS - 1);
         fit_rows(&mut book, SHEET, &[all]).unwrap();
         assert_eq!(heights(&book).len(), 1);
+    }
+
+    #[test]
+    fn a_wide_selection_with_more_filled_cells_than_one_band_holds_is_fitted() {
+        let mut book = Workbook::new_empty().unwrap();
+        let last = 69_999;
+        let rows: Vec<Vec<String>> = (0..=last)
+            .map(|row| {
+                let mut cells = vec!["x".to_string(); 20];
+                if row == last {
+                    cells[0] = "one\ntwo".into();
+                }
+                cells
+            })
+            .collect();
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        wrapped(&mut book, "A70000");
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, last)]).unwrap();
+        assert_eq!(heights(&book).len(), 1);
+        assert!(heights(&book)[0].1 > DEFAULT_ROW_HEIGHT);
+        fit_columns(&mut book, SHEET, &[lines(LineAxis::Column, 0, 19)]).unwrap();
+        let fitted: u16 = book
+            .sizes(SHEET)
+            .columns
+            .iter()
+            .map(|span| span.last.get() - span.first.get() + 1)
+            .sum();
+        assert_eq!(fitted, 20);
     }
 
     fn turned(book: &mut Workbook, cell: &str, rotation: Rotation) {
