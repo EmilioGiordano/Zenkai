@@ -1365,6 +1365,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `parentheses_survive_the_import_and_export` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`, and the stringify
   tests updated to the text as written.
+- `Locale` and the structs it holds derive `Clone`, so a caller can build a locale that
+  differs from a bundled one in a few names (`src/locale/mod.rs`). Stands on its own. Test:
+  `src/test/test_locale_names.rs`.
 
 Zenkai-only, not for upstream:
 
