@@ -114,6 +114,8 @@ fn formula() -> impl Strategy<Value = String> {
         3 => cell().prop_map(|a| format!("=TODAY()-TODAY()+NOW()-NOW()+{a}")),
         3 => cell().prop_map(|a| format!("=INDIRECT(\"B2\")+{a}")),
         3 => cell().prop_map(|a| format!("=OFFSET({a},1,0)")),
+        2 => (cell(), cell(), range())
+            .prop_map(|(a, b, r)| format!("=({a}*2)+SUM(({r}),({b}))")),
         1 => Just("=SEQUENCE(2)".to_string()),
         // Spills across columns, past the area of a row reorder that moves it.
         1 => Just("=SEQUENCE(1,2)".to_string()),
