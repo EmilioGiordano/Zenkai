@@ -14,6 +14,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows and their formulas ([#624](https://github.com/EmilioGiordano/Zenkai/issues/624)).
 ### Fixed
 
+- Undoing an insert of several column or row areas selects the original areas again ([#523](https://github.com/EmilioGiordano/Zenkai/issues/523)).
 - A formula keeps the parentheses it was typed with, as in Excel: `=(A1*2)+1` no longer reads
   back as `=A1*2+1`, and Paste Special with an operation writes `=(C2*49)+10`
   ([#432](https://github.com/EmilioGiordano/Zenkai/issues/432)).
