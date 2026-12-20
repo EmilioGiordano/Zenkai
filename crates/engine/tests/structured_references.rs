@@ -8,7 +8,7 @@ use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{
     Blanks, Engine, Orientation, PasteContent, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx,
 };
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -61,15 +61,20 @@ fn rename_table(path: &Path, table_name: &str) {
 }
 
 fn cell_element(path: &Path, cell: &str) -> String {
+    let xml = part_text(path, "xl/worksheets/sheet1.xml");
+    let start = xml.find(&format!("<c r=\"{cell}\"")).unwrap();
+    xml[start..start + xml[start..].find("</c>").unwrap()].to_string()
+}
+
+fn part_text(path: &Path, part: &str) -> String {
     let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut xml = String::new();
     archive
-        .by_name("xl/worksheets/sheet1.xml")
+        .by_name(part)
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
-    let start = xml.find(&format!("<c r=\"{cell}\"")).unwrap();
-    xml[start..start + xml[start..].find("</c>").unwrap()].to_string()
+    xml
 }
 
 fn has_part(path: &Path, name: &str) -> bool {
@@ -346,4 +351,58 @@ fn a_patch_save_that_drops_the_table_writes_ref_for_missing_totals() {
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
     let element = cell_element(&saved, "F1");
     assert!(element.contains("<f>SUM(#REF!)</f>"), "{element}");
+}
+
+// A table over A1:F5 holding 1 in each of its 24 data cells, with J3 = SUM(Table1[#All]).
+fn wide_table_book(path: &Path) {
+    let mut book = Source::new();
+    let sheet = book.add_worksheet();
+    let headers = ["A", "B", "C", "D", "E", "F"];
+    for row in 1..5 {
+        for col in 0..6 {
+            sheet.write_number(row, col, 1.0).unwrap();
+        }
+    }
+    let columns: Vec<TableColumn> = headers
+        .iter()
+        .map(|header| TableColumn::new().set_header(*header))
+        .collect();
+    let table = Table::new().set_name("Table1").set_columns(&columns);
+    sheet.add_table(0, 0, 4, 5, &table).unwrap();
+    sheet
+        .write_formula(2, 9, Formula::new("=SUM(Table1[#All])").set_result("24"))
+        .unwrap();
+    book.save(path).unwrap();
+}
+
+// Excel grows a table by a row inserted inside it and keeps the formulas naming it as written.
+#[test]
+fn a_row_inserted_inside_a_table_keeps_a_reference_to_all_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    wide_table_book(&path);
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    assert_eq!(book.cell(SHEET, at("J3")).text, "24");
+
+    book.insert_rows(SHEET, RowIdx::new(2).unwrap(), 1).unwrap();
+    assert_eq!(book.input(SHEET, at("J4")), "=SUM(Table1[#All])");
+    assert_eq!(book.cell(SHEET, at("J4")).text, "24");
+    book.set_input(SHEET, at("A3"), "5").unwrap();
+    assert_eq!(book.cell(SHEET, at("J4")).text, "29");
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let element = cell_element(&saved, "J4");
+    assert!(element.contains("<f>SUM(Table1[#All])</f>"), "{element}");
+    assert!(element.contains("<v>29</v>"), "{element}");
+    let table = part_text(&saved, "xl/tables/table1.xml");
+    assert!(table.contains(r#"ref="A1:F6""#), "{table}");
+    let reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
+    assert_eq!(reopened.input(SHEET, at("J4")), "=SUM(Table1[#All])");
+    assert_eq!(reopened.cell(SHEET, at("J4")).text, "29");
+
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, at("J3")), "=SUM(Table1[#All])");
+    assert_eq!(book.cell(SHEET, at("J3")).text, "24");
 }
