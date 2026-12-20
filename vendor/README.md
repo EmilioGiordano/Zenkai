@@ -893,6 +893,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_extending_a_text_cell_gives_text_to_type_again` and
   `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
   `src/test/test_actions.rs`.
+- `Model::get_localized_cell_content` returns the empty string for a cell with the quote prefix
+  style and no text, instead of a lone `'`, so a cell whose contents were cleared (the style
+  stays) reads back empty to the formula bar, Find and the fill handle (`src/model.rs`).
+  Stands on its own. Test: `an_emptied_quote_prefixed_cell_reads_back_empty` in
+  `src/test/test_quote_prefix.rs`.
 - `Model::set_user_input` checks the cell's effective number format (cell style, else row
   style, else column style) for `@` before leading-apostrophe handling, as Excel does, so
   typing `0008`, `08/10/2026`, `=1+1` or `'abc` into a Text-formatted cell, row or column

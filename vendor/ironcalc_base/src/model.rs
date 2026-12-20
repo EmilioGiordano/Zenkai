@@ -3304,7 +3304,7 @@ impl<'a> Model<'a> {
     /// If there is a formula returns the formula
     /// If the cell is empty returns the empty string
     /// Returns an error if there is no worksheet
-    /// If the cell has quote prefix style it adds a ' at the beginning of the value
+    /// If the cell has quote prefix style it adds a ' at the beginning of the value, unless the value is empty
     /// If the cell is date formatted it tries to format it as date
     pub fn get_localized_cell_content(
         &self,
@@ -3334,14 +3334,16 @@ impl<'a> Model<'a> {
                 let style_index = cell.get_style();
                 let style = self.workbook.styles.get_style(style_index)?;
                 if style.quote_prefix {
-                    Ok(format!(
-                        "'{}",
-                        cell.get_localized_text(
-                            &self.workbook.shared_strings,
-                            self.locale,
-                            self.language,
-                        )
-                    ))
+                    let text = cell.get_localized_text(
+                        &self.workbook.shared_strings,
+                        self.locale,
+                        self.language,
+                    );
+                    if text.is_empty() {
+                        Ok(text)
+                    } else {
+                        Ok(format!("'{text}"))
+                    }
                 } else {
                     // If it is a date formatted cell we try to format it as date, if it fails we return the raw value
                     if is_likely_date_number_format(&style.num_fmt) {
