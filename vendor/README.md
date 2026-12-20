@@ -1350,7 +1350,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   analysis and every walker look through it; a check on a node's shape (a reference given
   to SUM, COUNT, ISREF or `get_reference`, nested SUBTOTALs, OFFSET and INDEX analysis, LET
   variables) uses `Node::without_parentheses`, so `=SUM((A1))` still reads A1 as a
-  reference (`src/expressions/parser/`, `src/model.rs`, `src/cast.rs`, `src/functions/`,
+  reference. Parentheses inside an array constant (`{(1),2}`) or around a LAMBDA parameter
+  are now refused, as Excel does (`src/expressions/parser/`, `src/model.rs`, `src/cast.rs`,
+  `src/functions/`,
   and the walkers in `src/dependency_index.rs`, `src/trace.rs`, `src/units.rs`,
   `src/unknown_functions.rs`, `src/user_model/fill_formula.rs`). Stands on its own. Tests:
   `src/test/test_parentheses.rs`,
