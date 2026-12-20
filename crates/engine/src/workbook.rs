@@ -1845,7 +1845,7 @@ impl Workbook {
     // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
     // it carries along, then shifts the tables, settings and ignored errors kept outside the
     // model.
-    fn edit_lines(
+    pub(crate) fn edit_lines(
         &mut self,
         sheet: SheetId,
         op: LineOp,
@@ -3554,7 +3554,7 @@ impl Engine for Workbook {
             at: at.get(),
             count,
         };
-        self.edit_lines(sheet, op, |book| {
+        self.insert_rows_filling_tables(sheet, op, |book| {
             book.model
                 .insert_rows(sheet.0, row_i32(at), rows)
                 .map_err(rejected)
