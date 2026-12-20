@@ -588,11 +588,14 @@ impl Carried {
         let mut table_outcomes: HashMap<u32, (bool, bool, Vec<String>)> = HashMap::new();
         for ws in &book.worksheets {
             let id = ws.sheet_id;
+            let held = self.taken.step_holds_tables_of(id);
             if id == sheet_id {
                 if let Some(entry) = self.tables.get_mut(&id) {
-                    let before = entry.clone();
+                    let before = (!held).then(|| entry.clone());
                     let outcome = move_same_sheet(entry, op, ws, book, &all_sheets);
-                    if outcome.changed {
+                    if outcome.changed
+                        && let Some(before) = before
+                    {
                         taken_tables.push((id, Some(before)));
                     }
                     if outcome.dropped_any && !lost.contains(&Unsupported::Tables) {
@@ -615,9 +618,11 @@ impl Carried {
                     taken_tables.push((id, None));
                 }
             } else if let Some(entry) = self.tables.get_mut(&id) {
-                let before = entry.clone();
+                let before = (!held).then(|| entry.clone());
                 let outcome = move_other_sheet(entry, op, &ws.name, moved_name, &all_sheets);
-                if outcome.changed {
+                if outcome.changed
+                    && let Some(before) = before
+                {
                     taken_tables.push((id, Some(before)));
                 }
                 if outcome.dropped_any && !lost.contains(&Unsupported::Tables) {
@@ -893,12 +898,19 @@ impl Carried {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn moves_taken(&self) -> usize {
         self.taken.count()
     }
 
-    pub(crate) fn join_moves_since(&mut self, since: usize) {
-        self.taken.join_since(since);
+    // Every move until `close_move_step` is one step of the model, so its undo gives back
+    // what the first of them found.
+    pub(crate) fn open_move_step(&mut self) {
+        self.taken.open_step();
+    }
+
+    pub(crate) fn close_move_step(&mut self) {
+        self.taken.close_step();
     }
 
     fn record(&mut self, lost: Vec<Unsupported>) {

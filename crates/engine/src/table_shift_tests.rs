@@ -311,6 +311,39 @@ fn undo_and_redo_restore_table_xml_and_parser_ranges_before_and_after_save() {
     assert_eq!(reopened.cell(sheet, pos("C6")).number, Some(60.0));
 }
 
+// A command over many runs must keep one snapshot of the tables, not one per run.
+#[test]
+fn moves_of_one_step_keep_one_entry_and_undo_and_redo_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs.xlsx");
+    build_sample_book(&path, false);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    let before = book.carried.moves_taken();
+    book.as_one_undo_step(|book| {
+        for _ in 0..3 {
+            book.insert_rows(sheet, RowIdx::new(0).unwrap(), 1)?;
+            assert_eq!(book.carried.moves_taken(), before + 1);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let table_ref = |book: &Workbook| {
+        let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        assert!(snap.dropped().is_empty(), "{:?}", snap.dropped());
+        save_xlsx(snap).unwrap();
+        read_zip_text(&path, "xl/tables/table1.xml").unwrap()
+    };
+    assert!(table_ref(&book).contains(r#"ref="B5:D9""#));
+    book.undo().unwrap();
+    assert!(table_ref(&book).contains(r#"ref="B2:D6""#));
+    book.redo().unwrap();
+    assert!(table_ref(&book).contains(r#"ref="B5:D9""#));
+    book.undo().unwrap();
+    assert!(table_ref(&book).contains(r#"ref="B2:D6""#));
+}
+
 #[test]
 fn cross_sheet_move_shifts_table_formulas_without_dropping_tables() {
     let dir = tempfile::tempdir().unwrap();
