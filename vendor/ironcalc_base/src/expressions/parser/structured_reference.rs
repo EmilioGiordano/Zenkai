@@ -138,6 +138,7 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
             Node::LambdaDefKind { body: child, .. }
             | Node::ImplicitIntersection { child, .. }
             | Node::SpillRangeOperator { child }
+            | Node::ParenthesesKind { child }
             | Node::UnaryKind { right: child, .. } => pending.push(child),
             Node::BooleanKind(_)
             | Node::NumberKind(_)
@@ -275,6 +276,7 @@ fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
             Node::LambdaDefKind { body: child, .. }
             | Node::ImplicitIntersection { child, .. }
             | Node::SpillRangeOperator { child }
+            | Node::ParenthesesKind { child }
             | Node::UnaryKind { right: child, .. } => pending.push(child),
             Node::ReferenceKind { .. }
             | Node::RangeKind { .. }

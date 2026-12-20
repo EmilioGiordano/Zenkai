@@ -69,7 +69,9 @@ fn is_stored_unchanged_at(node: &Node, row: i32, column: i32) -> bool {
         | Node::CompareKind { left, right, .. } => {
             is_stored_unchanged_at(left, row, column) && is_stored_unchanged_at(right, row, column)
         }
-        Node::UnaryKind { right, .. } => is_stored_unchanged_at(right, row, column),
+        Node::UnaryKind { right: child, .. } | Node::ParenthesesKind { child } => {
+            is_stored_unchanged_at(child, row, column)
+        }
         Node::FunctionKind { args, .. } => args
             .iter()
             .all(|arg| is_stored_unchanged_at(arg, row, column)),

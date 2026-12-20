@@ -391,6 +391,7 @@ impl<'a> Model<'a> {
                 automatic: _,
                 child,
             } => self.evaluate_node_with_reference(child, cell),
+            Node::ParenthesesKind { child } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
         }
     }
@@ -845,6 +846,7 @@ impl<'a> Model<'a> {
                 format!("Error parsing {formula}: {message}"),
             ),
             EmptyArgKind => CalcResult::EmptyArg,
+            ParenthesesKind { child } => self.evaluate_node_in_context(child, cell),
             SpillRangeOperator { child } => match self.evaluate_node_with_reference(child, cell) {
                 CalcResult::Range { left, right } => {
                     if left != right {
