@@ -23,6 +23,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A cell emptied by an empty fill (Ctrl+Enter with nothing typed) over a text cell that had
   been extended with the fill handle reads back empty, as in Excel, instead of a lone
   apostrophe in the formula bar, Find and Go To ([#622](https://github.com/EmilioGiordano/Zenkai/issues/622)).
+- VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find exact matches by one rule, as in Excel: a
+  blank cell no longer matches FALSE, 0 or "", and case and number rounding agree across them
+  ([#213](https://github.com/EmilioGiordano/Zenkai/issues/213)).
 
 ## [0.1.3]
 
