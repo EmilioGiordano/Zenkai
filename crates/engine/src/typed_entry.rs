@@ -1,7 +1,12 @@
-// What typing writes in a cell, by the cell's number format.
+// What typing writes in a cell, by the cell's number format, and the text editing a cell starts
+// from, so that typing it back changes nothing.
 
 use std::collections::BTreeMap;
 
+use ironcalc::base::formatter::format::format_number_with_date_system;
+use ironcalc::base::formatter::lexer::{Lexer, Token};
+use ironcalc::base::locale::get_default_locale;
+use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, Language, Range, SheetId};
 
 use crate::auto_filter::worksheet;
@@ -11,7 +16,7 @@ use crate::error::EngineError;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
-use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
+use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
 // The input the engine is given in place of the typed text, and the number format the cell
@@ -104,6 +109,29 @@ fn digits(text: &str) -> Option<f64> {
         return None;
     }
     text.parse().ok()
+}
+
+// A date format with no time in it, read as the engine reads a date format.
+fn is_date_only(code: &str) -> bool {
+    let mut lexer = Lexer::new(code);
+    let mut date = false;
+    loop {
+        match lexer.next_token() {
+            Token::EOF => return date,
+            Token::Hour
+            | Token::HourPadded
+            | Token::Second
+            | Token::SecondPadded
+            | Token::ElapsedHour
+            | Token::ElapsedHourPadded
+            | Token::ElapsedMinute
+            | Token::ElapsedMinutePadded
+            | Token::ElapsedSecond
+            | Token::ElapsedSecondPadded
+            | Token::AMPM => return false,
+            token => date |= token.is_date(),
+        }
+    }
 }
 
 impl Workbook {
@@ -199,6 +227,39 @@ impl Workbook {
             book.fill_rows(sheet, range, &rows, &skipped)
         })
     }
+
+    // The text editing a cell starts from. A number with a date-only format is the short date
+    // of `language`, which typing reads back as the same day, as in Excel's edit bar; anything
+    // else is the cell's input.
+    pub fn edit_text(&self, sheet: SheetId, pos: CellPos, language: Language) -> String {
+        self.short_date(sheet, pos, language)
+            .unwrap_or_else(|| self.input(sheet, pos))
+    }
+
+    fn short_date(&self, sheet: SheetId, pos: CellPos, language: Language) -> Option<String> {
+        let model = self.model.get_model();
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let ws = model.workbook.worksheet(sheet.0).ok()?;
+        let Some(Cell::NumberCell { v, .. }) = ws.cell(row, col) else {
+            return None;
+        };
+        let style = model.get_style_for_cell(sheet.0, row, col).ok()?;
+        // Serial 0 shows as Excel's 1/0/1900, which reads back as text.
+        if style.quote_prefix || *v < 1.0 || !is_date_only(&style.num_fmt) {
+            return None;
+        }
+        let code = match language {
+            Language::English => "m/d/yyyy",
+            Language::Spanish => "d/m/yyyy",
+        };
+        let shown = format_number_with_date_system(
+            *v,
+            code,
+            get_default_locale(),
+            self.date_system().into(),
+        );
+        shown.error.is_none().then_some(shown.text)
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +303,32 @@ mod tests {
             "1234567890123456/2",
         ] {
             assert_eq!(read_fraction(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_date_format_without_time_is_date_only() {
+        for code in [
+            "d-mmm",
+            "dd/mm/yyyy",
+            "m/d/yyyy",
+            "mmm-yy",
+            "dddd",
+            "yyyy-mm-dd",
+        ] {
+            assert!(is_date_only(code), "{code}");
+        }
+        for code in [
+            "general",
+            "0.00",
+            "@",
+            "h:mm",
+            "d/m/yyyy h:mm",
+            "mm:ss",
+            "[h]:mm",
+            "m/d/yy h:mm AM/PM",
+        ] {
+            assert!(!is_date_only(code), "{code}");
         }
     }
 
