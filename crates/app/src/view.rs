@@ -39,6 +39,8 @@ mod alignment_paths;
 mod announced_paths;
 mod areas;
 #[cfg(test)]
+mod autofit_paths;
+#[cfg(test)]
 mod calm_panels_paths;
 #[cfg(test)]
 mod calm_panels_strips;
