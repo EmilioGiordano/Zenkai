@@ -111,6 +111,8 @@ impl Workbook {
                 row: row_i32(row),
                 column: col_i32(fill.col),
             };
+            // Checked before parsing: the parser recurses once per level of nesting.
+            check_input(&format!("={}", fill.formula))?;
             let node = parser.parse(&fill.formula, &context(fill.first_data_row));
             if matches!(node, Node::ParseErrorKind { .. }) {
                 tracing::warn!(
