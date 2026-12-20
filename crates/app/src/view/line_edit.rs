@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
@@ -20,8 +20,26 @@ pub(super) struct LinesInserting {
     document: WorkbookId,
     sheet: SheetId,
     areas: Vec<Range>,
+    before: Shifted,
     shifted: Shifted,
     inserted: Arc<AtomicBool>,
+    depth: Arc<AtomicUsize>,
+}
+
+// The insert still on top of the undo stack and the selection it was asked on, so undoing
+// it puts that selection back instead of leaving the shifted one.
+pub(super) struct InsertedLines {
+    document: WorkbookId,
+    depth: usize,
+    before: Shifted,
+    after: Vec<Range>,
+}
+
+pub(super) struct UndoingInsert {
+    document: WorkbookId,
+    before: Shifted,
+    after: Vec<Range>,
+    pub(super) undone: Arc<AtomicBool>,
 }
 
 // The selection after the insert: the active area keeps its active cell and its drag direction.
@@ -175,11 +193,14 @@ impl Workspace {
         let selection = self.grid.read(cx).selection();
         let inserted = Arc::new(AtomicBool::new(false));
         let ran = Arc::clone(&inserted);
+        let depth = Arc::new(AtomicUsize::new(0));
+        let reached = Arc::clone(&depth);
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
         let queued = self.edit(window, cx, move |wb| {
             in_areas_step(wb, &edit_areas, Budget::Unlimited, |wb| {
                 apply_runs(wb, sheet, &edit_runs, change)
             })?;
+            reached.store(wb.undo_depth(), Ordering::Release);
             ran.store(true, Ordering::Release);
             Ok(())
         });
@@ -195,12 +216,18 @@ impl Workspace {
         else {
             return;
         };
+        let before = Shifted {
+            selection,
+            rest: areas[1..].to_vec(),
+        };
         self.lines_inserting = Some(LinesInserting {
             document,
             sheet,
+            before,
             shifted,
             areas,
             inserted,
+            depth,
         });
     }
 
@@ -226,6 +253,48 @@ impl Workspace {
         if on_screen && self.selected_areas(cx) == pending.areas {
             self.grid.update(cx, |grid, cx| {
                 grid.select_ranges_from(pending.shifted.selection, &pending.shifted.rest, cx)
+            });
+            let mut after = vec![Range::new(
+                pending.shifted.selection.active,
+                pending.shifted.selection.corner,
+            )];
+            after.extend(pending.shifted.rest.iter().copied());
+            self.inserted_lines = Some(InsertedLines {
+                document: id,
+                depth: pending.depth.load(Ordering::Acquire),
+                before: pending.before,
+                after,
+            });
+        }
+    }
+
+    // Taken before an undo or redo is queued: only an undo of the very insert that moved
+    // the selection gives it back.
+    pub(super) fn take_undoing_insert(&mut self, cx: &mut Context<Self>) -> Option<UndoingInsert> {
+        let inserted = self.inserted_lines.take()?;
+        let document = self.documents.active()?;
+        let on_top = document.id == inserted.document
+            && document
+                .workbook()
+                .is_some_and(|workbook| workbook.undo_depth() == inserted.depth);
+        (on_top && self.selected_areas(cx) == inserted.after).then(|| UndoingInsert {
+            document: inserted.document,
+            before: inserted.before,
+            after: inserted.after,
+            undone: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub(super) fn finish_insert_undo(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
+        let Some(undoing) = self
+            .undoing_insert
+            .take_if(|undoing| undoing.document == id)
+        else {
+            return;
+        };
+        if undoing.undone.load(Ordering::Acquire) && self.selected_areas(cx) == undoing.after {
+            self.grid.update(cx, |grid, cx| {
+                grid.select_ranges_from(undoing.before.selection, &undoing.before.rest, cx)
             });
         }
     }

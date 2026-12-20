@@ -72,3 +72,32 @@ fn an_insert_keeps_the_active_cell_of_a_backwards_drag(cx: &mut TestAppContext) 
         vec![range(&columns("E", "G")), range(&columns("B", "B"))]
     );
 }
+
+#[gpui_kit::test]
+fn undoing_an_insert_over_several_areas_selects_the_original_columns(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    let original = [range(&columns("B", "C")), range(&columns("F", "F"))];
+    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
+    app.dispatch(actions::InsertColumns);
+    assert_eq!(
+        areas(&mut app),
+        [range(&columns("B", "C")), range(&columns("H", "H"))]
+    );
+    app.undo();
+    assert_eq!(areas(&mut app), original);
+}
+
+#[gpui_kit::test]
+fn undoing_an_older_step_leaves_the_selection_alone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
+    app.dispatch(actions::InsertColumns);
+    app.select_areas(&[&columns("A", "A")]);
+    app.dispatch(actions::InsertColumns);
+    app.select_areas(&[&columns("B", "C"), &columns("H", "H")]);
+    app.undo();
+    assert_eq!(
+        areas(&mut app),
+        [range(&columns("B", "C")), range(&columns("H", "H"))]
+    );
+}
