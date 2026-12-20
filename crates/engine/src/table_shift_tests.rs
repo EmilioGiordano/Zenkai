@@ -978,6 +978,23 @@ fn deleting_the_sheet_of_a_table_makes_references_to_it_ref_errors() {
     assert_eq!(book.cell(s1, pos("A1")).number, Some(60.0));
 }
 
+// Excel deletes a sheet's tables with it and saves without a warning (#547).
+#[test]
+fn deleting_the_sheet_of_a_table_is_no_loss_to_warn_about_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_sheet.xlsx");
+    let mut book = open_sales_on_second_sheet(&path);
+
+    book.delete_sheet(SheetId(1)).unwrap();
+    let saved = dir.path().join("saved.xlsx");
+    let snapshot = book.save_snapshot(&saved, SaveTarget::Document).unwrap();
+    assert!(
+        !snapshot.dropped().contains(&Unsupported::Tables),
+        "{:?}",
+        snapshot.dropped()
+    );
+}
+
 // A column inserted inside the table drops it. A formula that still named the table keeps
 // reading the same cells, written as their range, and undo gives back the structured text.
 #[test]
