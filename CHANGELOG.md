@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Find and Replace
+
+- In Find and Replace, Tab goes from Find what to Replace with, as in Excel, and Shift+Tab goes back the same way. Before, Tab went to Options and Replace All could replace every match with nothing.
+  ([#649](https://github.com/EmilioGiordano/Zenkai/issues/649))
+
 ## [0.1.4]
 
 ### Selection and navigation
