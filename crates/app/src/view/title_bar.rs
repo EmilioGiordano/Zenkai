@@ -1,8 +1,8 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, TitleBar};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, TitleBar, window_paddings};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -30,6 +30,9 @@ const LEFT_PADDING: Pixels = px(80.0);
 #[cfg(not(target_os = "macos"))]
 const LEFT_PADDING: Pixels = px(12.0);
 
+// What gpui-component draws around the app when it also draws the window's frame.
+const FRAME_BORDER: Pixels = px(1.0);
+
 const PALETTE_WIDTH: f32 = 560.0;
 const PALETTE_LIST_HEIGHT: f32 = 420.0;
 const PALETTE_MIN_LIST_HEIGHT: f32 = 96.0;
@@ -40,10 +43,23 @@ const WINDOW_MARGIN: f32 = 8.0;
 // for: a larger interface runs out of room sooner.
 pub(super) fn interface_size(window: &Window) -> Size<f32> {
     let viewport = window.viewport_size();
+    let frame = frame_size(window_paddings(window), window.window_decorations());
     let scale = 1.0 / rem_px(1.0).to_pixels(window.rem_size()).as_f32();
     size(
-        viewport.width.as_f32() * scale,
-        viewport.height.as_f32() * scale,
+        (viewport.width - frame.width).as_f32() * scale,
+        (viewport.height - frame.height).as_f32() * scale,
+    )
+}
+
+// On Linux the app may draw its own shadow and border, and the viewport counts them.
+fn frame_size(shadow: Edges<Pixels>, decorations: Decorations) -> Size<Pixels> {
+    let Decorations::Client { tiling } = decorations else {
+        return Size::default();
+    };
+    let border = |tiled: bool| if tiled { px(0.0) } else { FRAME_BORDER };
+    size(
+        shadow.left + shadow.right + border(tiling.left) + border(tiling.right),
+        shadow.top + shadow.bottom + border(tiling.top) + border(tiling.bottom),
     )
 }
 
@@ -149,11 +165,35 @@ impl TitleBarFocus {
     }
 }
 
+// Every button of the bar lights up the same way, whichever element draws it.
+struct BarFills {
+    hover: Hsla,
+    pressed: Hsla,
+}
+
+impl BarFills {
+    fn of(cx: &App) -> BarFills {
+        let calm = Calm::of(cx);
+        BarFills {
+            hover: cx.theme().secondary_hover,
+            pressed: if calm.high_contrast {
+                calm.row_wash
+            } else {
+                cx.theme().secondary_active
+            },
+        }
+    }
+}
+
 // A button of the bar: 28 px high so its focus line, drawn inside its edge, clears the bar.
-pub(super) fn bar_button(button: Button, calm: &Calm) -> Button {
-    let line = calm.inset_line();
+pub(super) fn bar_button(button: Button, cx: &App) -> Button {
+    let line = Calm::of(cx).inset_line();
+    let fills = BarFills::of(cx);
+    let look = ButtonCustomVariant::new(cx)
+        .hover(fills.hover)
+        .active(fills.pressed);
     button
-        .ghost()
+        .custom(look)
         .compact()
         .w(rem_px(BUTTON_WIDTH))
         .h(rem_px(BUTTON_HEIGHT))
@@ -240,7 +280,7 @@ impl Workspace {
             (IconName::PanelLeftOpen, t!("sidebar.show_tooltip"))
         };
         div().flex_none().occlude().child(
-            bar_button(Button::new("toggle-sidebar"), &Calm::of(cx))
+            bar_button(Button::new("toggle-sidebar"), cx)
                 .icon(icon)
                 .accessibility_label(label)
                 .tooltip(keymap::labeled(cx, label, &ToggleSidebar))
@@ -289,9 +329,7 @@ impl Workspace {
         let shortcut = keymap::shortcut(cx, &TogglePalette);
         let ring = focus_ring::keyboard_focus(&self.panes.title_bar.field, window, cx);
         let sheet = cx.theme().background;
-        let hover_fill = cx.theme().secondary_hover;
-        let pressed_fill = cx.theme().secondary_active;
-        let tip = keymap::labeled(cx, label, &TogglePalette);
+        let open = self.palette.is_some();
         let field = h_flex()
             .id("command-field")
             .debug_selector(|| "command-field".into())
@@ -299,7 +337,7 @@ impl Workspace {
             .occlude()
             .role(Role::Button)
             .aria_label(label)
-            .aria_expanded(self.palette.is_some())
+            .aria_expanded(open)
             .when_some(shortcut.clone(), |field, keys| {
                 field.aria_keyshortcuts(keys)
             })
@@ -314,16 +352,25 @@ impl Workspace {
                 }
             }))
             .when(layout != CommandField::WithShortcut, |field| {
-                field.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                field.tooltip(move |window, cx| {
+                    Tooltip::new(keymap::labeled(cx, label, &TogglePalette)).build(window, cx)
+                })
             });
         let Some(width) = layout.width() else {
+            let fills = BarFills::of(cx);
             return field
                 .justify_center()
                 .w(rem_px(BUTTON_WIDTH))
                 .h(rem_px(BUTTON_HEIGHT))
                 .text_color(calm.ink)
-                .hover(|style| style.bg(hover_fill))
-                .active(|style| style.bg(pressed_fill))
+                .map(|field| {
+                    if open {
+                        return field.bg(fills.pressed);
+                    }
+                    field
+                        .hover(|style| style.bg(fills.hover))
+                        .active(|style| style.bg(fills.pressed))
+                })
                 .when(ring, |field| field.shadow(calm.inset_focus()))
                 .child(Icon::new(IconName::Search).size(rem_px(16.0)));
         };
@@ -376,5 +423,31 @@ impl Workspace {
                         .child(keys)
                 }))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Decorations, Edges, Size, Tiling, px, size};
+
+    use super::frame_size;
+
+    #[test]
+    fn a_frame_the_app_draws_is_left_out_of_its_size_except_on_tiled_sides() {
+        let floating = Decorations::Client {
+            tiling: Tiling::default(),
+        };
+        assert_eq!(
+            frame_size(Edges::all(px(20.0)), floating),
+            size(px(42.0), px(42.0))
+        );
+        let maximized = Decorations::Client {
+            tiling: Tiling::tiled(),
+        };
+        assert_eq!(frame_size(Edges::all(px(0.0)), maximized), Size::default());
+        assert_eq!(
+            frame_size(Edges::all(px(0.0)), Decorations::Server),
+            Size::default()
+        );
     }
 }
