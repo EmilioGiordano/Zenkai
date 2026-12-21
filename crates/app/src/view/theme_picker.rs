@@ -12,10 +12,10 @@ use zenkai_i18n::t;
 use super::title_bar::{self, PickerPlace};
 use super::{OverlayAlign, OverlayPlace, Workspace, command_overlay};
 use crate::actions::CancelThemePicker;
-use crate::agent_settings;
 use crate::calm::Calm;
+use crate::focus_ring;
 use crate::interface_scale::rem_px;
-use crate::theme::{self, ThemePreview, ThemeRow};
+use crate::theme::{self, KeptTheme, ThemeRow};
 use crate::theme_palettes::Swatch;
 
 // Crossing the list with the pointer would flash the whole window through every theme.
@@ -29,7 +29,7 @@ const ROW_PADDING_X: f32 = 8.0;
 const ROW_PADDING_Y: f32 = 6.0;
 const ROW_RADIUS: f32 = 5.0;
 const NAME_HEIGHT: f32 = 18.0;
-const DETAIL_HEIGHT: f32 = 14.0;
+const TWO_LINE_HEIGHT: f32 = 16.0;
 const SWATCH_WIDTH: f32 = 34.0;
 const SWATCH_HEIGHT: f32 = 20.0;
 const SWATCH_ACCENT_WIDTH: f32 = 10.0;
@@ -37,7 +37,8 @@ const FOOTER_HEIGHT: f32 = 34.0;
 
 pub(super) struct ThemePicker {
     pub(super) state: Entity<CommandState>,
-    pub(super) preview: ThemePreview,
+    pub(super) highlighted: Option<ThemeRow>,
+    opened_under: Point<Pixels>,
     waiting: Option<Task<()>>,
 }
 
@@ -79,66 +80,68 @@ impl Workspace {
         self.remember_focus_under_overlay(window, cx);
         self.palette = None;
         self.search = None;
-        let appearance = agent_settings::settings(cx).appearance;
-        let preview = ThemePreview::begin(appearance, theme::shown(cx), theme::system_is_dark(cx));
+        let kept = theme::kept(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         // The list only knows its rows once it is given them, so it gets them here to open on
         // the kept one instead of the first.
         drop(RenderOnce::render(
-            theme_command(&state, &preview, cx),
+            theme_command(&state, Some(kept.row), kept, cx),
             window,
             cx,
         ));
         state.update(cx, |state, cx| {
-            state.set_selected_index(path_of(preview.kept()), window, cx);
+            state.set_selected_index(path_of(kept.row), window, cx);
             state.focus(window, cx);
         });
         self.theme_picker = Some(ThemePicker {
             state,
-            preview,
+            highlighted: Some(kept.row),
+            opened_under: window.mouse_position(),
             waiting: None,
         });
         cx.notify();
+    }
+
+    // A row that appears under a pointer that has not moved was not pointed at.
+    fn select_theme(&mut self, row: Option<ThemeRow>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &self.theme_picker else {
+            return;
+        };
+        if picker.opened_under == window.mouse_position() && !focus_ring::keyboard_in_use(cx) {
+            let highlighted = picker.highlighted.and_then(path_of);
+            picker.state.update(cx, |state, cx| {
+                state.set_selected_index(highlighted, window, cx)
+            });
+            return;
+        }
+        self.highlight_theme(row, cx);
     }
 
     fn highlight_theme(&mut self, row: Option<ThemeRow>, cx: &mut Context<Self>) {
         let Some(picker) = self.theme_picker.as_mut() else {
             return;
         };
-        if picker.preview.highlighted() == row {
+        if picker.highlighted == row {
             return;
         }
-        picker.preview.highlight(row);
+        picker.highlighted = row;
         picker.waiting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DELAY).await;
-            if let Err(error) = this.update(cx, |this, cx| this.show_highlighted_theme(cx)) {
+            if let Err(error) = this.update(cx, |_, cx| match row {
+                Some(row) => theme::try_on(row, cx),
+                None => theme::end_trial(cx),
+            }) {
                 tracing::debug!(%error, "workspace dropped");
             }
         }));
         cx.notify();
     }
 
-    fn show_highlighted_theme(&mut self, cx: &mut Context<Self>) {
-        if let Some(picker) = self.theme_picker.as_mut()
-            && let Some(choice) = picker.preview.show_highlighted()
-        {
-            theme::show(choice, cx);
-        }
-    }
-
     fn keep_theme(&mut self, row: ThemeRow, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut picker) = self.theme_picker.take() else {
+        if self.theme_picker.take().is_none() {
             return;
-        };
-        picker.preview.highlight(Some(row));
-        if let Some(choice) = picker.preview.show_highlighted() {
-            theme::show(choice, cx);
         }
-        if row != picker.preview.kept() {
-            agent_settings::change(cx, move |settings| {
-                settings.appearance = row.applied_to(settings.appearance);
-            });
-        }
+        theme::keep(row, cx);
         self.leave_theme_picker(window, cx);
     }
 
@@ -148,15 +151,13 @@ impl Workspace {
         }
     }
 
-    // Any other overlay opening over the picker ends the preview, so a theme that was only
-    // being tried never stays on screen.
+    // Any other overlay opening over the picker ends the trial, so a theme that was only being
+    // tried never stays on screen.
     pub(super) fn revert_theme_preview(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(mut picker) = self.theme_picker.take() else {
+        if self.theme_picker.take().is_none() {
             return false;
-        };
-        if let Some(original) = picker.preview.cancel() {
-            theme::show(original, cx);
         }
+        theme::end_trial(cx);
         true
     }
 
@@ -181,9 +182,10 @@ impl Workspace {
         let searched = selected.clone();
         let confirmed = selected.clone();
         let list = picker.state.downgrade();
-        let command = theme_command(&picker.state, &picker.preview, cx)
-            .on_select(move |path, _, cx| {
-                let update = selected.update(cx, |this, cx| this.highlight_theme(row_at(path), cx));
+        let command = theme_command(&picker.state, picker.highlighted, theme::kept(cx), cx)
+            .on_select(move |path, window, cx| {
+                let update =
+                    selected.update(cx, |this, cx| this.select_theme(row_at(path), window, cx));
                 if let Err(error) = update {
                     tracing::debug!(%error, "workspace dropped");
                 }
@@ -233,9 +235,14 @@ impl Workspace {
     }
 }
 
-fn theme_command(state: &Entity<CommandState>, preview: &ThemePreview, cx: &App) -> Command {
+fn theme_command(
+    state: &Entity<CommandState>,
+    highlighted: Option<ThemeRow>,
+    kept: KeptTheme,
+    cx: &App,
+) -> Command {
     let calm = Calm::of(cx);
-    let (kept, kept_name) = (preview.kept(), preview.kept_theme().name());
+    let item = |row: ThemeRow| item(RowContent::new(row, highlighted, kept, calm));
     let group = |dark: bool| {
         let heading = if dark {
             t!("settings.color_mode.dark")
@@ -244,10 +251,10 @@ fn theme_command(state: &Entity<CommandState>, preview: &ThemePreview, cx: &App)
         };
         CommandGroup::new()
             .label(heading)
-            .items(themes(dark).map(|choice| item(ThemeRow::Fixed(choice), preview, &calm)))
+            .items(themes(dark).map(|choice| item(ThemeRow::Fixed(choice))))
     };
     Command::new(state)
-        .item(item(ThemeRow::System, preview, &calm))
+        .item(item(ThemeRow::System))
         .group(group(true))
         .group(group(false))
         .placeholder(t!("theme_picker.search"))
@@ -262,13 +269,12 @@ fn theme_command(state: &Entity<CommandState>, preview: &ThemePreview, cx: &App)
                 .text_color(calm.muted_text)
                 .child(t!("theme_picker.none"))
         })
-        .footer(move |state, _, _| footer(state, kept, kept_name, &calm))
+        .footer(move |state, _, _| footer(state, kept.row, kept.theme.name(), &calm))
 }
 
-fn item(row: ThemeRow, preview: &ThemePreview, calm: &Calm) -> CommandItem {
-    let content = RowContent::new(row, preview, *calm);
+fn item(content: RowContent) -> CommandItem {
     let command = CommandItem::new().label(content.name);
-    let command = match row {
+    let command = match content.row {
         ThemeRow::System => command,
         ThemeRow::Fixed(choice) => command.keywords([choice.tag()]),
     };
@@ -287,8 +293,13 @@ struct RowContent {
 }
 
 impl RowContent {
-    fn new(row: ThemeRow, preview: &ThemePreview, calm: Calm) -> RowContent {
-        let appearance = preview.appearance();
+    fn new(
+        row: ThemeRow,
+        highlighted: Option<ThemeRow>,
+        kept: KeptTheme,
+        calm: Calm,
+    ) -> RowContent {
+        let appearance = kept.appearance;
         let (name, detail) = match row {
             ThemeRow::System => (
                 t!("theme_picker.system"),
@@ -308,8 +319,8 @@ impl RowContent {
             name,
             detail,
             appearance,
-            kept: row == preview.kept(),
-            highlighted: preview.highlighted() == Some(row),
+            kept: row == kept.row,
+            highlighted: highlighted == Some(row),
             calm,
         }
     }
@@ -329,9 +340,9 @@ impl RowContent {
 
     fn render(&self) -> impl IntoElement + use<> {
         let calm = self.calm;
-        let height = match self.detail {
-            Some(_) => NAME_HEIGHT + DETAIL_HEIGHT,
-            None => NAME_HEIGHT,
+        let (height, name_height) = match self.detail {
+            Some(_) => (2.0 * TWO_LINE_HEIGHT, TWO_LINE_HEIGHT),
+            None => (NAME_HEIGHT, NAME_HEIGHT),
         };
         let detail_color = if self.highlighted {
             calm.ink
@@ -346,7 +357,8 @@ impl RowContent {
         h_flex()
             .id("theme-row")
             .role(Role::Label)
-            .aria_label(self.spoken())
+            // A label is named by its value.
+            .aria_value(self.spoken())
             .relative()
             .flex_1()
             .min_w_0()
@@ -362,9 +374,9 @@ impl RowContent {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(line(self.name, NAME_HEIGHT))
+                    .child(line(self.name, name_height))
                     .children(self.detail.clone().map(|detail| {
-                        line(detail, DETAIL_HEIGHT)
+                        line(detail, TWO_LINE_HEIGHT)
                             .text_xs()
                             .text_color(detail_color)
                     })),
@@ -490,7 +502,7 @@ fn footer(
                 calm.row_wash
             })
             .when(calm.high_contrast, |key| {
-                key.border_1().py_0().border_color(calm.ink)
+                key.border_1().px(rem_px(4.0)).py_0().border_color(calm.ink)
             })
             .child(name)
     };
@@ -525,10 +537,10 @@ fn footer(
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::IndexPath;
-    use zenkai_agent::preferences::{DarkTheme, LightTheme, ThemeChoice};
+    use zenkai_agent::preferences::{AppearanceSettings, DarkTheme, LightTheme, ThemeChoice};
 
-    use super::{FooterKeys, path_of, row_at};
-    use crate::theme::ThemeRow;
+    use super::{Calm, FooterKeys, RowContent, path_of, row_at};
+    use crate::theme::{KeptTheme, ThemeRow};
 
     #[test]
     fn every_row_is_found_again_at_its_own_place_in_the_list() {
@@ -548,5 +560,30 @@ mod tests {
         assert_eq!(FooterKeys::of(Some(kept), kept), FooterKeys::OnKept);
         assert_eq!(FooterKeys::of(Some(other), kept), FooterKeys::Trying);
         assert_eq!(FooterKeys::of(None, kept), FooterKeys::NothingFound);
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_spoken_with_its_kind_and_whether_it_is_the_current_one(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let calm = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            Calm::of(cx)
+        });
+        let nord = ThemeRow::Fixed(ThemeChoice::Dark(DarkTheme::Nord));
+        let kept = KeptTheme {
+            appearance: AppearanceSettings::default(),
+            row: nord,
+            theme: ThemeChoice::Dark(DarkTheme::Nord),
+        };
+        let spoken = |row| RowContent::new(row, None, kept, calm).spoken();
+        assert_eq!(spoken(nord), "Nord, dark, current");
+        let light = ThemeRow::Fixed(ThemeChoice::Light(LightTheme::OneLight));
+        assert_eq!(spoken(light), "One Light, light");
+        assert_eq!(
+            spoken(ThemeRow::System),
+            "Follow the system, Zenkai Light or Zenkai Dark"
+        );
     }
 }

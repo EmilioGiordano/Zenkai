@@ -425,7 +425,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let handle = &self.panes.title_bar.theme;
         let edge = self.panes.title_bar.theme_edge.clone();
-        let name = t!("theme_picker.button", name = theme::shown(cx).name()).to_string();
+        let name = t!("theme_picker.button", name = theme::kept_theme(cx).name()).to_string();
         let ring = focus_ring::keyboard_focus(handle, window, cx);
         let open = self.theme_picker.is_some();
         let button = opener("theme-button", handle, name, open)

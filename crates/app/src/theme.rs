@@ -9,11 +9,12 @@ use zenkai_agent::preferences::{AppearanceSettings, ColorMode, DarkTheme, ThemeC
 
 use crate::agent_settings;
 
-// What is on screen now and the appearance settings it was last derived from. A preview
-// changes the first and leaves the second, so a settings reload never ends a preview.
+// What is on screen now, the theme in force, and the appearance settings that one was last
+// derived from. A trial changes only the first.
 #[derive(Default)]
 struct OnScreen {
     shown: Option<ThemeChoice>,
+    kept: Option<ThemeChoice>,
     from_settings: Option<AppearanceSettings>,
 }
 
@@ -41,7 +42,16 @@ pub fn system_is_dark(cx: &App) -> bool {
     )
 }
 
+pub fn kept_theme(cx: &App) -> ThemeChoice {
+    on_screen(cx).kept.unwrap_or_else(|| shown(cx))
+}
+
 pub fn show(choice: ThemeChoice, cx: &mut App) {
+    draw(choice, cx);
+    cx.update_global::<OnScreen, _>(|screen, _| screen.kept = Some(choice));
+}
+
+fn draw(choice: ThemeChoice, cx: &mut App) {
     if on_screen(cx).shown == Some(choice) {
         return;
     }
@@ -97,7 +107,7 @@ pub fn choose(choice: ThemeChoice, cx: &mut App) {
 
 pub fn cycle(cx: &mut App) {
     let all = ThemeChoice::ALL;
-    let current = shown(cx);
+    let current = kept_theme(cx);
     let position = all.iter().position(|choice| *choice == current);
     choose(all[position.map_or(0, |at| (at + 1) % all.len())], cx);
 }
@@ -125,81 +135,57 @@ impl ThemeRow {
     }
 }
 
-// What the theme picker tries on: the highlighted row is what the window shows, the kept row
-// is what is saved, and leaving puts the kept theme back.
-#[derive(Clone, Copy, Debug)]
-pub struct ThemePreview {
-    appearance: AppearanceSettings,
-    system_is_dark: bool,
-    kept: ThemeRow,
-    kept_theme: ThemeChoice,
-    shown: ThemeChoice,
-    highlighted: Option<ThemeRow>,
+// The theme to go back to after a trial, and the row of the picker that stands for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptTheme {
+    pub appearance: AppearanceSettings,
+    pub row: ThemeRow,
+    pub theme: ThemeChoice,
 }
 
-impl ThemePreview {
-    // A theme picked a moment ago is on screen before its settings are written, so the screen
-    // decides which row is the kept one when the two differ.
-    pub fn begin(
-        appearance: AppearanceSettings,
-        shown: ThemeChoice,
-        system_is_dark: bool,
-    ) -> ThemePreview {
-        let follows_system =
-            appearance.mode == ColorMode::System && appearance.effective(system_is_dark) == shown;
-        let kept = if follows_system {
-            ThemeRow::System
-        } else {
-            ThemeRow::Fixed(shown)
-        };
-        ThemePreview {
-            appearance,
-            system_is_dark,
-            kept,
-            kept_theme: shown,
-            shown,
-            highlighted: Some(kept),
-        }
+// Read each time and never copied: the settings and the system can change during a trial.
+pub fn kept(cx: &App) -> KeptTheme {
+    let appearance = agent_settings::settings(cx).appearance;
+    let theme = kept_theme(cx);
+    KeptTheme {
+        appearance,
+        row: kept_row(appearance, theme, system_is_dark(cx)),
+        theme,
     }
+}
 
-    pub fn appearance(&self) -> AppearanceSettings {
-        self.appearance
+// A theme picked a moment ago is in force before its settings are written, so the theme
+// decides which row is the kept one when the two differ.
+fn kept_row(appearance: AppearanceSettings, theme: ThemeChoice, system_is_dark: bool) -> ThemeRow {
+    if appearance.mode == ColorMode::System && appearance.effective(system_is_dark) == theme {
+        ThemeRow::System
+    } else {
+        ThemeRow::Fixed(theme)
     }
+}
 
-    pub fn kept(&self) -> ThemeRow {
-        self.kept
-    }
+pub fn try_on(row: ThemeRow, cx: &mut App) {
+    let appearance = agent_settings::settings(cx).appearance;
+    draw(row.theme(appearance, system_is_dark(cx)), cx);
+}
 
-    pub fn kept_theme(&self) -> ThemeChoice {
-        self.kept_theme
-    }
+pub fn end_trial(cx: &mut App) {
+    draw(kept_theme(cx), cx);
+}
 
-    pub fn highlighted(&self) -> Option<ThemeRow> {
-        self.highlighted
-    }
-
-    pub fn highlight(&mut self, row: Option<ThemeRow>) {
-        self.highlighted = row;
-    }
-
-    // The theme to put on screen for the highlighted row, or for the kept one when a search
-    // left nothing to highlight. None when it is there already.
-    pub fn show_highlighted(&mut self) -> Option<ThemeChoice> {
-        let wanted = self.highlighted.map_or(self.kept_theme, |row| {
-            row.theme(self.appearance, self.system_is_dark)
+pub fn keep(row: ThemeRow, cx: &mut App) {
+    let KeptTheme {
+        appearance,
+        theme: before,
+        ..
+    } = kept(cx);
+    let theme = row.theme(appearance, system_is_dark(cx));
+    show(theme, cx);
+    // The settings can still hold an earlier theme while the last pick is being written.
+    if row.applied_to(appearance) != appearance || theme != before {
+        agent_settings::change(cx, move |settings| {
+            settings.appearance = row.applied_to(settings.appearance);
         });
-        self.change_to(wanted)
-    }
-
-    pub fn cancel(&mut self) -> Option<ThemeChoice> {
-        self.change_to(self.kept_theme)
-    }
-
-    fn change_to(&mut self, choice: ThemeChoice) -> Option<ThemeChoice> {
-        (choice != self.shown).then(|| {
-            self.shown = choice;
-            choice
-        })
     }
 }
 
@@ -279,7 +265,7 @@ mod tests {
         AppearanceSettings, ColorMode, DarkTheme, InterfaceScale, LightTheme, ThemeChoice,
     };
 
-    use super::{ThemePreview, ThemeRow};
+    use super::{ThemeRow, kept_row};
 
     const DARK: ThemeChoice = ThemeChoice::Dark(DarkTheme::ZenkaiDark);
     const CONTRAST: ThemeChoice = ThemeChoice::Dark(DarkTheme::HighContrast);
@@ -292,60 +278,20 @@ mod tests {
         interface_scale: InterfaceScale::DEFAULT,
     };
 
-    fn fixed_dark() -> AppearanceSettings {
-        ThemeRow::Fixed(DARK).applied_to(SYSTEM)
-    }
-
-    fn try_on(preview: &mut ThemePreview, row: ThemeRow) -> Option<ThemeChoice> {
-        preview.highlight(Some(row));
-        preview.show_highlighted()
+    #[test]
+    fn the_system_row_is_the_kept_one_only_while_the_theme_follows_the_system() {
+        let fixed = ThemeRow::Fixed(DARK).applied_to(SYSTEM);
+        assert_eq!(kept_row(SYSTEM, DARK, true), ThemeRow::System);
+        assert_eq!(kept_row(SYSTEM, LIGHT, false), ThemeRow::System);
+        assert_eq!(kept_row(fixed, DARK, true), ThemeRow::Fixed(DARK));
+        assert_eq!(kept_row(SYSTEM, LIGHT, true), ThemeRow::Fixed(LIGHT));
     }
 
     #[test]
-    fn it_opens_on_the_kept_row_which_is_the_system_one_only_while_the_theme_follows_it() {
-        let kept = |appearance, shown| ThemePreview::begin(appearance, shown, true).kept();
-        assert_eq!(kept(SYSTEM, DARK), ThemeRow::System);
-        assert_eq!(kept(fixed_dark(), DARK), ThemeRow::Fixed(DARK));
-        assert_eq!(kept(SYSTEM, LIGHT), ThemeRow::Fixed(LIGHT));
-        let preview = ThemePreview::begin(SYSTEM, DARK, true);
-        assert_eq!(preview.highlighted(), Some(ThemeRow::System));
-    }
-
-    #[test]
-    fn each_highlighted_theme_shows_once_and_a_repeat_is_ignored() {
-        let mut preview = ThemePreview::begin(fixed_dark(), DARK, true);
-        assert_eq!(preview.show_highlighted(), None);
-        assert_eq!(try_on(&mut preview, ThemeRow::Fixed(LIGHT)), Some(LIGHT));
-        assert_eq!(try_on(&mut preview, ThemeRow::Fixed(LIGHT)), None);
-        assert_eq!(
-            try_on(&mut preview, ThemeRow::Fixed(CONTRAST)),
-            Some(CONTRAST)
-        );
-    }
-
-    #[test]
-    fn the_system_row_tries_on_the_theme_the_system_asks_for() {
-        let mut in_light = ThemePreview::begin(fixed_dark(), DARK, false);
-        assert_eq!(try_on(&mut in_light, ThemeRow::System), Some(LIGHT));
-        let mut in_dark = ThemePreview::begin(fixed_dark(), DARK, true);
-        assert_eq!(try_on(&mut in_dark, ThemeRow::System), None);
-    }
-
-    #[test]
-    fn nothing_highlighted_goes_back_to_the_kept_theme() {
-        let mut preview = ThemePreview::begin(fixed_dark(), DARK, true);
-        try_on(&mut preview, ThemeRow::Fixed(LIGHT));
-        preview.highlight(None);
-        assert_eq!(preview.show_highlighted(), Some(DARK));
-    }
-
-    #[test]
-    fn cancelling_restores_the_theme_that_was_showing_and_only_when_it_changed() {
-        let mut preview = ThemePreview::begin(fixed_dark(), DARK, true);
-        assert_eq!(preview.cancel(), None);
-        try_on(&mut preview, ThemeRow::Fixed(LIGHT));
-        assert_eq!(preview.cancel(), Some(DARK));
-        assert_eq!(preview.cancel(), None);
+    fn the_system_row_stands_for_the_theme_the_system_asks_for() {
+        assert_eq!(ThemeRow::System.theme(SYSTEM, true), DARK);
+        assert_eq!(ThemeRow::System.theme(SYSTEM, false), LIGHT);
+        assert_eq!(ThemeRow::Fixed(CONTRAST).theme(SYSTEM, false), CONTRAST);
     }
 
     #[test]
