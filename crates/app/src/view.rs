@@ -5502,8 +5502,8 @@ fn command_overlay(
         .size_full()
         .occlude()
         .when_some(place.scrim, |overlay, scrim| overlay.bg(scrim))
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.prevent_default();
             window.dispatch_action(close(), cx)
         })
         .child(
