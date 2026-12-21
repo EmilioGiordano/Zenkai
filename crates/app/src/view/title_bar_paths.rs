@@ -9,6 +9,7 @@ use super::title_bar::{CommandField, PalettePlace};
 use crate::actions;
 use crate::interface_scale;
 use crate::pane_cycle::Pane;
+use crate::theme;
 
 fn palette_is_open(app: &mut Harness<'_>) -> bool {
     app.update(|workspace, _| workspace.palette.is_some())
@@ -198,6 +199,10 @@ fn a_long_name_ends_before_the_field_at_every_width(cx: &mut TestAppContext) {
 // Clicks a row of the list, which only answers when nothing is painted over it.
 fn run_the_first_result(app: &mut Harness<'_>, search: &str) {
     app.type_text(search);
+    click_a_row(app);
+}
+
+fn click_a_row(app: &mut Harness<'_>) {
     let palette = drawn(app, "command-overlay");
     let row = point(palette.center().x, palette.origin.y + px(80.0));
     app.mouse_press_at(row, 1);
@@ -224,9 +229,11 @@ fn over_the_csv_preview_the_palette_can_be_clicked_and_escape_returns_to_the_pre
     assert!(app.contains_focus(&preview));
 
     app.click_center("command-field");
-    run_the_first_result(&mut app, "sidebar");
+    let shown = app.update(|workspace, _| workspace.sidebar.visible);
+    run_the_first_result(&mut app, "show or hide the sidebar");
     assert!(!palette_is_open(&mut app));
-    assert!(app.update(|workspace, _| workspace.csv_preview.is_some()));
+    assert_ne!(app.update(|workspace, _| workspace.sidebar.visible), shown);
+    assert!(app.contains_focus(&preview));
 }
 
 #[gpui_kit::test]
@@ -245,6 +252,35 @@ fn over_format_cells_escape_returns_to_the_dialog(cx: &mut TestAppContext) {
     app.dispatch(actions::SelectTheme);
     app.press("escape");
     assert!(app.is_focused(&in_the_dialog));
+
+    let before = app.update_app(|cx| theme::shown(cx));
+    app.dispatch(actions::SelectTheme);
+    click_a_row(&mut app);
+    assert!(app.update(|workspace, _| workspace.theme_picker.is_none()));
+    assert_ne!(app.update_app(|cx| theme::shown(cx)), before);
+    assert!(app.is_focused(&in_the_dialog));
+}
+
+#[gpui_kit::test]
+fn a_command_that_is_clicked_returns_the_focus_to_the_sheet(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.click_center("command-field");
+    let shown = app.update(|workspace, _| workspace.sidebar.visible);
+    run_the_first_result(&mut app, "show or hide the sidebar");
+    assert_ne!(app.update(|workspace, _| workspace.sidebar.visible), shown);
+    assert!(!palette_is_open(&mut app));
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
+}
+
+#[gpui_kit::test]
+fn a_click_beside_the_palette_returns_the_focus_to_the_sheet(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.click_center("command-field");
+    let beside = point(px(200.0), px(500.0));
+    app.mouse_press_at(beside, 1);
+    app.mouse_release_at(beside, 1);
+    assert!(!palette_is_open(&mut app));
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
 }
 
 #[gpui_kit::test]
