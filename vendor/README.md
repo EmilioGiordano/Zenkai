@@ -1391,6 +1391,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   is a count instead of `#VALUE!`; a reference is still measured without evaluating its cells
   (`src/functions/lookup_and_reference/mod.rs`). Stands on its own. Tests:
   `src/test/test_rows_columns.rs`, with values computed by Excel.
+- DATEDIF with "md" counts the days left in the month before the end date when the start day has
+  not come yet, as Excel does, so it can be zero or negative after a month too short for the
+  start day (`src/functions/date_and_time.rs`). Needs `excel_days_in_month` from the early
+  serials patch above. Test: `test_datedif_md_gives_the_values_excel_computes` in
+  `src/test/test_datedif_leap_month_end.rs`.
 
 Zenkai-only, not for upstream:
 

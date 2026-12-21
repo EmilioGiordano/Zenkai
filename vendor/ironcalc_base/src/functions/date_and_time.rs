@@ -1358,15 +1358,14 @@ impl<'a> Model<'a> {
                 }
                 (end_serial - start_adjusted) as f64
             }
-            "MD" => {
-                let shifted =
-                    add_months_to_ymd((start_year, start_month, start_day), whole_months() as i64)
-                        .and_then(|(year, month, day)| ymd_to_excel_serial(year, month, day));
-                match shifted {
-                    Some(serial) => (end_serial - serial) as f64,
-                    None => return invalid_date(),
-                }
+            // Deliberate: when the start day has not come yet, Excel counts the days left in the
+            // month before the end date, which is negative when that month lacks the start day.
+            "MD" if end_day < start_day => {
+                let previous_month = if end_month == 1 { 12 } else { end_month - 1 };
+                excel_days_in_month(end_year, previous_month) as f64 - start_day as f64
+                    + end_day as f64
             }
+            "MD" => (end_day - start_day) as f64,
             _ => {
                 return CalcResult::Error {
                     error: Error::VALUE,

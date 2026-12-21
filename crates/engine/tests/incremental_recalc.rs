@@ -177,6 +177,7 @@ fn date_formula() -> impl Strategy<Value = String> {
         cell().prop_map(|a| format!("=TEXT({a},\"yyyy-mm-dd\")")),
         range().prop_map(|r| format!("=COUNTIF({r},\">1/3/1904\")")),
         cell().prop_map(|a| format!("=EDATE({a},1)-WORKDAY({a},2)")),
+        cell().prop_map(|a| format!("=DATEDIF({a},45352,\"md\")")),
     ]
 }
 

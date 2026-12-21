@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
 - ROWS and COLUMNS accept the array another function returns, such as `=ROWS(UNIQUE(C2:C41))`, and single values, instead of giving `#VALUE!`.
   ([#647](https://github.com/EmilioGiordano/Zenkai/issues/647))
+- DATEDIF with `"md"` matches Excel at month ends, including its zero and negative results: `=DATEDIF(DATE(2000,5,31),DATE(2026,3,1),"md")` gives -2.
+  ([#648](https://github.com/EmilioGiordano/Zenkai/issues/648))
 
 ## [0.1.4]
 
