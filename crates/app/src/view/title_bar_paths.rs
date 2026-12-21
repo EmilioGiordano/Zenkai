@@ -1,4 +1,4 @@
-use gpui_kit::{Bounds, FocusHandle, Pixels, TestAppContext, point, px, size};
+use gpui_kit::{Action, Bounds, FocusHandle, Pixels, TestAppContext, point, px, size};
 
 use zenkai_agent::preferences::InterfaceScale;
 use zenkai_engine::Workbook;
@@ -240,6 +240,11 @@ fn over_format_cells_escape_returns_to_the_dialog(cx: &mut TestAppContext) {
     app.press("escape");
     assert!(!palette_is_open(&mut app));
     assert!(app.is_focused(&in_the_dialog));
+
+    app.click_center("command-field");
+    app.dispatch(actions::SelectTheme);
+    app.press("escape");
+    assert!(app.is_focused(&in_the_dialog));
 }
 
 #[gpui_kit::test]
@@ -290,4 +295,50 @@ fn the_field_stays_centred_in_full_screen(cx: &mut TestAppContext) {
     app.settle();
     let field = drawn(&mut app, "command-field");
     assert_eq!(field.center().x, px(640.0));
+}
+
+#[gpui_kit::test]
+fn a_dialog_that_opens_while_the_palette_is_open_replaces_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.select("A1");
+    app.commit_to_selection("2");
+    for open in [
+        actions::TogglePalette.boxed_clone(),
+        actions::SelectTheme.boxed_clone(),
+    ] {
+        app.dispatch_boxed(open);
+        app.press("ctrl-w");
+        assert!(!palette_is_open(&mut app));
+        assert!(app.update(|workspace, _| workspace.theme_picker.is_none()));
+        assert!(app.update(|workspace, _| workspace.close_dialog.is_some()));
+        assert!(app.drawn_bounds("command-overlay").is_none());
+        assert_eq!(pane(&mut app), None);
+        app.press("escape");
+        assert!(app.update(|workspace, _| workspace.close_dialog.is_none()));
+    }
+}
+
+#[gpui_kit::test]
+fn without_a_document_escape_leaves_the_keyboard_working(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.press("ctrl-w");
+    assert!(app.update(|workspace, _| workspace.documents.active().is_none()));
+    app.click_center("command-field");
+    assert!(palette_is_open(&mut app));
+    app.press("escape");
+    app.press("ctrl-shift-p");
+    assert!(palette_is_open(&mut app));
+}
+
+#[gpui_kit::test]
+fn escape_returns_to_the_sessions_list_of_the_full_window_chat(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.dispatch(actions::ToggleChatFullWindow);
+    app.press("ctrl-shift-h");
+    let search = focused(&mut app);
+    assert!(search.is_some());
+    app.click_center("command-field");
+    assert!(palette_is_open(&mut app));
+    app.press("escape");
+    assert!(focused(&mut app) == search);
 }

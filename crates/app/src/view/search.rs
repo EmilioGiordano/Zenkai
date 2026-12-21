@@ -9,7 +9,7 @@ use crate::actions::CloseSearch;
 use crate::file_search::{self, Group, Target};
 
 pub(super) struct SearchOverlay {
-    state: Entity<CommandState>,
+    pub(super) state: Entity<CommandState>,
     // Kept as built: the palette reports a choice as a group and a row.
     groups: Vec<Group>,
 }
@@ -24,6 +24,7 @@ impl Workspace {
             self.close_search(window, cx);
             return;
         }
+        self.remember_focus_under_overlay(window, cx);
         self.palette = None;
         self.revert_theme_preview(cx);
         let groups = file_search::collect(&self.documents, &self.recent);
@@ -35,8 +36,7 @@ impl Workspace {
 
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
-        let focus = self.resting_focus(cx);
-        window.focus(&focus, cx);
+        self.leave_overlay(window, cx);
         cx.notify();
     }
 

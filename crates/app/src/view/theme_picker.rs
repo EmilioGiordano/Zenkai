@@ -76,6 +76,7 @@ impl Workspace {
             self.cancel_theme_picker(window, cx);
             return;
         }
+        self.remember_focus_under_overlay(window, cx);
         self.palette = None;
         self.search = None;
         let appearance = agent_settings::settings(cx).appearance;
@@ -160,8 +161,7 @@ impl Workspace {
     }
 
     fn leave_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.resting_focus(cx);
-        window.focus(&focus, cx);
+        self.leave_overlay(window, cx);
         cx.notify();
     }
 
