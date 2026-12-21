@@ -403,6 +403,9 @@ pub struct Workspace {
     // What held the focus in the dialog that the palette, the search or the theme picker was
     // opened over.
     focus_under_overlay: Option<FocusHandle>,
+    // Around the palette, the search and the theme picker: a press on a row takes the focus
+    // out of the search input of the list, but not out of this.
+    overlay_focus: FocusHandle,
     search: Option<SearchOverlay>,
     theme_picker: Option<ThemePicker>,
     csv_preview: Option<csv_import::CsvSession>,
@@ -710,6 +713,7 @@ impl Workspace {
             chart: None,
             palette: None,
             focus_under_overlay: None,
+            overlay_focus: cx.focus_handle(),
             search: None,
             theme_picker: None,
             csv_preview: None,
@@ -1056,11 +1060,7 @@ impl Workspace {
     }
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self
-            .palette
-            .as_ref()
-            .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx));
-        if focused {
+        if self.palette_holds_focus(window, cx) {
             self.close_palette(window, cx);
             return;
         }
@@ -1082,10 +1082,8 @@ impl Workspace {
     // A confirmed command has already run when this is called, and a command that opens a
     // dialog has moved focus into it, where ClosePalette would never reach the workspace.
     fn dismiss_palette_after_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let palette_held_focus = self
-            .palette
-            .take()
-            .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx));
+        let palette_held_focus = self.palette_holds_focus(window, cx);
+        self.palette = None;
         if palette_held_focus || window.focused(cx).is_none() {
             self.leave_overlay(window, cx);
         }
@@ -1118,6 +1116,7 @@ impl Workspace {
                 list_height: place.list_height,
                 scrim: Some(Calm::of(cx).scrim()),
             },
+            &self.overlay_focus,
             cx,
             || Box::new(ClosePalette),
         ))
@@ -5490,11 +5489,13 @@ fn command_overlay(
     command: Command,
     context: &'static str,
     place: OverlayPlace,
+    focus: &FocusHandle,
     cx: &App,
     close: fn() -> Box<dyn Action>,
 ) -> impl IntoElement + use<> {
     div()
         .key_context(context)
+        .track_focus(focus)
         .absolute()
         .top_0()
         .left_0()
@@ -5502,6 +5503,7 @@ fn command_overlay(
         .occlude()
         .when_some(place.scrim, |overlay, scrim| overlay.bg(scrim))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.prevent_default();
             window.dispatch_action(close(), cx)
         })
         .child(

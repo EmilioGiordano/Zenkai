@@ -16,11 +16,7 @@ pub(super) struct SearchOverlay {
 
 impl Workspace {
     pub(super) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self
-            .search
-            .as_ref()
-            .is_some_and(|search| search.state.focus_handle(cx).contains_focused(window, cx));
-        if focused {
+        if self.search.is_some() && self.overlay_holds_focus(window, cx) {
             self.close_search(window, cx);
             return;
         }
@@ -107,9 +103,14 @@ impl Workspace {
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CloseSearch), cx));
         Some(
-            command_overlay(command, "SearchOverlay", OverlayPlace::FLOATING, cx, || {
-                Box::new(CloseSearch)
-            })
+            command_overlay(
+                command,
+                "SearchOverlay",
+                OverlayPlace::FLOATING,
+                &self.overlay_focus,
+                cx,
+                || Box::new(CloseSearch),
+            )
             .into_any_element(),
         )
     }

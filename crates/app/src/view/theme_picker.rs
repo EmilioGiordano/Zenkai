@@ -99,9 +99,14 @@ impl Workspace {
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CancelThemePicker), cx));
         Some(
-            command_overlay(command, "ThemePicker", OverlayPlace::FLOATING, cx, || {
-                Box::new(CancelThemePicker)
-            })
+            command_overlay(
+                command,
+                "ThemePicker",
+                OverlayPlace::FLOATING,
+                &self.overlay_focus,
+                cx,
+                || Box::new(CancelThemePicker),
+            )
             .into_any_element(),
         )
     }
