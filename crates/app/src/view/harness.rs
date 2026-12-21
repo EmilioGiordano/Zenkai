@@ -65,11 +65,14 @@ impl<'a> Harness<'a> {
         harness
     }
 
-    // The window gets `height` and two frames: layout measures, then what depends on it redraws.
+    // The window gets its new size and two frames: layout measures, then what depends on it redraws.
     pub(super) fn resize_height(&mut self, height: f32) {
-        let area = window_area();
+        self.resize(f32::from(window_area().size.width), height);
+    }
+
+    pub(super) fn resize(&mut self, width: f32, height: f32) {
         VisualTestContext::from_window(self.window, self.cx)
-            .simulate_resize(size(area.size.width, px(height)));
+            .simulate_resize(size(px(width), px(height)));
         self.settle();
         self.settle();
     }
