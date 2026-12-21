@@ -27,6 +27,8 @@ const BUTTON_DISABLED_OPACITY: f32 = 0.40;
 const HIGH_CONTRAST_DISABLED: u32 = 0xA0_A0_A0;
 const SHELL_PADDING: f32 = 20.0;
 pub(crate) const SHELL_RADIUS: f32 = 10.0;
+const SCRIM: f32 = 0.40;
+const HIGH_CONTRAST_SCRIM: f32 = 0.60;
 const NEAR_BLACK: f32 = 10.0 / 255.0;
 
 #[derive(Clone, Copy)]
@@ -51,6 +53,9 @@ pub(crate) struct Calm {
     pub primary_fg: Hsla,
     pub danger_text: Hsla,
     pub danger_halo: Hsla,
+    pub title_field_border: Hsla,
+    pub title_field_hover: Hsla,
+    pub title_field_text: Hsla,
     dark: bool,
     light_shadow: bool,
 }
@@ -149,6 +154,15 @@ impl Calm {
                 LINE_CONTRAST.max(ratio(control_border, surface) + HOVER_BORDER_STEP)
             })
         };
+        // The command field is filled with the sheet background and sits on the title bar.
+        let title_surfaces = [theme.background, theme.title_bar];
+        let title_field_border =
+            readable_on_all(control_border, &title_surfaces, ink, |_| LINE_CONTRAST);
+        let title_field_hover = readable_on_all(border_hover, &title_surfaces, ink, |surface| {
+            LINE_CONTRAST.max(ratio(title_field_border, surface) + HOVER_BORDER_STEP)
+        });
+        let title_field_text =
+            readable(theme.muted_foreground, theme.background, ink, TEXT_CONTRAST);
         let secondary_active = if high_contrast {
             wash
         } else {
@@ -207,6 +221,9 @@ impl Calm {
             primary_fg,
             danger_text,
             danger_halo: danger_text.opacity(if dark { 0.20 } else { 0.14 }),
+            title_field_border,
+            title_field_hover,
+            title_field_text,
             dark,
             light_shadow: !dark && !high_contrast,
         }
@@ -390,7 +407,25 @@ impl Calm {
     // A cell with no room around it, such as a header of a table: the line is drawn inside its
     // edge, so the fill and the bar of a selection stay inside it.
     pub(crate) fn inset_focus(&self) -> Vec<BoxShadow> {
-        counted(vec![layer(self.focus_border, INSET_RING_REACH).inset()])
+        counted(self.inset_line())
+    }
+
+    // The same line for `focus_visible`, which holds it whether or not it is drawn.
+    pub(crate) fn inset_line(&self) -> Vec<BoxShadow> {
+        vec![layer(self.focus_border, INSET_RING_REACH).inset()]
+    }
+
+    // What dims the window behind the command palette. The theme's own overlay colour is made
+    // for a lighter veil: 5% in light themes and 20% in dark ones.
+    pub(crate) fn scrim(&self) -> Hsla {
+        shade(
+            0.0,
+            if self.high_contrast {
+                HIGH_CONTRAST_SCRIM
+            } else {
+                SCRIM
+            },
+        )
     }
 
     // Shadows paint in list order: the widest first, each next one covering the inside of it.
@@ -908,6 +943,43 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_command_field_reads_on_the_sheet_colour_and_on_the_title_bar_in_every_theme(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for choice in ThemeChoice::ALL {
+                crate::theme::show(choice, cx);
+                let calm = Calm::of(cx);
+                let (sheet, bar) = (cx.theme().background, cx.theme().title_bar);
+                let text = ratio(quantised(calm.title_field_text), sheet);
+                assert!(text >= 4.5 - EPSILON, "{choice:?} label {text:.2}");
+                for surface in [sheet, bar] {
+                    let line = ratio(quantised(calm.title_field_border), surface);
+                    assert!(line >= 3.0 - EPSILON, "{choice:?} border {line:.2}");
+                    let hover = ratio(quantised(calm.title_field_hover), surface);
+                    assert!(
+                        calm.high_contrast || hover > line,
+                        "{choice:?} hover {hover:.2} border {line:.2}"
+                    );
+                    let ring = ratio(quantised(calm.focus_border), surface);
+                    assert!(ring >= 3.0 - EPSILON, "{choice:?} ring {ring:.2}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_window_dims_to_40_percent_behind_the_palette_and_60_in_high_contrast() {
+        let dark = Calm::new(&zenkai(ThemeMode::Dark), false).scrim();
+        let light = Calm::new(&zenkai(ThemeMode::Light), false).scrim();
+        let high = Calm::new(&high_contrast(), true).scrim();
+        assert_eq!([dark.l, light.l, high.l], [0.0; 3]);
+        assert_eq!([dark.a, light.a, high.a], [0.4, 0.4, 0.6]);
     }
 
     #[gpui_kit::test]
