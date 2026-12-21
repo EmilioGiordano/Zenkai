@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Formulas and functions
+
+- ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.
+  ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
+
 ## [0.1.4]
 
 ### Selection and navigation

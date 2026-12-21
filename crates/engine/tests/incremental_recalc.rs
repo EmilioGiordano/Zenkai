@@ -138,6 +138,7 @@ fn formula() -> impl Strategy<Value = String> {
         2 => exact_lookup(),
         2 => date_formula(),
         2 => one_cell_reference(),
+        2 => rounded(),
     ]
 }
 
@@ -149,6 +150,13 @@ fn one_cell_reference() -> impl Strategy<Value = String> {
         cell().prop_map(|a| format!("=CELL(\"contents\",{a})")),
         range().prop_map(|r| format!("=INDEX({r},1,1)")),
         cell().prop_map(|a| format!("=INDEX($A$1:$A$6,MATCH({a},$B$1:$B$6,0))")),
+    ]
+}
+
+fn rounded() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (cell(), cell()).prop_map(|(a, b)| format!("=ROUND({a}*1.005,{b})")),
+        cell().prop_map(|a| format!("=ROUNDUP({a}/8,2)-TRUNC({a}/8,1)")),
     ]
 }
 
