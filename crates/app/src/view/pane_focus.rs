@@ -4,6 +4,7 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::Range;
 
+use super::title_bar::TitleBarFocus;
 use super::{Severity, Workspace, display};
 use crate::pane_cycle::{self, Pane, Shown, Step};
 use crate::tab_wrap;
@@ -32,6 +33,7 @@ const OVERLAY_CONTEXTS: [&str; 20] = [
 ];
 
 pub(super) struct PaneFocus {
+    pub title_bar: TitleBarFocus,
     pub toolbar: FocusHandle,
     pub name_box: FocusHandle,
     pub formula_input: FocusHandle,
@@ -43,6 +45,7 @@ pub(super) struct PaneFocus {
 impl PaneFocus {
     pub fn new(cx: &mut App) -> PaneFocus {
         PaneFocus {
+            title_bar: TitleBarFocus::new(cx),
             toolbar: cx.focus_handle(),
             name_box: cx.focus_handle().tab_stop(true),
             formula_input: cx.focus_handle().tab_stop(true),
@@ -78,7 +81,7 @@ fn is_plain_enter(keystroke: &Keystroke) -> bool {
 
 impl Workspace {
     // The cycle belongs to a workbook; any other document keeps the old jump to the sidebar.
-    fn pane_cycle_applies(&self) -> bool {
+    pub(super) fn pane_cycle_applies(&self) -> bool {
         self.documents.active().is_some() && self.csv_preview.is_none()
     }
 
@@ -100,6 +103,9 @@ impl Workspace {
     pub(super) fn focused_pane(&self, window: &Window, cx: &App) -> Option<Pane> {
         if self.grid.focus_handle(cx).contains_focused(window, cx) {
             return Some(Pane::Grid);
+        }
+        if TitleBarFocus::is_inside(window) {
+            return Some(Pane::TitleBar);
         }
         if self.panes.toolbar.contains_focused(window, cx) {
             return Some(Pane::Toolbar);
@@ -247,6 +253,7 @@ impl Workspace {
                 let grid = self.grid.focus_handle(cx);
                 window.focus(&grid, cx);
             }
+            Pane::TitleBar => self.panes.title_bar.focus_first(window, cx),
             Pane::Toolbar => self.focus_first_tool(window, cx),
             Pane::FormulaBar => window.focus(&self.panes.name_box, cx),
             Pane::SheetTabs => window.focus(&self.panes.sheet_tabs, cx),
@@ -284,6 +291,7 @@ impl Workspace {
             return;
         }
         match self.focused_pane(window, cx) {
+            Some(Pane::TitleBar) => self.panes.title_bar.step_within(step, window, cx),
             Some(Pane::Toolbar) => tab_wrap::step_within(&self.panes.toolbar, step, window, cx),
             Some(Pane::FormulaBar) => {
                 let target = if self.panes.name_box.is_focused(window) {

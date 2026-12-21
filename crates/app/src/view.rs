@@ -202,7 +202,7 @@ use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
 use crate::autofit::{AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, grow_rows};
-use crate::calm::{Calm, Rule};
+use crate::calm::{Calm, Rule, SHELL_RADIUS};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
@@ -272,6 +272,9 @@ mod prompt;
 mod search;
 mod sidebar;
 mod theme_picker;
+mod title_bar;
+#[cfg(test)]
+mod title_bar_paths;
 #[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
@@ -285,8 +288,7 @@ use crate::job_pill::{JobPill, LongJob, SHOW_AFTER};
 use dialog_controls::{FieldState, text_field};
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::TitleBar;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -301,6 +303,7 @@ use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
 use theme_picker::ThemePicker;
+use title_bar::PalettePlace;
 
 struct FormulaBarEdit {
     input: Entity<InputState>,
@@ -1090,14 +1093,17 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_palette(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    fn render_palette(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
         let state = self.palette.as_ref()?;
+        let place = PalettePlace::in_window(title_bar::interface_size(window));
         let workspace = cx.entity().downgrade();
         Some(command_overlay(
             palette::groups(&self.recent, self.palette_toggles(cx))
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
+                .rounded(rem_px(SHELL_RADIUS))
+                .border_color(Calm::of(cx).hairline_strong)
                 .on_confirm(move |_, window, cx| {
                     if let Err(error) = workspace.update(cx, |this, cx| {
                         this.dismiss_palette_after_command(window, cx)
@@ -1107,6 +1113,12 @@ impl Workspace {
                 })
                 .on_cancel(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx)),
             "Palette",
+            OverlayPlace {
+                top: place.top,
+                width: place.width,
+                list_height: place.list_height,
+                scrim: Some(Calm::of(cx).scrim()),
+            },
             || Box::new(ClosePalette),
         ))
     }
@@ -3159,70 +3171,6 @@ impl Workspace {
         self.reset_text_columns();
         self.reset_goal_seek(window, cx);
         self.reset_grid(window, cx);
-    }
-
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let sidebar_label = if self.sidebar.visible {
-            t!("sidebar.hide_tooltip")
-        } else {
-            t!("sidebar.show_tooltip")
-        };
-        TitleBar::new().h(rem_px(34.0)).child(
-            h_flex()
-                .size_full()
-                .items_center()
-                .text_sm()
-                .child(
-                    h_flex()
-                        .w(rem_px(160.0))
-                        .items_center()
-                        .gap_2()
-                        .text_color(muted)
-                        .child(
-                            div().occlude().child(
-                                Button::new("toggle-sidebar")
-                                    .ghost()
-                                    .compact()
-                                    .icon(if self.sidebar.visible {
-                                        gpui_kit::assets::IconName::PanelLeftClose
-                                    } else {
-                                        gpui_kit::assets::IconName::PanelLeftOpen
-                                    })
-                                    .accessibility_label(sidebar_label)
-                                    .tooltip(keymap::labeled(cx, sidebar_label, &ToggleSidebar))
-                                    .on_click(|event, window, cx| {
-                                        if sidebar::is_primary_click(event) {
-                                            window.dispatch_action(ToggleSidebar.boxed_clone(), cx)
-                                        }
-                                    }),
-                            ),
-                        )
-                        .child("Zenkai"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_center()
-                        .child(
-                            self.documents
-                                .shown_name_with_marker()
-                                .unwrap_or_else(|| "Zenkai".to_string()),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .w(rem_px(160.0))
-                        .items_center()
-                        .justify_end()
-                        .text_color(muted)
-                        .child(self.render_chat_toggle(cx)),
-                ),
-        )
     }
 
     // With the bar hidden this is only Go To's Name Box, in a row of its own.
@@ -5462,7 +5410,7 @@ impl Render for Workspace {
                 this.decide_agent_change(Decision::Deny, window, cx)
             }))
             .child(focus_ring::pointer_listener())
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .children(self.render_agent_approval(window, cx))
             .child(
                 h_flex()
@@ -5492,7 +5440,7 @@ impl Render for Workspace {
                     }))
                     .children(self.render_chat(window, cx)),
             )
-            .children(self.render_palette(cx))
+            .children(self.render_palette(window, cx))
             .children(self.render_theme_picker(cx))
             .children(self.render_search(cx))
             .children(self.filter_list.as_ref().map(|open| open.list().clone()))
@@ -5519,10 +5467,27 @@ impl Render for Workspace {
     }
 }
 
+struct OverlayPlace {
+    top: f32,
+    width: f32,
+    list_height: f32,
+    scrim: Option<Hsla>,
+}
+
+impl OverlayPlace {
+    const FLOATING: OverlayPlace = OverlayPlace {
+        top: 72.0,
+        width: 560.0,
+        list_height: 420.0,
+        scrim: None,
+    };
+}
+
 // The scrim covers the window: a click outside the panel closes it, and Esc does too.
 fn command_overlay(
     command: Command,
     context: &'static str,
+    place: OverlayPlace,
     close: impl Fn() -> Box<dyn Action> + 'static,
 ) -> impl IntoElement {
     div()
@@ -5532,23 +5497,26 @@ fn command_overlay(
         .left_0()
         .size_full()
         .occlude()
+        .when_some(place.scrim, |overlay, scrim| overlay.bg(scrim))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.dispatch_action(close(), cx)
         })
         .child(
             div()
                 .absolute()
-                .top(rem_px(72.0))
+                .top(rem_px(place.top))
                 .left_0()
                 .right_0()
                 .flex()
                 .justify_center()
                 .child(
                     div()
-                        .w(rem_px(560.0))
+                        .debug_selector(|| "command-overlay".into())
+                        .w(rem_px(place.width))
+                        .rounded(rem_px(SHELL_RADIUS))
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(command.bordered(true).max_h(rem_px(420.0))),
+                        .child(command.bordered(true).max_h(rem_px(place.list_height))),
                 ),
         )
 }

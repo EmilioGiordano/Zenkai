@@ -3,7 +3,7 @@ use gpui_kit::*;
 use zenkai_agent::preferences::ThemeChoice;
 use zenkai_i18n::t;
 
-use super::{Workspace, command_overlay};
+use super::{OverlayPlace, Workspace, command_overlay};
 use crate::actions::CancelThemePicker;
 use crate::theme::{self, ThemePreview};
 use crate::{agent_settings, theme_list};
@@ -99,8 +99,10 @@ impl Workspace {
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CancelThemePicker), cx));
         Some(
-            command_overlay(command, "ThemePicker", || Box::new(CancelThemePicker))
-                .into_any_element(),
+            command_overlay(command, "ThemePicker", OverlayPlace::FLOATING, || {
+                Box::new(CancelThemePicker)
+            })
+            .into_any_element(),
         )
     }
 }

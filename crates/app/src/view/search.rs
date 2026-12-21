@@ -4,7 +4,7 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::{Workspace, command_overlay};
+use super::{OverlayPlace, Workspace, command_overlay};
 use crate::actions::CloseSearch;
 use crate::file_search::{self, Group, Target};
 
@@ -106,6 +106,11 @@ impl Workspace {
                 }
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CloseSearch), cx));
-        Some(command_overlay(command, "SearchOverlay", || Box::new(CloseSearch)).into_any_element())
+        Some(
+            command_overlay(command, "SearchOverlay", OverlayPlace::FLOATING, || {
+                Box::new(CloseSearch)
+            })
+            .into_any_element(),
+        )
     }
 }
