@@ -1,9 +1,13 @@
 use gpui_kit::{Bounds, FocusHandle, Pixels, TestAppContext, point, px, size};
 
+use zenkai_agent::preferences::InterfaceScale;
+use zenkai_engine::Workbook;
+
 use super::harness::Harness;
 use super::pane_focus_paths::{focused, in_grid, numbers, pane, press_f6_until};
 use super::title_bar::{CommandField, PalettePlace};
 use crate::actions;
+use crate::interface_scale;
 use crate::pane_cycle::Pane;
 
 fn palette_is_open(app: &mut Harness<'_>) -> bool {
@@ -189,4 +193,101 @@ fn a_long_name_ends_before_the_field_at_every_width(cx: &mut TestAppContext) {
         assert!(name.right() <= field.left(), "{width}: {name:?} {field:?}");
         assert!(field.right() < px(width), "{width}: {field:?}");
     }
+}
+
+// Clicks a row of the list, which only answers when nothing is painted over it.
+fn run_the_first_result(app: &mut Harness<'_>, search: &str) {
+    app.type_text(search);
+    let palette = drawn(app, "command-overlay");
+    let row = point(palette.center().x, palette.origin.y + px(80.0));
+    app.mouse_press_at(row, 1);
+    app.mouse_release_at(row, 1);
+}
+
+#[gpui_kit::test]
+fn over_the_csv_preview_the_palette_can_be_clicked_and_escape_returns_to_the_preview(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a folder");
+    let path = directory.path().join("book.csv");
+    std::fs::write(&path, "a,b\n1,2\n").expect("the file is written");
+    let mut app = Harness::open(cx, Workbook::new_empty().expect("an empty workbook"));
+    app.update_in_window(|workspace, window, cx| workspace.open_path(path, window, cx));
+    app.settle();
+    let preview = app
+        .update(|workspace, cx| workspace.csv_preview_focus(cx))
+        .expect("the preview is open");
+
+    app.click_center("command-field");
+    assert!(palette_is_open(&mut app));
+    app.press("escape");
+    assert!(app.contains_focus(&preview));
+
+    app.click_center("command-field");
+    run_the_first_result(&mut app, "sidebar");
+    assert!(!palette_is_open(&mut app));
+    assert!(app.update(|workspace, _| workspace.csv_preview.is_some()));
+}
+
+#[gpui_kit::test]
+fn over_format_cells_escape_returns_to_the_dialog(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.dispatch(actions::FormatCells);
+    assert!(app.update(|workspace, _| workspace.format_dialog.is_some()));
+    let in_the_dialog = focused(&mut app).expect("the dialog holds the focus");
+    app.click_center("command-field");
+    assert!(palette_is_open(&mut app));
+    app.press("escape");
+    assert!(!palette_is_open(&mut app));
+    assert!(app.is_focused(&in_the_dialog));
+}
+
+#[gpui_kit::test]
+fn over_the_full_window_chat_escape_leaves_the_keyboard_working(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.dispatch(actions::ToggleChatFullWindow);
+    assert!(app.update(|workspace, _| workspace.chat_fills_window()));
+    for _ in 0..2 {
+        app.click_center("command-field");
+        assert!(palette_is_open(&mut app));
+        app.press("escape");
+        assert!(!palette_is_open(&mut app));
+        assert_eq!(pane(&mut app), Some(Pane::Chat));
+    }
+    app.press("ctrl-shift-p");
+    assert!(palette_is_open(&mut app));
+    app.press("escape");
+
+    let field = field_handle(&mut app);
+    app.update_in_window(|_, window, cx| window.focus(&field, cx));
+    app.press("escape");
+    assert_eq!(pane(&mut app), Some(Pane::Chat));
+}
+
+#[gpui_kit::test]
+fn a_larger_interface_moves_the_breakpoints_and_keeps_the_field_centred(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    let scale = (0..3).fold(InterfaceScale::default(), |scale, _| scale.larger());
+    app.update_app(|cx| interface_scale::show_for_test(scale, cx));
+    app.resize(1280.0, 800.0);
+    let factor = scale.factor();
+    assert!(1280.0 / factor < 1000.0, "{factor}");
+    let field = drawn(&mut app, "command-field");
+    assert!(
+        (field.size.width.as_f32() - 220.0 * factor).abs() < 1.0,
+        "{field:?}"
+    );
+    assert!((field.center().x.as_f32() - 640.0).abs() < 1.0, "{field:?}");
+}
+
+#[gpui_kit::test]
+fn the_field_stays_centred_in_full_screen(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.update_in_window(|_, window, cx| {
+        window.toggle_fullscreen();
+        cx.notify();
+    });
+    app.settle();
+    let field = drawn(&mut app, "command-field");
+    assert_eq!(field.center().x, px(640.0));
 }
