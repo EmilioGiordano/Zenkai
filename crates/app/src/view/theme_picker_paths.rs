@@ -1,12 +1,16 @@
 use std::time::Duration;
 
-use gpui_kit::{Focusable, TestAppContext, px};
-use zenkai_agent::preferences::{DarkTheme, LightTheme, ThemeChoice};
+use gpui_kit::{BorrowAppContext, Focusable, TestAppContext, px};
+use zenkai_agent::preferences::{
+    AppearanceSettings, ColorMode, DarkTheme, InterfaceScale, LightTheme, ThemeChoice,
+};
+use zenkai_agent::settings_file::{self, SettingsPaths};
 
 use super::harness::Harness;
 use super::pane_focus_paths::{in_grid, numbers, pane, press_f6_until};
 use super::title_bar::PickerPlace;
 use crate::actions;
+use crate::agent_settings::{self, AgentConfig};
 use crate::pane_cycle::Pane;
 use crate::theme::{self, ThemeRow};
 
@@ -21,7 +25,7 @@ fn on_screen(app: &mut Harness<'_>) -> ThemeChoice {
 fn highlighted(app: &mut Harness<'_>) -> Option<ThemeRow> {
     app.update(|workspace, _| {
         let picker = workspace.theme_picker.as_ref().expect("the picker is open");
-        picker.preview.highlighted()
+        picker.highlighted
     })
 }
 
@@ -213,4 +217,145 @@ fn the_theme_button_opens_the_picker_from_the_keyboard(cx: &mut TestAppContext) 
         picker.state.focus_handle(cx).contains_focused(window, cx)
     });
     assert!(focused);
+}
+
+// A window whose settings are really written, already holding these.
+fn open_saved<'a>(
+    cx: &'a mut TestAppContext,
+    folder: &tempfile::TempDir,
+    appearance: AppearanceSettings,
+) -> (Harness<'a>, SettingsPaths) {
+    cx.executor().allow_parking();
+    let paths = SettingsPaths {
+        folder: folder.path().to_path_buf(),
+    };
+    let mut app = Harness::open(cx, numbers());
+    let in_app = paths.clone();
+    app.update_app(|cx| {
+        cx.update_global::<AgentConfig, _>(|config, _| config.paths = Some(in_app));
+        agent_settings::change(cx, move |settings| settings.appearance = appearance);
+    });
+    app.settle();
+    app.update_app(theme::sync_with_settings);
+    assert_eq!(saved(&paths), appearance);
+    (app, paths)
+}
+
+fn saved(paths: &SettingsPaths) -> AppearanceSettings {
+    settings_file::load(&paths.settings())
+        .expect("the settings are readable")
+        .appearance
+}
+
+fn larger_nord() -> AppearanceSettings {
+    AppearanceSettings {
+        mode: ColorMode::Dark,
+        dark_theme: DarkTheme::Nord,
+        light_theme: LightTheme::OneLight,
+        interface_scale: InterfaceScale::DEFAULT.larger(),
+    }
+}
+
+#[gpui_kit::test]
+fn enter_saves_the_theme_and_the_system_row_gives_it_back_to_the_system(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut app, paths) = open_saved(cx, &folder, larger_nord());
+    app.dispatch(actions::SelectTheme);
+    app.press("up");
+    app.press("enter");
+    app.settle();
+    let dracula = AppearanceSettings {
+        dark_theme: DarkTheme::Dracula,
+        ..larger_nord()
+    };
+    assert_eq!(saved(&paths), dracula);
+
+    app.dispatch(actions::SelectTheme);
+    app.type_text("follow");
+    assert_eq!(highlighted(&mut app), Some(ThemeRow::System));
+    app.press("enter");
+    app.settle();
+    let system = AppearanceSettings {
+        mode: ColorMode::System,
+        ..dracula
+    };
+    assert_eq!(saved(&paths), system);
+}
+
+#[gpui_kit::test]
+fn a_trial_and_enter_on_the_kept_theme_write_nothing(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut app, paths) = open_saved(cx, &folder, larger_nord());
+    std::fs::remove_file(paths.settings()).expect("the settings were written");
+    app.dispatch(actions::SelectTheme);
+    app.press("up");
+    app.advance(PAST_THE_DELAY);
+    app.press("escape");
+    app.dispatch(actions::SelectTheme);
+    app.press("enter");
+    app.settle();
+    assert!(!picker_is_open(&mut app));
+    assert_eq!(on_screen(&mut app), NORD);
+    assert!(!paths.settings().exists());
+}
+
+#[gpui_kit::test]
+fn a_theme_that_changes_elsewhere_during_a_trial_is_the_one_escape_goes_back_to(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut app, paths) = open_saved(cx, &folder, larger_nord());
+    app.dispatch(actions::SelectTheme);
+    app.press("up");
+    app.advance(PAST_THE_DELAY);
+    let light = AppearanceSettings {
+        mode: ColorMode::Light,
+        ..larger_nord()
+    };
+    app.update_app(|cx| {
+        agent_settings::change(cx, |settings| settings.appearance.mode = ColorMode::Light)
+    });
+    app.settle();
+    app.update_app(theme::sync_with_settings);
+    app.press("escape");
+    assert_eq!(
+        on_screen(&mut app),
+        ThemeChoice::Light(LightTheme::OneLight)
+    );
+    assert_eq!(saved(&paths), light);
+}
+
+#[gpui_kit::test]
+fn the_next_theme_follows_the_kept_one_even_during_a_trial(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    open_with(&mut app, NORD);
+    for _ in 0..3 {
+        app.press("up");
+    }
+    app.advance(PAST_THE_DELAY);
+    app.dispatch(actions::ToggleTheme);
+    let next = on_screen(&mut app);
+    assert_eq!(next, ThemeChoice::ALL[1 + position(NORD)]);
+    app.press("escape");
+    assert_eq!(on_screen(&mut app), next);
+}
+
+fn position(theme: ThemeChoice) -> usize {
+    let at = ThemeChoice::ALL.iter().position(|choice| *choice == theme);
+    at.expect("every theme is listed")
+}
+
+#[gpui_kit::test]
+fn a_row_that_appears_under_a_still_pointer_is_not_tried_on(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.update_app(|cx| theme::show(NORD, cx));
+    let button = app.drawn_bounds("theme-button").expect("it is drawn");
+    let over_a_row = gpui_kit::point(button.center().x, px(200.0));
+    app.mouse_press_at(over_a_row, 1);
+    app.mouse_release_at(over_a_row, 1);
+    app.dispatch(actions::SelectTheme);
+    app.settle();
+    app.advance(PAST_THE_DELAY);
+    assert_eq!(highlighted(&mut app), Some(ThemeRow::Fixed(NORD)));
+    assert_eq!(on_screen(&mut app), NORD);
 }
