@@ -138,10 +138,8 @@ impl Workspace {
         GlobalState::is_in_deferred_context(cx)
     }
 
-    fn palette_holds_focus(&self, window: &Window, cx: &App) -> bool {
-        self.palette
-            .as_ref()
-            .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx))
+    pub(super) fn palette_holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.palette.is_some() && self.overlay_holds_focus(window, cx)
     }
 
     fn focus_is_in_overlay(window: &Window) -> bool {
@@ -294,7 +292,11 @@ impl Workspace {
         }
     }
 
-    fn overlay_holds_focus(&self, window: &Window, cx: &App) -> bool {
+    // One that was just opened is not in the frame yet, so its list is asked too.
+    pub(super) fn overlay_holds_focus(&self, window: &Window, cx: &App) -> bool {
+        if self.overlay_focus.contains_focused(window, cx) {
+            return true;
+        }
         [
             self.palette.as_ref(),
             self.search.as_ref().map(|search| &search.state),

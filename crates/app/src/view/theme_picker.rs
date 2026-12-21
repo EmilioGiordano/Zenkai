@@ -220,9 +220,14 @@ impl Workspace {
             scrim: None,
         };
         Some(
-            command_overlay(command, "ThemePicker", place, cx, || {
-                Box::new(CancelThemePicker)
-            })
+            command_overlay(
+                command,
+                "ThemePicker",
+                place,
+                &self.overlay_focus,
+                cx,
+                || Box::new(CancelThemePicker),
+            )
             .into_any_element(),
         )
     }
