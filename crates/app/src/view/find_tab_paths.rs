@@ -78,7 +78,7 @@ fn a_replacement_typed_after_tab_is_what_replace_all_writes(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn tab_in_replace_follows_excel_collapsed_and_expanded(cx: &mut TestAppContext) {
+fn tab_in_replace_visits_the_fields_first_collapsed_and_expanded(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, book());
     app.press("ctrl-h");
     assert_cycle(&mut app, &["find what", "replace with", "options", "close"]);
