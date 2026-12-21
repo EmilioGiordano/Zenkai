@@ -160,9 +160,7 @@ impl Workspace {
     }
 
     fn leave_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self
-            .csv_preview_focus(cx)
-            .unwrap_or_else(|| self.grid.focus_handle(cx));
+        let focus = self.resting_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
     }
@@ -222,7 +220,7 @@ impl Workspace {
             scrim: None,
         };
         Some(
-            command_overlay(command, "ThemePicker", place, || {
+            command_overlay(command, "ThemePicker", place, cx, || {
                 Box::new(CancelThemePicker)
             })
             .into_any_element(),

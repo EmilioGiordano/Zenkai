@@ -272,7 +272,19 @@ impl Workspace {
             cx.propagate();
             return;
         }
-        self.focus_pane(Pane::Grid, window, cx);
+        window.focus(&self.resting_focus(cx), cx);
+    }
+
+    // The sheet, or what is drawn in its place: focusing an element that is not on screen
+    // would leave every shortcut dead.
+    pub(super) fn resting_focus(&self, cx: &App) -> FocusHandle {
+        if let Some(preview) = self.csv_preview_focus(cx) {
+            return preview;
+        }
+        match &self.chat.panel {
+            Some(panel) if self.chat_fills_window() => panel.read(cx).resting_focus(cx),
+            _ => self.grid.focus_handle(cx),
+        }
     }
 
     fn focus_first_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {

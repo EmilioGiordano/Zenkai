@@ -42,7 +42,7 @@ impl Workspace {
         }
     }
 
-    fn a_modal_is_open(&self) -> bool {
+    pub(super) fn a_modal_is_open(&self) -> bool {
         self.prompts.blocks_input() || self.paste_special.is_some() || self.another_dialog_is_open()
     }
 

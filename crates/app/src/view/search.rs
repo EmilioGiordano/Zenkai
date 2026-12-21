@@ -35,7 +35,7 @@ impl Workspace {
 
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
-        let focus = self.grid.focus_handle(cx);
+        let focus = self.resting_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
     }
@@ -111,6 +111,7 @@ impl Workspace {
                 command,
                 "SearchOverlay",
                 OverlayPlace::floating(t!("search.placeholder")),
+                cx,
                 || Box::new(CloseSearch),
             )
             .into_any_element(),

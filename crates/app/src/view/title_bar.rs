@@ -3,9 +3,9 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, TitleBar};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, TitleBar, window_paddings};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -34,6 +34,9 @@ const LEFT_PADDING: Pixels = px(80.0);
 #[cfg(not(target_os = "macos"))]
 const LEFT_PADDING: Pixels = px(12.0);
 
+// What gpui-component draws around the app when it also draws the window's frame.
+const FRAME_BORDER: Pixels = px(1.0);
+
 const PALETTE_WIDTH: f32 = 560.0;
 const PALETTE_LIST_HEIGHT: f32 = 420.0;
 const PALETTE_MIN_LIST_HEIGHT: f32 = 96.0;
@@ -44,11 +47,30 @@ pub(super) const WINDOW_MARGIN: f32 = 8.0;
 // for: a larger interface runs out of room sooner.
 pub(super) fn interface_size(window: &Window) -> Size<f32> {
     let viewport = window.viewport_size();
+    let frame = frame_edges(window);
     let scale = 1.0 / rem_px(1.0).to_pixels(window.rem_size()).as_f32();
     size(
-        viewport.width.as_f32() * scale,
-        viewport.height.as_f32() * scale,
+        (viewport.width - frame.left - frame.right).as_f32() * scale,
+        (viewport.height - frame.top - frame.bottom).as_f32() * scale,
     )
+}
+
+// On Linux the app may draw its own shadow and border, and the viewport counts them.
+fn frame_edges(window: &Window) -> Edges<Pixels> {
+    with_border(window_paddings(window), window.window_decorations())
+}
+
+fn with_border(shadow: Edges<Pixels>, decorations: Decorations) -> Edges<Pixels> {
+    let Decorations::Client { tiling } = decorations else {
+        return Edges::default();
+    };
+    let border = |tiled: bool| if tiled { px(0.0) } else { FRAME_BORDER };
+    Edges {
+        top: shadow.top + border(tiling.top),
+        right: shadow.right + border(tiling.right),
+        bottom: shadow.bottom + border(tiling.bottom),
+        left: shadow.left + border(tiling.left),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,11 +206,35 @@ impl TitleBarFocus {
     }
 }
 
+// Every button of the bar lights up the same way, whichever element draws it.
+struct BarFills {
+    hover: Hsla,
+    pressed: Hsla,
+}
+
+impl BarFills {
+    fn of(cx: &App) -> BarFills {
+        let calm = Calm::of(cx);
+        BarFills {
+            hover: cx.theme().secondary_hover,
+            pressed: if calm.high_contrast {
+                calm.row_wash
+            } else {
+                cx.theme().secondary_active
+            },
+        }
+    }
+}
+
 // A button of the bar: 28 px high so its focus line, drawn inside its edge, clears the bar.
-pub(super) fn bar_button(button: Button, calm: &Calm) -> Button {
-    let line = calm.inset_line();
+pub(super) fn bar_button(button: Button, cx: &App) -> Button {
+    let line = Calm::of(cx).inset_line();
+    let fills = BarFills::of(cx);
+    let look = ButtonCustomVariant::new(cx)
+        .hover(fills.hover)
+        .active(fills.pressed);
     button
-        .ghost()
+        .custom(look)
         .compact()
         .w(rem_px(BUTTON_WIDTH))
         .h(rem_px(BUTTON_HEIGHT))
@@ -277,7 +323,7 @@ impl Workspace {
             (IconName::PanelLeftOpen, t!("sidebar.show_tooltip"))
         };
         div().flex_none().occlude().child(
-            bar_button(Button::new("toggle-sidebar"), &Calm::of(cx))
+            bar_button(Button::new("toggle-sidebar"), cx)
                 .icon(icon)
                 .accessibility_label(label)
                 .tooltip(keymap::labeled(cx, label, &ToggleSidebar))
@@ -332,7 +378,7 @@ impl Workspace {
                 field.aria_keyshortcuts(keys)
             })
             .when(layout != CommandField::WithShortcut, |field| {
-                with_tip(field, keymap::labeled(cx, label, &TogglePalette))
+                with_tip(field, move |cx| keymap::labeled(cx, label, &TogglePalette))
             })
             .on_click(cx.listener(|this, event, window, cx| {
                 if sidebar::is_primary_click(event) {
@@ -387,8 +433,9 @@ impl Workspace {
                 button.aria_keyshortcuts(keys)
             })
             .map(|button| {
-                let tip = keymap::labeled(cx, t!("theme_picker.label"), &SelectTheme);
-                with_tip(button, tip)
+                with_tip(button, |cx| {
+                    keymap::labeled(cx, t!("theme_picker.label"), &SelectTheme)
+                })
             })
             .on_click(cx.listener(|this, event, window, cx| {
                 if sidebar::is_primary_click(event) {
@@ -400,7 +447,8 @@ impl Workspace {
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        edge.set(window.viewport_size().width - bounds.right());
+                        let frame = frame_edges(window).right;
+                        edge.set(window.viewport_size().width - frame - bounds.right());
                     },
                     |_, _, _, _| {},
                 )
@@ -427,8 +475,8 @@ fn opener(id: &'static str, handle: &FocusHandle, name: String, expanded: bool) 
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
-fn with_tip(control: Stateful<Div>, tip: String) -> Stateful<Div> {
-    control.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+fn with_tip(control: Stateful<Div>, tip: impl Fn(&App) -> String + 'static) -> Stateful<Div> {
+    control.tooltip(move |window, cx| Tooltip::new(tip(cx)).build(window, cx))
 }
 
 fn icon_face(
@@ -439,8 +487,7 @@ fn icon_face(
     cx: &App,
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
-    let theme = cx.theme();
-    let (hover, pressed) = (theme.secondary_hover, theme.secondary_active);
+    let fills = BarFills::of(cx);
     control
         .justify_center()
         .w(rem_px(BUTTON_WIDTH))
@@ -448,11 +495,11 @@ fn icon_face(
         .text_color(calm.ink)
         .map(|control| {
             if open {
-                control.bg(pressed)
+                control.bg(fills.pressed)
             } else {
                 control
-                    .hover(|style| style.bg(hover))
-                    .active(|style| style.bg(pressed))
+                    .hover(|style| style.bg(fills.hover))
+                    .active(|style| style.bg(fills.pressed))
             }
         })
         .when(ring, |control| control.shadow(calm.inset_focus()))
@@ -480,4 +527,30 @@ fn field_face(field: Stateful<Div>, ring: bool, calm: Calm) -> Stateful<Div> {
             }
         })
         .active(|style| style.bg(calm.row_wash))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Decorations, Edges, Tiling, px};
+
+    use super::with_border;
+
+    #[test]
+    fn a_frame_the_app_draws_is_left_out_of_its_size_except_on_tiled_sides() {
+        let floating = Decorations::Client {
+            tiling: Tiling::default(),
+        };
+        assert_eq!(
+            with_border(Edges::all(px(20.0)), floating),
+            Edges::all(px(21.0))
+        );
+        let maximized = Decorations::Client {
+            tiling: Tiling::tiled(),
+        };
+        assert_eq!(with_border(Edges::default(), maximized), Edges::default());
+        assert_eq!(
+            with_border(Edges::default(), Decorations::Server),
+            Edges::default()
+        );
+    }
 }

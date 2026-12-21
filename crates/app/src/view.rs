@@ -402,6 +402,8 @@ pub struct Workspace {
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
+    // What held the focus in the dialog the palette was opened over.
+    palette_over_dialog: Option<FocusHandle>,
     search: Option<SearchOverlay>,
     theme_picker: Option<ThemePicker>,
     csv_preview: Option<csv_import::CsvSession>,
@@ -708,6 +710,7 @@ impl Workspace {
             rotation_job: None,
             chart: None,
             palette: None,
+            palette_over_dialog: None,
             search: None,
             theme_picker: None,
             csv_preview: None,
@@ -1064,6 +1067,7 @@ impl Workspace {
         }
         self.search = None;
         self.revert_theme_preview(cx);
+        self.palette_over_dialog = window.focused(cx).filter(|_| self.a_modal_is_open());
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
         self.palette = Some(state);
@@ -1072,11 +1076,18 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        let focus = self
-            .csv_preview_focus(cx)
-            .unwrap_or_else(|| self.grid.focus_handle(cx));
-        window.focus(&focus, cx);
+        self.leave_palette(window, cx);
         cx.notify();
+    }
+
+    // Back to the dialog under the palette while it is still open.
+    fn leave_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self
+            .palette_over_dialog
+            .take()
+            .filter(|_| self.a_modal_is_open())
+            .unwrap_or_else(|| self.resting_focus(cx));
+        window.focus(&focus, cx);
     }
 
     // A confirmed command has already run when this is called, and a command that opens a
@@ -1087,10 +1098,7 @@ impl Workspace {
             .take()
             .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx));
         if palette_held_focus || window.focused(cx).is_none() {
-            let focus = self
-                .csv_preview_focus(cx)
-                .unwrap_or_else(|| self.grid.focus_handle(cx));
-            window.focus(&focus, cx);
+            self.leave_palette(window, cx);
         }
         cx.notify();
     }
@@ -1123,6 +1131,7 @@ impl Workspace {
                 list_height: place.list_height,
                 scrim: Some(Calm::of(cx).scrim()),
             },
+            cx,
             || Box::new(ClosePalette),
         ))
     }
@@ -5446,8 +5455,6 @@ impl Render for Workspace {
                     }))
                     .children(self.render_chat(window, cx)),
             )
-            .children(self.render_palette(window, cx))
-            .children(self.render_theme_picker(window, cx))
             .children(self.render_search(cx))
             .children(self.filter_list.as_ref().map(|open| open.list().clone()))
             .children(self.render_busy(busy_label, cx))
@@ -5470,6 +5477,9 @@ impl Render for Workspace {
             .children(self.render_close_dialog(window, cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
+            // Last, so it opens over the dialogs that leave the title bar in reach.
+            .children(self.render_palette(window, cx))
+            .children(self.render_theme_picker(window, cx))
     }
 }
 
@@ -5507,8 +5517,9 @@ fn command_overlay(
     command: Command,
     context: &'static str,
     place: OverlayPlace,
-    close: impl Fn() -> Box<dyn Action> + 'static,
-) -> impl IntoElement {
+    cx: &App,
+    close: fn() -> Box<dyn Action>,
+) -> impl IntoElement + use<> {
     div()
         .key_context(context)
         .absolute()
@@ -5539,7 +5550,7 @@ fn command_overlay(
                         .aria_label(place.label)
                         .w(rem_px(place.width))
                         .rounded(rem_px(SHELL_RADIUS))
-                        .shadow_lg()
+                        .shadow(Calm::of(cx).lift())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(command.bordered(true).max_h(rem_px(place.list_height))),
                 ),
