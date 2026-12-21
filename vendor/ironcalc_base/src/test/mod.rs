@@ -151,6 +151,7 @@ mod test_range_evaluation;
 mod test_range_walk;
 mod test_recalculation_fallbacks;
 mod test_rounding_excel;
+mod test_rows_columns;
 mod test_set_functions_error_handling;
 mod test_sheet_names;
 mod test_spill_functions;

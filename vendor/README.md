@@ -1387,6 +1387,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as Excel does, so `ROUNDUP(0.25,1)` is the f64 of 0.2+0.1. A result past the largest number is
   `#NUM!`. Stands on its own. Tests: `src/test/test_rounding_excel.rs`, with values computed by
   Excel.
+- ROWS and COLUMNS measure an array or a scalar as well as a reference, so `ROWS(UNIQUE(A1:A9))`
+  is a count instead of `#VALUE!`; a reference is still measured without evaluating its cells
+  (`src/functions/lookup_and_reference/mod.rs`). Stands on its own. Tests:
+  `src/test/test_rows_columns.rs`, with values computed by Excel.
 
 Zenkai-only, not for upstream:
 
