@@ -179,7 +179,8 @@ pub struct FindFocus {
 
 impl FindFocus {
     pub fn new(cx: &mut App) -> FindFocus {
-        let stop = || cx.focus_handle().tab_stop(true);
+        // Index 1 puts every control after the two fields: Options is drawn between them.
+        let stop = || cx.focus_handle().tab_stop(true).tab_index(1);
         FindFocus {
             options: stop(),
             within: stop(),

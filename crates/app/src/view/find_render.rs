@@ -181,6 +181,7 @@ impl Workspace {
             .id("find-bar")
             .key_context("FindBar")
             .track_focus(&bar.focus.bar)
+            .tab_group()
             .role(Role::Search)
             .aria_label(t!("find.region"))
             .w_full()
