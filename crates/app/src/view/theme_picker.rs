@@ -69,7 +69,7 @@ impl Workspace {
     }
 
     fn leave_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.grid.focus_handle(cx);
+        let focus = self.resting_focus(cx);
         window.focus(&focus, cx);
         cx.notify();
     }
@@ -99,7 +99,7 @@ impl Workspace {
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CancelThemePicker), cx));
         Some(
-            command_overlay(command, "ThemePicker", OverlayPlace::FLOATING, || {
+            command_overlay(command, "ThemePicker", OverlayPlace::FLOATING, cx, || {
                 Box::new(CancelThemePicker)
             })
             .into_any_element(),
