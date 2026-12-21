@@ -8,6 +8,7 @@ use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 use crate::scale_filter::{self, Criterion};
 use crate::scale_hibernate;
 use crate::scale_memory as mem;
+use crate::scale_rows::{self, FormulaColumn};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -39,6 +40,8 @@ pub fn run(args: &[&str]) -> Result<()> {
             &Criterion::parse(first_column, first_value)?,
             &Criterion::parse(second_column, second_value)?,
         ),
+        ["rows", file] => scale_rows::run(Path::new(file), FormulaColumn::None),
+        ["rows", file, "--formulas"] => scale_rows::run(Path::new(file), FormulaColumn::AfterLast),
         ["hibernate", "--rows", rows, "--out", out] => scale_hibernate::run(
             rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
             Path::new(out),
@@ -48,6 +51,7 @@ pub fn run(args: &[&str]) -> Result<()> {
              edit-save <file> --out <file> | move-save <file> --out <file> | \
              save <file> --out <file> | \
              filter <file> <col> <value> <col> <value> | \
+             rows <file> [--formulas] | \
              hibernate --rows <n> --out <dump file>"
         ),
     }
