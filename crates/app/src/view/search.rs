@@ -107,9 +107,12 @@ impl Workspace {
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CloseSearch), cx));
         Some(
-            command_overlay(command, "SearchOverlay", OverlayPlace::FLOATING, || {
-                Box::new(CloseSearch)
-            })
+            command_overlay(
+                command,
+                "SearchOverlay",
+                OverlayPlace::floating(t!("search.placeholder")),
+                || Box::new(CloseSearch),
+            )
             .into_any_element(),
         )
     }

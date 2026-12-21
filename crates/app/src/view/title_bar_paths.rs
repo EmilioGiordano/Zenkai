@@ -127,10 +127,10 @@ fn tab_walks_the_controls_of_the_title_bar_and_wraps_at_both_ends(cx: &mut TestA
         assert!(walked.len() < 10, "the walk never came back round");
         walked.push(now);
     }
-    assert_eq!(walked.len(), 3);
+    assert_eq!(walked.len(), 4);
     assert!(walked[1] == Some(field_handle(&mut app)));
     app.press("shift-tab");
-    assert!(focused(&mut app) == walked[2]);
+    assert!(focused(&mut app) == walked[3]);
 }
 
 #[gpui_kit::test]

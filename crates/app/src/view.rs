@@ -272,6 +272,8 @@ mod prompt;
 mod search;
 mod sidebar;
 mod theme_picker;
+#[cfg(test)]
+mod theme_picker_paths;
 mod title_bar;
 #[cfg(test)]
 mod title_bar_paths;
@@ -1114,6 +1116,8 @@ impl Workspace {
                 .on_cancel(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx)),
             "Palette",
             OverlayPlace {
+                label: t!("palette.placeholder"),
+                align: OverlayAlign::Center,
                 top: place.top,
                 width: place.width,
                 list_height: place.list_height,
@@ -5219,7 +5223,9 @@ impl Render for Workspace {
             }))
             .on_action(|_: &ToggleTheme, _, cx| theme::cycle(cx))
             .on_action(
-                cx.listener(|this, _: &SelectTheme, window, cx| this.open_theme_picker(window, cx)),
+                cx.listener(|this, _: &SelectTheme, window, cx| {
+                    this.toggle_theme_picker(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &CancelThemePicker, window, cx| {
                 this.cancel_theme_picker(window, cx)
@@ -5441,7 +5447,7 @@ impl Render for Workspace {
                     .children(self.render_chat(window, cx)),
             )
             .children(self.render_palette(window, cx))
-            .children(self.render_theme_picker(cx))
+            .children(self.render_theme_picker(window, cx))
             .children(self.render_search(cx))
             .children(self.filter_list.as_ref().map(|open| open.list().clone()))
             .children(self.render_busy(busy_label, cx))
@@ -5467,20 +5473,33 @@ impl Render for Workspace {
     }
 }
 
+#[derive(Clone, Copy)]
+enum OverlayAlign {
+    Center,
+    // The distance from the right edge of the window.
+    Right(Pixels),
+}
+
 struct OverlayPlace {
+    label: &'static str,
     top: f32,
     width: f32,
     list_height: f32,
+    align: OverlayAlign,
     scrim: Option<Hsla>,
 }
 
 impl OverlayPlace {
-    const FLOATING: OverlayPlace = OverlayPlace {
-        top: 72.0,
-        width: 560.0,
-        list_height: 420.0,
-        scrim: None,
-    };
+    fn floating(label: &'static str) -> OverlayPlace {
+        OverlayPlace {
+            label,
+            top: 72.0,
+            width: 560.0,
+            list_height: 420.0,
+            align: OverlayAlign::Center,
+            scrim: None,
+        }
+    }
 }
 
 // The scrim covers the window: a click outside the panel closes it, and Esc does too.
@@ -5508,10 +5527,16 @@ fn command_overlay(
                 .left_0()
                 .right_0()
                 .flex()
-                .justify_center()
+                .map(|row| match place.align {
+                    OverlayAlign::Center => row.justify_center(),
+                    OverlayAlign::Right(edge) => row.justify_end().pr(edge),
+                })
                 .child(
                     div()
+                        .id("command-overlay")
                         .debug_selector(|| "command-overlay".into())
+                        .role(Role::Dialog)
+                        .aria_label(place.label)
                         .w(rem_px(place.width))
                         .rounded(rem_px(SHELL_RADIUS))
                         .shadow_lg()

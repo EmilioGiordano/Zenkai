@@ -531,7 +531,11 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.freeze_first_column"), FreezeFirstColumn),
                 item(t!("palette.next_sheet"), NextSheet),
                 item(t!("palette.previous_sheet"), PreviousSheet),
-                item(t!("palette.select_theme"), SelectTheme),
+                keyword_item(
+                    t!("palette.select_theme"),
+                    SelectTheme,
+                    t!("palette.keywords.select_theme"),
+                ),
                 item(t!("palette.toggle_theme"), ToggleTheme),
                 item(t!("palette.toggle_diagnostics"), ToggleDiagnostics),
                 item(t!("palette.show_messages"), ShowMessages),

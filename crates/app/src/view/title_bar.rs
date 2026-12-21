@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -8,12 +11,13 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::{Workspace, sidebar};
-use crate::actions::{TogglePalette, ToggleSidebar};
+use crate::actions::{SelectTheme, TogglePalette, ToggleSidebar};
 use crate::calm::Calm;
 use crate::focus_ring;
 use crate::interface_scale::rem_px;
 use crate::keymap;
 use crate::pane_cycle::Step;
+use crate::theme;
 
 pub(super) const CONTEXT: &str = "TitleBar";
 
@@ -34,7 +38,7 @@ const PALETTE_WIDTH: f32 = 560.0;
 const PALETTE_LIST_HEIGHT: f32 = 420.0;
 const PALETTE_MIN_LIST_HEIGHT: f32 = 96.0;
 const PALETTE_SEARCH_HEIGHT: f32 = 38.0;
-const WINDOW_MARGIN: f32 = 8.0;
+pub(super) const WINDOW_MARGIN: f32 = 8.0;
 
 // The size of the window at 100% interface size, which is what the breakpoints are written
 // for: a larger interface runs out of room sooner.
@@ -99,12 +103,41 @@ impl PalettePlace {
     }
 }
 
+const PICKER_WIDTH: f32 = 336.0;
+const PICKER_TOP: f32 = 38.0;
+const PICKER_AROUND_LIST: f32 = 76.0;
+
+// The theme picker hangs from its button; in a narrow window it goes to the window's edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PickerPlace {
+    pub top: f32,
+    pub width: f32,
+    pub list_height: f32,
+    pub under_its_button: bool,
+}
+
+impl PickerPlace {
+    pub(super) fn in_window(window: Size<f32>) -> PickerPlace {
+        let below = window.height - PICKER_TOP - PICKER_AROUND_LIST - WINDOW_MARGIN;
+        PickerPlace {
+            top: PICKER_TOP,
+            width: PICKER_WIDTH.min(window.width - 2.0 * WINDOW_MARGIN),
+            list_height: below.max(PALETTE_MIN_LIST_HEIGHT),
+            under_its_button: CommandField::for_width(window.width) != CommandField::Icon,
+        }
+    }
+}
+
 // The bar itself never tracks the focus: a tracked element takes it on a mouse press, and
 // dragging the window would pull it out of the sheet. Two empty marks stand at its ends
 // instead, and the key context says whether the focus is between them.
 pub(super) struct TitleBarFocus {
     start: FocusHandle,
     pub field: FocusHandle,
+    pub theme: FocusHandle,
+    // How far the theme button ends from the right edge of the window, as last drawn: the
+    // window buttons beside it differ from one system to another.
+    pub theme_edge: Rc<Cell<Pixels>>,
     end: FocusHandle,
 }
 
@@ -113,6 +146,8 @@ impl TitleBarFocus {
         TitleBarFocus {
             start: cx.focus_handle(),
             field: cx.focus_handle().tab_stop(true),
+            theme: cx.focus_handle().tab_stop(true),
+            theme_edge: Rc::default(),
             end: cx.focus_handle(),
         }
     }
@@ -177,6 +212,7 @@ impl Workspace {
         };
         let cycles = self.pane_cycle_applies();
         let command_field = self.render_command_field(field, window, cx);
+        let theme_button = self.render_theme_button(window, cx);
         let (centred, beside_buttons) = match field_left {
             Some(left) => (
                 Some(
@@ -227,6 +263,7 @@ impl Workspace {
                             .items_center()
                             .gap_0p5()
                             .children(beside_buttons)
+                            .child(theme_button)
                             .child(self.render_chat_toggle(cx)),
                     )
                     .child(div().track_focus(&self.panes.title_bar.end)),
@@ -285,47 +322,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let calm = Calm::of(cx);
+        let handle = &self.panes.title_bar.field;
         let label = t!("palette.placeholder");
         let shortcut = keymap::shortcut(cx, &TogglePalette);
-        let ring = focus_ring::keyboard_focus(&self.panes.title_bar.field, window, cx);
-        let sheet = cx.theme().background;
-        let hover_fill = cx.theme().secondary_hover;
-        let pressed_fill = cx.theme().secondary_active;
-        let tip = keymap::labeled(cx, label, &TogglePalette);
-        let field = h_flex()
-            .id("command-field")
-            .debug_selector(|| "command-field".into())
-            .track_focus(&self.panes.title_bar.field)
-            .occlude()
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_expanded(self.palette.is_some())
+        let ring = focus_ring::keyboard_focus(handle, window, cx);
+        let open = self.palette.is_some();
+        let field = opener("command-field", handle, label.to_string(), open)
             .when_some(shortcut.clone(), |field, keys| {
                 field.aria_keyshortcuts(keys)
             })
-            .flex_none()
-            .items_center()
-            .cursor_default()
-            .rounded(rem_px(6.0))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(layout != CommandField::WithShortcut, |field| {
+                with_tip(field, keymap::labeled(cx, label, &TogglePalette))
+            })
             .on_click(cx.listener(|this, event, window, cx| {
                 if sidebar::is_primary_click(event) {
                     this.toggle_palette(window, cx);
                 }
-            }))
-            .when(layout != CommandField::WithShortcut, |field| {
-                field.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            });
+            }));
         let Some(width) = layout.width() else {
-            return field
-                .justify_center()
-                .w(rem_px(BUTTON_WIDTH))
-                .h(rem_px(BUTTON_HEIGHT))
-                .text_color(calm.ink)
-                .hover(|style| style.bg(hover_fill))
-                .active(|style| style.bg(pressed_fill))
-                .when(ring, |field| field.shadow(calm.inset_focus()))
-                .child(Icon::new(IconName::Search).size(rem_px(16.0)));
+            return icon_face(field, IconName::Search, open, ring, cx);
         };
         field
             .w(rem_px(width))
@@ -333,30 +348,9 @@ impl Workspace {
             .px(rem_px(10.0))
             .gap(rem_px(8.0))
             .border_1()
-            .bg(sheet)
+            .bg(cx.theme().background)
             .text_size(rem_px(13.0))
-            .map(|field| {
-                if ring {
-                    return field
-                        .border_color(calm.keyboard_border())
-                        .text_color(calm.ink)
-                        .shadow(calm.flush_focus());
-                }
-                field
-                    .border_color(calm.title_field_border)
-                    .text_color(calm.title_field_text)
-                    .hover(|style| {
-                        let style = style
-                            .border_color(calm.title_field_hover)
-                            .text_color(calm.ink);
-                        if calm.high_contrast {
-                            style.bg(calm.row_wash)
-                        } else {
-                            style
-                        }
-                    })
-                    .active(|style| style.bg(calm.row_wash))
-            })
+            .map(|field| field_face(field, ring, calm))
             .child(Icon::new(IconName::Search).size(rem_px(14.0)))
             .child(
                 div()
@@ -377,4 +371,113 @@ impl Workspace {
                 }))
             })
     }
+
+    fn render_theme_button(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let handle = &self.panes.title_bar.theme;
+        let edge = self.panes.title_bar.theme_edge.clone();
+        let name = t!("theme_picker.button", name = theme::shown(cx).name()).to_string();
+        let ring = focus_ring::keyboard_focus(handle, window, cx);
+        let open = self.theme_picker.is_some();
+        let button = opener("theme-button", handle, name, open)
+            .when_some(keymap::shortcut(cx, &SelectTheme), |button, keys| {
+                button.aria_keyshortcuts(keys)
+            })
+            .map(|button| {
+                let tip = keymap::labeled(cx, t!("theme_picker.label"), &SelectTheme);
+                with_tip(button, tip)
+            })
+            .on_click(cx.listener(|this, event, window, cx| {
+                if sidebar::is_primary_click(event) {
+                    this.toggle_theme_picker(window, cx);
+                }
+            }));
+        icon_face(button, IconName::Palette, open, ring, cx)
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        edge.set(window.viewport_size().width - bounds.right());
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+}
+
+// A control of the bar that opens a list: a press never takes the focus from the sheet.
+fn opener(id: &'static str, handle: &FocusHandle, name: String, expanded: bool) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .track_focus(handle)
+        .occlude()
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_expanded(expanded)
+        .flex_none()
+        .items_center()
+        .cursor_default()
+        .rounded(rem_px(6.0))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+fn with_tip(control: Stateful<Div>, tip: String) -> Stateful<Div> {
+    control.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
+
+fn icon_face(
+    control: Stateful<Div>,
+    icon: IconName,
+    open: bool,
+    ring: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let calm = Calm::of(cx);
+    let theme = cx.theme();
+    let (hover, pressed) = (theme.secondary_hover, theme.secondary_active);
+    control
+        .justify_center()
+        .w(rem_px(BUTTON_WIDTH))
+        .h(rem_px(BUTTON_HEIGHT))
+        .text_color(calm.ink)
+        .map(|control| {
+            if open {
+                control.bg(pressed)
+            } else {
+                control
+                    .hover(|style| style.bg(hover))
+                    .active(|style| style.bg(pressed))
+            }
+        })
+        .when(ring, |control| control.shadow(calm.inset_focus()))
+        .child(Icon::new(icon).size(rem_px(16.0)))
+}
+
+fn field_face(field: Stateful<Div>, ring: bool, calm: Calm) -> Stateful<Div> {
+    if ring {
+        return field
+            .border_color(calm.keyboard_border())
+            .text_color(calm.ink)
+            .shadow(calm.flush_focus());
+    }
+    field
+        .border_color(calm.title_field_border)
+        .text_color(calm.title_field_text)
+        .hover(|style| {
+            let style = style
+                .border_color(calm.title_field_hover)
+                .text_color(calm.ink);
+            if calm.high_contrast {
+                style.bg(calm.row_wash)
+            } else {
+                style
+            }
+        })
+        .active(|style| style.bg(calm.row_wash))
 }

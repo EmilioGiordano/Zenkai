@@ -85,6 +85,12 @@ impl<'a> Harness<'a> {
         self.cx.run_until_parked();
     }
 
+    // Lets the timers of the app run for that long.
+    pub(super) fn advance(&mut self, time: std::time::Duration) {
+        self.cx.executor().advance_clock(time);
+        self.settle();
+    }
+
     pub(super) fn dispatch(&mut self, action: impl Action) {
         self.settle();
         self.cx
