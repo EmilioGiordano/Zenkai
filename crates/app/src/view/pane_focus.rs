@@ -275,15 +275,67 @@ impl Workspace {
         window.focus(&self.resting_focus(cx), cx);
     }
 
+    // One overlay opened from another keeps what the first one covered: the focus it would
+    // see belongs to an element that is about to go.
+    pub(super) fn remember_focus_under_overlay(&mut self, window: &Window, cx: &App) {
+        if self.palette.is_none() && self.search.is_none() && self.theme_picker.is_none() {
+            self.focus_under_overlay = window.focused(cx).filter(|_| self.a_modal_is_open());
+        }
+    }
+
+    // The overlay is painted over the dialogs, so one that opens and takes the focus, such as
+    // the question to save when the window closes, ends it. Focus events do not tell: they
+    // only come while the window is active.
+    pub(super) fn close_overlay_under_dialog(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.a_modal_is_open() && !self.overlay_holds_focus(window, cx) {
+            self.palette = None;
+            self.search = None;
+            self.revert_theme_preview(cx);
+        }
+    }
+
+    fn overlay_holds_focus(&self, window: &Window, cx: &App) -> bool {
+        [
+            self.palette.as_ref(),
+            self.search.as_ref().map(|search| &search.state),
+            self.theme_picker.as_ref().map(|picker| &picker.state),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|state| state.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    // Back to the dialog under the overlay while it is still open.
+    pub(super) fn leave_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self
+            .focus_under_overlay
+            .take()
+            .filter(|_| self.a_modal_is_open())
+            .unwrap_or_else(|| self.resting_focus(cx));
+        window.focus(&focus, cx);
+    }
+
     // The sheet, or what is drawn in its place: focusing an element that is not on screen
     // would leave every shortcut dead.
     pub(super) fn resting_focus(&self, cx: &App) -> FocusHandle {
         if let Some(preview) = self.csv_preview_focus(cx) {
             return preview;
         }
-        match &self.chat.panel {
-            Some(panel) if self.chat_fills_window() => panel.read(cx).resting_focus(cx),
-            _ => self.grid.focus_handle(cx),
+        if let Some(panel) = &self.chat.panel
+            && self.chat_fills_window()
+        {
+            return panel.read(cx).resting_focus(cx);
+        }
+        if self.documents.active().is_some() {
+            self.grid.focus_handle(cx)
+        } else if let Some(entry) = self.shown_pane() {
+            entry.pane.read(cx).focus_target(cx)
+        } else if let Some(view) = self.shown_pdf_view() {
+            view.read(cx).focus_target(cx)
+        } else if let Some(view) = self.shown_notes_view() {
+            view.read(cx).focus_target()
+        } else {
+            self.focus.clone()
         }
     }
 

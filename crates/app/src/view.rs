@@ -400,8 +400,9 @@ pub struct Workspace {
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
-    // What held the focus in the dialog the palette was opened over.
-    palette_over_dialog: Option<FocusHandle>,
+    // What held the focus in the dialog that the palette, the search or the theme picker was
+    // opened over.
+    focus_under_overlay: Option<FocusHandle>,
     search: Option<SearchOverlay>,
     theme_picker: Option<ThemePicker>,
     csv_preview: Option<csv_import::CsvSession>,
@@ -708,7 +709,7 @@ impl Workspace {
             rotation_job: None,
             chart: None,
             palette: None,
-            palette_over_dialog: None,
+            focus_under_overlay: None,
             search: None,
             theme_picker: None,
             csv_preview: None,
@@ -1063,9 +1064,9 @@ impl Workspace {
             self.close_palette(window, cx);
             return;
         }
+        self.remember_focus_under_overlay(window, cx);
         self.search = None;
         self.revert_theme_preview(cx);
-        self.palette_over_dialog = window.focused(cx).filter(|_| self.a_modal_is_open());
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
         self.palette = Some(state);
@@ -1074,18 +1075,8 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        self.leave_palette(window, cx);
+        self.leave_overlay(window, cx);
         cx.notify();
-    }
-
-    // Back to the dialog under the palette while it is still open.
-    fn leave_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self
-            .palette_over_dialog
-            .take()
-            .filter(|_| self.a_modal_is_open())
-            .unwrap_or_else(|| self.resting_focus(cx));
-        window.focus(&focus, cx);
     }
 
     // A confirmed command has already run when this is called, and a command that opens a
@@ -1096,7 +1087,7 @@ impl Workspace {
             .take()
             .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx));
         if palette_held_focus || window.focused(cx).is_none() {
-            self.leave_palette(window, cx);
+            self.leave_overlay(window, cx);
         }
         cx.notify();
     }
@@ -4571,6 +4562,7 @@ impl Render for Workspace {
         }
         self.focus_pending_paste_alert(window, cx);
         self.release_review_focus(window, cx);
+        self.close_overlay_under_dialog(window, cx);
         if std::mem::take(&mut self.retitle) {
             window.set_window_title(&self.window_title());
         }
@@ -5449,8 +5441,6 @@ impl Render for Workspace {
                     }))
                     .children(self.render_chat(window, cx)),
             )
-            .children(self.render_theme_picker(cx))
-            .children(self.render_search(cx))
             .children(self.filter_list.as_ref().map(|open| open.list().clone()))
             .children(self.render_busy(busy_label, cx))
             .children(self.render_toast(cx))
@@ -5472,8 +5462,10 @@ impl Render for Workspace {
             .children(self.render_close_dialog(window, cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
-            // Last, so it opens over the dialogs that leave the title bar in reach.
+            // Last, so they open over the dialogs that leave the title bar in reach.
             .children(self.render_palette(window, cx))
+            .children(self.render_theme_picker(cx))
+            .children(self.render_search(cx))
     }
 }
 
