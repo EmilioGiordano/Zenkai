@@ -26,6 +26,7 @@ pub(crate) struct FormulaPlan {
     pub(crate) added: Vec<(String, Node, StaticResult)>,
     // By the cell's place before the edit.
     pub(crate) changed: Vec<(i32, i32, i32)>,
+    // An array formula, or a cell one spilled into.
     pub(crate) has_arrays: bool,
 }
 
@@ -518,6 +519,8 @@ impl Model<'_> {
             };
             for (row, column, cell) in worksheet.sheet_data.iter() {
                 let Some(formula) = cell.get_formula() else {
+                    // A file that gives a row twice can leave a spilled cell without its array.
+                    planner.plan.has_arrays |= matches!(cell, Cell::SpillCell(_));
                     continue;
                 };
                 if let Cell::ArrayFormula(array) = cell {

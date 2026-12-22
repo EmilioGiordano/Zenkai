@@ -1096,7 +1096,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   stretch of cells it changes alike in, and looks for arrays in the same scan
   (`src/line_plan.rs`). Needs the patch above that moves cells as they are stored. Test:
   `every_cell_of_a_stretch_changes_alike` in the module, which compares each stretch with
-  its cells one by one, also at the limits of the sheet.
+  its cells one by one, also at the limits of the sheet, and
+  `a_spilled_cell_whose_array_was_overwritten_still_follows_its_rows` in
+  `crates/engine/tests/hostile_files.rs`.
 - After rows or columns are inserted or deleted, only the formulas whose value the edit can
   change are evaluated, with what reads them: `src/line_plan.rs` tells which,
   `DependencyIndex::shift` in `src/dependency_index.rs` carries the dependency index along,

@@ -1092,3 +1092,51 @@ fn text_cuts_from_a_long_text_a_million_times_open_quickly() {
     let texts = texts_on_open(&cells.concat(), &["B1", "C1"]);
     assert_eq!(texts, ["1000000", "#VALUE!"]);
 }
+
+// The second row 1 takes the place of the first, array formula included, and leaves the cell
+// the array spilled into.
+#[test]
+fn a_spilled_cell_whose_array_was_overwritten_still_follows_its_rows() {
+    use ironcalc::base::UserModel;
+    use ironcalc::base::types::Cell;
+
+    let bytes = workbook_with_sheet(
+        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3"><c r="A3"><f t="array" ref="A3:A4">B3:B4</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row><row r="3"><c r="C3"><v>5</v></c></row></sheetData></worksheet>"#,
+    );
+    let workbook = ironcalc::import::load_from_xlsx_bytes(&bytes, "hostile", "en", "UTC").unwrap();
+    let model = ironcalc::base::Model::from_workbook(workbook, "en").unwrap();
+    let mut model = UserModel::from_model(model);
+    let cells = |model: &UserModel| -> Vec<(i32, i32, Cell)> {
+        model.get_model().workbook.worksheets[0]
+            .sheet_data
+            .iter()
+            .map(|(row, column, cell)| (row, column, cell.clone()))
+            .collect()
+    };
+    let anchor = |model: &UserModel| {
+        cells(model)
+            .into_iter()
+            .find_map(|(_, _, cell)| match cell {
+                Cell::SpillCell(spill) => Some(spill.a),
+                _ => None,
+            })
+    };
+    assert_eq!(anchor(&model), Some((3, 1)));
+    assert!(
+        !cells(&model)
+            .iter()
+            .any(|(_, _, cell)| matches!(cell, Cell::ArrayFormula(_)))
+    );
+    let start = cells(&model);
+
+    model.insert_rows(0, 1, 2).unwrap();
+    assert_eq!(anchor(&model), Some((5, 1)));
+    model.insert_columns(0, 1, 1).unwrap();
+    assert_eq!(anchor(&model), Some((5, 2)));
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(cells(&model), start);
+
+    model.delete_rows(0, 3, 1).unwrap();
+    assert_eq!(anchor(&model), None);
+}
