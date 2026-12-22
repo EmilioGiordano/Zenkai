@@ -189,9 +189,9 @@ struct CutPlan {
 impl<'a> Model<'a> {
     /// Points the formulas that read cells of `area` at `target`, where a cut moved them, and
     /// returns the cells it changed by sheet. What read cells of `target` that are overwritten
-    /// loses them. A formula that reads neither is left alone, and one
-    /// that does keeps its cell's value, style and kind. The cells already pasted in `target`
-    /// are left alone too: pasting them moved their references.
+    /// loses them. A formula that reads neither is left alone, and one that does keeps its cell's
+    /// value, style and kind. The cells already pasted in `target` are left alone too: pasting
+    /// them moved their references.
     pub(crate) fn move_formulas_reading_cut(
         &mut self,
         area: &Area,
