@@ -210,6 +210,58 @@ fn formulas_read_back_as_they_are_stay_plain() {
     }
 }
 
+// A name counts as what it points at, however its address is written.
+#[test]
+fn a_formula_that_computes_on_a_name_of_a_range_is_a_dynamic_array() {
+    let mut model = model_with_two_columns();
+    model.add_sheet("My data").unwrap();
+    for address in [
+        "Sheet1!$C$1:$C$3",
+        "Sheet1!C1:C3",
+        "Sheet1!C$1:$C3",
+        "Sheet1!$C:$C",
+        "'My data'!$C$1:$C$3",
+    ] {
+        model.new_defined_name("rates", None, address).unwrap();
+        for formula in [
+            "=SUM(rates*2)",
+            "=SUM((rates=\"x\")*1)",
+            "=MAX(rates-rates)",
+            "=SUM(ABS(rates))",
+        ] {
+            model._set("A1", formula);
+            let size = model._get_cell("A1").dynamic_range();
+            assert_eq!(size, Some((1, 1)), "{address}: {formula}");
+        }
+        model._set("A1", "=SUM(rates)");
+        assert_eq!(model._get_cell("A1").dynamic_range(), None, "{address}");
+        model.delete_defined_name("rates", None).unwrap();
+    }
+    for address in ["Sheet1!$C$1", "Sheet1!C1", "'My data'!$C$1"] {
+        model.new_defined_name("rate", None, address).unwrap();
+        for formula in ["=SUM(rate*2)", "=ABS(rate)", "=rate*2"] {
+            model._set("A1", formula);
+            let size = model._get_cell("A1").dynamic_range();
+            assert_eq!(size, None, "{address}: {formula}");
+        }
+        model.delete_defined_name("rate", None).unwrap();
+    }
+}
+
+#[test]
+fn a_formula_that_computes_on_a_spill_reference_is_a_dynamic_array() {
+    let mut model = model_with_two_columns();
+    model._set("F1", "=SEQUENCE(3)");
+    model._set("A1", "=SUM(F1#*2)");
+    model._set("A2", "=SUM(F1#)");
+    model.evaluate();
+    assert_eq!(model._get_cell("A1").dynamic_range(), Some((1, 1)));
+    assert_eq!(model._get_cell("A2").dynamic_range(), None);
+    assert_eq!(model._get_text("A1"), "12");
+    assert_eq!(model._get_text("A2"), "6");
+    assert_eq!(model._get_formula("A1"), "=SUM(F1#*2)");
+}
+
 #[test]
 fn cells_above_a_choice_that_spills_read_its_spill() {
     let mut model = model_with_two_columns();

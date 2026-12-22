@@ -9,6 +9,7 @@ use crate::{
         lift::ElementError, lookup_and_reference::array_node_to_calc_result, util::compare_values,
     },
     model::Model,
+    reference_operand::ReadArgument,
 };
 
 use super::NO_MATCH;
@@ -16,6 +17,15 @@ use super::NO_MATCH;
 impl<'a> Model<'a> {
     /// =SWITCH(expression, case1, value1, [case, value]*, [default])
     pub(crate) fn fn_switch(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.switch_reading(args, cell, Self::evaluate_node_in_context)
+    }
+
+    pub(crate) fn switch_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         let args_count = args.len();
         if args_count < 3 {
             return CalcResult::new_args_number_error(cell);
@@ -44,14 +54,14 @@ impl<'a> Model<'a> {
                 return self.switch_elements(args, cell, cases);
             }
             if compare_values(&expr, &case) == 0 {
-                return self.evaluate_node_in_context(&args[position + 1], cell);
+                return read(self, &args[position + 1], cell);
             }
             cases.push((position, case));
         }
         // None of the cases matched so we return the default
         // If there is an even number of args is the last one otherwise is #N/A
         if args_count.is_multiple_of(2) {
-            return self.evaluate_node_in_context(&args[args_count - 1], cell);
+            return read(self, &args[args_count - 1], cell);
         }
         CalcResult::new_error(Error::NA, cell, NO_MATCH.to_string())
     }

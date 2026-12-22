@@ -34,8 +34,10 @@ use crate::{
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lookup_indexes::LookupIndexes;
+use crate::name_cuts::NameCuts;
 use crate::open_budget::ResultText;
 use crate::range_totals::RangeTotals;
+use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
 
 pub const APPLICATION: &str = "IronCalc Sheets";
@@ -827,7 +829,8 @@ impl<'a> Model<'a> {
             last_lambda_id: 0,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
-            support: HashMap::new(),
+            spill_reads: SpillReads::default(),
+            name_cuts: NameCuts::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,

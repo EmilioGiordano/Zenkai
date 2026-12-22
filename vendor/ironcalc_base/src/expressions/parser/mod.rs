@@ -707,30 +707,27 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_implicit(&mut self) -> Node {
-        let next_token = self.lexer.peek_token();
-        if next_token == TokenType::At {
+        let is_intersected = self.lexer.peek_token() == TokenType::At;
+        if is_intersected {
             self.lexer.advance_token();
-            let t = self.parse_primary();
-            if let Node::ParseErrorKind { .. } = t {
-                return t;
-            }
-            return Node::ImplicitIntersection {
+        }
+        let mut node = self.parse_primary();
+        if let Node::ParseErrorKind { .. } = node {
+            return node;
+        }
+        if self.lexer.peek_token() == TokenType::Spill {
+            self.lexer.advance_token();
+            node = Node::SpillRangeOperator {
+                child: Box::new(node),
+            };
+        }
+        if is_intersected {
+            node = Node::ImplicitIntersection {
                 automatic: false,
-                child: Box::new(t),
+                child: Box::new(node),
             };
         }
-        let primary = self.parse_primary();
-        if let Node::ParseErrorKind { .. } = primary {
-            return primary;
-        }
-        let next_token = self.lexer.peek_token();
-        if next_token == TokenType::Spill {
-            self.lexer.advance_token();
-            return Node::SpillRangeOperator {
-                child: Box::new(primary),
-            };
-        }
-        primary
+        node
     }
 
     fn parse_array_row(&mut self) -> Result<Vec<ArrayNode>, Node> {

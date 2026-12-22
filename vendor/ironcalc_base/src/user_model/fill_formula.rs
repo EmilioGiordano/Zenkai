@@ -79,12 +79,19 @@ fn is_stored_unchanged_at(node: &Node, row: i32, column: i32) -> bool {
     }
 }
 
-// An array or a spill in the area is left to the text path.
-fn blocks_sharing(cell: Option<&Cell>) -> bool {
-    matches!(cell, Some(Cell::ArrayFormula(_)) | Some(Cell::SpillCell(_)))
-}
-
 impl Model<'_> {
+    // An array or a spill in the area is left to the text path. A dynamic formula that gives one
+    // value is neither.
+    fn blocks_sharing(&self, sheet: u32, cell: Option<&Cell>) -> bool {
+        match cell {
+            Some(cell @ Cell::ArrayFormula(array)) => {
+                array.kind != ArrayKind::Dynamic || self.may_spill(sheet, cell)
+            }
+            Some(Cell::SpillCell(_)) => true,
+            _ => false,
+        }
+    }
+
     // Until it is evaluated, a dynamic formula is not known to give the single value it should.
     fn is_unevaluated_array(&self, sheet: u32, (row, column): (i32, i32)) -> bool {
         self.workbook
@@ -126,13 +133,10 @@ impl Model<'_> {
             }
             _ => return None,
         };
-        let (node, static_result) = self
+        let (node, _) = self
             .parsed_formulas
             .get(sheet as usize)?
             .get(formula.index as usize)?;
-        if static_result.may_spill() {
-            return None;
-        }
         let last_row = target.row + target.height - 1;
         let last_column = target.column + target.width - 1;
         let corners = [
@@ -185,8 +189,10 @@ impl UserModel<'_> {
         }
         let worksheet = self.model.workbook.worksheet(target.sheet)?;
         let blocked = (target.row..target.row + target.height).any(|row| {
-            (target.column..target.column + target.width)
-                .any(|column| blocks_sharing(worksheet.cell(row, column)))
+            (target.column..target.column + target.width).any(|column| {
+                self.model
+                    .blocks_sharing(target.sheet, worksheet.cell(row, column))
+            })
         });
         Ok(!blocked)
     }
@@ -225,7 +231,7 @@ impl UserModel<'_> {
         for row in target.row..target.row + target.height {
             for column in target.column..target.column + target.width {
                 let old = worksheet.cell(row, column);
-                if blocks_sharing(old) {
+                if self.model.blocks_sharing(sheet, old) {
                     return Ok(None);
                 }
                 old_values.push(old.cloned());

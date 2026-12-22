@@ -74,6 +74,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - Many SUM, AVERAGE, MIN, MAX, COUNT or COUNTA formulas over the same long range read it once per recalculation instead of once per formula, so `=A2/SUM(A:A)` filled down a large sheet finishes. A running sum such as `=SUM($A$2:A2)` adds only the new row, and conditional formats that compare with a total of a long range share it too.
   ([#733](https://github.com/EmilioGiordano/Zenkai/issues/733))
+- NPV ignores the text or TRUE of a cell reached through INDEX, XLOOKUP, a name or a function that picks one, such as IF or CHOOSE, as in Excel: `=NPV(0.1,INDEX(C1:C6,1),B1:B3)` no longer gives `#VALUE!` when C1 holds a text.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
@@ -81,6 +83,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#697](https://github.com/EmilioGiordano/Zenkai/issues/697))
 - Typing a formula that works on a whole range, such as `=SUM(ABS(A1:A3))` or `=SUM(A1:A3*B1:B3)`, saves it as the dynamic array Excel saves, so it gives the same value when the file is opened again. Before, it came back with an `@` and read one cell. A formula an earlier version already saved that way has to be typed again.
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- A formula that reads a spilled range through another formula shows the new values at once when the spill appears or grows, instead of the old ones until the next full recalculation.
+  ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- When a name that pointed at one cell is changed to a range, the formulas already using it take the cell of their own row or column, or give `#VALUE!` outside of them, as in Excel. The value stays the same when the file is opened again.
+  ([#730](https://github.com/EmilioGiordano/Zenkai/issues/730))
 
 ### Window and appearance
 

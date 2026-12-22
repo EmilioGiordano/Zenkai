@@ -21,8 +21,16 @@ use crate::expressions::parser::static_analysis::add_implicit_intersection;
 // import nothing would re-insert it. An `@` in a *scalar* context (SIN, the
 // formula root, ...) is dropped, because the import re-adds it automatically.
 fn check(cases: &[(&str, &str, &str)]) {
-    let worksheets = vec!["Sheet1".to_string()];
-    let mut parser = new_parser(worksheets, vec![], HashMap::new());
+    check_with_names(&[], cases);
+}
+
+fn check_with_names(names: &[(&str, &str)], cases: &[(&str, &str, &str)]) {
+    let worksheets = vec!["Sheet1".to_string(), "My data".to_string()];
+    let names = names
+        .iter()
+        .map(|(name, formula)| (name.to_string(), None, formula.to_string()))
+        .collect();
+    let mut parser = new_parser(worksheets, names, HashMap::new());
 
     // Reference cell is Sheet1!A1
     let cell_reference = CellReferenceRC {
@@ -316,6 +324,95 @@ fn arguments_beside_an_array_argument_are_intersected() {
     ]);
 }
 
+// A name takes an `@` where the range it points at would, however its address is written.
+#[test]
+fn a_name_of_a_range_is_intersected_as_the_range() {
+    for address in [
+        "Sheet1!$A$1:$A$3",
+        "Sheet1!A1:A3",
+        "Sheet1!$A1:A$3",
+        "Sheet1!$A:$A",
+        "Sheet1!$1:$3",
+        "'My data'!$A$1:$A$3",
+        "$A$1:$A$3",
+    ] {
+        check_with_names(
+            &[("rates", address)],
+            &[
+                ("SUM(rates)", "SUM(rates)", "SUM(rates)"),
+                ("SUM(rates*2)", "SUM(@rates*2)", "SUM(rates*2)"),
+                (
+                    "SUM(-(-(rates=\"x\")))",
+                    "SUM(-(-(@rates=\"x\")))",
+                    "SUM(-(-(rates=\"x\")))",
+                ),
+                ("MAX(rates-rates)", "MAX(@rates-@rates)", "MAX(rates-rates)"),
+                (
+                    "SUMPRODUCT(rates*2)",
+                    "SUMPRODUCT(rates*2)",
+                    "SUMPRODUCT(rates*2)",
+                ),
+            ],
+        );
+    }
+    for address in [
+        "Sheet1!$A$1",
+        "Sheet1!A1",
+        "'My data'!$A$1",
+        "0.5",
+        "\"a:B1\"",
+    ] {
+        check_with_names(
+            &[("rate", address)],
+            &[
+                ("SUM(rate*2)", "SUM(rate*2)", "SUM(rate*2)"),
+                ("rate", "rate", "rate"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_spill_reference_is_intersected_as_a_range() {
+    check(&[
+        (
+            "SUM(_xlfn.ANCHORARRAY(A1)*2)",
+            "SUM(@A1#*2)",
+            "SUM(_xlfn.ANCHORARRAY(A1)*2)",
+        ),
+        (
+            "SUM(_xlfn.ANCHORARRAY(A1))",
+            "SUM(A1#)",
+            "SUM(_xlfn.ANCHORARRAY(A1))",
+        ),
+        (
+            "SUMPRODUCT(_xlfn.ANCHORARRAY(A1)*2)",
+            "SUMPRODUCT(A1#*2)",
+            "SUMPRODUCT(_xlfn.ANCHORARRAY(A1)*2)",
+        ),
+        (
+            "SUM(_xlfn.SINGLE(_xlfn.ANCHORARRAY(A1)))",
+            "SUM(@A1#)",
+            "SUM(_xlfn.SINGLE(_xlfn.ANCHORARRAY(A1)))",
+        ),
+    ]);
+}
+
+// The model keeps the text of a formula, so the `@` of a spill reference must be read back.
+#[test]
+fn an_intersected_spill_reference_is_read_back() {
+    let mut parser = new_parser(vec!["Sheet1".to_string()], vec![], HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    for formula in ["@B2#", "SUM(@B2#*2)+B2#", "@B2"] {
+        let node = parser.parse(formula, &cell_reference);
+        assert_eq!(to_english_localized_string(&node, &cell_reference), formula);
+    }
+}
+
 // The import adds none there, so dropping an explicit `@` would read the whole range.
 #[test]
 fn an_explicit_intersection_in_an_array_argument_is_kept() {
@@ -493,6 +590,34 @@ fn if_and_choose_take_one_cell_to_decide_and_give_a_whole_range() {
     ]);
 }
 
+// Excel answered for ROW(A5:A7) and for IF, IFERROR and CHOOSE over ABS; an operator is read as
+// they are.
+#[test]
+fn what_a_choice_gives_is_read_as_outside_of_the_array_argument() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(CHOOSE(1,A1:A3*2))",
+            "SUMPRODUCT(CHOOSE(1,@A1:A3*2))",
+        ),
+        (
+            "SUMPRODUCT(MAX(IF(B1>0,A1:A3*2)))",
+            "SUMPRODUCT(MAX(IF(B1>0,@A1:A3*2)))",
+        ),
+        ("SUMPRODUCT(MAX(A1:A3*2))", "SUMPRODUCT(MAX(A1:A3*2))"),
+    ]);
+}
+
+// Excel answered for ROW(B1:B9)-ROW(B1) and ROW(1:9) as the positions.
+#[test]
+fn offset_and_indirect_give_a_reference_per_position_inside_an_array_argument() {
+    for formula in [
+        "SUMPRODUCT(SUBTOTAL(103,OFFSET(B1,A1:A3-1,0)))",
+        "SUMPRODUCT(SUBTOTAL(9,INDIRECT(\"B\"&A1:A3)))",
+    ] {
+        check_shown_by_excel(&[(formula, formula)]);
+    }
+}
+
 #[test]
 fn iferror_and_ifna_take_one_cell_inside_an_array_argument() {
     check_shown_by_excel(&[
@@ -501,6 +626,11 @@ fn iferror_and_ifna_take_one_cell_inside_an_array_argument() {
             "SUMPRODUCT(IFERROR(ABS(@A1:A3),0))",
         ),
         ("SUMPRODUCT(IFNA(A1:A3,0))", "SUMPRODUCT(IFNA(@A1:A3,0))"),
+        (
+            "SUMPRODUCT(IFERROR(A1:A3*1,0))",
+            "SUMPRODUCT(IFERROR(@A1:A3*1,0))",
+        ),
+        ("SUM(IFERROR(A1:A3*1,0))", "SUM(IFERROR(@A1:A3*1,0))"),
     ]);
 }
 
@@ -666,6 +796,26 @@ fn a_table_lookup_looks_for_one_value_inside_an_array_argument() {
     )]);
 }
 
+// Excel answered for ROW(A1:A3) as the position; the range is read in the same place.
+#[test]
+fn index_takes_one_position_inside_an_array_argument() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(INDEX(A1:A9,ABS(C1:C3)))",
+            "SUMPRODUCT(INDEX(A1:A9,ABS(@C1:C3)))",
+        ),
+        (
+            "SUMPRODUCT(INDEX(ABS(A1:B9),C1:C3,D1:D3))",
+            "SUMPRODUCT(INDEX(ABS(A1:B9),@C1:C3,@D1:D3))",
+        ),
+    ]);
+    check(&[(
+        "SUMPRODUCT(INDEX(A1:A9,_xlfn.SINGLE(C1:C3)))",
+        "SUMPRODUCT(INDEX(A1:A9,@C1:C3))",
+        "SUMPRODUCT(INDEX(A1:A9,C1:C3))",
+    )]);
+}
+
 #[test]
 fn the_holidays_of_workday_and_networkdays_are_whole() {
     check_shown_by_excel(&[
@@ -674,6 +824,17 @@ fn the_holidays_of_workday_and_networkdays_are_whole() {
             "NETWORKDAYS(46000,46010,C1:C3)",
             "NETWORKDAYS(46000,46010,C1:C3)",
         ),
+    ]);
+}
+
+#[test]
+fn n_and_t_take_the_whole_range_and_one_cell_of_a_computed_one() {
+    check_shown_by_excel(&[
+        ("T(A1:A3)", "T(A1:A3)"),
+        ("N(A1:A3)", "N(A1:A3)"),
+        ("SUM(N(A1:A3))", "SUM(N(A1:A3))"),
+        ("SUM(N(A1:A3*1))", "SUM(N(@A1:A3*1))"),
+        ("SUMPRODUCT(N(A1:A3*1))", "SUMPRODUCT(N(A1:A3*1))"),
     ]);
 }
 
@@ -827,5 +988,40 @@ fn the_rows_of_a_reference_are_whole_only_in_an_array_argument() {
             "SUMPRODUCT(ROW(A1:A3)*@ROW(A1:A3))",
             "SUMPRODUCT(ROW(A1:A3)*_xlfn.SINGLE(ROW(A1:A3)))",
         ),
+        (
+            "SUM(CHOOSE(1,ROW(A5:A7)))",
+            "SUM(CHOOSE(1,@ROW(A5:A7)))",
+            "SUM(CHOOSE(1,ROW(A5:A7)))",
+        ),
     ]);
+}
+
+// Inside SUMPRODUCT Excel takes one row for a position of INDEX and for the index and the values
+// of CHOOSE, and all of them for the arguments of any other function here.
+#[test]
+fn the_rows_a_function_takes_in_an_array_argument() {
+    let array_text = |formula: &str| format!("SUMPRODUCT(LEN({formula}))");
+    for (formula, shown) in [
+        ("INDEX(B1:B9,ROW(1:3))", "INDEX(B1:B9,@ROW(1:3))"),
+        (
+            "INDEX(B1:B9,N(IF(1,ROW(1:3))))",
+            "INDEX(B1:B9,N(IF(1,@ROW(1:3))))",
+        ),
+        ("CHOOSE(ROW(1:2),10,20)", "CHOOSE(@ROW(1:2),10,20)"),
+        ("CHOOSE(1,ROW(A5:A7))", "CHOOSE(1,@ROW(A5:A7))"),
+        ("INDEX(ROW(1:3),2)", "INDEX(ROW(1:3),2)"),
+        ("MAX(ROW(A1:A3))", "MAX(ROW(A1:A3))"),
+        ("MOD(ROW(A1:A9),2)", "MOD(ROW(A1:A9),2)"),
+        ("DATE(2024,ROW(1:3),1)", "DATE(2024,ROW(1:3),1)"),
+        ("MID(E1,ROW(1:6),1)", "MID(E1,ROW(1:6),1)"),
+        (
+            "SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))",
+            "SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))",
+        ),
+        ("INDIRECT(\"A\"&ROW(1:3))", "INDIRECT(\"A\"&ROW(1:3))"),
+    ] {
+        let formula = array_text(formula);
+        let shown = array_text(shown);
+        check(&[(formula.as_str(), shown.as_str(), formula.as_str())]);
+    }
 }

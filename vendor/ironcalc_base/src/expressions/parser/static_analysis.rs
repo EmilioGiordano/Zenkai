@@ -1,7 +1,7 @@
 use crate::expressions::utils::parse_reference_a1;
 use crate::functions::Function;
 
-use super::Node;
+use super::{structured_reference::any_node, Node};
 
 #[cfg(target_arch = "wasm32")]
 use regex_lite as regex;
@@ -17,7 +17,7 @@ fn get_re() -> &'static Regex {
         .get_or_init(|| Regex::new(r":\$?[A-Z]*\$?[0-9]*$").expect("Regex is known to be valid"))
 }
 
-fn is_range_reference(s: &str) -> bool {
+pub(crate) fn is_range_reference(s: &str) -> bool {
     get_re().is_match(s)
 }
 
@@ -116,16 +116,18 @@ impl Context {
         match (self, signatures.get(index)) {
             _ if is_array_argument(kind, index) => Context::Array,
             // Deliberate Excel quirk: these take one cell of a range to decide even inside
-            // SUMPRODUCT, and what they give is a reference there.
+            // SUMPRODUCT, and give what they would outside of it.
             _ if gives_an_argument(kind) => match self {
                 _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
-                Context::Array => Context::ArrayReference,
+                Context::Array | Context::ArrayReference => Context::Reference,
                 context => context,
             },
             // Another one: `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`. MATCH takes all there.
             _ if matches!(kind, Function::Vlookup | Function::Hlookup) && index == 0 => {
                 Context::Value
             }
+            // And so do the positions of INDEX, `SUMPRODUCT(INDEX(A1:A9,ABS(@C1:C3)))`.
+            _ if matches!(kind, Function::Index) => Context::Value,
             (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
             (_, Some(Signature::Scalar)) => Context::Value,
@@ -143,12 +145,10 @@ impl Context {
         }
     }
 
-    // Whether a function gives one value here, though a range may be read whole.
+    // Whether ROW and COLUMN give one value here, though a range may be read whole. Not in
+    // `SUMPRODUCT(MAX(ROW(A1:A3)))`, where Excel reads the three rows.
     fn takes_one_result(self) -> bool {
-        matches!(
-            self,
-            Context::Value | Context::Reference | Context::ArrayReference
-        )
+        matches!(self, Context::Value | Context::Reference)
     }
 
     // Under an `@` that is written out, which already gives one value.
@@ -187,8 +187,16 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             intersect(child, context.of_kept_intersection(), names)
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
-        Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            intersect(child, context, names)
+        Node::ParenthesesKind { child } => intersect(child, context, names),
+        Node::SpillRangeOperator { child } => {
+            if context != Context::Value {
+                return intersect(child, context, names);
+            }
+            *node = Node::ImplicitIntersection {
+                automatic: true,
+                child: Box::new(node.clone()),
+            };
+            true
         }
         Node::RangeKind {
             row1,
@@ -325,6 +333,19 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
 /// Any other is a plain cell formula.
 pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
     result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Unknown)
+}
+
+/// `node` with the `@` a plain formula takes, when it has a name of a range that needs one.
+pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
+    let has_range_name = any_node(node, &|node| match node {
+        Node::DefinedNameKind((_, _, formula)) => is_range_reference(formula),
+        _ => false,
+    });
+    if !has_range_name {
+        return None;
+    }
+    let mut cut = node.clone();
+    intersect(&mut cut, Context::Value, Names::Unknown).then_some(cut)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
