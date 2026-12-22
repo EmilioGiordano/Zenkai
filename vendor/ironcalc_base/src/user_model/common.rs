@@ -17,7 +17,7 @@ use crate::{
         utils::{is_valid_column_number, is_valid_row},
     },
     incremental::Recalculation,
-    line_edit::{Axis, LineEdit},
+    line_edit::{Axis, EditedLines, LineEdit, LineLosses},
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -1220,12 +1220,20 @@ impl<'a> UserModel<'a> {
         edit: &LineEdit,
         structured: Option<Diff>,
     ) -> Result<DiffList, String> {
-        let losses = self.model.edit_lines(edit)?;
+        let losses = self.shift_lines(edit)?;
         let losses = (!losses.is_empty()).then(|| Diff::RestoreLineLosses {
             sheet: edit.sheet,
             losses: Box::new(losses),
         });
         Ok(structured.into_iter().chain(losses).collect())
+    }
+
+    // Does the edit, or does it again, and leaves pending what it asks to evaluate. What was
+    // pending already moves with its cells.
+    pub(super) fn shift_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
+        let EditedLines { losses, stale } = self.model.edit_lines(edit)?;
+        self.pending_recalculation.lines_moved(edit, stale);
+        Ok(losses)
     }
 
     // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so

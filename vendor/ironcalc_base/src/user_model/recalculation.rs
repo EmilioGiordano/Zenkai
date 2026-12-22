@@ -1,8 +1,9 @@
 use crate::{
     expressions::types::Area,
+    line_edit::LineEdit,
     types::Cell,
     user_model::{
-        history::{Diff, DiffList},
+        history::Diff,
         remove_duplicates::{changed_cells, reordered_changed_cells},
     },
 };
@@ -102,8 +103,35 @@ impl PendingRecalculation {
         }
     }
 
-    // The same cells change whether `diff_list` is applied or undone.
-    pub(crate) fn add(&mut self, diff_list: &DiffList) {
+    /// After rows or columns were edited, with the cells the edit asks to evaluate or `None` for
+    /// all of them. The results of the rules are kept by cell, so every rule goes again.
+    pub(crate) fn lines_moved(&mut self, edit: &LineEdit, stale: Option<Vec<(u32, i32, i32)>>) {
+        let Some(stale) = stale else {
+            *self = PendingRecalculation::Workbook;
+            return;
+        };
+        if let Some(cells) = self.cells_mut() {
+            cells.retain_mut(|(sheet, row, column)| {
+                if *sheet != edit.sheet {
+                    return true;
+                }
+                match edit.cell(*row, *column) {
+                    Some(landed) => {
+                        (*row, *column) = landed;
+                        true
+                    }
+                    None => false,
+                }
+            });
+            cells.extend(stale);
+        }
+        self.add_rules();
+    }
+
+    // The same cells change whether `diff_list` is applied or undone. For a list that edits
+    // rows or columns that only holds one diff at a time, each added when it is its turn: the
+    // others name cells by where they are then.
+    pub(crate) fn add(&mut self, diff_list: &[Diff]) {
         for diff in diff_list {
             match diff {
                 Diff::SetCellValue {
@@ -212,15 +240,17 @@ impl PendingRecalculation {
                 | Diff::CreateNamedStyle { .. }
                 | Diff::DeleteNamedStyle { .. }
                 | Diff::UpdateNamedStyle { .. } => {}
-                Diff::SetArrayValue { .. }
-                | Diff::InsertRows { .. }
+                // `lines_moved` is told what each of these leaves to evaluate as it is done, and
+                // undo adds the cells it puts back.
+                Diff::InsertRows { .. }
                 | Diff::DeleteRows { .. }
                 | Diff::InsertColumns { .. }
                 | Diff::DeleteColumns { .. }
                 | Diff::MoveColumns { .. }
                 | Diff::MoveRows { .. }
                 | Diff::RestoreFormulas { .. }
-                | Diff::RestoreLineLosses { .. }
+                | Diff::RestoreLineLosses { .. } => {}
+                Diff::SetArrayValue { .. }
                 | Diff::NewSheet { .. }
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }

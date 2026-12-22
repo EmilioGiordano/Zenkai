@@ -66,14 +66,24 @@ fn content_and_presentation_changes_stay_incremental() {
 
 #[test]
 fn inserted_deleted_and_moved_rows_and_columns() {
-    assert!(recalculates_everything(|m| m.insert_rows(0, 1, 1).unwrap()));
-    assert!(recalculates_everything(|m| m.delete_rows(0, 3, 1).unwrap()));
-    assert!(recalculates_everything(|m| m
+    assert!(!recalculates_everything(|m| m
+        .insert_rows(0, 1, 1)
+        .unwrap()));
+    assert!(!recalculates_everything(|m| m
+        .delete_rows(0, 3, 1)
+        .unwrap()));
+    assert!(!recalculates_everything(|m| m
         .insert_columns(0, 1, 1)
         .unwrap()));
-    assert!(recalculates_everything(|m| m
+    assert!(!recalculates_everything(|m| m
         .delete_columns(0, 3, 1)
         .unwrap()));
+    // What a spill covers is worked out again.
+    assert!(recalculates_everything(|m| {
+        m.set_user_input(0, 1, 4, "=SEQUENCE(2)").unwrap();
+        m.evaluate();
+        m.insert_rows(0, 1, 1).unwrap()
+    }));
     assert!(recalculates_everything(|m| m
         .move_rows_action(0, 1, 1, 1)
         .unwrap()));
@@ -164,10 +174,15 @@ fn conditional_formatting_rules() {
         m.add_conditional_formatting(0, "C1:C5", color_scale())
             .unwrap();
     }));
-    assert!(recalculates_everything(|m| {
+    assert!(evaluates_the_rules_only(|m| {
         m.add_conditional_formatting(0, "C1:C5", color_scale())
             .unwrap();
         m.insert_rows(0, 1, 1).unwrap();
+    }));
+    assert!(recalculates_everything(|m| {
+        m.add_conditional_formatting(0, "C1:C5", color_scale())
+            .unwrap();
+        m.delete_sheet(1).unwrap();
     }));
 }
 
@@ -281,6 +296,13 @@ fn undoing_a_structural_change() {
     model.resume_evaluation();
     model.insert_rows(0, 1, 1).unwrap();
     model.pause_evaluation();
+    model.undo().unwrap();
+    assert!(matches!(
+        model.pending_recalculation,
+        PendingRecalculation::CellsAndRules(_)
+    ));
+    model.delete_sheet(1).unwrap();
+    model.evaluate();
     model.undo().unwrap();
     assert!(matches!(
         model.pending_recalculation,

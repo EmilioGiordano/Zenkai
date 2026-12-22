@@ -1078,6 +1078,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/line_plan.rs`). Needs the patch above that moves cells as they are stored. Test:
   `every_cell_of_a_stretch_changes_alike` in the module, which compares each stretch with
   its cells one by one, also at the limits of the sheet.
+- After rows or columns are inserted or deleted, only the formulas whose value the edit can
+  change are evaluated, with what reads them: `src/line_plan.rs` tells which,
+  `DependencyIndex::shift` in `src/dependency_index.rs` carries the dependency index along,
+  and `PendingRecalculation::lines_moved` in `src/user_model/recalculation.rs` keeps what was
+  pending. A function takes part once it is listed in `line_plan::reads`; any other is
+  evaluated. An array, a spill, a circular reference or a block that moves still evaluates
+  everything. The map of evaluated cells is dropped after a full evaluation
+  (`Model::settled`), as its keys would have to move too. Needs the two patches above and the
+  incremental recalculation. Tests: `src/test/test_line_recalculation.rs`, which compares
+  any history of edits with a full evaluation, `src/test/test_recalculation_fallbacks.rs`
+  and `crates/engine/tests/incremental_recalc.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every

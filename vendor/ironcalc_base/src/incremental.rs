@@ -6,6 +6,7 @@ use crate::{
     criteria_ranges::CriteriaRanges,
     dependency_index::{CellKey, DependencyIndex},
     expressions::{parser::Node, types::CellReferenceIndex},
+    line_edit::LineEdit,
     model::{CellState, Model},
     types::Cell,
 };
@@ -119,6 +120,22 @@ impl Model<'_> {
             .iter()
             .chain(dirty)
             .any(|cell| tainted.contains(cell))
+    }
+
+    /// Whether the values of the workbook are the last evaluation's and an edit that shifts
+    /// rows or columns can carry what is known of them along. Spills are placed again, and the
+    /// result of a cycle depends on the order its cells are in.
+    pub(crate) fn can_shift_dependencies(&self, edit: &LineEdit) -> bool {
+        edit.is_shift()
+            && self.dependencies.as_ref().is_some_and(|dependencies| {
+                dependencies.spills.is_empty() && dependencies.circular.is_empty()
+            })
+    }
+
+    pub(crate) fn shift_dependencies(&mut self, edit: &LineEdit) {
+        if let Some(dependencies) = &mut self.dependencies {
+            dependencies.index.shift(edit);
+        }
     }
 
     // Only valid when nothing but the content of the `edited` cells, and which rows of

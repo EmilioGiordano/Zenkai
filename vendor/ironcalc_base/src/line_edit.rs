@@ -11,7 +11,9 @@ use bitcode::{Decode, Encode};
 use crate::auto_filter::LineMove;
 use crate::cf_types::{CfRule, Cfvo, ConditionalFormatting};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
+use crate::criteria_ranges::CriteriaRanges;
 use crate::cut_paste::cf_sqref_anchor;
+use crate::dependency_index::CellKey;
 use crate::expressions::parser::displace::{displace, CellMove, Displaced};
 use crate::expressions::parser::stringify::to_english_string;
 use crate::expressions::parser::structured_reference::TableMoves;
@@ -215,6 +217,28 @@ impl LineEdit {
         ])
     }
 
+    /// Whether the lines `first` to `last` are on the sheet and all shift alike, so that a
+    /// range over them still reads the same cells in the same places. A block that moves is
+    /// never told to.
+    pub(crate) fn keeps_together(&self, first: i32, last: i32) -> bool {
+        if first < 1 || last > self.limit() {
+            return false;
+        }
+        match self.change {
+            LineChange::Shift(LineMove::Insert { at, count }) => {
+                last < at || (first >= at && last <= self.limit() - count)
+            }
+            LineChange::Shift(LineMove::Delete { at, count }) => {
+                last < at || first >= at.saturating_add(count)
+            }
+            LineChange::Block { .. } => false,
+        }
+    }
+
+    pub(crate) fn is_shift(&self) -> bool {
+        matches!(self.change, LineChange::Shift(_))
+    }
+
     fn check_lines(&self) -> Result<(), String> {
         let last = self.limit();
         let on_sheet = |line: i32| (1..=last).contains(&line);
@@ -321,6 +345,14 @@ impl LineLosses {
             && self.columns.is_none()
             && self.rows.is_empty()
     }
+}
+
+/// What an edit left to do once it is done.
+pub(crate) struct EditedLines {
+    pub(crate) losses: LineLosses,
+    /// The cells to evaluate, with what reads them, for the workbook to hold what evaluating it
+    /// all gives. `None` when it has to be evaluated in full.
+    pub(crate) stale: Option<Vec<CellKey>>,
 }
 
 // `anchor` and `landed` are the first cell of the rule's range before and after the edit.
@@ -534,7 +566,7 @@ impl Worksheet {
 impl<'a> Model<'a> {
     /// Moves the cells of the sheet, what sizes and styles its lines, its conditional
     /// formats, and every reference to it. An edit that is refused changes nothing.
-    pub(crate) fn edit_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
+    pub(crate) fn edit_lines(&mut self, edit: &LineEdit) -> Result<EditedLines, String> {
         let table_moves = self.table_moves.take();
         edit.check_lines()?;
         // A sheet that does not exist is refused before a formula is read.
@@ -613,22 +645,33 @@ impl<'a> Model<'a> {
             losses.rules = Some(rules);
         }
 
+        let mut stale = plan.stale;
         if let Some(table_moves) = &table_moves {
-            self.move_parser_tables(table_moves);
+            let reparsed = self.move_parser_tables(table_moves);
+            if let (Some(stale), false) = (&mut stale, reparsed.is_empty()) {
+                stale.extend(self.cells_with_formulas(&reparsed));
+            }
         }
-        Ok(losses)
+        // Values and totals are kept by the place of the cells they were read from.
+        self.criteria_ranges = CriteriaRanges::new();
+        if stale.is_some() {
+            self.shift_dependencies(edit);
+        } else {
+            self.dependencies = None;
+        }
+        Ok(EditedLines { losses, stale })
     }
 
     // Points the parser at the ranges the edit carried the tables to, parsing again the
-    // formulas that name them. The edit evaluates the workbook afterwards.
-    fn move_parser_tables(&mut self, table_moves: &TableMoves) {
+    // formulas that name them, which it returns.
+    fn move_parser_tables(&mut self, table_moves: &TableMoves) -> Vec<(u32, Vec<i32>)> {
         let mut tables = self.parser.tables().clone();
         for table in tables.values_mut() {
             if let Some(reference) = table_moves.reference(&table.name) {
                 table.reference = reference.clone();
             }
         }
-        self.set_parser_tables(tables);
+        self.set_parser_tables(tables)
     }
 
     /// Puts back what the opposite of `edit_lines` did not, once it is done.

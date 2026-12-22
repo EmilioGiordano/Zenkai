@@ -136,6 +136,7 @@ mod test_issue_483;
 mod test_language;
 mod test_language_switch;
 mod test_line_edits;
+mod test_line_recalculation;
 mod test_ln;
 mod test_locale;
 mod test_locale_names;

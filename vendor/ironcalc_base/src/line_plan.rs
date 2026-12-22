@@ -1,5 +1,5 @@
 //! What inserting, deleting or moving rows or columns does to every formula, worked out before
-//! the first cell is written.
+//! the first cell is written: the formulas to store, and the cells whose value may differ.
 //!
 //! A formula stores its relative references as distances, so cells holding the same formula
 //! change alike wherever none of their references crosses the edit. Such a stretch of cells is
@@ -9,14 +9,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::constants::{LAST_COLUMN, LAST_ROW};
+use crate::dependency_index::{precedent_rects, CellKey};
 use crate::expressions::parser::displace::{displace, CellMove, Displaced};
 use crate::expressions::parser::static_analysis::{run_static_analysis_on_node, StaticResult};
 use crate::expressions::parser::stringify::to_rc_format;
 use crate::expressions::parser::structured_reference::{any_node, TableMoves};
 use crate::expressions::parser::Node;
+use crate::functions::Function;
 use crate::line_edit::{Axis, LineEdit, LostFormula};
 use crate::model::Model;
-use crate::types::Cell;
+use crate::types::{Cell, FormulaValue};
 
 // The formulas an edit changes in one sheet.
 #[derive(Default)]
@@ -31,6 +33,9 @@ pub(crate) struct EditPlan {
     pub(crate) sheets: Vec<FormulaPlan>,
     // The formulas the opposite edit would not give back.
     pub(crate) lost: Vec<LostFormula>,
+    /// The formula cells, where they land, whose value the edit alone may change. What reads
+    /// them is not among them. `None` when every formula has to be evaluated.
+    pub(crate) stale: Option<Vec<CellKey>>,
 }
 
 // Cells from (row, column) to (row, column), both included.
@@ -54,9 +59,16 @@ enum Change {
 }
 
 #[derive(Clone, Copy)]
+struct Outcome {
+    change: Change,
+    // Whether the formula gives the same value where it lands.
+    steady: bool,
+}
+
+#[derive(Clone, Copy)]
 enum Alike {
     No,
-    Yes(Change),
+    Yes(Outcome),
 }
 
 // The stretches kept for a formula, the last ones worked out. Cells come row by row, so an edit
@@ -112,7 +124,7 @@ impl SheetPlanner<'_> {
         node: &Node,
         from: (i32, i32),
         to: (i32, i32),
-    ) -> Result<Change, String> {
+    ) -> Result<Outcome, String> {
         match self.seen[formula] {
             Seen::Never => self.seen[formula] = Seen::Once,
             Seen::Once => {
@@ -129,7 +141,11 @@ impl SheetPlanner<'_> {
             }
         }
         let displaced = self.displaced(node, from, to);
-        self.store(displaced)
+        let steady = self.is_steady(node, from, from);
+        Ok(Outcome {
+            change: self.store(displaced)?,
+            steady,
+        })
     }
 
     // What becomes of the formula in the stretch that holds `at`.
@@ -170,8 +186,27 @@ impl SheetPlanner<'_> {
         if first != last {
             return Ok(Some((stretch, Alike::No)));
         }
+        let steady = self.is_steady(node, stretch.first, stretch.last);
         let change = self.store(first)?;
-        Ok(Some((stretch, Alike::Yes(change))))
+        Ok(Some((stretch, Alike::Yes(Outcome { change, steady }))))
+    }
+
+    // Whether the formula gives the same value after the edit in every cell from `first` to
+    // `last`, provided the cells it reads keep theirs.
+    fn is_steady(&self, node: &Node, first: (i32, i32), last: (i32, i32)) -> bool {
+        if !ignores_position(node) {
+            return false;
+        }
+        let key = |(row, column): (i32, i32)| (self.sheet, row, column);
+        precedent_rects(node, key(first), key(last)).is_some_and(|rects| {
+            rects.iter().all(|&(sheet, row1, column1, row2, column2)| {
+                sheet != self.edit.sheet
+                    || match self.edit.axis {
+                        Axis::Row => self.edit.keeps_together(row1, row2),
+                        Axis::Column => self.edit.keeps_together(column1, column2),
+                    }
+            })
+        })
     }
 
     fn store(&mut self, displaced: Displaced) -> Result<Change, String> {
@@ -288,6 +323,172 @@ fn stretch_of(edit: &LineEdit, node: &Node, at: (i32, i32)) -> Option<Stretch> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Reads {
+    Values,
+    // Takes a range whole, whatever cell the formula is in.
+    Ranges,
+}
+
+// What a function does with its arguments, for those known to depend on nothing else: not on
+// the cell the formula is in, nor on where the cells it reads are. The rest, and any added
+// later, count as depending on both, which only makes their formulas be evaluated.
+// SUMIF and the rest of its family are left out: they read past the ranges they are given,
+// and evaluating them again keeps their totals for the next edit.
+fn reads(kind: &Function) -> Option<Reads> {
+    match kind {
+        Function::Abs
+        | Function::Ceiling
+        | Function::Concatenate
+        | Function::Date
+        | Function::Datevalue
+        | Function::Day
+        | Function::Days
+        | Function::Edate
+        | Function::Eomonth
+        | Function::Exact
+        | Function::Exp
+        | Function::False
+        | Function::Find
+        | Function::Floor
+        | Function::Hour
+        | Function::If
+        | Function::Iferror
+        | Function::Ifna
+        | Function::Ifs
+        | Function::Int
+        | Function::Isblank
+        | Function::Iserr
+        | Function::Iserror
+        | Function::Isna
+        | Function::Isnumber
+        | Function::Istext
+        | Function::Left
+        | Function::Len
+        | Function::Ln
+        | Function::Log
+        | Function::Log10
+        | Function::Lower
+        | Function::Mid
+        | Function::Minute
+        | Function::Mod
+        | Function::Month
+        | Function::Not
+        | Function::Pi
+        | Function::Power
+        | Function::Proper
+        | Function::Quotient
+        | Function::Replace
+        | Function::Rept
+        | Function::Right
+        | Function::Round
+        | Function::Rounddown
+        | Function::Roundup
+        | Function::Search
+        | Function::Second
+        | Function::Sign
+        | Function::Sqrt
+        | Function::Substitute
+        | Function::Switch
+        | Function::Text
+        | Function::Time
+        | Function::Trim
+        | Function::True
+        | Function::Trunc
+        | Function::Upper
+        | Function::Value
+        | Function::Weekday
+        | Function::Weeknum
+        | Function::Year => Some(Reads::Values),
+        Function::And
+        | Function::Average
+        | Function::Concat
+        | Function::Count
+        | Function::Counta
+        | Function::Countblank
+        | Function::Hlookup
+        | Function::Index
+        | Function::Large
+        | Function::Lookup
+        | Function::Match
+        | Function::Max
+        | Function::Median
+        | Function::Min
+        | Function::Or
+        | Function::Product
+        | Function::Small
+        | Function::Subtotal
+        | Function::Sum
+        | Function::Sumproduct
+        | Function::Textjoin
+        | Function::Vlookup
+        | Function::Xlookup => Some(Reads::Ranges),
+        _ => None,
+    }
+}
+
+// Whether the formula gives the same value wherever it is, as long as what it reads holds the
+// same. A range outside a function that takes it whole is read at the row or column of the cell.
+fn ignores_position(node: &Node) -> bool {
+    let mut pending = vec![(node, Reads::Values)];
+    while let Some((node, taken)) = pending.pop() {
+        match node {
+            Node::ReferenceKind { .. }
+            | Node::BooleanKind(_)
+            | Node::NumberKind(_)
+            | Node::StringKind(_)
+            | Node::EmptyArgKind => {}
+            Node::RangeKind { .. } => {
+                if taken == Reads::Values {
+                    return false;
+                }
+            }
+            Node::OpConcatenateKind { left, right }
+            | Node::OpSumKind { left, right, .. }
+            | Node::OpProductKind { left, right, .. }
+            | Node::OpPowerKind { left, right }
+            | Node::CompareKind { left, right, .. } => {
+                pending.push((left, Reads::Values));
+                pending.push((right, Reads::Values));
+            }
+            Node::UnaryKind { right, .. } => pending.push((right, Reads::Values)),
+            Node::ParenthesesKind { child } => pending.push((child, taken)),
+            Node::FunctionKind { kind, args } => {
+                let Some(reads) = reads(kind) else {
+                    return false;
+                };
+                pending.extend(args.iter().map(|arg| (arg, reads)));
+            }
+            Node::OpRangeKind { .. }
+            | Node::NamedFunctionKind { .. }
+            | Node::LambdaDefKind { .. }
+            | Node::LambdaCallKind { .. }
+            | Node::ImplicitIntersection { .. }
+            | Node::SpillRangeOperator { .. }
+            | Node::ArrayKind(_)
+            | Node::DefinedNameKind(_)
+            | Node::TableNameKind(_)
+            | Node::NamedVariableKind { .. }
+            | Node::WrongReferenceKind { .. }
+            | Node::WrongRangeKind { .. }
+            | Node::ErrorKind(_)
+            | Node::ParseErrorKind { .. } => return false,
+        }
+    }
+    true
+}
+
+// An error says which cell it comes from, so the text of one that moved is out of date.
+fn holds_settled_value(cell: &Cell) -> bool {
+    !matches!(
+        cell,
+        Cell::CellFormula {
+            v: FormulaValue::Unevaluated | FormulaValue::Error(_),
+            ..
+        }
+    )
+}
+
 impl Model<'_> {
     pub(crate) fn plan_line_edit(
         &self,
@@ -296,6 +497,8 @@ impl Model<'_> {
     ) -> Result<EditPlan, String> {
         let mut sheets = Vec::with_capacity(self.workbook.worksheets.len());
         let mut lost = Vec::new();
+        let mut stale = self.can_shift_dependencies(edit).then(Vec::new);
+        let mut evaluated = 0usize;
         for (sheet, (worksheet, parsed)) in
             (0u32..).zip(self.workbook.worksheets.iter().zip(&self.parsed_formulas))
         {
@@ -322,6 +525,7 @@ impl Model<'_> {
                         return Err(edit.array_error());
                     }
                     planner.plan.has_arrays = true;
+                    stale = None;
                 }
                 let Some((index, (node, _))) = usize::try_from(formula)
                     .ok()
@@ -337,7 +541,7 @@ impl Model<'_> {
                 if let Change::To {
                     formula: stored,
                     lossy,
-                } = outcome
+                } = outcome.change
                 {
                     planner.plan.changed.push((row, column, stored));
                     if lossy {
@@ -349,11 +553,38 @@ impl Model<'_> {
                         });
                     }
                 }
+                if cell.is_cached_value() {
+                    continue;
+                }
+                evaluated += 1;
+                if let Some(stale) = &mut stale {
+                    if !outcome.steady || !holds_settled_value(cell) {
+                        stale.push((sheet, to.0, to.1));
+                    }
+                }
             }
             sheets.push(planner.plan);
         }
-        Ok(EditPlan { sheets, lost })
+        Ok(EditPlan {
+            sheets,
+            lost,
+            stale: stale.filter(|stale| is_worth_following(stale.len(), evaluated)),
+        })
     }
+}
+
+// Finding what reads a formula in the index costs more than evaluating it in order, so when
+// many have to be followed everything is evaluated. In a small workbook either is instant.
+const ALWAYS_FOLLOWED: usize = 1024;
+const FOLLOWED_SHARE: usize = 4;
+
+fn is_worth_following(stale: usize, evaluated: usize) -> bool {
+    stale <= ALWAYS_FOLLOWED.max(evaluated / FOLLOWED_SHARE)
+}
+
+#[cfg(test)]
+pub(crate) fn is_known_to_ignore_position(kind: &Function) -> bool {
+    reads(kind).is_some()
 }
 
 #[cfg(test)]
@@ -431,6 +662,19 @@ mod tests {
             .clamp(first, last)
     }
 
+    #[test]
+    fn many_formulas_to_follow_evaluate_the_workbook_instead() {
+        assert!(is_worth_following(ALWAYS_FOLLOWED, ALWAYS_FOLLOWED));
+        assert!(!is_worth_following(
+            ALWAYS_FOLLOWED + 1,
+            ALWAYS_FOLLOWED + 1
+        ));
+        let evaluated = 10 * FOLLOWED_SHARE * ALWAYS_FOLLOWED;
+        let share = evaluated / FOLLOWED_SHARE;
+        assert!(is_worth_following(share, evaluated));
+        assert!(!is_worth_following(share + 1, evaluated));
+    }
+
     // What is worked out for a stretch is what each of its cells gets on its own.
     #[test]
     fn every_cell_of_a_stretch_changes_alike() {
@@ -443,7 +687,7 @@ mod tests {
             get_default_language(),
         );
         let mut random = Random(0x9E37_79B9_7F4A_7C15);
-        let (mut alike, mut apart, mut changed) = (0, 0, 0);
+        let (mut alike, mut apart, mut steady, mut changed) = (0, 0, 0, 0);
         for round in 0..60_000 {
             let edit = random.edit();
             let sheet = random.below(2) as u32;
@@ -477,7 +721,8 @@ mod tests {
                 continue;
             };
             alike += 1;
-            changed += i32::from(matches!(outcome, Change::To { .. }));
+            steady += i32::from(outcome.steady);
+            changed += i32::from(matches!(outcome.change, Change::To { .. }));
             for _ in 0..4 {
                 let from = (
                     near(&mut random, stretch.first.0, stretch.last.0),
@@ -485,7 +730,7 @@ mod tests {
                 );
                 let to = planner.landing(from).unwrap();
                 let context = format!("round {round}: {text} at {at:?}, read from {from:?}");
-                match (planner.displaced(&node, from, to), outcome) {
+                match (planner.displaced(&node, from, to), outcome.change) {
                     (Displaced::Same, Change::Same) => {}
                     (Displaced::Changed { node, lossy }, Change::To { lossy: known, .. }) => {
                         assert!(planner.plan.added[0].1 == node, "{context}");
@@ -493,14 +738,18 @@ mod tests {
                     }
                     _ => panic!("{context}"),
                 }
+                assert!(
+                    !outcome.steady || planner.is_steady(&node, from, from),
+                    "{context}"
+                );
             }
         }
         use std::io::Write;
         writeln!(
             std::io::stderr(),
-            "{alike} alike, {apart} apart, {changed} changed"
+            "{alike} alike, {apart} apart, {steady} steady, {changed} changed"
         )
         .unwrap();
-        assert!(alike > 30_000 && changed > 10_000);
+        assert!(alike > 30_000 && steady > 3_000 && changed > 10_000);
     }
 }
