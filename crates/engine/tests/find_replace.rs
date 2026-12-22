@@ -169,7 +169,6 @@ fn a_replacement_that_changes_the_time_skips_the_cell() {
     }
 }
 
-// Excel leaves 31/02/2026 as text; Zenkai never turns a date into text.
 // Excel clears the cell and keeps its format, whatever the number was formatted as.
 #[test]
 fn a_date_or_a_time_whose_whole_text_goes_is_cleared() {
@@ -189,6 +188,7 @@ fn a_date_or_a_time_whose_whole_text_goes_is_cleared() {
     }
 }
 
+// Excel leaves 31/02/2026 as text; Zenkai never turns a date into text.
 #[test]
 fn a_date_never_becomes_text() {
     let mut book = numbers(&[(46_053.0, "dd/mm/yyyy"), (46_053.5, "dd/mm/yyyy")]);
