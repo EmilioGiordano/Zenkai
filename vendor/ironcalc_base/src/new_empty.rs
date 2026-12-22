@@ -18,6 +18,7 @@ use crate::{
             structured_reference::forget_structured_references,
             Node, Parser,
         },
+        token::Error,
         types::CellReferenceRC,
     },
     language::{get_default_language, get_language},
@@ -179,6 +180,9 @@ impl<'a> Model<'a> {
                     Node::LambdaDefKind { parameters, body } => {
                         ParsedDefinedName::LambdaDefinition(parameters, *body)
                     }
+                    Node::WrongReferenceKind { .. }
+                    | Node::WrongRangeKind { .. }
+                    | Node::ErrorKind(Error::REF) => ParsedDefinedName::MissingReference,
                     _ => ParsedDefinedName::InvalidDefinedNameFormula,
                 }
             };
@@ -282,8 +286,9 @@ impl<'a> Model<'a> {
             .collect()
     }
 
-    // Takes the worksheet with the id and name it has, and `names` in their places. The name is only checked to be free: one
-    // read from a file may be longer than a new sheet's can be.
+    // Takes the worksheet with the id and name it has, and puts `names` in their places. The
+    // sheet's name is only checked to be free: one read from a file may be longer than a new
+    // sheet's can be.
     pub(crate) fn insert_worksheet(
         &mut self,
         sheet_index: u32,

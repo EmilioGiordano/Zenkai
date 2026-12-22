@@ -122,6 +122,8 @@ pub(crate) enum ParsedDefinedName {
     RangeReference(Range),
     /// `=LAMBDA(params..., body)`
     LambdaDefinition(Vec<NamedVariable>, Node),
+    /// A reference to a sheet the workbook lacks, or `=#REF!`
+    MissingReference,
     /// `=SomethingElse`
     InvalidDefinedNameFormula,
 }
@@ -790,6 +792,11 @@ impl<'a> Model<'a> {
                             self.lambdas.insert(lambda_id, (param_names, body));
                             CalcResult::Lambda(lambda_id)
                         }
+                        ParsedDefinedName::MissingReference => CalcResult::new_error(
+                            Error::REF,
+                            cell,
+                            format!("Defined name \"{name}\" refers to nothing."),
+                        ),
                         ParsedDefinedName::InvalidDefinedNameFormula => CalcResult::new_error(
                             Error::NAME,
                             cell,

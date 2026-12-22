@@ -103,9 +103,10 @@ fn delete_sheet() {
 
     model.delete_sheet(0).unwrap();
 
+    // The name stays and its sheet is gone, which Excel shows as a reference error.
     assert_eq!(
         model.get_formatted_cell_value(0, 2, 1),
-        Ok("#NAME?".to_string())
+        Ok("#REF!".to_string())
     );
 
     assert_eq!(
