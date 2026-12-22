@@ -97,6 +97,10 @@ impl<'a> RowCriteria<'a> {
         criteria
     }
 
+    pub(crate) fn pass_every_row(&self) -> bool {
+        self.non_blank.is_empty() && self.allowing_blank.is_empty() && self.kept_rows.is_empty()
+    }
+
     pub(crate) fn tester<'m>(
         &'a self,
         model: &'a Model<'m>,

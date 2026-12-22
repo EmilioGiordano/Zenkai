@@ -319,23 +319,20 @@ impl Workbook {
         }
         let ws = worksheet(self.model.get_model(), sheet)?;
         let hidden = ws.hidden_rows();
-        let tests = RowCriteria::of(&filter, CriteriaRead::All);
-        let mut tester = tests.tester(self.model.get_model(), &ws.sheet_data);
+        let failing = self.failing_rows(ws, &filter, cancel)?;
         let data_rows = filter.data_rows();
         let mut hidden = slice_in(&hidden, data_rows.clone()).iter().peekable();
         let mut filtered = slice_in(&filter.filtered_rows, data_rows.clone())
             .iter()
             .peekable();
+        let mut failing_next = failing.iter().peekable();
         let mut changes = Vec::new();
-        let mut filtered_rows = Vec::new();
+        let mut filtered_rows = Vec::with_capacity(failing.len());
         for row in data_rows {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(EngineError::Cancelled);
-            }
             let hidden_now = hidden.next_if_eq(&&row).is_some();
             let by_filter = filtered.next_if_eq(&&row).is_some();
             let by_hand = hidden_now && !by_filter;
-            let fails = !tester.passes(row);
+            let fails = failing_next.next_if_eq(&&row).is_some();
             if fails && !by_hand {
                 filtered_rows.push(row);
             }
@@ -345,6 +342,34 @@ impl Workbook {
         }
         filter.filtered_rows = filtered_rows;
         Ok(Refiltered { filter, changes })
+    }
+
+    // The data rows `filter`'s criteria reject, in order.
+    fn failing_rows(
+        &self,
+        ws: &Worksheet,
+        filter: &AutoFilter,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<i32>, EngineError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
+        let criteria = RowCriteria::of(filter, CriteriaRead::All);
+        if criteria.pass_every_row() {
+            return Ok(Vec::new());
+        }
+        let model = self.model.get_model();
+        let mut tester = criteria.tester(model, &ws.sheet_data);
+        let mut failing = Vec::new();
+        for row in filter.data_rows() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(EngineError::Cancelled);
+            }
+            if !tester.passes(row) {
+                failing.push(row);
+            }
+        }
+        Ok(failing)
     }
 
     fn skipped_span(
