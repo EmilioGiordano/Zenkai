@@ -664,16 +664,12 @@ impl<'a> Model<'a> {
         if args.len() > 3 || args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let target = self.evaluate_node_in_context(&args[0], cell);
+        let target = self.evaluate_lookup_value(&args[0], cell);
         if target.is_error() {
             return target;
         }
         // LOOKUP always assumes the values being searched are in ascending order.
-        let not_found = CalcResult::Error {
-            error: Error::NA,
-            origin: cell,
-            message: "Not found".to_string(),
-        };
+        let not_found = || CalcResult::new_error(Error::NA, cell, "Not found".to_string());
 
         if args.len() == 3 {
             // Vector form: search the lookup vector, return from the result
@@ -683,16 +679,24 @@ impl<'a> Model<'a> {
                 Ok(values) => values,
                 Err(error) => return error,
             };
-            let l = match lookup_index(&target, &lookup_vector, true) {
-                Some(l) => l,
-                None => return not_found,
-            };
-            let result = self.evaluate_node_in_context(&args[2], cell);
-            let result_vector = match self.as_vector(&result, cell) {
-                Ok(values) => values,
-                Err(error) => return error,
-            };
-            return result_vector.into_iter().nth(l).unwrap_or(not_found);
+            let mut result_vector = None;
+            return self.per_criteria(vec![target], cell, |model, targets, _| {
+                if targets[0].is_error() {
+                    return targets[0].clone();
+                }
+                let Some(position) = lookup_index(&targets[0], &lookup_vector, true) else {
+                    return not_found();
+                };
+                if result_vector.is_none() {
+                    let result = model.evaluate_node_in_context(&args[2], cell);
+                    result_vector = Some(model.as_vector(&result, cell));
+                }
+                match &result_vector {
+                    Some(Ok(values)) => values.get(position).cloned().unwrap_or_else(not_found),
+                    Some(Err(error)) => error.clone(),
+                    None => not_found(),
+                }
+            });
         }
 
         // Array form (also covers a plain vector, where the first and last
@@ -710,21 +714,25 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        if table.columns() > table.rows() {
-            // Search the first row, return from the last row.
-            let search_vector = table.first_row(self, cell);
-            match lookup_index(&target, &search_vector, true) {
-                Some(column) => table.get(self, table.rows() - 1, column as i32, cell),
-                None => not_found,
-            }
+        // Search the first row and return from the last row, or the same with columns.
+        let lines = if table.columns() > table.rows() {
+            Lines::Columns
         } else {
-            // Search the first column, return from the last column.
-            let search_vector = table.first_column(self, cell);
-            match lookup_index(&target, &search_vector, true) {
-                Some(row) => table.get(self, row as i32, table.columns() - 1, cell),
-                None => not_found,
+            Lines::Rows
+        };
+        let mut vector = None;
+        self.per_criteria(vec![target], cell, |model, targets, _| {
+            if targets[0].is_error() {
+                return targets[0].clone();
             }
-        }
+            match table.find(model, &targets[0], true, lines, &mut vector, cell) {
+                Some(found) => match lines {
+                    Lines::Rows => table.get(model, found as i32, table.columns() - 1, cell),
+                    Lines::Columns => table.get(model, table.rows() - 1, found as i32, cell),
+                },
+                None => not_found(),
+            }
+        })
     }
 
     // ROW([reference])

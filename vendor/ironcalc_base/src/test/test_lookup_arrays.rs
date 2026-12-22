@@ -55,3 +55,15 @@ fn vlookup_and_hlookup_look_for_every_element() {
         ("HLOOKUP(10,E1:F4,3,FALSE)", "30"),
     ]);
 }
+
+#[test]
+fn lookup_looks_for_every_element() {
+    check(&[
+        ("LOOKUP({1,3,0},E1:E4,F1:F4)", "{10,20,#N/A}"),
+        ("LOOKUP({1;9},E1:F4)", "{10;40}"),
+        ("LOOKUP(E1:E2,E1:E4,C1:C4)", "{\"box\";\"abc\"}"),
+        ("LOOKUP({1,#REF!},E1:E4,F1:F4)", "{10,#REF!}"),
+        ("LOOKUP({1,3},{1,3,5;\"a\",\"b\",\"c\"})", "{\"a\",\"b\"}"),
+        ("LOOKUP(4,E1:E4,F1:F4)", "30"),
+    ]);
+}
