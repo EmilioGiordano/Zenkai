@@ -1326,13 +1326,16 @@ impl<'a> Model<'a> {
             origin: cell,
             message: "Invalid date".to_string(),
         };
-        // Day of the anniversary in `year`, clamped to the month length, as a serial.
-        let anniversary = |year: i32| {
-            ymd_to_excel_serial(
-                year,
-                start_month,
-                start_day.min(excel_days_in_month(year, start_month)),
-            )
+        // Deliberate: when the start day has not come yet, Excel counts the days left in the
+        // month before the end date, which is negative when that month lacks the start day.
+        let days_past_whole_months = || {
+            if end_day < start_day {
+                let previous_month = if end_month == 1 { 12 } else { end_month - 1 };
+                excel_days_in_month(end_year, previous_month) as i64 - start_day as i64
+                    + end_day as i64
+            } else {
+                (end_day - start_day) as i64
+            }
         };
 
         let result = match unit.as_str() {
@@ -1347,25 +1350,27 @@ impl<'a> Model<'a> {
             "D" => (end_serial - start_serial) as f64,
             "YM" => (whole_months() % 12).abs() as f64,
             "YD" => {
-                let Some(mut start_adjusted) = anniversary(end_year) else {
+                let months = (whole_months() % 12) as i64;
+                let Some((year, month, _)) =
+                    add_months_to_ymd((start_year, start_month, 1), months)
+                else {
                     return invalid_date();
                 };
-                if start_adjusted > end_serial {
-                    start_adjusted = match anniversary(end_year - 1) {
-                        Some(serial) => serial,
-                        None => return invalid_date(),
-                    };
-                }
-                (end_serial - start_adjusted) as f64
+                let (Some(from), Some(to)) = (
+                    ymd_to_excel_serial(start_year, start_month, 1),
+                    ymd_to_excel_serial(year, month, 1),
+                ) else {
+                    return invalid_date();
+                };
+                // Deliberate: Excel gives 29 days to the February after the start year whenever
+                // that year is a multiple of 4, 2100 included.
+                let extra_leap_day = year > start_year
+                    && month > 2
+                    && year % 4 == 0
+                    && excel_days_in_month(year, 2) == 28;
+                (to - from + days_past_whole_months() + i64::from(extra_leap_day)) as f64
             }
-            // Deliberate: when the start day has not come yet, Excel counts the days left in the
-            // month before the end date, which is negative when that month lacks the start day.
-            "MD" if end_day < start_day => {
-                let previous_month = if end_month == 1 { 12 } else { end_month - 1 };
-                excel_days_in_month(end_year, previous_month) as f64 - start_day as f64
-                    + end_day as f64
-            }
-            "MD" => (end_day - start_day) as f64,
+            "MD" => days_past_whole_months() as f64,
             _ => {
                 return CalcResult::Error {
                     error: Error::VALUE,
