@@ -153,6 +153,22 @@ pub(crate) fn excel_serial_to_ymd(serial: i64) -> Option<(i32, u32, u32)> {
     Some((date.year(), date.month(), date.day()))
 }
 
+/// Splits a serial into its day and the units of time since that day's midnight, both negative
+/// for a negative serial. Excel rounds to the nearest unit first, so a time that rounds to
+/// midnight belongs to the next day; 31 December 9999 has none and keeps its last unit.
+pub fn split_serial(value: f64, units_per_second: i64, date_system: DateSystem) -> (i64, i64) {
+    let units_per_day = 86_400 * units_per_second;
+    let day = value.trunc() as i64;
+    let units = (value.fract() * units_per_day as f64).round() as i64;
+    if units.abs() < units_per_day {
+        (day, units)
+    } else if value.trunc() == *date_system.serial_range().end() {
+        (day, units_per_day - 1)
+    } else {
+        (day.saturating_add(units.signum()), 0)
+    }
+}
+
 // Excel names the weekday by the serial alone, so it calls 1900-01-01 (serial 1) a Sunday:
 // the fictitious 29 February 1900 shifts every earlier weekday by one.
 pub(crate) fn excel_serial_weekday(serial: i64) -> Option<Weekday> {

@@ -1,7 +1,7 @@
 use crate::{locale::Locale, number_format::to_precision, types::DateSystem};
 
 use super::{
-    dates::{date_to_serial_number, excel_serial_to_ymd, excel_serial_weekday},
+    dates::{date_to_serial_number, excel_serial_to_ymd, excel_serial_weekday, split_serial},
     parser::{ParsePart, Parser, TextToken},
 };
 
@@ -52,6 +52,26 @@ fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str)
         }
     }
     false
+}
+
+fn is_time_token(token: &TextToken) -> bool {
+    matches!(
+        token,
+        TextToken::Hour
+            | TextToken::HourPadded
+            | TextToken::Minute
+            | TextToken::MinutePadded
+            | TextToken::Second
+            | TextToken::SecondPadded
+            | TextToken::SubSecond(_)
+            | TextToken::ElapsedHour
+            | TextToken::ElapsedHourPadded
+            | TextToken::ElapsedMinute
+            | TextToken::ElapsedMinutePadded
+            | TextToken::ElapsedSecond
+            | TextToken::ElapsedSecondPadded
+            | TextToken::AMPM
+    )
 }
 
 pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Formatted {
@@ -182,54 +202,22 @@ pub fn format_number_with_date_system(
                 "".to_string()
             };
             let tokens = &p.tokens;
-            let (
-                serial,
-                hours,
-                minutes,
-                seconds,
-                sub_seconds,
-                elapsed_hours,
-                elapsed_minutes,
-                elapsed_seconds,
-            ) = if p.sub_second_digits > 0 {
-                let scale = 10_i64.pow(p.sub_second_digits as u32);
-                let ticks_per_day = 86_400 * scale;
-                let whole_days = value.trunc() as i64;
-                let fract_ticks = (value.fract() * ticks_per_day as f64).round() as i64;
-                let serial = whole_days.saturating_add(fract_ticks.div_euclid(ticks_per_day));
-                let day_ticks = fract_ticks.rem_euclid(ticks_per_day);
-                let day_seconds = day_ticks / scale;
-                let sub_seconds = day_ticks % scale;
-                let hours = day_seconds / 3600;
-                let minutes = (day_seconds % 3600) / 60;
-                let seconds = day_seconds % 60;
-                let total_seconds = serial.saturating_mul(86_400).saturating_add(day_seconds);
-                (
-                    serial,
-                    hours,
-                    minutes,
-                    seconds,
-                    sub_seconds,
-                    total_seconds / 3600,
-                    total_seconds / 60,
-                    total_seconds,
-                )
+            let units_per_second = 10_i64.pow(p.sub_second_digits as u32);
+            let (day, day_units) = split_serial(value, units_per_second, date_system);
+            let day_seconds = day_units.div_euclid(units_per_second);
+            let sub_seconds = day_units.rem_euclid(units_per_second);
+            let hours = day_seconds.div_euclid(3600);
+            let minutes = day_seconds.rem_euclid(3600) / 60;
+            let seconds = day_seconds.rem_euclid(60);
+            let elapsed_seconds = day.saturating_mul(86_400).saturating_add(day_seconds);
+            let elapsed_minutes = elapsed_seconds.div_euclid(60);
+            let elapsed_hours = elapsed_seconds.div_euclid(3600);
+            // A negative serial has no date, however close to zero it is. A format without a
+            // time keeps the day the serial starts with.
+            let serial = if value < 0.0 || !tokens.iter().any(is_time_token) {
+                value.floor() as i64
             } else {
-                let time_fract = value.fract();
-                let hours = (time_fract * 24.0).floor();
-                let minutes = ((time_fract * 24.0 - hours) * 60.0).floor();
-                let seconds = ((((time_fract * 24.0 - hours) * 60.0) - minutes) * 60.0).round();
-                let serial = value.floor() as i64;
-                (
-                    serial,
-                    hours as i64,
-                    minutes as i64,
-                    seconds as i64,
-                    0,
-                    (value * 24.0).floor() as i32 as i64,
-                    (value * 24.0 * 60.0).floor() as i32 as i64,
-                    (value * 24.0 * 60.0 * 60.0).floor() as i32 as i64,
-                )
+                day
             };
             let date = excel_serial_to_ymd(date_system.to_1900(serial));
             let weekday = excel_serial_weekday(date_system.to_1900(serial));
