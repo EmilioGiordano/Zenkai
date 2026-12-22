@@ -1092,7 +1092,7 @@ impl Workbook {
                     None => {
                         let model = self.model.get_model();
                         let rows = line_rows(model, line, text_at, || watch.tick(1))?;
-                        Ok(PreparedLine::Texts { line, rows })
+                        Ok(PreparedLine::Texts { source, line, rows })
                     }
                 }
             })
@@ -1110,12 +1110,12 @@ impl Workbook {
         rest: Range,
         lines: Vec<PreparedLine>,
         number_formats: &[(Range, String)],
-        style_sources: &[(CellPos, Range)],
+        format: FilledFormat,
     ) -> Result<(), EngineError> {
         self.in_fill_group(sheet, rest, |book| {
-            book.fill_lines_in_group(sheet, lines)?;
+            let unformatted = book.fill_lines_in_group(sheet, lines, format)?;
             book.write_number_formats(sheet, number_formats)?;
-            style_sources.iter().try_for_each(|(source, line)| {
+            unformatted.iter().try_for_each(|(source, line)| {
                 let _span = tracing::info_span!("fill_styles").entered();
                 book.model
                     .write_within(sheet, *line, |model| {
@@ -1275,7 +1275,13 @@ impl Workbook {
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &number_formats, &[]);
+        let filled = self.fill_lines(
+            sheet,
+            rest,
+            prepared,
+            &number_formats,
+            FilledFormat::OfEachCell,
+        );
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -1297,22 +1303,30 @@ impl Workbook {
         })
     }
 
+    // The lines still to be given the format of their source.
     fn fill_lines_in_group(
         &mut self,
         sheet: SheetId,
         lines: Vec<PreparedLine>,
-    ) -> Result<(), EngineError> {
+        format: FilledFormat,
+    ) -> Result<Vec<(CellPos, Range)>, EngineError> {
+        let mut unformatted = Vec::new();
         for prepared in lines {
             match prepared {
-                PreparedLine::Texts { line, rows } => self.set_inputs(sheet, line.start, &rows)?,
+                PreparedLine::Texts { source, line, rows } => {
+                    self.set_inputs(sheet, line.start, &rows)?;
+                    if format == FilledFormat::OfSource {
+                        unformatted.extend(source.map(|source| (source, line)));
+                    }
+                }
                 PreparedLine::Shared { source, line } => {
+                    let from = (row_i32(source.row), col_i32(source.col));
+                    let target = area(sheet, line);
                     let shared = self
                         .model
-                        .write_within(sheet, line, |model| {
-                            model.fill_formula(
-                                (row_i32(source.row), col_i32(source.col)),
-                                &area(sheet, line),
-                            )
+                        .fill_within(sheet, line, |model| match format {
+                            FilledFormat::OfEachCell => model.fill_formula(from, &target),
+                            FilledFormat::OfSource => model.fill_formula_and_style(from, &target),
                         })
                         .map_err(rejected)?;
                     // `prepare_lines` asked before the group opened; the lines do not
@@ -1325,7 +1339,7 @@ impl Workbook {
                 }
             }
         }
-        Ok(())
+        Ok(unformatted)
     }
 
     // Up to MAX_STYLED_CELLS the range is styled as selected, so a cell typed into later
@@ -2899,7 +2913,7 @@ impl Engine for Workbook {
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &[], &style_sources);
+        let filled = self.fill_lines(sheet, rest, prepared, &[], FilledFormat::OfSource);
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -4199,8 +4213,23 @@ impl Trend {
 type TextAt<'a> = dyn Fn(&Model, CellPos) -> Result<String, EngineError> + 'a;
 
 enum PreparedLine {
-    Shared { source: CellPos, line: Range },
-    Texts { line: Range, rows: Vec<Vec<String>> },
+    Shared {
+        source: CellPos,
+        line: Range,
+    },
+    Texts {
+        source: Option<CellPos>,
+        line: Range,
+        rows: Vec<Vec<String>>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilledFormat {
+    // Each cell keeps its own.
+    OfEachCell,
+    // The whole format of the cell the line is filled from.
+    OfSource,
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs
