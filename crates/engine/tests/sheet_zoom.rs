@@ -8,9 +8,10 @@ use std::path::Path;
 use proptest::prelude::*;
 use rust_xlsxwriter::{Sparkline, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, EngineError, HighlightRule, Preset, SaveTarget, Workbook, XlsxReader, open_xlsx,
+    open_xlsx_with, save_xlsx,
 };
-use zenkai_types::{CellPos, SheetId, SheetZoom};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, SheetZoom, StyleChange};
 
 const PLAIN: SheetId = SheetId(0);
 const DETAIL: SheetId = SheetId(1);
@@ -240,6 +241,172 @@ fn a_save_that_writes_every_part_writes_the_zooms() {
     assert_eq!(zooms(&open_xlsx(&path).unwrap().workbook), [90]);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Zooms {
+    Untouched,
+    Changed,
+}
+
+fn opened(path: &Path, zooms: Zooms) -> Workbook {
+    source(path);
+    let mut book = open_xlsx(path).unwrap().workbook;
+    if let Zooms::Changed = zooms {
+        set(&mut book, PLAIN, 10);
+        set(&mut book, DETAIL, 400);
+        set(&mut book, PAGES, 55);
+    }
+    book
+}
+
+fn assert_zooms_in(file: &Path, zooms_of: Zooms, how: &str) {
+    let expected = match zooms_of {
+        Zooms::Untouched => [100, 85, 100],
+        Zooms::Changed => [10, 400, 55],
+    };
+    let book = open_xlsx(file).unwrap().workbook;
+    assert_eq!(zooms(&book), expected, "{how}, {zooms_of:?}");
+    let pages = part(file, PAGES_PART);
+    for own in [
+        r#"view="pageLayout""#,
+        r#"zoomScale="70""#,
+        r#"zoomScalePageLayoutView="70""#,
+    ] {
+        assert!(pages.contains(own), "{how}, {zooms_of:?}, {own}: {pages}");
+    }
+}
+
+type Edit = fn(&mut Workbook);
+
+#[test]
+fn every_edit_that_has_a_sheet_written_whole_keeps_the_zooms() {
+    let edits: [(&str, Edit); 4] = [
+        ("a column width", |book| {
+            book.set_column_width(DETAIL, ColIdx::clamped(1), 120.0)
+                .unwrap();
+        }),
+        ("rows inserted", |book| {
+            book.insert_rows(DETAIL, RowIdx::clamped(4), 2).unwrap();
+        }),
+        ("a sheet renamed", |book| {
+            book.rename_sheet(PLAIN, "Renamed").unwrap();
+        }),
+        ("a conditional format, which adds to the styles", |book| {
+            let rule = HighlightRule::GreaterThan("5".to_string());
+            let preset = Preset::LightRedFillDarkRedText;
+            let range = Range::parse_a1("A1:A9").unwrap();
+            book.add_highlight_rule(DETAIL, &[range], &rule, preset, || false)
+                .unwrap();
+        }),
+    ];
+    for (how, edit) in edits {
+        for zooms_of in [Zooms::Untouched, Zooms::Changed] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("book.xlsx");
+            let mut book = opened(&path, zooms_of);
+            edit(&mut book);
+            save(&book, &path);
+            // Only a sheet written whole loses its sparkline.
+            assert!(!part(&path, DETAIL_PART).contains("sparkline"), "{how}");
+            assert_zooms_in(&path, zooms_of, how);
+
+            set(&mut book, DETAIL, 95);
+            save(&book, &path);
+            let again = open_xlsx(&path).unwrap().workbook;
+            assert_eq!(again.zoom(DETAIL), zoom(95), "{how}, saved again");
+        }
+    }
+}
+
+#[test]
+fn a_cell_style_added_keeps_the_zooms() {
+    for zooms_of in [Zooms::Untouched, Zooms::Changed] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path, zooms_of);
+        let range = Range::parse_a1("A150").unwrap();
+        book.apply_style(DETAIL, range, StyleChange::Bold(true))
+            .unwrap();
+        save(&book, &path);
+        assert_zooms_in(&path, zooms_of, "a cell made bold");
+    }
+}
+
+#[test]
+fn a_copy_keeps_the_zooms_and_leaves_the_file_to_the_next_save() {
+    for zooms_of in [Zooms::Untouched, Zooms::Changed] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let book = opened(&path, zooms_of);
+        let copy = dir.path().join("recovery.xlsx");
+        save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+        assert_zooms_in(&copy, zooms_of, "a copy of the same kind");
+
+        // Nothing is copied into a file of another kind: every part is written.
+        let other_kind = dir.path().join("copy.xlsm");
+        save_xlsx(book.save_snapshot(&other_kind, SaveTarget::Copy).unwrap()).unwrap();
+        let readable = dir.path().join("copy.xlsx");
+        std::fs::rename(&other_kind, &readable).unwrap();
+        assert!(!part(&readable, DETAIL_PART).contains("sparkline"));
+        assert_zooms_in(&readable, zooms_of, "a copy of another kind");
+
+        assert_zooms_in(&path, Zooms::Untouched, "the file after its copies");
+        save(&book, &path);
+        assert_zooms_in(&path, zooms_of, "the file after a save");
+    }
+}
+
+#[test]
+fn a_save_after_the_file_it_copied_from_is_gone_keeps_the_zooms() {
+    for zooms_of in [Zooms::Untouched, Zooms::Changed] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let book = opened(&path, zooms_of);
+        std::fs::remove_file(&path).unwrap();
+        let target = dir.path().join("elsewhere.xlsx");
+        let refused = save_xlsx(book.save_snapshot(&target, SaveTarget::Document).unwrap());
+        assert!(
+            matches!(refused, Err(EngineError::ChangedOnDisk(_))),
+            "{refused:?}"
+        );
+        save(&book, &target);
+        assert!(!part(&target, DETAIL_PART).contains("sparkline"));
+        assert_zooms_in(&target, zooms_of, "the file it copied from is gone");
+    }
+}
+
+// Zenkai writes the column as one shared formula. Changing its first cell cannot be spliced, so
+// the first save is refused and the next one writes the sheet whole.
+#[test]
+fn a_sheet_written_whole_after_a_refused_splice_keeps_its_zoom() {
+    for changed in [None, Some(35)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = Workbook::new_empty().unwrap();
+        let rows: Vec<Vec<String>> = (1..=100)
+            .map(|row| vec![row.to_string(), format!("=A{row}*2")])
+            .collect();
+        book.set_inputs(PLAIN, CellPos::default(), &rows).unwrap();
+        set(&mut book, PLAIN, 65);
+        save(&book, &path);
+
+        if let Some(percent) = changed {
+            set(&mut book, PLAIN, percent);
+        }
+        let first = CellPos::parse_a1("B1").unwrap();
+        book.set_input(PLAIN, first, "=A1*3").unwrap();
+        let refused = save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap());
+        assert!(
+            matches!(refused, Err(EngineError::BaseUnusable { .. })),
+            "{refused:?}"
+        );
+        save(&book, &path);
+        assert_eq!(
+            zooms(&open_xlsx(&path).unwrap().workbook),
+            [changed.unwrap_or(65)]
+        );
+    }
+}
+
 #[test]
 fn undo_does_not_see_a_zoom() {
     let mut book = Workbook::new_empty().unwrap();
@@ -361,8 +528,8 @@ proptest! {
                 Step::Zoom(sheet, percent) => set(&mut book, SheetId(sheet), percent),
                 Step::Type(sheet, row, value) => {
                     let at = CellPos::new(
-                        zenkai_types::RowIdx::clamped(row),
-                        zenkai_types::ColIdx::clamped(0),
+                        RowIdx::clamped(row),
+                        ColIdx::clamped(0),
                     );
                     book.set_input(SheetId(sheet), at, &value.to_string()).unwrap();
                 }
