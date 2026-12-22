@@ -144,6 +144,24 @@ fn formula() -> impl Strategy<Value = String> {
         2 => rounded(),
         2 => range_operands(),
         3 => one_value_functions(),
+        3 => criteria_arrays(),
+    ]
+}
+
+// One answer per criterion of a range or an array, over areas small and large enough to keep
+// their totals.
+fn criteria_arrays() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (range(), range()).prop_map(|(a, b)| format!("=SUM(COUNTIF({a},{b}))")),
+        range().prop_map(|r| format!("=SUM(COUNTIF($A$1:$A$1100,{r}))")),
+        range()
+            .prop_map(|r| format!("=SUM(COUNTIFS($A$1:$A$1100,{r},$B$1:$B$1100,{{\"<3\",\"\"}}))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(SUMIFS($B$1:$B$1100,$A$1:$A$1100,{r}),0))")),
+        Just("=SUM(SUMIF($A$1:$A$1100,{\">2\",\"a*\"},$C$1:$C$1100))".to_string()),
+        range().prop_map(|r| format!("=SUM(IFERROR(AVERAGEIF($A$1:$A$1100,{r},$D$1:$D$1100),0))")),
+        range().prop_map(|r| format!(
+            "=SUM(IFERROR(MAXIFS($B$1:$B$6,$A$1:$A$6,{r})-MINIFS($B$1:$B$6,$A$1:$A$6,{r}),0))"
+        )),
     ]
 }
 
