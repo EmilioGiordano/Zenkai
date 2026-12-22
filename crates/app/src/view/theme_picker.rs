@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
@@ -18,8 +16,6 @@ use crate::interface_scale::rem_px;
 use crate::theme::{self, KeptTheme, ThemeRow};
 use crate::theme_palettes::Swatch;
 
-// Crossing the list with the pointer would flash the whole window through every theme.
-const PREVIEW_DELAY: Duration = Duration::from_millis(100);
 const SYSTEM_SECTION: usize = 0;
 const DARK_SECTION: usize = 1;
 const LIGHT_SECTION: usize = 2;
@@ -41,7 +37,6 @@ pub(super) struct ThemePicker {
     pub(super) state: Entity<CommandState>,
     pub(super) highlighted: Option<ThemeRow>,
     opened_under: Point<Pixels>,
-    waiting: Option<Task<()>>,
 }
 
 fn themes(dark: bool) -> impl Iterator<Item = ThemeChoice> {
@@ -99,7 +94,6 @@ impl Workspace {
             state,
             highlighted: Some(kept.row),
             opened_under: window.mouse_position(),
-            waiting: None,
         });
         cx.notify();
     }
@@ -127,15 +121,10 @@ impl Workspace {
             return;
         }
         picker.highlighted = row;
-        picker.waiting = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PREVIEW_DELAY).await;
-            if let Err(error) = this.update(cx, |_, cx| match row {
-                Some(row) => theme::try_on(row, cx),
-                None => theme::end_trial(cx),
-            }) {
-                tracing::debug!(%error, "workspace dropped");
-            }
-        }));
+        match row {
+            Some(row) => theme::try_on(row, cx),
+            None => theme::end_trial(cx),
+        }
         cx.notify();
     }
 
