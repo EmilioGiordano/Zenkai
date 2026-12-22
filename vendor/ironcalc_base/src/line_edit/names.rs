@@ -235,19 +235,22 @@ impl Model<'_> {
         let mut lost = Vec::new();
         let mut changed = false;
         for (place, name) in (0u32..).zip(&mut self.workbook.defined_names) {
-            let Some(formula) = edit.name_formula(&name.formula, &sheet, unnamed) else {
-                continue;
-            };
-            changed = true;
-            let back = opposite.name_formula(&formula, &sheet, unnamed);
-            let before = std::mem::replace(&mut name.formula, formula);
-            if back.as_ref().unwrap_or(&name.formula) != &before {
+            let moved = edit.name_formula(&name.formula, &sheet, unnamed);
+            // Also for a name that stays as it is: a range to the last line does not grow, and
+            // the opposite edit would shrink it.
+            let after = moved.as_ref().unwrap_or(&name.formula);
+            let back = opposite.name_formula(after, &sheet, unnamed);
+            if back.as_ref().unwrap_or(after) != &name.formula {
                 lost.push(LostName {
                     place,
                     name: name.name.clone(),
                     sheet_id: name.sheet_id,
-                    formula: before,
+                    formula: name.formula.clone(),
                 });
+            }
+            if let Some(moved) = moved {
+                name.formula = moved;
+                changed = true;
             }
         }
         if changed {

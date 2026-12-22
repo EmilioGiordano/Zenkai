@@ -338,6 +338,26 @@ fn a_cell_a_name_moved_to_recalculates_what_reads_the_name() {
     assert_eq!(shown(&book), ["50", "61", "4"]);
 }
 
+#[test]
+fn undoing_an_insert_does_not_shrink_a_name_that_reaches_the_last_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.xlsx");
+    let names = [
+        ("rows", "=Sheet1!$A$2:$A$1048576"),
+        ("columns", "=Sheet1!$B$1:$XFD$1"),
+    ];
+    let mut book = opened(source(&names, &[]), &path);
+    let start = book.defined_names();
+    Edit::InsertRows(5, 1).apply(&mut book, DATA);
+    Edit::InsertColumns(5, 1).apply(&mut book, DATA);
+    assert_eq!(book.defined_names(), start);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(book.defined_names(), start);
+    let saved = reopened(&book, &path, SaveTarget::Document);
+    assert_eq!(saved.defined_names(), start);
+}
+
 fn names_of(book: &Workbook) -> Vec<DefinedName> {
     let mut names = book.defined_names();
     names.sort_by_key(|name| (name.name.clone(), name.scope.map(|sheet| sheet.0)));
