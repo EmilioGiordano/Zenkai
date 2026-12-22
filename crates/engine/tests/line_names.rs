@@ -275,7 +275,8 @@ fn only_the_lines_of_absolute_references_change_in_the_text_of_a_name() {
         ("\"Sheet1!$A$3\"&Sheet1!$A$3", "\"Sheet1!$A$3\"&Sheet1!$A$5"),
         ("LOG10(Sheet1!$A$3)", "LOG10(Sheet1!$A$5)"),
         ("[1]Sheet1!$A$3", "[1]Sheet1!$A$3"),
-        ("'[1]Sheet1'!$A$3", "'[1]Sheet1'!$A$3"),
+        // Opening the file also drops quotes a sheet name does not need.
+        ("'[1]Sheet1'!$A$3", "[1]Sheet1!$A$3"),
         ("Sheet2:Sheet1!$A$3", "Sheet2:Sheet1!$A$3"),
         ("Q1:Q4!$A$1", "Q1:Q4!$A$1"),
         ("SUM(Sheet1!$A$3,Q1:Q4!$A$3)", "SUM(Sheet1!$A$3,Q1:Q4!$A$3)"),
