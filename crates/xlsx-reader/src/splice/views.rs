@@ -47,6 +47,7 @@ impl ViewZoom {
         }
         let mut held = scan.tag.clone();
         let mut main: Option<(Range<usize>, bool)> = None;
+        let mut holds_children = false;
         let mut depth = 1usize;
         while depth > 0 {
             let mut gap = Vec::new();
@@ -56,8 +57,9 @@ impl ViewZoom {
             if held.len() + scan.tag.len() > MAX_VIEWS_BYTES {
                 return Err(cannot_splice("the sheet's views are larger than Excel's"));
             }
-            let opens = matches!(kind, Markup::Start | Markup::Empty);
-            if opens && depth == 1 && tag_name(&scan.tag) == b"sheetView" {
+            let is_child = depth == 1 && matches!(kind, Markup::Start | Markup::Empty);
+            holds_children |= is_child;
+            if is_child && tag_name(&scan.tag) == b"sheetView" {
                 let first_window = attribute_span(&scan.tag, b"workbookViewId")
                     .is_some_and(|(start, end)| scan.tag[start..end].trim_ascii() == b"0");
                 let better = main
@@ -75,6 +77,10 @@ impl ViewZoom {
             }
         }
         let Some((view, _)) = main else {
+            // Its frozen panes and selection are in there, in a form not known here.
+            if holds_children {
+                return Err(cannot_splice("the sheet's views are not plain ones"));
+            }
             return Ok(self.new_views());
         };
         let tag = self.on_tag(&held[view.clone()]);
@@ -173,6 +179,7 @@ mod tests {
         let views = r#"<sheetViews><sheetView zoomScaleNormal="150" zoomScale="150" workbookViewId="0"/></sheetViews>"#;
         assert_zoomed(&NORMAL, "", views);
         assert_zoomed(&NORMAL, "<sheetViews/>", views);
+        assert_zoomed(&NORMAL, "<sheetViews><!-- none --></sheetViews>", views);
         assert_eq!(
             zoomed(&NORMAL, &format!("{ROOT}<sheetData/></worksheet>")).unwrap(),
             format!("{ROOT}{views}<sheetData/></worksheet>")
@@ -186,6 +193,12 @@ mod tests {
             format!("{ROOT}<cols/><sheetViews/><sheetData/></worksheet>"),
             format!("{ROOT}<x:sheetViews/><sheetData/></worksheet>"),
             format!("{ROOT}<sheetViews><sheetView></worksheet>"),
+            format!(
+                r#"{ROOT}<sheetViews><x:sheetView workbookViewId="0"><x:pane ySplit="1"/></x:sheetView></sheetViews><sheetData/></worksheet>"#
+            ),
+            format!(
+                r#"{ROOT}<sheetViews><mc:AlternateContent><mc:Choice><sheetView workbookViewId="0"/></mc:Choice></mc:AlternateContent></sheetViews><sheetData/></worksheet>"#
+            ),
         ];
         for xml in refused {
             let error = check_zoom(xml.as_bytes(), &NORMAL).unwrap_err();
