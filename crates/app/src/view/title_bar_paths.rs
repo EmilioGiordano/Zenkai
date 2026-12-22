@@ -170,7 +170,7 @@ fn a_narrower_window_keeps_the_focus_on_the_field_while_it_becomes_an_icon(
     }
     app.press("enter");
     let palette = drawn(&mut app, "command-overlay");
-    assert_eq!(palette.origin, point(px(8.0), px(38.0)));
+    assert_eq!(palette.origin, point(px(8.0), px(72.0)));
     assert_eq!(palette.size.width, px(404.0));
 }
 
