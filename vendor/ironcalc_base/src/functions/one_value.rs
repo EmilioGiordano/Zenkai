@@ -100,8 +100,6 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Ddb
         | Function::Decimal
         | Function::Dollar
-        | Function::ErfPrecise
-        | Function::ErfcPrecise
         | Function::ExponDist
         | Function::ExponDistCompat
         | Function::FDist
@@ -127,14 +125,6 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Gauss
         | Function::HypGeomDist
         | Function::HypGeomDistCompat
-        | Function::Imcosh
-        | Function::Imcot
-        | Function::Imcsc
-        | Function::Imcsch
-        | Function::Imsec
-        | Function::Imsech
-        | Function::Imsinh
-        | Function::Imtan
         | Function::Ipmt
         | Function::IsoCeiling
         | Function::Ispmt
@@ -253,6 +243,8 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Eomonth
         | Function::Erf
         | Function::Erfc
+        | Function::ErfPrecise
+        | Function::ErfcPrecise
         | Function::Factdouble
         | Function::Gestep
         | Function::Hex2bin
@@ -263,6 +255,10 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Imargument
         | Function::Imconjugate
         | Function::Imcos
+        | Function::Imcosh
+        | Function::Imcot
+        | Function::Imcsc
+        | Function::Imcsch
         | Function::Imdiv
         | Function::Imexp
         | Function::Imln
@@ -270,9 +266,13 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Imlog2
         | Function::Impower
         | Function::Imreal
+        | Function::Imsec
+        | Function::Imsech
         | Function::Imsin
+        | Function::Imsinh
         | Function::Imsqrt
         | Function::Imsub
+        | Function::Imtan
         | Function::Intrate
         | Function::Mduration
         | Function::Mround
