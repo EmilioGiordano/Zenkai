@@ -294,7 +294,7 @@ impl<'a> Model<'a> {
                     if let Node::ReferenceKind { .. } = arg.without_parentheses() {
                         // Do nothing
                         count += 1.0;
-                    } else if let Ok(t) = s.parse::<f64>() {
+                    } else if let Some(t) = self.cast_number(&s) {
                         sum += t;
                         count += 1.0;
                     } else {
