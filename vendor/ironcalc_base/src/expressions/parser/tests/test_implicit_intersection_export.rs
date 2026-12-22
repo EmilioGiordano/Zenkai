@@ -501,6 +501,11 @@ fn iferror_and_ifna_take_one_cell_inside_an_array_argument() {
             "SUMPRODUCT(IFERROR(ABS(@A1:A3),0))",
         ),
         ("SUMPRODUCT(IFNA(A1:A3,0))", "SUMPRODUCT(IFNA(@A1:A3,0))"),
+        (
+            "SUMPRODUCT(IFERROR(A1:A3*1,0))",
+            "SUMPRODUCT(IFERROR(@A1:A3*1,0))",
+        ),
+        ("SUM(IFERROR(A1:A3*1,0))", "SUM(IFERROR(@A1:A3*1,0))"),
     ]);
 }
 
@@ -663,6 +668,26 @@ fn a_table_lookup_looks_for_one_value_inside_an_array_argument() {
     check_shown_by_excel(&[(
         "SUMPRODUCT(VLOOKUP(A1:A3,A1:B3,2,FALSE))",
         "SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))",
+    )]);
+}
+
+// Excel answered for ROW(A1:A3) as the position; the range is read in the same place.
+#[test]
+fn index_takes_one_position_inside_an_array_argument() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(INDEX(A1:A9,ABS(C1:C3)))",
+            "SUMPRODUCT(INDEX(A1:A9,ABS(@C1:C3)))",
+        ),
+        (
+            "SUMPRODUCT(INDEX(ABS(A1:B9),C1:C3,D1:D3))",
+            "SUMPRODUCT(INDEX(ABS(A1:B9),@C1:C3,@D1:D3))",
+        ),
+    ]);
+    check(&[(
+        "SUMPRODUCT(INDEX(A1:A9,_xlfn.SINGLE(C1:C3)))",
+        "SUMPRODUCT(INDEX(A1:A9,@C1:C3))",
+        "SUMPRODUCT(INDEX(A1:A9,C1:C3))",
     )]);
 }
 
