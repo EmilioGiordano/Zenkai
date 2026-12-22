@@ -78,6 +78,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#719](https://github.com/EmilioGiordano/Zenkai/issues/719))
 - INDEX with a list of positions gives one value for each, and SUBTOTAL, SUMIF, COUNTIF, N, T, SUM and MAX read an OFFSET or INDIRECT with several positions, as in Excel: `=SUMPRODUCT(SUBTOTAL(103,OFFSET(B2,ROW(B2:B100)-ROW(B2),0))*(C2:C100="x"))` counts the rows a filter shows.
   ([#719](https://github.com/EmilioGiordano/Zenkai/issues/719))
+- COUNTIF, COUNTIFS, SUMIF, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS and MINIFS accept a single cell as their range, as in Excel: `=COUNTIF(A1,"*urgent*")` gives 1 or 0 instead of `#VALUE!`.
+  ([#737](https://github.com/EmilioGiordano/Zenkai/issues/737))
+- SUMIF and AVERAGEIF add as many cells as the range of the criterion has, as in Excel: `=SUMIF(A1:A3,2,B1)` adds from B1:B3.
+  ([#737](https://github.com/EmilioGiordano/Zenkai/issues/737))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
