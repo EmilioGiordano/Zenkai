@@ -225,10 +225,11 @@ impl<'a> UserModel<'a> {
             height: source_last_row - source_first_row + 1,
         };
 
+        self.check_arrays_stay_whole(is_cut.then_some(&source_area), target_area)?;
+
         // Read before anything is written: the target may overlap the source.
         let mut source_cells = HashMap::new();
         if is_cut {
-            self.check_cached_arrays_move_whole(&source_area, target_area)?;
             let worksheet = self.model.workbook.worksheet(source_sheet)?;
             for row in source_first_row..=source_last_row {
                 for column in source_first_column..=source_last_column {
@@ -391,7 +392,7 @@ impl<'a> UserModel<'a> {
         }
         diff_list.extend(self.cached_array_restores(target_area)?);
         // clear the whole area (this resets array formulas)
-        self.model.range_clear_contents(target_area)?;
+        self.model.clear_area_contents(target_area)?;
         // Cells of the area the clipboard has nothing for are cleared without a diff.
         self.pending_recalculation.add_area(target_area);
         for (target_row, target_column, formula, cell, old_value) in kept {
@@ -651,42 +652,23 @@ impl<'a> UserModel<'a> {
         }))
     }
 
-    // A cut moves a cached array whole, and onto cells it does not cover itself, since its
-    // cells move as they are and its source is cleared whole.
-    fn check_cached_arrays_move_whole(&self, source: &Area, target: &Area) -> Result<(), String> {
-        let refused = || Err("Cannot write in a cell that is part of an array formula".to_string());
-        if !self.model.cached_arrays_reaching_out(source)?.is_empty() {
-            return refused();
-        }
-        let worksheet = self.model.workbook.worksheet(source.sheet)?;
-        for row in source.row..source.row + source.height {
-            for column in source.column..source.column + source.width {
-                let Some((anchor_row, anchor_column)) =
-                    worksheet.cell(row, column).and_then(Cell::spill_anchor)
-                else {
-                    continue;
-                };
-                let anchored_inside = anchor_row >= source.row && anchor_column >= source.column;
-                if !anchored_inside
-                    && self
-                        .model
-                        .is_cached_anchor(source.sheet, anchor_row, anchor_column)?
-                {
-                    return refused();
-                }
+    // Refuses a cut that takes part of an array formula, and a paste that lands on part of
+    // one, unless that one moves with the cut.
+    fn check_arrays_stay_whole(&self, cut: Option<&Area>, target: &Area) -> Result<(), String> {
+        let source_is_whole = match cut {
+            Some(source) => {
+                self.model.arrays_inside(source, &[source])?
+                    && self.model.cached_arrays_reaching_out(source)?.is_empty()
             }
+            None => true,
+        };
+        let mut bounds = vec![target];
+        bounds.extend(cut.filter(|source| source.sheet == target.sheet));
+        if source_is_whole && self.model.arrays_inside(target, &bounds)? {
+            Ok(())
+        } else {
+            Err("Cannot write in a cell that is part of an array formula".to_string())
         }
-        let onto_itself = source.sheet == target.sheet
-            && self.model.cached_arrays_in(source)?.iter().any(|array| {
-                array.row < target.row + target.height
-                    && target.row < array.row + array.height
-                    && array.column < target.column + target.width
-                    && target.column < array.column + array.width
-            });
-        if onto_itself {
-            return refused();
-        }
-        Ok(())
     }
 
     /// Paste a csv-string into the model
@@ -710,7 +692,6 @@ impl<'a> UserModel<'a> {
             return Ok(());
         }
 
-        // Check whether any static array formula would be partially overwritten.
         let paste_area = Area {
             sheet,
             row: area.row,
@@ -718,6 +699,7 @@ impl<'a> UserModel<'a> {
             width: max_width,
             height: records.len() as i32,
         };
+        self.check_arrays_stay_whole(None, &paste_area)?;
 
         // Capture old values BEFORE clearing so undo can restore them correctly.
         let mut old_values: HashMap<(i32, i32), Option<Cell>> = HashMap::new();
@@ -731,7 +713,7 @@ impl<'a> UserModel<'a> {
         }
 
         let mut diff_list = self.cached_array_restores(&paste_area)?;
-        self.model.range_clear_contents(&paste_area)?;
+        self.model.clear_area_contents(&paste_area)?;
         // Cells of the area a short record has nothing for are cleared without a diff.
         self.pending_recalculation.add_area(&paste_area);
 
