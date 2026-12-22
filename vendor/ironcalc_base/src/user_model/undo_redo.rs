@@ -572,32 +572,12 @@ impl<'a> UserModel<'a> {
                 }
                 Diff::DeleteSheet { sheet, old_data } => {
                     needs_evaluation = true;
-                    let sheet_name = &old_data.name.clone();
-                    let sheet_index = *sheet;
-                    let sheet_id = old_data.sheet_id;
-                    self.model
-                        .insert_sheet(sheet_name, sheet_index, Some(sheet_id))?;
-                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
-                    for (row, column, cell) in old_data.sheet_data.iter() {
-                        worksheet.update_cell(row, column, cell.clone())?;
-                    }
-                    worksheet.rows = old_data.rows.clone();
+                    // Put back whole, so no field of the sheet can be left behind.
+                    let mut worksheet = old_data.as_ref().clone();
                     // A step read from bytes may list them in any order.
                     worksheet.sort_row_entries();
-                    worksheet.cols = old_data.cols.clone();
-                    worksheet.show_grid_lines = old_data.show_grid_lines;
-                    worksheet.default_sizes = old_data.default_sizes;
-                    worksheet.show_row_col_headers = old_data.show_row_col_headers;
-                    worksheet.auto_filter = old_data.auto_filter.clone();
-                    worksheet.frozen_columns = old_data.frozen_columns;
-                    worksheet.frozen_rows = old_data.frozen_rows;
-                    worksheet.state = old_data.state.clone();
-                    worksheet.color = old_data.color.clone();
-                    worksheet.merge_cells = old_data.merge_cells.clone();
-                    worksheet.shared_formulas = old_data.shared_formulas.clone();
-                    self.model.reset_parsed_structures();
-
-                    self.set_selected_sheet(sheet_index)?;
+                    self.model.insert_worksheet(*sheet, worksheet)?;
+                    self.set_selected_sheet(*sheet)?;
                 }
                 Diff::SetColumnStyle {
                     sheet,
