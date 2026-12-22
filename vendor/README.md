@@ -1541,10 +1541,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in SUMIF and COUNTIFS, and a name of an anchored range too
   (`src/expressions/parser/static_analysis.rs`). Needs the array argument patch above. Tests:
   `src/test/test_criteria_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
-- A name of one cell counts as one value when a typed formula is stored, so `ABS(rate)` and
-  `COUNTIF(A:A,rate)` are plain formulas, as in Excel, and do not drop the kept criteria values as an
-  array formula does (`src/expressions/parser/static_analysis.rs`). Stands on its own. Test:
-  `a_function_of_a_name_of_one_cell_is_a_plain_formula` in `src/test/test_typed_formula_kind.rs`.
+- What a name points at, one cell, a range or a constant, counts wherever the name is, so `ABS(rate)`
+  and `COUNTIFS(A:A,">="&rate)` are plain formulas, as in Excel, and do not drop the kept criteria
+  values as a formula that may spill does (`shape_of_name` in
+  `src/expressions/parser/static_analysis.rs`). Stands on its own. Tests:
+  `a_formula_over_a_name_of_one_cell_is_plain` in `src/test/test_typed_formula_kind.rs` and
+  `names_of_ranges` in `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- A criterion that comes from INDEX, OFFSET or INDIRECT is taken for one value until it gives a range,
+  so a column of them keeps its totals (`StaticResult::OneCellOrMore` in
+  `src/expressions/parser/static_analysis.rs` and `single_criterion` in
+  `src/functions/statistical/criteria_arrays.rs`). Needs the patch for late spills. Tests:
+  `src/test/test_typed_formula_kind.rs` and
+  `a_column_of_criteria_from_names_and_references_keeps_its_totals` in
+  `src/test/test_criteria_totals.rs`.
+- The cells a formula reads through a name count when the spills are put in order, as the ones it
+  names itself do (`record_support` in `src/model.rs`). Stands on its own. Test:
+  `a_spill_into_an_area_being_counted_is_seen_by_every_criterion` in
+  `src/test/test_criteria_arrays.rs`.
 - The export leaves out the `@` of a plain formula by the rule the import adds it with, one function
   for both, so `N(A1:A3*1)` is not saved with a `_xlfn.SINGLE`; a function with more arguments than
   its signature no longer panics (`intersects_argument` in
