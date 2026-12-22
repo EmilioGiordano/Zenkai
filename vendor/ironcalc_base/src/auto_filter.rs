@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use bitcode::{Decode, Encode};
@@ -468,16 +467,6 @@ impl Worksheet {
             .filter(|entry| previous.replace(entry.r) != Some(entry.r) && entry.hidden)
             .map(|entry| entry.r)
             .collect()
-    }
-
-    /// The hidden flag of each row with an entry, as `is_row_hidden` reads it: the first
-    /// entry of a row counts.
-    pub(crate) fn hidden_by_row(&self) -> HashMap<i32, bool> {
-        let mut hidden = HashMap::with_capacity(self.rows.len());
-        for row in &self.rows {
-            hidden.entry(row.r).or_insert(row.hidden);
-        }
-        hidden
     }
 
     /// Gives each of `rows`, which have no entry, the entry hiding a row would give it.
