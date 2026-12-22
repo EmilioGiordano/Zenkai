@@ -14,6 +14,7 @@ mod paint_format;
 pub(crate) mod recalculation;
 mod remove_duplicates;
 mod sequence_detector;
+mod set_inputs;
 mod ui;
 mod undo_redo;
 

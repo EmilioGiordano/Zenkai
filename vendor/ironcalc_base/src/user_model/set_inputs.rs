@@ -1,0 +1,230 @@
+use std::collections::HashMap;
+
+use crate::{
+    UserModel,
+    constants::{MAX_ROW_HEIGHT, ROW_HEIGHT_FACTOR},
+    expressions::{
+        parser::Node,
+        types::{Area, CellReferenceRC},
+        utils::{is_valid_column_number, is_valid_row},
+    },
+    model::UnitsStyles,
+    types::Cell,
+    user_model::history::Diff,
+};
+
+// The height the lines of `value` need in a row, in the unit of `Model::get_row_height`.
+// This is in sync with the front-end auto fit row.
+pub(super) fn entered_height(value: &str, font_size: f64) -> f64 {
+    let line_count = value.split('\n').count() as f64;
+    let line_height = font_size * 1.5;
+    ((line_count - 1.0) * line_height + 8.0 + font_size).min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR)
+}
+
+// What the inputs of a batch share, so that none is looked up again for every cell.
+#[derive(Default)]
+struct Batch {
+    diffs: Vec<Diff>,
+    last_formula: i32,
+    formulas: Option<HashMap<String, i32>>,
+    units: UnitsStyles,
+    font_sizes: HashMap<i32, f64>,
+    // The highest row each input needs, for the rows lower than that.
+    heights: HashMap<i32, f64>,
+}
+
+impl UserModel<'_> {
+    /// Enters each (`row`, `column`, input) in `sheet`, as one undo step evaluated once. It
+    /// stores what [UserModel::set_user_input] does, except that a formula entered over a
+    /// formula keeps the style of its cell. An input that is a formula the parser cannot read
+    /// changes nothing, and the indexes of those are returned. What was entered before an
+    /// error is kept, as one undo step.
+    pub fn set_user_inputs(
+        &mut self,
+        sheet: u32,
+        inputs: &[(i32, i32, String)],
+    ) -> Result<Vec<usize>, String> {
+        let mut batch = Batch::default();
+        let mut refused = Vec::new();
+        let mut entered = Ok(());
+        for (index, (row, column, value)) in inputs.iter().enumerate() {
+            match self.enter_input(sheet, *row, *column, value, &mut batch) {
+                Ok(true) => {}
+                Ok(false) => refused.push(index),
+                Err(error) => {
+                    entered = Err(error);
+                    break;
+                }
+            }
+        }
+        if batch.diffs.is_empty() {
+            return entered.map(|()| refused);
+        }
+        if !batch.heights.is_empty() {
+            let heights: Vec<(i32, f64)> = batch.heights.into_iter().collect();
+            let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+            let changes = worksheet.plan_row_heights(&heights, false);
+            if !changes.is_empty() {
+                worksheet.apply_row_changes(&changes, false);
+                batch.diffs.push(Diff::SetRowEntries { sheet, changes });
+            }
+        }
+        self.push_diff_list(batch.diffs);
+        self.evaluate_if_not_paused();
+        entered.map(|()| refused)
+    }
+
+    // Returns whether the input was entered.
+    fn enter_input(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        value: &str,
+        batch: &mut Batch,
+    ) -> Result<bool, String> {
+        if !is_valid_column_number(column) {
+            return Err("Invalid column".to_string());
+        }
+        if !is_valid_row(row) {
+            return Err("Invalid row".to_string());
+        }
+        let old_style = self.model.get_cell_style_index(sheet, row, column)?;
+        let old_cell = self.model.workbook.worksheet(sheet)?.cell(row, column);
+        let over_formula = old_cell.is_some_and(|cell| cell.get_formula().is_some());
+        let is_text = self.model.workbook.styles.style_is_text_format(old_style);
+        let formula = self
+            .model
+            .formula_without_prefix(value)
+            .filter(|_| over_formula || !is_text);
+        if let Some(formula) = formula {
+            if !self.reads_as_formula(sheet, row, column, formula)? {
+                return Ok(false);
+            }
+        }
+        let kept_style = (over_formula && formula.is_some()).then_some(old_style);
+        let restores = self.cached_array_restores(&Area {
+            sheet,
+            row,
+            column,
+            width: 1,
+            height: 1,
+        })?;
+        batch.diffs.extend(restores);
+        // Entered in a cell formatted as text, the formula would be stored as its text.
+        if kept_style.is_some() && is_text {
+            let general = self
+                .model
+                .workbook
+                .styles
+                .get_style_with_format(old_style, "general")?;
+            self.restyle_input(sheet, row, column, general, &mut batch.diffs)?;
+        }
+        // The value of a spill cell is determined by its anchor, so only its style is saved.
+        let old_value = match self.model.workbook.worksheet(sheet)?.cell(row, column) {
+            Some(cell @ Cell::SpillCell(_)) => Some(Cell::EmptyCell {
+                s: cell.get_style(),
+            }),
+            old_value => old_value.cloned(),
+        };
+        match formula {
+            Some(formula) => self.enter_formula(sheet, row, column, (value, formula), batch)?,
+            None => self
+                .model
+                .set_user_input(sheet, row, column, value.to_string())?,
+        }
+        batch.diffs.push(Diff::SetCellValue {
+            sheet,
+            row,
+            column,
+            new_value: value.to_string(),
+            old_value: Box::new(old_value),
+        });
+        let mut style = self.model.get_cell_style_index(sheet, row, column)?;
+        if let Some(kept) = kept_style.filter(|kept| *kept != style) {
+            self.restyle_input(sheet, row, column, kept, &mut batch.diffs)?;
+            style = kept;
+        }
+        let font_size = match batch.font_sizes.get(&style) {
+            Some(size) => *size,
+            None => {
+                let size = self.model.workbook.styles.get_style(style)?.font.sz;
+                batch.font_sizes.insert(style, size);
+                size
+            }
+        };
+        let height = entered_height(value, font_size);
+        if height > self.model.get_row_height(sheet, row)? {
+            let needed = batch.heights.entry(row).or_insert(height);
+            *needed = needed.max(height);
+        }
+        Ok(true)
+    }
+
+    fn reads_as_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+    ) -> Result<bool, String> {
+        let cell_reference = CellReferenceRC {
+            sheet: self.model.workbook.worksheet(sheet)?.get_name(),
+            row,
+            column,
+        };
+        let parsed = self.model.parser.parse(formula, &cell_reference);
+        Ok(!matches!(parsed, Node::ParseErrorKind { .. }))
+    }
+
+    // `value` is the input and `formula` the formula in it.
+    fn enter_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        (value, formula): (&str, &str),
+        batch: &mut Batch,
+    ) -> Result<(), String> {
+        let (index, may_spill) = self.model.store_formula_known(
+            sheet,
+            row,
+            column,
+            formula,
+            batch.last_formula,
+            &mut batch.formulas,
+        )?;
+        batch.last_formula = index;
+        if may_spill {
+            return self
+                .model
+                .set_user_input(sheet, row, column, value.to_string());
+        }
+        self.model
+            .set_user_formula_index(sheet, row, column, index, &mut batch.units)
+    }
+
+    fn restyle_input(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        style: i32,
+        diffs: &mut Vec<Diff>,
+    ) -> Result<(), String> {
+        let old_value = self.model.get_cell_style_or_none(sheet, row, column)?;
+        let new_value = self.model.workbook.styles.get_style(style)?;
+        self.model
+            .workbook
+            .worksheet_mut(sheet)?
+            .set_cell_style(row, column, style)?;
+        diffs.push(Diff::SetCellStyle {
+            sheet,
+            row,
+            column,
+            old_value: Box::new(old_value),
+            new_value: Box::new(new_value),
+        });
+        Ok(())
+    }
+}

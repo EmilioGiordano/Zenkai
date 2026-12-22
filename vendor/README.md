@@ -371,6 +371,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
+- `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:
+  the formulas are found by their text in a map, row heights are planned once for all the
+  rows, a formula entered over a formula keeps the style of its cell, and a formula that
+  does not parse is reported instead of stored (`src/user_model/set_inputs.rs`, which also
+  takes the row height of an entered text out of `set_user_input`). Needs the incremental
+  recalculation and the row entry changes. Tests:
+  `src/test/user_model/test_set_user_inputs.rs`.
 - `Model::entered_number` gives the number and format an input would be stored as
   (`src/model.rs`). Stands on its own.
 - A workbook with circular references keeps its dependency index, and an edit is
