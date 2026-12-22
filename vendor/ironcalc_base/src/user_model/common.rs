@@ -16,7 +16,6 @@ use crate::{
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
-    incremental::Recalculation,
     line_edit::{Axis, EditedLines, LineEdit, LineLosses},
     model::{FmtSettings, Model},
     types::{
@@ -776,13 +775,10 @@ impl<'a> UserModel<'a> {
                 .model
                 .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden),
             PendingRecalculation::CellsAndRules(edits) => {
-                self.model
-                    .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden);
-                // A full evaluation, which the incremental one may fall back to, already
-                // applied every rule.
-                if self.model.last_recalculation() == Recalculation::Incremental {
-                    self.model.evaluate_conditional_formatting();
-                }
+                self.model.evaluate_incremental_with_every_rule(
+                    &edits.cells,
+                    &edits.sheets_with_rows_shown_or_hidden,
+                );
             }
         }
     }

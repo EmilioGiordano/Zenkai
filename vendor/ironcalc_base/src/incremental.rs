@@ -140,21 +140,48 @@ impl Model<'_> {
 
     // Only valid when nothing but the content of the `edited` cells, and which rows of
     // `sheets_with_rows_shown_or_hidden` are hidden, changed since the last evaluation;
-    // `UserModel` tracks that. Falls back to `evaluate_indexed` when there is no index, or an
-    // array, a spill or a circular reference is involved.
+    // `UserModel` tracks that.
     pub(crate) fn evaluate_incremental(
         &mut self,
         edited: &[CellKey],
         sheets_with_rows_shown_or_hidden: &[u32],
     ) {
+        if let Some(changed) = self.evaluate_changed(edited, sheets_with_rows_shown_or_hidden) {
+            self.reevaluate_conditional_formatting(&changed, sheets_with_rows_shown_or_hidden);
+        }
+    }
+
+    // As `evaluate_incremental`, when the conditional formatting rules changed too.
+    pub(crate) fn evaluate_incremental_with_every_rule(
+        &mut self,
+        edited: &[CellKey],
+        sheets_with_rows_shown_or_hidden: &[u32],
+    ) {
+        if self
+            .evaluate_changed(edited, sheets_with_rows_shown_or_hidden)
+            .is_some()
+        {
+            self.evaluate_conditional_formatting();
+        }
+    }
+
+    // Returns the cells that may have another value, and leaves the conditional formatting
+    // rules to the caller. Falls back to `evaluate_indexed`, which applies every rule, and
+    // returns None when there is no index, or an array, a spill or a circular reference is
+    // involved.
+    fn evaluate_changed(
+        &mut self,
+        edited: &[CellKey],
+        sheets_with_rows_shown_or_hidden: &[u32],
+    ) -> Option<HashSet<CellKey>> {
         self.evaluation_milliseconds = crate::model::get_milliseconds_since_epoch();
         let Some(mut dependencies) = self.dependencies.take() else {
             self.evaluate_indexed();
-            return;
+            return None;
         };
         if self.edits_touch_spills(&dependencies.spills, edited) {
             self.evaluate_indexed();
-            return;
+            return None;
         }
         for &cell in edited {
             dependencies.index.forget_flags(cell);
@@ -173,7 +200,7 @@ impl Model<'_> {
             .affected_by(edited, sheets_with_rows_shown_or_hidden)
         else {
             self.evaluate_indexed();
-            return;
+            return None;
         };
         let mut dirty: Vec<CellKey> = affected
             .into_iter()
@@ -185,7 +212,7 @@ impl Model<'_> {
             || Self::edits_reach_cycles(&mut dependencies, edited, &dirty, MAX_TAINTED_CELLS)
         {
             self.evaluate_indexed();
-            return;
+            return None;
         }
 
         for cell in &dirty {
@@ -212,12 +239,12 @@ impl Model<'_> {
             || dirty.iter().any(|cell| self.is_array_formula(*cell))
         {
             self.evaluate_indexed();
-            return;
+            return None;
         }
         self.cells = CellHashMap::default();
-        self.reevaluate_conditional_formatting(&changed, sheets_with_rows_shown_or_hidden);
         self.dependencies = Some(dependencies);
         self.last_recalculation = Recalculation::Incremental;
+        Some(changed)
     }
 
     /// How the last evaluation was done.
