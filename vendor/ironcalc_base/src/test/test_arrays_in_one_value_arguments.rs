@@ -605,8 +605,6 @@ fn a_range_beside_several_areas_counts_for_each_of_them() {
         "SUBTOTAL(9,B:B,#)",
         "SUBTOTAL(9,#,B:B)",
         "SUMIF(B:B,0,#)",
-        "SUMIF(#,0,B:B)",
-        "AVERAGEIF(#,0,B:B)",
         "COUNTIFS(#,0,B:B,0)",
         "SUMIFS(B:B,#,0)",
     ]
@@ -615,6 +613,28 @@ fn a_range_beside_several_areas_counts_for_each_of_them() {
         (formula.replace('#', areas), "#VALUE!".to_string())
     });
     check_beside_ones(&formulas);
+}
+
+// SUMIF and AVERAGEIF read as many cells of the range to add as the criteria range has.
+#[test]
+fn a_range_to_add_counts_in_the_shape_of_the_criteria_range() {
+    let areas = |cell: &str, count: usize| format!("OFFSET({cell},SEQUENCE({count},1,0,0),0)");
+    // Two ranges of 1,024 cells for each area.
+    let added = |count: usize| format!("SUMIF(B1:B1024,1,{})", areas("B1", count));
+    // The end of the sheet cuts these, which takes a look at each of its 1,024 rows.
+    let at_the_end = |count: usize| format!("SUMIF(B1:B5,1,{})", areas("D1048575", count));
+    let one_cell = areas("C1", 1_025);
+    check_beside_ones(&[
+        (format!("SUMIF({one_cell},\"\",B:B)"), "1025".to_string()),
+        (
+            format!("AVERAGEIF({one_cell},\"\",B:B)"),
+            "1025".to_string(),
+        ),
+        (added(512), (512 * 1_024).to_string()),
+        (added(513), "#VALUE!".to_string()),
+        (at_the_end(1_024), "0".to_string()),
+        (at_the_end(1_025), "#VALUE!".to_string()),
+    ]);
 }
 
 // A whole column counts for the rows the sheet uses, or two elements would pass the limit.
