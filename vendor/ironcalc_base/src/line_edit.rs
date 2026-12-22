@@ -398,9 +398,17 @@ impl Worksheet {
     }
 
     fn move_cells(&mut self, edit: &LineEdit) {
-        match edit.axis {
-            Axis::Row => self.sheet_data.move_rows(|row| edit.line(row)),
-            Axis::Column => self.sheet_data.move_columns(|column| edit.line(column)),
+        match (edit.axis, edit.change) {
+            (Axis::Row, LineChange::Shift(LineMove::Insert { at, count })) => {
+                self.sheet_data.open_rows(at, count, LAST_ROW);
+            }
+            (Axis::Row, LineChange::Shift(LineMove::Delete { at, count })) => {
+                self.sheet_data.close_rows(at, count);
+            }
+            (Axis::Row, LineChange::Block { .. }) => {
+                self.sheet_data.move_rows(|row| edit.line(row));
+            }
+            (Axis::Column, _) => self.sheet_data.move_columns(|column| edit.line(column)),
         }
         for (_, _, cell) in self.sheet_data.iter_mut() {
             if let Cell::SpillCell(spill) = cell {

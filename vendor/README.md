@@ -838,7 +838,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
   alone), `a_keyed_criterion_matches_only_values_with_its_key` in `src/functions/util.rs`,
   the index tests in `src/criteria_ranges.rs`.
-- The evaluation's cell state map and `CellStore` rows hash coordinates with a cheap
+- The evaluation's cell state map hashes coordinates with a cheap
   mixing hasher instead of SipHash (`src/cell_hash.rs`), seeded once per process so a
   file cannot choose coordinates that collide. Stands on its own. Test in the module.
   The criteria indexes key their values with it too, which needs the criteria index patch.
@@ -1066,6 +1066,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   undoing a delete, a clear or an overwrite on it gave a cell another formula or none.
   Stands on its own. Tests: `crates/engine/tests/sheet_history.rs` and
   `undo_and_redo_restore_each_sheet_exactly` in `crates/engine/tests/line_edits.rs`.
+- `CellStore` keeps its rows sorted in blocks of up to 1,024 instead of in a hash map, so
+  inserting or deleting rows renumbers the ones below (`CellStore::open_rows` and
+  `close_rows` in `src/cell_store.rs`), `rows` and `iter` come in order, and
+  `Worksheet::dimension` reads the ends of each row instead of every cell
+  (`src/worksheet.rs`). The bitcode encoding of a `CellStore` changed again. Needs the patch
+  above that moves cells as they are stored. Tests: `src/cell_store.rs` (random operations
+  against a map).
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
