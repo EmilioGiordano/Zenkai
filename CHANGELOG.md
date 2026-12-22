@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Find and Replace
 
-- Replace All changes every match, however many, with one undo step, instead of refusing more than 100,000 cells. Cancel stops it while it writes a large sheet and leaves the workbook, its undo and its redo as they were.
+- Replace All changes every match, however many, with one undo step, instead of refusing more than 100,000 cells. Cancel stops it while it writes a large sheet and leaves the workbook, its undo and its redo as they were. A replacement too large for memory is refused before anything changes.
   ([#677](https://github.com/EmilioGiordano/Zenkai/issues/677))
 - In Find and Replace, Tab goes from Find what to Replace with, as in Excel, and Shift+Tab goes back the same way. Before, Tab went to Options and Replace All could replace every match with nothing.
   ([#649](https://github.com/EmilioGiordano/Zenkai/issues/649))
