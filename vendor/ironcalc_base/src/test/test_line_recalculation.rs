@@ -94,7 +94,7 @@ impl Random {
             26 => format!("=CHOOSE({{1,2}},{from}{range},{from}{b})"),
             27 => format!("=IFERROR({from}{a}/0,{from}{b})"),
             28 => format!("=SUM(block)+COUNTIF(block,{n})"),
-            29 => format!("=INDEX(block,2,1)&ROWS(below)&{from}{a}"),
+            29 => format!("=COUNTA(block)+ROWS(below)+{from}{a}"),
             30 => "=SUM(below)+1".to_string(),
             _ => format!("=SUM(INDEX({from}{range},0))"),
         }

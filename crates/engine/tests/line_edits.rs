@@ -1123,7 +1123,8 @@ fn edits_by_the_last_row_and_column_leave_what_a_full_evaluation_gives() {
 }
 
 // No cell of these formulas moves nor is read by a reference the edit changes: only the name
-// tells that they have to be evaluated.
+// tells that they have to be evaluated. A name outside a function that gives one value would
+// make the formula an array, and with one every edit evaluates the workbook.
 #[test]
 fn a_formula_reads_a_moved_or_cut_name_from_far_away() {
     let mut model = Model::new_empty("names", "en", "UTC", "en").unwrap();
@@ -1140,7 +1141,7 @@ fn a_formula_reads_a_moved_or_cut_name_from_far_away() {
         let formula = format!("Sheet1!{cells}");
         model.new_defined_name(name, None, &formula).unwrap();
     }
-    let formulas = ["=one*2", "=SUM(few)", "=SUM(rest)&ROWS(few)", "=A1+1"];
+    let formulas = ["=SUM(one)*2", "=SUM(few)", "=SUM(rest)&ROWS(few)", "=A1+1"];
     for (row, formula) in (1..).zip(formulas) {
         model
             .set_user_input(1, row, 1, formula.to_string())
