@@ -51,7 +51,8 @@ const SAME_NUMBER_GAP: f64 = 2e-14;
 pub(crate) fn same_number(left: f64, right: f64) -> bool {
     let gap = (left - right).abs();
     gap == 0.0
-        || (gap <= left.abs() * SAME_NUMBER_GAP
+        || (gap.is_finite()
+            && gap <= left.abs() * SAME_NUMBER_GAP
             && to_excel_precision(left, 15) == to_excel_precision(right, 15))
 }
 
