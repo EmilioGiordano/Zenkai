@@ -3034,7 +3034,7 @@ impl Workspace {
         let keep = internal.clone();
         let queued = self.edit(window, cx, move |wb| match (internal, external) {
             (Some(clip), _) => match targets {
-                Some(targets) => wb.as_one_undo_step(|wb| {
+                Some(targets) => wb.as_one_undo_step_or_nothing(|wb| {
                     targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
                 }),
                 None => {
