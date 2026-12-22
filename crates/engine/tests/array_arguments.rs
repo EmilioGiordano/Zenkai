@@ -241,3 +241,102 @@ fn a_plain_formula_of_a_file_reads_the_criterion_of_its_row() {
         assert_eq!(text(&book, "F3"), "");
     }
 }
+
+// Over A1:A4 holding the keys 1, 2, 2 and 4, and B1:B4 the amounts 10, 20, 30 and 40.
+const PER_VALUE: &[(&str, &str, [&str; 2])] = &[
+    ("D", "=MATCH(A3:A4,A1:A4,0)", ["2", "4"]),
+    ("E", "=VLOOKUP(A3:A4,A1:B4,2,FALSE)", ["20", "40"]),
+    ("F", "=XLOOKUP(A3:A4,A1:A4,B1:B4)", ["20", "40"]),
+    ("G", "=XMATCH(A3:A4,A1:A4)", ["2", "4"]),
+    ("H", "=LOOKUP(A3:A4,A1:A4,B1:B4)", ["30", "40"]),
+    ("I", "=LARGE(B1:B4,A1:A2)", ["40", "30"]),
+    ("J", "=SWITCH(A3:A4,2,\"two\",\"other\")", ["two", "other"]),
+    ("K", "=IFS(A3:A4>2,B3:B4,TRUE,0)", ["0", "40"]),
+];
+const OVER_ARRAYS: &[(&str, &str, &str)] = &[
+    ("L1", "=PRODUCT(A1:A4*1)", "16"),
+    ("L2", "=CONCAT(A1:A4&\"-\")", "1-2-2-4-"),
+    ("L3", "=TEXTJOIN(\",\",TRUE,A1:A4*1)", "1,2,2,4"),
+    ("L4", "=NPV(1,B1:B4*1)", "16.25"),
+    ("L5", "=AVERAGE({1,TRUE,3})", "2"),
+];
+
+fn check_values(book: &Workbook, when: &str) {
+    for (column, formula, values) in PER_VALUE {
+        assert_eq!(book.input(SHEET, at(&format!("{column}1"))), *formula);
+        for (row, value) in (1..).zip(values) {
+            let shown = text(book, &format!("{column}{row}"));
+            assert_eq!(shown, *value, "{when}: {formula} row {row}");
+        }
+    }
+    for (cell, formula, value) in OVER_ARRAYS {
+        assert_eq!(text(book, cell), *value, "{when}: {formula}");
+    }
+}
+
+#[test]
+fn lookups_and_choices_answer_per_value_through_undo_and_opening() {
+    let mut book = Workbook::new_empty().unwrap();
+    for (row, (key, amount)) in (1..).zip([("1", "10"), ("2", "20"), ("2", "30"), ("4", "40")]) {
+        book.set_input(SHEET, at(&format!("A{row}")), key).unwrap();
+        book.set_input(SHEET, at(&format!("B{row}")), amount)
+            .unwrap();
+    }
+    for (column, formula, _) in PER_VALUE {
+        book.set_input(SHEET, at(&format!("{column}1")), formula)
+            .unwrap();
+    }
+    for (cell, formula, _) in OVER_ARRAYS {
+        book.set_input(SHEET, at(cell), formula).unwrap();
+    }
+    check_values(&book, "typed");
+    book.set_input(SHEET, at("A4"), "1").unwrap();
+    assert_eq!(text(&book, "D2"), "1");
+    assert_eq!(text(&book, "F2"), "10");
+    book.undo().unwrap();
+    check_values(&book, "undone");
+    book.redo().unwrap();
+    assert_eq!(text(&book, "K2"), "0");
+    book.undo().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lookups.xlsx");
+    std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
+    for reader in READERS {
+        let mut opened = open_xlsx_with(&path, reader).unwrap().workbook;
+        check_values(&opened, "opened");
+        opened.set_input(SHEET, at("B4"), "50").unwrap();
+        assert_eq!(text(&opened, "E2"), "50");
+        assert_eq!(text(&opened, "I1"), "50");
+    }
+}
+
+#[test]
+fn a_plain_formula_of_a_file_looks_for_the_value_of_its_row() {
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for row in 0..3 {
+        let key = f64::from(row + 1);
+        sheet.write_number(row, 0, key).unwrap();
+        sheet.write_number(row, 1, key * 10.0).unwrap();
+    }
+    for (column, formula) in [
+        (3, "=MATCH(A1:A3,A1:A3,0)"),
+        (4, "=VLOOKUP(A1:A3,A1:B3,2,FALSE)"),
+        (5, "=LARGE(B1:B3,A1:A3)"),
+    ] {
+        let formula = Formula::new(formula).set_result("0");
+        sheet.write_formula(1, column, formula).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.xlsx");
+    source.save(&path).unwrap();
+    for reader in READERS {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.set_input(SHEET, at("A2"), "3").unwrap();
+        assert_eq!(text(&book, "D2"), "2");
+        assert_eq!(text(&book, "E2"), "20");
+        assert_eq!(text(&book, "F2"), "10");
+        assert_eq!(text(&book, "D3"), "");
+    }
+}
