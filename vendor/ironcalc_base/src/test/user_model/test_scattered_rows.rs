@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::panic)]
 
 use std::collections::{HashMap, HashSet};
 
+use crate::cell::CellValue;
 use crate::constants::{DEFAULT_ROW_HEIGHT, ROW_HEIGHT_FACTOR};
 use crate::test::user_model::util::new_empty_user_model;
 use crate::types::{AutoFilter, FilterColumn, FilterCriteria, Row, Table, TableStyleInfo};
@@ -224,7 +226,8 @@ fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
                         let text = model.get_formatted_cell_value(0, row, 1).unwrap();
                         text.parse::<f64>().unwrap()
                     })
-                    .sum()
+                    // An empty `sum()` is -0.0, and SUBTOTAL of no rows is 0.
+                    .fold(0.0, |sum, value| sum + value)
             } else {
                 counted.count() as f64
             };
@@ -235,6 +238,21 @@ fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
             );
         }
     }
+}
+
+#[test]
+fn subtotal_of_hidden_rows_only_is_zero_without_a_sign() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 3, 1, "7").unwrap();
+    model.set_rows_hidden(0, 3, 3, true).unwrap();
+    model
+        .set_user_input(0, 1, 2, "=SUBTOTAL(109,A3:A3)")
+        .unwrap();
+    let value = model.get_model().get_cell_value_by_index(0, 1, 2);
+    let Ok(CellValue::Number(value)) = value else {
+        panic!("{value:?}");
+    };
+    assert_eq!(value.to_bits(), 0.0_f64.to_bits());
 }
 
 // A file can name one row in a million entries, and a sheet can hold thousands of SUBTOTAL.
