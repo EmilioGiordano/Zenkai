@@ -64,6 +64,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A formula of a file that gives a list in one cell, such as `=ISNUMBER(SEARCH({"a","b"},A1))`, shows its first element, as in Excel, instead of `#VALUE!`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- MATCH, XMATCH, XLOOKUP, VLOOKUP, HLOOKUP and LOOKUP look for every value of a list or a range and give one answer for each, as in Excel: `=XLOOKUP(A1:A9,D1:D50,E1:E50)` fills nine cells. XLOOKUP also searches lists that a formula computes.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- PRODUCT, NPV, CONCAT, TEXTJOIN and AVERAGEA read lists that a formula computes, LARGE and SMALL take a list of positions, and SWITCH, IFS and ISFORMULA answer for each cell of a range, as in Excel.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- AVERAGE, MEDIAN, MAXA, MINA and the functions like them skip the TRUE and FALSE inside a list, COUNTIFS and SUMIFS refuse ranges of different sizes, and `ISBLANK(IF(TRUE,))` is TRUE, as in Excel.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
