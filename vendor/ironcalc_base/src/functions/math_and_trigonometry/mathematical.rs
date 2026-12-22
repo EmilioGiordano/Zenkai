@@ -30,6 +30,15 @@ impl<'a> Model<'a> {
                             "Ranges are in different sheets".to_string(),
                         );
                     }
+                    match self.totals_up_to_error(left, right, 0.0) {
+                        Some(Err(error)) => return error,
+                        // Between 0 and -0 the order they are read in decides.
+                        Some(Ok(totals)) if totals.min != 0.0 || result != 0.0 => {
+                            result = totals.min.min(result);
+                            continue;
+                        }
+                        _ => {}
+                    }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
                             match self.evaluate_cell(CellReferenceIndex {
@@ -89,6 +98,15 @@ impl<'a> Model<'a> {
                             cell,
                             "Ranges are in different sheets".to_string(),
                         );
+                    }
+                    match self.totals_up_to_error(left, right, 0.0) {
+                        Some(Err(error)) => return error,
+                        // Between 0 and -0 the order they are read in decides.
+                        Some(Ok(totals)) if totals.max != 0.0 || result != 0.0 => {
+                            result = totals.max.max(result);
+                            continue;
+                        }
+                        _ => {}
                     }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
