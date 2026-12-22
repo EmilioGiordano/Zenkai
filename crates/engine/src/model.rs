@@ -410,6 +410,31 @@ impl CachedModel {
         result
     }
 
+    // `write_within` for the cells of `cells` alone, wherever they are.
+    pub(crate) fn write_cells<T>(
+        &mut self,
+        sheet: SheetId,
+        cells: &[CellPos],
+        edit: impl FnOnce(&mut UserModel<'static>) -> T,
+    ) -> T {
+        let evaluations = self.full_evaluations();
+        let rewalk = cells
+            .iter()
+            .find_map(|pos| self.spill_anchored_in(sheet, Range::single(*pos)));
+        let result = edit(&mut self.model);
+        let changed: Vec<(SheetId, Range)> = cells
+            .iter()
+            .map(|pos| (sheet, Range::single(*pos)))
+            .collect();
+        self.keep_extents(
+            &changed,
+            CellChange::AddOnly,
+            rewalk.as_slice(),
+            evaluations,
+        );
+        result
+    }
+
     // For clearing contents inside `area` of `sheet`: a cleared cell stays as an empty one,
     // so no cell goes but the spill of a dynamic array anchored there.
     pub(crate) fn clear_within<T>(

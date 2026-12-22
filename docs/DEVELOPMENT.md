@@ -245,6 +245,19 @@ the hidden row index or runs a filter span:
 .\target\release\zenkai-bench.exe scale-stage filter big.xlsx B City03 C P-00012
 ```
 
+Where the time of Replace All goes: it finds and replaces a text in one column, or in the
+whole first sheet with `sheet`, through the function the button calls, then undoes and redoes
+it. `--session` first writes lookups and totals over the columns, a formula filled down column
+G and an edit of D2; `--filter` hides the rows that do not hold a value. The stage prints the
+`replace_*` spans, the kind of recalculation and the cells replaced and skipped. It fails if
+the count differs from what Find finds, if undo or redo does not give back every cell, or if
+the workbook was recalculated in full:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage replace big.xlsx B City10 CityX --session
+.\target\release\zenkai-bench.exe scale-stage replace big.xlsx B City CityX --filter C P-00012
+```
+
 Where the time and heap of inserting and deleting one row go on a large file: it opens the
 file, inserts a row at row 2 of the first sheet, undoes, redoes and undoes it, then deletes
 row 2 and undoes that. `--formulas` first fills the column after the last used one with

@@ -22,13 +22,13 @@ use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 // The input the engine is given in place of the typed text, and the number format the cell
 // takes first so that the engine keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct CellWrite {
-    input: String,
-    format: Option<String>,
+pub(crate) struct CellWrite {
+    pub(crate) input: String,
+    pub(crate) format: Option<String>,
 }
 
 impl CellWrite {
-    fn keeping_format(input: String) -> CellWrite {
+    pub(crate) fn keeping_format(input: String) -> CellWrite {
         CellWrite {
             input,
             format: None,
@@ -38,7 +38,7 @@ impl CellWrite {
 
 // `None` where the engine reads the text as typed. A date is written as its ISO text, which the
 // engine reads in the workbook's date system and alike in every language.
-fn typed_write(
+pub(crate) fn typed_write(
     text: &str,
     dates: YearlessDates,
     days: DateSystem,
@@ -109,6 +109,19 @@ fn digits(text: &str) -> Option<f64> {
         return None;
     }
     text.parse().ok()
+}
+
+// The short date of `language`, which typing reads back as the same day.
+pub(crate) fn short_date_code(language: Language) -> &'static str {
+    match language {
+        Language::English => "m/d/yyyy",
+        Language::Spanish => "d/m/yyyy",
+    }
+}
+
+pub(crate) fn shown_as(value: f64, code: &str, days: DateSystem) -> Option<String> {
+    let shown = format_number_with_date_system(value, code, get_default_locale(), days.into());
+    shown.error.is_none().then_some(shown.text)
 }
 
 // A date format with no time in it, read as the engine reads a date format.
@@ -248,17 +261,7 @@ impl Workbook {
         if style.quote_prefix || *v < 1.0 || !is_date_only(&style.num_fmt) {
             return None;
         }
-        let code = match language {
-            Language::English => "m/d/yyyy",
-            Language::Spanish => "d/m/yyyy",
-        };
-        let shown = format_number_with_date_system(
-            *v,
-            code,
-            get_default_locale(),
-            self.date_system().into(),
-        );
-        shown.error.is_none().then_some(shown.text)
+        shown_as(*v, short_date_code(language), self.date_system())
     }
 }
 

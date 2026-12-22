@@ -209,6 +209,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   181..254 included, and 0 or absent writes nothing (`src/import/styles.rs`,
   `src/export/styles_util.rs`). Needs the `text_rotation` patch in `ironcalc_base`. Test:
   `text_rotation_round_trip` in `src/export/test/test_export.rs`.
+- The export leaves out a defined name local to a sheet the workbook does not hold, such as a
+  chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
+  Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
+  `src/export/test/test_export.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -371,6 +375,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
+- `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:
+  the formulas are found by their text in a map, row heights are planned once for all the
+  rows, a formula entered over a formula keeps the style of its cell, one entered over an array
+  formula of a single cell stays an array formula, and a formula that does not parse is
+  reported instead of stored (`src/user_model/set_inputs.rs`, which also takes the row
+  height of an entered text out of `set_user_input`). Needs the incremental recalculation
+  and the row entry changes. Tests: `src/test/user_model/test_set_user_inputs.rs`.
+- Redoing a long step finds its formulas in an index of the shared formulas instead of
+  scanning them for each cell (`KnownFormulas` in `src/model.rs`, `apply_diff_list` in
+  `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:
+  `redoing_many_formulas_around_sheet_edits_gives_each_cell_its_own` in
+  `src/test/user_model/test_set_user_inputs.rs`.
+- `Model::entered_number` gives the number and format an input would be stored as
+  (`src/model.rs`). Stands on its own.
 - A workbook with circular references keeps its dependency index, and an edit is
   recalculated incrementally unless a cell it changes is, or reads, a cell a cycle was
   found at, or the workbook has a formula that reads cells found at run time
@@ -570,7 +588,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Deleting columns that start at the first column of a width or style range drops or
   shrinks that range instead of leaving one whose `max` is below its `min` (written to the
   file as `<col min="5" max="4">`), as undoing an insert after setting a width did
-  (`src/actions.rs`, `delete_columns`). Stands on its own. Tests:
+  (`src/line_edit.rs`, `moved_column_entries`). Stands on its own. Tests:
   `src/test/test_column_width.rs`.
 - NOW and TODAY read the clock once per evaluation, as Excel does, so `=NOW()-NOW()` is
   always 0 (`src/model.rs` `evaluation_milliseconds`, `src/incremental.rs`, `src/tz/`).
@@ -732,6 +750,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `get_row_height` reported (`Diff::SetRowHeight` in `src/user_model/history.rs`,
   `Worksheet::restore_row_height`). The bitcode encoding of the history changes. Stands on
   its own. Tests: `src/test/test_row_height.rs`.
+- Undoing a style or a border on whole rows removes the entry of a row that had none
+  (`Worksheet::remove_row_entry`) instead of leaving a default one behind. The undo of an
+  earlier step that expects no entry then added a second one, and the row stayed hidden
+  after undoing a hide (`src/worksheet.rs`, `src/user_model/undo_redo.rs`). Needs the sorted
+  row entries patch below. Test: `undoing_a_row_style_or_border_takes_back_the_entry_it_made`
+  in `src/test/test_row_entries.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
@@ -753,6 +777,29 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   deletion read from bytes, and over a row repeated 20,000 times),
   `src/test/user_model/test_line_entries.rs`.
 
+- Undoing the deletion of a sheet puts back the whole `Worksheet` the step kept
+  (`Model::insert_worksheet` in `src/new_empty.rs`, `src/user_model/undo_redo.rs`) instead of
+  copying its fields one by one into a new sheet, which lost the conditional formats, the
+  comments, the views, the dimension and the rows without cells. A sheet whose name a new one
+  could not take, such as one over 31 characters read from a file, comes back too. Sorting its
+  row entries needs the sorted row entries patch above; the rest stands on its own. Tests:
+  `undoing_a_sheet_deletion_gives_back_the_whole_sheet` and
+  `undoing_the_deletion_of_a_sheet_with_a_long_name_gives_it_back` in
+  `src/test/user_model/test_sheets_undo_redo.rs`.
+- Deleting a sheet deletes the names local to it, as Excel does, and undo puts them back in
+  their places in `Workbook::defined_names` (`Diff::DeleteSheet` keeps them, so the bitcode
+  encoding of the history changes). They stayed behind, and a new sheet with the same id took
+  them. `Model::get_new_sheet_id` also skips the ids that names use, since a file can hold
+  names of a chart sheet (`src/new_empty.rs`, `src/user_model/{common,history,undo_redo}.rs`).
+  Needs the whole sheet undo above. Tests:
+  `deleting_a_sheet_takes_its_names_and_undo_gives_them_back_in_place`,
+  `a_deleted_sheet_read_back_from_bytes_returns_with_its_names` and
+  `a_new_sheet_does_not_take_a_name_whose_sheet_is_not_a_worksheet` in
+  `src/test/user_model/test_defined_names.rs`.
+- A name that refers to a sheet the workbook lacks, or to `#REF!`, evaluates to `#REF!`, as
+  in Excel, instead of `#NAME?` (`ParsedDefinedName::MissingReference` in `src/model.rs`,
+  `src/new_empty.rs`, `src/functions/information/mod.rs`). Stands on its own. Test:
+  `delete_sheet` in `src/test/user_model/test_defined_names.rs`.
 - The number format lexer reads a locale-only section such as `[$-409]` as no token, so a format like `[$-409]d-mmm-yy` is a date format instead of an error (`src/formatter/lexer.rs`). Stands on its own. Tests: `src/formatter/test/test_special_dollar.rs`.
 - `to_excel_precision` and `to_precision` return a number whose shortest decimal already has
   at most the requested digits (up to 15) without formatting and parsing it, which every
@@ -894,8 +941,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Clear Formats drops the quote prefix — as `'text`, so sorting, filling and the fill handle
   keep it a string too. They read the text back through `set_user_input`, so a text cell
   holding `00123` became the number 123 and one holding `=1+1` became a formula
-  (`src/actions.rs`, `move_cell`, `move_column_unchecked`, `move_row_unchecked`;
-  `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
+  (`src/line_edit.rs`; `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
   `test_moving_a_text_cell_keeps_it_text`,
   `test_moving_columns_and_rows_keeps_text_cells_text`,
   `test_extending_a_text_cell_gives_text_to_type_again` and
@@ -990,15 +1036,36 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `defined_name_with_text_after_the_lambda_is_refused` in `src/test/test_fn_lambda.rs`.
 - A cell with a cached value moves as it is when rows or columns are inserted, deleted or
   moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
-  one block: the anchor keeps its kind, range and value, and the cells of its range are
-  lifted out before the move and put back around the anchor where it lands. A cached
+  one block: the anchor keeps its kind, range and value. A cached
   dynamic array is kept whole like a CSE array, so a step that would split it is refused.
   `Model::store_formula` is split out of `set_cell_with_formula` for this. The undo of a
   row or column delete, and of an array formula entered over cells, keeps the cells of a
   cached array as they were instead of their style alone, since no evaluation brings them
-  back (`src/actions.rs`, `src/model.rs`, `src/cell.rs`, `src/user_model/common.rs`). Needs
+  back (`src/line_edit.rs`, `src/model.rs`, `src/cell.rs`, `src/user_model/common.rs`). Needs
   the unknown function cached values patch. Tests:
   `src/test/user_model/test_cached_arrays.rs`.
+- Inserting, deleting and moving rows and columns moves every cell as it is stored
+  (`Model::edit_lines` in `src/line_edit.rs`, `CellStore::move_rows` and `move_columns` in
+  `src/cell_store.rs`). Each cell used to be written as text and typed again where it
+  landed, which rounded its number to 15 digits and, under a Text format, made text of
+  numbers and formulas. References are displaced in the parsed formula
+  (`src/expressions/parser/displace.rs`) instead of through its text, so a formula that
+  moves with what it reads keeps its shared formula. A range or a conditional format that
+  loses an edge shrinks and one that loses every line becomes `#REF!` or goes, as in Excel,
+  where IronCalc wrote `#REF!` for the edge and left the rule alone. Everything that can
+  fail is worked out before the first cell is written. `Diff::RestoreLineLosses` holds what
+  the opposite edit does not give back: formulas that lost a reference or an edge, and the
+  rules, column entries and row entries it changed. `to_string_displaced_carrying` is gone.
+  Needs the cached array moves above, and `carry_tables` and the AutoFilter patch for the
+  tables and `LineMove`. Tests: `src/test/test_line_edits.rs`, which compares the edits with
+  the former path, and `crates/engine/tests/line_edits.rs` and `line_edits_excel.rs`.
+- Redo makes a new or duplicated sheet again with the shared formulas it held when undo
+  removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
+  `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
+  formula as an index into that list, and the sheet came back with a list numbered anew, so
+  undoing a delete, a clear or an overwrite on it gave a cell another formula or none.
+  Stands on its own. Tests: `crates/engine/tests/sheet_history.rs` and
+  `undo_and_redo_restore_each_sheet_exactly` in `crates/engine/tests/line_edits.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
@@ -1339,11 +1406,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_undo_restores_structured_formulas_while_the_table_is_away` in `src/model.rs`.
 - `UserModel::carry_tables` (and `Model::carry_tables`) hands the next row or column insert
   or delete the tables it carries along, each with the range it covers after the edit
-  (`TableMoves` in `structured_reference.rs`). The edit takes them first thing: stringify
+  (`TableMoves` in `structured_reference.rs`). The edit takes them first thing: `displace`
   keeps the structured references to those tables as written, as Excel does when a table
   grows or moves, and the parser then reads the tables at their new ranges, parsing again
-  only the formulas naming them (`displace_cells` and `move_parser_tables` in
-  `src/actions.rs`, `Displacement` in `stringify.rs`). The edit's `Diff::RestoreFormulas`
+  only the formulas naming them (`edit_lines` and `move_parser_tables` in
+  `src/line_edit.rs`, `CellMove` in `displace.rs`). The edit's `Diff::RestoreFormulas`
   keeps the moves, and redo hands them to the edit again, so redo writes what the edit
   wrote. Without moves an edit writes the moved range, as before. Needs the parser tables
   patch above. Tests: `test_row_edit_carrying_a_table_keeps_its_structured_references` and
@@ -1381,6 +1448,35 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so a cell can be shown in another language without changing the model's locale, which
   formulas and parsing also read (`src/model.rs`). Stands on its own. Test:
   `a_cell_is_formatted_with_the_locale_given` in `src/test/test_locale_names.rs`.
+- ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the 15 significant digits Excel shows of a number
+  instead of its scaled binary value, so `ROUND(1.005,2)` is 1.01, and any count of digits works
+  (`src/functions/math_and_trigonometry/decimal_rounding.rs`). ROUNDUP adds its step in binary
+  as Excel does, so `ROUNDUP(0.25,1)` is the f64 of 0.2+0.1. A result past the largest number is
+  `#NUM!`. The digits come from the shortest decimal of the number, without allocating, and from
+  the exact one only when that is a tie. Stands on its own. Tests: in the module and
+  `src/test/test_rounding_excel.rs`, with values computed by Excel.
+- ROWS and COLUMNS measure an array or a scalar as well as a reference, so `ROWS(UNIQUE(A1:A9))`
+  is a count instead of `#VALUE!`; a reference is still measured without evaluating its cells
+  (`src/functions/lookup_and_reference/mod.rs`). Stands on its own. Tests:
+  `src/test/test_rows_columns.rs`, with values computed by Excel.
+- DATEDIF with "md" counts the days left in the month before the end date when the start day has
+  not come yet, as Excel does, so it can be zero or negative after a month too short for the
+  start day (`src/functions/date_and_time.rs`). Needs `excel_days_in_month` from the early
+  serials patch above. Test: `test_datedif_md_gives_the_values_excel_computes` in
+  `src/test/test_datedif_leap_month_end.rs`.
+- INT rounds down the 15 significant digits Excel shows of a number, so `INT(2.3*100)` is 230 and
+  not 229; a whole number is returned as it is (`src/functions/math_and_trigonometry/mathematical.rs`).
+  Needs the ROUND patch above. Test: `int_gives_the_values_excel_computes` in
+  `src/test/test_rounding_excel.rs`.
+- MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
+  `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
+  (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
+  `mround_gives_the_values_excel_computes` in `src/test/test_rounding_excel.rs`.
+- FIXED and DOLLAR round the 15 significant digits Excel shows of a number, so `FIXED(1.005,2)` is
+  1.01, and pad them with zeros at any size instead of printing the binary value (`FIXED(1E+23,0)`).
+  FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
+  `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
+  `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
 
 Zenkai-only, not for upstream:
 

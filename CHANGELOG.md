@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Find and Replace
+
+- In Find and Replace, Tab goes from Find what to Replace with, as in Excel, and Shift+Tab goes back the same way. Before, Tab went to Options and Replace All could replace every match with nothing.
+  ([#649](https://github.com/EmilioGiordano/Zenkai/issues/649))
+### Rows, columns and sheets
+
+- Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
+  ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
+### Formulas and functions
+
+- ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.
+  ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
+- ROWS and COLUMNS accept the array another function returns, such as `=ROWS(UNIQUE(C2:C41))`, and single values, instead of giving `#VALUE!`.
+  ([#647](https://github.com/EmilioGiordano/Zenkai/issues/647))
+- DATEDIF with `"md"` matches Excel at month ends, including its zero and negative results: `=DATEDIF(DATE(2000,5,31),DATE(2026,3,1),"md")` gives -2.
+  ([#648](https://github.com/EmilioGiordano/Zenkai/issues/648))
+- INT rounds down the decimal number you see, as Excel does: `=INT(2.3*100)` gives 230 instead of 229.
+  ([#661](https://github.com/EmilioGiordano/Zenkai/issues/661))
+- MROUND rounds ties the way Excel does: `=MROUND(0.285,0.01)` gives 0.29 instead of 0.28.
+  ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
+  ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+### Find and replace
+
+- Replace All reads only the cells it searches, on several threads, and writes and recalculates them together, so it no longer takes many seconds on a sheet with a million rows. Find and Find All in formulas are faster too.
+  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
+- Find and Replace read a cell as Excel does: a date as the short date in the interface language with its time after it, a percentage as `10%`, and text behind an apostrophe without the apostrophe. Replacing part of a date keeps the date, its time and its format instead of swapping day and month or leaving text.
+  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
+- Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format, and an array formula of one cell stays an array formula.
+  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
+### Rows, columns and sheets
+
+- Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
+  ([#652](https://github.com/EmilioGiordano/Zenkai/issues/652))
+- Undoing the deletion of rows or columns gives back every formula, range and conditional format that lost a cell, instead of leaving `#REF!`.
+  ([#653](https://github.com/EmilioGiordano/Zenkai/issues/653))
+- Deleting the first or last row or column of a range shrinks the range, as in Excel: with row 2 deleted, `=SUM(A2:A5)` becomes `=SUM(A2:A4)` instead of an error. Conditional formats shrink the same way, and one that loses all its cells is removed.
+  ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
+- After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
+  ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))
+### Rows, columns and sheets
+
+- Undoing the deletion of a sheet gives back its conditional formats, and saving afterwards keeps them in the file.
+  ([#671](https://github.com/EmilioGiordano/Zenkai/issues/671))
+- Saving after deleting a sheet that has names of its own, a print area or print titles no longer closes Zenkai. Those names go with the sheet, as in Excel, undo gives them back, and a new sheet never takes them. A formula that uses a workbook name of the deleted sheet shows `#REF!` instead of `#NAME?`.
+  ([#672](https://github.com/EmilioGiordano/Zenkai/issues/672))
+
+### Window and appearance
+
+- The title bar has a "Type a command" field, with its shortcut, that opens the command palette. The palette opens where the file search does while the rest of the window dims, fits narrow windows instead of being cut off, and the field becomes a search button under 720 px. The workbook name moves to the left of the title bar, and F6 reaches the title bar after the other panes (Shift+F6 from the sheet goes straight to it).
+  ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
+- The theme button is now in the title bar and opens a theme picker under it: a swatch of every theme, dark and light headings, a search, and a footer that says what Enter and Esc do. The whole window takes the theme of the highlighted row at once, with the pointer or the arrow keys, and Esc puts yours back. "Follow the system" is the first row, so picking a theme can be undone. "Select theme" in the palette is also found by "dark mode", and the command that steps through the themes is called "Next theme".
+  ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
+
 ## [0.1.4]
 
 ### Selection and navigation

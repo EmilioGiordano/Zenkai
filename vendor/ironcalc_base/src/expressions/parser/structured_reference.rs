@@ -94,31 +94,32 @@ fn escape_column(name: &str) -> String {
 }
 
 /// Forgets the structured references to the tables `keeps` refuses, so they are written as
-/// the ranges they read: a file without the table cannot hold them. The walk keeps its own
-/// stack, as formulas can nest deeply.
+/// the ranges they read: a file without the table cannot hold them.
 pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> bool) {
-    let mut pending = vec![node];
-    while let Some(node) = pending.pop() {
-        if let Node::WrongRangeKind {
+    change_leaves(node, &mut |leaf| match leaf {
+        // Without its table the text is gone and only the error is left.
+        Node::WrongRangeKind {
             structured: Some(reference),
             ..
-        } = &*node
-        {
-            // Without its table the text is gone and only the error is left.
-            if !keeps(&reference.table_name) {
-                *node = Node::ErrorKind(Error::REF);
+        } if !keeps(&reference.table_name) => *leaf = Node::ErrorKind(Error::REF),
+        Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => {
+            if structured
+                .as_ref()
+                .is_some_and(|reference| !keeps(&reference.table_name))
+            {
+                *structured = None;
             }
-            continue;
         }
+        _ => {}
+    });
+}
+
+// Calls `change` on every node that holds no other. The walk keeps its own stack, as
+// formulas can nest deeply.
+pub(super) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
         match node {
-            Node::ReferenceKind { structured, .. } | Node::RangeKind { structured, .. } => {
-                if structured
-                    .as_ref()
-                    .is_some_and(|reference| !keeps(&reference.table_name))
-                {
-                    *structured = None;
-                }
-            }
             Node::OpRangeKind { left, right }
             | Node::OpConcatenateKind { left, right }
             | Node::OpSumKind { left, right, .. }
@@ -140,7 +141,9 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
             | Node::SpillRangeOperator { child }
             | Node::ParenthesesKind { child }
             | Node::UnaryKind { right: child, .. } => pending.push(child),
-            Node::BooleanKind(_)
+            Node::ReferenceKind { .. }
+            | Node::RangeKind { .. }
+            | Node::BooleanKind(_)
             | Node::NumberKind(_)
             | Node::StringKind(_)
             | Node::WrongReferenceKind { .. }
@@ -151,7 +154,7 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
             | Node::NamedVariableKind { .. }
             | Node::ErrorKind(_)
             | Node::ParseErrorKind { .. }
-            | Node::EmptyArgKind => {}
+            | Node::EmptyArgKind => change(node),
         }
     }
 }
@@ -250,7 +253,7 @@ pub fn may_read_tables(node: &Node, changed: &dyn Fn(&str) -> bool, sheets_gone:
 
 // Whether `found` holds for the node or any node inside it. The walk keeps its own stack,
 // as formulas can nest deeply.
-fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
+pub(super) fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         if found(node) {

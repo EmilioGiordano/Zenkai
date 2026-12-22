@@ -11,13 +11,14 @@ use crate::{
     expressions::{
         lexer::LexerMode,
         parser::{
-            static_analysis::run_static_analysis_on_node,
+            static_analysis::{run_static_analysis_on_node, StaticResult},
             stringify::{
                 rename_sheet_in_node, to_english_string, to_localized_string, to_rc_format,
             },
             structured_reference::forget_structured_references,
             Node, Parser,
         },
+        token::Error,
         types::CellReferenceRC,
     },
     language::{get_default_language, get_language},
@@ -40,12 +41,31 @@ pub const APPLICATION: &str = "IronCalc Sheets";
 pub const APP_VERSION: &str = "10.0000";
 pub const IRONCALC_USER: &str = "IronCalc User";
 
+/// The names local to a sheet, each with its place in `Workbook::defined_names`, in order.
+pub(crate) type SheetNames = Vec<(u32, DefinedName)>;
+
 /// Name cannot be blank, must be shorter than 31 characters.
 /// You can use all alphanumeric characters but not the following special characters:
 /// \ , / , * , ? , : , [ , ].
 fn is_valid_sheet_name(name: &str) -> bool {
     let invalid = ['\\', '/', '*', '?', ':', '[', ']'];
     !name.is_empty() && name.chars().count() <= 31 && !name.contains(&invalid[..])
+}
+
+// The shared formulas of a sheet as nodes. The parser is set to read the internal form.
+fn parse_shared_formulas(parser: &mut Parser, worksheet: &Worksheet) -> Vec<(Node, StaticResult)> {
+    let cell_reference = CellReferenceRC {
+        sheet: worksheet.get_name(),
+        row: 1,
+        column: 1,
+    };
+    let mut parsed = Vec::with_capacity(worksheet.shared_formulas.len());
+    for formula in &worksheet.shared_formulas {
+        let node = parser.parse(formula, &cell_reference);
+        let static_result = run_static_analysis_on_node(&node);
+        parsed.push((node, static_result));
+    }
+    parsed
 }
 
 impl<'a> Model<'a> {
@@ -93,6 +113,11 @@ impl<'a> Model<'a> {
         for worksheet in worksheets {
             index = index.max(worksheet.sheet_id);
         }
+        // A file can hold names local to a sheet that is not a worksheet, such as a chart
+        // sheet. A new sheet with its id would take them.
+        for name in &self.workbook.defined_names {
+            index = index.max(name.sheet_id.unwrap_or(0));
+        }
         index + 1
     }
 
@@ -107,23 +132,60 @@ impl<'a> Model<'a> {
         self.parser.set_lexer_mode(LexerMode::R1C1);
         let worksheets = &self.workbook.worksheets;
         for worksheet in worksheets {
-            let shared_formulas = &worksheet.shared_formulas;
-            let cell_reference = CellReferenceRC {
-                sheet: worksheet.get_name(),
-                row: 1,
-                column: 1,
-            };
-            let mut parse_formula = Vec::new();
-            for formula in shared_formulas {
-                let t = self.parser.parse(formula, &cell_reference);
-                let static_result = run_static_analysis_on_node(&t);
-                parse_formula.push((t, static_result));
-            }
+            let parse_formula = parse_shared_formulas(&mut self.parser, worksheet);
             self.parsed_formulas.push(Arc::new(parse_formula));
         }
         self.parser.set_lexer_mode(LexerMode::A1);
         self.parser.set_locale(locale);
         self.parser.set_language(language);
+    }
+
+    /// Numbers the shared formulas of a sheet redo made again as `kept`, those it held when
+    /// undo removed it, and points its cells at them. The steps recorded on the sheet keep
+    /// cells by those numbers. A formula `kept` lacks goes after them.
+    pub(crate) fn number_formulas_as(&mut self, sheet: u32, kept: &[String]) -> Result<(), String> {
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        if kept.is_empty() || worksheet.shared_formulas == kept {
+            return Ok(());
+        }
+        let made = std::mem::replace(&mut worksheet.shared_formulas, kept.to_vec());
+        if !made.is_empty() {
+            let mut known = HashMap::with_capacity(kept.len());
+            for (index, text) in kept.iter().enumerate() {
+                known.entry(text.clone()).or_insert(index as i32);
+            }
+            let mut numbers = Vec::with_capacity(made.len());
+            for text in made {
+                let index = match known.get(&text) {
+                    Some(index) => *index,
+                    None => {
+                        let index = worksheet.shared_formulas.len() as i32;
+                        worksheet.shared_formulas.push(text.clone());
+                        known.insert(text, index);
+                        index
+                    }
+                };
+                numbers.push(index);
+            }
+            for (_, _, cell) in worksheet.sheet_data.iter_mut() {
+                let number = cell.get_formula().and_then(|f| numbers.get(f as usize));
+                if let Some(number) = number {
+                    cell.set_formula(*number);
+                }
+            }
+        }
+
+        let locale = self.locale;
+        let language = self.language;
+        self.parser.set_locale(get_default_locale());
+        self.parser.set_language(get_default_language());
+        self.parser.set_lexer_mode(LexerMode::R1C1);
+        let parsed = parse_shared_formulas(&mut self.parser, self.workbook.worksheet(sheet)?);
+        self.parser.set_lexer_mode(LexerMode::A1);
+        self.parser.set_locale(locale);
+        self.parser.set_language(language);
+        self.parsed_formulas[sheet as usize] = Arc::new(parsed);
+        Ok(())
     }
 
     pub(crate) fn parse_defined_names(&mut self) {
@@ -171,6 +233,9 @@ impl<'a> Model<'a> {
                     Node::LambdaDefKind { parameters, body } => {
                         ParsedDefinedName::LambdaDefinition(parameters, *body)
                     }
+                    Node::WrongReferenceKind { .. }
+                    | Node::WrongRangeKind { .. }
+                    | Node::ErrorKind(Error::REF) => ParsedDefinedName::MissingReference,
                     _ => ParsedDefinedName::InvalidDefinedNameFormula,
                 }
             };
@@ -257,27 +322,57 @@ impl<'a> Model<'a> {
         if !is_valid_sheet_name(sheet_name) {
             return Err(format!("Invalid name for a sheet: '{sheet_name}'"));
         }
-        if self
-            .workbook
-            .get_worksheet_names()
-            .iter()
-            .map(|s| s.to_uppercase())
-            .any(|x| x == sheet_name.to_uppercase())
-        {
-            return Err("A worksheet already exists with that name".to_string());
-        }
         let sheet_id = match sheet_id {
             Some(id) => id,
             None => self.get_new_sheet_id(),
         };
         let view_ids: Vec<&u32> = self.workbook.views.keys().collect();
         let worksheet = Model::new_empty_worksheet(sheet_name, sheet_id, &view_ids);
+        self.insert_worksheet(sheet_index, worksheet, SheetNames::new())
+    }
+
+    pub(crate) fn names_of_sheet(&self, sheet_id: u32) -> SheetNames {
+        let names = self.workbook.defined_names.iter().enumerate();
+        names
+            .filter(|(_, name)| name.sheet_id == Some(sheet_id))
+            .map(|(place, name)| (place as u32, name.clone()))
+            .collect()
+    }
+
+    // Takes the worksheet with the id and name it has, and puts `names` in their places. The
+    // sheet's name is only checked to be free: one read from a file may be longer than a new
+    // sheet's can be.
+    pub(crate) fn insert_worksheet(
+        &mut self,
+        sheet_index: u32,
+        worksheet: Worksheet,
+        names: SheetNames,
+    ) -> Result<(), String> {
+        let name = worksheet.name.to_uppercase();
+        if self
+            .workbook
+            .get_worksheet_names()
+            .iter()
+            .any(|s| s.to_uppercase() == name)
+        {
+            return Err("A worksheet already exists with that name".to_string());
+        }
         if sheet_index as usize > self.workbook.worksheets.len() {
             return Err("Sheet index out of range".to_string());
         }
         self.workbook
             .worksheets
             .insert(sheet_index as usize, worksheet);
+        if !names.is_empty() {
+            let mut others = std::mem::take(&mut self.workbook.defined_names).into_iter();
+            let defined_names = &mut self.workbook.defined_names;
+            for (place, name) in names {
+                let before = (place as usize).saturating_sub(defined_names.len());
+                defined_names.extend(others.by_ref().take(before));
+                defined_names.push(name);
+            }
+            defined_names.extend(others);
+        }
         self.reset_parsed_structures();
         Ok(())
     }
@@ -558,7 +653,7 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Deletes a sheet by index. Fails if:
+    /// Deletes a sheet by index, with the names local to it. Fails if:
     ///   * The sheet does not exists
     ///   * It is the last sheet
     pub fn delete_sheet(&mut self, sheet_index: u32) -> Result<(), String> {
@@ -570,7 +665,10 @@ impl<'a> Model<'a> {
         if sheet_index >= sheet_count {
             return Err("Sheet index too large".to_string());
         };
-        self.workbook.worksheets.remove(sheet_index as usize);
+        let deleted = self.workbook.worksheets.remove(sheet_index as usize);
+        self.workbook
+            .defined_names
+            .retain(|name| name.sheet_id != Some(deleted.sheet_id));
         self.reset_parsed_structures();
         Ok(())
     }

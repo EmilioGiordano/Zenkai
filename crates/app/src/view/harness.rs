@@ -65,11 +65,14 @@ impl<'a> Harness<'a> {
         harness
     }
 
-    // The window gets `height` and two frames: layout measures, then what depends on it redraws.
+    // The window gets its new size and two frames: layout measures, then what depends on it redraws.
     pub(super) fn resize_height(&mut self, height: f32) {
-        let area = window_area();
+        self.resize(f32::from(window_area().size.width), height);
+    }
+
+    pub(super) fn resize(&mut self, width: f32, height: f32) {
         VisualTestContext::from_window(self.window, self.cx)
-            .simulate_resize(size(area.size.width, px(height)));
+            .simulate_resize(size(px(width), px(height)));
         self.settle();
         self.settle();
     }
@@ -80,6 +83,12 @@ impl<'a> Harness<'a> {
             .update_window(self.window, |_, window, cx| window.render_frame(cx))
             .expect("the test window is open");
         self.cx.run_until_parked();
+    }
+
+    // Lets the timers of the app run for that long.
+    pub(super) fn advance(&mut self, time: std::time::Duration) {
+        self.cx.executor().advance_clock(time);
+        self.settle();
     }
 
     pub(super) fn dispatch(&mut self, action: impl Action) {
@@ -243,8 +252,12 @@ impl<'a> Harness<'a> {
             .drawn_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is not drawn"))
             .center();
+        self.move_mouse_to(center);
+    }
+
+    pub(super) fn move_mouse_to(&mut self, position: Point<Pixels>) {
         VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(
-            center,
+            position,
             None,
             Modifiers::default(),
         );

@@ -2,12 +2,19 @@ use crate::cast::NumberOrArray;
 use crate::constants::{EXCEL_PRECISION, LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
-use crate::number_format::{to_excel_precision, to_precision};
+use crate::number_format::to_excel_precision;
 use crate::single_number_fn;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
 use std::f64::consts::PI;
+
+use super::decimal_rounding::{round_decimal, Rounding};
+
+// Deliberate: Excel rounds a quotient this close below a tie up, and no further, so
+// MROUND(0.285,0.01) is 0.29 but MROUND(1.005,0.01) is 1. The values Excel computes put the
+// tolerance between 4.88E-15 and 5.11E-15.
+const MROUND_TIE_TOLERANCE: f64 = 5e-15;
 
 impl<'a> Model<'a> {
     pub(crate) fn fn_min(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -620,79 +627,49 @@ impl<'a> Model<'a> {
         self.sum_ifs(args, cell)
     }
 
+    fn round_first_argument(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        rounding: Rounding,
+    ) -> CalcResult {
+        let value = match self.get_number(&args[0], cell) {
+            Ok(f) => f,
+            Err(s) => return s,
+        };
+        let decimal_places = match args.get(1) {
+            Some(node) => match self.get_number(node, cell) {
+                Ok(f) => f as i32,
+                Err(s) => return s,
+            },
+            None => 0,
+        };
+        let result = round_decimal(value, decimal_places, rounding);
+        if value.is_finite() && result.is_infinite() {
+            return CalcResult::new_error(Error::NUM, cell, "Result is too large".to_string());
+        }
+        CalcResult::Number(result)
+    }
+
     pub(crate) fn fn_round(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
-            // Incorrect number of arguments
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => to_precision(f, 15),
-            Err(s) => return s,
-        };
-        let number_of_digits = match self.get_number(&args[1], cell) {
-            Ok(f) => {
-                if f > 0.0 {
-                    f.floor()
-                } else {
-                    f.ceil()
-                }
-            }
-            Err(s) => return s,
-        };
-        let scale = 10.0_f64.powf(number_of_digits);
-        CalcResult::Number((value * scale).round() / scale)
+        self.round_first_argument(args, cell, Rounding::HalfAwayFromZero)
     }
 
     pub(crate) fn fn_roundup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => to_precision(f, 15),
-            Err(s) => return s,
-        };
-        let number_of_digits = match self.get_number(&args[1], cell) {
-            Ok(f) => {
-                if f > 0.0 {
-                    f.floor()
-                } else {
-                    f.ceil()
-                }
-            }
-            Err(s) => return s,
-        };
-        let scale = 10.0_f64.powf(number_of_digits);
-        if value > 0.0 {
-            CalcResult::Number((value * scale).ceil() / scale)
-        } else {
-            CalcResult::Number((value * scale).floor() / scale)
-        }
+        self.round_first_argument(args, cell, Rounding::AwayFromZero)
     }
 
     pub(crate) fn fn_rounddown(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => to_precision(f, 15),
-            Err(s) => return s,
-        };
-        let number_of_digits = match self.get_number(&args[1], cell) {
-            Ok(f) => {
-                if f > 0.0 {
-                    f.floor()
-                } else {
-                    f.ceil()
-                }
-            }
-            Err(s) => return s,
-        };
-        let scale = 10.0_f64.powf(number_of_digits);
-        if value > 0.0 {
-            CalcResult::Number((value * scale).floor() / scale)
-        } else {
-            CalcResult::Number((value * scale).ceil() / scale)
-        }
+        self.round_first_argument(args, cell, Rounding::TowardZero)
     }
 
     // (number, divisor)
@@ -1007,7 +984,13 @@ impl<'a> Model<'a> {
                 message: "number and multiple must have the same sign".to_string(),
             };
         }
-        let result = (value / multiple).round() * multiple;
+        let ratio = value / multiple;
+        let lower = ratio.floor();
+        let result = if ratio - lower >= 0.5 - MROUND_TIE_TOLERANCE {
+            (lower + 1.0) * multiple
+        } else {
+            lower * multiple
+        };
         CalcResult::Number(result)
     }
 
@@ -1015,36 +998,7 @@ impl<'a> Model<'a> {
         if !(1..=2).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        let num_digits = if args.len() == 2 {
-            match self.get_number(&args[1], cell) {
-                Ok(f) => {
-                    if f > 0.0 {
-                        f.floor()
-                    } else {
-                        f.ceil()
-                    }
-                }
-                Err(s) => return s,
-            }
-        } else {
-            0.0
-        };
-        if !(-15.0..=15.0).contains(&num_digits) {
-            return CalcResult::Number(value);
-        }
-        let v = if value >= 0.0 {
-            f64::floor(value * 10f64.powf(num_digits)) / 10f64.powf(num_digits)
-        } else {
-            f64::ceil(value * 10f64.powf(num_digits)) / 10f64.powf(num_digits)
-        };
-        if value.is_finite() && v.is_infinite() {
-            return CalcResult::Number(value);
-        }
-        CalcResult::Number(v)
+        self.round_first_argument(args, cell, Rounding::TowardZero)
     }
 
     single_number_fn!(fn_log10, |f| if f <= 0.0 {
@@ -1167,7 +1121,14 @@ impl<'a> Model<'a> {
     single_number_fn!(fn_even, |f| Ok(f64::signum(f)
         * f64::ceil(f64::abs(f) / 2.0)
         * 2.0));
-    single_number_fn!(fn_int, |f| Ok(f64::floor(f)));
+    // Deliberate: Excel rounds down the 15 digits it shows, so INT(5-1E-15) is 5.
+    single_number_fn!(fn_int, |f: f64| Ok(if f.fract() == 0.0 {
+        f
+    } else if f < 0.0 {
+        round_decimal(f, 0, Rounding::AwayFromZero)
+    } else {
+        round_decimal(f, 0, Rounding::TowardZero)
+    }));
 
     pub(crate) fn fn_pi(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !args.is_empty() {

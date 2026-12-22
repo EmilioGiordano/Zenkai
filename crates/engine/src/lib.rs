@@ -17,6 +17,7 @@ mod extended_rules;
 mod file;
 mod fill;
 mod filtered_clear;
+pub mod find;
 mod fingerprint;
 mod fonts;
 mod goal_seek;

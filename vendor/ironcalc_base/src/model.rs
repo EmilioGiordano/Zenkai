@@ -122,6 +122,8 @@ pub(crate) enum ParsedDefinedName {
     RangeReference(Range),
     /// `=LAMBDA(params..., body)`
     LambdaDefinition(Vec<NamedVariable>, Node),
+    /// A reference to a sheet the workbook lacks, or `=#REF!`
+    MissingReference,
     /// `=SomethingElse`
     InvalidDefinedNameFormula,
 }
@@ -286,6 +288,15 @@ pub struct CellIndex {
 /// style scans every cell format, and styles are only ever appended, so an answer
 /// given once stays the answer.
 pub(crate) type UnitsStyles = HashMap<(i32, String), i32>;
+
+/// Where a sheet has each of its shared formulas, for a caller storing many in it, which
+/// keeps one while nothing else changes the shared formulas. `last` is the one stored last
+/// and `by_text`, all of them by their text, is built when a formula is another one.
+#[derive(Default)]
+pub(crate) struct KnownFormulas {
+    last: i32,
+    by_text: Option<HashMap<String, i32>>,
+}
 
 impl<'a> Model<'a> {
     pub(crate) fn get_next_variable_id(&mut self) -> usize {
@@ -790,6 +801,11 @@ impl<'a> Model<'a> {
                             self.lambdas.insert(lambda_id, (param_names, body));
                             CalcResult::Lambda(lambda_id)
                         }
+                        ParsedDefinedName::MissingReference => CalcResult::new_error(
+                            Error::REF,
+                            cell,
+                            format!("Defined name \"{name}\" refers to nothing."),
+                        ),
                         ParsedDefinedName::InvalidDefinedNameFormula => CalcResult::new_error(
                             Error::NAME,
                             cell,
@@ -2473,7 +2489,7 @@ impl<'a> Model<'a> {
         }
 
         if let Some(new_formula) = self.formula_without_prefix(&formula) {
-            self.set_cell_with_formula(sheet, row, column, new_formula, style_index)?;
+            self.set_cell_with_formula(sheet, row, column, new_formula, style_index, None)?;
             Ok(())
         } else {
             Err(format!("\"{formula}\" is not a valid formula"))
@@ -2608,6 +2624,18 @@ impl<'a> Model<'a> {
         column: i32,
         value: String,
     ) -> Result<(), String> {
+        self.set_user_input_knowing(sheet, row, column, value, None)
+    }
+
+    // `set_user_input` for a caller entering many formulas.
+    pub(crate) fn set_user_input_knowing(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        value: String,
+        known: Option<&mut KnownFormulas>,
+    ) -> Result<(), String> {
         // first we make sure we can write in the cell and clear the spills.
         self.prepare_cell_for_user_input(sheet, row, column)?;
         if value.is_empty() {
@@ -2645,8 +2673,14 @@ impl<'a> Model<'a> {
                     .get_style_without_quote_prefix(style_index)?;
             }
             if let Some(formula) = self.formula_without_prefix(&value) {
-                let formula_index =
-                    self.set_cell_with_formula(sheet, row, column, formula, new_style_index)?;
+                let formula_index = self.set_cell_with_formula(
+                    sheet,
+                    row,
+                    column,
+                    formula,
+                    new_style_index,
+                    known,
+                )?;
                 self.apply_formula_units(
                     sheet,
                     row,
@@ -2729,6 +2763,12 @@ impl<'a> Model<'a> {
         {
             return true;
         }
+        self.entered_number(value).is_some()
+    }
+
+    /// The number `value` is stored as when it is entered in a cell that is not formatted as
+    /// text, with the number format it brings, or `None` when it is stored as something else.
+    pub fn entered_number(&self, value: &str) -> Option<(f64, Option<String>)> {
         let (currencies, len) = self.currencies();
         parse_formatted_number(
             value,
@@ -2736,7 +2776,7 @@ impl<'a> Model<'a> {
             self.locale,
             self.workbook.settings.date_system,
         )
-        .is_ok()
+        .ok()
     }
 
     // The number format a formula inherits from the cells it reads.
@@ -2810,6 +2850,30 @@ impl<'a> Model<'a> {
         height: i32,
         value: &str,
     ) -> Result<(), String> {
+        let area = Area {
+            sheet,
+            row,
+            column,
+            width,
+            height,
+        };
+        self.set_user_array_formula_knowing(&area, value, None)
+    }
+
+    // `set_user_array_formula` for a caller entering many formulas.
+    pub(crate) fn set_user_array_formula_knowing(
+        &mut self,
+        area: &Area,
+        value: &str,
+        known: Option<&mut KnownFormulas>,
+    ) -> Result<(), String> {
+        let Area {
+            sheet,
+            row,
+            column,
+            width,
+            height,
+        } = *area;
         self.prepare_cell_for_user_input(sheet, row, column)?;
         // If value starts with "'" then we force the style to be quote_prefix
         let style_index = self.get_cell_style_index(sheet, row, column)?;
@@ -2831,6 +2895,7 @@ impl<'a> Model<'a> {
                     new_style_index,
                     width,
                     height,
+                    known,
                 )?;
 
                 // Update the style if needed
@@ -2897,8 +2962,10 @@ impl<'a> Model<'a> {
         column: i32,
         formula: &str,
         style: i32,
+        known: Option<&mut KnownFormulas>,
     ) -> Result<i32, String> {
-        let (formula_index, is_dynamic) = self.store_formula(sheet, row, column, formula)?;
+        let (formula_index, is_dynamic) =
+            self.store_formula_in(sheet, row, column, formula, known)?;
         let worksheet = self.workbook.worksheet_mut(sheet)?;
         if is_dynamic {
             worksheet.set_cell_with_dynamic_formula(row, column, formula_index, style, 1, 1)?;
@@ -2931,6 +2998,23 @@ impl<'a> Model<'a> {
             None => self.push_shared_formula(sheet, s, parsed_formula, static_result)?,
         };
         Ok((formula_index, is_dynamic))
+    }
+
+    // `store_formula`, looking among `known` when the caller keeps it.
+    pub(crate) fn store_formula_in(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+        known: Option<&mut KnownFormulas>,
+    ) -> Result<(i32, bool), String> {
+        let Some(KnownFormulas { last, by_text }) = known else {
+            return self.store_formula(sheet, row, column, formula);
+        };
+        let stored = self.store_formula_known(sheet, row, column, formula, *last, by_text)?;
+        *last = stored.0;
+        Ok(stored)
     }
 
     /// As [Model::store_formula], for a caller storing many formulas: the shared formula at
@@ -3071,38 +3155,12 @@ impl<'a> Model<'a> {
         style: i32,
         width: i32,
         height: i32,
+        known: Option<&mut KnownFormulas>,
     ) -> Result<i32, String> {
-        let worksheet = self.workbook.worksheet_mut(sheet)?;
-        let cell_reference = CellReferenceRC {
-            sheet: worksheet.get_name(),
-            row,
-            column,
-        };
-        let shared_formulas = &mut worksheet.shared_formulas;
-        let mut parsed_formula = self.parser.parse(formula, &cell_reference);
-        // If the formula fails to parse try adding a parenthesis
-        // SUM(A1:A3  => SUM(A1:A3)
-        if let Node::ParseErrorKind { .. } = parsed_formula {
-            let new_parsed_formula = self.parser.parse(&format!("{formula})"), &cell_reference);
-            match new_parsed_formula {
-                Node::ParseErrorKind { .. } => {}
-                _ => parsed_formula = new_parsed_formula,
-            }
-        }
-        let static_result = run_static_analysis_on_node(&parsed_formula);
-
-        let s = to_rc_format(&parsed_formula);
-        let mut formula_index: i32 = -1;
-        if let Some(index) = shared_formulas.iter().position(|x| x == &s) {
-            formula_index = index as i32;
-        }
-        if formula_index == -1 {
-            shared_formulas.push(s);
-            Arc::make_mut(&mut self.parsed_formulas[sheet as usize])
-                .push((parsed_formula, static_result));
-            formula_index = (shared_formulas.len() as i32) - 1;
-        }
-        worksheet.set_cell_with_array_formula(row, column, formula_index, style, width, height)?;
+        let (formula_index, _) = self.store_formula_in(sheet, row, column, formula, known)?;
+        self.workbook
+            .worksheet_mut(sheet)?
+            .set_cell_with_array_formula(row, column, formula_index, style, width, height)?;
         Ok(formula_index)
     }
 

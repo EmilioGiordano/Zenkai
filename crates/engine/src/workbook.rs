@@ -524,6 +524,13 @@ fn timezone() -> &'static str {
     })
 }
 
+fn recalc_mode(model: &UserModel<'static>) -> RecalcMode {
+    match model.get_model().last_recalculation() {
+        Recalculation::Full => RecalcMode::Full,
+        Recalculation::Incremental => RecalcMode::Incremental,
+    }
+}
+
 fn profiled(
     model: &mut UserModel<'static>,
     change: impl FnOnce(&mut UserModel<'static>) -> Result<(), String>,
@@ -536,10 +543,7 @@ fn profiled(
     let started = Instant::now();
     model.evaluate();
     let recalculation = started.elapsed();
-    let mode = match model.get_model().last_recalculation() {
-        Recalculation::Full => RecalcMode::Full,
-        Recalculation::Incremental => RecalcMode::Incremental,
-    };
+    let mode = recalc_mode(model);
     changed.map(|()| EditProfile {
         edit,
         recalculation,
@@ -864,7 +868,7 @@ impl Workbook {
     }
 
     // Outside an edit group each cell is written by its own step.
-    fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
+    pub(crate) fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
         if self.model.is_edit_group_open() {
             let cells = RangeSet::of(cells.iter().copied().map(Range::single));
             self.forget_ignores(sheet, &cells);
@@ -2062,6 +2066,11 @@ impl Workbook {
             profiled(model, |model| model.set_user_input(sheet.0, row, col, text))
         })?;
         Ok(self.warmed(profile))
+    }
+
+    // Whether the last evaluation went over every formula, for the benchmark.
+    pub fn last_recalculation(&self) -> RecalcMode {
+        recalc_mode(&self.model)
     }
 
     pub fn undo_depth(&self) -> usize {

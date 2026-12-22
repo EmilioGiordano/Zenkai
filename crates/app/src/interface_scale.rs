@@ -32,6 +32,11 @@ pub fn init_default(cx: &mut App) {
     cx.set_global(OnScreen::default());
 }
 
+#[cfg(test)]
+pub fn show_for_test(scale: InterfaceScale, cx: &mut App) {
+    show(scale, cx);
+}
+
 pub fn shown(cx: &App) -> InterfaceScale {
     cx.global::<OnScreen>().shown
 }

@@ -62,6 +62,8 @@ pub enum EngineError {
     StyleTooManyCells,
     #[error(transparent)]
     TextToColumns(#[from] crate::text_to_columns::SplitRefusal),
+    #[error("the replacement cannot be written in this cell")]
+    NotReplaced,
     #[error("the ignored errors would be in too many separate places; ignore fewer cells at once")]
     TooManyIgnoredErrors,
     #[error("{0}")]

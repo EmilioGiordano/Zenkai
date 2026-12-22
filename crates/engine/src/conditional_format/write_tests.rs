@@ -3,6 +3,8 @@ use std::cell::Cell;
 use zenkai_types::{CellPos, CellStyle, Range, SheetId};
 
 use super::*;
+use crate::file::open_xlsx;
+use crate::save::{SaveTarget, save_xlsx};
 use crate::workbook::Engine;
 
 const SHEET: SheetId = SheetId(0);
@@ -183,4 +185,37 @@ fn a_clear_inside_an_open_edit_group_is_refused_and_records_nothing() {
     assert_eq!(sheet_state(&book), before);
     assert_eq!(book.undo_depth(), depth);
     assert!(book.model.can_redo());
+}
+
+fn save(book: &Workbook, path: &std::path::Path) {
+    save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()).unwrap();
+}
+
+#[test]
+fn undoing_a_sheet_deletion_saves_its_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.xlsx");
+    let mut source = column_a(&["10", "50", "30", "70"]);
+    source.add_sheet().unwrap();
+    let rule = HighlightRule::GreaterThan("40".to_string());
+    source
+        .add_highlight_rule(SHEET, &areas("A1:A8"), &rule, Preset::LightRedFill, || {
+            false
+        })
+        .unwrap();
+    save(&source, &path);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let before = sheet_state(&book);
+    assert_ne!(before.1[0].fill, before.1[1].fill);
+    book.delete_sheet(SHEET).unwrap();
+    book.undo().unwrap();
+    assert_eq!(sheet_state(&book), before);
+    book.redo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(sheet_state(&book), before);
+
+    save(&book, &path);
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(sheet_state(&reopened), before);
 }

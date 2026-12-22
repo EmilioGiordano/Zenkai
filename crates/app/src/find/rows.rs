@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
 use gpui_kit::SharedString;
+use zenkai_engine::find::{Cancelled, checkpoint};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, DefinedName, GoToTarget, SheetId, SheetInfo, parse_go_to};
 
-use super::scan::{Cancelled, checkpoint};
 use super::{Found, MAX_MATCHES};
 
 // A row shows this many characters of a value or formula at most: a cell can hold 32,767, and

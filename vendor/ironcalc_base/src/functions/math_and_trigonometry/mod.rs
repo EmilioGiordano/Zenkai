@@ -1,5 +1,6 @@
 mod arabic_roman;
 pub(crate) mod array_size;
+pub(crate) mod decimal_rounding;
 mod gcd_lcm;
 mod mathematical;
 mod matrix;
