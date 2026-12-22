@@ -246,3 +246,41 @@ fn a_formula_over_an_array_formula_of_one_cell_stays_an_array_formula() {
     assert_eq!(model.set_user_inputs(0, &broken).unwrap(), [0]);
     assert_eq!(snapshot(&model), after);
 }
+
+#[test]
+fn many_cells_take_a_number_format_and_keep_the_rest_of_their_style() {
+    let mut model = model();
+    let bold = crate::expressions::types::Area {
+        sheet: 0,
+        row: 2,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    model.update_range_style(&bold, "font.b", "true").unwrap();
+    let before = snapshot(&model);
+    let depth = model.undo_depth();
+    // A cell with content, one with only the style of its area, one that is not stored and one
+    // in another column.
+    let cells = [(2, 1), (3, 1), (12, 1), (5, 2)];
+    model
+        .set_cells_number_format(0, &cells, "yyyy-mm-dd")
+        .unwrap();
+    assert_eq!(model.undo_depth(), depth + 1);
+    for (row, column) in cells {
+        let style = model.get_cell_style(0, row, column).unwrap();
+        assert_eq!(style.num_fmt, "yyyy-mm-dd", "row {row}");
+    }
+    let style = model.get_cell_style(0, 2, 1).unwrap();
+    assert!(style.font.b);
+    assert_eq!(style.font.sz, 30.0);
+    let after = snapshot(&model);
+    model.undo().unwrap();
+    assert_eq!(snapshot(&model), before);
+    model.redo().unwrap();
+    assert_eq!(snapshot(&model), after);
+    model
+        .set_cells_number_format(0, &cells, "yyyy-mm-dd")
+        .unwrap();
+    assert_eq!(model.undo_depth(), depth + 1);
+}

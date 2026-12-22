@@ -9,7 +9,7 @@ use crate::{
     },
     model::{KnownFormulas, UnitsStyles},
     types::{ArrayKind, Cell},
-    user_model::history::Diff,
+    user_model::history::{CellStyleChange, Diff},
     UserModel,
 };
 
@@ -72,6 +72,60 @@ impl UserModel<'_> {
         self.push_diff_list(batch.diffs);
         self.evaluate_if_not_paused();
         entered.map(|()| refused)
+    }
+
+    /// Gives each (`row`, `column`) of `sheet` the number format `num_fmt`, as one undo step
+    /// that keeps two style indexes per cell. The other styles of each cell are kept.
+    pub fn set_cells_number_format(
+        &mut self,
+        sheet: u32,
+        cells: &[(i32, i32)],
+        num_fmt: &str,
+    ) -> Result<(), String> {
+        let mut formatted: HashMap<i32, i32> = HashMap::new();
+        let mut cell_changes = Vec::with_capacity(cells.len());
+        let (mut first, mut last) = ((i32::MAX, i32::MAX), (0, 0));
+        for &(row, column) in cells {
+            let style = self.model.get_cell_style_index(sheet, row, column)?;
+            let new = match formatted.get(&style) {
+                Some(new) => *new,
+                None => {
+                    let styles = &mut self.model.workbook.styles;
+                    let new = styles.get_style_with_format(style, num_fmt)?;
+                    formatted.insert(style, new);
+                    new
+                }
+            };
+            let worksheet = self.model.workbook.worksheet(sheet)?;
+            let old = worksheet.cell(row, column).map(Cell::get_style);
+            if old == Some(new) {
+                continue;
+            }
+            cell_changes.push(CellStyleChange {
+                row,
+                column,
+                old,
+                new: Some(new),
+            });
+            first = (row.min(first.0), column.min(first.1));
+            last = (row.max(last.0), column.max(last.1));
+        }
+        if cell_changes.is_empty() {
+            return Ok(());
+        }
+        self.apply_paint_format(sheet, None, &[], &cell_changes, false)?;
+        self.push_diff_list(vec![Diff::PaintFormat {
+            sheet,
+            row: first.0,
+            column: first.1,
+            width: last.1 - first.1 + 1,
+            height: last.0 - first.0 + 1,
+            old_cols: None,
+            new_cols: None,
+            row_changes: Vec::new(),
+            cell_changes,
+        }]);
+        Ok(())
     }
 
     // Returns whether the input was entered.

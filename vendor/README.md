@@ -382,6 +382,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   reported instead of stored (`src/user_model/set_inputs.rs`, which also takes the row
   height of an entered text out of `set_user_input`). Needs the incremental recalculation
   and the row entry changes. Tests: `src/test/user_model/test_set_user_inputs.rs`.
+- `UserModel::set_cells_number_format` gives scattered cells a number format as one undo step
+  of two style indexes per cell (`src/user_model/set_inputs.rs`). Needs
+  `UserModel::paint_format`. Test:
+  `many_cells_take_a_number_format_and_keep_the_rest_of_their_style` in
+  `src/test/user_model/test_set_user_inputs.rs`.
 - Undo and redo move a step from one list to the other instead of copying it
   (`src/user_model/common.rs`, `src/user_model/history.rs`). Stands on its own. Covered by the
   history tests.
