@@ -112,3 +112,14 @@ fn a_name_of_a_sheet_that_hides_one_of_the_workbook_is_cut_too() {
     model.undo().unwrap();
     assert_one_cell(&model);
 }
+
+#[test]
+fn a_criterion_built_on_a_redefined_name_takes_the_cell_of_its_row() {
+    let mut model = model_with_a_name_of_one_cell();
+    model
+        .set_user_input(0, 2, 9, "=COUNTIFS(A1:A3,\">=\"&n)")
+        .unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 2, 9).unwrap(), "3");
+    redefine(&mut model, "Sheet1!$A$1:$A$3");
+    assert_eq!(model.get_formatted_cell_value(0, 2, 9).unwrap(), "2");
+}
