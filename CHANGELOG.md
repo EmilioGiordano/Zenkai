@@ -56,6 +56,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
 - Cells cut to another sheet are followed by the formulas and names that read them, and the formulas cut with them keep reading the sheet they came from, as in Excel. A cut that lands on part of itself no longer makes a formula read itself.
   ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
+- An array formula that is cut moves whole, with its size, also onto part of itself, with the cells it reads or to another sheet, as in Excel. Before, the paste failed with the cut left half done. Cutting part of an array formula, or pasting over part of one, is refused before anything changes, and redoing a paste over a whole one works.
+  ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
 
 ### Window and appearance
 
