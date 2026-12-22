@@ -1649,6 +1649,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   one look at the arguments. `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for
   every element. Needs the patches above on functions over arrays, criteria and ROW. Tests:
   `src/test/test_arrays_in_one_value_arguments.rs`.
+- COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX or a
+  name gives, as a range of one cell instead of refusing its value (`criteria_area` in
+  `src/functions/statistical/if_ifs.rs`, through `src/reference_operand.rs`). SUMIF and AVERAGEIF
+  add as many cells as the criteria range has, whatever the size of the range to add, and
+  `src/dependency_index.rs` knows those cells. The dependencies need the incremental recalculation
+  patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
 
 Zenkai-only, not for upstream:
 
