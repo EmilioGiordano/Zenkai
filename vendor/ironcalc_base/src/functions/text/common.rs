@@ -1005,7 +1005,22 @@ impl<'a> Model<'a> {
                 CalcResult::EmptyCell if ignore_empty => {}
                 CalcResult::EmptyCell => join(&mut joined, ""),
                 CalcResult::EmptyArg => {}
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
+                CalcResult::Array(array) => {
+                    for node in array.iter().flatten() {
+                        match element_text(node) {
+                            Ok(text) if ignore_empty && text.is_empty() => {}
+                            Ok(text) => join(&mut joined, &text),
+                            Err(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                )
+                            }
+                        }
+                    }
+                }
+                CalcResult::Lambda(_) => {
                     return CalcResult::Error {
                         error: Error::NIMPL,
                         origin: cell,

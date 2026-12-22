@@ -99,3 +99,20 @@ fn concat_joins_an_array_row_by_row() {
         ("CONCAT(REPT(\"a\",32767)&{\"\",\"\"})", "#VALUE!"),
     ]);
 }
+
+#[test]
+fn textjoin_joins_an_array_row_by_row() {
+    check(&[
+        ("TEXTJOIN(\",\",TRUE,{1,2;3,4})", "\"1,2,3,4\""),
+        (
+            "TEXTJOIN(\",\",TRUE,{\"a\",\"\",TRUE},\"z\")",
+            "\"a,TRUE,z\"",
+        ),
+        ("TEXTJOIN(\",\",FALSE,{\"a\",\"\",\"b\"})", "\"a,,b\""),
+        (
+            "TEXTJOIN(\", \",TRUE,IF(E1:E4>1,C1:C4,\"\"))",
+            "\"abc, Xx, 1x\"",
+        ),
+        ("TEXTJOIN(\",\",TRUE,{\"a\",#REF!})", "#REF!"),
+    ]);
+}
