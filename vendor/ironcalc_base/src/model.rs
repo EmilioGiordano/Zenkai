@@ -407,7 +407,8 @@ impl<'a> Model<'a> {
         }
     }
 
-    pub(crate) fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
+    /// The formula in an input, which starts with `=`, or with a sign when it is no number.
+    pub fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
         if let Some(stripped) = value.strip_prefix('=') {
             if stripped.is_empty() {
                 None

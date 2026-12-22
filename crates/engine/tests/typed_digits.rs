@@ -64,6 +64,38 @@ fn a_filled_formula_is_cut_and_still_moves_its_references() {
 }
 
 #[test]
+fn a_formula_typed_with_a_sign_is_cut() {
+    let mut book = Workbook::new_empty().unwrap();
+    typed(&mut book, "A1", "7");
+    typed(&mut book, "B1", "+A1*1.004999999999999");
+    typed(&mut book, "B2", "-A1*1.004999999999999");
+    typed(&mut book, "B3", "+1234567890123456");
+    assert!(book.input(SHEET, at("B1")).ends_with("A1*1.00499999999999"));
+    assert_eq!(book.input(SHEET, at("B2")), "=-A1*1.00499999999999");
+    assert!(holds(&mut book, "B3", "1234567890123450"));
+}
+
+#[test]
+fn each_filled_cell_is_cut_by_its_own_format() {
+    for (text_cell, other) in [("B1", "B2"), ("B2", "B1")] {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_number_format(SHEET, Range::single(at(text_cell)), "@")
+            .unwrap();
+        let range = Range::parse_a1("B1:B2").unwrap();
+        book.fill_typed(SHEET, at("B1"), "=$A$1*1.004999999999999", range, DATES)
+            .unwrap();
+        assert_eq!(
+            book.cell(SHEET, at(text_cell)).text,
+            "=$A$1*1.004999999999999"
+        );
+        assert_eq!(book.input(SHEET, at(other)), "=$A$1*1.00499999999999");
+        book.undo().unwrap();
+        assert_eq!(book.cell(SHEET, at(text_cell)).text, "");
+        assert_eq!(book.cell(SHEET, at(other)).text, "");
+    }
+}
+
+#[test]
 fn a_cut_number_undoes_redoes_and_reopens() {
     let mut book = Workbook::new_empty().unwrap();
     typed(&mut book, "A1", "7");

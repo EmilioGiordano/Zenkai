@@ -12,21 +12,22 @@ impl Workbook {
         if target == TargetFormat::Text {
             return None;
         }
-        let cut = if is_formula(text) {
+        let is_formula = self.is_formula(text);
+        let cut = if is_formula {
             cut_formula(text)
         } else {
             let mut cut = String::with_capacity(text.len());
             push_number(text, &mut cut);
             cut
         };
-        let enters_number =
-            || is_formula(text) || self.model.get_model().entered_number(text).is_some();
+        let enters_number = || is_formula || self.model.get_model().entered_number(text).is_some();
         (cut != text && enters_number()).then_some(cut)
     }
-}
 
-pub(crate) fn is_formula(text: &str) -> bool {
-    text.starts_with('=')
+    pub(crate) fn is_formula(&self, text: &str) -> bool {
+        let model = self.model.get_model();
+        model.formula_without_prefix(text).is_some()
+    }
 }
 
 // Copies the number, with zeros for the digits past the first 15 that count.

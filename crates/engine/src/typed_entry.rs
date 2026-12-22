@@ -16,7 +16,6 @@ use crate::error::EngineError;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
-use crate::typed_digits::is_formula;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
@@ -190,13 +189,10 @@ impl Workbook {
         dates: YearlessDates,
     ) -> Result<(), EngineError> {
         let days = self.date_system();
-        // A formula is filled, so that its references move from cell to cell.
-        if is_formula(text) {
-            let target = TargetFormat::of_code(&self.cell(sheet, from).style.num_fmt);
-            let cut = self.cut_typed_digits(text, target);
-            return self.fill_with(sheet, from, cut.as_deref().unwrap_or(text), range);
-        }
         let cut = self.cut_typed_digits(text, TargetFormat::General);
+        if let Some(cut) = cut.as_deref().filter(|_| self.is_formula(text)) {
+            return self.fill_cut_formula(sheet, from, (text, cut), range);
+        }
         let write_in = |target| {
             cut.clone()
                 .map(CellWrite::keeping_format)
@@ -254,6 +250,31 @@ impl Workbook {
             })?;
             book.fill_rows(sheet, range, &rows, &skipped)
         })
+    }
+
+    // The cut formula is extended from cell to cell; a cell formatted as text takes the text as
+    // typed, with all its digits.
+    fn fill_cut_formula(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        (typed, cut): (&str, &str),
+        range: Range,
+    ) -> Result<(), EngineError> {
+        let mut rows = self.extended_inputs(sheet, from, cut, range)?;
+        let ws = worksheet(self.model.get_model(), sheet)?;
+        let targets = TargetFormats::of(self, ws, range);
+        for (down, row) in (0..).zip(&mut rows) {
+            for (across, input) in (0..).zip(row) {
+                let pos =
+                    CellPos::new(range.start.row.offset(down), range.start.col.offset(across));
+                if targets.at(ws, pos) == TargetFormat::Text {
+                    *input = typed.to_string();
+                }
+            }
+        }
+        let skipped = self.skipped_rows(sheet, range)?;
+        self.fill_rows(sheet, range, &rows, &skipped)
     }
 
     // The text editing a cell starts from. A number with a date-only format is the short date
