@@ -152,3 +152,31 @@ fn even_odd_and_quotient_give_the_values_excel_computes() {
 fn ceiling_math_and_floor_math_give_the_values_excel_computes() {
     assert_excel_values(MATH_VALUES);
 }
+
+const INT_VALUES: &[(&str, f64)] = &[
+    ("=INT(1.005*1000)", 1005.0),
+    ("=INT(2.3*100)", 230.0),
+    ("=INT(4.35*100)", 435.0),
+    ("=INT((0.1+0.7)*10)", 8.0),
+    ("=INT(64.1*100)", 6410.0),
+    ("=INT(1.1*30)", 33.0),
+    ("=INT(1-0.9)", 0.0),
+    ("=INT(5-1E-14)", 4.0),
+    ("=INT(5-1E-15)", 5.0),
+    ("=INT(5+1E-15)", 5.0),
+    ("=INT(4.99999999999999)", 4.0),
+    ("=INT(-(2.3*100))", -230.0),
+    ("=INT(-5-1E-15)", -5.0),
+    ("=INT(-5+1E-14)", -5.0),
+    ("=INT(-0.5)", -1.0),
+    ("=INT(-1E-300)", -1.0),
+    ("=INT(123456789.999999)", 123456789.0),
+    ("=INT(1E+15-0.1)", 1000000000000000.0),
+    ("=INT(1E+300)", 1e300),
+    ("=INT(0)", 0.0),
+];
+
+#[test]
+fn int_gives_the_values_excel_computes() {
+    assert_excel_values(INT_VALUES);
+}

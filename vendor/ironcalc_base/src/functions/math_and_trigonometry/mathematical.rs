@@ -1110,7 +1110,14 @@ impl<'a> Model<'a> {
     single_number_fn!(fn_even, |f| Ok(f64::signum(f)
         * f64::ceil(f64::abs(f) / 2.0)
         * 2.0));
-    single_number_fn!(fn_int, |f| Ok(f64::floor(f)));
+    // Deliberate: Excel rounds down the 15 digits it shows, so INT(5-1E-15) is 5.
+    single_number_fn!(fn_int, |f: f64| Ok(if f.fract() == 0.0 {
+        f
+    } else if f < 0.0 {
+        round_decimal(f, 0, Rounding::AwayFromZero)
+    } else {
+        round_decimal(f, 0, Rounding::TowardZero)
+    }));
 
     pub(crate) fn fn_pi(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !args.is_empty() {

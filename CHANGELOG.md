@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#647](https://github.com/EmilioGiordano/Zenkai/issues/647))
 - DATEDIF with `"md"` matches Excel at month ends, including its zero and negative results: `=DATEDIF(DATE(2000,5,31),DATE(2026,3,1),"md")` gives -2.
   ([#648](https://github.com/EmilioGiordano/Zenkai/issues/648))
+- INT rounds down the decimal number you see, as Excel does: `=INT(2.3*100)` gives 230 instead of 229.
+  ([#661](https://github.com/EmilioGiordano/Zenkai/issues/661))
 
 ## [0.1.4]
 
