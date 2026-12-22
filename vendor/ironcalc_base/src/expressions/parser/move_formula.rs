@@ -26,10 +26,15 @@ pub(crate) fn ref_is_in_area(sheet: u32, row: i32, column: i32, area: &Area) -> 
 }
 
 pub(crate) struct MoveContext<'a> {
+    /// The sheet and the cell the formula is in.
     pub source_sheet_name: &'a str,
     pub row: i32,
     pub column: i32,
+    /// Whether the formula moves with `area`.
+    pub formula_moves: bool,
+    /// The cells that move, and the sheet they move to.
     pub area: &'a Area,
+    pub target_sheet: u32,
     pub target_sheet_name: &'a str,
     pub row_delta: i32,
     pub column_delta: i32,
@@ -44,9 +49,11 @@ enum Change {
 
 impl MoveContext<'_> {
     fn moves_nothing(&self) -> bool {
-        self.row_delta == 0
-            && self.column_delta == 0
-            && self.target_sheet_name == self.source_sheet_name
+        self.row_delta == 0 && self.column_delta == 0 && !self.changes_sheet()
+    }
+
+    fn changes_sheet(&self) -> bool {
+        self.target_sheet != self.area.sheet
     }
 
     // `row` and `column` as a node keeps them, with whether each is absolute.
@@ -70,11 +77,10 @@ impl MoveContext<'_> {
         if let Some(structured) = structured {
             // [#This Row] reads the row of the cell that holds it, so it needs the formula to
             // stay too.
-            let formula_moves = ref_is_in_area(self.area.sheet, self.row, self.column, self.area);
             let this_row = structured.specifier == Some(TableSpecifier::ThisRow);
-            return (this_row && formula_moves).then_some(Change::Renamed);
+            return (this_row && self.formula_moves).then_some(Change::Renamed);
         }
-        (sheet_name.is_none() && self.target_sheet_name != self.source_sheet_name)
+        (sheet_name.is_none() && self.formula_moves && self.changes_sheet())
             .then_some(Change::Renamed)
     }
 
@@ -132,8 +138,18 @@ impl MoveContext<'_> {
         }
     }
 
-    fn rename(&self, sheet_name: &mut Option<String>) {
-        if sheet_name.is_none() && self.target_sheet_name != self.source_sheet_name {
+    // A reference without a sheet reads the one its formula is in.
+    fn follow_to_sheet(&self, sheet_name: &mut Option<String>, sheet_index: &mut u32) {
+        if self.changes_sheet() {
+            *sheet_index = self.target_sheet;
+            if sheet_name.is_some() || !self.formula_moves {
+                *sheet_name = Some(self.target_sheet_name.to_string());
+            }
+        }
+    }
+
+    fn name_sheet(&self, sheet_name: &mut Option<String>) {
+        if sheet_name.is_none() && self.changes_sheet() {
             *sheet_name = Some(self.source_sheet_name.to_string());
         }
     }
@@ -145,6 +161,7 @@ impl MoveContext<'_> {
         match leaf {
             Node::ReferenceKind {
                 sheet_name,
+                sheet_index,
                 row,
                 column,
                 structured,
@@ -153,14 +170,16 @@ impl MoveContext<'_> {
                 *structured = None;
                 match change {
                     Change::Follows => {
+                        self.follow_to_sheet(sheet_name, sheet_index);
                         *row += self.row_delta;
                         *column += self.column_delta;
                     }
-                    Change::Renamed => self.rename(sheet_name),
+                    Change::Renamed => self.name_sheet(sheet_name),
                 }
             }
             Node::RangeKind {
                 sheet_name,
+                sheet_index,
                 row1,
                 column1,
                 row2,
@@ -171,12 +190,13 @@ impl MoveContext<'_> {
                 *structured = None;
                 match change {
                     Change::Follows => {
+                        self.follow_to_sheet(sheet_name, sheet_index);
                         *row1 += self.row_delta;
                         *column1 += self.column_delta;
                         *row2 += self.row_delta;
                         *column2 += self.column_delta;
                     }
-                    Change::Renamed => self.rename(sheet_name),
+                    Change::Renamed => self.name_sheet(sheet_name),
                 }
             }
             _ => {}

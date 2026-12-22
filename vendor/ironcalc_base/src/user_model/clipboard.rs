@@ -210,8 +210,8 @@ impl<'a> UserModel<'a> {
         let [selected_row, selected_column, _, _] = view.range;
         let mut max_row = selected_row;
         let mut max_column = selected_column;
-        let area = &Area {
-            sheet,
+        let source_area = Area {
+            sheet: source_sheet,
             row: source_first_row,
             column: source_first_column,
             width: source_last_column - source_first_column + 1,
@@ -225,10 +225,6 @@ impl<'a> UserModel<'a> {
             height: source_last_row - source_first_row + 1,
         };
 
-        let source_area = Area {
-            sheet: source_sheet,
-            ..*area
-        };
         // Read before anything is written: the target may overlap the source.
         let mut source_cells = HashMap::new();
         if is_cut {
@@ -272,7 +268,7 @@ impl<'a> UserModel<'a> {
                             _ => Some(self.model.move_cell_value_to_area(
                                 &value.text,
                                 &CellReferenceIndex {
-                                    sheet,
+                                    sheet: source_sheet,
                                     column: *source_column,
                                     row: *source_row,
                                 },
@@ -281,7 +277,7 @@ impl<'a> UserModel<'a> {
                                     column: target_column,
                                     row: target_row,
                                 },
-                                area,
+                                &source_area,
                             )?),
                         };
                         let old_value = self
@@ -321,7 +317,8 @@ impl<'a> UserModel<'a> {
 
                 // remain in the copied area
                 let source = &CellReferenceIndex {
-                    sheet,
+                    // The references of a copy without a sheet read the one it lands on.
+                    sheet: if is_cut { source_sheet } else { sheet },
                     column: *source_column,
                     row: *source_row,
                 };
@@ -334,8 +331,12 @@ impl<'a> UserModel<'a> {
                     (text.to_string(), PastedInput::TextVerbatim)
                 } else if is_cut {
                     (
-                        self.model
-                            .move_cell_value_to_area(&value.text, source, target, area)?,
+                        self.model.move_cell_value_to_area(
+                            &value.text,
+                            source,
+                            target,
+                            &source_area,
+                        )?,
                         PastedInput::Typed,
                     )
                 } else {
@@ -535,11 +536,9 @@ impl<'a> UserModel<'a> {
                 diff_list.push(Diff::SetFormulas { sheet, changes });
             }
             // Update defined names whose references land inside the moved area.
-            let dn_updates = self.model.get_defined_name_updates_for_cut(
-                &source_area,
-                selected_row,
-                selected_column,
-            );
+            let dn_updates = self
+                .model
+                .get_defined_name_updates_for_cut(&source_area, target_area)?;
             for (dn_name, dn_scope, old_formula, new_formula) in dn_updates {
                 diff_list.push(Diff::UpdateDefinedName {
                     name: dn_name.clone(),
