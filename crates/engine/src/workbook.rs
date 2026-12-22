@@ -869,6 +869,12 @@ impl Workbook {
 
     // Outside an edit group each cell is written by its own step.
     pub(crate) fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
+        if !self
+            .sheet_key(sheet)
+            .is_some_and(|id| self.ignored.holds_any(id))
+        {
+            return;
+        }
         if self.model.is_edit_group_open() {
             let cells = RangeSet::of(cells.iter().copied().map(Range::single));
             self.forget_ignores(sheet, &cells);
