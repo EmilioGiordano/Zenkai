@@ -809,6 +809,36 @@ fn two_sheets(date_system: DateSystem) -> UserModel<'static> {
     UserModel::from_model(model)
 }
 
+// The lookup is evaluated before the spill of the other sheet, and reads it only through A1.
+#[test]
+fn a_spill_reaches_the_formulas_a_lookup_read_before_it() {
+    for (reader, value) in [
+        ("=TEXTJOIN(\",\",FALSE,Sheet2!B1:B6)", "2,,,,,"),
+        ("=CONCAT(Sheet2!B1:B6)", "2"),
+        ("=LARGE(Sheet2!B1:B6,1)", "2"),
+        ("=VLOOKUP(2,Sheet2!B1:B6,1,FALSE)", "2"),
+    ] {
+        let lookup = "=XLOOKUP(C1,$A$1:$A$6,$C$1:$D$6,\"none\")";
+        let mut model = two_sheets(DateSystem::Date1900);
+        for op in [
+            Op::SetScattered(0, vec![(1, 1, reader.to_string())]),
+            Op::Paste(0, 1, 2, vec![vec![lookup.to_string()]]),
+            Op::Paste(1, 1, 1, vec![vec!["=SEQUENCE(1,2)".to_string()]]),
+        ] {
+            assert!(apply(&mut model, &op));
+        }
+        let mut fresh = evaluated_from_scratch(&model);
+        for _ in 0..2 {
+            for model in [&model, &fresh] {
+                let shown = model.get_formatted_cell_value(0, 1, 1).unwrap();
+                assert_eq!(shown, value, "{reader}");
+            }
+            assert_eq!(values(&model), values(&fresh), "{reader}");
+            fresh.evaluate();
+        }
+    }
+}
+
 #[test]
 fn incremental_recalculation_matches_a_full_evaluation() {
     let config = Config {

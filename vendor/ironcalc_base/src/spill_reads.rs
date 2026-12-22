@@ -1,0 +1,130 @@
+use std::collections::HashMap;
+
+use crate::dependency_index::CellKey;
+use crate::expressions::types::CellReferenceIndex;
+
+/// What was read while the formulas that may spill are evaluated, one after the other, by them
+/// and by every formula they needed. A spill that reaches a cell read before it was there left
+/// an old value in whatever read it, however many formulas away.
+#[derive(Default)]
+pub(crate) struct SpillReads {
+    // The place in the order of the formula being evaluated.
+    reader: Option<usize>,
+    // The first reader of each.
+    cells: HashMap<CellKey, usize>,
+    ranges: HashMap<(CellKey, (i32, i32)), usize>,
+    grown: Vec<CellReferenceIndex>,
+}
+
+impl SpillReads {
+    pub(crate) fn start(&mut self) {
+        *self = SpillReads::default();
+    }
+
+    pub(crate) fn set_reader(&mut self, place: usize) {
+        self.reader = Some(place);
+    }
+
+    pub(crate) fn finish(&mut self) {
+        *self = SpillReads::default();
+    }
+
+    pub(crate) fn record(&mut self, left: CellReferenceIndex, right: CellReferenceIndex) {
+        let Some(reader) = self.reader else {
+            return;
+        };
+        let first = (
+            left.sheet,
+            left.row.min(right.row),
+            left.column.min(right.column),
+        );
+        let last = (left.row.max(right.row), left.column.max(right.column));
+        if (first.1, first.2) == last {
+            self.cells.entry(first).or_insert(reader);
+        } else {
+            self.ranges.entry((first, last)).or_insert(reader);
+        }
+    }
+
+    /// Notes that the spill of `anchor` reached cells it did not cover before. Reading a cell it
+    /// did cover evaluates the anchor first, so that is always up to date.
+    pub(crate) fn grew(&mut self, anchor: CellReferenceIndex) {
+        if self.reader.is_some() {
+            self.grown.push(anchor);
+        }
+    }
+
+    pub(crate) fn take_grown(&mut self) -> Vec<CellReferenceIndex> {
+        std::mem::take(&mut self.grown)
+    }
+
+    /// The place of the first formula that read a cell of the area, itself or through others.
+    pub(crate) fn first_reader(
+        &self,
+        anchor: CellReferenceIndex,
+        (width, height): (i32, i32),
+    ) -> Option<usize> {
+        let CellReferenceIndex { sheet, row, column } = anchor;
+        let last_row = row + height - 1;
+        let last_column = column + width - 1;
+        let of_cells = (row..=last_row)
+            .flat_map(|r| (column..=last_column).map(move |c| (sheet, r, c)))
+            .filter_map(|cell| self.cells.get(&cell));
+        let of_ranges = self
+            .ranges
+            .iter()
+            .filter(|((first, last), _)| {
+                first.0 == sheet
+                    && first.1 <= last_row
+                    && row <= last.0
+                    && first.2 <= last_column
+                    && column <= last.1
+            })
+            .map(|(_, reader)| reader);
+        of_cells.chain(of_ranges).min().copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(row: i32, column: i32) -> CellReferenceIndex {
+        CellReferenceIndex {
+            sheet: 0,
+            row,
+            column,
+        }
+    }
+
+    #[test]
+    fn the_first_reader_of_any_cell_of_the_area_is_found() {
+        let mut reads = SpillReads::default();
+        reads.start();
+        reads.set_reader(1);
+        reads.record(at(5, 5), at(5, 5));
+        reads.record(at(9, 3), at(4, 2));
+        reads.set_reader(2);
+        reads.record(at(5, 5), at(5, 5));
+        reads.record(at(20, 1), at(20, 1));
+        assert_eq!(reads.first_reader(at(5, 5), (1, 1)), Some(1));
+        assert_eq!(reads.first_reader(at(3, 1), (2, 2)), Some(1));
+        assert_eq!(reads.first_reader(at(3, 1), (1, 18)), Some(2));
+        assert_eq!(reads.first_reader(at(3, 1), (4, 1)), None);
+        assert_eq!(reads.first_reader(at(10, 2), (2, 2)), None);
+    }
+
+    #[test]
+    fn nothing_is_kept_outside_of_the_evaluation_of_the_spills() {
+        let mut reads = SpillReads::default();
+        reads.record(at(1, 1), at(1, 1));
+        reads.grew(at(1, 1));
+        assert_eq!(reads.first_reader(at(1, 1), (1, 1)), None);
+        assert!(reads.take_grown().is_empty());
+        reads.start();
+        reads.set_reader(0);
+        reads.record(at(1, 1), at(1, 1));
+        reads.finish();
+        assert_eq!(reads.first_reader(at(1, 1), (1, 1)), None);
+    }
+}

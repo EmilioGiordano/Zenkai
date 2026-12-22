@@ -72,6 +72,7 @@ mod model;
 pub mod open_budget;
 mod range_cells;
 mod reference_operand;
+mod spill_reads;
 mod styles;
 mod text_limit;
 mod trace;

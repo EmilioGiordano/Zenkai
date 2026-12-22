@@ -14,7 +14,7 @@ static RANGE_REFERENCE_REGEX: OnceLock<Regex> = OnceLock::new();
 #[allow(clippy::expect_used)]
 fn get_re() -> &'static Regex {
     RANGE_REFERENCE_REGEX
-        .get_or_init(|| Regex::new(r":[A-Z]*[0-9]*$").expect("Regex is known to be valid"))
+        .get_or_init(|| Regex::new(r":\$?[A-Z]*\$?[0-9]*$").expect("Regex is known to be valid"))
 }
 
 fn is_range_reference(s: &str) -> bool {
@@ -116,10 +116,10 @@ impl Context {
         match (self, signatures.get(index)) {
             _ if is_array_argument(kind, index) => Context::Array,
             // Deliberate Excel quirk: these take one cell of a range to decide even inside
-            // SUMPRODUCT, and what they give is a reference there.
+            // SUMPRODUCT, and give what they would outside of it.
             _ if gives_an_argument(kind) => match self {
                 _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
-                Context::Array => Context::ArrayReference,
+                Context::Array | Context::ArrayReference => Context::Reference,
                 context => context,
             },
             // Another one: `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`. MATCH takes all there.
@@ -181,8 +181,16 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             intersect(child, context.of_kept_intersection(), names)
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
-        Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            intersect(child, context, names)
+        Node::ParenthesesKind { child } => intersect(child, context, names),
+        Node::SpillRangeOperator { child } => {
+            if context != Context::Value {
+                return intersect(child, context, names);
+            }
+            *node = Node::ImplicitIntersection {
+                automatic: true,
+                child: Box::new(node.clone()),
+            };
+            true
         }
         Node::RangeKind {
             row1,
@@ -540,10 +548,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::CompareKind { left, right, .. } => static_analysis_op_nodes(left, right),
 
         // defined names
-        Node::DefinedNameKind(_) => {
-            // TODO: We could do better if we tracked the defined names
-            StaticResult::Unknown
-        }
+        Node::DefinedNameKind((_, _, formula)) => shape_of_name(formula),
         Node::NamedVariableKind { .. } => StaticResult::Scalar,
         Node::TableNameKind(_) => StaticResult::Unknown,
         Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args),
@@ -590,6 +595,44 @@ fn one_value_or_elements(args: &[Node]) -> StaticResult {
 // We only care if the function can return a range or not
 fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
+}
+
+// What a name points at, from its formula. A usual one points at one cell: it must not make a
+// formula one that may spill, which drops every value the criteria functions keep.
+fn shape_of_name(formula: &str) -> StaticResult {
+    let formula = formula.strip_prefix('=').unwrap_or(formula);
+    if is_one_cell(formula) {
+        StaticResult::SingleCell
+    } else if is_range_reference(formula) {
+        // Its size is not needed: it counts as more than one cell.
+        StaticResult::Range(1, 1)
+    } else if is_constant(formula) {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Unknown
+    }
+}
+
+fn is_one_cell(formula: &str) -> bool {
+    let (sheet, cell) = formula.rsplit_once('!').unwrap_or(("", formula));
+    let is_one_sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(quoted) => !quoted.contains('\''),
+        None => sheet
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.'),
+    };
+    is_one_sheet && parse_reference_a1(cell).is_some()
+}
+
+fn is_constant(formula: &str) -> bool {
+    let is_text = formula
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .is_some_and(|text| !text.replace("\"\"", "").contains('"'));
+    is_text
+        || formula.parse::<f64>().is_ok_and(f64::is_finite)
+        || formula.eq_ignore_ascii_case("TRUE")
+        || formula.eq_ignore_ascii_case("FALSE")
 }
 
 /// SUMIF spills according to the shape of its criteria argument (`args[1]`); the
