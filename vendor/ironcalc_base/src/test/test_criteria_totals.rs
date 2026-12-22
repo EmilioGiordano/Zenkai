@@ -179,3 +179,46 @@ fn ranges_of_different_shapes_are_read_every_time() {
         fresh.get_model().get_cell_value_by_index(0, 8, 5)
     );
 }
+
+// A column of totals whose criteria come from a name, a cell, or a reference found when they are
+// evaluated: an edit of the data updates each instead of reading the rows again.
+#[test]
+fn a_column_of_criteria_from_names_and_references_keeps_its_totals() {
+    const FORMULAS: i32 = 60;
+    let mut model = model();
+    model
+        .new_defined_name("Start", None, "Sheet1!$D$3")
+        .unwrap();
+    model.pause_evaluation();
+    model.set_user_input(0, 3, 4, "20").unwrap();
+    for row in 1..=FORMULAS {
+        let criterion = match row % 5 {
+            0 => "\">=\"&Start".to_string(),
+            1 => format!("\">=\"&INDEX($G$1:$G$60,ROWS($G$1:G{row}))"),
+            2 => "\">=\"&INDIRECT(\"G\"&ROW())".to_string(),
+            3 => format!("\">=\"&OFFSET($G$1,{row}-1,0,1,$D$4)"),
+            _ => format!("\">=\"&G{row}"),
+        };
+        model.set_user_input(0, row, 7, &row.to_string()).unwrap();
+        model
+            .set_user_input(0, row, 8, &format!("=COUNTIFS($B$1:$B$3000,{criterion})"))
+            .unwrap();
+    }
+    model.set_user_input(0, 4, 4, "1").unwrap();
+    model.resume_evaluation();
+    model.evaluate();
+    let before = model.get_model().criteria_deltas();
+    edit(&mut model, 10, 2, "61.37");
+    // The formulas over the name share one total.
+    let totals = FORMULAS as u64 / 5 * 4 + 1;
+    assert!(model.get_model().criteria_deltas() >= before + totals);
+    let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+    fresh.evaluate();
+    for row in 1..=FORMULAS {
+        assert_eq!(
+            model.get_formatted_cell_value(0, row, 8),
+            fresh.get_formatted_cell_value(0, row, 8),
+            "row {row}"
+        );
+    }
+}
