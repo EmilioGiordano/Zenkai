@@ -72,12 +72,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - ROW and COLUMN number every row or column of a range, as in Excel: `=SUM(LARGE(A1:A9,ROW(1:3)))` adds the three largest values instead of only the largest, also with `ROW(INDIRECT("1:3"))`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- NPV ignores the text or TRUE of a cell reached through INDEX or a name, as in Excel: `=NPV(0.1,INDEX(C1:C6,1),B1:B3)` no longer gives `#VALUE!` when C1 holds a text.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
 - Formulas in opened files that work on a whole range inside SUMPRODUCT give the value Excel gives: `=SUMPRODUCT(ABS(A1:A3))` adds the three cells instead of reading one. The same goes for LOOKUP, INDEX, MMULT, ROWS, CORREL and the other functions that take arrays. Where Excel takes only the cell in line with the formula, as in a plain `=SUM(A1:A3*B1:B3)`, Zenkai does too and shows the `@`. IF, IFS, SWITCH, CHOOSE, IFERROR and IFNA decide with that cell and keep the whole range they give, and WORKDAY reads every holiday. Saving keeps the formulas as they were.
   ([#697](https://github.com/EmilioGiordano/Zenkai/issues/697))
 - Typing a formula that works on a whole range, such as `=SUM(ABS(A1:A3))` or `=SUM(A1:A3*B1:B3)`, saves it as the dynamic array Excel saves, so it gives the same value when the file is opened again. Before, it came back with an `@` and read one cell. A formula an earlier version already saved that way has to be typed again.
+  ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- A formula that reads a spilled range through another formula shows the new values at once when the spill appears or grows, instead of the old ones until the next full recalculation.
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
 
 ### Window and appearance

@@ -309,6 +309,27 @@ fn a_dynamic_formula_that_gives_one_value_is_filled_by_sharing() {
 }
 
 #[test]
+fn a_column_of_formulas_that_give_one_value_is_filled_again_by_sharing() {
+    let mut model = model_with("=SUM(ABS(A5:B7))");
+    let filled = area(6, 6, 1, 4);
+    assert!(model.fill_formula((5, 6), &filled).unwrap());
+    let before = content(&model);
+    model.set_user_input(0, 5, 6, "=MAX(ABS(A5:B7))").unwrap();
+    assert!(model.can_fill_formula((5, 6), &filled).unwrap());
+    assert!(model.fill_formula((5, 6), &filled).unwrap());
+    let after = snapshot(&model);
+    assert_ne!(content(&model), before);
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(content(&model), before);
+    model.redo().unwrap();
+    model.redo().unwrap();
+    assert_eq!(snapshot(&model), after);
+    model.set_user_input(0, 8, 6, "=SEQUENCE(2)").unwrap();
+    assert!(!model.fill_formula((5, 6), &filled).unwrap());
+}
+
+#[test]
 fn a_formula_that_gives_several_values_is_not_filled_by_sharing() {
     let mut model = model_with("text");
     assert!(!model.fill_formula((5, 6), &area(6, 6, 1, 2)).unwrap());

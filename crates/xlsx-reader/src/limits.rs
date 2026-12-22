@@ -34,6 +34,7 @@ pub const RATIO_GATE_BYTES: u64 = 64 * 1024 * 1024;
 pub use ironcalc::base::open_budget::BYTES_PER_ROW as ROW_BYTES;
 pub use ironcalc::base::open_budget::{
     BYTES_PER_CELL, BYTES_PER_FORMULA, BYTES_PER_UNIQUE_STRING, DOM_BYTES_PER_XML_BYTE,
+    MAX_ARRAY_CELLS_PER_SHEET,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,9 +46,6 @@ pub enum Route {
 pub const MAX_FORMULA_CHARS: usize = 8_192;
 pub const MAX_FORMULA_DEPTH: usize = 256;
 pub const MAX_FORMULA_AREA: u64 = 1_000_000;
-// Together the array formulas of one sheet may claim this many cells: each claimed cell costs a
-// map entry (about 40 bytes), so 4 million is roughly 160 MB.
-pub const MAX_ARRAY_CELLS_PER_SHEET: u64 = 4_000_000;
 
 // Declared sizes can lie, so this only counts entries. Per-part and total sizes are
 // enforced on the bytes really decompressed, as they are read.

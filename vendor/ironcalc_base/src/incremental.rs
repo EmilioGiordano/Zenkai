@@ -172,7 +172,6 @@ impl Model<'_> {
 
         for cell in &dirty {
             self.cells.remove(cell);
-            self.support.remove(&reference(*cell));
         }
         self.clear_variable_stack();
         self.clear_lambdas();
@@ -210,6 +209,12 @@ impl Model<'_> {
     /// leaves it alone did not evaluate in full, so it did not add or remove a spilled cell.
     pub fn full_evaluations(&self) -> u64 {
         self.full_evaluations
+    }
+
+    /// Whether the last full evaluation may have added or removed spilled cells on `sheet`,
+    /// those of a formula it did not expect to spill included.
+    pub fn may_have_spilled(&self, sheet: u32) -> bool {
+        self.spill_cells.iter().any(|cell| cell.sheet == sheet)
     }
 
     /// How many times every conditional formatting rule was evaluated, since the model was

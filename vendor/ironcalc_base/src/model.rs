@@ -48,6 +48,7 @@ use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lookup_indexes::LookupIndexes;
 use crate::open_budget::{OpenAllowance, ResultText};
+use crate::spill_reads::SpillReads;
 use crate::{cf_types::CfCellResult, tz::Tz};
 
 #[cfg(any(test, feature = "mock_time"))]
@@ -186,13 +187,6 @@ fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
     }
 }
 
-pub(crate) enum CellOrRange {
-    // (sheet, row, column)
-    Cell((u32, i32, i32)),
-    // (sheet, start_row, start_column, end_row, end_column)
-    Range((u32, i32, i32, i32, i32)),
-}
-
 /// A dynamical IronCalc model.
 ///
 /// Its is composed of a `Workbook`. Everything else are dynamical quantities:
@@ -239,8 +233,8 @@ pub struct Model<'a> {
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
     pub(crate) late_spills: Vec<CellReferenceIndex>,
-    /// A dictionary to keep track of which cells or ranges support a given cell.
-    pub(crate) support: HashMap<CellReferenceIndex, Vec<CellOrRange>>,
+    /// What the formulas that may spill read, to put each after the spills it reads.
+    pub(crate) spill_reads: SpillReads,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
@@ -351,18 +345,12 @@ impl<'a> Model<'a> {
                 if !absolute_column {
                     column1 += cell.column;
                 }
-                CalcResult::Range {
-                    left: CellReferenceIndex {
-                        sheet: *sheet_index,
-                        row: row1,
-                        column: column1,
-                    },
-                    right: CellReferenceIndex {
-                        sheet: *sheet_index,
-                        row: row1,
-                        column: column1,
-                    },
-                }
+                let reference = CellReferenceIndex {
+                    sheet: *sheet_index,
+                    row: row1,
+                    column: column1,
+                };
+                self.reference_range(reference, reference)
             }
             Node::RangeKind {
                 sheet_name: _,
@@ -394,25 +382,28 @@ impl<'a> Model<'a> {
                     column_right += cell.column;
                 }
                 // FIXME: HACK. The parser is currently parsing Sheet3!A1:A10 as Sheet3!A1:(present sheet)!A10
-                CalcResult::Range {
-                    left: CellReferenceIndex {
+                self.reference_range(
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: row_left,
                         column: column_left,
                     },
-                    right: CellReferenceIndex {
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: row_right,
                         column: column_right,
                     },
-                }
+                )
             }
             // `@` over something that is not a reference gives that value, as in a value
             // context; an import adds `@` to any argument that may be one.
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
-            } => self.evaluate_node_with_reference(child, cell),
+            } => match self.first_row_or_column(child, cell) {
+                Some(first) => first,
+                None => self.evaluate_node_with_reference(child, cell),
+            },
             Node::ParenthesesKind { child } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
         }
@@ -593,12 +584,13 @@ impl<'a> Model<'a> {
         Some(self.evaluate_node_in_context(&node, context_index))
     }
 
-    // Only the ordering of spill cells in `evaluate` reads what supports a cell; recording
-    // it for every formula of a workbook without spills costs a vector per formula.
-    fn record_support(&mut self, cell: CellReferenceIndex, support: CellOrRange) {
-        if !self.spill_cells.is_empty() {
-            self.support.entry(cell).or_default().push(support);
-        }
+    fn reference_range(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+    ) -> CalcResult {
+        self.spill_reads.record(left, right);
+        CalcResult::Range { left, right }
     }
 
     pub(crate) fn evaluate_node_in_context(
@@ -632,12 +624,13 @@ impl<'a> Model<'a> {
                 if !absolute_column {
                     column1 += cell.column;
                 }
-                self.record_support(cell, CellOrRange::Cell((*sheet_index, row1, column1)));
-                self.evaluate_cell(CellReferenceIndex {
+                let reference = CellReferenceIndex {
                     sheet: *sheet_index,
                     row: row1,
                     column: column1,
-                })
+                };
+                self.spill_reads.record(reference, reference);
+                self.evaluate_cell(reference)
             }
             WrongReferenceKind { .. } => {
                 CalcResult::new_error(Error::REF, cell, "Wrong reference".to_string())
@@ -679,28 +672,18 @@ impl<'a> Model<'a> {
                 } else {
                     *column2 + cell.column
                 };
-                self.record_support(
-                    cell,
-                    CellOrRange::Range((
-                        *sheet_index,
-                        r1.min(r2),
-                        c1.min(c2),
-                        r1.max(r2),
-                        c1.max(c2),
-                    )),
-                );
-                CalcResult::Range {
-                    left: CellReferenceIndex {
+                self.reference_range(
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: r1.min(r2),
                         column: c1.min(c2),
                     },
-                    right: CellReferenceIndex {
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: r1.max(r2),
                         column: c1.max(c2),
                     },
-                }
+                )
             }
             OpConcatenateKind { left, right } => self.handle_concatenate(left, right, cell),
             OpProductKind { kind, left, right } => match kind {
@@ -718,7 +701,14 @@ impl<'a> Model<'a> {
             OpPowerKind { left, right } => {
                 self.handle_arithmetic(left, right, cell, &|f1, f2| Ok(f1.powf(f2)))
             }
-            FunctionKind { kind, args } => self.evaluate_function(kind, args, cell),
+            FunctionKind { kind, args } => {
+                let result = self.evaluate_function(kind, args, cell);
+                // OFFSET and INDIRECT name what they read only here.
+                if let CalcResult::Range { left, right } = &result {
+                    self.spill_reads.record(*left, *right);
+                }
+                result
+            }
             NamedFunctionKind { name, args, id } => {
                 let lambda_result = if let Some(var_id) = id {
                     // Bound by LET — look up the variable, which should be a Lambda.
@@ -764,28 +754,11 @@ impl<'a> Model<'a> {
                 if let Ok(Some(parsed_defined_name)) = self.get_parsed_defined_name(name, *scope) {
                     match parsed_defined_name {
                         ParsedDefinedName::CellReference(reference) => {
-                            self.record_support(
-                                cell,
-                                CellOrRange::Cell((
-                                    reference.sheet,
-                                    reference.row,
-                                    reference.column,
-                                )),
-                            );
+                            self.spill_reads.record(reference, reference);
                             self.evaluate_cell(reference)
                         }
-                        ParsedDefinedName::RangeReference(Range { left, right }) => {
-                            self.record_support(
-                                cell,
-                                CellOrRange::Range((
-                                    left.sheet,
-                                    left.row,
-                                    left.column,
-                                    right.row,
-                                    right.column,
-                                )),
-                            );
-                            CalcResult::Range { left, right }
+                        ParsedDefinedName::RangeReference(range) => {
+                            self.reference_range(range.left, range.right)
                         }
                         ParsedDefinedName::LambdaDefinition(param_names, body) => {
                             let lambda_id = self.get_next_lambda_id();
@@ -1606,12 +1579,14 @@ impl<'a> Model<'a> {
                     }
                 }
                 let original_cell = cell.clone();
+                let mut held = (1, 1);
                 // Clear the pre-existing spill area of a dynamic formula before re-evaluating.
                 // This must happen after the CellState check so that a recursive call from a
                 // spill cell does not wipe out spill cells that were just written.
                 if let Some((width, height)) =
                     original_cell.dynamic_range().filter(|size| *size != (1, 1))
                 {
+                    held = (width, height);
                     self.criteria_ranges.forget_values();
                     self.lookup_indexes.forget();
                     let ws = match self.workbook.worksheet_mut(cell_reference.sheet) {
@@ -1644,6 +1619,8 @@ impl<'a> Model<'a> {
                                 self.result_text
                                     .replace(|| ws.sheet_data.get(r, c), &Cell::default());
                                 let _ = ws.cell_clear_contents(r, c);
+                            } else {
+                                held = (1, 1);
                             }
                         }
                     }
@@ -1703,6 +1680,15 @@ impl<'a> Model<'a> {
                     // TODO: I _think_ this can never happen. Maybe we should  refactor things in a way that this is apparent
                     return CalcResult::new_error(Error::ERROR, cell_reference, e);
                 };
+
+                if original_cell.dynamic_range().is_some() {
+                    let size = self
+                        .fetch_cell(cell_reference)
+                        .and_then(Cell::dynamic_range);
+                    if size.is_some_and(|(width, height)| width > held.0 || height > held.1) {
+                        self.spill_reads.grew(cell_reference);
+                    }
+                }
 
                 // mark cell as evaluated
                 self.cells.insert(key, CellState::Evaluated);
@@ -1910,7 +1896,7 @@ impl<'a> Model<'a> {
             last_lambda_id: 0,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
-            support: HashMap::new(),
+            spill_reads: SpillReads::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,
@@ -3518,73 +3504,34 @@ impl<'a> Model<'a> {
         self.spill_cells = spill_cells;
     }
 
-    /// Returns all cells in the current spill area of a dynamic-formula anchor,
-    /// including the anchor itself.
-    fn get_spill_area(&self, cell_ref: CellReferenceIndex) -> Vec<CellReferenceIndex> {
-        let ws = match self.workbook.worksheet(cell_ref.sheet) {
-            Ok(ws) => ws,
-            Err(_) => return Vec::new(),
-        };
-        let Some((width, height)) = ws
-            .cell(cell_ref.row, cell_ref.column)
-            .and_then(Cell::dynamic_range)
-        else {
-            return Vec::new();
-        };
-        (cell_ref.row..cell_ref.row + height)
-            .flat_map(|r| {
-                (cell_ref.column..cell_ref.column + width).map(move |c| CellReferenceIndex {
-                    sheet: cell_ref.sheet,
-                    row: r,
-                    column: c,
-                })
+    /// Moves every spill that reached cells already read before the first formula that read one,
+    /// itself or through others. Returns whether any moved.
+    fn order_grown_spills(&mut self) -> bool {
+        let grown = self.spill_reads.take_grown();
+        let moves: Vec<(CellReferenceIndex, CellReferenceIndex)> = grown
+            .into_iter()
+            .filter_map(|anchor| {
+                let size = self.fetch_cell(anchor).and_then(Cell::dynamic_range)?;
+                let place = self.spill_cells.iter().position(|cell| *cell == anchor)?;
+                let reader = self.spill_reads.first_reader(anchor, size)?;
+                (reader < place).then(|| (anchor, self.spill_cells[reader]))
             })
-            .collect()
-    }
-
-    /// Returns true if any position in `positions` falls within a dependency of `cell`.
-    fn position_in_support(
-        &self,
-        cell: CellReferenceIndex,
-        positions: &[CellReferenceIndex],
-    ) -> bool {
-        let deps = match self.support.get(&cell) {
-            Some(d) => d,
-            None => return false,
-        };
-        for dep in deps {
-            match *dep {
-                CellOrRange::Cell((sheet, row, col)) => {
-                    if positions
-                        .iter()
-                        .any(|p| p.sheet == sheet && p.row == row && p.column == col)
-                    {
-                        return true;
-                    }
-                }
-                CellOrRange::Range((sheet, r1, c1, r2, c2)) => {
-                    if positions.iter().any(|p| {
-                        p.sheet == sheet
-                            && p.row >= r1
-                            && p.row <= r2
-                            && p.column >= c1
-                            && p.column <= c2
-                    }) {
-                        return true;
-                    }
-                }
-            }
+            .collect();
+        for (anchor, reader) in &moves {
+            self.spill_cells.retain(|cell| cell != anchor);
+            let place = self.spill_cells.iter().position(|cell| cell == reader);
+            self.spill_cells.insert(place.unwrap_or(0), *anchor);
         }
-        false
+        !moves.is_empty()
     }
 
     /// Evaluates the model using a two-phase algorithm that correctly handles dynamic arrays.
     ///
     /// Phase 1 evaluates all spill-capable cells first (in dependency order), so their spill
-    /// areas are populated before any other cell reads from them.  When a spill cell writes
-    /// into a position that an earlier spill cell depends on, the two cells are reordered and
-    /// the phase restarts.  A restart bound of N*N prevents infinite loops caused by circular
-    /// dependencies between spill cells.
+    /// areas are populated before any other cell reads from them.  When a spill cell reaches
+    /// a position that an earlier spill cell depends on, directly or through other formulas,
+    /// the two cells are reordered and the phase restarts.  A restart bound of N*N prevents
+    /// infinite loops caused by circular dependencies between spill cells.
     ///
     /// Phase 2 evaluates every remaining cell in natural order.  Because all spill areas have
     /// already been written, regular cells always read the correct spill values.
@@ -3622,7 +3569,7 @@ impl<'a> Model<'a> {
         self.circular_hits = 0;
         self.circular_cells.clear();
         let n = self.spill_cells.len();
-        // Each restart fixes at least one pair; O(N*N) restarts suffice.
+        // A restart keeps what each spill covers, so another one needs a spill that grew again.
         let max_restarts = n * n + 1;
         let mut retry = true;
         let mut restart_count = 0;
@@ -3630,7 +3577,7 @@ impl<'a> Model<'a> {
         while retry && restart_count < max_restarts {
             retry = false;
             self.cells.clear();
-            self.support.clear();
+            self.spill_reads.start();
             self.criteria_ranges.start_full();
             self.lookup_indexes.start();
             self.clear_variable_stack();
@@ -3638,29 +3585,16 @@ impl<'a> Model<'a> {
 
             // Phase 1: evaluate spill cells, correcting their order when needed.
             for i in 0..self.spill_cells.len() {
-                let spill_cell = self.spill_cells[i];
-                self.evaluate_cell(spill_cell);
-
-                // Find every cell position written by this spill (anchor + spill cells).
-                let spill_area = self.get_spill_area(spill_cell);
-
-                // If any of those positions is a dependency of a spill cell that was
-                // evaluated earlier (index j < i), the current cell must come first.
-                for j in 0..i {
-                    let prev = self.spill_cells[j];
-                    if self.position_in_support(prev, &spill_area) {
-                        let moved = self.spill_cells.remove(i);
-                        self.spill_cells.insert(j, moved);
-                        retry = true;
-                        restart_count += 1;
-                        break;
-                    }
-                }
-                if retry {
+                self.spill_reads.set_reader(i);
+                self.evaluate_cell(self.spill_cells[i]);
+                if self.order_grown_spills() {
+                    retry = true;
+                    restart_count += 1;
                     break;
                 }
             }
         }
+        self.spill_reads.finish();
 
         // Phase 2: evaluate everything else; spill cells are already Evaluated and skipped.
         // Fallback when max restarts is exceeded (circular spill dependency).
