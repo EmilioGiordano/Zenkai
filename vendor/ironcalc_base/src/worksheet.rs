@@ -476,6 +476,12 @@ impl Worksheet {
         self.rows.sort_by_key(|r| r.r);
     }
 
+    // Found by binary search, unlike `remove_row_entries`: undo calls it once per row.
+    pub(crate) fn remove_row_entry(&mut self, row: i32) {
+        let entries = self.row_entries(row);
+        self.rows.drain(entries);
+    }
+
     // Only the height is restored. Undo runs in reverse order, so the entry set_row_height
     // makes here is the one the edit being undone made: a row with no old entry had no
     // style or hidden state, and loses the entry.

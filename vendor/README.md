@@ -732,6 +732,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `get_row_height` reported (`Diff::SetRowHeight` in `src/user_model/history.rs`,
   `Worksheet::restore_row_height`). The bitcode encoding of the history changes. Stands on
   its own. Tests: `src/test/test_row_height.rs`.
+- Undoing a style or a border on whole rows removes the entry of a row that had none
+  (`Worksheet::remove_row_entry`) instead of leaving a default one behind. The undo of an
+  earlier step that expects no entry then added a second one, and the row stayed hidden
+  after undoing a hide (`src/worksheet.rs`, `src/user_model/undo_redo.rs`). Needs the sorted
+  row entries patch below. Test: `undoing_a_row_style_or_border_takes_back_the_entry_it_made`
+  in `src/test/test_row_entries.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
