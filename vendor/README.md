@@ -1666,9 +1666,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
   in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`). SUMIF and
   AVERAGEIF add as many cells as the criteria range has, whatever the size of the range to add, and
-  keep that total. `src/dependency_index.rs` knows those cells, and takes the formula as volatile
-  where only the evaluation tells them. The dependencies need the incremental recalculation patch
-  above. Tests: `src/test/test_criteria_over_one_cell.rs`.
+  keep that total. `src/dependency_index.rs` knows those cells, also where a variable of LET or
+  LAMBDA is written as a range, and takes the formula as volatile where only the evaluation tells
+  them. The dependencies need the incremental recalculation patch above. Tests:
+  `src/test/test_criteria_over_one_cell.rs`.
+- A LET or a LAMBDA called where it is written that gives one value whatever its variables hold, a
+  total for example, is recalculated alone after an edit, instead of the whole workbook as for a
+  formula that may spill (`gives_one_value` in `src/expressions/parser/static_analysis.rs`, used by
+  `Model::may_spill`); it is still saved as a dynamic array. Needs the incremental recalculation
+  patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
 
 Zenkai-only, not for upstream:
 
