@@ -257,6 +257,43 @@ fn a_formula_over_a_name_of_one_cell_is_plain() {
     }
 }
 
+// Excel saves these as dynamic arrays, as INDEX may give a range, but they are evaluated with the
+// plain ones until they do.
+#[test]
+fn a_criterion_an_index_gives_is_taken_for_one_value() {
+    let mut model = model_with_names();
+    model._set("B1", "2");
+    for formula in [
+        "=COUNTIF(D1:D3,INDEX(D1:D3,B1))",
+        "=COUNTIFS(D:D,\">=\"&INDEX(D1:D9,B1))",
+        "=SUMIFS(D:D,C:C,\">=\"&OFFSET(C1,1,0,B1-1))",
+        "=AVERAGEIF(C:C,INDIRECT(\"C\"&B1),D:D)",
+    ] {
+        model._set("A1", formula);
+        model.evaluate();
+        let cell = model._get_cell("A1");
+        assert_eq!(cell.dynamic_range(), Some((1, 1)), "{formula}");
+        assert!(!model.may_spill(0, cell), "{formula}");
+    }
+    model._set("A1", "=INDEX(D1:D9,B1)");
+    assert!(model.may_spill(0, model._get_cell("A1")));
+}
+
+#[test]
+fn a_criterion_an_index_gives_as_a_range_spills() {
+    let mut model = model_with_names();
+    model._set("B1", "2");
+    model._set("A1", "=F3");
+    model._set("F1", "=COUNTIF(D1:D3,\"<=\"&INDEX(D1:D3,B1))");
+    model.evaluate();
+    assert_eq!(model._get_text("F1"), "2");
+    assert_eq!(model._get_text("A1"), "0");
+    model._set("B1", "0");
+    model.evaluate();
+    let shown = ["F1", "F2", "F3", "A1"].map(|cell| model._get_text(cell));
+    assert_eq!(shown, ["1", "2", "3", "3"]);
+}
+
 #[test]
 fn a_formula_over_a_name_of_a_range_spills() {
     let mut model = model_with_names();

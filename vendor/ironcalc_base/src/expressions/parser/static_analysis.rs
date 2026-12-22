@@ -284,7 +284,10 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             let result = run_static_analysis_on_node(node);
             if matches!(
                 result,
-                StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
+                StaticResult::Range(_, _)
+                    | StaticResult::SingleCell
+                    | StaticResult::OneCellOrMore
+                    | StaticResult::Unknown
             ) {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
@@ -403,6 +406,9 @@ pub enum StaticResult {
     // The result of the evaluation is a reference to a single cell. It never spills, but an
     // argument that expects a scalar still takes it through an implicit intersection.
     SingleCell,
+    // The result comes from a reference INDEX, OFFSET or INDIRECT gives when evaluated: one cell
+    // as a rule, but it may be a range.
+    OneCellOrMore,
     // The result of the evaluation is unknown, we cannot guaranty it is a scalar, an array or a range
     Unknown,
     // TODO: What if one of the dimensions is known?
@@ -454,8 +460,16 @@ fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
             StaticResult::Array(a2, b2) | StaticResult::Range(a2, b2),
         ) => StaticResult::Array(a1.max(a2), b1.max(b2)),
 
-        (_, StaticResult::Unknown) => StaticResult::Unknown,
-        (StaticResult::Unknown, _) => StaticResult::Unknown,
+        (
+            StaticResult::OneCellOrMore,
+            StaticResult::Scalar | StaticResult::SingleCell | StaticResult::OneCellOrMore,
+        )
+        | (StaticResult::Scalar | StaticResult::SingleCell, StaticResult::OneCellOrMore) => {
+            StaticResult::OneCellOrMore
+        }
+
+        (_, StaticResult::Unknown | StaticResult::OneCellOrMore) => StaticResult::Unknown,
+        (StaticResult::Unknown | StaticResult::OneCellOrMore, _) => StaticResult::Unknown,
     }
 }
 
@@ -555,6 +569,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
 fn scalar_arguments(args: &[Node]) -> StaticResult {
     let mut n = 0;
     let mut m = 0;
+    let mut one_cell_or_more = false;
     for arg in args {
         match run_static_analysis_on_node(arg) {
             StaticResult::Scalar | StaticResult::SingleCell => {
@@ -564,20 +579,23 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
                 n = n.max(a);
                 m = m.max(b);
             }
+            StaticResult::OneCellOrMore => one_cell_or_more = true,
             StaticResult::Unknown => return StaticResult::Unknown,
         }
     }
-    if n == 0 && m == 0 {
-        return StaticResult::Scalar;
+    match (n == 0 && m == 0, one_cell_or_more) {
+        (true, false) => StaticResult::Scalar,
+        (true, true) => StaticResult::OneCellOrMore,
+        (false, true) => StaticResult::Unknown,
+        (false, false) => StaticResult::Array(n, m),
     }
-    StaticResult::Array(n, m)
 }
 
 // N and T read the first cell of a range, and every element of an array.
 fn one_value_or_elements(args: &[Node]) -> StaticResult {
     match args.first().map(run_static_analysis_on_node) {
         Some(StaticResult::Array(rows, columns)) => StaticResult::Array(rows, columns),
-        Some(StaticResult::Unknown) => StaticResult::Unknown,
+        Some(result @ (StaticResult::OneCellOrMore | StaticResult::Unknown)) => result,
         _ => StaticResult::Scalar,
     }
 }
@@ -635,7 +653,9 @@ fn criteria_static_result<'n>(criteria: impl Iterator<Item = &'n Node>) -> Stati
                 rows = rows.max(a);
                 columns = columns.max(b);
             }
-            StaticResult::Scalar | StaticResult::SingleCell => {}
+            // Taken for one cell, the usual criterion, or a column of them would drop the kept
+            // totals at every edit. A range it turns out to give still spills, a pass later.
+            StaticResult::Scalar | StaticResult::SingleCell | StaticResult::OneCellOrMore => {}
             StaticResult::Unknown => return StaticResult::Unknown,
         }
     }
@@ -655,7 +675,7 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
         return StaticResult::Scalar;
     }
     if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-        return StaticResult::Unknown;
+        return StaticResult::OneCellOrMore;
     }
     if arg_count == 3 {
         return StaticResult::Scalar;
@@ -663,10 +683,10 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
     match args[3] {
         Node::NumberKind(f) => {
             if f != 1.0 {
-                return StaticResult::Unknown;
+                return StaticResult::OneCellOrMore;
             }
         }
-        _ => return StaticResult::Unknown,
+        _ => return StaticResult::OneCellOrMore,
     };
     if arg_count == 4 {
         return StaticResult::Scalar;
@@ -674,10 +694,10 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
     match args[4] {
         Node::NumberKind(f) => {
             if f != 1.0 {
-                return StaticResult::Unknown;
+                return StaticResult::OneCellOrMore;
             }
         }
-        _ => return StaticResult::Unknown,
+        _ => return StaticResult::OneCellOrMore,
     };
     // Both height and width are explicitly 1, so OFFSET will return a single cell
     StaticResult::Scalar
@@ -689,7 +709,7 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
 // }
 
 // A bare A1 address such as "B2" gives that cell, or #REF! past the sheet. Any other text,
-// a sheet-qualified one included, is left Unknown, as it may name a range.
+// a sheet-qualified one included, may name a range.
 fn static_analysis_indirect(args: &[Node]) -> StaticResult {
     let a1_style = matches!(
         args.get(1).map(Node::without_parentheses),
@@ -701,7 +721,7 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
         {
             StaticResult::SingleCell
         }
-        _ => StaticResult::Unknown,
+        _ => StaticResult::OneCellOrMore,
     }
 }
 
@@ -810,10 +830,10 @@ fn is_position(node: &Node) -> bool {
 /// INDEX gives the value of one cell unless an index picks a whole row or column of more than
 /// one cell. With only one index, a reference or array of one row takes it as the column. An IF
 /// between two ranges of one shape, or a range and a single value, has that shape.
-/// Anything whose shape the parser cannot know is Unknown.
+/// Anything whose shape the parser cannot know may be more than one cell.
 fn static_analysis_index(args: &[Node]) -> StaticResult {
     let Some((rows, columns)) = args.first().and_then(spans_of) else {
-        return StaticResult::Unknown;
+        return StaticResult::OneCellOrMore;
     };
     let one_cell = match args {
         [_, position] => {
@@ -828,7 +848,7 @@ fn static_analysis_index(args: &[Node]) -> StaticResult {
     if one_cell {
         StaticResult::Scalar
     } else {
-        StaticResult::Unknown
+        StaticResult::OneCellOrMore
     }
 }
 
