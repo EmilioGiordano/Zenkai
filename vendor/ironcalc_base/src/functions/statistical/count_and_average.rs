@@ -317,13 +317,8 @@ impl<'a> Model<'a> {
                                 count += 1.0;
                                 sum += value;
                             }
-                            ArrayNode::Boolean(b) => {
-                                count += 1.0;
-                                if b {
-                                    sum += 1.0;
-                                }
-                            }
-                            // As in Excel, a text inside an array is 0, even that of a number.
+                            // As in Excel, a text inside an array is 0, even that of a number,
+                            // and a boolean is skipped, although one in a cell counts.
                             ArrayNode::String(_) => count += 1.0,
                             ArrayNode::Error(error) => {
                                 return CalcResult::new_error(
@@ -332,7 +327,7 @@ impl<'a> Model<'a> {
                                     "Error in array".to_string(),
                                 );
                             }
-                            ArrayNode::Empty => {}
+                            ArrayNode::Boolean(_) | ArrayNode::Empty => {}
                         }
                     }
                 }

@@ -53,12 +53,14 @@ fn averages_take_only_the_numbers_of_an_array() {
 }
 
 #[test]
-fn averagea_takes_every_value_of_an_array() {
+fn averagea_takes_the_numbers_and_texts_of_an_array() {
     check(&[
         ("AVERAGEA({1,2,3})", "2"),
-        ("AVERAGEA({4,TRUE,\"7\",FALSE,\"\"})", "1"),
+        ("AVERAGEA({4,\"5\",TRUE,\"a\",\"\"})", "1"),
+        ("AVERAGEA({TRUE,FALSE})", "#DIV/0!"),
+        ("AVERAGEA(E1:E4>1)", "#DIV/0!"),
         ("AVERAGEA(E1:E4*2)", "7.5"),
-        ("AVERAGEA(IF(E1:E4>2,E1:E4))", "3"),
+        ("AVERAGEA(IF(E1:E4>2,E1:E4))", "6"),
         ("AVERAGEA({1,#DIV/0!,2})", "#DIV/0!"),
     ]);
 }
