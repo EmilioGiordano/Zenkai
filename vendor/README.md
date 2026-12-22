@@ -819,9 +819,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   AutoFilter patch. Tests: `src/test/user_model/test_scattered_rows.rs` (random entries,
   repeated and bare ones too, against looking each row up, with undo and redo).
 - SUBTOTAL works out once per range which rows it counts, as runs, instead of asking for
-  every cell whether its row is hidden and by what (`src/functions/subtotal.rs`). Needs
-  `AutoFilter::filtered_rows` of the AutoFilter patch and the sorted row entries. Test:
-  `subtotal_counts_the_rows_each_looked_up_on_its_own_would_give`.
+  every cell whether its row is hidden and by what (`src/functions/subtotal.rs`), and jumps
+  over the repeated entries of a row (`EntriesInForce` in `src/worksheet.rs`). Needs
+  `AutoFilter::filtered_rows` of the AutoFilter patch and the sorted row entries. Tests:
+  `subtotal_counts_the_rows_each_looked_up_on_its_own_would_give` and
+  `subtotal_jumps_over_the_repeated_entries_of_a_row`.
 - `Model::get_formatted_value_of` gives the text of a cell the caller already has, and
   formatting a value reads its number format without copying the rest of the style
   (`src/model.rs`, `src/styles.rs`). Independent. Test:

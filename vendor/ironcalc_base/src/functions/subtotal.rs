@@ -70,10 +70,8 @@ impl<'a> Model<'a> {
                 &rows[start..end.max(start)]
             }));
         let mut runs = Vec::new();
-        let mut previous = None;
-        for entry in worksheet.row_entries_in(next, last) {
-            // The first entry of a row is the one in force.
-            if previous.replace(entry.r) == Some(entry.r) || !entry.hidden {
+        for entry in worksheet.row_entries_in_force(next, last) {
+            if !entry.hidden {
                 continue;
             }
             // A filter hides whole rows, so they are filtered out in every column. Any other
