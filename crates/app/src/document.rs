@@ -23,7 +23,7 @@ use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
-use crate::sheet_zooms::SheetZooms;
+use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
 use crate::stale_view::{StaleRequest, StaleSlot};
 
@@ -726,16 +726,17 @@ impl Document {
         self.settle_zooms();
     }
 
-    fn settle_zooms(&mut self) {
-        if !self.zooms.has_waiting() {
-            return;
-        }
-        let written = self
-            .workbook_mut()
-            .map(|mut workbook| self.zooms.write_to(&mut workbook))
-            .is_some();
-        if written {
-            self.zooms.written();
+    // For a job that writes the workbook, which may start while another one is reading it.
+    pub fn waiting_zooms(&self) -> WaitingZooms {
+        self.zooms.waiting().clone()
+    }
+
+    fn settle_zooms(&self) {
+        let waiting = self.zooms.waiting();
+        if !waiting.is_empty()
+            && let Some(mut workbook) = self.workbook_mut()
+        {
+            waiting.give_to(&mut workbook);
         }
     }
 

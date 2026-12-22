@@ -2534,6 +2534,7 @@ impl Workspace {
             self.save_ended(id, false, window, cx);
             return;
         };
+        let zooms = document.waiting_zooms();
         let edits_at_start = document.edit_count();
         let generation = document.generation();
         let guard = document.file_guard();
@@ -2548,6 +2549,7 @@ impl Workspace {
             let result =
                 cx.background_executor()
                     .spawn(async move {
+                        zooms.settle(&shared);
                         let saved = match overwrite {
                             None => document::write_document_copy(&shared, &target, save_xlsx).map(
                                 |copy| Saved::Written {

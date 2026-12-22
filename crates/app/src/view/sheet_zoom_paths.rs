@@ -6,6 +6,7 @@ use zenkai_types::{SheetId, SheetZoom};
 
 use super::harness::Harness;
 use crate::actions;
+use crate::document::FileJob;
 
 // Two sheets, the first at 150 % and the second at 70 %.
 fn open_book<'a>(cx: &'a mut TestAppContext, directory: &Path) -> (Harness<'a>, PathBuf) {
@@ -109,5 +110,29 @@ fn a_zoom_chosen_while_a_job_reads_the_workbook_is_saved(cx: &mut TestAppContext
         assert_eq!(reading.zoom(SheetId(0)).percent(), 150);
     });
     app.dispatch(actions::Save);
+    assert_eq!(in_file(&path), [90, 70]);
+}
+
+#[gpui_kit::test]
+fn a_save_started_while_a_job_still_reads_the_workbook_has_the_zoom(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a temp folder");
+    let (mut app, path) = open_book(cx, directory.path());
+    let shared = app.update(|workspace, _| {
+        let document = workspace.documents.active_mut().expect("it is loaded");
+        document.begin_read().expect("nothing is running")
+    });
+    let reading = shared.read().expect("the lock is sound");
+    app.update(|workspace, _| {
+        let document = workspace.documents.active_mut().expect("it is loaded");
+        document.set_zoom(SheetZoom::new(90).expect("a valid zoom"));
+    });
+    app.dispatch_unsettled(actions::Save);
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().expect("it is loaded");
+        assert_eq!(document.file_job(), FileJob::Saving);
+    });
+    assert_eq!(reading.zoom(SheetId(0)).percent(), 150);
+    drop(reading);
+    app.settle();
     assert_eq!(in_file(&path), [90, 70]);
 }

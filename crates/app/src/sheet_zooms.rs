@@ -1,94 +1,106 @@
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{SheetId, SheetZoom};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
-    InWorkbook,
-    // Chosen while a job held the workbook, which does not have it yet.
-    Waiting,
-}
+// The zooms chosen while a job held the workbook, by sheet key. Whoever gets the workbook for
+// writing first takes them all: the window, or the job that is about to save it.
+#[derive(Clone, Debug, Default)]
+pub struct WaitingZooms(Arc<Mutex<Vec<(u32, SheetZoom)>>>);
 
-#[derive(Clone, Copy, Debug)]
-struct Entry {
-    key: Option<u32>,
-    zoom: SheetZoom,
-    state: State,
+impl WaitingZooms {
+    // Held only to move a few entries, never while a workbook is waited for.
+    fn lock(&self) -> MutexGuard<'_, Vec<(u32, SheetZoom)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    fn push(&self, key: u32, zoom: SheetZoom) {
+        let mut waiting = self.lock();
+        waiting.retain(|(waits, _)| *waits != key);
+        waiting.push((key, zoom));
+    }
+
+    pub fn give_to(&self, workbook: &mut Workbook) {
+        for (key, zoom) in self.lock().drain(..) {
+            workbook.set_zoom(key, zoom);
+        }
+    }
+
+    // For a job in the background: it waits for whoever is reading the workbook.
+    pub fn settle(&self, shared: &RwLock<Workbook>) {
+        if !self.is_empty() {
+            self.give_to(&mut shared.write().unwrap_or_else(PoisonError::into_inner));
+        }
+    }
 }
 
 // The zoom of every sheet, by position, kept beside the workbook so a sheet is shown at its own
 // also while a job holds the workbook.
 #[derive(Debug)]
-pub struct SheetZooms(Vec<Entry>);
+pub struct SheetZooms {
+    sheets: Vec<(Option<u32>, SheetZoom)>,
+    waiting: WaitingZooms,
+}
 
 impl SheetZooms {
     pub fn read(workbook: &Workbook) -> SheetZooms {
-        let entry = |sheet| Entry {
-            key: workbook.sheet_key(sheet),
-            zoom: workbook.zoom(sheet),
-            state: State::InWorkbook,
-        };
-        SheetZooms(
-            workbook
-                .sheets()
-                .iter()
-                .map(|info| entry(info.id))
-                .collect(),
-        )
+        SheetZooms {
+            sheets: sheets_of(workbook),
+            waiting: WaitingZooms::default(),
+        }
     }
 
     // The sheets as they are now, with the zooms the workbook does not have yet.
     pub fn reread(&self, workbook: &Workbook) -> SheetZooms {
-        let mut now = SheetZooms::read(workbook);
-        for waiting in self.waiting() {
-            if let Some(entry) = now.0.iter_mut().find(|entry| entry.key == waiting.key) {
-                *entry = *waiting;
-            }
+        let mut sheets = sheets_of(workbook);
+        self.waiting.lock().retain(|(key, zoom)| {
+            let sheet = sheets.iter_mut().find(|(found, _)| *found == Some(*key));
+            sheet.map(|(_, shown)| *shown = *zoom).is_some()
+        });
+        SheetZooms {
+            sheets,
+            waiting: self.waiting.clone(),
         }
-        now
     }
 
     pub fn of(&self, sheet: SheetId) -> SheetZoom {
         usize::try_from(sheet.0)
             .ok()
-            .and_then(|index| self.0.get(index))
-            .map_or_else(SheetZoom::default, |entry| entry.zoom)
+            .and_then(|index| self.sheets.get(index))
+            .map_or_else(SheetZoom::default, |(_, zoom)| *zoom)
     }
 
     pub fn all(&self) -> Vec<SheetZoom> {
-        self.0.iter().map(|entry| entry.zoom).collect()
+        self.sheets.iter().map(|(_, zoom)| *zoom).collect()
+    }
+
+    pub fn waiting(&self) -> &WaitingZooms {
+        &self.waiting
     }
 
     pub fn set(&mut self, sheet: SheetId, zoom: SheetZoom) {
-        if let Some(entry) = usize::try_from(sheet.0)
+        if let Some((key, shown)) = usize::try_from(sheet.0)
             .ok()
-            .and_then(|index| self.0.get_mut(index))
+            .and_then(|index| self.sheets.get_mut(index))
         {
-            entry.zoom = zoom;
-            entry.state = State::Waiting;
-        }
-    }
-
-    fn waiting(&self) -> impl Iterator<Item = &Entry> {
-        self.0.iter().filter(|entry| entry.state == State::Waiting)
-    }
-
-    pub fn has_waiting(&self) -> bool {
-        self.waiting().next().is_some()
-    }
-
-    pub fn write_to(&self, workbook: &mut Workbook) {
-        for entry in self.waiting() {
-            if let Some(key) = entry.key {
-                workbook.set_zoom(key, entry.zoom);
+            *shown = zoom;
+            if let Some(key) = key {
+                self.waiting.push(*key, zoom);
             }
         }
     }
+}
 
-    pub fn written(&mut self) {
-        for entry in &mut self.0 {
-            entry.state = State::InWorkbook;
-        }
-    }
+fn sheets_of(workbook: &Workbook) -> Vec<(Option<u32>, SheetZoom)> {
+    workbook
+        .sheets()
+        .iter()
+        .map(|sheet| (workbook.sheet_key(sheet.id), workbook.zoom(sheet.id)))
+        .collect()
 }
 
 // Gives a workbook that comes back to memory the zooms it had when it left. A file whose sheets
@@ -107,6 +119,8 @@ pub fn put_back(workbook: &mut Workbook, zooms: &[SheetZoom]) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, RwLock};
+
     use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{SheetId, SheetZoom};
 
@@ -128,13 +142,30 @@ mod tests {
         let mut zooms = SheetZooms::read(&book);
         zooms.set(SheetId(1), zoom(70));
         book.move_sheet(SheetId(1), 0).unwrap();
-        let mut zooms = zooms.reread(&book);
+        let zooms = zooms.reread(&book);
         assert_eq!(zooms.all(), [zoom(70), zoom(100)]);
-        assert!(zooms.has_waiting());
-        zooms.write_to(&mut book);
-        zooms.written();
-        assert!(!zooms.has_waiting());
+        assert!(!zooms.waiting().is_empty());
+        zooms.waiting().give_to(&mut book);
+        assert!(zooms.waiting().is_empty());
         assert_eq!(book.zoom(SheetId(0)), zoom(70));
+    }
+
+    #[test]
+    fn a_job_waits_for_the_reader_and_takes_the_last_zoom_chosen() {
+        let shared = Arc::new(RwLock::new(two_sheets()));
+        let mut zooms = SheetZooms::read(&shared.read().unwrap());
+        let reading = shared.read().unwrap();
+        zooms.set(SheetId(0), zoom(70));
+        let job = {
+            let (waiting, shared) = (zooms.waiting().clone(), Arc::clone(&shared));
+            std::thread::spawn(move || waiting.settle(&shared))
+        };
+        zooms.set(SheetId(0), zoom(80));
+        assert_eq!(reading.zoom(SheetId(0)), zoom(100));
+        drop(reading);
+        job.join().unwrap();
+        assert!(zooms.waiting().is_empty());
+        assert_eq!(shared.read().unwrap().zoom(SheetId(0)), zoom(80));
     }
 
     #[test]
@@ -145,7 +176,7 @@ mod tests {
         book.delete_sheet(SheetId(1)).unwrap();
         let zooms = zooms.reread(&book);
         assert_eq!(zooms.all(), [zoom(100)]);
-        assert!(!zooms.has_waiting());
+        assert!(zooms.waiting().is_empty());
     }
 
     #[test]
