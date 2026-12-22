@@ -861,7 +861,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   engine adapts four lines. Stands on its own.
 - SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF(S), MINIFS and MAXIFS visit only the cells
   their first criterion can match when it matches by equality alone (text without
-  wildcards, a number from 2 on, a date) and its area was read whole: from the second such
+  wildcards, a number, a date) and its area was read whole: from the second such
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
   spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
