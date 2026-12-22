@@ -176,6 +176,7 @@ fn lookups_and_choices() -> impl Strategy<Value = String> {
             "=CONCAT(IFERROR(XLOOKUP({r},$A$1:$A$6,$D$1:$D$6,\"-\"),\"!\"))"
         )),
         range().prop_map(|r| format!("=SUM(IFERROR(LARGE($B$1:$B$6,{r}),0))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(SMALL({r},ROW({r})),0))+SUM(COLUMN({r}))")),
         range().prop_map(|r| format!("=CONCAT(IFERROR(SWITCH({r},1,\"a\",2,{r},\"z\"),\"!\"))")),
         range().prop_map(|r| format!("=SUM(IFERROR(IFS({r}>2,{r},{r}<1,1,TRUE,0),0))")),
         range().prop_map(|r| format!("=PRODUCT(IFERROR({r}*1,1))+NPV(1,IFERROR({r}*1,0))")),
