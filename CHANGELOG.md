@@ -51,6 +51,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
+- Formulas in opened files that work on a whole range inside SUMPRODUCT give the value Excel gives: `=SUMPRODUCT(ABS(A1:A3))` adds the three cells instead of reading one. The same goes for LOOKUP, INDEX, MMULT, ROWS, CORREL and the other functions that take arrays, and saving keeps the formulas as they were.
+  ([#697](https://github.com/EmilioGiordano/Zenkai/issues/697))
+
 ### Window and appearance
 
 - The title bar has a "Type a command" field, with its shortcut, that opens the command palette. The palette opens where the file search does while the rest of the window dims, fits narrow windows instead of being cut off, and the field becomes a search button under 720 px. The workbook name moves to the left of the title bar, and F6 reaches the title bar after the other panes (Shift+F6 from the sheet goes straight to it).
