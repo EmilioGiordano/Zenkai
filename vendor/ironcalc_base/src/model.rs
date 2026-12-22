@@ -764,12 +764,29 @@ impl<'a> Model<'a> {
                 if let Ok(Some(parsed_defined_name)) = self.get_parsed_defined_name(name, *scope) {
                     match parsed_defined_name {
                         ParsedDefinedName::CellReference(reference) => {
+                            self.record_support(
+                                cell,
+                                CellOrRange::Cell((
+                                    reference.sheet,
+                                    reference.row,
+                                    reference.column,
+                                )),
+                            );
                             self.evaluate_cell(reference)
                         }
-                        ParsedDefinedName::RangeReference(range) => CalcResult::Range {
-                            left: range.left,
-                            right: range.right,
-                        },
+                        ParsedDefinedName::RangeReference(Range { left, right }) => {
+                            self.record_support(
+                                cell,
+                                CellOrRange::Range((
+                                    left.sheet,
+                                    left.row,
+                                    left.column,
+                                    right.row,
+                                    right.column,
+                                )),
+                            );
+                            CalcResult::Range { left, right }
+                        }
                         ParsedDefinedName::LambdaDefinition(param_names, body) => {
                             let lambda_id = self.get_next_lambda_id();
                             self.lambdas.insert(lambda_id, (param_names, body));

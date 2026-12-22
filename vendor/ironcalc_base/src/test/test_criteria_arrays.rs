@@ -173,3 +173,30 @@ fn a_name_of_one_cell_is_one_criterion() {
     assert!(model._get_cell("H2").dynamic_range().is_none());
     assert!(model._get_cell("I1").dynamic_range().is_some());
 }
+
+// E1 is evaluated while the first criterion is counted and fills F1, which was read as empty
+// just before. The formula is then evaluated again, after E1.
+#[test]
+fn a_spill_into_an_area_being_counted_is_seen_by_every_criterion() {
+    for (first, second) in [("$F$1:$F$1100", "$E$1:$E$1100"), ("Second", "First")] {
+        let mut model = new_empty_model();
+        model
+            .new_defined_name("First", None, "Sheet1!$E$1:$E$1100")
+            .unwrap();
+        model
+            .new_defined_name("Second", None, "Sheet1!$F$1:$F$1100")
+            .unwrap();
+        model._set(
+            "A1",
+            &format!("=COUNTIFS({first},{{\"\",2,\">1\"}},{second},1)"),
+        );
+        model._set(
+            "A2",
+            &format!("=SUMIFS({second},{first},{{\"\",2,\">1\"}})"),
+        );
+        model._set("E1", "=SEQUENCE(1,2)");
+        model.evaluate();
+        let shown = ["A1", "B1", "C1", "A2", "B2", "C2"].map(|cell| model._get_text(cell));
+        assert_eq!(shown, ["0", "1", "1", "0", "1", "1"], "{first}");
+    }
+}
