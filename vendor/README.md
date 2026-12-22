@@ -1544,6 +1544,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   range use it too. Structured references and conditional format formulas change only when all they
   read moves. Needs the cut patches above. Tests: `src/test/user_model/test_cut_over_cells.rs` and
   those in `cut_range.rs`.
+- An error in a formula, such as `#REF!`, is written in the language of the model, as the lexer reads
+  it. In English the text did not parse again in a Spanish model, so a formula that held one broke
+  when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
+  `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
+  `src/test/user_model/test_cut_over_cells.rs`.
 
 Zenkai-only, not for upstream:
 
