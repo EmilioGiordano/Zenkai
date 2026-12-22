@@ -95,6 +95,41 @@ fn npv_discounts_the_numbers_of_an_array() {
     ]);
 }
 
+// INDEX and a name give the cell, so its text or boolean takes no period.
+#[test]
+fn npv_ignores_the_text_of_a_cell_reached_through_index_or_a_name() {
+    let mut model = model();
+    model._set("C3", "TRUE");
+    for (name, address) in [
+        ("word", "Sheet1!$C$1"),
+        ("flag", "Sheet1!$C$3"),
+        ("amount", "Sheet1!$E$3"),
+        ("words", "Sheet1!$C$1:$C$3"),
+    ] {
+        model.new_defined_name(name, None, address).unwrap();
+    }
+    let cases = [
+        ("NPV(1,INDEX(C1:C4,1),4)", "2"),
+        ("NPV(1,INDEX(C1:C4,3),4)", "2"),
+        ("NPV(1,(INDEX(C1:C4,1)),4)", "2"),
+        ("NPV(1,word,4)", "2"),
+        ("NPV(1,flag,4)", "2"),
+        ("NPV(1,words,4)", "2"),
+        ("NPV(1,amount,4)", "3"),
+        ("NPV(1,INDEX(E1:E4,3),4)", "3"),
+        ("NPV(1,INDEX(E1:F4,0,1))", "2"),
+        ("NPV(1,INDEX({\"x\",4},1),4)", "#VALUE!"),
+    ];
+    for (row, (expression, _)) in (1..).zip(cases) {
+        model._set(&format!("H{row}"), &format!("=ARRAYTOTEXT({expression},1)"));
+    }
+    model.evaluate();
+    for (row, (expression, expected)) in (1..).zip(cases) {
+        let shown = model._get_text(&format!("H{row}"));
+        assert_eq!(shown, expected, "{expression}");
+    }
+}
+
 #[test]
 fn concat_joins_an_array_row_by_row() {
     check(&[
