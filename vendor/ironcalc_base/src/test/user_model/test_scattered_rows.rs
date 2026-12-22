@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::constants::{DEFAULT_ROW_HEIGHT, ROW_HEIGHT_FACTOR};
 use crate::test::user_model::util::new_empty_user_model;
 use crate::types::{AutoFilter, FilterColumn, FilterCriteria, Row, Table, TableStyleInfo};
+use crate::worksheet::ENTRIES_READ;
 use crate::UserModel;
 
 const ROWS: i32 = 30;
@@ -234,6 +235,51 @@ fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
             );
         }
     }
+}
+
+// A file can name one row in a million entries, and a sheet can hold thousands of SUBTOTAL.
+#[test]
+fn subtotal_jumps_over_the_repeated_entries_of_a_row() {
+    const REPEATS: usize = 100_000;
+    let mut model = new_empty_user_model();
+    for row in 1..=4 {
+        model
+            .set_user_input(0, row, 1, &(10 * row).to_string())
+            .unwrap();
+    }
+    let entry = |r: i32, hidden: bool| Row {
+        r,
+        height: 15.0,
+        has_height: true,
+        custom_format: false,
+        custom_height: false,
+        s: 0,
+        hidden,
+    };
+    // Rows 2 and 4 are hidden by their first entry; the repeats say the opposite.
+    let mut entries = vec![entry(1, false), entry(2, true)];
+    entries.extend((0..REPEATS).map(|_| entry(2, false)));
+    entries.push(entry(3, false));
+    entries.extend((0..REPEATS).map(|_| entry(3, true)));
+    entries.push(entry(4, true));
+    model.model.workbook.worksheet_mut(0).unwrap().rows = entries;
+
+    ENTRIES_READ.with(|read| read.set(0));
+    model
+        .set_user_input(0, 1, 3, "=SUBTOTAL(109,A1:A4)")
+        .unwrap();
+    model
+        .set_user_input(0, 1, 4, "=SUBTOTAL(102,A1:A4)")
+        .unwrap();
+    model
+        .set_user_input(0, 1, 5, "=SUBTOTAL(103,A1:A4)")
+        .unwrap();
+    let read = ENTRIES_READ.with(|read| read.get());
+    assert_eq!(model.get_formatted_cell_value(0, 1, 3).unwrap(), "40");
+    assert_eq!(model.get_formatted_cell_value(0, 1, 4).unwrap(), "2");
+    assert_eq!(model.get_formatted_cell_value(0, 1, 5).unwrap(), "2");
+    // Each formula reads about 70 entries, and none may be evaluated more than a few times.
+    assert!((1..REPEATS / 100).contains(&read), "{read}");
 }
 
 // The rows of a step decoded from bytes can come in any order.
