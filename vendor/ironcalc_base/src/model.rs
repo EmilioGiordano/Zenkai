@@ -3523,7 +3523,7 @@ impl<'a> Model<'a> {
     /// Whether `cell` is a dynamic formula that spills or may do so. One known to give a single
     /// value, such as `SUM(ABS(A1:A3))`, needs no ordering before the cells that read it: a
     /// column of them costs what a column of plain formulas does.
-    pub(crate) fn may_spill(&self, sheet: u32, cell: &Cell) -> bool {
+    pub fn may_spill(&self, sheet: u32, cell: &Cell) -> bool {
         let Cell::ArrayFormula(array) = cell else {
             return false;
         };
