@@ -255,7 +255,6 @@ fn moved_row(id: &str, state: &MoreState) -> Option<MovedRow> {
         "chart" => row(IconName::ChartColumn, t!("toolbar.chart"), InsertChart),
         "zoom-out" => row(IconName::ZoomOut, t!("toolbar.zoom_out"), ZoomOut),
         "zoom-in" => row(IconName::ZoomIn, t!("toolbar.zoom_in"), ZoomIn),
-        "theme" => row(IconName::SunMoon, t!("toolbar.theme"), ToggleTheme),
         _ => return None,
     };
     Some(moved)
