@@ -116,10 +116,10 @@ impl Context {
         match (self, signatures.get(index)) {
             _ if is_array_argument(kind, index) => Context::Array,
             // Deliberate Excel quirk: these take one cell of a range to decide even inside
-            // SUMPRODUCT, and what they give is a reference there.
+            // SUMPRODUCT, and give what they would outside of it.
             _ if gives_an_argument(kind) => match self {
                 _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
-                Context::Array => Context::ArrayReference,
+                Context::Array | Context::ArrayReference => Context::Reference,
                 context => context,
             },
             // Another one: `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`. MATCH takes all there.
