@@ -988,5 +988,40 @@ fn the_rows_of_a_reference_are_whole_only_in_an_array_argument() {
             "SUMPRODUCT(ROW(A1:A3)*@ROW(A1:A3))",
             "SUMPRODUCT(ROW(A1:A3)*_xlfn.SINGLE(ROW(A1:A3)))",
         ),
+        (
+            "SUM(CHOOSE(1,ROW(A5:A7)))",
+            "SUM(CHOOSE(1,@ROW(A5:A7)))",
+            "SUM(CHOOSE(1,ROW(A5:A7)))",
+        ),
     ]);
+}
+
+// Inside SUMPRODUCT Excel takes one row for a position of INDEX and for the index and the values
+// of CHOOSE, and all of them for the arguments of any other function here.
+#[test]
+fn the_rows_a_function_takes_in_an_array_argument() {
+    let array_text = |formula: &str| format!("SUMPRODUCT(LEN({formula}))");
+    for (formula, shown) in [
+        ("INDEX(B1:B9,ROW(1:3))", "INDEX(B1:B9,@ROW(1:3))"),
+        (
+            "INDEX(B1:B9,N(IF(1,ROW(1:3))))",
+            "INDEX(B1:B9,N(IF(1,@ROW(1:3))))",
+        ),
+        ("CHOOSE(ROW(1:2),10,20)", "CHOOSE(@ROW(1:2),10,20)"),
+        ("CHOOSE(1,ROW(A5:A7))", "CHOOSE(1,@ROW(A5:A7))"),
+        ("INDEX(ROW(1:3),2)", "INDEX(ROW(1:3),2)"),
+        ("MAX(ROW(A1:A3))", "MAX(ROW(A1:A3))"),
+        ("MOD(ROW(A1:A9),2)", "MOD(ROW(A1:A9),2)"),
+        ("DATE(2024,ROW(1:3),1)", "DATE(2024,ROW(1:3),1)"),
+        ("MID(E1,ROW(1:6),1)", "MID(E1,ROW(1:6),1)"),
+        (
+            "SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))",
+            "SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))",
+        ),
+        ("INDIRECT(\"A\"&ROW(1:3))", "INDIRECT(\"A\"&ROW(1:3))"),
+    ] {
+        let formula = array_text(formula);
+        let shown = array_text(shown);
+        check(&[(formula.as_str(), shown.as_str(), formula.as_str())]);
+    }
 }

@@ -447,6 +447,13 @@ const NUMBERED: &[(&str, &str, &str)] = &[
     ("SUMPRODUCT((A1:A4>1)*ROW(A1:A4))", "9", "9"),
     ("SUM(ROW(A2:A4))", "9", "2"),
     ("SUM(COLUMN(B1:D1))", "9", "2"),
+    ("SUM(ROW(A1:A3))", "6", "1"),
+    ("SUMPRODUCT(MAX(ROW(A1:A3)))", "3", "3"),
+    ("SUMPRODUCT(MAX((A1:A4>1)*ROW(A1:A4)))", "4", "4"),
+    ("SUM(CHOOSE(1,ROW(A5:A7)))", "18", "5"),
+    ("SUMPRODUCT(CHOOSE(1,ROW(A5:A7)))", "18", "5"),
+    ("SUMPRODUCT(CHOOSE(ROW(1:2),10,20))", "30", "10"),
+    ("INDEX(ROW(1:3),2)", "2", "2"),
 ];
 
 fn check_numbered(book: &Workbook, plain: bool, when: &str) {
