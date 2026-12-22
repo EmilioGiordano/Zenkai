@@ -1,0 +1,325 @@
+// Spec: a cut changes only the references that follow the cells it moves. Every other part of
+// every formula stays as it was, and undo, redo, saving and opening keep it (#704).
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+
+use proptest::prelude::*;
+use rust_xlsxwriter::{Formula, Workbook as Source};
+use zenkai_engine::{
+    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+
+const SHEET: SheetId = SheetId(0);
+// Formulas start inside the first square and a cut can land anywhere in the second.
+const SIDE: i64 = 5;
+const REACH: i64 = 9;
+
+type Place = (i64, i64);
+
+fn at(text: &str) -> CellPos {
+    CellPos::parse_a1(text).unwrap()
+}
+
+fn pos((row, col): Place) -> CellPos {
+    CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
+}
+
+fn name((row, col): Place, absolute: bool) -> String {
+    let letter = char::from(b'A' + u8::try_from(col).unwrap());
+    let sign = if absolute { "$" } else { "" };
+    format!("{sign}{letter}{sign}{}", row + 1)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    first: Place,
+    last: Place,
+    target: Place,
+}
+
+impl Cut {
+    fn holds(&self, (row, col): Place) -> bool {
+        (self.first.0..=self.last.0).contains(&row) && (self.first.1..=self.last.1).contains(&col)
+    }
+
+    fn landed(&self, (row, col): Place) -> Place {
+        (
+            row + self.target.0 - self.first.0,
+            col + self.target.1 - self.first.1,
+        )
+    }
+
+    fn overwrites(&self, (row, col): Place) -> bool {
+        self.holds((
+            row + self.first.0 - self.target.0,
+            col + self.first.1 - self.target.1,
+        ))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Content {
+    Number(i32),
+    Reads(usize, Place, bool),
+    Sums(usize, Place, Place),
+}
+
+impl Content {
+    fn text(&self) -> String {
+        match *self {
+            Content::Number(number) => number.to_string(),
+            Content::Reads(shape, cell, absolute) => {
+                let cell = name(cell, absolute);
+                match shape {
+                    0 => format!("={cell}*2*50%"),
+                    1 => format!("=2*-{cell}"),
+                    2 => format!("=IF({cell}=1,\"a\"\"b\",FALSE)"),
+                    3 => format!("=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))({cell})"),
+                    _ => format!("=LET(a,{cell},(a+1)*2)"),
+                }
+            }
+            Content::Sums(shape, first, last) => {
+                let range = format!("{}:{}", name(first, false), name(last, false));
+                match shape {
+                    0 => format!("=SUM({range},{{1,2}})"),
+                    1 => format!("=SUM({{1,2;-3,4.5}},{range})"),
+                    _ => format!("=COUNT({range},{{1;2}})%"),
+                }
+            }
+        }
+    }
+
+    fn after(&self, cut: &Cut) -> Content {
+        match *self {
+            Content::Reads(shape, cell, absolute) if cut.holds(cell) => {
+                Content::Reads(shape, cut.landed(cell), absolute)
+            }
+            Content::Sums(shape, first, last) if cut.holds(first) && cut.holds(last) => {
+                Content::Sums(shape, cut.landed(first), cut.landed(last))
+            }
+            _ => self.clone(),
+        }
+    }
+}
+
+type Cells = BTreeMap<Place, Content>;
+
+fn cells_after(cells: &Cells, cut: &Cut) -> Cells {
+    let mut after: Cells = cells
+        .iter()
+        .filter(|(place, _)| !cut.holds(**place) && !cut.overwrites(**place))
+        .map(|(place, content)| (*place, content.after(cut)))
+        .collect();
+    after.extend(
+        cells
+            .iter()
+            .filter(|(place, _)| cut.holds(**place))
+            .map(|(place, content)| (cut.landed(*place), content.after(cut))),
+    );
+    after
+}
+
+fn place(side: i64) -> impl Strategy<Value = Place> {
+    (0..side, 0..side)
+}
+
+fn corners(a: Place, b: Place) -> (Place, Place) {
+    ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)))
+}
+
+// A formula only reads rows above its own, so the cells start without a cycle.
+fn content() -> impl Strategy<Value = Content> {
+    prop_oneof![
+        (-9i32..9).prop_map(Content::Number),
+        (0usize..5, place(SIDE), any::<bool>())
+            .prop_map(|(shape, cell, absolute)| Content::Reads(shape, cell, absolute)),
+        (0usize..3, place(SIDE), place(SIDE)).prop_map(|(shape, a, b)| {
+            let (first, (row, col)) = corners(a, b);
+            Content::Sums(shape, first, (row, col + 1))
+        }),
+    ]
+}
+
+fn reads_above(row: i64, content: &Content) -> bool {
+    match content {
+        Content::Number(_) => true,
+        Content::Reads(_, cell, _) => cell.0 < row,
+        Content::Sums(_, _, last) => last.0 < row,
+    }
+}
+
+fn cells() -> impl Strategy<Value = Cells> {
+    prop::collection::btree_map(place(SIDE), content(), 4..20).prop_map(|cells| {
+        cells
+            .into_iter()
+            .map(|(place, content)| {
+                if reads_above(place.0, &content) {
+                    (place, content)
+                } else {
+                    (place, Content::Number(1))
+                }
+            })
+            .collect()
+    })
+}
+
+fn cut() -> impl Strategy<Value = Cut> {
+    (place(SIDE), place(SIDE), place(REACH - SIDE + 1)).prop_map(|(a, b, target)| {
+        let (first, last) = corners(a, b);
+        Cut {
+            first,
+            last,
+            target,
+        }
+    })
+}
+
+fn book_with(cells: &Cells) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    // A copy stops at the last cell in use, so this keeps every cut whole.
+    book.set_input(SHEET, pos((REACH + 5, REACH + 5)), "end")
+        .unwrap();
+    for (place, content) in cells {
+        book.set_input(SHEET, pos(*place), &content.text()).unwrap();
+    }
+    book
+}
+
+fn inputs(book: &Workbook) -> BTreeMap<Place, String> {
+    (0..REACH + SIDE)
+        .flat_map(|row| (0..REACH + SIDE).map(move |col| (row, col)))
+        .map(|place| (place, book.input(SHEET, pos(place))))
+        .filter(|(_, input)| !input.is_empty())
+        .collect()
+}
+
+fn values(book: &Workbook) -> Vec<String> {
+    (0..REACH + SIDE)
+        .flat_map(|row| (0..REACH + SIDE).map(move |col| (row, col)))
+        .map(|place| book.cell(SHEET, pos(place)).text)
+        .collect()
+}
+
+fn written(cells: &Cells) -> BTreeMap<Place, String> {
+    cells
+        .iter()
+        .map(|(place, content)| (*place, content.text()))
+        .collect()
+}
+
+fn paste_cut(book: &mut Workbook, range: Range, sheet: SheetId, target: CellPos) {
+    let copied = book.copy(SHEET, range).unwrap();
+    book.paste(sheet, target, &copied, true).unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn a_cut_changes_only_the_references_it_moves(cells in cells(), cut in cut()) {
+        let mut book = book_with(&cells);
+        let before = written(&cells);
+        prop_assert_eq!(&inputs(&book), &before);
+        let shown = values(&book);
+
+        paste_cut(&mut book, Range::new(pos(cut.first), pos(cut.last)), SHEET, pos(cut.target));
+        let after = written(&cells_after(&cells, &cut));
+        prop_assert_eq!(&inputs(&book), &after);
+
+        book.undo().unwrap();
+        prop_assert_eq!(&inputs(&book), &before);
+        prop_assert_eq!(&values(&book), &shown);
+        book.redo().unwrap();
+        prop_assert_eq!(&inputs(&book), &after);
+    }
+}
+
+fn sheet_xml(path: &Path) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+#[test]
+fn a_cut_in_an_opened_file_is_saved_with_its_formulas_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for row in 0..3u32 {
+        sheet.write_number(row, 0, f64::from(row + 1)).unwrap();
+    }
+    sheet
+        .write_formula(
+            0,
+            2,
+            Formula::new("=SUM(LARGE(A1:A3,{1,2}))").set_result("5"),
+        )
+        .unwrap();
+    sheet
+        .write_formula(1, 2, Formula::new("=SUM({1,2;3,4})*2*50%").set_result("10"))
+        .unwrap();
+    sheet
+        .write_array_formula(0, 3, 2, 4, "=A1:A3*{1,2}")
+        .unwrap();
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let expected =
+        ["C1", "C2", "D1"].map(|cell| book.input(SHEET, at(cell)).replace("A1:A3", "H1:H3"));
+    assert!(expected[0].contains("H1:H3"), "{}", expected[0]);
+    let check = |book: &Workbook| {
+        for (cell, input) in ["C1", "C2", "D1"].into_iter().zip(&expected) {
+            assert_eq!(&book.input(SHEET, at(cell)), input);
+        }
+        assert_eq!(book.cell(SHEET, at("E3")).text, "6");
+    };
+    paste_cut(&mut book, Range::new(at("A1"), at("A3")), SHEET, at("H1"));
+    check(&book);
+
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let xml = sheet_xml(&path);
+    assert!(xml.contains("t=\"array\""), "{xml}");
+    assert!(xml.contains("ref=\"D1:E3\""), "{xml}");
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        check(&open_xlsx_with(&path, reader).unwrap().workbook);
+    }
+}
+
+#[test]
+fn a_cut_to_another_sheet_keeps_every_formula_on_the_cells_it_read() {
+    let mut book = Workbook::new_empty().unwrap();
+    let other = book.add_sheet().unwrap();
+    for (cell, input) in [
+        ("A1", "7"),
+        ("B1", "=SUM(A1,{1,2})+C1"),
+        ("C1", "1"),
+        ("D1", "=A1*50%"),
+    ] {
+        book.set_input(SHEET, at(cell), input).unwrap();
+    }
+
+    paste_cut(&mut book, Range::new(at("A1"), at("B1")), other, at("C3"));
+    let moved = |book: &Workbook| {
+        assert_eq!(book.input(other, at("D3")), "=SUM(C3,{1,2})+Sheet1!C1");
+        assert_eq!(book.cell(other, at("D3")).text, "11");
+        assert_eq!(book.input(SHEET, at("D1")), "=Sheet2!C3*50%");
+        assert_eq!(book.cell(SHEET, at("D1")).text, "3.5");
+    };
+    moved(&book);
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, at("B1")), "=SUM(A1,{1,2})+C1");
+    assert_eq!(book.input(SHEET, at("D1")), "=A1*50%");
+    assert_eq!(book.cell(SHEET, at("D1")).text, "3.5");
+    book.redo().unwrap();
+    moved(&book);
+}
