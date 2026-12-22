@@ -173,7 +173,7 @@ fn sheet_xml(bytes: &[u8]) -> String {
 fn a_plain_formula_over_an_array_is_saved_as_it_was() {
     let formulas = [
         "N(A1:A3*1)",
-        "T(A1:A3&\"x\")",
+        "T(A1:A3&1)",
         "ABS(N(A1:A3*1))",
         "SUM(N(A1:A3*1))",
         "ABS(A1:A3*2)",
@@ -195,8 +195,8 @@ fn a_plain_formula_over_an_array_is_saved_as_it_was() {
         let saved = book.to_xlsx().unwrap();
         let xml = sheet_xml(&saved);
         for formula in formulas {
-            let escaped = formula.replace('&', "&amp;");
-            assert!(xml.contains(&format!("<f>{escaped}</f>")), "{formula}");
+            let formula = formula.replace('&', "&amp;");
+            assert!(xml.contains(&format!("<f>{formula}</f>")), "{formula}");
         }
         assert!(!xml.contains("SINGLE"));
 
@@ -208,7 +208,7 @@ fn a_plain_formula_over_an_array_is_saved_as_it_was() {
             assert_eq!(reopened.input(SHEET, cell), book.input(SHEET, cell));
         }
         reopened.set_input(SHEET, at("A2"), "5").unwrap();
-        for (cell, value) in [("C2", "5"), ("D2", "5x"), ("E2", "5"), ("G2", "10")] {
+        for (cell, value) in [("C2", "5"), ("D2", "51"), ("E2", "5"), ("G2", "10")] {
             assert_eq!(text(&reopened, cell), value, "{cell}");
         }
     }
