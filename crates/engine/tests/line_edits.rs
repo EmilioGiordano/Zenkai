@@ -104,6 +104,8 @@ struct Sheet {
     spill_row: Option<i32>,
     rules: Vec<(i32, i32)>,
     merges: Vec<((i32, i32), (i32, i32))>,
+    // What the defined names point at. The second one is local to the other sheet.
+    names: Vec<Block>,
 }
 
 fn end(last: i32) -> impl Strategy<Value = End> {
@@ -196,9 +198,10 @@ fn sheet() -> impl Strategy<Value = Sheet> {
         prop::option::weighted(0.3, 1..ROWS),
         prop::collection::vec((1..=ROWS, 0..4i32), 0..3),
         prop::collection::vec(merge(), 0..3),
+        prop::collection::vec(block().prop_map(Block::absolute), 0..3),
     )
         .prop_map(
-            |(cells, outside, text_column, text_row, array_row, spill_row, rules, merges)| Sheet {
+            |(
                 cells,
                 outside,
                 text_column,
@@ -207,6 +210,17 @@ fn sheet() -> impl Strategy<Value = Sheet> {
                 spill_row,
                 rules,
                 merges,
+                names,
+            )| Sheet {
+                cells,
+                outside,
+                text_column,
+                text_row,
+                array_row,
+                spill_row,
+                rules,
+                merges,
+                names,
             },
         )
 }
@@ -384,6 +398,20 @@ impl CellAt {
 }
 
 impl Block {
+    fn absolute(self) -> Block {
+        let absolute = |(first, last): (End, End)| {
+            let end = |end: End| End {
+                absolute: true,
+                ..end
+            };
+            (end(first), end(last))
+        };
+        Block {
+            rows: absolute(self.rows),
+            columns: absolute(self.columns),
+        }
+    }
+
     fn text(self, sheet: &str, edit: Option<Edit>) -> String {
         let (mut rows, mut columns) = (self.rows, self.columns);
         if let Some(edit) = edit {
@@ -513,6 +541,15 @@ fn built(sheet: &Sheet) -> UserModel<'static> {
             .set_user_input(1, row, 1, formula.text("Sheet1!", None))
             .unwrap();
     }
+    for (index, block) in (1..).zip(&sheet.names) {
+        let name = format!("name{index}");
+        let scope = (index == 2).then_some(1);
+        let target = block.text("Sheet1!", None);
+        model.new_defined_name(&name, scope, &target).unwrap();
+        model
+            .set_user_input(1, index, 2, format!("=SUM({name})"))
+            .unwrap();
+    }
     // Typing under a Text column or row stores text, so moved cells must not be typed again.
     model
         .set_column_style(0, sheet.text_column, &text_style())
@@ -612,6 +649,7 @@ fn cells(model: &UserModel) -> Cells {
 struct Whole {
     cells: Cells,
     sheets: Vec<Lines>,
+    names: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -629,6 +667,7 @@ fn whole(model: &UserModel) -> Whole {
     Whole {
         cells: cells(model),
         sheets: worksheets.iter().map(lines).collect(),
+        names: format!("{:?}", model.get_model().workbook.defined_names),
     }
 }
 
@@ -736,6 +775,14 @@ proptest! {
             .map(|(rows, columns)| merge_text(rows, columns))
             .collect();
         prop_assert_eq!(&model.get_model().workbook.worksheets[0].merge_cells, &merges);
+        let targets: Vec<String> = sheet
+            .names
+            .iter()
+            .map(|block| block.text("Sheet1!", Some(edit)))
+            .collect();
+        let names = &model.get_model().workbook.defined_names;
+        let formulas: Vec<String> = names.iter().map(|name| name.formula.clone()).collect();
+        prop_assert_eq!(formulas, targets);
         let moved = check_moved(&sheet, edit, &start.cells, &cells(&model));
         let total = MOVED.fetch_add(u32::try_from(moved).unwrap(), Ordering::Relaxed);
         if total / 1000 != (total + u32::try_from(moved).unwrap()) / 1000 {

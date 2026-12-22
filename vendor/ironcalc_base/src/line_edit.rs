@@ -26,6 +26,9 @@ use crate::model::Model;
 use crate::types::{ArrayKind, Cell, Col, Row, Worksheet};
 
 mod merges;
+mod names;
+
+use names::LostName;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {
@@ -293,12 +296,14 @@ pub(crate) struct LostFormula {
 }
 
 /// What the opposite edit does not give back: formulas that lost a cell they read or an edge
-/// of a range, and the sheet's rules, merged ranges, columns and rows past the end as they were.
+/// or a name of a range, and the sheet's rules, merged ranges, columns and rows past the end as
+/// they were.
 #[derive(Clone, Default, Encode, Decode)]
 pub(crate) struct LineLosses {
     pub(crate) formulas: Vec<LostFormula>,
     pub(crate) rules: Option<Vec<ConditionalFormatting>>,
     pub(crate) merges: Option<Vec<String>>,
+    pub(crate) names: Vec<LostName>,
     pub(crate) columns: Option<Vec<Col>>,
     pub(crate) rows: Vec<Row>,
 }
@@ -308,6 +313,7 @@ impl LineLosses {
         self.formulas.is_empty()
             && self.rules.is_none()
             && self.merges.is_none()
+            && self.names.is_empty()
             && self.columns.is_none()
             && self.rows.is_empty()
     }
@@ -539,7 +545,8 @@ impl Worksheet {
 
 impl<'a> Model<'a> {
     /// Moves the cells of the sheet, what sizes and styles its lines, its merged ranges, its
-    /// conditional formats, and every reference to it. An edit that is refused changes nothing.
+    /// conditional formats, and every reference to it, those of the defined names included.
+    /// An edit that is refused changes nothing.
     pub(crate) fn edit_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
         let table_moves = self.table_moves.take();
         edit.check_lines()?;
@@ -617,6 +624,7 @@ impl<'a> Model<'a> {
             losses.rules = Some(rules);
         }
 
+        losses.names = self.displace_names(edit)?;
         if let Some(table_moves) = &table_moves {
             self.move_parser_tables(table_moves);
         }
@@ -743,6 +751,6 @@ impl<'a> Model<'a> {
             worksheet.cols.clone_from(columns);
         }
         worksheet.insert_row_entries(losses.rows.clone());
-        Ok(())
+        self.restore_names(&losses.names)
     }
 }

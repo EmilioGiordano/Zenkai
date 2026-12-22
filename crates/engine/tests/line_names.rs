@@ -1,0 +1,399 @@
+// Spec: defined names follow the rows and columns inserted and deleted, as in Excel 16, and
+// the formulas that use them read the cells they moved to. Undo and redo give back the exact
+// names, and a saved file holds the ones shown without losing what only the file holds.
+#![allow(clippy::unwrap_used)]
+
+use std::io::Read;
+use std::path::Path;
+
+use rust_xlsxwriter::{Chart, ChartType, Formula, Workbook as Source};
+use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
+use zenkai_types::{CellPos, ColIdx, DefinedName, RowIdx, SheetId};
+
+const DATA: SheetId = SheetId(0);
+const OTHER: SheetId = SheetId(1);
+
+#[derive(Clone, Copy, Debug)]
+enum Edit {
+    InsertRows(u32, u32),
+    DeleteRows(u32, u32),
+    InsertColumns(u16, u16),
+    DeleteColumns(u16, u16),
+}
+
+impl Edit {
+    // Lines are numbered from 1, as Excel shows them.
+    fn apply(self, book: &mut Workbook, sheet: SheetId) {
+        match self {
+            Edit::InsertRows(at, count) => {
+                book.insert_rows(sheet, RowIdx::new(at - 1).unwrap(), count)
+            }
+            Edit::DeleteRows(at, count) => {
+                book.delete_rows(sheet, RowIdx::new(at - 1).unwrap(), count)
+            }
+            Edit::InsertColumns(at, count) => {
+                book.insert_columns(sheet, ColIdx::new(at - 1).unwrap(), count)
+            }
+            Edit::DeleteColumns(at, count) => {
+                book.delete_columns(sheet, ColIdx::new(at - 1).unwrap(), count)
+            }
+        }
+        .unwrap();
+    }
+}
+
+fn pos(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+// Row n holds n in each of its first six columns times ten to the column, from row 2 on; the
+// formulas are on the second sheet, one below another, each with its value.
+fn source(names: &[(&str, &str)], formulas: &[(&str, &str)]) -> Source {
+    let mut source = Source::new();
+    let data = source.add_worksheet();
+    for row in 1..8u32 {
+        for column in 0..6u16 {
+            let scale = 10f64.powi(i32::from(column));
+            data.write_number(row, column, f64::from(row + 1) * scale)
+                .unwrap();
+        }
+    }
+    let other = source.add_worksheet();
+    for (row, (formula, value)) in (0..).zip(formulas) {
+        other
+            .write_formula(row, 0, Formula::new(*formula).set_result(*value))
+            .unwrap();
+    }
+    for (name, formula) in names {
+        source.define_name(*name, formula).unwrap();
+    }
+    source
+}
+
+fn opened(mut source: Source, path: &Path) -> Workbook {
+    source.save(path).unwrap();
+    open_xlsx(path).unwrap().workbook
+}
+
+fn refers_to(book: &Workbook, name: &str, scope: Option<SheetId>) -> String {
+    book.defined_names()
+        .into_iter()
+        .find(|defined| defined.name == name && defined.scope == scope)
+        .unwrap_or_else(|| panic!("{name} is gone"))
+        .refers_to
+}
+
+fn shown(book: &Workbook) -> Vec<String> {
+    (1..=3)
+        .map(|row| book.cell(OTHER, pos(&format!("A{row}"))).text)
+        .collect()
+}
+
+fn reopened(book: &Workbook, path: &Path, target: SaveTarget) -> Workbook {
+    save_xlsx(book.save_snapshot(path, target).unwrap()).unwrap();
+    open_xlsx(path).unwrap().workbook
+}
+
+fn part(path: &Path, name: &str) -> Option<String> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut text = String::new();
+    archive.by_name(name).ok()?.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn assert_edit(
+    names: &[(&str, &str)],
+    formulas: &[(&str, &str)],
+    edit: Edit,
+    expected: &[(&str, &str)],
+    values: [&str; 3],
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.xlsx");
+    let mut book = opened(source(names, formulas), &path);
+    let (start, start_values) = (book.defined_names(), shown(&book));
+    let assert_edited = |book: &Workbook, when: &str| {
+        for (name, formula) in expected {
+            assert_eq!(refers_to(book, name, None), *formula, "{edit:?} {when}");
+        }
+        assert_eq!(shown(book), values, "{edit:?} {when}");
+    };
+    edit.apply(&mut book, DATA);
+    assert_edited(&book, "done");
+    let copy = dir.path().join("copy.xlsx");
+    assert_edited(&reopened(&book, &copy, SaveTarget::Copy), "saved as a copy");
+    book.undo().unwrap();
+    assert_eq!(book.defined_names(), start, "{edit:?} undone");
+    assert_eq!(shown(&book), start_values, "{edit:?} undone");
+    book.redo().unwrap();
+    assert_edited(&book, "redone");
+    assert_edited(&reopened(&book, &path, SaveTarget::Document), "saved");
+}
+
+const CELLS: [(&str, &str); 2] = [("nm", "=Sheet1!$A$3"), ("rg", "=Sheet1!$A$2:$A$5")];
+const READS: [(&str, &str); 3] = [("=nm", "3"), ("=SUM(rg)", "14"), ("=ROWS(rg)", "4")];
+
+#[test]
+fn names_follow_rows_as_in_excel() {
+    assert_edit(
+        &CELLS,
+        &READS,
+        Edit::InsertRows(2, 1),
+        &[("nm", "Sheet1!$A$4"), ("rg", "Sheet1!$A$3:$A$6")],
+        ["3", "14", "4"],
+    );
+    assert_edit(
+        &CELLS,
+        &READS,
+        Edit::InsertRows(3, 1),
+        &[("nm", "Sheet1!$A$4"), ("rg", "Sheet1!$A$2:$A$6")],
+        ["3", "14", "5"],
+    );
+    assert_edit(
+        &CELLS,
+        &READS,
+        Edit::DeleteRows(2, 1),
+        &[("nm", "Sheet1!$A$2"), ("rg", "Sheet1!$A$2:$A$4")],
+        ["3", "12", "3"],
+    );
+    assert_edit(
+        &CELLS,
+        &READS,
+        Edit::DeleteRows(2, 2),
+        &[("nm", "#REF!"), ("rg", "Sheet1!$A$2:$A$3")],
+        ["#REF!", "9", "2"],
+    );
+    assert_edit(
+        &CELLS,
+        &READS,
+        Edit::DeleteRows(2, 4),
+        &[("nm", "#REF!"), ("rg", "#REF!")],
+        ["#REF!", "#REF!", "#REF!"],
+    );
+}
+
+#[test]
+fn names_follow_columns_as_they_follow_rows() {
+    let names = [("nm", "=Sheet1!$C$2"), ("rg", "=Sheet1!$B$2:$E$2")];
+    let reads = [("=nm", "200"), ("=SUM(rg)", "22220"), ("=COLUMNS(rg)", "4")];
+    assert_edit(
+        &names,
+        &reads,
+        Edit::InsertColumns(2, 1),
+        &[("nm", "Sheet1!$D$2"), ("rg", "Sheet1!$C$2:$F$2")],
+        ["200", "22220", "4"],
+    );
+    assert_edit(
+        &names,
+        &reads,
+        Edit::InsertColumns(3, 1),
+        &[("nm", "Sheet1!$D$2"), ("rg", "Sheet1!$B$2:$F$2")],
+        ["200", "22220", "5"],
+    );
+    assert_edit(
+        &names,
+        &reads,
+        Edit::DeleteColumns(2, 1),
+        &[("nm", "Sheet1!$B$2"), ("rg", "Sheet1!$B$2:$D$2")],
+        ["200", "22200", "3"],
+    );
+    assert_edit(
+        &names,
+        &reads,
+        Edit::DeleteColumns(2, 2),
+        &[("nm", "#REF!"), ("rg", "Sheet1!$B$2:$C$2")],
+        ["#REF!", "22000", "2"],
+    );
+}
+
+#[test]
+fn whole_rows_and_columns_several_areas_and_formulas_follow_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = [
+        ("columns", "=Sheet1!$A:$B"),
+        ("rows", "=Sheet1!$3:$4"),
+        ("areas", "=Sheet1!$A$2:$B$3,Sheet1!$D$6"),
+        ("calc", "=SUM(Sheet1!$A$2:$A$5)*2+Sheet1!$C$7"),
+        ("relative", "=Sheet1!A3"),
+        ("there", "=Sheet2!$A$3"),
+    ];
+    let mut book = opened(source(&names, &[]), &dir.path().join("names.xlsx"));
+    let start = book.defined_names();
+    let assert_names = |book: &Workbook, expected: [&str; 6]| {
+        let found = names.map(|(name, _)| refers_to(book, name, None));
+        assert_eq!(found, expected);
+    };
+    Edit::InsertRows(3, 2).apply(&mut book, DATA);
+    assert_names(
+        &book,
+        [
+            "Sheet1!$A:$B",
+            "Sheet1!$5:$6",
+            "Sheet1!$A$2:$B$5,Sheet1!$D$8",
+            "SUM(Sheet1!$A$2:$A$7)*2+Sheet1!$C$9",
+            // Not verified in Excel, so a relative reference stays as it is.
+            "Sheet1!A3",
+            "Sheet2!$A$3",
+        ],
+    );
+    Edit::DeleteColumns(1, 1).apply(&mut book, DATA);
+    assert_names(
+        &book,
+        [
+            "Sheet1!$A:$A",
+            "Sheet1!$5:$6",
+            "Sheet1!$A$2:$A$5,Sheet1!$C$8",
+            "SUM(#REF!)*2+Sheet1!$B$9",
+            "Sheet1!A3",
+            "Sheet2!$A$3",
+        ],
+    );
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(book.defined_names(), start);
+}
+
+// What a name says around the cells stays as the file wrote it, also when it does not read
+// as a formula here.
+#[test]
+fn only_the_lines_of_absolute_references_change_in_the_text_of_a_name() {
+    let cases = [
+        ("Sheet1!$A$3", "Sheet1!$A$5"),
+        ("Sheet1!$A$2", "Sheet1!$A$2"),
+        ("sheet1!$A$2:$B$4", "sheet1!$A$2:$B$6"),
+        ("Sheet1!$A$4:$B$2", "Sheet1!$A$6:$B$2"),
+        ("Sheet1!$A3", "Sheet1!$A3"),
+        ("Sheet1!$A$3:$A9", "Sheet1!$A$3:$A9"),
+        ("Other!$A$3", "Other!$A$3"),
+        ("Sheet2!$A$3,Sheet1!$B$4", "Sheet2!$A$3,Sheet1!$B$6"),
+        ("Sheet1!$A$3 Sheet1!$B$4", "Sheet1!$A$5 Sheet1!$B$6"),
+        ("Sheet1!#REF!,Sheet1!$B$4", "Sheet1!#REF!,Sheet1!$B$6"),
+        ("\"Sheet1!$A$3\"&Sheet1!$A$3", "\"Sheet1!$A$3\"&Sheet1!$A$5"),
+        ("LOG10(Sheet1!$A$3)", "LOG10(Sheet1!$A$5)"),
+        ("[1]Sheet1!$A$3", "[1]Sheet1!$A$3"),
+        ("'[1]Sheet1'!$A$3", "'[1]Sheet1'!$A$3"),
+        ("Sheet2:Sheet1!$A$3", "Sheet2:Sheet1!$A$3"),
+    ];
+    let mut source = source(&[], &[]);
+    for (index, (formula, _)) in cases.iter().enumerate() {
+        source
+            .define_name(format!("name_{index}"), &format!("={formula}"))
+            .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened(source, &dir.path().join("names.xlsx"));
+    let start = book.defined_names();
+    Edit::InsertRows(3, 2).apply(&mut book, DATA);
+    for (index, (before, after)) in cases.iter().enumerate() {
+        let found = refers_to(&book, &format!("name_{index}"), None);
+        assert_eq!(found, *after, "{before}");
+    }
+    book.undo().unwrap();
+    assert_eq!(book.defined_names(), start);
+}
+
+#[test]
+fn only_the_names_that_point_at_the_edited_sheet_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = [
+        ("Sheet1!local", "=Sheet1!$A$4"),
+        ("Sheet2!local", "=Sheet2!$A$4"),
+        ("Sheet2!across", "=Sheet1!$A$5"),
+        ("nm", "=Sheet1!$A$3"),
+    ];
+    let mut book = opened(
+        source(&names, &[("=nm", "3"), ("=across", "5")]),
+        &dir.path().join("names.xlsx"),
+    );
+    let start = book.defined_names();
+    Edit::InsertRows(1, 1).apply(&mut book, DATA);
+    assert_eq!(refers_to(&book, "local", Some(DATA)), "Sheet1!$A$5");
+    assert_eq!(refers_to(&book, "local", Some(OTHER)), "Sheet2!$A$4");
+    assert_eq!(refers_to(&book, "across", Some(OTHER)), "Sheet1!$A$6");
+    assert_eq!(refers_to(&book, "nm", None), "Sheet1!$A$4");
+    assert_eq!(shown(&book)[..2], ["3", "5"]);
+    book.undo().unwrap();
+    assert_eq!(book.defined_names(), start);
+    Edit::DeleteRows(1, 4).apply(&mut book, OTHER);
+    assert_eq!(refers_to(&book, "local", Some(DATA)), "Sheet1!$A$4");
+    assert_eq!(refers_to(&book, "local", Some(OTHER)), "#REF!");
+    book.undo().unwrap();
+    assert_eq!(book.defined_names(), start);
+}
+
+#[test]
+fn a_cell_a_name_moved_to_recalculates_what_reads_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened(source(&CELLS, &READS), &dir.path().join("names.xlsx"));
+    Edit::InsertRows(3, 1).apply(&mut book, DATA);
+    book.set_input(DATA, pos("A4"), "100").unwrap();
+    assert_eq!(shown(&book), ["100", "111", "5"]);
+    book.set_input(DATA, pos("A3"), "1000").unwrap();
+    assert_eq!(shown(&book), ["100", "1111", "5"]);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(shown(&book), ["3", "14", "4"]);
+    book.set_input(DATA, pos("A3"), "50").unwrap();
+    assert_eq!(shown(&book), ["50", "61", "4"]);
+}
+
+fn names_of(book: &Workbook) -> Vec<DefinedName> {
+    let mut names = book.defined_names();
+    names.sort_by_key(|name| (name.name.clone(), name.scope.map(|sheet| sheet.0)));
+    names
+}
+
+// A chart is only in the file: a save that wrote the whole workbook again would lose it.
+#[test]
+fn a_save_after_a_print_area_moved_keeps_what_only_the_file_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.xlsx");
+    let mut source = source(&CELLS, &READS);
+    let data = source.worksheet_from_index(0).unwrap();
+    data.set_print_area(1, 0, 4, 3).unwrap();
+    data.set_repeat_rows(1, 1).unwrap();
+    data.autofilter(1, 0, 6, 3).unwrap();
+    let mut chart = Chart::new(ChartType::Line);
+    chart.add_series().set_values("Sheet1!$A$2:$A$5");
+    let other = source.worksheet_from_index(1).unwrap();
+    other.insert_chart(8, 4, &chart).unwrap();
+    other.set_print_area(0, 0, 4, 3).unwrap();
+    let mut book = opened(source, &path);
+    assert!(part(&path, "xl/charts/chart1.xml").is_some());
+
+    Edit::InsertRows(1, 1).apply(&mut book, DATA);
+    let area = refers_to(&book, "_xlnm.Print_Area", Some(DATA));
+    assert_eq!(area, "Sheet1!$A$3:$D$6");
+    let titles = refers_to(&book, "_xlnm.Print_Titles", Some(DATA));
+    assert_eq!(titles, "Sheet1!$3:$3");
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
+    save_xlsx(snapshot).unwrap();
+
+    assert!(part(&path, "xl/charts/chart1.xml").is_some());
+    let xml = part(&path, "xl/workbook.xml").unwrap();
+    assert_eq!(xml.matches("_xlnm._FilterDatabase").count(), 1, "{xml}");
+    for written in [
+        r#"hidden="1">Sheet1!$A$3:$D$8<"#,
+        r#"name="_xlnm.Print_Area" localSheetId="0">Sheet1!$A$3:$D$6<"#,
+        r#"name="_xlnm.Print_Area" localSheetId="1">Sheet2!$A$1:$D$5<"#,
+        r#"name="_xlnm.Print_Titles" localSheetId="0">Sheet1!$3:$3<"#,
+        r#"name="nm">Sheet1!$A$4<"#,
+        r#"name="rg">Sheet1!$A$3:$A$6<"#,
+    ] {
+        assert!(xml.contains(written), "{written} is not in {xml}");
+    }
+    assert_eq!(
+        names_of(&open_xlsx(&path).unwrap().workbook),
+        names_of(&book)
+    );
+
+    // The file now holds the moved names, so an undo is written into it again.
+    book.undo().unwrap();
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    assert!(part(&path, "xl/charts/chart1.xml").is_some());
+    let undone = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(names_of(&undone), names_of(&book));
+    assert_eq!(refers_to(&undone, "nm", None), "Sheet1!$A$3");
+}
