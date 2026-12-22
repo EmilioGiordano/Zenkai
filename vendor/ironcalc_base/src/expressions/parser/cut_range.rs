@@ -42,19 +42,35 @@ impl Lines {
         self.first <= other.last && other.first <= self.last
     }
 
-    // The lines read once `cut`, which holds the first or the last of them, moves by `delta`:
-    // those that stay and those that moved, with any between. `None` when the ones that moved
-    // end up past the others.
+    // The lines around those that stay and those that move, once `cut`, which holds the first or
+    // the last of them, moves by `delta`. `None` when it lands past the others without touching
+    // them: Excel then leaves the range as it was.
     fn following(self, cut: Lines, delta: i32) -> Option<Lines> {
+        let kept = self.without(cut)?;
         if cut.first <= self.first {
-            (cut.last + delta <= self.last).then_some(Lines {
-                first: (self.first + delta).min(cut.last + 1),
+            (cut.first + delta <= self.last).then_some(Lines {
+                first: (self.first + delta).min(kept.first),
+                last: (cut.last + delta).max(kept.last),
+            })
+        } else {
+            (self.first <= cut.last + delta).then_some(Lines {
+                first: (cut.first + delta).min(kept.first),
+                last: (self.last + delta).max(kept.last),
+            })
+        }
+    }
+
+    // The lines left without `gone`, which holds the first or the last of them.
+    fn without(self, gone: Lines) -> Option<Lines> {
+        if gone.first <= self.first {
+            Some(Lines {
+                first: gone.last + 1,
                 last: self.last,
             })
-        } else if self.last <= cut.last {
-            (self.first <= cut.first + delta).then_some(Lines {
+        } else if self.last <= gone.last {
+            Some(Lines {
                 first: self.first,
-                last: (self.last + delta).max(cut.first - 1),
+                last: gone.first - 1,
             })
         } else {
             None
@@ -64,19 +80,8 @@ impl Lines {
     // The lines left when `target` covers one end and runs past it. As in Excel, a target that
     // stops right at the end takes nothing away.
     fn not_covered_by(self, target: Lines) -> Option<Lines> {
-        if target.first < self.first && self.first <= target.last {
-            Some(Lines {
-                first: target.last + 1,
-                last: self.last,
-            })
-        } else if self.last < target.last && target.first <= self.last {
-            Some(Lines {
-                first: self.first,
-                last: target.first - 1,
-            })
-        } else {
-            None
-        }
+        let runs_past = target.first < self.first || self.last < target.last;
+        runs_past.then(|| self.without(target)).flatten()
     }
 }
 
@@ -93,16 +98,14 @@ fn meets(area: &Area, read: &Area) -> bool {
 }
 
 /// Where the cells of `read` are once a cut moves `cut` onto `target`, as Excel 2021 has it. A
-/// range that loses or moves a whole edge changes only along that edge's own direction.
+/// range changes only when it loses or moves a whole edge, and along that edge's own direction.
 pub(crate) fn after_cut(read: &Area, cut: &Area, target: &Area) -> AfterCut {
     if holds(cut, read) {
         return AfterCut::Moves;
     }
     let (rows, columns) = (Lines::rows(read), Lines::columns(read));
     let (new_rows, new_columns) = if meets(cut, read) {
-        if cut.sheet != target.sheet {
-            return AfterCut::Stays;
-        }
+        let leaves_sheet = cut.sheet != target.sheet;
         let row_delta = target.row - cut.row;
         let column_delta = target.column - cut.column;
         let (cut_rows, cut_columns) = (Lines::rows(cut), Lines::columns(cut));
@@ -114,16 +117,25 @@ pub(crate) fn after_cut(read: &Area, cut: &Area, target: &Area) -> AfterCut {
                 }
         };
         // `1:3` and `A:B` keep all the columns or rows they read.
-        let follows_rows =
-            column_delta == 0 && cut_columns.holds(columns) && !is_whole(rows, LAST_ROW);
-        let follows_columns =
-            row_delta == 0 && cut_rows.holds(rows) && !is_whole(columns, LAST_COLUMN);
+        let follows_rows = (leaves_sheet || column_delta == 0)
+            && cut_columns.holds(columns)
+            && !is_whole(rows, LAST_ROW);
+        let follows_columns = (leaves_sheet || row_delta == 0)
+            && cut_rows.holds(rows)
+            && !is_whole(columns, LAST_COLUMN);
+        let after = |lines: Lines, cut: Lines, delta: i32| {
+            if leaves_sheet {
+                lines.without(cut)
+            } else {
+                lines.following(cut, delta)
+            }
+        };
         (
             follows_rows
-                .then(|| rows.following(cut_rows, row_delta))
+                .then(|| after(rows, cut_rows, row_delta))
                 .flatten(),
             follows_columns
-                .then(|| columns.following(cut_columns, column_delta))
+                .then(|| after(columns, cut_columns, column_delta))
                 .flatten(),
         )
     } else if holds(target, read) {

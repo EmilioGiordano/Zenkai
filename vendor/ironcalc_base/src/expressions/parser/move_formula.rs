@@ -254,6 +254,9 @@ impl MoveContext<'_> {
                     }
                     Change::Renamed => self.name_sheet(sheet_name),
                     Change::Reads(area) => {
+                        if self.formula_moves {
+                            self.name_sheet(sheet_name);
+                        }
                         let rows = (
                             self.row_of((*row1, *absolute_row1)),
                             self.row_of((*row2, *absolute_row2)),
