@@ -284,9 +284,7 @@ pub(crate) fn paste_math(
         return Ok(MathPasted::Changed(plan.losses));
     }
     if !plan.writes.is_empty() {
-        book.as_one_undo_step_or_nothing(|book| {
-            book.set_scattered_inputs(sheet, &plan.writes)
-        })?;
+        book.as_one_undo_step_or_nothing(|book| book.set_scattered_inputs(sheet, &plan.writes))?;
     }
     Ok(MathPasted::Written {
         text_left: plan.text_left,
