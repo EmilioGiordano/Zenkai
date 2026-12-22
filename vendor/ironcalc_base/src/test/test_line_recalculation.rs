@@ -70,7 +70,7 @@ impl Random {
         let (a, b, c) = (self.cell_in(columns), self.cell(), self.cell());
         let (range, other) = (self.column(), self.column());
         let n = self.up_to(9);
-        match self.up_to(28) {
+        match self.up_to(31) {
             1..=5 => format!("={from}{a}*2"),
             6 => format!("={from}{a}&\"x\"&{from}{b}"),
             7 | 8 => format!("=SUM({from}{b}:{c})"),
@@ -93,6 +93,9 @@ impl Random {
             25 => format!("=COUNTBLANK({from}{range})+COUNTA({from}{other})"),
             26 => format!("=CHOOSE({{1,2}},{from}{range},{from}{b})"),
             27 => format!("=IFERROR({from}{a}/0,{from}{b})"),
+            28 => format!("=SUM(block)+COUNTIF(block,{n})"),
+            29 => format!("=INDEX(block,2,1)&ROWS(below)&{from}{a}"),
+            30 => "=SUM(below)+1".to_string(),
             _ => format!("=SUM(INDEX({from}{range},0))"),
         }
     }
@@ -104,6 +107,11 @@ impl Random {
         model
             .new_defined_name("named", None, "Sheet1!$A$2")
             .unwrap();
+        // Edited lines move, cut and lose the cells of these.
+        for (name, cells) in [("block", "$B$3:$C$5"), ("below", "$A$4:$A$1048576")] {
+            let formula = format!("Sheet1!{cells}");
+            model.new_defined_name(name, None, &formula).unwrap();
+        }
         for _ in 0..35 {
             let (row, column) = (self.up_to(ROWS), self.up_to(READ_COLUMNS));
             let content = self.content();

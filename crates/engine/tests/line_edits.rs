@@ -1122,6 +1122,66 @@ fn edits_by_the_last_row_and_column_leave_what_a_full_evaluation_gives() {
     assert_eq!(done, 10);
 }
 
+// No cell of these formulas moves nor is read by a reference the edit changes: only the name
+// tells that they have to be evaluated.
+#[test]
+fn a_formula_reads_a_moved_or_cut_name_from_far_away() {
+    let mut model = Model::new_empty("names", "en", "UTC", "en").unwrap();
+    model.add_sheet("Far").unwrap();
+    for row in 1..=9 {
+        let value = f64::from(1 << row);
+        model.update_cell_with_number(0, row, 2, value).unwrap();
+    }
+    for (name, cells) in [
+        ("one", "$B$3"),
+        ("few", "$B$4:$B$7"),
+        ("rest", "$B$6:$B$1048576"),
+    ] {
+        let formula = format!("Sheet1!{cells}");
+        model.new_defined_name(name, None, &formula).unwrap();
+    }
+    let formulas = ["=one*2", "=SUM(few)", "=SUM(rest)&ROWS(few)", "=A1+1"];
+    for (row, formula) in (1..).zip(formulas) {
+        model
+            .set_user_input(1, row, 1, formula.to_string())
+            .unwrap();
+    }
+    let mut model = UserModel::from_model(model);
+    model.evaluate();
+    let far = |model: &UserModel| -> Vec<String> {
+        let shown = |row| model.get_formatted_cell_value(1, row, 1).unwrap();
+        (1..=4).map(shown).collect()
+    };
+    assert_eq!(far(&model), ["16", "240", "9604", "17"]);
+    let mut states = vec![far(&model)];
+    let full = model.get_model().full_evaluations();
+    for (edit, expected) in [
+        (Edit::InsertRows(1, 2), ["16", "240", "9604", "17"]),
+        (Edit::InsertRows(7, 1), ["16", "240", "9605", "17"]),
+        (Edit::DeleteRows(8, 1), ["16", "208", "9604", "17"]),
+        (Edit::InsertColumns(1, 1), ["16", "208", "9604", "17"]),
+        (Edit::DeleteRows(5, 1), ["#REF!", "208", "9604", "#REF!"]),
+    ] {
+        edit.apply(&mut model).unwrap();
+        assert_eq!(far(&model), expected, "{edit:?}");
+        assert_eq!(cells(&model), cells(&fully_evaluated(&model)), "{edit:?}");
+        states.push(far(&model));
+    }
+    for _ in 0..2 {
+        for state in states.iter().rev().skip(1) {
+            model.undo().unwrap();
+            assert_eq!(far(&model), *state);
+            assert_eq!(cells(&model), cells(&fully_evaluated(&model)));
+        }
+        for state in states.iter().skip(1) {
+            model.redo().unwrap();
+            assert_eq!(far(&model), *state);
+            assert_eq!(cells(&model), cells(&fully_evaluated(&model)));
+        }
+    }
+    assert_eq!(model.get_model().full_evaluations(), full);
+}
+
 // An insert leaves a range that reaches the last line as it was, so undoing it must not take
 // lines off its end.
 #[test]
