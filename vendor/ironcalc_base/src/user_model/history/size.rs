@@ -728,14 +728,14 @@ impl HeapBytes for Diff {
                 column: _,
                 old_value,
                 new_value,
-            }
-            | Diff::SetColumnStyle {
+            } => old_value.heap_bytes() + new_value.heap_bytes(),
+            Diff::SetColumnStyles {
                 sheet: _,
-                column: _,
-                old_value,
-                new_value,
-            }
-            | Diff::SetRowStyle {
+                first: _,
+                styles,
+                old,
+            } => styles.heap_bytes() + old.heap_bytes(),
+            Diff::SetRowStyle {
                 sheet: _,
                 row: _,
                 old_value,
@@ -748,12 +748,7 @@ impl HeapBytes for Diff {
                 old_value,
                 name,
             } => old_value.heap_bytes() + name.heap_bytes(),
-            Diff::DeleteColumnStyle {
-                sheet: _,
-                column: _,
-                old_value,
-            }
-            | Diff::DeleteRowStyle {
+            Diff::DeleteRowStyle {
                 sheet: _,
                 row: _,
                 old_value,
