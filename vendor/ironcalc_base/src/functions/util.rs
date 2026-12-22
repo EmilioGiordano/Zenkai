@@ -172,18 +172,10 @@ fn wildcard_to_pattern(wildcard: &str, exact: bool) -> String {
 // In the rest of the cases calc_result needs to be a number (cannot be the string "23", for instance)
 fn result_is_equal_to_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => {
-            if (f - target).abs() < f64::EPSILON {
-                return true;
-            }
-            false
-        }
+        CalcResult::Number(f) => same_number(*f, target),
         CalcResult::String(s) => {
             if let Ok(f) = s.parse::<f64>() {
-                if (f - target).abs() < f64::EPSILON {
-                    return true;
-                }
-                return false;
+                return same_number(f, target);
             }
             false
         }
@@ -221,12 +213,7 @@ fn result_is_greater_or_equal_than_number(calc_result: &CalcResult, target: f64)
 
 fn result_is_not_equal_to_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => {
-            if (f - target).abs() > f64::EPSILON {
-                return true;
-            }
-            false
-        }
+        CalcResult::Number(f) => !same_number(*f, target),
         _ => true,
     }
 }
@@ -283,6 +270,20 @@ fn text_matcher(target: String) -> Box<dyn Fn(&CalcResult) -> bool> {
     })
 }
 
+/// The bits two finite numbers share exactly when `same_number` holds them equal.
+fn number_key(value: f64) -> Option<u64> {
+    // Every integer below 1e15 has 15 digits or fewer, so most keys need no rounding.
+    let rounded = if value.trunc() == value && value.abs() < 1e15 {
+        value
+    } else if value.is_finite() {
+        to_excel_precision(value, 15)
+    } else {
+        return None;
+    };
+    let without_sign_of_zero = if rounded == 0.0 { 0.0 } else { rounded };
+    Some(without_sign_of_zero.to_bits())
+}
+
 /// What an exact lookup (MATCH, VLOOKUP, HLOOKUP, XLOOKUP and XMATCH) compares: a number
 /// rounded to 15 significant digits, a text in lowercase, a boolean as it is. Two values with
 /// keys are equal exactly when their keys are, so a number never equals a text or a boolean.
@@ -296,12 +297,7 @@ pub(crate) enum LookupKey {
 impl LookupKey {
     /// `None` for an infinite number, which only a file can hold and which equals nothing.
     pub(crate) fn number(value: f64) -> Option<LookupKey> {
-        if !value.is_finite() {
-            return None;
-        }
-        let rounded = to_excel_precision(value, 15);
-        let rounded = if rounded == 0.0 { 0.0 } else { rounded };
-        Some(LookupKey::Number(rounded.to_bits()))
+        number_key(value).map(LookupKey::Number)
     }
 
     pub(crate) fn text(value: &str) -> LookupKey {
@@ -488,7 +484,7 @@ fn result_is_not_equal_to_empty(calc_result: &CalcResult) -> bool {
 
 fn result_is_equal_to_empty(calc_result: &CalcResult) -> bool {
     match calc_result {
-        CalcResult::Number(f) => (f - 0.0).abs() < f64::EPSILON,
+        CalcResult::Number(f) => *f == 0.0,
         _ => false,
     }
 }
@@ -615,9 +611,8 @@ pub(crate) fn build_criteria<'a>(
     }
 }
 
-/// A value a criterion that matches by equality alone looks for. `result_is_equal_to_number`
-/// holds numbers within `f64::EPSILON` equal, which is equal bits only from 2 on, so smaller
-/// numbers have no key.
+/// A value a criterion that matches by equality alone looks for. An infinite number equals
+/// nothing and has no key.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum MatchKey {
     Number(u64),
@@ -626,7 +621,7 @@ pub(crate) enum MatchKey {
 
 impl MatchKey {
     fn number(value: f64) -> Option<MatchKey> {
-        (value.is_finite() && value.abs() >= 2.0).then(|| MatchKey::Number(value.to_bits()))
+        number_key(value).map(MatchKey::Number)
     }
 }
 
@@ -798,6 +793,45 @@ mod tests {
             }
         }
         assert!(keyed > 20);
+    }
+
+    // An index answers with the cells that share the key, so a number has to match exactly
+    // the numbers with its key.
+    #[test]
+    fn a_number_criterion_matches_exactly_the_numbers_with_its_key() {
+        let locale = get_locale("en").unwrap();
+        let mut values = numbers();
+        values.extend(
+            [
+                1e-300,
+                1e-20,
+                -1e-20,
+                1e-17,
+                0.3,
+                0.1 + 0.2,
+                0.1 + 0.2 - 0.3,
+                1234567890.12345,
+                1234567890.123451,
+                1e15,
+                1e15 + 1.0,
+                f64::INFINITY,
+                f64::NAN,
+            ]
+            .map(CalcResult::Number),
+        );
+        for criterion in &values {
+            let key = criterion_key(criterion, locale, DateSystem::Date1900);
+            let matches = build_criteria(criterion, locale, DateSystem::Date1900);
+            for value in &values {
+                assert_eq!(
+                    matches(value),
+                    key.is_some() && value_keys(value).contains(&key),
+                    "{} against {}",
+                    describe(criterion),
+                    describe(value)
+                );
+            }
+        }
     }
 
     #[test]
