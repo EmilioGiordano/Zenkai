@@ -4,6 +4,7 @@
 
 use ironcalc::base::{with_sheet_lost, with_sheet_renamed};
 use roxmltree::{Document, Node};
+use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
 use crate::model::HistoryStep;
 use crate::sheet_elements::{
@@ -141,10 +142,19 @@ pub(crate) enum SheetEdit<'a> {
 }
 
 impl SheetEdit<'_> {
-    fn applied(self, formula: &str) -> Option<String> {
-        match self {
+    // A longer sheet name can multiply the text, so the length is checked before too.
+    fn applied(self, formula: &str) -> Result<Option<String>, Unbuildable> {
+        let fits = |text: &str| text.chars().nth(MAX_FORMULA_CHARS).is_none();
+        if !fits(formula) {
+            return Err(Unbuildable::TooLarge);
+        }
+        let changed = match self {
             SheetEdit::Renamed { old, new } => with_sheet_renamed(formula, old, new),
             SheetEdit::Deleted { name } => with_sheet_lost(formula, name),
+        };
+        match changed.as_deref().is_none_or(fits) {
+            true => Ok(changed),
+            false => Err(Unbuildable::TooLarge),
         }
     }
 }
@@ -167,7 +177,7 @@ pub(crate) fn following(
     let mut changed = String::new();
     let mut copied = head.len();
     for text in formulas {
-        let Some(formula) = text.text().and_then(|formula| change.applied(formula)) else {
+        let Some(formula) = change.applied(text.text().unwrap_or_default())? else {
             continue;
         };
         changed.push_str(&declared[copied..text.range().start]);
@@ -248,6 +258,22 @@ mod tests {
 
     fn followed(formula: &str, change: SheetEdit) -> Option<String> {
         following(&list(formula), change, LIMIT).ok().flatten()
+    }
+
+    #[test]
+    fn a_formula_longer_than_excel_allows_is_told_before_and_after() {
+        let renamed = SheetEdit::Renamed {
+            old: "Data",
+            new: "Datum",
+        };
+        let follows = |length: usize| {
+            let formula = format!("Data!A1{}", " ".repeat(length - "Data!A1".len()));
+            following(&list(&formula), renamed, usize::MAX)
+        };
+        assert!(matches!(follows(MAX_FORMULA_CHARS - 1), Ok(Some(_))));
+        for length in [MAX_FORMULA_CHARS, MAX_FORMULA_CHARS + 1] {
+            assert!(matches!(follows(length), Err(Unbuildable::TooLarge)));
+        }
     }
 
     #[test]
