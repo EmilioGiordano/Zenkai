@@ -4,6 +4,7 @@ use zenkai_i18n::t;
 
 use super::{Severity, Workspace};
 use crate::agent_settings;
+use crate::document::{Document, StepsLeft};
 use crate::palette::{RotationCommands, Toggles};
 
 #[derive(Clone, Copy)]
@@ -17,6 +18,13 @@ pub(super) fn formula_bar_shown(cx: &App) -> bool {
 }
 
 impl Workspace {
+    pub(super) fn steps_left(&self) -> StepsLeft {
+        self.documents
+            .active()
+            .map(Document::steps_left)
+            .unwrap_or_default()
+    }
+
     pub(super) fn palette_toggles(&self, cx: &App) -> Toggles {
         let hidden = self.grid.read(cx).hidden();
         let on_screen = self.documents.sheet_on_screen().is_some();
@@ -31,6 +39,7 @@ impl Workspace {
                 cancel: self.rotation_job.is_some(),
             },
             cancel_fill: self.fill_series_running(),
+            steps_left: self.steps_left(),
             converting: self
                 .conversion
                 .as_ref()
