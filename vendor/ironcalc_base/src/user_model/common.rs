@@ -578,7 +578,7 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn undo(&mut self) -> Result<(), String> {
-        let Some(step) = self.history.undo_stack.pop_back() else {
+        let Some(step) = self.history.take_undo() else {
             return Ok(());
         };
         let undone = self.apply_undo_diff_list(&step.diffs);
@@ -596,7 +596,7 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn redo(&mut self) -> Result<(), String> {
-        let Some(step) = self.history.redo_stack.pop() else {
+        let Some(step) = self.history.take_redo() else {
             return Ok(());
         };
         let redone = self.apply_diff_list(&step.diffs);
@@ -659,7 +659,7 @@ impl<'a> UserModel<'a> {
     }
 
     /// Limits the bytes the undo and redo steps hold together: when an edit passes it, the
-    /// oldest steps are dropped whole. The step the next [UserModel::undo] takes is kept
+    /// oldest steps are dropped whole; an undo or a redo drops none. The step the next [UserModel::undo] takes is kept
     /// however large it is. The steps an edit drops stay in memory until the next one, for
     /// [UserModel::restore_dropped_steps]. A new model has no limit.
     pub fn limit_history(&mut self, bytes: usize) {

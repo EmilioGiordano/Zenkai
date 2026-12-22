@@ -846,6 +846,9 @@ pub(crate) struct History {
     // The last of them, which the newest step dropped. They are freed by the next edit, so
     // taking the newest step back can still give them back.
     evicted: VecDeque<Step>,
+    // Whether the newest step was the last to change the history. Only an edit drops steps:
+    // an undo or a redo that leaves the history past the limit waits for the next one.
+    edited: bool,
 }
 
 impl Default for History {
@@ -857,6 +860,7 @@ impl Default for History {
             limit: usize::MAX,
             dropped: 0,
             evicted: VecDeque::new(),
+            edited: false,
         }
     }
 }
@@ -886,7 +890,18 @@ impl History {
         let step = Step::new(diff_list);
         self.bytes += step.total();
         self.undo_stack.push_back(step);
+        self.edited = true;
         self.drop_oldest();
+    }
+
+    pub(crate) fn take_undo(&mut self) -> Option<Step> {
+        self.edited = false;
+        self.undo_stack.pop_back()
+    }
+
+    pub(crate) fn take_redo(&mut self) -> Option<Step> {
+        self.edited = false;
+        self.redo_stack.pop()
     }
 
     pub(crate) fn clear_redo(&mut self) {
@@ -924,7 +939,9 @@ impl History {
             self.bytes = self.bytes - step.beside + beside;
             step.beside = beside;
         }
-        self.drop_oldest();
+        if self.edited {
+            self.drop_oldest();
+        }
     }
 
     pub(crate) fn weigh_redo(&mut self, beside: usize) {
@@ -933,7 +950,6 @@ impl History {
             self.bytes = self.bytes - step.beside + beside;
             step.beside = beside;
         }
-        self.drop_oldest();
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -976,7 +992,6 @@ impl History {
                 *formulas = kept;
             }
         }
-        self.drop_oldest();
     }
 }
 
