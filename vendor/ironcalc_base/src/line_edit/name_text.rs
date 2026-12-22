@@ -253,6 +253,9 @@ mod tests {
             ("data!$A:$A", "#REF!"),
             ("Data!#REF!", "#REF!"),
             ("Data!Total*2", "#REF!*2"),
+            ("Data!Data!A1", "#REF!#REF!"),
+            ("Data!Other!A1", "#REF!Other!A1"),
+            ("Data!A1Data!A1", "#REF!A1Data!A1"),
             ("Data!$A$1,Other!$B$1,Data!$B$2", "#REF!,Other!$B$1,#REF!"),
             ("Data!$A$1:INDEX(Data!$A:$A,3)", "#REF!:INDEX(#REF!,3)"),
             (
