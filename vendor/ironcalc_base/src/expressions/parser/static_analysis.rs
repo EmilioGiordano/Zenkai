@@ -1978,7 +1978,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Wrapcols => StaticResult::Unknown,
         Function::Wraprows => StaticResult::Unknown,
         Function::Xlookup => static_analysis_xlookup(args),
-        Function::Xmatch => not_implemented(args),
+        Function::Xmatch => lifted_arguments(args, &[0, 2, 3]),
         Function::Trimrange => StaticResult::Unknown,
         Function::Sort => StaticResult::Unknown,
         Function::Sortby => StaticResult::Unknown,

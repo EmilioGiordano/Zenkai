@@ -67,3 +67,17 @@ fn lookup_looks_for_every_element() {
         ("LOOKUP(4,E1:E4,F1:F4)", "30"),
     ]);
 }
+
+#[test]
+fn xmatch_looks_for_every_element() {
+    check(&[
+        ("XMATCH({2,1,9},E1:E4)", "{2,1,#N/A}"),
+        ("XMATCH({3;0;9},E1:E4,1)", "{3;1;#N/A}"),
+        ("XMATCH({3,0,9},E1:E4,-1)", "{2,#N/A,4}"),
+        // One value with each way to search.
+        ("XMATCH(2,{2,1,2},0,{1,-1})", "{1,3}"),
+        ("XMATCH(3,E1:E4,{0,1,-1,9})", "{#N/A,3,2,#VALUE!}"),
+        ("XMATCH(\"X*\",C1:C4,2)", "3"),
+        ("XMATCH(4,E1:E4)", "3"),
+    ]);
+}
