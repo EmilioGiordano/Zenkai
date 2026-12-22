@@ -179,7 +179,53 @@ fn column_fills(table: &CarriedTable) -> Vec<ColumnFill> {
 
 #[cfg(test)]
 mod tests {
+    use rust_xlsxwriter::{Table, TableColumn};
+    use zenkai_types::{CellPos, LineAxis, LineChange, LineOp, SheetId};
+
     use super::fill_fits;
+    use crate::error::EngineError;
+    use crate::undo_limit::tests::{assert_history_whole, fill_history};
+    use crate::workbook::Engine;
+
+    #[test]
+    fn an_insert_that_fails_after_it_wrote_keeps_every_older_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("table.xlsx");
+        let mut source = rust_xlsxwriter::Workbook::new();
+        let columns = [
+            TableColumn::new().set_header("Jan"),
+            TableColumn::new()
+                .set_header("Twice")
+                .set_formula("Table1[@Jan]*2"),
+        ];
+        let table = Table::new().set_name("Table1").set_columns(&columns);
+        let sheet = source.add_worksheet();
+        sheet.add_table(0, 0, 4, 1, &table).unwrap();
+        source.save(&path).unwrap();
+        let mut book = crate::open_xlsx_with(&path, crate::XlsxReader::Fast)
+            .unwrap()
+            .workbook;
+        let sheet = SheetId(0);
+        let op = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Insert,
+            at: 2,
+            count: 1,
+        };
+        assert!(!book.tables_growing_with(sheet, op).unwrap().is_empty());
+
+        fill_history(&mut book);
+        let depth = book.undo_depth();
+        let written = CellPos::parse_a1("H1").unwrap();
+        let failed = book.insert_rows_filling_tables(sheet, op, |book| {
+            book.set_input(sheet, written, "part")?;
+            assert!(book.undo_depth() == depth, "the step is still open");
+            Err(EngineError::FillTooManyCells)
+        });
+        assert!(failed.is_err());
+        assert_eq!(book.input(sheet, written), "");
+        assert_history_whole(&mut book);
+    }
 
     #[test]
     fn fill_budget_holds_a_million_cells_and_64_bytes_per_cell() {

@@ -2,7 +2,7 @@
 // keeps beside the model for undo stays with the steps that are left.
 #![allow(clippy::unwrap_used)]
 
-use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{Engine, EngineError, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, Range, RowIdx, SheetId, StyleChange};
 
 const SHEET: SheetId = SheetId(0);
@@ -92,17 +92,55 @@ fn an_edit_that_drops_a_step_empties_the_redo_of_an_ignore() {
 }
 
 #[test]
-fn a_cancelled_command_is_taken_back_after_it_dropped_the_steps_before_it() {
+fn a_command_taken_back_leaves_the_history_as_it_was() {
     let mut book = Workbook::new_empty().unwrap();
     book.set_input(SHEET, at("A1"), "1").unwrap();
     book.set_input(SHEET, at("A1"), "2").unwrap();
     book.limit_undo_history(ONLY_THE_NEWEST);
+    let before = (
+        book.undo_depth(),
+        book.dropped_undo_steps(),
+        book.undo_history_bytes(),
+    );
+    for _ in 0..3 {
+        book.set_input(SHEET, at("A1"), "3").unwrap();
+        book.take_back_past(before.0).unwrap();
+        let after = (
+            book.undo_depth(),
+            book.dropped_undo_steps(),
+            book.undo_history_bytes(),
+        );
+        assert_eq!(after, before);
+        assert!(!book.can_redo());
+    }
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, at("A1")), "1");
+    assert!(!book.can_undo());
+}
+
+#[test]
+fn a_command_taken_back_keeps_the_ignores_and_moves_of_the_steps_it_dropped() {
+    let mut book = number_texts();
+    book.ignore_number_text(SHEET, &[at("A3")], true).unwrap();
+    book.insert_rows(SHEET, RowIdx::clamped(0), 1).unwrap();
+    book.insert_rows(SHEET, RowIdx::clamped(0), 1).unwrap();
+    book.limit_undo_history(book.undo_history_bytes());
     let depth = book.undo_depth();
-    book.set_input(SHEET, at("A1"), "3").unwrap();
+    let failed: Result<(), _> = book.as_one_undo_step(|book| {
+        book.insert_rows(SHEET, RowIdx::clamped(0), 3)?;
+        book.set_input(SHEET, at("A9"), "part")?;
+        Err(EngineError::Cancelled)
+    });
+    assert!(failed.is_err());
+    assert!(book.dropped_undo_steps() > 0);
     book.take_back_past(depth).unwrap();
-    assert_eq!(book.input(SHEET, at("A1")), "2");
-    assert_eq!(book.undo_depth(), depth);
-    assert!(!book.can_undo() && !book.can_redo());
+    assert_eq!(book.dropped_undo_steps(), 0);
+    assert_eq!(ignored(&book), [4]);
+    book.undo().unwrap();
+    assert_eq!(ignored(&book), [3]);
+    book.undo().unwrap();
+    assert_eq!(ignored(&book), [2]);
+    assert_eq!(book.input(SHEET, at("A3")), "3");
 }
 
 #[test]

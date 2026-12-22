@@ -39,6 +39,8 @@ enum Op {
     RenameSheet(usize, u8),
     MoveSheet(usize, u32),
     DeleteSheet(usize),
+    // A row insert and a cell in one step, taken back as a cancelled command.
+    TakenBack(usize, i64),
     Undo,
     Redo,
     Hibernate,
@@ -107,7 +109,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => sheet.clone().prop_map(Op::DuplicateSheet),
         1 => (sheet.clone(), any::<u8>()).prop_map(|(s, n)| Op::RenameSheet(s, n)),
         1 => (sheet.clone(), 0u32..4).prop_map(|(s, to)| Op::MoveSheet(s, to)),
-        1 => sheet.prop_map(Op::DeleteSheet),
+        1 => sheet.clone().prop_map(Op::DeleteSheet),
+        2 => (sheet, 0i64..SIDE).prop_map(|(s, r)| Op::TakenBack(s, r)),
         3 => Just(Op::Undo),
         2 => Just(Op::Redo),
         3 => Just(Op::Hibernate),
@@ -122,6 +125,15 @@ fn sheet_at(book: &Workbook, index: usize) -> SheetId {
 // Applies one edit; the result is only compared, never unwrapped, as an edit may be refused.
 fn apply(book: &mut Workbook, op: &Op) -> Result<(), EngineError> {
     match op {
+        Op::TakenBack(s, r) => {
+            let (sheet, depth) = (sheet_at(book, *s), book.undo_depth());
+            let written = book.as_one_undo_step(|book| {
+                book.insert_rows(sheet, RowIdx::clamped(*r), 1)?;
+                book.set_input(sheet, pos(*r, 0), "part")
+            });
+            book.take_back_past(depth)?;
+            written
+        }
         Op::Set(s, r, c, v) => book.set_input(sheet_at(book, *s), pos(*r, *c), v),
         Op::Block(s, r, c, rows) => book.set_inputs(sheet_at(book, *s), pos(*r, *c), rows),
         Op::Clear(s, a, b, c, d) => book.clear(sheet_at(book, *s), range(*a, *b, *c, *d)),
@@ -377,10 +389,17 @@ fn a_limit_only_shortens_the_history(ops: &[Op], limit: usize) -> Result<(), Tes
             prop_assert_eq!(snapshot(&limited), before);
             continue;
         }
+        let dropped = limited.dropped_undo_steps();
         let first = apply(&mut free, op);
         let second = apply(&mut limited, op);
         prop_assert_eq!(describe(&first), describe(&second));
         prop_assert_eq!(snapshot(&free), snapshot(&limited), "after {:?}", op);
+        if matches!(op, Op::TakenBack(..)) {
+            prop_assert_eq!(limited.dropped_undo_steps(), dropped);
+        }
+        // Past the limit every step but the newest is dropped.
+        let left = limited.undo_depth() - limited.dropped_undo_steps();
+        prop_assert!(limited.undo_history_bytes() <= limit || left <= 1);
         prop_assert_eq!(free.undo_depth(), limited.undo_depth());
         prop_assert_eq!(free.can_redo(), limited.can_redo());
     }

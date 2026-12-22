@@ -2092,12 +2092,14 @@ impl Workbook {
         self.model.undo_depth()
     }
 
-    // A cancelled command takes back the step it made, if it made one past `depth`.
+    // A cancelled command takes back the step it made, if it made one past `depth`, and the
+    // history keeps every step it had before the command.
     pub fn take_back_past(&mut self, depth: usize) -> Result<(), EngineError> {
         if self.model.undo_depth() > depth {
             self.undo()?;
             // The edit emptied the redo side, so this only drops the step just taken back.
             self.model.clear_redo();
+            self.model.restore_dropped_steps();
         }
         Ok(())
     }
