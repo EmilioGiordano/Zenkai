@@ -346,7 +346,7 @@ fn functions_with_too_many_arguments_are_left_as_they_are() {
         "FTEST(A1:A3,B1:B3,C1:C3)",
         "CORREL(A1:A3,B1:B3,C1:C3)",
         "RANK(A1,B1:B3,1,C1:C3)",
-        "FREQUENCY(A1:A3,B1:B3,C1:C3)",
+        "SUM(FREQUENCY(A1:A3,B1:B3,C1:C3))",
         "LARGE(A1:A3,1,C1:C3)",
     ] {
         check(&[(formula, formula, formula)]);
@@ -367,6 +367,8 @@ fn check_shown_by_excel(cases: &[(&str, &str)]) {
         "SKEW.P(",
         "CONCAT(",
         "TEXTJOIN(",
+        "COVARIANCE.S(",
+        "MODE.MULT(",
     ];
     for (plain, shown) in cases {
         let in_file = new_names.iter().fold(plain.to_string(), |text, name| {
@@ -595,5 +597,24 @@ fn a_computed_argument_of_the_functions_like_sum_takes_one_cell() {
             "TEXTJOIN(\",\",TRUE,ABS(@A1:A3))",
         ),
         ("NPV(0.1,ABS(A1:A3))", "NPV(0.1,ABS(@A1:A3))"),
+    ]);
+}
+
+#[test]
+fn frequency_and_the_newer_statistical_names_take_whole_arrays() {
+    check_shown_by_excel(&[
+        (
+            "COVARIANCE.S(ABS(A1:A3),C1:C3)",
+            "COVARIANCE.S(ABS(A1:A3),C1:C3)",
+        ),
+        (
+            "COVARIANCE.P(ABS(A1:A3),C1:C3)",
+            "COVARIANCE.P(ABS(A1:A3),C1:C3)",
+        ),
+        ("SUM(MODE.MULT(ABS(C1:C3)))", "SUM(MODE.MULT(ABS(C1:C3)))"),
+        (
+            "SUM(FREQUENCY(A1:A3,ABS(C1:C3)))",
+            "SUM(FREQUENCY(A1:A3,ABS(C1:C3)))",
+        ),
     ]);
 }

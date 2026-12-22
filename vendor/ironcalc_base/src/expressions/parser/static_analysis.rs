@@ -1230,8 +1230,11 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         | Function::CovarianceP
         | Function::ChisqTest
         | Function::FTest
-        | Function::ModeSingl => true,
-        Function::Index | Function::Irr | Function::Mirr | Function::Frequency => index == 0,
+        | Function::ModeSingl
+        | Function::ModeMult
+        | Function::CovarianceS
+        | Function::Frequency => true,
+        Function::Index | Function::Irr | Function::Mirr => index == 0,
         Function::Lookup | Function::Forecast | Function::ForecastLinear => index > 0,
         Function::Prob | Function::TTestCompat | Function::TTest => index < 2,
         _ => false,
