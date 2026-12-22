@@ -593,6 +593,9 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CancelFormulaBar, Some("FormulaBar")),
         bind("escape", ClosePalette, Some("Palette")),
         bind("escape", CancelThemePicker, Some("ThemePicker")),
+        // The list clears a typed search on the first Escape; here it always leaves, as the
+        // footer of the picker says.
+        bind("escape", CancelThemePicker, Some("ThemePicker > Command")),
         bind("ctrl-alt-t", SelectTheme, CONTEXT),
         bind("ctrl-alt-u", CheckForUpdates, CONTEXT),
         bind("ctrl-alt-shift-u", ShowWhatsNew, CONTEXT),
