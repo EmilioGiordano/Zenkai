@@ -224,8 +224,10 @@ fn a_save_that_writes_every_part_writes_the_zooms() {
     set(&mut book, PLAIN, 10);
     set(&mut book, DETAIL, 400);
     set(&mut book, PAGES, 55);
-    let whole = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "book").unwrap();
-    assert_eq!(zooms(&whole), zooms(&book));
+    // `from_xlsx_bytes` reads no sheet settings, so the bytes go through the app's open path.
+    let whole = dir.path().join("whole.xlsx");
+    std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
+    assert_eq!(zooms(&open_xlsx(&whole).unwrap().workbook), [10, 400, 55]);
 
     let mut new = Workbook::new_empty().unwrap();
     assert_eq!(zooms(&new), [100]);
