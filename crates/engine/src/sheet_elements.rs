@@ -4,7 +4,7 @@
 // them back, and keeps the relationships part beside it. Each element is rebuilt from
 // the parsed original, never copied as text: the file is hostile input, and IronCalc's
 // root declares only the main and relationship namespaces, so attributes of any other
-// namespace (such as xr:uid) and extension lists are left out.
+// namespace (such as xr:uid) and extension lists, but for validations, are left out.
 
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -15,6 +15,7 @@ use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
 use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
 
+use crate::data_validations::{self, VALIDATIONS};
 use crate::file::Unsupported;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
@@ -52,7 +53,7 @@ const CARRIED: [(&str, Place); 15] = [
     ("sheetProtection", Place::AfterCellData),
     ("protectedRanges", Place::AfterCellData),
     ("sortState", Place::AfterFilter),
-    ("dataValidations", Place::BeforePrint),
+    (VALIDATIONS, Place::BeforePrint),
     ("hyperlinks", Place::BeforePrint),
     ("ignoredErrors", Place::AfterBreaks),
     ("drawing", Place::AfterBreaks),
@@ -66,7 +67,7 @@ const CARRIED: [(&str, Place); 15] = [
 ];
 
 // What a save that writes every part writes of these: they need no other part of the file.
-const WRITTEN_WHOLE: [&str; 2] = ["dataValidations", "ignoredErrors"];
+const WRITTEN_WHOLE: [&str; 2] = [VALIDATIONS, "ignoredErrors"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Axis {
@@ -271,16 +272,22 @@ impl Elements {
         let mut standalone = Vec::new();
         let mut bytes = 0;
         let extended = extended_names(sheet);
+        let extended_validations = data_validations::extension_lists(sheet);
         for (order, (name, place)) in CARRIED.into_iter().enumerate() {
-            let Some(node) = sheet
+            let own = sheet
                 .children()
-                .find(|n| n.is_element() && n.tag_name().name() == name && in_main(*n))
-            else {
+                .find(|n| n.is_element() && n.tag_name().name() == name && in_main(*n));
+            let lists = match name {
+                VALIDATIONS => extended_validations.as_slice(),
+                _ => &[],
+            };
+            let Some(node) = own.or(lists.first().copied()) else {
                 continue;
             };
             // The rebuilt text is never built for an element whose text in the file is
             // already past the cap.
-            if bytes + node.range().len() > cap {
+            let in_file = own.iter().chain(lists).map(|n| n.range().len());
+            if bytes + in_file.sum::<usize>() > cap {
                 return Elements::over(budget);
             }
             let points = points_into_relationships(node);
@@ -290,16 +297,17 @@ impl Elements {
                 tracing::warn!("ignored errors with a relationship are not kept");
                 continue;
             }
-            // Excel writes part of some elements, such as list validations naming another
-            // sheet, into the sheet's extension list, which is not kept: keeping the rest
-            // would hide the loss.
-            let rebuilt = match extended.contains(&name) {
-                true => None,
-                false => match rebuild(node, cap - bytes) {
-                    Ok(xml) => Some(xml),
-                    Err(Unbuildable::Foreign) => None,
-                    Err(Unbuildable::TooLarge) => return Elements::over(budget),
-                },
+            // Excel writes part of some elements into the sheet's extension list, which is not
+            // kept but for the validations: keeping the rest would hide the loss.
+            let rebuilt = match extended.iter().filter(|held| **held == name).count() {
+                0 => rebuild(node, cap - bytes),
+                held if held == lists.len() => data_validations::merged(own, lists, cap - bytes),
+                _ => Err(Unbuildable::Foreign),
+            };
+            let rebuilt = match rebuilt {
+                Ok(xml) => Some(xml),
+                Err(Unbuildable::Foreign) => None,
+                Err(Unbuildable::TooLarge) => return Elements::over(budget),
             };
             let Some(xml) = rebuilt else {
                 tracing::debug!(
@@ -320,6 +328,7 @@ impl Elements {
                 digest: digest(&xml),
                 reach: match name {
                     "ignoredErrors" => ignored_errors_reach(&xml),
+                    _ if !lists.is_empty() => written_reach(&xml),
                     _ => reach(node),
                 },
                 xml: xml.into(),
@@ -766,7 +775,7 @@ fn table_parts_element(rel_ids: &[String]) -> Option<Element> {
     })
 }
 
-fn in_main(node: Node) -> bool {
+pub(crate) fn in_main(node: Node) -> bool {
     node.tag_name().namespace() == Some(MAIN)
 }
 
@@ -815,13 +824,22 @@ fn extended_names<'a>(sheet: Node<'a, '_>) -> Vec<&'a str> {
         .collect()
 }
 
-fn points_into_relationships(node: Node) -> bool {
+pub(crate) fn points_into_relationships(node: Node) -> bool {
     node.descendants().any(|n| {
         n.attributes().any(|a| {
             a.namespace()
                 .is_some_and(|ns| ns.ends_with("/relationships"))
         })
     })
+}
+
+fn written_reach(xml: &str) -> Reach {
+    let declared =
+        format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{xml}</worksheet>"#);
+    match roxmltree::Document::parse(&declared) {
+        Ok(document) => reach(document.root_element()),
+        Err(_) => Reach::Workbook,
+    }
 }
 
 fn reach(node: Node) -> Reach {
@@ -886,7 +904,7 @@ pub(crate) fn cell_position(reference: &str) -> Option<(u32, u32)> {
     ((1..=MAX_ROW).contains(&row) && (1..=MAX_COLUMN).contains(&column)).then_some((row, column))
 }
 
-fn text_entity(c: char) -> Option<&'static str> {
+pub(crate) fn text_entity(c: char) -> Option<&'static str> {
     match c {
         '&' => Some("&amp;"),
         '<' => Some("&lt;"),
@@ -896,7 +914,7 @@ fn text_entity(c: char) -> Option<&'static str> {
     }
 }
 
-fn attribute_entity(c: char) -> Option<&'static str> {
+pub(crate) fn attribute_entity(c: char) -> Option<&'static str> {
     match c {
         '"' => Some("&quot;"),
         '\t' => Some("&#9;"),
@@ -905,7 +923,7 @@ fn attribute_entity(c: char) -> Option<&'static str> {
     }
 }
 
-enum Unbuildable {
+pub(crate) enum Unbuildable {
     // An element of another namespace outside an extension list, or a relationship
     // attribute of another namespace: written back, it would not mean the same.
     Foreign,
@@ -915,7 +933,7 @@ enum Unbuildable {
 
 // Checked per character: one character escapes to up to six bytes, so a check after the
 // whole text could build six times the limit.
-fn push_escaped(
+pub(crate) fn push_escaped(
     out: &mut String,
     text: &str,
     entity: fn(char) -> Option<&'static str>,
@@ -972,7 +990,7 @@ fn without_number_flag(node: Node) -> Option<String> {
 
 // Walks the tree with its own stack instead of recursion, however deep the file nests it,
 // and stops once the text passes `limit`.
-fn rebuild(node: Node, limit: usize) -> Result<String, Unbuildable> {
+pub(crate) fn rebuild(node: Node, limit: usize) -> Result<String, Unbuildable> {
     let mut xml = String::new();
     let mut pending = vec![Visit::Open(node)];
     while let Some(visit) = pending.pop() {
@@ -1129,16 +1147,81 @@ mod tests {
 
     #[test]
     fn an_element_excel_extends_in_the_extension_list_is_not_kept() {
-        let validations = elements(concat!(
-            r#"<dataValidations count="1"><dataValidation sqref="A1"/></dataValidations>"#,
-            r#"<sheetProtection sheet="1"/><extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" "#,
+        let ranges = elements(concat!(
+            r#"<protectedRanges><protectedRange name="a" sqref="A1"/></protectedRanges>"#,
+            r#"<sheetProtection sheet="1"/><extLst><ext uri="{FC87AEE6-9EDD-4A0A-B7FB-166176984837}" "#,
             r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
-            r#"<x14:dataValidations count="1"/></ext></extLst>"#
+            r#"<x14:protectedRanges/></ext></extLst>"#
         ));
-        assert_eq!(
-            validations.kinds(),
-            BTreeSet::from([Unsupported::SheetProtection])
+        assert_eq!(written(&ranges), r#"<sheetProtection sheet="1"/>"#);
+    }
+
+    const OWN_LIST: &str =
+        r#"<dataValidations count="1"><dataValidation sqref="A1"/></dataValidations>"#;
+
+    fn extended(own: &str, rules: &str) -> Elements {
+        elements(&format!(
+            concat!(
+                r#"{}<extLst><ext uri="{{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}}" "#,
+                r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" "#,
+                r#"xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">"#,
+                r#"<x14:dataValidations count="9">{}</x14:dataValidations></ext></extLst>"#
+            ),
+            own, rules
+        ))
+    }
+
+    #[test]
+    fn validations_of_the_extension_list_join_the_others() {
+        let rule = concat!(
+            r#"<x14:dataValidation type="whole" prompt="a&amp;b" xr:uid="{0}">"#,
+            r#"<x14:formula1><xm:f>'R&amp;D'!$A$1</xm:f></x14:formula1>"#,
+            r#"<x14:formula2><xm:f>Other!B2</xm:f></x14:formula2>"#,
+            r#"<xm:sqref>B1:B4 D2</xm:sqref></x14:dataValidation>"#
         );
+        let joined = concat!(
+            r#"<dataValidation type="whole" prompt="a&amp;b" sqref="B1:B4 D2">"#,
+            r#"<formula1>'R&amp;D'!$A$1</formula1><formula2>Other!B2</formula2></dataValidation>"#
+        );
+        let mut alone = extended("", rule);
+        assert_eq!(
+            written(&alone),
+            format!(r#"<dataValidations count="1">{joined}</dataValidations>"#)
+        );
+        assert_eq!(
+            written(&extended(OWN_LIST, rule)),
+            format!(
+                r#"<dataValidations count="2"><dataValidation sqref="A1"/>{joined}</dataValidations>"#
+            )
+        );
+        alone.moved_elsewhere();
+        assert!(alone.kinds().is_empty());
+    }
+
+    #[test]
+    fn an_extended_validation_that_cannot_be_read_leaves_none() {
+        let formula = r#"<x14:formula1><xm:f>1</xm:f></x14:formula1>"#;
+        let ranges = "<xm:sqref>B1</xm:sqref>";
+        for inside in [
+            formula.to_string(),
+            format!("{formula}<xm:sqref> </xm:sqref>"),
+            format!("<x14:formula1>1</x14:formula1>{ranges}"),
+            format!("<x14:other/>{ranges}"),
+        ] {
+            let rule = format!("<x14:dataValidation>{inside}</x14:dataValidation>");
+            assert_eq!(written(&extended(OWN_LIST, &rule)), "", "{inside}");
+        }
+        assert_eq!(written(&extended(OWN_LIST, "<x14:dataValidations/>")), "");
+        assert_eq!(written(&extended("", "")), "");
+    }
+
+    #[test]
+    fn extended_validations_past_the_cap_are_not_kept() {
+        let text = "\"".repeat(MAX_ELEMENT_BYTES / 5);
+        let rule = format!(
+            r#"<x14:dataValidation prompt='{text}'><xm:sqref>B1</xm:sqref></x14:dataValidation>"#
+        );
+        assert_eq!(written(&extended(OWN_LIST, &rule)), "");
     }
 
     #[test]
