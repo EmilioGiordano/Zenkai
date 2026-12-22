@@ -174,23 +174,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
-            for index in 0..arg_count {
-                let add_to_argument =
-                    match (&signature[index], run_static_analysis_on_node(&args[index])) {
-                        (
-                            Signature::Scalar,
-                            StaticResult::Range(_, _)
-                            | StaticResult::SingleCell
-                            | StaticResult::Unknown,
-                        ) => true,
-                        // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array
-                        // where one is expected, as in SUMPRODUCT(SIN(A1:A3*1)).
-                        (Signature::Scalar | Signature::FirstCell, StaticResult::Array(_, _)) => {
-                            add
-                        }
-                        _ => false,
-                    };
-                add_implicit_intersection(&mut args[index], add_to_argument);
+            for (argument, signature) in args.iter_mut().zip(&signature) {
+                let add_to_argument = intersects_argument(signature, argument, add);
+                add_implicit_intersection(argument, add_to_argument);
             }
             // There are some function that will never add an automatic II:
             let new_function = matches!(kind, Function::Let | Function::Lambda);
@@ -283,14 +269,58 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
-            for index in 0..arg_count {
-                // Scalar arguments are an intersecting context; vector arguments
-                // (ranges/arrays) are not.
-                let child_add = matches!(signature[index], Signature::Scalar);
-                remove_redundant_implicit_intersection(&mut args[index], child_add);
+            for (argument, signature) in args.iter_mut().zip(&signature) {
+                // What the import decides, once these operators are gone.
+                let mut imported = argument.clone();
+                if remove_every_implicit_intersection(&mut imported) {
+                    let child_add = intersects_argument(signature, &imported, add);
+                    remove_redundant_implicit_intersection(argument, child_add);
+                }
             }
         }
     };
+}
+
+// Whether the import adds `@` to an argument with this signature. The export asks the same, to
+// leave out the operators the import adds again.
+fn intersects_argument(signature: &Signature, argument: &Node, add: bool) -> bool {
+    match (signature, run_static_analysis_on_node(argument)) {
+        (
+            Signature::Scalar,
+            StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown,
+        ) => true,
+        // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array where one is
+        // expected, as in SUMPRODUCT(SIN(A1:A3*1)).
+        (Signature::Scalar | Signature::FirstCell, StaticResult::Array(_, _)) => add,
+        _ => false,
+    }
+}
+
+// Whether there was any to remove.
+fn remove_every_implicit_intersection(node: &mut Node) -> bool {
+    match node {
+        Node::ImplicitIntersection { child, .. } => {
+            let mut inner = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
+            remove_every_implicit_intersection(&mut inner);
+            *node = inner;
+            true
+        }
+        Node::SpillRangeOperator { child }
+        | Node::ParenthesesKind { child }
+        | Node::UnaryKind { right: child, .. } => remove_every_implicit_intersection(child),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            let in_left = remove_every_implicit_intersection(left);
+            remove_every_implicit_intersection(right) || in_left
+        }
+        Node::FunctionKind { args, .. } => args.iter_mut().fold(false, |found, argument| {
+            remove_every_implicit_intersection(argument) || found
+        }),
+        _ => false,
+    }
 }
 
 /// The result of the static analysis of a node
