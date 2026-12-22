@@ -1,4 +1,4 @@
-// Spec: formulas and conditional formats follow inserted and deleted rows as in Excel. The
+// Spec: formulas and conditional formats follow inserted and deleted rows and columns as in Excel. The
 // expected texts and values are the ones Excel 16 gives for the same workbook.
 #![allow(clippy::unwrap_used)]
 
@@ -221,4 +221,80 @@ fn a_text_formatted_column_keeps_its_numbers_and_formulas_when_rows_move() {
     assert!(matches!(data.get(6, 2), Some(Cell::NumberCell { v, .. }) if *v == 12.0));
     assert!(matches!(data.get(6, 3), Some(Cell::CellFormula { .. })));
     assert_eq!(model.get_cell_content(0, 6, 3), Ok("=B6*2".to_string()));
+}
+
+fn column_book() -> UserModel<'static> {
+    let mut model = UserModel::new_empty("lines", "en", "UTC", "en").unwrap();
+    for column in 2..=6 {
+        model
+            .set_user_input(0, 1, column, &column.to_string())
+            .unwrap();
+    }
+    model.set_user_input(0, 3, 1, "=SUM(B1:F1)").unwrap();
+    model.set_user_input(0, 4, 1, "=SUM(B:F)").unwrap();
+    model
+        .add_conditional_formatting(
+            0,
+            "B1:F1",
+            CfRuleInput::CellIs {
+                operator: ValueOperator::GreaterThan,
+                formula: "=3".to_string(),
+                formula2: None,
+                format: Dxf::default(),
+                stop_if_true: false,
+            },
+        )
+        .unwrap();
+    model
+}
+
+#[test]
+fn ranges_and_rules_follow_inserted_and_deleted_columns() {
+    type Edit = fn(&mut UserModel) -> Result<(), String>;
+    let cases: [(Edit, [&str; 2], &[&str]); 5] = [
+        (
+            |m| m.delete_columns(0, 2, 1),
+            ["=SUM(B1:E1)", "=SUM(B:E)"],
+            &["B1:E1"],
+        ),
+        (
+            |m| m.delete_columns(0, 6, 1),
+            ["=SUM(B1:E1)", "=SUM(B:E)"],
+            &["B1:E1"],
+        ),
+        (
+            |m| m.delete_columns(0, 2, 5),
+            ["=SUM(#REF!)", "=SUM(#REF!)"],
+            &[],
+        ),
+        (
+            |m| m.insert_columns(0, 2, 1),
+            ["=SUM(C1:G1)", "=SUM(C:G)"],
+            &["C1:G1"],
+        ),
+        (
+            |m| m.insert_columns(0, 3, 1),
+            ["=SUM(B1:G1)", "=SUM(B:G)"],
+            &["B1:G1"],
+        ),
+    ];
+    let state = |model: &UserModel| {
+        let formulas = [3, 4].map(|row| model.get_cell_content(0, row, 1).unwrap());
+        let ranges: Vec<String> = rules(model).into_iter().map(|(range, _)| range).collect();
+        (formulas, ranges)
+    };
+    for (edit, formulas, ranges) in cases {
+        let mut model = column_book();
+        let before = state(&model);
+        let expected = (
+            formulas.map(str::to_string),
+            ranges.iter().map(|range| (*range).to_string()).collect(),
+        );
+        edit(&mut model).unwrap();
+        assert_eq!(state(&model), expected);
+        model.undo().unwrap();
+        assert_eq!(state(&model), before);
+        model.redo().unwrap();
+        assert_eq!(state(&model), expected);
+    }
 }
