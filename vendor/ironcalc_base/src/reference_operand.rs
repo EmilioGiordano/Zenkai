@@ -46,6 +46,12 @@ impl<'a> Model<'a> {
             Node::ReferenceKind { .. } | Node::DefinedNameKind(_) => {
                 self.evaluate_reference_operand(node, cell)
             }
+            Node::NamedVariableKind { id: Some(id), .. } => {
+                match self.variable_cells.get(&(*id as usize)).copied() {
+                    Some(reference) => self.reference_range(reference, reference),
+                    None => self.evaluate_node_in_context(node, cell),
+                }
+            }
             Node::FunctionKind { kind, args } => match kind {
                 Function::Index => self.index_reference(args, cell),
                 Function::If => self.if_reading(args, cell, Self::evaluate_argument),

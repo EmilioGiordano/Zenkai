@@ -224,6 +224,8 @@ pub struct Model<'a> {
     pub(crate) view_id: u32,
     /// A stack of variables used for LET function evaluation. The key is the variable id, and the value is the variable value.
     pub(crate) variable_stack: HashMap<usize, CalcResult>,
+    /// The cell a variable stands for, where `variable_stack` has the value in it.
+    pub(crate) variable_cells: HashMap<usize, CellReferenceIndex>,
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
@@ -313,6 +315,7 @@ impl<'a> Model<'a> {
     }
     pub(crate) fn clear_variable_stack(&mut self) {
         self.variable_stack.clear();
+        self.variable_cells.clear();
         self.last_variable_id = 0;
     }
     pub(crate) fn get_next_lambda_id(&mut self) -> usize {
@@ -1906,6 +1909,7 @@ impl<'a> Model<'a> {
             tz,
             view_id: 0,
             variable_stack: HashMap::new(),
+            variable_cells: HashMap::new(),
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,

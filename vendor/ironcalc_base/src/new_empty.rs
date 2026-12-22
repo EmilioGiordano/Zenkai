@@ -823,6 +823,7 @@ impl<'a> Model<'a> {
             tz,
             view_id: 0,
             variable_stack: HashMap::new(),
+            variable_cells: HashMap::new(),
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
