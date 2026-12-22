@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Rows, columns and sheets
 
+- Each sheet opens at the zoom its file holds and keeps its own while the workbook is open, instead of one zoom for the whole window. Saving writes the zooms that changed and leaves the other sheets as they were. A zoom alone does not mark the workbook as modified. Zoom now goes up to 400%; a sheet saved below 50% is shown at 50% and its file keeps the zoom it had.
+  ([#680](https://github.com/EmilioGiordano/Zenkai/issues/680))
 - Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
   ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
 - Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
