@@ -1,17 +1,15 @@
 use super::{
-    stringify::{stringify_reference, DisplaceData},
-    structured_reference::StructuredReference,
-    unknown_function_name, ArrayNode, Node, Reference,
+    stringify::to_localized_string,
+    structured_reference::{any_node, change_leaves, StructuredReference},
+    Node,
 };
 use crate::{
-    constants::{LAST_COLUMN, LAST_ROW},
-    expressions::token::{OpUnary, TableSpecifier},
+    expressions::{
+        token::TableSpecifier,
+        types::{Area, CellReferenceRC},
+    },
     language::Language,
     locale::Locale,
-};
-use crate::{
-    expressions::types::{Area, CellReferenceRC},
-    number_format::to_excel_precision_str,
 };
 
 pub(crate) fn ref_is_in_area(sheet: u32, row: i32, column: i32, area: &Area) -> bool {
@@ -37,19 +35,164 @@ pub(crate) struct MoveContext<'a> {
     pub column_delta: i32,
 }
 
-/// The text of a structured reference whose cells stay where they are. [#This Row] also
-/// needs the formula to stay, as it reads the row of the cell that holds it.
-fn unmoved_structured_text(
-    structured: &Option<Box<StructuredReference>>,
-    move_context: &MoveContext,
-) -> Option<String> {
-    let structured = structured.as_ref()?;
-    let area = move_context.area;
-    let formula_moves = ref_is_in_area(area.sheet, move_context.row, move_context.column, area);
-    if structured.specifier == Some(TableSpecifier::ThisRow) && formula_moves {
+enum Change {
+    /// The cells it reads move, so it follows them.
+    Follows,
+    /// The cells it reads stay, and it has to name them another way.
+    Renamed,
+}
+
+impl MoveContext<'_> {
+    fn moves_nothing(&self) -> bool {
+        self.row_delta == 0
+            && self.column_delta == 0
+            && self.target_sheet_name == self.source_sheet_name
+    }
+
+    // `row` and `column` as a node keeps them, with whether each is absolute.
+    fn is_cut(&self, sheet: u32, row: (i32, bool), column: (i32, bool)) -> bool {
+        let on_sheet =
+            |(line, absolute): (i32, bool), cell: i32| if absolute { line } else { line + cell };
+        ref_is_in_area(
+            sheet,
+            on_sheet(row, self.row),
+            on_sheet(column, self.column),
+            self.area,
+        )
+    }
+
+    // A reference whose cells stay where they are.
+    fn unmoved(
+        &self,
+        structured: &Option<Box<StructuredReference>>,
+        sheet_name: &Option<String>,
+    ) -> Option<Change> {
+        if let Some(structured) = structured {
+            // [#This Row] reads the row of the cell that holds it, so it needs the formula to
+            // stay too.
+            let formula_moves = ref_is_in_area(self.area.sheet, self.row, self.column, self.area);
+            let this_row = structured.specifier == Some(TableSpecifier::ThisRow);
+            return (this_row && formula_moves).then_some(Change::Renamed);
+        }
+        (sheet_name.is_none() && self.target_sheet_name != self.source_sheet_name)
+            .then_some(Change::Renamed)
+    }
+
+    // NB: Excel does not displace wrong references but Google Docs does. We follow Excel
+    fn change(&self, node: &Node) -> Option<Change> {
+        match node {
+            Node::ReferenceKind {
+                sheet_name,
+                sheet_index,
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+                structured,
+            } => {
+                if self.is_cut(
+                    *sheet_index,
+                    (*row, *absolute_row),
+                    (*column, *absolute_column),
+                ) {
+                    Some(Change::Follows)
+                } else {
+                    self.unmoved(structured, sheet_name)
+                }
+            }
+            // A range moves only when all of it does.
+            Node::RangeKind {
+                sheet_name,
+                sheet_index,
+                absolute_row1,
+                absolute_column1,
+                row1,
+                column1,
+                absolute_row2,
+                absolute_column2,
+                row2,
+                column2,
+                structured,
+            } => {
+                if self.is_cut(
+                    *sheet_index,
+                    (*row1, *absolute_row1),
+                    (*column1, *absolute_column1),
+                ) && self.is_cut(
+                    *sheet_index,
+                    (*row2, *absolute_row2),
+                    (*column2, *absolute_column2),
+                ) {
+                    Some(Change::Follows)
+                } else {
+                    self.unmoved(structured, sheet_name)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn rename(&self, sheet_name: &mut Option<String>) {
+        if sheet_name.is_none() && self.target_sheet_name != self.source_sheet_name {
+            *sheet_name = Some(self.source_sheet_name.to_string());
+        }
+    }
+
+    fn apply(&self, leaf: &mut Node) {
+        let Some(change) = self.change(leaf) else {
+            return;
+        };
+        match leaf {
+            Node::ReferenceKind {
+                sheet_name,
+                row,
+                column,
+                structured,
+                ..
+            } => {
+                *structured = None;
+                match change {
+                    Change::Follows => {
+                        *row += self.row_delta;
+                        *column += self.column_delta;
+                    }
+                    Change::Renamed => self.rename(sheet_name),
+                }
+            }
+            Node::RangeKind {
+                sheet_name,
+                row1,
+                column1,
+                row2,
+                column2,
+                structured,
+                ..
+            } => {
+                *structured = None;
+                match change {
+                    Change::Follows => {
+                        *row1 += self.row_delta;
+                        *column1 += self.column_delta;
+                        *row2 += self.row_delta;
+                        *column2 += self.column_delta;
+                    }
+                    Change::Renamed => self.rename(sheet_name),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `node` with its references following the cells a cut moves, `None` when it stays as it is.
+pub(crate) fn moved_node(node: &Node, move_context: &MoveContext) -> Option<Node> {
+    if move_context.moves_nothing() || !any_node(node, &|node| move_context.change(node).is_some())
+    {
         return None;
     }
-    Some(structured.to_formula_text())
+    let mut moved = node.clone();
+    change_leaves(&mut moved, &mut |leaf| move_context.apply(leaf));
+    Some(moved)
 }
 
 /// This implements Excel's cut && paste
@@ -62,498 +205,11 @@ pub(crate) fn move_formula(
     locale: &Locale,
     language: &Language,
 ) -> String {
-    to_string_moved(node, move_context, locale, language)
-}
-
-fn move_function(
-    name: &str,
-    args: &Vec<Node>,
-    move_context: &MoveContext,
-    locale: &Locale,
-    language: &Language,
-) -> String {
-    let mut first = true;
-    let mut arguments = "".to_string();
-    for el in args {
-        if !first {
-            arguments = format!(
-                "{},{}",
-                arguments,
-                to_string_moved(el, move_context, locale, language)
-            );
-        } else {
-            first = false;
-            arguments = to_string_moved(el, move_context, locale, language);
-        }
-    }
-    format!("{name}({arguments})")
-}
-
-fn format_number_locale(number: f64, locale: &Locale) -> String {
-    let s = to_excel_precision_str(number);
-    let decimal = &locale.numbers.symbols.decimal;
-    if decimal == "." {
-        s
-    } else {
-        s.replace('.', decimal)
-    }
-}
-
-pub(crate) fn to_string_array_node(
-    node: &ArrayNode,
-    locale: &Locale,
-    language: &Language,
-) -> String {
-    match node {
-        ArrayNode::Boolean(value) => {
-            if *value {
-                language.booleans.r#true.to_uppercase()
-            } else {
-                language.booleans.r#false.to_uppercase()
-            }
-        }
-        ArrayNode::Number(number) => format_number_locale(*number, locale),
-        ArrayNode::String(value) => format!("\"{value}\""),
-        ArrayNode::Error(kind) => format!("{kind}"),
-        ArrayNode::Empty => "0".to_string(),
-    }
-}
-
-fn to_string_moved(
-    node: &Node,
-    move_context: &MoveContext,
-    locale: &Locale,
-    language: &Language,
-) -> String {
-    use self::Node::*;
-    match node {
-        BooleanKind(value) => format!("{value}").to_uppercase(),
-        NumberKind(number) => format_number_locale(*number, locale),
-        StringKind(value) => format!("\"{value}\""),
-        ReferenceKind {
-            sheet_name,
-            sheet_index,
-            absolute_row,
-            absolute_column,
-            row,
-            column,
-            structured,
-        } => {
-            let reference_row = if *absolute_row {
-                *row
-            } else {
-                row + move_context.row
-            };
-            let reference_column = if *absolute_column {
-                *column
-            } else {
-                column + move_context.column
-            };
-
-            let new_row;
-            let new_column;
-            let mut ref_sheet_name = sheet_name;
-            let source_sheet_name = &Some(move_context.source_sheet_name.to_string());
-
-            if ref_is_in_area(
-                *sheet_index,
-                reference_row,
-                reference_column,
-                move_context.area,
-            ) {
-                // if the reference is in the area we are moving we want to displace the reference
-                new_row = row + move_context.row_delta;
-                new_column = column + move_context.column_delta;
-            } else if let Some(text) = unmoved_structured_text(structured, move_context) {
-                return text;
-            } else {
-                // If the reference is not in the area we are moving the reference remains unchanged
-                new_row = *row;
-                new_column = *column;
-                if move_context.target_sheet_name != move_context.source_sheet_name
-                    && sheet_name.is_none()
-                {
-                    ref_sheet_name = source_sheet_name;
-                }
-            };
-            let context = CellReferenceRC {
-                sheet: move_context.source_sheet_name.to_string(),
-                column: move_context.column,
-                row: move_context.row,
-            };
-            stringify_reference(
-                Some(&context),
-                &DisplaceData::None,
-                &Reference {
-                    sheet_name: ref_sheet_name,
-                    sheet_index: *sheet_index,
-                    absolute_row: *absolute_row,
-                    absolute_column: *absolute_column,
-                    row: new_row,
-                    column: new_column,
-                },
-                false,
-                false,
-            )
-        }
-        RangeKind {
-            sheet_name,
-            sheet_index,
-            absolute_row1,
-            absolute_column1,
-            row1,
-            column1,
-            absolute_row2,
-            absolute_column2,
-            row2,
-            column2,
-            structured,
-        } => {
-            let full_row = *absolute_row1 && *absolute_row2 && (*row1 == 1) && (*row2 == LAST_ROW);
-            let full_column = *absolute_column1
-                && *absolute_column2
-                && (*column1 == 1)
-                && (*column2 == LAST_COLUMN);
-
-            let reference_row1 = if *absolute_row1 {
-                *row1
-            } else {
-                row1 + move_context.row
-            };
-            let reference_column1 = if *absolute_column1 {
-                *column1
-            } else {
-                column1 + move_context.column
-            };
-
-            let reference_row2 = if *absolute_row2 {
-                *row2
-            } else {
-                row2 + move_context.row
-            };
-            let reference_column2 = if *absolute_column2 {
-                *column2
-            } else {
-                column2 + move_context.column
-            };
-
-            let new_row1;
-            let new_column1;
-            let new_row2;
-            let new_column2;
-            let mut ref_sheet_name = sheet_name;
-            let source_sheet_name = &Some(move_context.source_sheet_name.to_string());
-            if ref_is_in_area(
-                *sheet_index,
-                reference_row1,
-                reference_column1,
-                move_context.area,
-            ) && ref_is_in_area(
-                *sheet_index,
-                reference_row2,
-                reference_column2,
-                move_context.area,
-            ) {
-                // if the whole range is inside the area we are moving we want to displace the context
-                new_row1 = row1 + move_context.row_delta;
-                new_column1 = column1 + move_context.column_delta;
-                new_row2 = row2 + move_context.row_delta;
-                new_column2 = column2 + move_context.column_delta;
-            } else if let Some(text) = unmoved_structured_text(structured, move_context) {
-                return text;
-            } else {
-                // If the reference is not in the area we are moving the context remains unchanged
-                new_row1 = *row1;
-                new_column1 = *column1;
-                new_row2 = *row2;
-                new_column2 = *column2;
-                if move_context.target_sheet_name != move_context.source_sheet_name
-                    && sheet_name.is_none()
-                {
-                    ref_sheet_name = source_sheet_name;
-                }
-            };
-            let context = CellReferenceRC {
-                sheet: move_context.source_sheet_name.to_string(),
-                column: move_context.column,
-                row: move_context.row,
-            };
-            let s1 = stringify_reference(
-                Some(&context),
-                &DisplaceData::None,
-                &Reference {
-                    sheet_name: ref_sheet_name,
-                    sheet_index: *sheet_index,
-                    absolute_row: *absolute_row1,
-                    absolute_column: *absolute_column1,
-                    row: new_row1,
-                    column: new_column1,
-                },
-                full_row,
-                full_column,
-            );
-            let s2 = stringify_reference(
-                Some(&context),
-                &DisplaceData::None,
-                &Reference {
-                    sheet_name: &None,
-                    sheet_index: *sheet_index,
-                    absolute_row: *absolute_row2,
-                    absolute_column: *absolute_column2,
-                    row: new_row2,
-                    column: new_column2,
-                },
-                full_row,
-                full_column,
-            );
-            format!("{s1}:{s2}")
-        }
-        WrongReferenceKind {
-            sheet_name,
-            absolute_row,
-            absolute_column,
-            row,
-            column,
-        } => {
-            // NB: Excel does not displace wrong references but Google Docs does. We follow Excel
-            let context = CellReferenceRC {
-                sheet: move_context.source_sheet_name.to_string(),
-                column: move_context.column,
-                row: move_context.row,
-            };
-            // It's a wrong reference, so there is no valid `sheet_index`.
-            // We don't need it, since the `sheet_index` is only used if `displace_data` is not `None`.
-            // I should fix it, maybe putting the `sheet_index` inside the `displace_data`
-            stringify_reference(
-                Some(&context),
-                &DisplaceData::None,
-                &Reference {
-                    sheet_name,
-                    sheet_index: 0, // HACK
-                    row: *row,
-                    column: *column,
-                    absolute_row: *absolute_row,
-                    absolute_column: *absolute_column,
-                },
-                false,
-                false,
-            )
-        }
-        WrongRangeKind {
-            sheet_name,
-            absolute_row1,
-            absolute_column1,
-            row1,
-            column1,
-            absolute_row2,
-            absolute_column2,
-            row2,
-            column2,
-            structured,
-        } => {
-            if let Some(structured) = structured {
-                return structured.to_formula_text();
-            }
-            let full_row = *absolute_row1 && *absolute_row2 && (*row1 == 1) && (*row2 == LAST_ROW);
-            let full_column = *absolute_column1
-                && *absolute_column2
-                && (*column1 == 1)
-                && (*column2 == LAST_COLUMN);
-
-            // NB: Excel does not displace wrong references but Google Docs does. We follow Excel
-            let context = CellReferenceRC {
-                sheet: move_context.source_sheet_name.to_string(),
-                column: move_context.column,
-                row: move_context.row,
-            };
-            let s1 = stringify_reference(
-                Some(&context),
-                &DisplaceData::None,
-                &Reference {
-                    sheet_name,
-                    sheet_index: 0, // HACK
-                    row: *row1,
-                    column: *column1,
-                    absolute_row: *absolute_row1,
-                    absolute_column: *absolute_column1,
-                },
-                full_row,
-                full_column,
-            );
-            let s2 = stringify_reference(
-                Some(&context),
-                &DisplaceData::None,
-                &Reference {
-                    sheet_name: &None,
-                    sheet_index: 0, // HACK
-                    row: *row2,
-                    column: *column2,
-                    absolute_row: *absolute_row2,
-                    absolute_column: *absolute_column2,
-                },
-                full_row,
-                full_column,
-            );
-            format!("{s1}:{s2}")
-        }
-        OpRangeKind { left, right } => format!(
-            "{}:{}",
-            to_string_moved(left, move_context, locale, language),
-            to_string_moved(right, move_context, locale, language),
-        ),
-        OpConcatenateKind { left, right } => format!(
-            "{}&{}",
-            to_string_moved(left, move_context, locale, language),
-            to_string_moved(right, move_context, locale, language),
-        ),
-        OpSumKind { kind, left, right } => format!(
-            "{}{}{}",
-            to_string_moved(left, move_context, locale, language),
-            kind,
-            to_string_moved(right, move_context, locale, language),
-        ),
-        OpProductKind { kind, left, right } => {
-            let x = match **left {
-                OpSumKind { .. } => format!(
-                    "({})",
-                    to_string_moved(left, move_context, locale, language)
-                ),
-                CompareKind { .. } => format!(
-                    "({})",
-                    to_string_moved(left, move_context, locale, language)
-                ),
-                _ => to_string_moved(left, move_context, locale, language),
-            };
-            let y = match **right {
-                OpSumKind { .. } => format!(
-                    "({})",
-                    to_string_moved(right, move_context, locale, language)
-                ),
-                CompareKind { .. } => format!(
-                    "({})",
-                    to_string_moved(right, move_context, locale, language)
-                ),
-                OpProductKind { .. } => format!(
-                    "({})",
-                    to_string_moved(right, move_context, locale, language)
-                ),
-                UnaryKind { .. } => {
-                    format!(
-                        "({})",
-                        to_string_moved(right, move_context, locale, language)
-                    )
-                }
-                _ => to_string_moved(right, move_context, locale, language),
-            };
-            format!("{x}{kind}{y}")
-        }
-        OpPowerKind { left, right } => format!(
-            "{}^{}",
-            to_string_moved(left, move_context, locale, language),
-            to_string_moved(right, move_context, locale, language),
-        ),
-        NamedFunctionKind { name, args, id: _ } => {
-            let name = &unknown_function_name(language, name);
-            move_function(name, args, move_context, locale, language)
-        }
-        FunctionKind { kind, args } => {
-            let name = &kind.to_localized_name(language);
-            move_function(name, args, move_context, locale, language)
-        }
-        ArrayKind(args) => {
-            let mut first_row = true;
-            let mut matrix_string = String::new();
-
-            // Each element in `args` is assumed to be one "row" (itself a `Vec<T>`).
-            let row_separator = if locale.numbers.symbols.decimal == "." {
-                ';'
-            } else {
-                '/'
-            };
-            let col_separator = if row_separator == ';' { ',' } else { ';' };
-            for row in args {
-                if !first_row {
-                    matrix_string.push(col_separator);
-                } else {
-                    first_row = false;
-                }
-
-                // Build the string for the current row
-                let mut first_col = true;
-                let mut row_string = String::new();
-                for el in row {
-                    if !first_col {
-                        row_string.push(row_separator);
-                    } else {
-                        first_col = false;
-                    }
-
-                    // Reuse your existing element-stringification function
-                    row_string.push_str(&to_string_array_node(el, locale, language));
-                }
-
-                // Enclose the row in braces
-                matrix_string.push('{');
-                matrix_string.push_str(&row_string);
-                matrix_string.push('}');
-            }
-
-            // Enclose the whole matrix in braces
-            format!("{{{matrix_string}}}")
-        }
-        DefinedNameKind((name, ..)) => name.to_string(),
-        TableNameKind(name) => name.to_string(),
-        NamedVariableKind { name, id: _ } => name.to_string(),
-        CompareKind { kind, left, right } => format!(
-            "{}{}{}",
-            to_string_moved(left, move_context, locale, language),
-            kind,
-            to_string_moved(right, move_context, locale, language),
-        ),
-        UnaryKind { kind, right } => match kind {
-            OpUnary::Minus => format!(
-                "-{}",
-                to_string_moved(right, move_context, locale, language)
-            ),
-            OpUnary::Percentage => format!(
-                "{}%",
-                to_string_moved(right, move_context, locale, language)
-            ),
-        },
-        ErrorKind(kind) => format!("{kind}"),
-        ParseErrorKind { formula, .. } => formula.to_string(),
-        EmptyArgKind => "".to_string(),
-        ImplicitIntersection {
-            automatic: _,
-            child,
-        } => {
-            format!(
-                "@{}",
-                to_string_moved(child, move_context, locale, language)
-            )
-        }
-        SpillRangeOperator { child } => {
-            format!(
-                "{}#",
-                to_string_moved(child, move_context, locale, language)
-            )
-        }
-        ParenthesesKind { child } => format!(
-            "({})",
-            to_string_moved(child, move_context, locale, language)
-        ),
-        LambdaDefKind { parameters, body } => {
-            let mut parts: Vec<String> = parameters.iter().map(|p| p.name.clone()).collect();
-            parts.push(to_string_moved(body, move_context, locale, language));
-            format!("LAMBDA({})", parts.join(","))
-        }
-        LambdaCallKind { lambda, args } => {
-            let lambda_str = to_string_moved(lambda, move_context, locale, language);
-            let call_args: Vec<String> = args
-                .iter()
-                .map(|a| to_string_moved(a, move_context, locale, language))
-                .collect();
-            format!("{}({})", lambda_str, call_args.join(","))
-        }
-    }
+    let context = CellReferenceRC {
+        sheet: move_context.source_sheet_name.to_string(),
+        row: move_context.row,
+        column: move_context.column,
+    };
+    let moved = moved_node(node, move_context);
+    to_localized_string(moved.as_ref().unwrap_or(node), &context, locale, language)
 }
