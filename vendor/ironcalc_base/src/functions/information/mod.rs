@@ -8,7 +8,6 @@ use crate::{
         types::CellReferenceIndex,
         utils::number_to_column,
     },
-    functions::Function,
     get_all_timezones,
     model::{Model, ParsedDefinedName},
 };
