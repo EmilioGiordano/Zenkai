@@ -1534,6 +1534,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A range with only one end anchored, such as `$A$1:$A3`, never counts as one cell, so a function over
   it is stored as a formula that may spill (`src/expressions/parser/static_analysis.rs`). Stands on
   its own. Test: `a_range_with_one_moving_end_spills` in `src/test/test_typed_formula_kind.rs`.
+- COUNTIF, COUNTIFS, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS and MINIFS give one answer per criterion of a
+  range or an array, as SUMIF did, with several criteria broadcast against each other; they gave 0
+  for the whole array (`src/functions/statistical/criteria_arrays.rs` and `if_ifs.rs`). The areas are
+  found once per call and a repeated criterion is answered once, so `COUNTIF(A:A,A:A)` does not read
+  the column a million times. A plain formula of a file still intersects a range criterion, now also
+  in SUMIF and COUNTIFS, and a name of an anchored range too
+  (`src/expressions/parser/static_analysis.rs`). Needs the array argument patch above. Tests:
+  `src/test/test_criteria_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
 
 Zenkai-only, not for upstream:
 
