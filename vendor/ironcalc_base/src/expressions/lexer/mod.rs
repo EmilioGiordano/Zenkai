@@ -745,6 +745,7 @@ impl<'a> Lexer<'a> {
         let rest_of_formula: String = self.chars[self.position - 1..self.len].iter().collect();
         if rest_of_formula.starts_with(&errors.r#ref) {
             self.position += errors.r#ref.chars().count() - 1;
+            self.skip_cells_of_lost_sheet();
             return TokenType::Error(Error::REF);
         } else if rest_of_formula.starts_with(&errors.name) {
             self.position += errors.name.chars().count() - 1;

@@ -1,7 +1,7 @@
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::{token::TokenType, utils::column_to_number};
 
-use super::Lexer;
+use super::{Lexer, LexerMode};
 use super::{ParsedRange, ParsedReference, Result};
 
 impl<'a> Lexer<'a> {
@@ -204,6 +204,26 @@ impl<'a> Lexer<'a> {
                     }),
                 })
             }
+        }
+    }
+
+    // Excel writes `#REF!A1` for a cell of a deleted sheet. No sheet is read there again, so
+    // the cells mean nothing.
+    pub(super) fn skip_cells_of_lost_sheet(&mut self) {
+        let written = self
+            .peek_char()
+            .is_some_and(|c| c == '$' || c.is_ascii_alphanumeric());
+        if self.mode != LexerMode::A1 || !written {
+            return;
+        }
+        let position = self.position;
+        if self.consume_range_a1().is_ok() {
+            return;
+        }
+        // `#REF!A1:INDEX(...)` joins two references.
+        self.position = position;
+        if self.consume_reference_a1().is_err() {
+            self.position = position;
         }
     }
 
