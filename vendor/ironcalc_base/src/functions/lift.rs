@@ -66,13 +66,6 @@ enum Unfit {
 
 static NOT_AVAILABLE: ArrayNode = ArrayNode::Error(Error::NA);
 
-fn text_bytes(node: &ArrayNode) -> usize {
-    match node {
-        ArrayNode::String(text) => text.len(),
-        _ => 0,
-    }
-}
-
 impl<'a> Model<'a> {
     /// Evaluates `args` and calls `compute` with one value of each: once when they are all
     /// single values, and once per element, giving an array, when any is an array or a range.
@@ -214,8 +207,7 @@ impl<'a> Model<'a> {
             }
         }
 
-        // The texts read for each element count with the ones built: one long text searched
-        // for each of a million elements would otherwise be walked a million times.
+        // Only what the result holds counts: the arguments were limited when they were built.
         let mut bytes: usize = 0;
         let mut result = Vec::with_capacity(rows);
         for row in 0..rows {
@@ -229,8 +221,15 @@ impl<'a> Model<'a> {
                         &NOT_AVAILABLE
                     })
                 }));
+                let node = if !fits && unfit == Unfit::Skip {
+                    ArrayNode::Error(Error::NA)
+                } else {
+                    compute(self, &elements).unwrap_or_else(|failed| ArrayNode::Error(failed.error))
+                };
                 bytes += BYTES_PER_ELEMENT;
-                bytes += elements.iter().map(|node| text_bytes(node)).sum::<usize>();
+                if let ArrayNode::String(text) = &node {
+                    bytes += text.len();
+                }
                 if bytes > MAX_TEXT_ARRAY_BYTES {
                     return CalcResult::new_error(
                         Error::VALUE,
@@ -238,12 +237,6 @@ impl<'a> Model<'a> {
                         format!("Array of values larger than {MAX_TEXT_ARRAY_BYTES} bytes"),
                     );
                 }
-                let node = if !fits && unfit == Unfit::Skip {
-                    ArrayNode::Error(Error::NA)
-                } else {
-                    compute(self, &elements).unwrap_or_else(|failed| ArrayNode::Error(failed.error))
-                };
-                bytes += text_bytes(&node);
                 data_row.push(node);
             }
             result.push(data_row);

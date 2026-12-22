@@ -805,6 +805,23 @@ impl<'a> Model<'a> {
             ),
             CompareKind { kind, left, right } => self.handle_comparison(left, right, cell, kind),
             UnaryKind { kind, right } => match kind {
+                OpUnary::Plus => match self.evaluate_node_in_context(right, cell) {
+                    CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+                    CalcResult::Range { left, right } if left.sheet != right.sheet => {
+                        CalcResult::new_error(
+                            Error::ERROR,
+                            cell,
+                            "3D ranges are not allowed".to_string(),
+                        )
+                    }
+                    CalcResult::Range { left, right } => {
+                        match self.evaluate_range(left, right, cell) {
+                            Ok(array) => CalcResult::Array(array),
+                            Err(error) => error,
+                        }
+                    }
+                    value => value,
+                },
                 OpUnary::Minus => {
                     self.handle_arithmetic(right, &NumberKind(-1.0), cell, &|f, sign| Ok(f * sign))
                 }
@@ -1104,42 +1121,15 @@ impl<'a> Model<'a> {
                     return Ok(());
                 }
                 None => {
-                    // Scalar formula produced an array at runtime. We only coerce safely
-                    // when the array is 1x1 (the result is genuinely a single value just
-                    // wrapped in an array). For larger arrays, Excel would apply implicit
-                    // intersection (legacy) or, for formulas identified as dynamic/array
-                    // at parse time, auto-spill. In this `original_range == None` path we
-                    // do not have that array/dynamic context, so neither behavior is
-                    // available here; picking [0][0] could silently produce wrong results.
-                    // Emit #VALUE! instead so the divergence is visible.
-                    let coerced = if array_width == 1 && array_height == 1 {
-                        match self.get_value_from_array(array, 1, 1) {
-                            Some(node) => array_node_to_formula_value(node),
-                            None => FormulaValue::error(
-                                Error::VALUE,
-                                "".to_string(),
-                                "Unexpected array result".to_string(),
-                            ),
-                        }
-                    } else {
-                        // Currently unreachable from normal user formulas: static
-                        // analysis wraps array-returning subexpressions in scalar
-                        // contexts in implicit intersection (`@`), which collapses
-                        // them to a single value before they reach the cell. If we
-                        // ever get here, static analysis or implicit-intersection
-                        // insertion has regressed.
-                        debug_assert!(
-                            false,
-                            "Larger-than-1x1 array reached scalar-context cell \
-                             (sheet={sheet}, row={row}, column={column}, \
-                             {array_width}x{array_height}); implicit intersection \
-                             was expected to collapse it.",
-                        );
-                        FormulaValue::error(
+                    // Deliberate: Excel shows the first element of an array in a plain cell, so
+                    // =ISNUMBER(SEARCH({"a","b"},A1)) from a file answers for "a".
+                    let coerced = match self.get_value_from_array(array, 1, 1) {
+                        Some(node) => array_node_to_formula_value(node),
+                        None => FormulaValue::error(
                             Error::VALUE,
                             "".to_string(),
-                            "Array result in scalar context".to_string(),
-                        )
+                            "Unexpected array result".to_string(),
+                        ),
                     };
                     let new_cell = Cell::CellFormula {
                         f: formula,
@@ -1664,47 +1654,28 @@ impl<'a> Model<'a> {
                         //   * Array formula anchor (CSE/Dynamic): read the stored value,
                         //     which is `#SPILL!` or `#CALC!` instead of the first array
                         //     value when the array could not be written.
-                        //   * Plain scalar formula: 1x1 -> unwrap to the single value;
-                        //     larger -> `#VALUE!`, mirroring `set_cells_with_result`.
+                        //   * Plain formula: the first element.
                         if matches!(original_cell, Cell::ArrayFormula { .. }) {
                             return match self.fetch_cell(cell_reference) {
                                 Some(cell) => self.get_cell_value(cell, cell_reference),
                                 None => CalcResult::EmptyCell,
                             };
                         }
-                        let array_height = a.len();
-                        let array_width = if array_height > 0 { a[0].len() } else { 0 };
-                        if array_width != 1 || array_height != 1 {
-                            // Currently unreachable from normal user formulas: static
-                            // analysis wraps array-returning subexpressions in scalar
-                            // contexts in implicit intersection (`@`), which collapses
-                            // them to a single value before they reach the cell. If we
-                            // ever get here, static analysis or implicit-intersection
-                            // insertion has regressed. Mirrors the assertion in
-                            // `set_cells_with_result` so that the cell value and the
-                            // value observed by in-pass dependents stay consistent.
-                            debug_assert!(
-                                false,
-                                "Larger-than-1x1 array reached scalar-context cell \
-                                 ({cell_reference:?}, {array_width}x{array_height}); \
-                                 implicit intersection was expected to collapse it.",
-                            );
-                            CalcResult::new_error(
+                        match a.first().and_then(|row| row.first()) {
+                            Some(ArrayNode::Number(n)) => CalcResult::Number(*n),
+                            Some(ArrayNode::Boolean(b)) => CalcResult::Boolean(*b),
+                            Some(ArrayNode::String(s)) => CalcResult::String(s.clone()),
+                            Some(ArrayNode::Error(error)) => {
+                                let message = error.to_localized_error_string(self.language);
+                                CalcResult::new_error(error.clone(), cell_reference, message)
+                            }
+                            // Stored as 0, as below.
+                            Some(ArrayNode::Empty) => CalcResult::Number(0.0),
+                            None => CalcResult::new_error(
                                 Error::VALUE,
                                 cell_reference,
-                                "Array result in scalar context".to_string(),
-                            )
-                        } else {
-                            match a[0][0] {
-                                ArrayNode::Number(n) => CalcResult::Number(n),
-                                ArrayNode::Boolean(b) => CalcResult::Boolean(b),
-                                ArrayNode::String(ref s) => CalcResult::String(s.clone()),
-                                ArrayNode::Error(ref error) => {
-                                    let message = error.to_localized_error_string(self.language);
-                                    CalcResult::new_error(error.clone(), cell_reference, message)
-                                }
-                                ArrayNode::Empty => CalcResult::EmptyCell,
-                            }
+                                "Unexpected array result".to_string(),
+                            ),
                         }
                     }
                     // Stored as 0 by `set_cells_with_result`; a later read of the cell

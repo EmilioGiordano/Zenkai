@@ -73,7 +73,18 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        self.lift(args, cell, |model, elements| {
+        let value = match self.evaluate_node_in_context(&args[0], cell) {
+            // Deliberate: Excel refuses a range here, though it takes the array of +A1:A3.
+            CalcResult::Range { left, right } if left != right => {
+                return CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Expecting one value or an array".to_string(),
+                );
+            }
+            value => value,
+        };
+        self.lift_values(vec![value], cell, |model, elements| {
             if matches!(elements[0], ArrayNode::Boolean(_)) {
                 return Err(ElementError::new(Error::VALUE, "Expecting number"));
             }

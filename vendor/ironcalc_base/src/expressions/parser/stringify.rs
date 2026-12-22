@@ -1013,6 +1013,17 @@ fn stringify(
         DefinedNameKind((name, ..)) => name.to_string(),
         NamedVariableKind { name, id: _ } => name.to_string(),
         UnaryKind { kind, right } => match kind {
+            OpUnary::Plus => format!(
+                "+{}",
+                stringify(
+                    right,
+                    context,
+                    displace_data,
+                    export_to_excel,
+                    locale,
+                    language
+                )
+            ),
             OpUnary::Minus => {
                 let needs_parentheses = match **right {
                     BooleanKind(_)
@@ -1042,7 +1053,7 @@ fn stringify(
                     | EmptyArgKind => false,
 
                     UnaryKind {
-                        kind: OpUnary::Minus,
+                        kind: OpUnary::Plus | OpUnary::Minus,
                         ..
                     } => false,
 

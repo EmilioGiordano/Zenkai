@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::test::util::new_empty_model;
 
 const CELLS: &[(&str, &str)] = &[
@@ -116,14 +117,32 @@ fn typed_functions_over_a_range_spill() {
     assert!(model._get_cell("D1").dynamic_range().is_none());
 }
 
+// N and T read the first cell of a range and every element of the array a plus makes of it.
+#[test]
+fn a_plus_makes_an_array_of_a_range() {
+    check(&[
+        ("N(+B1:B3)", "{1;2;3}"),
+        ("T(+C1:C3)", "{\"box\";\"abc\";\"Xx\"}"),
+        ("T(+A1:A3)", "{\"\";\"x1\";\"\"}"),
+        ("SUM(+B1:B3)", "6"),
+        ("+B2", "2"),
+    ]);
+}
+
 #[test]
 fn isodd_and_iseven_answer_for_every_element() {
     check(&[
-        ("ISODD(B1:B3)", "{TRUE;FALSE;TRUE}"),
-        ("ISEVEN(B1:B3)", "{FALSE;TRUE;FALSE}"),
+        // A range is refused, the array a plus makes of it is not.
+        ("ISODD(B1:B3)", "#VALUE!"),
+        ("ISEVEN(B1:B3)", "#VALUE!"),
+        ("SUMPRODUCT(--ISODD(B1:B3))", "#VALUE!"),
+        ("ISODD(+B1:B3)", "{TRUE;FALSE;TRUE}"),
+        ("ISEVEN(+B1:B3)", "{FALSE;TRUE;FALSE}"),
+        ("SUMPRODUCT(--ISODD(+B1:B3))", "2"),
+        ("ISODD(B1:B3*1)", "{TRUE;FALSE;TRUE}"),
         ("ISODD({-3,2.9,\"5\"})", "{TRUE,FALSE,TRUE}"),
         (
-            "ISEVEN(A1:A8)",
+            "ISEVEN(+A1:A8)",
             "{FALSE;#VALUE!;#VALUE!;TRUE;#VALUE!;#N/A;#DIV/0!;FALSE}",
         ),
         ("ISODD(3)", "TRUE"),
@@ -259,4 +278,34 @@ fn substitute_reads_every_element() {
         ("SUBSTITUTE(\"a\",\"a\",\"b\",{0,1})", "{#VALUE!,\"b\"}"),
         ("SUBSTITUTE(\"a\",\"b\")", "#ERROR!"),
     ]);
+}
+
+// 16,384 results of 16,384 bytes, node included, fill the 256 MiB an array may hold; one more
+// is refused.
+#[test]
+fn an_array_of_results_stops_at_the_byte_cap() {
+    assert_eq!(16_384 * 16_384, MAX_TEXT_ARRAY_BYTES);
+    let length = 16_384 - BYTES_PER_ELEMENT;
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        &format!(r#"=COUNTA(SUBSTITUTE(REPT("x",{length}),"y",SEQUENCE(16384)))"#),
+    );
+    model._set(
+        "B1",
+        &format!(r#"=SUBSTITUTE(REPT("x",{length}),"y",SEQUENCE(16385))"#),
+    );
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "16384");
+    assert_eq!(model._get_text("B1"), "#VALUE!");
+}
+
+// A text read for each element is not held for each: only the results count toward the cap.
+#[test]
+fn a_long_text_read_for_every_element_does_not_count_toward_the_cap() {
+    assert!(32_000 * 16_000 > MAX_TEXT_ARRAY_BYTES);
+    let mut model = new_empty_model();
+    model._set("A1", r#"=COUNTA(EXACT(REPT("x",32000),SEQUENCE(16000)))"#);
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "16000");
 }

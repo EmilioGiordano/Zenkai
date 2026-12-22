@@ -74,6 +74,24 @@ fn formulas_that_may_spill_stay_dynamic_arrays() {
     assert_eq!(model._get_text("M3"), "x");
 }
 
+#[test]
+fn a_choice_that_may_give_a_range_spills() {
+    let mut model = new_empty_model();
+    for (cell, value) in [("A1", "7"), ("A2", "abcd"), ("A3", "9")] {
+        model._set(cell, value);
+    }
+    model._set("C1", "=ISNUMBER(IFS(TRUE,A1:A3))");
+    model._set("D1", "=LEN(SWITCH(1,1,A1:A3))");
+    model._set("E1", "=LEN(SWITCH(1,1,A2,A3))");
+    model.evaluate();
+    let column =
+        |column: &str| ["1", "2", "3"].map(|row| model._get_text(&format!("{column}{row}")));
+    assert_eq!(column("C"), ["TRUE", "FALSE", "TRUE"]);
+    assert_eq!(column("D"), ["1", "4", "1"]);
+    assert_eq!(model._get_text("E1"), "4");
+    assert!(model._get_cell("E1").dynamic_range().is_none());
+}
+
 // `$A$1:$A3` typed in row 3 is one cell as its offsets are stored, and three as it is read.
 #[test]
 fn a_range_with_one_moving_end_spills() {
@@ -102,11 +120,17 @@ fn a_function_of_a_name_of_one_cell_is_a_plain_formula() {
     model._set("C1", "=ABS(Rate)");
     model._set("D1", "=ISNUMBER(Rate)");
     model._set("E1", "=ISNUMBER(Rates)");
+    model._set("F1", "=ISNUMBER(SEARCH(Rate,A1))");
+    model._set("F2", "=ISNUMBER(SEARCH(Rate,A2))");
     model.evaluate();
     assert_eq!(model._get_text("C1"), "5");
     assert_eq!(model._get_text("D1"), "TRUE");
     assert_eq!(model._get_text("E2"), "FALSE");
     assert!(model._get_cell("C1").dynamic_range().is_none());
     assert!(model._get_cell("D1").dynamic_range().is_none());
+    for (cell, value) in [("F1", "TRUE"), ("F2", "FALSE")] {
+        assert_eq!(model._get_text(cell), value, "{cell}");
+        assert!(model._get_cell(cell).dynamic_range().is_none(), "{cell}");
+    }
     assert!(model._get_cell("E1").dynamic_range().is_some());
 }

@@ -255,3 +255,46 @@ fn parentheses_survive_the_import_and_export() {
         ("-(1+2)", "-(1+2)", "-(1+2)"),
     ]);
 }
+
+// The export drops an operator exactly where the import adds it: inside an array argument it
+// depends on what the function around it takes.
+#[test]
+fn an_array_argument_is_intersected_as_the_import_does() {
+    check(&[
+        ("N(A1:A3*1)", "N(@A1:A3*1)", "N(A1:A3*1)"),
+        ("T(A1:A3&\"\")", "T(@A1:A3&\"\")", "T(A1:A3&\"\")"),
+        ("ABS(N(A1:A3*1))", "ABS(N(@A1:A3*1))", "ABS(N(A1:A3*1))"),
+        (
+            "ABS(-A1:A3+B1:B3)",
+            "ABS(-@A1:A3+@B1:B3)",
+            "ABS(-A1:A3+B1:B3)",
+        ),
+        ("SUM(N(A1:A3*1))", "SUM(N(A1:A3*1))", "SUM(N(A1:A3*1))"),
+        (
+            "SUM(N(_xlfn.SINGLE(A1:A3)*1))",
+            "SUM(N(@A1:A3*1))",
+            "SUM(N(_xlfn.SINGLE(A1:A3)*1))",
+        ),
+        (
+            "SUMPRODUCT(ABS(_xlfn.SINGLE(A1:A3)*1))",
+            "SUMPRODUCT(ABS(@A1:A3*1))",
+            "SUMPRODUCT(ABS(_xlfn.SINGLE(A1:A3)*1))",
+        ),
+        ("SUM(ABS(A1:A3))", "SUM(ABS(@A1:A3))", "SUM(ABS(A1:A3))"),
+        (
+            "N(_xlfn.SINGLE(A1:A3))",
+            "N(@A1:A3)",
+            "N(_xlfn.SINGLE(A1:A3))",
+        ),
+    ]);
+}
+
+// The signature of LARGE has two arguments: a file with more must not stop the import.
+#[test]
+fn a_function_with_too_many_arguments_is_imported() {
+    check(&[(
+        "LARGE(A1:A3,1,B1:B3)",
+        "LARGE(A1:A3,1,B1:B3)",
+        "LARGE(A1:A3,1,B1:B3)",
+    )]);
+}
