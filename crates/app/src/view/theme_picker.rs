@@ -29,7 +29,9 @@ const ROW_PADDING_X: f32 = 8.0;
 const ROW_PADDING_Y: f32 = 6.0;
 const ROW_RADIUS: f32 = 5.0;
 const NAME_HEIGHT: f32 = 18.0;
-const TWO_LINE_HEIGHT: f32 = 16.0;
+const DETAIL_HEIGHT: f32 = 16.0;
+// The two lines of the system row are 2 px taller than its content and share the overflow.
+const TWO_LINE_HEIGHT: f32 = 32.0;
 const SWATCH_WIDTH: f32 = 34.0;
 const SWATCH_HEIGHT: f32 = 20.0;
 const SWATCH_ACCENT_WIDTH: f32 = 10.0;
@@ -340,9 +342,9 @@ impl RowContent {
 
     fn render(&self) -> impl IntoElement + use<> {
         let calm = self.calm;
-        let (height, name_height) = match self.detail {
-            Some(_) => (2.0 * TWO_LINE_HEIGHT, TWO_LINE_HEIGHT),
-            None => (NAME_HEIGHT, NAME_HEIGHT),
+        let height = match self.detail {
+            Some(_) => TWO_LINE_HEIGHT,
+            None => NAME_HEIGHT,
         };
         let detail_color = if self.highlighted {
             calm.ink
@@ -374,9 +376,9 @@ impl RowContent {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(line(self.name, name_height))
+                    .child(line(self.name, NAME_HEIGHT))
                     .children(self.detail.clone().map(|detail| {
-                        line(detail, TWO_LINE_HEIGHT)
+                        line(detail, DETAIL_HEIGHT)
                             .text_xs()
                             .text_color(detail_color)
                     })),
