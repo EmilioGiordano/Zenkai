@@ -128,6 +128,15 @@ impl PendingRecalculation {
                         );
                     }
                 }
+                Diff::SetFormulas { sheet, changes } => {
+                    if let Some(cells) = self.cells_mut() {
+                        cells.extend(
+                            changes
+                                .iter()
+                                .map(|change| (*sheet, change.row, change.column)),
+                        );
+                    }
+                }
                 Diff::FillFormula {
                     sheet,
                     row,

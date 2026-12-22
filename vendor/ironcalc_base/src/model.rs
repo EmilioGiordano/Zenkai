@@ -3129,7 +3129,7 @@ impl<'a> Model<'a> {
         self.push_shared_formula(sheet, formula.to_string(), parsed_formula, static_result)
     }
 
-    fn push_shared_formula(
+    pub(crate) fn push_shared_formula(
         &mut self,
         sheet: u32,
         s: String,

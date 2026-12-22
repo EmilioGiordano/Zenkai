@@ -536,27 +536,11 @@ impl<'a> UserModel<'a> {
                 width: source_last_column - source_first_column + 1,
                 height: source_last_row - source_first_row + 1,
             };
-            let ext_updates = self.model.get_external_formula_updates_for_cut(
-                &ext_area,
-                selected_row,
-                selected_column,
-            )?;
-            for (ext_sheet, ext_row, ext_col, new_formula) in ext_updates {
-                let old_cell = self
-                    .model
-                    .workbook
-                    .worksheet(ext_sheet)?
-                    .cell(ext_row, ext_col)
-                    .cloned();
+            let moved =
                 self.model
-                    .set_user_input(ext_sheet, ext_row, ext_col, new_formula.clone())?;
-                diff_list.push(Diff::SetCellValue {
-                    sheet: ext_sheet,
-                    row: ext_row,
-                    column: ext_col,
-                    new_value: new_formula,
-                    old_value: Box::new(old_cell),
-                });
+                    .move_formulas_reading_cut(&ext_area, selected_row, selected_column)?;
+            for (sheet, changes) in moved {
+                diff_list.push(Diff::SetFormulas { sheet, changes });
             }
             // Update defined names whose references land inside the moved area.
             let dn_updates = self.model.get_defined_name_updates_for_cut(
