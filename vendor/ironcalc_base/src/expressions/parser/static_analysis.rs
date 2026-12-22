@@ -98,11 +98,10 @@ impl Context {
     fn of_argument(self, kind: &Function, index: usize, signature: Option<&Signature>) -> Self {
         match (self, signature) {
             _ if is_array_argument(kind, index) => Context::Array,
-            // Deliberate Excel quirk: these take one cell of a range even inside SUMPRODUCT, except
-            // for the value IF and CHOOSE pick, which is a reference there.
-            _ if matches!(kind, Function::Iferror | Function::Ifna) => Context::Value,
-            _ if matches!(kind, Function::If | Function::Choose) => match self {
-                _ if index == 0 => Context::Value,
+            // Deliberate Excel quirk: these take one cell of a range to decide even inside
+            // SUMPRODUCT, and what they give is a reference there.
+            _ if gives_an_argument(kind) => match self {
+                _ if is_deciding_argument(kind, index) => Context::Value,
                 Context::Array => Context::ArrayReference,
                 context => context,
             },
@@ -1239,6 +1238,18 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         Function::Prob | Function::TTestCompat | Function::TTest => index < 2,
         _ => false,
     }
+}
+
+fn gives_an_argument(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::If | Function::Choose | Function::Iferror | Function::Ifna
+    )
+}
+
+// Whether a function that gives one of its arguments reads this one to choose.
+fn is_deciding_argument(kind: &Function, index: usize) -> bool {
+    gives_an_argument(kind) && index == 0
 }
 
 /// Whether the argument at `index` is of class "reference" in the token classes of the Excel file

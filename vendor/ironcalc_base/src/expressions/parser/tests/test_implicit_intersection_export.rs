@@ -618,3 +618,17 @@ fn frequency_and_the_newer_statistical_names_take_whole_arrays() {
         ),
     ]);
 }
+
+#[test]
+fn iferror_and_ifna_give_a_whole_range_instead_of_an_error() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(IFERROR(A1:A3,B1:B3))",
+            "SUMPRODUCT(IFERROR(@A1:A3,B1:B3))",
+        ),
+        (
+            "SUMPRODUCT(IFERROR(1/0,ABS(A1:A3)))",
+            "SUMPRODUCT(IFERROR(1/0,ABS(@A1:A3)))",
+        ),
+    ]);
+}
