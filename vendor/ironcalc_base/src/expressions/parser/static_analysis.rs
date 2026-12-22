@@ -80,6 +80,9 @@ enum Context {
     Vector,
     /// An array argument, see [`is_array_argument`]: everything is read whole.
     Array,
+    /// A part of an array argument that is computed on: SUM and the functions like it take a
+    /// reference again there, though `SUMPRODUCT(MAX((A1:A3=1)*B1:B3))` reads everything whole.
+    ArrayOperand,
 }
 
 impl Context {
@@ -99,10 +102,13 @@ impl Context {
             _ if matches!(kind, Function::Iferror | Function::Ifna) => Context::Value,
             _ if matches!(kind, Function::If | Function::Choose) => match self {
                 _ if index == 0 => Context::Value,
-                Context::Array => Context::Reference,
+                Context::Array | Context::ArrayOperand => Context::Reference,
                 context => context,
             },
+            (Context::Array, Some(Signature::Scalar)) => Context::ArrayOperand,
             (Context::Array, _) => Context::Array,
+            (Context::ArrayOperand, _) if is_reference_argument(kind, index) => Context::Reference,
+            (Context::ArrayOperand, _) => Context::ArrayOperand,
             (_, Some(Signature::Scalar)) => Context::Value,
             _ if is_reference_argument(kind, index) => Context::Reference,
             _ => Context::Vector,
@@ -112,6 +118,7 @@ impl Context {
     fn of_operand(self) -> Self {
         match self {
             Context::Reference => Context::Value,
+            Context::Array => Context::ArrayOperand,
             context => context,
         }
     }
@@ -303,7 +310,7 @@ fn remove_redundant(node: &mut Node, context: Context) {
             }
             // Meaningful operator: keep it, but still clean any nested ones.
             let kept = match context {
-                Context::Array => Context::Array,
+                Context::Array | Context::ArrayOperand => context,
                 _ => Context::Vector,
             };
             remove_redundant(child, kept);

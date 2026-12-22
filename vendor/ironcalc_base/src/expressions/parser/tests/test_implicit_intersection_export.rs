@@ -265,7 +265,9 @@ fn array_arguments_are_never_intersected() {
         "SUMPRODUCT(1*ISNUMBER(A1:A3))",
         "SUMPRODUCT((YEAR(A1:A3)=2026)*(B1:B3))",
         "SUMPRODUCT(-(ABS((A1:A3))),SQRT(ABS(B1:B3)))",
-        "SUMPRODUCT(B1:B3*SUM(ABS(A1:A3)))",
+        "SUMPRODUCT(MAX((A1:A3=1)*B1:B3))",
+        "SUMPRODUCT(1/COUNTIF(A1:A3,A1:A3))",
+        "SUMPRODUCT((A1:A3=MAX(A1:A3))*B1:B3)",
         "SUMPRODUCT(ABS(A:A))",
         "SUM(SUMPRODUCT(ABS(A1:A3)),1)",
         "MDETERM(ABS(A1:B2))",
@@ -487,4 +489,12 @@ fn iferror_and_ifna_take_one_cell_inside_an_array_argument() {
         ),
         ("SUMPRODUCT(IFNA(A1:A3,0))", "SUMPRODUCT(IFNA(@A1:A3,0))"),
     ]);
+}
+
+#[test]
+fn a_reference_argument_computed_on_inside_an_array_argument_takes_one_cell() {
+    check_shown_by_excel(&[(
+        "SUMPRODUCT(B1:B3*SUM(ABS(A1:A3)))",
+        "SUMPRODUCT(B1:B3*SUM(ABS(@A1:A3)))",
+    )]);
 }
