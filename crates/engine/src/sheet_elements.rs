@@ -569,6 +569,27 @@ impl Elements {
         }
     }
 
+    // What a copy of the sheet starts with, where `edit` renames the sheet to the copy: a
+    // reference to the sheet itself reads the copy. `left` is as in `sheet_changed`.
+    pub(crate) fn copied(&self, edit: SheetEdit<'_>, left: usize) -> Elements {
+        let mut copy = Elements {
+            standalone: self.standalone.clone(),
+            validations_lost: self.validations_lost,
+            ..Elements::default()
+        };
+        copy.standalone.retain(|e| e.name == VALIDATIONS);
+        match left.checked_sub(copy.bytes()) {
+            Some(left) => {
+                copy.sheet_changed(edit, left);
+            }
+            None => {
+                tracing::warn!("validations too large for a second sheet are not copied");
+                copy.keep_standalone(|_| false);
+            }
+        }
+        copy
+    }
+
     // Only for a sheet that has validations: `None` stands for lost ones.
     pub(crate) fn exchange_validations(&mut self, held: Option<Element>) -> Option<Element> {
         self.validations_lost = held.is_none();

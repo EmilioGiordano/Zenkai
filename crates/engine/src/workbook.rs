@@ -3915,7 +3915,21 @@ impl Engine for Workbook {
     // The copy lands right after the source, with formulas that pointed at the source
     // now pointing at the copy, as in Excel.
     fn duplicate_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+        let source = self.sheet_key(sheet).zip(self.sheet_name(sheet));
+        let before = self.sheet_states();
+        let depth = self.model.undo_depth();
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
+        let copy = self
+            .sheet_states()
+            .into_iter()
+            .find(|now| before.iter().all(|sheet| sheet.id != now.id));
+        if let (Some((source, old)), Some(copy)) = (source, copy) {
+            let edit = SheetEdit::Renamed {
+                old: &old,
+                new: &copy.name,
+            };
+            self.carried.sheet_copied(source, copy.id, edit, depth);
+        }
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.sync_parser_tables(DroppedTables::Unresolved);

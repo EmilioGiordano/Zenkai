@@ -447,11 +447,12 @@ fn properties_with_tab_color(properties: &str, color: &Color) -> String {
 
 // A deleted sheet's settings, set aside because IronCalc gives its id to the next sheet
 // added. `from` is the model's undo depth before the delete, so undoing down to it brings
-// them back; each undo or redo exchanges `held` with what the id holds then.
+// them back; each undo or redo exchanges `held` with what the id holds then. A copy of a
+// sheet is undone and redone in the same way, and is no `deletion`.
 #[derive(Clone, Debug)]
 struct DeletedSheet {
     id: u32,
-    deletion: u64,
+    deletion: Option<u64>,
     from: usize,
     held: Option<SheetSettings>,
 }
@@ -892,11 +893,15 @@ impl Carried {
         self.validations.redo_emptied();
     }
 
+    fn element_bytes_left(&self) -> usize {
+        let held: usize = self.sheets.values().map(|held| held.elements.bytes()).sum();
+        MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held)
+    }
+
     // The step after `model_depth` renamed or deleted a sheet, which the validations of the
     // sheets that are left follow.
     pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, model_depth: usize) {
-        let held: usize = self.sheets.values().map(|held| held.elements.bytes()).sum();
-        let mut left = MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held);
+        let mut left = self.element_bytes_left();
         let mut ids: Vec<u32> = self.sheets.keys().copied().collect();
         ids.sort_unstable();
         let mut sheets = Vec::new();
@@ -941,13 +946,41 @@ impl Carried {
         }
     }
 
+    // The step after `model_depth` added the sheet `id` as a copy of `source`, which `edit`
+    // renames to it. The elements a save writes only into the file they were read from stay
+    // with the source, and so do the ignored errors.
+    pub(crate) fn sheet_copied(
+        &mut self,
+        source: u32,
+        id: u32,
+        edit: SheetEdit<'_>,
+        model_depth: usize,
+    ) {
+        self.undeleted.clear();
+        let left = self.element_bytes_left();
+        let copy = self.sheets.get(&source).map(|settings| SheetSettings {
+            elements: settings.elements.copied(edit, left),
+            ..settings.clone()
+        });
+        let held = match copy {
+            Some(copy) => self.sheets.insert(id, copy),
+            None => self.sheets.remove(&id),
+        };
+        self.deleted.push(DeletedSheet {
+            id,
+            deletion: None,
+            from: model_depth,
+            held,
+        });
+    }
+
     // The step after `model_depth` deleted the sheet `id`.
     pub(crate) fn sheet_deleted(&mut self, id: u32, model_depth: usize) {
         self.undeleted.clear();
         self.deletions += 1;
         self.deleted.push(DeletedSheet {
             id,
-            deletion: self.deletions,
+            deletion: Some(self.deletions),
             from: model_depth,
             held: self.sheets.remove(&id),
         });
@@ -958,13 +991,14 @@ impl Carried {
     pub(crate) fn deleted_since(&self, id: u32, deletion: u64) -> bool {
         self.deleted
             .iter()
-            .any(|sheet| sheet.id == id && sheet.deletion > deletion)
+            .any(|sheet| sheet.id == id && sheet.deletion > Some(deletion))
     }
 
     // Tells apart the workbooks before and after a sheet is deleted, also once another one
     // took its name, its place and its identity. Undoing the deletion gives the number back.
     pub(crate) fn deletion(&self) -> u64 {
-        self.deleted.last().map_or(0, |sheet| sheet.deletion)
+        let last = self.deleted.iter().rev().find_map(|sheet| sheet.deletion);
+        last.unwrap_or(0)
     }
 
     // The model replayed a step, or failed to, and is now at `model_depth`. A failed
@@ -1518,6 +1552,55 @@ mod tests {
             width(Some(r#" baseColWidth="10" defaultColWidth="12.5""#)),
             "12.5"
         );
+    }
+
+    fn validated(padding: usize) -> SheetSettings {
+        let rule = format!(
+            r#"<dataValidation prompt="{}" sqref="A1"><formula1>A!A1</formula1></dataValidation>"#,
+            "x".repeat(padding)
+        );
+        let part = sheet(&format!(
+            r#"<sheetData/><dataValidations count="1">{rule}</dataValidations>"#
+        ));
+        read(&part, &mut ElementBudget::workbook())
+    }
+
+    #[test]
+    fn a_rename_past_the_cap_of_a_sheet_is_told_and_undone() {
+        let frame = validated(0).elements.bytes();
+        let full = validated(crate::sheet_elements::MAX_ELEMENT_BYTES - frame);
+        let mut carried = Carried::new(HashMap::from([(1, full.clone()), (2, validated(0))]));
+        let edit = SheetEdit::Renamed {
+            old: "A",
+            new: "Longer",
+        };
+        carried.sheet_changed(edit, 0);
+        assert!(carried.validations_lost(1) && !carried.validations_lost(2));
+        assert!(carried.kinds_written_whole(1).is_empty());
+        assert_eq!(carried.kinds_written_whole(2).len(), 1);
+        carried.sheet_changes_replayed(HistoryStep::Undo, 0, true);
+        assert_eq!(carried.get(1), Some(&full));
+        carried.sheet_changes_replayed(HistoryStep::Redo, 1, true);
+        assert!(carried.validations_lost(1) && !carried.validations_lost(2));
+    }
+
+    #[test]
+    fn a_copy_past_the_cap_of_the_workbook_is_told_and_undone() {
+        let frame = validated(0).elements.bytes();
+        let full = validated(crate::sheet_elements::MAX_ELEMENT_BYTES - frame);
+        let sheets = (1..=4).map(|id| (id, full.clone()));
+        let mut carried = Carried::new(sheets.collect());
+        let edit = SheetEdit::Renamed {
+            old: "Data",
+            new: "Data (1)",
+        };
+        carried.sheet_copied(1, 5, edit, 0);
+        assert!(carried.validations_lost(5) && !carried.validations_lost(1));
+        assert_eq!(carried.deletion(), 0);
+        carried.deletes_replayed(HistoryStep::Undo, 0, true);
+        assert_eq!(carried.get(5), None);
+        carried.deletes_replayed(HistoryStep::Redo, 1, true);
+        assert!(carried.validations_lost(5));
     }
 
     #[test]
