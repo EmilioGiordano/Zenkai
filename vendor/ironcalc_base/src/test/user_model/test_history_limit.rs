@@ -92,6 +92,19 @@ fn the_next_edit_or_group_frees_the_dropped_steps() {
 }
 
 #[test]
+fn freed_steps_do_not_come_back() {
+    let mut model = typed(&["1", "2"]);
+    model.limit_history(model.history_bytes());
+    model.set_user_input(0, 1, 1, "3").unwrap();
+    model.free_dropped_steps();
+    assert_eq!((model.dropped_steps(), model.forgotten_steps()), (1, 1));
+    model.undo().unwrap();
+    model.clear_redo();
+    model.restore_dropped_steps();
+    assert_eq!((model.dropped_steps(), model.undo_depth()), (1, 2));
+}
+
+#[test]
 fn bytes_kept_beside_a_step_count_and_follow_it() {
     let mut model = typed(&["1", "2"]);
     let bytes = model.history_bytes();
@@ -104,6 +117,7 @@ fn bytes_kept_beside_a_step_count_and_follow_it() {
     model.weigh_redo_step(100);
     assert_eq!(model.history_bytes(), bytes + 100);
     model.redo().unwrap();
+    assert_eq!(model.history_bytes(), bytes + 100);
 
     let dump = model.to_bytes_with_history().unwrap();
     let mut woken = UserModel::from_bytes_with_history(&dump, "en").unwrap();
@@ -111,14 +125,27 @@ fn bytes_kept_beside_a_step_count_and_follow_it() {
     let counted = woken.history_bytes();
     woken.weigh_undo_step(0);
     assert_eq!(woken.history_bytes(), counted - 100);
+}
 
-    model.limit_history(bytes + 100);
-    assert_eq!(model.dropped_steps(), 0);
-    model.weigh_undo_step(101);
-    assert_eq!(model.dropped_steps(), 1);
+#[test]
+fn bytes_beside_the_step_just_made_drop_older_ones_and_beside_a_replayed_one_do_not() {
+    let mut model = typed(&["1", "2", "3"]);
+    let bytes = model.history_bytes();
+    model.limit_history(bytes);
     model.undo().unwrap();
-    model.clear_redo();
-    assert_eq!(model.history_bytes(), 0);
+    model.weigh_redo_step(10_000);
+    model.redo().unwrap();
+    model.weigh_undo_step(20_000);
+    assert_eq!(model.history_bytes(), bytes + 20_000);
+    assert_eq!(model.dropped_steps(), 0);
+    // The next edit drops what the undo and the redo left past the limit.
+    model.set_user_input(0, 1, 1, "4").unwrap();
+    assert_eq!(model.dropped_steps(), 3);
+
+    let mut model = typed(&["1", "2", "3"]);
+    model.limit_history(bytes);
+    model.weigh_undo_step(1);
+    assert_eq!(model.dropped_steps(), 1);
 }
 
 #[test]
@@ -175,13 +202,13 @@ fn the_formulas_undo_keeps_of_a_removed_sheet_count() {
     let before = model.history_bytes();
     model.limit_history(before);
     model.undo().unwrap();
-    assert!(model.history_bytes() > before - 50);
-    // One of the two typed steps made room for them.
-    assert_eq!(model.dropped_steps(), 1);
-    model.undo().unwrap();
-    assert_eq!(a1(&model), "1");
-    assert!(!model.can_undo());
-    for _ in 0..52 {
+    assert!(model.history_bytes() > before);
+    assert_eq!(model.dropped_steps(), 0, "an undo drops nothing");
+    for left in ["1", ""] {
+        model.undo().unwrap();
+        assert_eq!(a1(&model), left);
+    }
+    for _ in 0..53 {
         model.redo().unwrap();
     }
     assert_eq!(
