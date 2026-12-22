@@ -42,6 +42,9 @@ const EXCEL_VALUES: &[(&str, &str)] = &[
     ("=COLUMNS(IF({TRUE;FALSE},1,2))", "1"),
     ("=COLUMNS((C1:C4))", "1"),
     ("=COLUMNS(C1:C4&\"\")", "1"),
+    ("=ROWS(-C1:C4)", "4"),
+    ("=ROWS(C1:INDEX(C:C,4))", "4"),
+    ("=ROWS(INDEX(F1:F2,1))", "1"),
 ];
 
 #[test]

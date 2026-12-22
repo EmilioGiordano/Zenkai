@@ -142,6 +142,20 @@ fn formula() -> impl Strategy<Value = String> {
         2 => one_cell_reference(),
         2 => array_dimensions(),
         2 => rounded(),
+        2 => range_operands(),
+    ]
+}
+
+// Ranges that end where INDEX or a name points, and signs over whole ranges.
+fn range_operands() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (cell(), cell()).prop_map(|(a, b)| format!(
+            "=SUM({}:INDEX($A$1:$D$6,MAX(1,MIN(6,{b})),2))",
+            a.trim_start_matches("Sheet2!")
+        )),
+        range().prop_map(|r| format!("=SUM(-{r})")),
+        range().prop_map(|r| format!("=SUM({r}%)")),
+        range().prop_map(|r| format!("=ROWS(-{r})+COLUMNS(INDEX({r},1,1))+ROWS(total)")),
     ]
 }
 

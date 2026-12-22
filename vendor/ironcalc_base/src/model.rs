@@ -407,44 +407,6 @@ impl<'a> Model<'a> {
         }
     }
 
-    fn get_range(&mut self, left: &Node, right: &Node, cell: CellReferenceIndex) -> CalcResult {
-        let left_result = self.evaluate_node_with_reference(left, cell);
-        let right_result = self.evaluate_node_with_reference(right, cell);
-        match (left_result, right_result) {
-            (
-                CalcResult::Range {
-                    left: left1,
-                    right: right1,
-                },
-                CalcResult::Range {
-                    left: left2,
-                    right: right2,
-                },
-            ) => {
-                if left1.row == right1.row
-                    && left1.column == right1.column
-                    && left2.row == right2.row
-                    && left2.column == right2.column
-                {
-                    return CalcResult::Range {
-                        left: left1,
-                        right: right2,
-                    };
-                }
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid range".to_string(),
-                }
-            }
-            _ => CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Invalid range".to_string(),
-            },
-        }
-    }
-
     pub(crate) fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
         if let Some(stripped) = value.strip_prefix('=') {
             if stripped.is_empty() {
@@ -668,7 +630,7 @@ impl<'a> Model<'a> {
             WrongReferenceKind { .. } => {
                 CalcResult::new_error(Error::REF, cell, "Wrong reference".to_string())
             }
-            OpRangeKind { left, right } => self.get_range(left, right, cell),
+            OpRangeKind { left, right } => self.range_between(left, right, cell),
             WrongRangeKind { .. } => {
                 CalcResult::new_error(Error::REF, cell, "Wrong range".to_string())
             }

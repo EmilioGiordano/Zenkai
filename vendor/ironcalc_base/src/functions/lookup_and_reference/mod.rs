@@ -3,6 +3,7 @@ use crate::cast::{calc_result_to_array_node, NumberOrArray};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
+use crate::functions::Function;
 use crate::implicit_intersection::implicit_intersection;
 use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
@@ -757,10 +758,16 @@ impl<'a> Model<'a> {
         node: &Node,
         cell: CellReferenceIndex,
     ) -> Result<(usize, usize), CalcResult> {
-        if let Node::ReferenceKind { .. } = node.without_parentheses() {
-            return Ok((1, 1));
-        }
-        match self.evaluate_node_in_context(node, cell) {
+        let measured = match node.without_parentheses() {
+            Node::ReferenceKind { .. } => return Ok((1, 1)),
+            Node::DefinedNameKind(_)
+            | Node::FunctionKind {
+                kind: Function::Index,
+                ..
+            } => self.evaluate_reference_operand(node, cell),
+            _ => self.evaluate_node_in_context(node, cell),
+        };
+        match measured {
             CalcResult::Range { left, right } => Ok((
                 right.row.abs_diff(left.row) as usize + 1,
                 right.column.abs_diff(left.column) as usize + 1,
