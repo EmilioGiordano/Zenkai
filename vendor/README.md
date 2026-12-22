@@ -753,6 +753,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   deletion read from bytes, and over a row repeated 20,000 times),
   `src/test/user_model/test_line_entries.rs`.
 
+- Undoing the deletion of a sheet puts back the whole `Worksheet` the step kept
+  (`Model::insert_worksheet` in `src/new_empty.rs`, `src/user_model/undo_redo.rs`) instead of
+  copying its fields one by one into a new sheet, which lost the conditional formats, the
+  comments, the views, the dimension and the rows without cells. A sheet whose name a new one
+  could not take, such as one over 31 characters read from a file, comes back too. Sorting its
+  row entries needs the sorted row entries patch above; the rest stands on its own. Tests:
+  `undoing_a_sheet_deletion_gives_back_the_whole_sheet` and
+  `undoing_the_deletion_of_a_sheet_with_a_long_name_gives_it_back` in
+  `src/test/user_model/test_sheets_undo_redo.rs`.
 - The number format lexer reads a locale-only section such as `[$-409]` as no token, so a format like `[$-409]d-mmm-yy` is a date format instead of an error (`src/formatter/lexer.rs`). Stands on its own. Tests: `src/formatter/test/test_special_dollar.rs`.
 - `to_excel_precision` and `to_precision` return a number whose shortest decimal already has
   at most the requested digits (up to 15) without formatting and parsing it, which every
