@@ -1684,7 +1684,7 @@ pub(crate) fn gives_an_argument(kind: &Function) -> bool {
 }
 
 // Whether a function that gives one of its arguments reads this one to choose.
-fn is_deciding_argument(kind: &Function, index: usize, arg_count: usize) -> bool {
+pub(crate) fn is_deciding_argument(kind: &Function, index: usize, arg_count: usize) -> bool {
     match kind {
         Function::Ifs => index.is_multiple_of(2),
         // A last argument without a pair is what SWITCH gives when nothing matches.

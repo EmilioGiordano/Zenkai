@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
-    expressions::parser::Node,
+    expressions::parser::{static_analysis::is_deciding_argument, Node},
     functions::Function,
 };
 
@@ -82,23 +82,51 @@ impl References {
     // one cell is a range that widens as the others do. INDEX may give the last cell of its
     // range, which leaves the shape of the criteria range to read past it.
     fn visit_sum_range(&mut self, node: &Node, shape: (i32, i32), cell: CellKey) {
-        let first = self.found.len();
         match node.without_parentheses() {
-            node @ (Node::ReferenceKind { .. } | Node::RangeKind { .. }) => {
-                self.visit(node, cell);
-                as_ranges(&mut self.found[first..], (0, 0));
-            }
             Node::FunctionKind {
                 kind: Function::Index,
                 args,
             } if !args.is_empty() => {
-                self.visit(&args[0], cell);
-                as_ranges(&mut self.found[first..], shape);
+                self.visit_first_cells(&args[0], shape, cell);
                 self.visit_all(&args[1..], cell);
             }
-            // Only the evaluation tells the first cell of anything else.
-            node => {
-                self.visit(node, cell);
+            Node::FunctionKind {
+                kind: Function::Xlookup,
+                args,
+            } if args.len() >= 3 => {
+                self.visit_all(&args[..2], cell);
+                self.visit_first_cells(&args[2], shape, cell);
+                if let Some(not_found) = args.get(3) {
+                    self.visit_sum_range(not_found, shape, cell);
+                    self.visit_all(&args[4..], cell);
+                }
+            }
+            Node::FunctionKind { kind, args } if picks_a_reference(kind) => {
+                for (index, arg) in args.iter().enumerate() {
+                    if is_deciding_argument(kind, index, args.len()) {
+                        self.visit(arg, cell);
+                    } else {
+                        self.visit_sum_range(arg, shape, cell);
+                    }
+                }
+            }
+            Node::ImplicitIntersection { child, .. } => self.visit_first_cells(child, shape, cell),
+            // The first cell of it is the first of what is read.
+            node => self.visit_first_cells(node, (0, 0), cell),
+        }
+    }
+
+    // What SUMIF may read when the first cell it adds is any of these.
+    fn visit_first_cells(&mut self, node: &Node, shape: (i32, i32), cell: CellKey) {
+        let first = self.found.len();
+        self.visit(node, cell);
+        match node.without_parentheses() {
+            Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
+                as_ranges(&mut self.found[first..], shape);
+            }
+            Node::NumberKind(_) | Node::StringKind(_) | Node::EmptyArgKind => {}
+            // A LET variable, `A1#` or anything else, which only the evaluation tells.
+            _ => {
                 self.volatile = true;
                 self.reads_at_run_time = true;
             }
@@ -171,6 +199,10 @@ impl References {
                 match (kind, args.as_slice()) {
                     (Function::Sumif | Function::Averageif, [range, criterion, sum_range]) => {
                         self.visit(range, cell);
+                        if !tells_its_shape(range) {
+                            self.volatile = true;
+                            self.reads_at_run_time = true;
+                        }
                         let shape = largest_shape(&self.found[first..]);
                         self.visit(criterion, cell);
                         self.visit_sum_range(sum_range, shape, cell);
@@ -253,6 +285,34 @@ fn reads_ranges_in_sum_range_shape(kind: &Function) -> bool {
             | Function::Minifs
             | Function::Maxifs
     )
+}
+
+fn picks_a_reference(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::If | Function::Ifs | Function::Switch | Function::Choose
+    )
+}
+
+// Whether what the node gives is no larger than the largest range written in it.
+fn tells_its_shape(node: &Node) -> bool {
+    match node.without_parentheses() {
+        Node::ReferenceKind { .. }
+        | Node::RangeKind { .. }
+        | Node::ImplicitIntersection { .. }
+        | Node::NumberKind(_)
+        | Node::StringKind(_)
+        | Node::EmptyArgKind => true,
+        Node::FunctionKind { kind, args } => match kind {
+            Function::Index => args.first().is_some_and(tells_its_shape),
+            Function::Xlookup => args.iter().skip(2).take(2).all(tells_its_shape),
+            kind if picks_a_reference(kind) => args.iter().enumerate().all(|(index, arg)| {
+                is_deciding_argument(kind, index, args.len()) || tells_its_shape(arg)
+            }),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 // Every reference as a range, `rows` and `columns` larger.
