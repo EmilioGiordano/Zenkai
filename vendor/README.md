@@ -1513,6 +1513,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   not 229; a whole number is returned as it is (`src/functions/math_and_trigonometry/mathematical.rs`).
   Needs the ROUND patch above. Test: `int_gives_the_values_excel_computes` in
   `src/test/test_rounding_excel.rs`.
+- A sheet name goes without quotes only when the lexer can read it that way, so `'R&D'!A1` and
+  `'100%'!A1` keep theirs (`src/expressions/utils/mod.rs`). Stands on its own. Test:
+  `test_quote_name` in the same file.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:

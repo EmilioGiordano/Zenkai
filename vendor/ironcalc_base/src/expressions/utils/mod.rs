@@ -257,27 +257,41 @@ pub fn is_valid_identifier(name: &str) -> bool {
     is_valid_a1_identifier(name)
 }
 
+// Without quotes the lexer reads letters, digits, `_` and `.` after a letter or `_`, so any
+// other name needs them. Excel writes a sheet of another workbook as `[1]Sheet1`, by its number.
 fn name_needs_quoting(name: &str) -> bool {
-    let chars = name.chars();
-    // it contains any of these characters: ()'$,;-+{} or space
-    for (i, char) in chars.enumerate() {
-        if [' ', '(', ')', '\'', '$', ',', ';', '-', '+', '{', '}'].contains(&char) {
-            return true;
-        }
-        // if it starts with a number
-        if i == 0 && char.is_ascii_digit() {
-            return true;
-        }
-    }
-    if parse_reference_a1(name).is_some() {
-        // cell reference in A1 notation, e.g. B1048576 is quoted, B1048577 is not
+    let sheet = name
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .filter(|(book, _)| !book.is_empty() && book.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(name, |(_, sheet)| sheet);
+    let starts_as_word = sheet
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_alphabetic() || c == '_');
+    let is_word = sheet
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'));
+    if !starts_as_word || !is_word {
         return true;
     }
-    if parse_reference_r1c1(name).is_some() {
-        // cell reference in R1C1 notation, e.g. RC, RC2, R5C, R-4C, RC-8, R, C
-        return true;
-    }
-    false
+    // Excel also quotes what reads as a cell, such as B1048576 but not B1048577, or as a
+    // boolean, whatever its case.
+    let upper = sheet.to_uppercase();
+    parse_reference_a1(&upper).is_some()
+        || reads_as_r1c1(&upper)
+        || matches!(upper.as_str(), "TRUE" | "FALSE")
+}
+
+// `R1C1`, and also a part of it, as `R`, `C5` or `RC`.
+fn reads_as_r1c1(name: &str) -> bool {
+    let without = |text: &'_ str, axis: char| match text.strip_prefix(axis) {
+        Some(rest) => rest
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .to_string(),
+        None => text.to_string(),
+    };
+    !name.is_empty() && without(&without(name, 'R'), 'C').is_empty()
 }
 
 /// Quotes a string sheet name if it needs to
@@ -306,11 +320,28 @@ mod tests {
         assert_eq!(quote_name("Data,2024"), "'Data,2024'");
         assert_eq!(quote_name("Data;2024"), "'Data;2024'");
         assert_eq!(quote_name("Data{2024}"), "'Data{2024}'");
+        for sign in "&%#@=<>|~^!\"`€".chars() {
+            let name = format!("R{sign}D");
+            assert_eq!(quote_name(&name), format!("'{name}'"));
+        }
+        assert_eq!(quote_name("_Año.2024"), "_Año.2024");
+        assert_eq!(quote_name("[1]Sheet1"), "[1]Sheet1");
+        assert_eq!(quote_name("[1]R&D"), "'[1]R&D'");
+        for book in ["My Book.xlsx", "Sales-2024.xlsx", "Book1"] {
+            let name = format!("[{book}]Sheet1");
+            assert_eq!(quote_name(&name), format!("'{name}'"));
+        }
 
         assert_eq!(quote_name("2024"), "'2024'");
         assert_eq!(quote_name("1Data"), "'1Data'");
         assert_eq!(quote_name("A1"), "'A1'");
         assert_eq!(quote_name("R1C1"), "'R1C1'");
+        for name in ["a1", "r1c1", "R", "c", "RC", "R5", "C12", "true", "FALSE"] {
+            assert_eq!(quote_name(name), format!("'{name}'"));
+        }
+        for name in ["Rows", "Costs", "RC_1", "R1C1D", "Crc", "Truest"] {
+            assert_eq!(quote_name(name), name);
+        }
         assert_eq!(quote_name("MySheet"), "MySheet");
 
         assert_eq!(quote_name("B1048576"), "'B1048576'");
