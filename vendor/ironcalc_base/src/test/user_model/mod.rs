@@ -58,5 +58,6 @@ mod test_undo_redo;
 mod test_user_input_dates_quote;
 mod test_view;
 mod test_window_size;
+mod test_whole_column_formats;
 mod themes;
 mod util;
