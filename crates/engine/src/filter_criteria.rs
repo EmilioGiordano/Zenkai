@@ -28,7 +28,7 @@ const MEMO_LIMITS: MemoLimits = MemoLimits {
     numbers: MAX_KEPT_NUMBERS,
 };
 
-fn has_style(model: &Model, style: i32) -> bool {
+pub(crate) fn has_style(model: &Model, style: i32) -> bool {
     usize::try_from(style).is_ok_and(|style| style < model.workbook.styles.cell_xfs.len())
 }
 

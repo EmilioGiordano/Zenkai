@@ -16,9 +16,8 @@ use zenkai_types::{
 };
 
 use crate::error::EngineError;
-use crate::filter_criteria::{CriteriaRead, RowCriteria};
+use crate::filter_criteria::{CriteriaRead, RowCriteria, has_style, shown_text};
 use crate::row_split::over_listed_rows;
-use crate::shown_cells::UNREADABLE_CELL;
 use crate::workbook::{Workbook, col_i32, row_i32};
 
 fn rejected(message: &str) -> EngineError {
@@ -102,34 +101,25 @@ struct Shown {
 }
 
 // Read as the grid reads a cell, so the list shows what the cells show.
-fn shown(model: &Model, sheet: SheetId, row: i32, column: i32) -> Shown {
-    let readable = match model.get_formatted_cell_value(sheet.0, row, column) {
-        Ok(text) => Some(text),
-        Err(error) => {
-            tracing::warn!(%error, row, column, "could not read cell");
-            None
+fn shown(model: &Model, sheet: SheetId, row: i32, column: i32, cell: &Cell) -> Shown {
+    let readable = has_style(model, cell.get_style());
+    let text = shown_text(model, cell, row, column);
+    let (rank, number) = if !readable || matches!(cell.get_type(), CellType::ErrorValue) {
+        (3, 0.0)
+    } else if matches!(cell, Cell::SharedString { .. }) {
+        (1, 0.0)
+    } else {
+        match model.get_cell_value_by_index(sheet.0, row, column) {
+            Ok(CellValue::Number(number)) => (0, number),
+            Ok(CellValue::Boolean(value)) => (2, f64::from(u8::from(value))),
+            _ => (1, 0.0),
         }
     };
-    let is_error = readable.is_none()
-        || model
-            .workbook
-            .worksheet(sheet.0)
-            .ok()
-            .and_then(|worksheet| worksheet.cell(row, column))
-            .is_some_and(|cell| matches!(cell.get_type(), CellType::ErrorValue));
-    let text = readable.unwrap_or_else(|| UNREADABLE_CELL.to_string());
-    let (rank, number) = match model.get_cell_value_by_index(sheet.0, row, column) {
-        _ if is_error => (3, 0.0),
-        Ok(CellValue::Number(number)) => (0, number),
-        Ok(CellValue::Boolean(value)) => (2, f64::from(u8::from(value))),
-        _ => (1, 0.0),
-    };
-    let lower = text.to_lowercase();
     Shown {
         order: ItemOrder {
             rank,
             number,
-            text: lower,
+            text: text.to_lowercase(),
         },
         text,
     }
@@ -589,14 +579,14 @@ impl Workbook {
             if !others.passes(row) {
                 continue;
             }
-            if matches!(
-                sheet_data.get(row, column),
-                None | Some(Cell::EmptyCell { .. })
-            ) {
-                blanks = blanks.saturating_add(1);
-                continue;
-            }
-            let Shown { text, order } = shown(model, sheet, row, column);
+            let cell = match sheet_data.get(row, column) {
+                None | Some(Cell::EmptyCell { .. }) => {
+                    blanks = blanks.saturating_add(1);
+                    continue;
+                }
+                Some(cell) => cell,
+            };
+            let Shown { text, order } = shown(model, sheet, row, column, cell);
             if text.is_empty() {
                 blanks = blanks.saturating_add(1);
                 continue;
