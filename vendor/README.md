@@ -1496,6 +1496,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
   `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
   `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
+- A minus sign before a range or a `%` after it applies to each of its cells, as the binary
+  operators already do, instead of giving `#N/IMPL!` (`UnaryKind` in `src/model.rs`). Stands on its
+  own. Test: `signs_apply_to_every_cell_of_a_range` in `src/test/test_rows_columns.rs`.
+- `:` takes the reference INDEX or a name gives without reading its cell, and gives the smallest
+  range that holds both sides in any order, so `SUM(C1:INDEX(C:C,4))` works; ROWS and COLUMNS measure
+  INDEX and a name the same way (`src/reference_operand.rs`, called from `src/model.rs` and
+  `src/functions`). Needs the ROWS patch above. Tests: `src/test/test_rows_columns.rs` and
+  `crates/engine/tests/range_arguments_excel.rs`.
 
 Zenkai-only, not for upstream:
 
