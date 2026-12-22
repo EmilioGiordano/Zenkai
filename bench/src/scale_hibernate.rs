@@ -5,6 +5,7 @@ use anyhow::{Result, bail};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
+use crate::PEAK;
 use crate::scale_memory as mem;
 
 const SHEET: SheetId = SheetId(0);
@@ -45,6 +46,8 @@ pub fn run(rows: u32, dump: &Path) -> Result<()> {
 
     drop(workbook);
     emit("rested_commit_mb", mem::to_mb(mem::current_commit_bytes()?));
+    // Committed memory also counts what the allocator has not given back.
+    emit("rested_live_mb", mem::to_mb(PEAK.current_usage() as u64));
 
     let start = Instant::now();
     let mut woken = Workbook::wake(dump, &kept)?;
@@ -65,6 +68,35 @@ pub fn run(rows: u32, dump: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resting_workbook_keeps_no_cells_alive() {
+        let _peak = crate::PEAK_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let live = |rows: i64| {
+            let before = PEAK.current_usage();
+            let mut workbook = Workbook::new_empty().unwrap();
+            let from = CellPos::new(RowIdx::clamped(0), ColIdx::clamped(0));
+            let to = CellPos::new(RowIdx::clamped(rows - 1), ColIdx::clamped(0));
+            let range = Range::new(from, to);
+            workbook.fill_with(SHEET, from, "=B1*2", range).unwrap();
+            workbook.insert_rows(SHEET, from.row, 1).unwrap();
+            workbook.undo().unwrap();
+            let loaded = PEAK.current_usage().saturating_sub(before);
+            let kept = workbook.hibernate(&dir.path().join("dump.bin")).unwrap();
+            drop(workbook);
+            let resting = PEAK.current_usage().saturating_sub(before);
+            drop(kept);
+            (loaded, resting)
+        };
+        // The first workbook leaves behind what the process keeps for good.
+        live(1);
+        let (loaded, resting) = live(50_000);
+        assert!(loaded > 5_000_000, "{loaded} bytes loaded");
+        assert!(resting < 100_000, "{resting} of {loaded} bytes still live");
+    }
 
     #[test]
     fn rows_outside_the_limit_are_refused() {
