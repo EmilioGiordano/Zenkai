@@ -1,4 +1,4 @@
-// Spec: a formula that reads a sheet that is not there, such as a deleted one, keeps that name
+// Spec: a formula that reads a sheet that is not there, or a deleted one, stays as it is
 // when another sheet is renamed or copied. It never starts to read the other sheet.
 #![allow(clippy::unwrap_used)]
 
