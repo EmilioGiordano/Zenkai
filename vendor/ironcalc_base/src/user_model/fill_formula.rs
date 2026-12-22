@@ -253,15 +253,11 @@ impl UserModel<'_> {
         area: &Area,
         old_values: &[Option<Cell>],
     ) -> Result<(), String> {
-        let worksheet = self.model.workbook.worksheet_mut(area.sheet)?;
         let cells = (area.row..area.row + area.height).flat_map(|row| {
             (area.column..area.column + area.width).map(move |column| (row, column))
         });
         for ((row, column), old) in cells.zip(old_values) {
-            match old {
-                Some(cell) => worksheet.update_cell(row, column, cell.clone())?,
-                None => worksheet.remove_cell(row, column)?,
-            }
+            self.restore_entered(area.sheet, row, column, old)?;
         }
         Ok(())
     }
