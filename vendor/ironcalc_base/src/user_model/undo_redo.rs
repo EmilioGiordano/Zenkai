@@ -645,55 +645,32 @@ impl<'a> UserModel<'a> {
                         .insert_worksheet(*sheet, worksheet, names.clone())?;
                     self.set_selected_sheet(*sheet)?;
                 }
-                Diff::SetColumnStyle {
+                Diff::SetColumnStyles {
                     sheet,
-                    column,
-                    old_value,
-                    new_value: _,
-                } => match old_value.as_ref() {
-                    Some(s) => self.model.set_column_style(*sheet, *column, s)?,
-                    None => {
-                        self.model.delete_column_style(*sheet, *column)?;
-                    }
-                },
+                    first: _,
+                    styles: _,
+                    old,
+                } => self
+                    .model
+                    .workbook
+                    .worksheet_mut(*sheet)?
+                    .cols
+                    .clone_from(old),
                 Diff::SetRowStyle {
                     sheet,
                     row,
                     old_value,
                     new_value: _,
-                } => {
-                    if let Some(s) = old_value.as_ref() {
-                        self.model.set_row_style(*sheet, *row, s)?;
-                    } else {
-                        // The row had no entry, and an earlier step expects none.
-                        self.model
-                            .workbook
-                            .worksheet_mut(*sheet)?
-                            .remove_row_entry(*row);
-                    }
                 }
-                Diff::DeleteColumnStyle {
-                    sheet,
-                    column,
-                    old_value,
-                } => {
-                    if let Some(s) = old_value.as_ref() {
-                        self.model.set_column_style(*sheet, *column, s)?;
-                    } else {
-                        self.model.delete_column_style(*sheet, *column)?;
-                    }
-                }
-                Diff::DeleteRowStyle {
+                | Diff::DeleteRowStyle {
                     sheet,
                     row,
                     old_value,
-                } => {
-                    if let Some(s) = old_value.as_ref() {
-                        self.model.set_row_style(*sheet, *row, s)?;
-                    } else {
-                        self.model.delete_row_style(*sheet, *row)?;
-                    }
-                }
+                } => self
+                    .model
+                    .workbook
+                    .worksheet_mut(*sheet)?
+                    .restore_row_style(*row, old_value.as_ref()),
                 Diff::MoveColumns {
                     sheet,
                     column,
@@ -1318,13 +1295,13 @@ impl<'a> UserModel<'a> {
                         .worksheet_mut(*sheet)?
                         .set_cell_style(*row, *column, 0)?;
                 }
-                Diff::SetColumnStyle {
+                Diff::SetColumnStyles {
                     sheet,
-                    column,
-                    old_value: _,
-                    new_value,
+                    first,
+                    styles,
+                    old: _,
                 } => {
-                    self.model.set_column_style(*sheet, *column, new_value)?;
+                    self.apply_column_styles(*sheet, *first, styles)?;
                 }
                 Diff::SetRowStyle {
                     sheet,
@@ -1333,13 +1310,6 @@ impl<'a> UserModel<'a> {
                     new_value,
                 } => {
                     self.model.set_row_style(*sheet, *row, new_value)?;
-                }
-                Diff::DeleteColumnStyle {
-                    sheet,
-                    column,
-                    old_value: _,
-                } => {
-                    self.model.delete_column_style(*sheet, *column)?;
                 }
                 Diff::DeleteRowStyle {
                     sheet,

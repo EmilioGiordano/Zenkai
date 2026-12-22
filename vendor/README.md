@@ -736,7 +736,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
   `range_clear_formatting` reads the style of every row entry and data row once per column;
-  a column keeps its width and whether it is hidden, which `delete_column_style` drops.
+  a column keeps its width and whether it is hidden.
   `Worksheet::column_styles` gives the style each column of a range takes from its first
   entry, in one pass. Needs the bulk row and column entry edits (`src/line_entries.rs`,
   `src/user_model/common.rs`). Tests: `clearing_column_styles_*` and `clearing_row_styles_*`
@@ -775,6 +775,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   after undoing a hide (`src/worksheet.rs`, `src/user_model/undo_redo.rs`). Needs the sorted
   row entries patch below. Test: `undoing_a_row_style_or_border_takes_back_the_entry_it_made`
   in `src/test/test_row_entries.rs`.
+- A format or a border on whole columns, and taking it off, is one `Diff::SetColumnStyles`
+  that keeps the column entries the sheet had, instead of one diff with the old style for each
+  column, so undo gives back whether each column is hidden, its width and its group
+  (`src/user_model/column_styles.rs`). `Worksheet::set_column_style` and `delete_column_style`
+  change only the style: the first ignored it inside a group and dropped a width not marked as
+  custom, the second showed a hidden column. The diffs of whole rows keep the old row entry,
+  so undo gives back a style with `customFormat="0"` (`Worksheet::restore_row_style`). The
+  bitcode encoding of the history changes. Needs the bulk row and column entry edits above and
+  the sorted row entries patch below (`src/worksheet.rs`,
+  `src/user_model/{common,border,history,undo_redo,recalculation}.rs`). Tests:
+  `src/test/user_model/test_whole_column_formats.rs`,
+  `undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied` in
+  `src/test/test_row_entries.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
@@ -1516,6 +1529,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A sheet name goes without quotes only when the lexer can read it that way, so `'R&D'!A1` and
   `'100%'!A1` keep theirs (`src/expressions/utils/mod.rs`). Stands on its own. Test:
   `test_quote_name` in the same file.
+- Renaming or duplicating a sheet leaves alone the ranges of a sheet that is not there, instead of
+  pointing them at the renamed one (`src/expressions/parser/stringify.rs`). Stands on its own.
+  Test: `crates/engine/tests/missing_sheet_ranges.rs` in Zenkai.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
