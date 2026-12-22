@@ -204,6 +204,7 @@ impl UserModel<'_> {
             .set_user_formula_index(sheet, row, column, index, &mut batch.units)
     }
 
+    // By its index: a style given by value would come back from redo without its named style.
     fn restyle_input(
         &mut self,
         sheet: u32,
@@ -212,18 +213,24 @@ impl UserModel<'_> {
         style: i32,
         diffs: &mut Vec<Diff>,
     ) -> Result<(), String> {
-        let old_value = self.model.get_cell_style_or_none(sheet, row, column)?;
-        let new_value = self.model.workbook.styles.get_style(style)?;
-        self.model
-            .workbook
-            .worksheet_mut(sheet)?
-            .set_cell_style(row, column, style)?;
-        diffs.push(Diff::SetCellStyle {
+        let old_styles = self.write_filled_style(
+            style,
+            &Area {
+                sheet,
+                row,
+                column,
+                width: 1,
+                height: 1,
+            },
+        )?;
+        diffs.push(Diff::FillStyle {
             sheet,
             row,
             column,
-            old_value: Box::new(old_value),
-            new_value: Box::new(new_value),
+            width: 1,
+            height: 1,
+            style_index: style,
+            old_styles,
         });
         Ok(())
     }
