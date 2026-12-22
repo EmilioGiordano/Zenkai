@@ -8,6 +8,7 @@ use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 use crate::scale_filter::{self, Criterion};
 use crate::scale_hibernate;
 use crate::scale_memory as mem;
+use crate::scale_replace;
 
 const SHEET: SheetId = SheetId(0);
 
@@ -39,6 +40,9 @@ pub fn run(args: &[&str]) -> Result<()> {
             &Criterion::parse(first_column, first_value)?,
             &Criterion::parse(second_column, second_value)?,
         ),
+        ["replace", file, within, find, with, before @ ..] => {
+            scale_replace::run(Path::new(file), within, find, with, before)
+        }
         ["hibernate", "--rows", rows, "--out", out] => scale_hibernate::run(
             rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
             Path::new(out),
@@ -48,6 +52,7 @@ pub fn run(args: &[&str]) -> Result<()> {
              edit-save <file> --out <file> | move-save <file> --out <file> | \
              save <file> --out <file> | \
              filter <file> <col> <value> <col> <value> | \
+             replace <file> <col|sheet> <find> <with> [--session] [--filter <col> <value>] | \
              hibernate --rows <n> --out <dump file>"
         ),
     }

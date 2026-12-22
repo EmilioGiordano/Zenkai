@@ -524,6 +524,13 @@ fn timezone() -> &'static str {
     })
 }
 
+fn recalc_mode(model: &UserModel<'static>) -> RecalcMode {
+    match model.get_model().last_recalculation() {
+        Recalculation::Full => RecalcMode::Full,
+        Recalculation::Incremental => RecalcMode::Incremental,
+    }
+}
+
 fn profiled(
     model: &mut UserModel<'static>,
     change: impl FnOnce(&mut UserModel<'static>) -> Result<(), String>,
@@ -536,10 +543,7 @@ fn profiled(
     let started = Instant::now();
     model.evaluate();
     let recalculation = started.elapsed();
-    let mode = match model.get_model().last_recalculation() {
-        Recalculation::Full => RecalcMode::Full,
-        Recalculation::Incremental => RecalcMode::Incremental,
-    };
+    let mode = recalc_mode(model);
     changed.map(|()| EditProfile {
         edit,
         recalculation,
@@ -2064,6 +2068,11 @@ impl Workbook {
         Ok(self.warmed(profile))
     }
 
+    // Whether the last evaluation went over every formula, for the benchmark.
+    pub fn last_recalculation(&self) -> RecalcMode {
+        recalc_mode(&self.model)
+    }
+
     pub fn undo_depth(&self) -> usize {
         self.model.undo_depth()
     }
@@ -3156,7 +3165,7 @@ impl Engine for Workbook {
                 .map_err(rejected)
         });
         self.model.resume_evaluation();
-        self.model.evaluate();
+        tracing::info_span!("replace_recalculate").in_scope(|| self.model.evaluate());
         self.settled(written)
     }
 

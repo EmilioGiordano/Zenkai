@@ -29,8 +29,8 @@ const WHEEL_STEPS: u32 = 200;
 const WHEEL_MIDDLE_ROW: i64 = 500_000;
 
 pub struct Criterion<'a> {
-    column: ColIdx,
-    value: &'a str,
+    pub column: ColIdx,
+    pub value: &'a str,
 }
 
 impl<'a> Criterion<'a> {

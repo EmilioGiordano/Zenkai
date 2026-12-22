@@ -119,7 +119,8 @@ pub fn replace_all(
         plan,
         count,
         too_long,
-    }) = plan(workbook, matcher, with, scope, cancel)
+    }) = tracing::info_span!("replace_scan")
+        .in_scope(|| plan(workbook, matcher, with, scope, cancel))
     else {
         return (Replaced::Cancelled, Ok(()));
     };
@@ -136,7 +137,8 @@ pub fn replace_all(
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            refused += write(workbook, *sheet, cells)?;
+            refused +=
+                tracing::info_span!("replace_write").in_scope(|| write(workbook, *sheet, cells))?;
         }
         Ok(refused)
     });
