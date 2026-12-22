@@ -590,3 +590,18 @@ fn test_date_parts_give_the_values_excel_computes() {
         assert_eq!(read, expected, "{value}");
     }
 }
+
+#[test]
+fn test_time_parts_of_a_non_finite_number_are_errors() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut model = new_empty_model();
+        model.update_cell_with_number(0, 1, 1, value).unwrap();
+        model._set("B1", "=HOUR(A1)");
+        model._set("B2", "=MINUTE(A1)");
+        model._set("B3", "=SECOND(A1)");
+        model.evaluate();
+        for cell in ["B1", "B2", "B3"] {
+            assert_eq!(model._get_text(cell), *"#NUM!", "{cell} of {value}");
+        }
+    }
+}

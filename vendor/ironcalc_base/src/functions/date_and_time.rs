@@ -138,7 +138,7 @@ macro_rules! time_part_fn {
             };
             let date_system = self.workbook.settings.date_system;
             let (day, seconds) = split_serial(value, 1);
-            if value < 0.0 || date_system.is_past_last_day(day) {
+            if !value.is_finite() || value < 0.0 || date_system.is_past_last_day(day) {
                 return CalcResult::Error {
                     error: Error::NUM,
                     origin: cell,
