@@ -9,6 +9,7 @@ use super::name_text::NameText;
 use super::{Axis, LineEdit};
 use crate::expressions::utils;
 use crate::model::Model;
+use crate::types::DefinedName;
 
 /// The formula a defined name held, with the place of the name in the workbook's list.
 #[derive(Clone, Encode, Decode)]
@@ -17,6 +18,17 @@ pub(crate) struct LostName {
     name: String,
     sheet_id: Option<u32>,
     formula: String,
+}
+
+impl LostName {
+    pub(crate) fn new(place: u32, name: &DefinedName) -> LostName {
+        LostName {
+            place,
+            name: name.name.clone(),
+            sheet_id: name.sheet_id,
+            formula: name.formula.clone(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -173,12 +185,7 @@ impl Model<'_> {
             let after = moved.as_ref().unwrap_or(&name.formula);
             let back = opposite.name_formula(after, &sheet, unnamed);
             if back.as_ref().unwrap_or(after) != &name.formula {
-                lost.push(LostName {
-                    place,
-                    name: name.name.clone(),
-                    sheet_id: name.sheet_id,
-                    formula: name.formula.clone(),
-                });
+                lost.push(LostName::new(place, name));
             }
             if let Some(moved) = moved {
                 name.formula = moved;
@@ -195,11 +202,17 @@ impl Model<'_> {
         if lost.is_empty() {
             return Ok(());
         }
+        self.put_names_back(lost)?;
+        self.reload_names();
+        Ok(())
+    }
+
+    /// Gives the names the formulas they held. They still have to be parsed.
+    pub(crate) fn put_names_back(&mut self, lost: &[LostName]) -> Result<(), String> {
         let names = &mut self.workbook.defined_names;
         for lost in lost {
-            let is_it = |name: &crate::types::DefinedName| {
-                name.name == lost.name && name.sheet_id == lost.sheet_id
-            };
+            let is_it =
+                |name: &DefinedName| name.name == lost.name && name.sheet_id == lost.sheet_id;
             // Undoing the deletion of a name puts it last, so it may not be where it was.
             let place = usize::try_from(lost.place)
                 .ok()
@@ -208,7 +221,6 @@ impl Model<'_> {
                 .ok_or_else(|| "Unknown defined name in an undo step".to_string())?;
             names[place].formula.clone_from(&lost.formula);
         }
-        self.reload_names();
         Ok(())
     }
 

@@ -29,8 +29,8 @@ mod merges;
 mod name_text;
 mod names;
 
-pub(crate) use name_text::{reads_lost_cells, with_sheet_renamed};
-use names::LostName;
+pub(crate) use name_text::{reads_lost_cells, with_sheet_lost, with_sheet_renamed};
+pub(crate) use names::LostName;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {
@@ -351,7 +351,8 @@ fn displace_rule_formula(
     *formula = format!("{sign}{}", to_english_string(&node, landed));
 }
 
-fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
+/// The formulas of a rule, written in English.
+pub(crate) fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
     fn of(cfvo: &mut Cfvo) -> Option<&mut String> {
         match cfvo {
             Cfvo::Formula(formula) => Some(formula),

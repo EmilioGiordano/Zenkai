@@ -191,14 +191,18 @@ pub(crate) fn reads_lost_cells(formula: &str) -> bool {
     NameText::read(formula).is_some_and(|name| name.lost && !name.calls)
 }
 
+fn names_sheet(reference: &Written, sheet: &str) -> bool {
+    let named = reference.sheet.as_ref();
+    named.is_some_and(|named| named.to_uppercase() == sheet.to_uppercase())
+}
+
 /// The formula of a name that does not parse once a sheet is called `new`, `None` when it
 /// stays as it is.
 pub(crate) fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
     let mut renamed = String::new();
     let mut copied = 0;
     for reference in NameText::read(formula)?.references {
-        let named = |sheet: &String| sheet.to_uppercase() == old.to_uppercase();
-        if !reference.sheet.as_ref().is_some_and(named) {
+        if !names_sheet(&reference, old) {
             continue;
         }
         renamed.push_str(&formula[copied..reference.start]);
@@ -211,4 +215,59 @@ pub(crate) fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<
     }
     renamed.push_str(&formula[copied..]);
     Some(renamed)
+}
+
+/// The formula of a name or a rule once `sheet` is deleted, `None` when it does not name it.
+pub(crate) fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
+    let mut left = String::new();
+    let mut copied = 0;
+    for reference in NameText::read(formula)?.references {
+        if !names_sheet(&reference, sheet) {
+            continue;
+        }
+        left.push_str(&formula[copied..reference.start]);
+        left.push_str(LOST);
+        // The sheet goes with whatever it was followed by: `Sheet1!#REF!`, `Sheet1!Total`.
+        let after = &formula[reference.end..];
+        copied = reference.end
+            + match after.starts_with(LOST) {
+                true => LOST.len(),
+                false => word(after).len(),
+            };
+    }
+    if copied == 0 {
+        return None;
+    }
+    left.push_str(&formula[copied..]);
+    Some(left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_to_a_deleted_sheet_become_errors() {
+        for (before, after) in [
+            ("Data!$A$1", "#REF!"),
+            ("data!$A:$A", "#REF!"),
+            ("Data!#REF!", "#REF!"),
+            ("Data!Total*2", "#REF!*2"),
+            ("Data!$A$1,Other!$B$1,Data!$B$2", "#REF!,Other!$B$1,#REF!"),
+            ("Data!$A$1:INDEX(Data!$A:$A,3)", "#REF!:INDEX(#REF!,3)"),
+            (
+                "IF(Data!A1>0,\"Data!A1\",$A$1)",
+                "IF(#REF!>0,\"Data!A1\",$A$1)",
+            ),
+        ] {
+            assert_eq!(with_sheet_lost(before, "Data").as_deref(), Some(after));
+        }
+        assert_eq!(
+            with_sheet_lost("SUM('It''s here'!A1)", "It's here").as_deref(),
+            Some("SUM(#REF!)")
+        );
+        for kept in ["Other!$A$1", "[1]Data!$A$1", "\"Data!$A$1\"", "$A$1", ""] {
+            assert_eq!(with_sheet_lost(kept, "Data"), None, "{kept}");
+        }
+    }
 }
