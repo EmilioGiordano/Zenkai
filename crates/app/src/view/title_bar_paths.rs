@@ -97,6 +97,33 @@ fn the_file_search_fits_the_window_as_the_palette_does(cx: &mut TestAppContext) 
     assert!(panel.bottom() <= px(294.0), "{panel:?}");
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn a_long_command_name_is_cut_before_its_shortcut_and_still_searched_whole(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    for width in [1280.0, 420.0, 320.0] {
+        app.resize(width, 560.0);
+        app.dispatch(actions::TogglePalette);
+        // The end of "Search files, recent files and sheets (replaces Excel's Flash Fill, Ctrl+E)".
+        app.type_text("Excel's Flash Fill, Ctrl+E");
+        let panel = drawn(&mut app, "command-overlay");
+        let shortcut = drawn(&mut app, "kbd:ctrl-e");
+        assert!(
+            shortcut.right() <= panel.right() - px(8.0),
+            "{width}: {shortcut:?} {panel:?}"
+        );
+        assert!(
+            shortcut.left() > panel.center().x,
+            "{width}: {shortcut:?} {panel:?}"
+        );
+        app.press("escape");
+        app.press("escape");
+        assert!(!palette_is_open(&mut app));
+    }
+}
+
 #[gpui_kit::test]
 fn a_click_on_the_field_opens_the_palette_where_the_file_search_opens(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());

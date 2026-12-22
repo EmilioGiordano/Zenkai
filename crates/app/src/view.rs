@@ -123,6 +123,7 @@ mod notice_card;
 mod notices;
 #[cfg(test)]
 mod open_notice_paths;
+mod palette_names;
 mod pane_focus;
 #[cfg(test)]
 mod pane_focus_edges;
@@ -301,6 +302,7 @@ use gpui_kit::component::spinner::Spinner;
 use lifecycle::{Lifecycle, Persistence};
 use notice_card::{STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use notices::{Lifetime, Notices, Severity};
+use palette_names::NameCutter;
 use panels::PanelsState;
 use paste_special_dialog::PasteSpecialDialog;
 use search::SearchOverlay;
@@ -1096,15 +1098,24 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_palette(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
+    fn render_palette(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let state = self.palette.as_ref()?;
         let place = OverlayPlace {
             scrim: Some(Calm::of(cx).scrim()),
             ..OverlayPlace::floating(t!("palette.placeholder"), window)
         };
         let workspace = cx.entity().downgrade();
+        let mut names = NameCutter::new(place.width, state.focus_handle(cx), window, cx);
+        let toggles = self.palette_toggles(cx);
+        let groups = palette::groups(&self.recent, toggles, |name, action| {
+            names.cut(name, action, window, cx)
+        });
         Some(command_overlay(
-            palette::groups(&self.recent, self.palette_toggles(cx))
+            groups
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))

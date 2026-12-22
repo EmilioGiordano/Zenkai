@@ -57,6 +57,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
 - The file search (Ctrl+E) fits narrow and short windows instead of being cut off, as the command palette does.
   ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
+- In the command palette, a name too long for its row ends in an ellipsis before its shortcut instead of pushing it out of sight.
+  ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
 
 ## [0.1.4]
 
