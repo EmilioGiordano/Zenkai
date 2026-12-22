@@ -1,13 +1,14 @@
 // What Find and Replace look for, where, and in which text of a cell.
 
-use zenkai_types::{CellPos, Range, SheetId, SheetInfo, SheetVisibility};
+use zenkai_types::{CellPos, Language, Range, SheetId, SheetInfo, SheetVisibility};
 
 mod matcher;
 mod replace;
 mod scan;
+mod text;
 
 pub use matcher::{Matcher, Rewrite};
-pub use replace::{Leftover, MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
+pub use replace::{Leftover, MAX_REPLACE_CELLS, Replaced, changes_cell, replace_all, replace_one};
 pub use scan::{Cancelled, checkpoint, search};
 
 pub const MAX_MATCHES: usize = 100_000;
@@ -105,6 +106,8 @@ pub struct Search {
     pub look_in: LookIn,
     pub order: SearchOrder,
     pub scope: Scope,
+    // Dates read in its order.
+    pub language: Language,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

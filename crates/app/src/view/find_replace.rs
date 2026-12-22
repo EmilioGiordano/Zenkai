@@ -2,14 +2,14 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_engine::{EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
-use super::{Severity, Workspace};
+use super::{Severity, Workspace, yearless_dates};
 use crate::find::{
     self, Busy, Cancelled, Direction, FindResults, Found, Job, Leftover, Message, Mode,
-    ReplaceKind, ReplaceSlot, Replaced, Replacing, Rewrite, Running, Search,
+    ReplaceKind, ReplaceSlot, Replaced, Replacing, Running, Search,
 };
 
 enum Ready {
@@ -41,33 +41,16 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let input = workbook.input(from.sheet, from.pos);
+        let dates = yearless_dates();
+        let changes = find::changes_cell(&workbook, from, &with, &search, dates);
         drop(workbook);
-        let rewrite = if search.scope.covers(from.pos) {
-            search.matcher.rewrite(&input, &with)
-        } else {
-            Rewrite::Unchanged
-        };
-        let text = match rewrite {
-            Rewrite::Text(text) => text,
-            Rewrite::Unchanged => {
-                self.find_step_or_say(Direction::Next, Message::NothingToReplace, window, cx);
-                return;
-            }
-            Rewrite::TooLong => {
-                if let Some(bar) = self.find_bar_mut() {
-                    bar.message = Message::Replaced {
-                        cells: 0,
-                        skipped: 1,
-                    };
-                }
-                cx.notify();
-                return;
-            }
-        };
+        if !changes {
+            self.find_step_or_say(Direction::Next, Message::NothingToReplace, window, cx);
+            return;
+        }
         let task_search = search.clone();
         let job: ReplaceJob = Box::new(move |workbook, cancel| {
-            let replaced = find::replace_one(workbook, from, &text, &task_search, cancel);
+            let replaced = find::replace_one(workbook, from, &with, &task_search, dates, cancel);
             (replaced, Ok(()))
         });
         self.start_replace(ReplaceKind::One(from), search, job, window, cx);
@@ -84,12 +67,14 @@ impl Workspace {
             return;
         };
         let task_search = search.clone();
+        let dates = yearless_dates();
         let job: ReplaceJob = Box::new(move |workbook, cancel| {
             find::replace_all(
                 workbook,
                 &task_search.matcher,
                 &with,
                 &task_search.scope,
+                dates,
                 cancel,
             )
         });
@@ -256,8 +241,12 @@ impl Workspace {
         if !wrote && document.forget_unchanged_edit(replacing.mark) {
             self.retitle = true;
         }
-        if let Some(error) = refused {
-            self.notify_edit_error(&error, cx);
+        match refused {
+            None => {}
+            Some(EngineError::NotReplaced) => {
+                self.notify(Severity::Warning, t!("find.skipped", count = 1usize), cx)
+            }
+            Some(error) => self.notify_edit_error(&error, cx),
         }
         let refocus =
             running.busy == Busy::Shown || replacing.kind == ReplaceKind::All || cancelled;

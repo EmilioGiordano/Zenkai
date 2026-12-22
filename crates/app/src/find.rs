@@ -12,7 +12,7 @@ pub use rows::{ResultRow, absolute, result_rows};
 use steps::next_index;
 pub use zenkai_engine::find::{
     Cancelled, Case, Extent, Found, Leftover, LookIn, MAX_MATCHES, MAX_REPLACE_CELLS, Matcher,
-    Matches, Replaced, Rewrite, Scope, Search, SearchOrder, Within, replace_all, replace_one,
+    Matches, Replaced, Scope, Search, SearchOrder, Within, changes_cell, replace_all, replace_one,
     search,
 };
 
@@ -131,6 +131,7 @@ mod tests {
                 look_in: LookIn::Formulas,
                 order: SearchOrder::ByRows,
                 scope: Scope::Sheets(vec![SheetId(0)]),
+                language: zenkai_types::Language::English,
             },
             matches: vec![found("A1"), found("B2")],
             more: false,

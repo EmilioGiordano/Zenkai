@@ -868,7 +868,7 @@ impl Workbook {
     }
 
     // Outside an edit group each cell is written by its own step.
-    fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
+    pub(crate) fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
         if self.model.is_edit_group_open() {
             let cells = RangeSet::of(cells.iter().copied().map(Range::single));
             self.forget_ignores(sheet, &cells);
@@ -3165,7 +3165,7 @@ impl Engine for Workbook {
                 .map_err(rejected)
         });
         self.model.resume_evaluation();
-        tracing::info_span!("replace_recalculate").in_scope(|| self.model.evaluate());
+        self.model.evaluate();
         self.settled(written)
     }
 

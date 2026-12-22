@@ -4,10 +4,11 @@
 
 use std::sync::atomic::AtomicBool;
 
+use proptest::prelude::*;
 use zenkai_engine::find::{
     Case, Extent, LookIn, Matcher, Replaced, Scope, Search, SearchOrder, replace_all, search,
 };
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Workbook, YearlessDates};
 use zenkai_types::{CellPos, Language, Range, SheetId, ShownValues, ValueKind};
 
 const SHEET: SheetId = SheetId(0);
@@ -67,13 +68,17 @@ fn replace_as(
     query: &str,
     with: &str,
     extent: Extent,
-    _language: Language,
+    language: Language,
 ) -> (usize, usize) {
     let (replaced, result) = replace_all(
         book,
         &matcher(query, extent),
         with,
         &Scope::Sheets(vec![SHEET]),
+        YearlessDates {
+            language,
+            this_year: 2026,
+        },
         &AtomicBool::new(false),
     );
     result.unwrap();
@@ -88,12 +93,13 @@ fn replace(book: &mut Workbook, query: &str, with: &str) -> (usize, usize) {
     replace_as(book, query, with, Extent::Part, ENGLISH)
 }
 
-fn find_as(book: &Workbook, query: &str, look_in: LookIn, _language: Language) -> Vec<String> {
+fn find_as(book: &Workbook, query: &str, look_in: LookIn, language: Language) -> Vec<String> {
     let search_for = Search {
         matcher: matcher(query, Extent::Part),
         look_in,
         order: SearchOrder::ByRows,
         scope: Scope::Sheets(vec![SHEET]),
+        language,
     };
     search(book, &search_for, &AtomicBool::new(false))
         .unwrap()
@@ -312,4 +318,139 @@ fn find_reads_the_date_in_the_order_of_the_language() {
         ["A2"]
     );
     assert_eq!(find(&book, "2026  6:00:00 PM"), ["A2"]);
+}
+
+// Replace All against reading the sheet one cell at a time: only the cells Find lists change,
+// each either changed or counted as skipped, dates stay dates with their time and a formula
+// stays a formula. Results are those of a workbook that never kept any.
+fn any_cell() -> impl Strategy<Value = (String, &'static str)> {
+    prop_oneof![
+        ("[a-c12]{1,4}", Just("general")),
+        ((-50i32..50).prop_map(|n| n.to_string()), Just("0.00")),
+        ((0.0f64..1.0).prop_map(|n| n.to_string()), Just("0%")),
+        (
+            (0u32..50_000).prop_map(|n| n.to_string()),
+            prop::sample::select(DATE_FORMATS.to_vec())
+        ),
+        (
+            (0.0f64..50_000.0).prop_map(|n| n.to_string()),
+            prop::sample::select(DATE_FORMATS.to_vec())
+        ),
+        ("'[0-9]{1,4}", Just("general")),
+        ("[0-9]{1,4}", Just("@")),
+        (
+            prop::sample::select(vec!["=B1+12", "=SUM(B1:B2)", "=SEQUENCE(2)*11", "=1/0"])
+                .prop_map(str::to_string),
+            Just("0.000")
+        ),
+        (Just(String::new()), Just("general")),
+    ]
+}
+
+fn book_of(cells: &[(String, &str)]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (row, (text, code)) in (1..).zip(cells) {
+        let at = pos(&format!("A{row}"));
+        if *code == "@" {
+            book.set_number_format(SHEET, Range::single(at), code)
+                .unwrap();
+        }
+        book.set_input(SHEET, at, text).unwrap();
+        book.set_number_format(SHEET, Range::single(at), code)
+            .unwrap();
+        book.set_input(SHEET, pos(&format!("B{row}")), &row.to_string())
+            .unwrap();
+    }
+    book
+}
+
+fn shown(book: &Workbook, a1: &str) -> String {
+    format!("{} {:?}", input(book, a1), book.cell(SHEET, pos(a1)))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+    #[test]
+    fn only_the_cells_found_change_and_every_one_is_counted(
+        cells in prop::collection::vec(any_cell(), 1..12),
+        query in "[a-c0-9=/%]{1,2}",
+        with in prop::sample::select(vec!["", "9", "x", "2025", "(", "=1+", "/", "\n"]),
+        whole in prop::bool::weighted(0.2),
+        language in prop::sample::select(vec![ENGLISH, SPANISH]),
+    ) {
+        let extent = if whole { Extent::Whole } else { Extent::Part };
+        let mut book = book_of(&cells);
+        let scope = Scope::Selection(SHEET, vec![range("A1:A20")]);
+        let search_for = Search {
+            matcher: matcher(&query, extent),
+            look_in: LookIn::Formulas,
+            order: SearchOrder::ByRows,
+            scope: scope.clone(),
+            language,
+        };
+        let never = AtomicBool::new(false);
+        let found: Vec<String> = search(&book, &search_for, &never)
+            .unwrap()
+            .found
+            .iter()
+            .map(|found| found.pos.to_string())
+            .collect();
+        let rows: Vec<String> = (1..=20).map(|row| format!("A{row}")).collect();
+        let look = |book: &Workbook| -> Vec<String> {
+            rows.iter().map(|a1| shown(book, a1)).collect()
+        };
+        let before = look(&book);
+        let dates = YearlessDates { language, this_year: 2026 };
+        let (replaced, result) =
+            replace_all(&mut book, &search_for.matcher, with, &scope, dates, &never);
+        prop_assert!(result.is_ok());
+        let after = look(&book);
+        let (written, skipped) = match replaced {
+            Replaced::All { cells, skipped } => (cells, skipped),
+            Replaced::NothingToReplace => (0, 0),
+            other => panic!("{other:?}"),
+        };
+        prop_assert!(written + skipped <= found.len());
+        let spills = cells.iter().any(|(text, _)| text.starts_with("=SEQUENCE"));
+        let mut changed = 0;
+        for (index, a1) in rows.iter().enumerate() {
+            let reads_others = before[index].starts_with('=');
+            if before[index] != after[index] && !spills {
+                prop_assert!(found.contains(a1) || reads_others, "{a1} {:?}", before[index]);
+                changed += usize::from(found.contains(a1));
+            }
+            let Some((text, code)) = cells.get(index) else { continue };
+            if DATE_FORMATS.contains(code) && !after[index].starts_with(' ') && !spills {
+                let kept = number(&book, a1);
+                prop_assert!(kept.is_some() || input(&book, a1).starts_with('='), "{a1} {text}");
+                let time = text.parse::<f64>().unwrap().fract();
+                if time != 0.0 && let Some(kept) = kept {
+                    prop_assert!((kept.fract() - time).abs() < 1e-9, "{a1} {text} {kept}");
+                }
+            }
+        }
+        prop_assert!(changed <= written);
+        if written > 0 {
+            book.undo().unwrap();
+            prop_assert_eq!(look(&book), before);
+            book.redo().unwrap();
+            prop_assert_eq!(look(&book), after);
+        }
+    }
+}
+
+// The number of evaluations and row height plans does not follow the number of matches: this
+// many would take minutes if each one planned the heights of the sheet.
+#[test]
+fn many_matches_in_rows_hidden_by_hand_are_written_together() {
+    let rows = vec![vec!["ab".to_string()]; 60_000];
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    book.set_rows_hidden(SHEET, range("A1:A60000"), true)
+        .unwrap();
+    let depth = book.undo_depth();
+    assert_eq!(replace(&mut book, "ab", "cd"), (60_000, 0));
+    assert_eq!(book.undo_depth(), depth + 1);
+    assert_eq!(input(&book, "A60000"), "cd");
 }

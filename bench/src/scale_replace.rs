@@ -7,8 +7,8 @@ use zenkai_engine::find::{
     Case, Extent, LookIn, MAX_REPLACE_CELLS, Matcher, Replaced, Scope, Search, SearchOrder,
     replace_all, search,
 };
-use zenkai_engine::{Engine, RecalcMode, Workbook, open_xlsx};
-use zenkai_types::{CellPos, Range, RowIdx, SheetId, ShownValues};
+use zenkai_engine::{Engine, RecalcMode, Workbook, YearlessDates, open_xlsx};
+use zenkai_types::{CellPos, Language, Range, RowIdx, SheetId, ShownValues};
 
 use crate::scale_filter::Criterion;
 use crate::scale_memory as mem;
@@ -16,6 +16,10 @@ use crate::scale_spans::{self, Recorder};
 
 const SHEET: SheetId = SheetId(0);
 const DIGEST_THREADS: u32 = 8;
+const DATES: YearlessDates = YearlessDates {
+    language: Language::English,
+    this_year: 2026,
+};
 
 struct Before<'a> {
     session: bool,
@@ -84,6 +88,7 @@ pub fn run(path: &Path, within: &str, find: &str, with: &str, args: &[&str]) -> 
         look_in: LookIn::Formulas,
         order: SearchOrder::ByRows,
         scope: scope.clone(),
+        language: DATES.language,
     };
     let found = search(&workbook, &asked_for, &never).map_err(|_| anyhow!("cancelled"))?;
     stage.end(&format!("matches={}", found.found.len()));
@@ -93,7 +98,7 @@ pub fn run(path: &Path, within: &str, find: &str, with: &str, args: &[&str]) -> 
 
     let original = digest(&workbook);
     let stage = recorder.begin("replace");
-    let (replaced, result) = replace_all(&mut workbook, &matcher, with, &scope, &never);
+    let (replaced, result) = replace_all(&mut workbook, &matcher, with, &scope, DATES, &never);
     workbook.warm_used_areas();
     let mode = workbook.last_recalculation();
     let counts = match replaced {
