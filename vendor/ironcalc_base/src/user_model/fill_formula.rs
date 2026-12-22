@@ -27,6 +27,7 @@ fn is_stored_unchanged_at(node: &Node, row: i32, column: i32) -> bool {
         | Node::NumberKind(_)
         | Node::StringKind(_)
         | Node::ErrorKind(_)
+        | Node::DefinedNameKind(_)
         | Node::EmptyArgKind => true,
         Node::ReferenceKind {
             absolute_row,
