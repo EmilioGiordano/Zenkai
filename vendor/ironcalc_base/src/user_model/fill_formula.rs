@@ -133,13 +133,10 @@ impl Model<'_> {
             }
             _ => return None,
         };
-        let (node, static_result) = self
+        let (node, _) = self
             .parsed_formulas
             .get(sheet as usize)?
             .get(formula.index as usize)?;
-        if static_result.may_spill() {
-            return None;
-        }
         let last_row = target.row + target.height - 1;
         let last_column = target.column + target.width - 1;
         let corners = [

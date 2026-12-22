@@ -143,6 +143,7 @@ mod test_log;
 mod test_log10;
 mod test_lookup_indexes;
 mod test_mod_quotient;
+mod test_names_redefined;
 mod test_networkdays;
 mod test_now;
 mod test_one_value_functions_over_arrays;
