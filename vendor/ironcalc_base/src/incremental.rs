@@ -2,10 +2,11 @@ use std::collections::HashSet;
 
 use crate::{
     cell::CellValue,
+    cell_hash::CellHashMap,
     criteria_ranges::CriteriaRanges,
     dependency_index::{CellKey, DependencyIndex},
     expressions::{parser::Node, types::CellReferenceIndex},
-    model::Model,
+    model::{CellState, Model},
     types::Cell,
 };
 
@@ -171,7 +172,7 @@ impl Model<'_> {
         }
 
         for cell in &dirty {
-            self.cells.remove(cell);
+            self.cells.insert(*cell, CellState::Pending);
             self.support.remove(&reference(*cell));
         }
         self.clear_variable_stack();
@@ -196,6 +197,7 @@ impl Model<'_> {
             self.evaluate_indexed();
             return;
         }
+        self.cells = CellHashMap::default();
         self.reevaluate_conditional_formatting(&changed, sheets_with_rows_shown_or_hidden);
         self.dependencies = Some(dependencies);
         self.last_recalculation = Recalculation::Incremental;
