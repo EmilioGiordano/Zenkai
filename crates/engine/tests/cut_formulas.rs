@@ -90,16 +90,17 @@ impl Cut {
             if sideways != 0 || !places(edge).iter().all(|cell| self.holds(*cell)) {
                 continue;
             }
-            let is_past_the_other_edge = |(row, col): Place| {
+            let is_past_this_edge = |(row, col): Place| {
                 let ((top, left), (bottom, right)) = range;
                 match outward {
-                    (-1, _) => row > bottom,
-                    (1, _) => row < top,
-                    (_, -1) => col > right,
-                    _ => col < left,
+                    (-1, _) => row < top,
+                    (1, _) => row > bottom,
+                    (_, -1) => col < left,
+                    _ => col > right,
                 }
             };
-            if !landed.clone().any(is_past_the_other_edge) {
+            let lands_on_it = cells.iter().any(|cell| self.overwrites(*cell));
+            if lands_on_it || landed.clone().any(is_past_this_edge) {
                 return around(landed.chain(stay.iter().copied()));
             }
         }
