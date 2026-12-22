@@ -20,6 +20,9 @@ fn model_with_cells() -> Model<'static> {
     for (row, value) in (1..).zip(["10", "40", "90", "160"]) {
         model._set(&format!("D{row}"), value);
     }
+    for (row, time) in (1..).zip(["6,13,23", "12,14,24", "18,15,25"]) {
+        model._set(&format!("G{row}"), &format!("=TIME({time})"));
+    }
     model._set("E1", "abcdef");
     model._set("E2", "45000");
     model._set("E3", "45100");
@@ -70,6 +73,11 @@ fn a_range_and_an_array_give_one_result_per_element() {
         ("ADDRESS(A1:A3,1)", "{\"$A$1\";\"$A$2\";\"$A$3\"}"),
         ("DAYS(E3,E2-A1:A3)", "{101;102;103}"),
         ("DATEVALUE(\"2024-1-\"&ROW(1:3))", "{45292;45293;45294}"),
+        ("HOUR(G1:G3)", "{6;12;18}"),
+        ("SUM(MINUTE(G1:G3))", "42"),
+        ("SUM(SECOND(G1:G3))", "72"),
+        ("SUMPRODUCT(--(HOUR(G1:G3)>=12))", "2"),
+        ("HOUR({0.5,-1,\"x\"})", "{12,#NUM!,#VALUE!}"),
         ("RANK(A1:A3,A1:A9)", "{9;8;7}"),
         ("RANK(ROW(1:3),A1:A9)", "{9;8;7}"),
     ]);
@@ -184,6 +192,8 @@ fn the_functions_that_refuse_an_offset_with_several_positions() {
         "SKEW.P(#)",
         "HARMEAN(#)",
         "MODE(#)",
+        "MODE.SNGL(#)",
+        "MODE.MULT(#)",
         "LARGE(#,1)",
         "SMALL(#,1)",
         "QUARTILE(#,1)",
@@ -341,6 +351,49 @@ fn nested_calls_over_an_array_read_it_once() {
 }
 
 #[test]
+fn a_call_that_gives_several_values_is_lifted_whatever_is_around_it() {
+    check(&[
+        ("ROUND(VLOOKUP(A1,A1:B9,2,FALSE)/3,1)", "3.3"),
+        ("ROUND(VLOOKUP(A1:A3,A1:B9,2,FALSE)/3,1)", "{3.3;6.7;10}"),
+        ("ROUND(VLOOKUP(A1,A1:B9,{1,2},FALSE)/3,1)", "{0.3,3.3}"),
+        ("ROUND(HLOOKUP(A1,A1:B9,{1;2},FALSE)/3,1)", "{0.3;0.7}"),
+        ("MOD(MATCH(A1:A3,A1:A9,0),2)", "{1;0;1}"),
+        (
+            "MOD(IFERROR(VLOOKUP(\"no\",A1:B9,2,FALSE),A1:A3),2)",
+            "{1;0;1}",
+        ),
+        ("MOD(IF(A1=1,A1:A3,0),2)", "{1;0;1}"),
+        ("MOD(IF(A1=1,A2,A1:A3),2)", "0"),
+        ("MOD(ABS(INT(A1:A3)),2)", "{1;0;1}"),
+        ("MOD(ROUND(ABS(INT(ROUND(A1:A3,0))),0),2)", "{1;0;1}"),
+        ("MOD(SUMIF(C1:C9,{\"x\",\"y\"},A1:A9),7)", "{4,6}"),
+        ("MOD(SUMIF(C1:C9,\"x\",A1:A9),7)", "4"),
+        ("MOD(N(+A1:A3),2)", "{1;0;1}"),
+        ("MOD(PERCENTILE(A1:A9,{0,1}),2)", "{1,1}"),
+        ("ROUND(ROUND(F2,0),0)", "#N/A"),
+        ("REPT(LEFT(C1:C2,1),2)", "{\"xx\";\"yy\"}"),
+        ("REPT(LEFT(F1,3),2)", "\"saysay\""),
+    ]);
+}
+
+#[test]
+fn a_total_gives_the_first_error_of_its_arguments() {
+    check(&[
+        ("SUM(1/0,OFFSET(B1,MATCH(\"zz\",C1:C3,0),0))", "#DIV/0!"),
+        ("SUM(OFFSET(B1,MATCH(\"zz\",C1:C3,0),0),1/0)", "#N/A"),
+        ("SUM(1/0,OFFSET(B1,{1,99999999},0))", "#DIV/0!"),
+        ("SUM(1/0,OFFSET(B1,ROW(1:2),NA()))", "#DIV/0!"),
+        ("SUM(1/0,IF(NA(),OFFSET(B1,ROW(1:2),0)))", "#DIV/0!"),
+        ("SUM(IF(NA(),OFFSET(B1,ROW(1:2),0)),1/0)", "#N/A"),
+        ("SUM(F4,IF(NA(),OFFSET(B1,ROW(1:2),0)))", "#DIV/0!"),
+        ("SUM(B1,IF(NA(),OFFSET(B1,ROW(1:2),0)))", "#N/A"),
+        ("SUMPRODUCT(1/0,OFFSET(B1,INDEX(F1:F4,2),0))", "#DIV/0!"),
+        ("SUMPRODUCT(B1:B3,OFFSET(B1,INDEX(F1:F4,2),0))", "#N/A"),
+        ("COUNT(1/0,OFFSET(B1,{1,2},0))", "0"),
+    ]);
+}
+
+#[test]
 fn a_call_with_one_value_keeps_its_error() {
     let mut model = model_with_cells();
     model._set("H1", "=CHAR(LEN(F2)+1)");
@@ -369,11 +422,13 @@ fn a_typed_call_over_a_range_spills_and_one_over_a_cell_does_not() {
     model._set("J1", "=INDEX(B1:B9,ROW(2:3))");
     model._set("K1", "=SUBTOTAL(9,OFFSET(B1,ROW(1:2),0))");
     model._set("L1", "=DEC2BIN(+A1:A3)");
+    model._set("M1", "=HOUR(G1:G3)");
     model.evaluate();
     assert_eq!(model._get_text("H3"), "C");
     assert_eq!(model._get_text("J2"), "30");
     assert_eq!(model._get_text("K2"), "30");
     assert_eq!(model._get_text("L3"), "11");
+    assert_eq!(model._get_text("M3"), "18");
     assert!(model._get_cell("H1").dynamic_range().is_some());
     assert!(model._get_cell("J1").dynamic_range().is_some());
     assert!(model._get_cell("K1").dynamic_range().is_some());
@@ -470,6 +525,13 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
         ("SUM(BITAND(A1:A3,1))", "SUM(BITAND(@A1:A3,1))"),
         ("SUM(BITLSHIFT(A1:A3,1))", "SUM(BITLSHIFT(@A1:A3,1))"),
         ("SUM(ISOWEEKNUM(C1:C3))", "SUM(ISOWEEKNUM(@C1:C3))"),
+        ("SUM(HOUR(C1:C3))", "SUM(HOUR(@C1:C3))"),
+        ("SUM(MINUTE(C1:C3))", "SUM(MINUTE(@C1:C3))"),
+        ("SUM(SECOND(C1:C3))", "SUM(SECOND(@C1:C3))"),
+        (
+            "SUMPRODUCT(--(HOUR(C1:C3)>=12))",
+            "SUMPRODUCT(--(HOUR(C1:C3)>=12))",
+        ),
     ] {
         let mut node = model.parser.parse(formula, &context);
         add_implicit_intersection(&mut node, true);
@@ -506,18 +568,122 @@ fn a_long_text_read_for_every_element_stops_at_a_limit() {
     assert_eq!(model._get_text("C1"), "100");
 }
 
+// The formulas, each in its row of A, beside a B column with a 1 in as many rows as the limit
+// lets 1,024 elements read.
+fn check_beside_ones(formulas: &[(String, String)]) {
+    let mut model = new_empty_model();
+    for row in 1..=MAX_CELLS_READ / 1_024 {
+        model._set(&format!("B{row}"), "1");
+    }
+    for (row, (formula, _)) in (1..).zip(formulas) {
+        model._set(&format!("A{row}"), &format!("=SUM({formula})"));
+    }
+    model.evaluate();
+    for (row, (formula, expected)) in (1..).zip(formulas) {
+        assert_eq!(model._get_text(&format!("A{row}")), *expected, "{formula}");
+    }
+}
+
 // RANK reads its whole range, and SUBTOTAL a whole area, for every element.
 #[test]
 fn the_cells_read_for_every_element_stop_at_a_limit() {
-    let cells_in_range = 1_024 * 1_024;
-    let elements = MAX_CELLS_READ / cells_in_range + 1;
+    let rank = |elements: usize| format!("RANK(SEQUENCE({elements},1,1,0),B:B)");
+    let subtotal =
+        |elements: usize| format!("SUBTOTAL(9,OFFSET(B:B,0,SEQUENCE({elements},1,0,0)))");
+    check_beside_ones(&[
+        (rank(1_024), "1024".to_string()),
+        (rank(1_025), "#VALUE!".to_string()),
+        (subtotal(1_024), MAX_CELLS_READ.to_string()),
+        (subtotal(1_025), "#VALUE!".to_string()),
+    ]);
+}
+
+// The areas may be small: what is read again for each of them is the range beside them.
+#[test]
+fn a_range_beside_several_areas_counts_for_each_of_them() {
+    let formulas = [
+        "SUBTOTAL(9,B:B,#)",
+        "SUBTOTAL(9,#,B:B)",
+        "SUMIF(B:B,0,#)",
+        "SUMIF(#,0,B:B)",
+        "AVERAGEIF(#,0,B:B)",
+        "COUNTIFS(#,0,B:B,0)",
+        "SUMIFS(B:B,#,0)",
+    ]
+    .map(|formula| {
+        let areas = "OFFSET(C1,SEQUENCE(1025,1,0,0),0)";
+        (formula.replace('#', areas), "#VALUE!".to_string())
+    });
+    check_beside_ones(&formulas);
+}
+
+// A whole column counts for the rows the sheet uses, or two elements would pass the limit.
+#[test]
+fn a_whole_column_of_a_short_sheet_is_read_for_many_elements() {
+    check(&[
+        (
+            "SUM(SUBTOTAL(9,A:A,OFFSET(B1,SEQUENCE(200,1,0,0),0)))",
+            "11000",
+        ),
+        (
+            "SUM(SUBTOTAL(3,A2:A1048576,OFFSET(B1,SEQUENCE(200,1,0,0),0)))",
+            "1800",
+        ),
+        ("SUM(SUBTOTAL(2,OFFSET(A:A,0,SEQUENCE(200,1,0,0))))", "1800"),
+        (
+            "SUM(SUMIF(C:C,\"x\",OFFSET(A:A,0,SEQUENCE(200,1,0,0))))",
+            "5000",
+        ),
+        (
+            "SUM(COUNTIF(OFFSET(C:C,0,SEQUENCE(200,1,0,0)),\"x\"))",
+            "1000",
+        ),
+        // The blanks under the used rows count too.
+        ("SUM(COUNTIF(OFFSET(C:C,0,{0;0}),\"\"))", "2097134"),
+        ("SUM(N(OFFSET(A:A,0,SEQUENCE(200,1,0,0))))", "200"),
+        ("SUM(RANK(SEQUENCE(200,1,9,0),A:A))", "200"),
+        ("SUM(RANK(SEQUENCE(200,1,9,0),A2:A1048576))", "200"),
+        ("SUM(PERCENTILE(A:A,SEQUENCE(200,1,0.5,0)))", "1000"),
+        (
+            "ROUND(SUM(FORECAST(SEQUENCE(200,1,10,0),B:B,A:A)),6)",
+            "20000",
+        ),
+        // Cut to the used rows, the two would have the same size.
+        ("FORECAST({10;11},B1:B40,A1:A30)", "{#VALUE!;#VALUE!}"),
+    ]);
+}
+
+#[test]
+fn a_series_keeps_the_place_of_its_coefficients() {
     let mut model = new_empty_model();
-    model._set(
-        "A1",
-        &format!("=SUM(RANK(SEQUENCE({elements},1,1,0),B1:AMK1024))"),
-    );
-    model._set("A2", "=SUBTOTAL(9,OFFSET(Z1:XFD1048576,0,{0;0}))");
+    model._set("A1", "1");
+    model._set("A2", "1");
+    // B is past the used area: 1 + 2^2 for each.
+    model._set("A20", "=SUM(SERIESSUM({2;2},0,1,A1:B19))");
     model.evaluate();
-    assert_eq!(model._get_text("A1"), "#VALUE!");
-    assert_eq!(model._get_text("A2"), "#VALUE!");
+    assert_eq!(model._get_text("A20"), "10");
+}
+
+// A list of delimiters is copied, with its texts, for every element.
+#[test]
+fn the_text_copied_for_every_element_stops_at_a_limit() {
+    let length = 32_000;
+    let texts = 100;
+    let over_the_limit = MAX_TEXT_WALKED / (length * texts) + 1;
+    let count = |elements: usize, delimiter: &str| {
+        format!("=SUM(--ISERROR(TEXTAFTER(SEQUENCE({elements}),{delimiter})))")
+    };
+    let list = format!("REPT(\"x\",SEQUENCE({texts},1,{length},0))");
+    let mut model = new_empty_model();
+    model._set("A1", &format!("=REPT(\"x\",{length})"));
+    model._set("B1", &count(over_the_limit, &list));
+    model._set("B2", &count(3, &list));
+    model._set("B3", &count(MAX_TEXT_WALKED / length + 1, "A1"));
+    model._set("B4", &count(3, "A1"));
+    model.evaluate();
+    // Past the limit the call gives one error, and not one for each element.
+    assert_eq!(model._get_text("B1"), "1");
+    assert_eq!(model._get_text("B2"), "3");
+    assert_eq!(model._get_text("B3"), "1");
+    assert_eq!(model._get_text("B4"), "3");
 }

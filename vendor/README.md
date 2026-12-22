@@ -1647,8 +1647,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   cell of each inside SUM, MAX, STDEV, NPV and the totals like them, also through IF, CHOOSE or
   IFERROR; COUNT counts none of those cells, COUNTA all, SUMPRODUCT adds none and AND gives `#N/A`.
   Anywhere else they give `#VALUE!`. A plain formula cuts an array constant that is a position of
-  INDEX, or of an OFFSET in a total. A single value costs one look at the arguments.
-  `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for every element. Needs the
+  INDEX, or of an OFFSET in a total. A single value costs one look at the arguments
+  and at the calls inside them, three deep; a name, INDEX or XLOOKUP there is evaluated to tell.
+  `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for every element, the ranges and
+  arrays that are the same for all included; a range counts for its part inside the used area of
+  the sheet, which `Model::used_end` (`src/range_cells.rs`) finds and SUBTOTAL reads no more than.
+  Needs the
   patches above on functions over arrays, criteria and ROW. Tests:
   `src/test/test_arrays_in_one_value_arguments.rs`.
 - NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a

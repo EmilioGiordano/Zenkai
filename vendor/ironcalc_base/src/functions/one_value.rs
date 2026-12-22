@@ -1,7 +1,8 @@
 use crate::{
+    arithmetic::MAX_TEXT_WALKED,
     calc_result::CalcResult,
     cast::calc_result_to_array_node,
-    constants::LAST_ROW,
+    constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
         parser::{static_analysis::gives_an_argument, ArrayNode, Node},
         token::Error,
@@ -15,7 +16,12 @@ use crate::{
 // Cells one formula may read again for every element of an array: RANK(A1:A10000,A1:A10000)
 // reads 100 million, some seconds of work. Excel has no such limit; past it the result is
 // `#VALUE!` instead of a recalculation that does not end.
-pub(crate) const MAX_CELLS_READ: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_CELLS_READ: usize = if cfg!(test) {
+    // Small enough to reach with the cells a test can write.
+    1024 * 1024
+} else {
+    128 * 1024 * 1024
+};
 
 /// How a function answers when an argument that takes one value gets several.
 #[derive(Clone, Copy, PartialEq)]
@@ -124,6 +130,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::GammaLn
         | Function::GammaLnPrecise
         | Function::Gauss
+        | Function::Hour
         | Function::HypGeomDist
         | Function::HypGeomDistCompat
         | Function::Ipmt
@@ -134,6 +141,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::LogNormDistCompat
         | Function::LogNormInv
         | Function::LoginvCompat
+        | Function::Minute
         | Function::Mod
         | Function::NegbinomDist
         | Function::NegbinomDistCompat
@@ -169,6 +177,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Rounddown
         | Function::Roundup
         | Function::Rri
+        | Function::Second
         | Function::Sln
         | Function::Standardize
         | Function::Syd
@@ -439,9 +448,17 @@ fn may_be_several_areas(node: &Node) -> bool {
     area_positions(node).is_some_and(|(_, positions)| !positions.iter().all(gives_one_value))
 }
 
-// Whether the node is sure to give one value, told without evaluating it. The calls inside it
-// are not looked into, so a formula of nested calls is not walked once for each of them.
+// How many calls inside each other `gives_one_value` looks into. ROUND(IFERROR(VLOOKUP())) needs
+// two; without a limit a formula of nested calls would be walked whole for each of them.
+const CALLS_LOOKED_INTO: usize = 3;
+
+// Whether the node is sure to give one value, told without evaluating it.
 fn gives_one_value(node: &Node) -> bool {
+    gives_one_value_within(node, CALLS_LOOKED_INTO)
+}
+
+fn gives_one_value_within(node: &Node, calls: usize) -> bool {
+    let is_one = |node: &Node| gives_one_value_within(node, calls);
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -450,34 +467,88 @@ fn gives_one_value(node: &Node) -> bool {
         | Node::EmptyArgKind
         | Node::ReferenceKind { .. }
         | Node::ImplicitIntersection { .. } => true,
-        Node::ParenthesesKind { child } => gives_one_value(child),
-        Node::UnaryKind { right, .. } => gives_one_value(right),
+        Node::ParenthesesKind { child } => is_one(child),
+        Node::UnaryKind { right, .. } => is_one(right),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
-        | Node::CompareKind { left, right, .. } => gives_one_value(left) && gives_one_value(right),
-        Node::FunctionKind { kind, .. } => matches!(
-            kind,
-            Function::Sum
-                | Function::Sumproduct
-                | Function::Product
-                | Function::Count
-                | Function::Counta
-                | Function::Average
-                | Function::Max
-                | Function::Min
-                | Function::And
-                | Function::Or
-                | Function::Rows
-                | Function::Columns
-                | Function::Pi
-                | Function::Today
-                | Function::Now
-                | Function::Rand
-        ),
+        | Node::CompareKind { left, right, .. } => is_one(left) && is_one(right),
+        Node::FunctionKind { kind, args } => call_gives_one_value(kind, args, calls),
         _ => false,
     }
+}
+
+// A call this does not know may still give one value: it is evaluated to tell.
+fn call_gives_one_value(kind: &Function, args: &[Node], calls: usize) -> bool {
+    if matches!(
+        kind,
+        Function::Rows
+            | Function::Columns
+            | Function::Pi
+            | Function::Today
+            | Function::Now
+            | Function::Rand
+    ) {
+        return true;
+    }
+    let rule = one_value_rule(kind);
+    if rule == Some(OneValue::CellsOfAreas) {
+        return true;
+    }
+    let Some(calls) = calls.checked_sub(1) else {
+        return false;
+    };
+    args.iter().enumerate().all(|(index, arg)| {
+        let is_one = || gives_one_value_within(arg, calls);
+        match (kind, rule) {
+            // The table is read whole.
+            (Function::Hlookup | Function::Match | Function::Vlookup, _) => index == 1 || is_one(),
+            (
+                Function::Abs
+                | Function::Date
+                | Function::Day
+                | Function::Exact
+                | Function::Exp
+                | Function::Find
+                | Function::If
+                | Function::Iferror
+                | Function::Ifna
+                | Function::Int
+                | Function::Isblank
+                | Function::Iserr
+                | Function::Iserror
+                | Function::Islogical
+                | Function::Isna
+                | Function::Isnontext
+                | Function::Isnumber
+                | Function::Istext
+                | Function::Left
+                | Function::Len
+                | Function::Ln
+                | Function::Log10
+                | Function::Lower
+                | Function::Mid
+                | Function::Month
+                | Function::Not
+                | Function::Right
+                | Function::Search
+                | Function::Sign
+                | Function::Sqrt
+                | Function::Substitute
+                | Function::Trim
+                | Function::Upper
+                | Function::Value
+                | Function::Year,
+                _,
+            ) => is_one(),
+            (_, Some(OneValue::Areas)) if !is_criterion(kind, index) => {
+                matches!(arg, Node::ReferenceKind { .. } | Node::RangeKind { .. })
+            }
+            (_, Some(rule)) => !rule.reads_one_value(kind, index) || is_one(),
+            _ => false,
+        }
+    })
 }
 
 // An argument that takes one value: one of the function's own, or a position of the OFFSET or
@@ -570,11 +641,63 @@ fn dims(value: &CalcResult) -> (usize, usize) {
     }
 }
 
+// A range that is the same for every element, the argument at `index`.
+struct FixedRange {
+    index: usize,
+    left: CellReferenceIndex,
+    right: CellReferenceIndex,
+}
+
+// What a function reads again, for every element, of an argument that is the same for all.
+#[derive(Default)]
+struct RereadSize {
+    cells: usize,
+    text: usize,
+}
+
+impl RereadSize {
+    fn add(&mut self, value: &CalcResult) {
+        let (rows, columns) = match value {
+            CalcResult::String(text) => {
+                self.text = self.text.saturating_add(text.len());
+                return;
+            }
+            CalcResult::Range { .. } | CalcResult::Array(_) => dims(value),
+            _ => return,
+        };
+        self.cells = self.cells.saturating_add(rows.saturating_mul(columns));
+        if let CalcResult::Array(array) = value {
+            for node in array.iter().flatten() {
+                if let ArrayNode::String(text) = node {
+                    self.text = self.text.saturating_add(text.len());
+                }
+            }
+        }
+    }
+
+    fn cells_for(&self, elements: usize) -> usize {
+        self.cells.saturating_mul(elements)
+    }
+
+    fn is_too_large_for(&self, elements: usize) -> bool {
+        self.cells_for(elements) > MAX_CELLS_READ
+            || self.text.saturating_mul(elements) > MAX_TEXT_WALKED
+    }
+}
+
+// How many elements the values give together.
+fn element_count(values: &[CalcResult]) -> usize {
+    let (rows, columns) = values.iter().map(dims).fold((1, 1), |total, dims| {
+        (total.0.max(dims.0), total.1.max(dims.1))
+    });
+    rows.saturating_mul(columns)
+}
+
 fn too_many_cells(cell: CellReferenceIndex) -> CalcResult {
     CalcResult::new_error(
         Error::VALUE,
         cell,
-        format!("More than {MAX_CELLS_READ} cells to read"),
+        format!("More than {MAX_CELLS_READ} cells or {MAX_TEXT_WALKED} bytes of text to read"),
     )
 }
 
@@ -683,36 +806,33 @@ impl Model<'_> {
         }
 
         // Read once here, and not again for each element.
-        let mut cells = 0;
+        let mut reread = RereadSize::default();
+        let mut ranges = Vec::new();
         for &index in &fixed {
+            let value = self.evaluate_node_in_context(&args[index], cell);
+            if let CalcResult::Range { left, right } = value {
+                ranges.push(FixedRange { index, left, right });
+                continue;
+            }
+            reread.add(&value);
+            // The function may need the cell itself and not its value.
             if matches!(
                 args[index].without_parentheses(),
                 Node::ReferenceKind { .. }
-            ) {
-                continue;
-            }
-            let value = self.evaluate_node_in_context(&args[index], cell);
-            let value = match value {
-                // With a second range its cells may be paired, so both are kept whole.
-                CalcResult::Range { left, right } if fixed.len() == 1 => {
-                    self.without_empty_end(left, right)
-                }
-                value => value,
-            };
-            if value.is_range_or_array() {
-                let (rows, columns) = dims(&value);
-                cells += rows * columns;
-            } else if matches!(args[index], Node::DefinedNameKind(_)) {
+            ) || (matches!(args[index], Node::DefinedNameKind(_)) && !value.is_range_or_array())
+            {
                 continue;
             }
             if let Some(node) = value_node(value) {
                 nodes[index] = node;
             }
         }
-        let (rows, columns) = values.iter().map(dims).fold((1, 1), |total, dims| {
-            (total.0.max(dims.0), total.1.max(dims.1))
-        });
-        if cells.saturating_mul(rows).saturating_mul(columns) > MAX_CELLS_READ {
+        self.cut_at_used_area(kind, &mut ranges);
+        for FixedRange { index, left, right } in ranges {
+            reread.add(&CalcResult::Range { left, right });
+            nodes[index] = range_node(left, right);
+        }
+        if reread.is_too_large_for(element_count(&values)) {
             return too_many_cells(cell);
         }
         let varying = take_single_values(&mut nodes, &slots, &values);
@@ -735,6 +855,8 @@ impl Model<'_> {
         let unread = unread_cell(kind);
         let counts = matches!(kind, Function::Count | Function::Counta);
         let mut nodes = Vec::with_capacity(args.len());
+        // The function gives them in the order of its arguments, after one that comes before.
+        let mut errors = Vec::new();
         for arg in args {
             if !is_over_areas(kind, arg) {
                 nodes.push(arg.clone());
@@ -744,14 +866,21 @@ impl Model<'_> {
                 self.read_uncounted_cells(arg, cell)
             } else {
                 match (self.read_first_cells(arg, cell), &unread) {
-                    (error @ CalcResult::Error { .. }, _) => return error,
+                    (error @ CalcResult::Error { .. }, _) => {
+                        errors.push(error.clone());
+                        error
+                    }
                     (CalcResult::Array(cells), Some(unread)) => all_as(&cells, unread),
                     (cells, _) => cells,
                 }
             };
             nodes.push(value_node(cells).unwrap_or_else(|| arg.clone()));
         }
-        self.call_function(kind, &nodes, cell)
+        let result = self.call_function(kind, &nodes, cell);
+        match errors.first() {
+            Some(first) if !result.is_error() => first.clone(),
+            _ => with_origin(result, errors, cell),
+        }
     }
 
     // The first cell of the area at each position of an OFFSET or INDIRECT, or the whole area of
@@ -814,6 +943,9 @@ impl Model<'_> {
         }
 
         let mut areas = Vec::new();
+        let mut reread = RereadSize::default();
+        // The cells of the range in each argument.
+        let mut read = vec![0; args.len()];
         for (index, arg) in args.iter().enumerate() {
             if is_criterion(kind, index) {
                 continue;
@@ -831,11 +963,22 @@ impl Model<'_> {
                 }
             } else {
                 self.read_reference_once(&mut nodes[index], cell);
+                match self.evaluate_node_with_reference(&nodes[index], cell) {
+                    CalcResult::Range { left, right } => {
+                        read[index] = self.cells_read(kind, left, right);
+                    }
+                    value => reread.add(&value),
+                }
             }
+        }
+        let elements = element_count(&values);
+        let cells_of_ranges = cells_per_element(kind, &read).saturating_mul(elements);
+        if reread.is_too_large_for(elements) || cells_of_ranges > MAX_CELLS_READ {
+            return too_many_cells(cell);
         }
         let varying = take_single_values(&mut nodes, &slots, &values);
         let reads_whole_areas = one_value_rule(kind) == Some(OneValue::Areas);
-        let mut cells: usize = 0;
+        let mut cells = reread.cells_for(elements);
         let result = self.lift_values(values, cell, |model, elements| {
             if cells > MAX_CELLS_READ {
                 return Err(Error::VALUE.into());
@@ -845,12 +988,12 @@ impl Model<'_> {
             }
             if reads_whole_areas {
                 for &area in &areas {
-                    if let CalcResult::Range { left, right } =
-                        model.evaluate_node_with_reference(&nodes[area], cell)
-                    {
-                        cells = cells.saturating_add(cells_in(left, right));
-                    }
+                    read[area] = match model.evaluate_node_with_reference(&nodes[area], cell) {
+                        CalcResult::Range { left, right } => model.cells_read(kind, left, right),
+                        _ => 0,
+                    };
                 }
+                cells = cells.saturating_add(cells_per_element(kind, &read));
             }
             if cells > MAX_CELLS_READ {
                 return Err(Error::VALUE.into());
@@ -934,21 +1077,91 @@ impl Model<'_> {
         }
     }
 
-    // A whole column as the part of it with content: what follows is empty, which the functions
-    // that read one range skip.
-    fn without_empty_end(&self, left: CellReferenceIndex, right: CellReferenceIndex) -> CalcResult {
-        let last_row = match self.workbook.worksheet(left.sheet) {
-            Ok(worksheet) if right.row == LAST_ROW => worksheet.dimension().max_row.max(left.row),
-            _ => right.row,
+    // Cuts the ranges, whole columns as a rule, at the used area of their sheets, all at the same
+    // row and column: their cells may be paired. What is past it is empty, which the functions
+    // that read these ranges skip, except XNPV and XIRR: they cut whole columns and rows only.
+    // SERIESSUM tells the power of a coefficient by its place, so its rows keep their width.
+    fn cut_at_used_area(&self, kind: &Function, ranges: &mut [FixedRange]) {
+        let is_strict = matches!(kind, Function::Xnpv | Function::Xirr);
+        let Some(last) = ranges.first().map(|range| range.right) else {
+            return;
         };
-        CalcResult::Range {
-            left,
-            right: CellReferenceIndex {
-                row: last_row,
-                ..right
-            },
+        let cuts_rows = ranges.iter().all(|range| {
+            range.right.row == last.row
+                && (!is_strict || (range.left.row == 1 && last.row == LAST_ROW))
+        });
+        let cuts_columns = *kind != Function::Seriessum
+            && ranges.iter().all(|range| {
+                range.right.column == last.column
+                    && (!is_strict || (range.left.column == 1 && last.column == LAST_COLUMN))
+            });
+        let (mut row, mut column) = (0, 0);
+        for range in ranges.iter() {
+            let end = self.used_end(range.left, range.right);
+            row = row.max(end.row);
+            column = column.max(end.column);
+        }
+        for range in ranges {
+            if cuts_rows {
+                range.right.row = row;
+            }
+            if cuts_columns {
+                range.right.column = column;
+            }
         }
     }
+
+    // How many cells a function of areas reads of one of its ranges.
+    fn cells_read(
+        &self,
+        kind: &Function,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+    ) -> usize {
+        let end = match kind {
+            Function::N | Function::T => return 1,
+            Function::Countblank => right,
+            Function::Subtotal => self.used_end(left, right),
+            // The criteria functions cut only whole columns and rows.
+            _ => {
+                let used = self.used_end(left, right);
+                let is_whole_column = left.row == 1 && right.row == LAST_ROW;
+                let is_whole_row = left.column == 1 && right.column == LAST_COLUMN;
+                CellReferenceIndex {
+                    sheet: right.sheet,
+                    row: if is_whole_column { used.row } else { right.row },
+                    column: if is_whole_row {
+                        used.column
+                    } else {
+                        right.column
+                    },
+                }
+            }
+        };
+        let cells = cells_in(left, end);
+        if end == right {
+            return cells;
+        }
+        // Finding where the used area ends reads every row of the sheet.
+        let rows = self
+            .workbook
+            .worksheet(left.sheet)
+            .map_or(0, |worksheet| worksheet.sheet_data.row_count());
+        cells.max(rows)
+    }
+}
+
+// What a function of areas reads for one element, from the cells of each of its ranges. The
+// criteria functions read all of them in the shape of one.
+fn cells_per_element(kind: &Function, ranges: &[usize]) -> usize {
+    if *kind == Function::Subtotal {
+        return ranges
+            .iter()
+            .fold(0, |total, cells| total.saturating_add(*cells));
+    }
+    let count = ranges.iter().filter(|cells| **cells > 0).count();
+    let largest = ranges.iter().max().copied().unwrap_or(0);
+    largest.saturating_mul(count)
 }
 
 impl<'a> Model<'a> {
