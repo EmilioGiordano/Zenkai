@@ -69,6 +69,28 @@ fn a_name_is_measured_without_reading_its_cell() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// Excel reads a formula with no array mark as one that gives a single value.
+#[test]
+fn a_plain_minus_over_a_range_from_a_file_does_not_spill() {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let rows = source.add_worksheet();
+    for row in 0..3 {
+        rows.write_number(row, 0, f64::from(row + 1)).unwrap();
+    }
+    rows.write_formula(1, 4, rust_xlsxwriter::Formula::new("=-A1:A3"))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    let at = |a1: &str| CellPos::parse_a1(a1).unwrap();
+    book.set_input(sheet, at("A2"), "20").unwrap();
+    assert_eq!(book.cell(sheet, at("E2")).text, "-20");
+    assert_eq!(book.cell(sheet, at("E1")).text, "");
+    assert_eq!(book.cell(sheet, at("E3")).text, "");
+}
+
 #[test]
 fn range_arguments_give_the_same_after_undo_redo_and_reopening() {
     let at = |row: i32, column: &str| CellPos::parse_a1(&format!("{column}{row}")).unwrap();
