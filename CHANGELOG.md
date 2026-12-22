@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Find and replace
+
+- Replace All reads only the cells it searches, on several threads, and writes and recalculates them together, so it no longer takes many seconds on a sheet with a million rows. Find and Find All in formulas are faster too.
+- Find and Replace read a cell as Excel does: a date as the short date in the interface language with its time after it, a percentage as `10%`, and text behind an apostrophe without the apostrophe. Replacing part of a date keeps the date, its time and its format instead of swapping day and month or leaving text.
+- Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format.
+
 ## [0.1.4]
 
 ### Selection and navigation
