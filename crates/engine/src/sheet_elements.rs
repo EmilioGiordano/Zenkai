@@ -163,6 +163,12 @@ pub(crate) struct Element {
     reach: Reach,
 }
 
+impl Element {
+    pub(crate) fn bytes(&self) -> usize {
+        self.xml.len()
+    }
+}
+
 // Every save and open hashes a sheet's elements into its print; the text, up to the byte
 // cap, is hashed once when read, and its digest stands for it.
 impl Hash for Element {
@@ -531,7 +537,7 @@ impl Elements {
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        self.all().map(|element| element.xml.len()).sum()
+        self.all().map(Element::bytes).sum()
     }
 
     // A sheet the validations may read was renamed or deleted. Returns them as they were when
@@ -1142,8 +1148,9 @@ mod tests {
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
         Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
     };
-    use crate::data_validations::SheetEdit;
+    use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
     use crate::file::Unsupported;
+    use crate::model::HistoryStep;
     use crate::saved::Remains;
 
     const ROOT: &str = concat!(
@@ -1325,6 +1332,37 @@ mod tests {
         assert!(full.validations_lost());
         assert_eq!(full.exchange_validations(before), None);
         assert_eq!(full, read);
+    }
+
+    #[test]
+    fn the_history_forgets_the_oldest_validations_past_its_cap() {
+        let mut sheet = elements(
+            r#"<dataValidations count="1"><dataValidation sqref="A1"><formula1>S0!A1</formula1></dataValidation></dataValidations>"#,
+        );
+        let mut history = ValidationHistory::default();
+        let mut one = 0;
+        for step in 0..3 {
+            let (old, new) = (format!("S{step}"), format!("S{}", step + 1));
+            let edit = SheetEdit::Renamed {
+                old: &old,
+                new: &new,
+            };
+            let before = sheet.sheet_changed(edit, 0).unwrap();
+            one = before.bytes();
+            history.push(ChangedValidations {
+                from: step,
+                sheets: vec![(1, Some(before))],
+            });
+        }
+        history.forget_past(3 * one);
+        history.forget_past(2 * one);
+        for (depth, kept) in [(2, true), (1, true), (0, false)] {
+            let mut step = history.pop(HistoryStep::Undo, depth).unwrap();
+            let before = step.sheets.remove(0).1;
+            assert_eq!(before.is_some(), kept, "{depth}");
+            sheet.exchange_validations(before);
+            assert_eq!(sheet.validations_lost(), !kept);
+        }
     }
 
     #[test]

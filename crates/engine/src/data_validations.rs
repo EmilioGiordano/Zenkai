@@ -8,12 +8,15 @@ use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
 use crate::model::HistoryStep;
 use crate::sheet_elements::{
-    Element, MAIN, RELATIONSHIPS, Unbuildable, attribute_entity, in_main,
-    points_into_relationships, push_escaped, rebuild, text_entity,
+    Element, MAIN, MAX_WORKBOOK_ELEMENT_BYTES, RELATIONSHIPS, Unbuildable, attribute_entity,
+    in_main, points_into_relationships, push_escaped, rebuild, text_entity,
 };
 
 pub(crate) const VALIDATIONS: &str = "dataValidations";
 const EXTENDED: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+// What the history may hold of earlier validations. One step never holds more than a workbook
+// may, so the last one can always be undone whole.
+const MAX_HISTORY_BYTES: usize = MAX_WORKBOOK_ELEMENT_BYTES;
 const EXTENDED_VALUES: &str = "http://schemas.microsoft.com/office/excel/2006/main";
 
 fn is_named(node: Node, namespace: &str, name: &str) -> bool {
@@ -195,7 +198,8 @@ pub(crate) fn following(
 }
 
 // The validations a renamed or deleted sheet changed, as the sheets held them before. `from`
-// is the model's undo depth before that step; each undo or redo of it exchanges them.
+// is the model's undo depth before that step; each undo or redo of it exchanges them. `None`
+// stands for lost ones: undoing the step leaves the sheet without any, and a save says so.
 #[derive(Clone, Debug)]
 pub(crate) struct ChangedValidations {
     pub(crate) from: usize,
@@ -213,6 +217,28 @@ impl ValidationHistory {
         self.undone.clear();
         if !changed.sheets.is_empty() {
             self.done.push(changed);
+            self.forget_past(MAX_HISTORY_BYTES);
+        }
+    }
+
+    // Undoing only trades these for what the sheets hold, which has its own cap.
+    pub(crate) fn forget_past(&mut self, limit: usize) {
+        let held = |changed: &ChangedValidations| -> usize {
+            let sheets = changed.sheets.iter();
+            sheets
+                .filter_map(|(_, held)| held.as_ref())
+                .map(Element::bytes)
+                .sum()
+        };
+        let mut bytes: usize = self.done.iter().map(held).sum();
+        for oldest in &mut self.done {
+            if bytes <= limit {
+                return;
+            }
+            bytes -= held(oldest);
+            for (_, validations) in &mut oldest.sheets {
+                *validations = None;
+            }
         }
     }
 
