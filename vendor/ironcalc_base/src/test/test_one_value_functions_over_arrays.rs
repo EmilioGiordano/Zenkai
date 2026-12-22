@@ -1,0 +1,117 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::test::util::new_empty_model;
+
+const CELLS: &[(&str, &str)] = &[
+    ("A1", "1"),
+    ("A2", "x1"),
+    ("A3", "TRUE"),
+    ("A5", "=\"\""),
+    ("A6", "=NA()"),
+    ("A7", "=1/0"),
+    ("A8", "'5"),
+    ("B1", "1"),
+    ("B2", "2"),
+    ("B3", "3"),
+    ("C1", "box"),
+    ("C2", "abc"),
+    ("C3", "Xx"),
+    ("C4", "1x"),
+];
+
+// Every expression is read whole, as ARRAYTOTEXT writes it: shape, types and errors.
+fn check(cases: &[(&str, &str)]) {
+    let mut model = new_empty_model();
+    for (cell, value) in CELLS {
+        model._set(cell, value);
+    }
+    for (row, (expression, _)) in (1..).zip(cases) {
+        model._set(&format!("H{row}"), &format!("=ARRAYTOTEXT({expression},1)"));
+    }
+    model.evaluate();
+    for (row, (expression, expected)) in (1..).zip(cases) {
+        assert_eq!(
+            model._get_text(&format!("H{row}")),
+            *expected,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn is_functions_answer_for_every_element() {
+    check(&[
+        (
+            "ISNUMBER(A1:A8)",
+            "{TRUE;FALSE;FALSE;FALSE;FALSE;FALSE;FALSE;FALSE}",
+        ),
+        (
+            "ISTEXT(A1:A8)",
+            "{FALSE;TRUE;FALSE;FALSE;TRUE;FALSE;FALSE;TRUE}",
+        ),
+        (
+            "ISNONTEXT(A1:A8)",
+            "{TRUE;FALSE;TRUE;TRUE;FALSE;TRUE;TRUE;FALSE}",
+        ),
+        (
+            "ISLOGICAL(A1:A8)",
+            "{FALSE;FALSE;TRUE;FALSE;FALSE;FALSE;FALSE;FALSE}",
+        ),
+        (
+            "ISERROR(A1:A8)",
+            "{FALSE;FALSE;FALSE;FALSE;FALSE;TRUE;TRUE;FALSE}",
+        ),
+        (
+            "ISERR(A1:A8)",
+            "{FALSE;FALSE;FALSE;FALSE;FALSE;FALSE;TRUE;FALSE}",
+        ),
+        (
+            "ISNA(A1:A8)",
+            "{FALSE;FALSE;FALSE;FALSE;FALSE;TRUE;FALSE;FALSE}",
+        ),
+        ("ISNUMBER({1,\"a\";TRUE,2})", "{TRUE,FALSE;FALSE,TRUE}"),
+        ("ISNUMBER(A1:A3*1)", "{TRUE;FALSE;TRUE}"),
+        ("ISERROR(1/(B1:B3-2))", "{FALSE;TRUE;FALSE}"),
+        ("ISNUMBER(A1)", "TRUE"),
+        ("ISERROR(A7)", "TRUE"),
+    ]);
+}
+
+#[test]
+fn only_a_cell_without_content_is_blank() {
+    check(&[
+        (
+            "ISBLANK(A1:A8)",
+            "{FALSE;FALSE;FALSE;TRUE;FALSE;FALSE;FALSE;FALSE}",
+        ),
+        ("ISBLANK(A4)", "TRUE"),
+        ("ISBLANK(A5)", "FALSE"),
+        ("ISBLANK({\"\",1})", "{FALSE,FALSE}"),
+        ("ISBLANK(IF(TRUE,))", "FALSE"),
+    ]);
+}
+
+// The error of a range too large to hold is the result, not a value ISERROR may answer for.
+#[test]
+fn a_range_too_large_is_an_error_even_for_iserror() {
+    let mut model = new_empty_model();
+    model._set("Z1", "=ISERROR(A1:Y1048576)");
+    model._set("Z2", "=SUMPRODUCT(--ISBLANK(A:A))");
+    model.evaluate();
+    assert_eq!(model._get_text("Z1"), "#VALUE!");
+    assert_eq!(model._get_text("Z2"), "1048576");
+}
+
+#[test]
+fn typed_functions_over_a_range_spill() {
+    let mut model = new_empty_model();
+    model._set("A1", "1");
+    model._set("A2", "x");
+    model._set("C1", "=ISNUMBER(A1:A2)");
+    model._set("D1", "=ISNUMBER(A1)");
+    model.evaluate();
+    assert_eq!(model._get_text("C1"), "TRUE");
+    assert_eq!(model._get_text("C2"), "FALSE");
+    assert!(model._get_cell("C1").dynamic_range().is_some());
+    assert!(model._get_cell("D1").dynamic_range().is_none());
+}

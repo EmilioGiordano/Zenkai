@@ -23,103 +23,65 @@ fn get_system() -> String {
 }
 
 impl<'a> Model<'a> {
-    pub(crate) fn fn_isnumber(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Number(_) => return CalcResult::Boolean(true),
-                _ => {
-                    return CalcResult::Boolean(false);
-                }
-            };
+    // One answer per value: an error is a value here, never the result.
+    fn is_kind(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        test: fn(Option<&ArrayNode>) -> bool,
+    ) -> CalcResult {
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
         }
-        CalcResult::new_args_number_error(cell)
+        let value = self.evaluate_node_in_context(&args[0], cell);
+        // A missing argument, as in ISBLANK(IF(TRUE,)), and a LAMBDA are of no kind at all.
+        if matches!(value, CalcResult::EmptyArg | CalcResult::Lambda(_)) {
+            return CalcResult::Boolean(test(None));
+        }
+        self.lift_values(vec![value], cell, |_, elements| {
+            Ok(ArrayNode::Boolean(test(Some(elements[0]))))
+        })
+    }
+
+    pub(crate) fn fn_isnumber(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.is_kind(args, cell, |value| {
+            matches!(value, Some(ArrayNode::Number(_)))
+        })
     }
     pub(crate) fn fn_istext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::String(_) => return CalcResult::Boolean(true),
-                _ => {
-                    return CalcResult::Boolean(false);
-                }
-            };
-        }
-        CalcResult::new_args_number_error(cell)
+        self.is_kind(args, cell, |value| {
+            matches!(value, Some(ArrayNode::String(_)))
+        })
     }
     pub(crate) fn fn_isnontext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::String(_) => return CalcResult::Boolean(false),
-                _ => {
-                    return CalcResult::Boolean(true);
-                }
-            };
-        }
-        CalcResult::new_args_number_error(cell)
+        self.is_kind(args, cell, |value| {
+            !matches!(value, Some(ArrayNode::String(_)))
+        })
     }
     pub(crate) fn fn_islogical(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Boolean(_) => return CalcResult::Boolean(true),
-                _ => {
-                    return CalcResult::Boolean(false);
-                }
-            };
-        }
-        CalcResult::new_args_number_error(cell)
+        self.is_kind(args, cell, |value| {
+            matches!(value, Some(ArrayNode::Boolean(_)))
+        })
     }
     pub(crate) fn fn_isblank(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::EmptyCell => return CalcResult::Boolean(true),
-                _ => {
-                    return CalcResult::Boolean(false);
-                }
-            };
-        }
-        CalcResult::new_args_number_error(cell)
+        self.is_kind(args, cell, |value| matches!(value, Some(ArrayNode::Empty)))
     }
     pub(crate) fn fn_iserror(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Error { .. } => return CalcResult::Boolean(true),
-                _ => {
-                    return CalcResult::Boolean(false);
-                }
-            };
-        }
-        CalcResult::new_args_number_error(cell)
+        self.is_kind(args, cell, |value| {
+            matches!(value, Some(ArrayNode::Error(_)))
+        })
     }
     pub(crate) fn fn_iserr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Error { error, .. } => {
-                    if Error::NA == error {
-                        return CalcResult::Boolean(false);
-                    } else {
-                        return CalcResult::Boolean(true);
-                    }
-                }
-                _ => {
-                    return CalcResult::Boolean(false);
-                }
-            };
-        }
-        CalcResult::new_args_number_error(cell)
+        self.is_kind(
+            args,
+            cell,
+            |value| matches!(value, Some(ArrayNode::Error(error)) if *error != Error::NA),
+        )
     }
     pub(crate) fn fn_isna(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Error {
-                    error: Error::NA, ..
-                } => {
-                    return CalcResult::Boolean(true);
-                }
-                _ => {
-                    return CalcResult::Boolean(false);
-                }
-            };
-        }
-        CalcResult::new_args_number_error(cell)
+        self.is_kind(args, cell, |value| {
+            matches!(value, Some(ArrayNode::Error(Error::NA)))
+        })
     }
 
     // Returns true if it is a reference or evaluates to a reference

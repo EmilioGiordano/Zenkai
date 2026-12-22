@@ -62,17 +62,17 @@ fn simple_test() {
         ("NOT(A1:A10)", "NOT(@A1:A10)"),
         ("IF(A1:A10,B1:B10,C1:C10)", "IF(@A1:A10,@B1:B10,@C1:C10)"),
         // Information
-        // ("ISBLANK(A1:A10)", "ISBLANK(A1:A10)"),
-        // ("ISERR(A1:A10)", "ISERR(A1:A10)"),
-        // ("ISERROR(A1:A10)", "ISERROR(A1:A10)"),
-        // ("ISEVEN(A1:A10)", "ISEVEN(A1:A10)"),
-        // ("ISLOGICAL(A1:A10)", "ISLOGICAL(A1:A10)"),
-        // ("ISNA(A1:A10)", "ISNA(A1:A10)"),
-        // ("ISNONTEXT(A1:A10)", "ISNONTEXT(A1:A10)"),
-        // ("ISNUMBER(A1:A10)", "ISNUMBER(A1:A10)"),
-        // ("ISODD(A1:A10)", "ISODD(A1:A10)"),
-        // ("ISREF(A1:A10)", "ISREF(A1:A10)"),
-        // ("ISTEXT(A1:A10)", "ISTEXT(A1:A10)"),
+        ("ISBLANK(A1:A10)", "ISBLANK(@A1:A10)"),
+        ("ISERR(A1:A10)", "ISERR(@A1:A10)"),
+        ("ISERROR(A1:A10)", "ISERROR(@A1:A10)"),
+        ("ISEVEN(A1:A10)", "ISEVEN(@A1:A10)"),
+        ("ISLOGICAL(A1:A10)", "ISLOGICAL(@A1:A10)"),
+        ("ISNA(A1:A10)", "ISNA(@A1:A10)"),
+        ("ISNONTEXT(A1:A10)", "ISNONTEXT(@A1:A10)"),
+        ("ISNUMBER(A1:A10)", "ISNUMBER(@A1:A10)"),
+        ("ISODD(A1:A10)", "ISODD(@A1:A10)"),
+        ("ISREF(A1:A10)", "ISREF(A1:A10)"),
+        ("ISTEXT(A1:A10)", "ISTEXT(@A1:A10)"),
     ];
     for (formula, expected) in cases {
         let mut t = parser.parse(formula, &cell_reference);

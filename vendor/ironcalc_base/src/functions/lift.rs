@@ -1,0 +1,199 @@
+use crate::{
+    arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
+    calc_result::CalcResult,
+    cast::calc_result_to_array_node,
+    expressions::{
+        parser::{ArrayNode, Node},
+        token::Error,
+        types::CellReferenceIndex,
+    },
+    functions::math_and_trigonometry::array_size::check_array_size,
+    model::Model,
+};
+
+/// The error a function gives for one element, with the message a single value shows.
+pub(crate) struct ElementError {
+    error: Error,
+    message: &'static str,
+}
+
+impl ElementError {
+    pub(crate) fn new(error: Error, message: &'static str) -> Self {
+        ElementError { error, message }
+    }
+}
+
+impl From<Error> for ElementError {
+    fn from(error: Error) -> Self {
+        ElementError::new(error, "")
+    }
+}
+
+pub(crate) type ElementResult = Result<ArrayNode, ElementError>;
+
+enum Operand {
+    Value(ArrayNode),
+    Array(Vec<Vec<ArrayNode>>),
+}
+
+impl Operand {
+    fn dims(&self) -> (usize, usize) {
+        match self {
+            Operand::Value(_) => (1, 1),
+            Operand::Array(array) => (array.len(), array.first().map_or(0, Vec::len)),
+        }
+    }
+
+    // `None` where the shapes do not fit together.
+    fn element(&self, row: usize, column: usize) -> Option<&ArrayNode> {
+        match self {
+            Operand::Value(node) => Some(node),
+            Operand::Array(array) => bcast_idx(array.len(), row)
+                .and_then(|index| array.get(index))
+                .and_then(|data| bcast_idx(data.len(), column).and_then(|index| data.get(index))),
+        }
+    }
+}
+
+fn text_bytes(node: &ArrayNode) -> usize {
+    match node {
+        ArrayNode::String(text) => text.len(),
+        _ => 0,
+    }
+}
+
+impl<'a> Model<'a> {
+    /// Evaluates `args` and calls `compute` with one value of each: once when they are all
+    /// single values, and once per element, giving an array, when any is an array or a range.
+    /// Shapes broadcast as they do for the operators, with Excel's `#N/A` where they do not
+    /// fit. An error in an argument reaches `compute` as a value.
+    pub(crate) fn lift(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        compute: impl FnMut(&Self, &[&ArrayNode]) -> ElementResult,
+    ) -> CalcResult {
+        let values = args
+            .iter()
+            .map(|arg| self.evaluate_node_in_context(arg, cell))
+            .collect();
+        self.lift_values(values, cell, compute)
+    }
+
+    /// As [`Model::lift`], over arguments already evaluated.
+    pub(crate) fn lift_values(
+        &mut self,
+        values: Vec<CalcResult>,
+        cell: CellReferenceIndex,
+        mut compute: impl FnMut(&Self, &[&ArrayNode]) -> ElementResult,
+    ) -> CalcResult {
+        let mut operands = Vec::with_capacity(values.len());
+        // Kept to give back the cell an error comes from and its message.
+        let mut errors = Vec::new();
+        for value in values {
+            let value = match value {
+                CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+                value => value,
+            };
+            operands.push(match value {
+                CalcResult::Range { left, right } if left.sheet != right.sheet => {
+                    return CalcResult::new_error(
+                        Error::ERROR,
+                        cell,
+                        "3D ranges are not allowed".to_string(),
+                    );
+                }
+                CalcResult::Range { left, right } => match self.evaluate_range(left, right, cell) {
+                    Ok(array) => Operand::Array(array),
+                    Err(error) => return error,
+                },
+                CalcResult::Array(array) => Operand::Array(array),
+                CalcResult::Lambda(_) => {
+                    return CalcResult::new_error(
+                        Error::NIMPL,
+                        cell,
+                        "Lambdas not supported yet".to_string(),
+                    );
+                }
+                value => {
+                    if value.is_error() {
+                        errors.push(value.clone());
+                    }
+                    Operand::Value(calc_result_to_array_node(value))
+                }
+            });
+        }
+
+        let (mut rows, mut columns, mut largest_operand) = (1, 1, 1);
+        for operand in &operands {
+            let (operand_rows, operand_columns) = operand.dims();
+            rows = rows.max(operand_rows);
+            columns = columns.max(operand_columns);
+            largest_operand = largest_operand.max(operand_rows * operand_columns);
+        }
+        let mut elements: Vec<&ArrayNode> = Vec::with_capacity(operands.len());
+
+        if rows == 1 && columns == 1 {
+            elements.extend(operands.iter().filter_map(|operand| operand.element(0, 0)));
+            if elements.len() < operands.len() {
+                return CalcResult::new_error(Error::NA, cell, String::new());
+            }
+            let failed = match compute(self, &elements) {
+                Ok(ArrayNode::Number(number)) => return CalcResult::Number(number),
+                Ok(ArrayNode::Boolean(boolean)) => return CalcResult::Boolean(boolean),
+                Ok(ArrayNode::String(text)) => return CalcResult::String(text),
+                Ok(ArrayNode::Empty) => return CalcResult::EmptyCell,
+                Ok(ArrayNode::Error(error)) => ElementError::from(error),
+                Err(failed) => failed,
+            };
+            let from_argument = errors.into_iter().find(
+                |value| matches!(value, CalcResult::Error { error, .. } if *error == failed.error),
+            );
+            return from_argument.unwrap_or_else(|| {
+                CalcResult::new_error(failed.error, cell, failed.message.to_string())
+            });
+        }
+
+        // A row broadcast against a column holds more elements than any operand, limited as
+        // the `&` of texts is.
+        if rows.saturating_mul(columns) > largest_operand {
+            if let Some((_, message)) = check_array_size(rows, columns) {
+                return CalcResult::new_error(Error::VALUE, cell, message);
+            }
+        }
+
+        // The texts read for each element count with the ones built: one long text searched
+        // for each of a million elements would otherwise be walked a million times.
+        let mut bytes: usize = 0;
+        let mut result = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let mut data_row = Vec::with_capacity(columns);
+            for column in 0..columns {
+                elements.clear();
+                elements.extend(
+                    operands
+                        .iter()
+                        .filter_map(|operand| operand.element(row, column)),
+                );
+                bytes += BYTES_PER_ELEMENT;
+                bytes += elements.iter().map(|node| text_bytes(node)).sum::<usize>();
+                if bytes > MAX_TEXT_ARRAY_BYTES {
+                    return CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        format!("Array of values larger than {MAX_TEXT_ARRAY_BYTES} bytes"),
+                    );
+                }
+                let node = if elements.len() < operands.len() {
+                    ArrayNode::Error(Error::NA)
+                } else {
+                    compute(self, &elements).unwrap_or_else(|failed| ArrayNode::Error(failed.error))
+                };
+                bytes += text_bytes(&node);
+                data_row.push(node);
+            }
+            result.push(data_row);
+        }
+        CalcResult::Array(result)
+    }
+}

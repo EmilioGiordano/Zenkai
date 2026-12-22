@@ -13,6 +13,7 @@ pub(crate) mod date_and_time;
 mod engineering;
 mod financial;
 mod information;
+mod lift;
 mod logical;
 mod lookup_and_reference;
 mod macros;
