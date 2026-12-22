@@ -3,12 +3,13 @@ use crate::{
     cast::calc_result_to_array_node,
     constants::LAST_ROW,
     expressions::{
-        parser::{ArrayNode, Node},
+        parser::{static_analysis::gives_an_argument, ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
     },
     functions::{lookup_and_reference::array_node_to_calc_result, Function},
     model::Model,
+    reference_operand::ReadArgument,
 };
 
 // Cells one formula may read again for every element of an array: RANK(A1:A10000,A1:A10000)
@@ -320,23 +321,23 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Sumifs
         | Function::T => OneValue::Areas,
 
-        Function::Avedev
+        // MEDIAN, KURT, SKEW and HARMEAN are left out: deliberate Excel quirk, they refuse several
+        // positions as the functions that are not here do.
+        Function::And
+        | Function::Avedev
         | Function::Average
         | Function::Averagea
         | Function::Count
         | Function::Counta
         | Function::Devsq
         | Function::Geomean
-        | Function::Harmean
-        | Function::Kurt
         | Function::Max
         | Function::MaxA
-        | Function::Median
         | Function::Min
         | Function::MinA
+        | Function::Npv
+        | Function::Or
         | Function::Product
-        | Function::Skew
-        | Function::SkewP
         | Function::StDevP
         | Function::StDevPCompat
         | Function::StDevS
@@ -344,13 +345,15 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Stdeva
         | Function::Stdevpa
         | Function::Sum
+        | Function::Sumproduct
         | Function::Sumsq
         | Function::VarA
         | Function::VarCompat
         | Function::VarP
         | Function::VarPCompat
         | Function::VarS
-        | Function::VarpA => OneValue::CellsOfAreas,
+        | Function::VarpA
+        | Function::Xor => OneValue::CellsOfAreas,
         _ => return None,
     };
     Some(rule)
@@ -382,6 +385,53 @@ pub(crate) fn area_positions(node: &Node) -> Option<(usize, &[Node])> {
             args,
         } => Some((0, args)),
         _ => None,
+    }
+}
+
+// Whether a function of the cells of several areas gets them in this argument. The choices are
+// looked into as far as Excel's answers are known; the others give `#VALUE!` through one.
+fn is_over_areas(kind: &Function, node: &Node) -> bool {
+    may_be_several_areas(node)
+        || (!matches!(
+            kind,
+            Function::And | Function::Npv | Function::Or | Function::Sumproduct | Function::Xor
+        ) && may_choose_several_areas(node))
+}
+
+fn may_choose_several_areas(node: &Node) -> bool {
+    match node.without_parentheses() {
+        Node::FunctionKind { kind, args } if gives_an_argument(kind) => args
+            .iter()
+            .any(|arg| may_be_several_areas(arg) || may_choose_several_areas(arg)),
+        _ => false,
+    }
+}
+
+// Deliberate Excel quirk: what these functions read in every cell that several positions give,
+// whatever is in it. COUNT counts none and COUNTA all.
+fn unread_cell(kind: &Function) -> Option<ArrayNode> {
+    match kind {
+        Function::Count | Function::Counta => Some(ArrayNode::Error(Error::VALUE)),
+        Function::And | Function::Or | Function::Xor => Some(ArrayNode::Error(Error::NA)),
+        Function::Sumproduct => Some(ArrayNode::Empty),
+        _ => None,
+    }
+}
+
+/// Whether the node gives a list even when it has one element, as `{1}` and `{1}+1` do. What is
+/// computed from a reference to one cell is an array of one element too, but Excel takes it for
+/// the value in it.
+pub(crate) fn gives_a_list(node: &Node) -> bool {
+    match node {
+        Node::ArrayKind(_) => true,
+        Node::ParenthesesKind { child } => gives_a_list(child),
+        Node::UnaryKind { right, .. } => gives_a_list(right),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => gives_a_list(left) || gives_a_list(right),
+        _ => false,
     }
 }
 
@@ -558,12 +608,13 @@ impl Model<'_> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         match one_value_rule(kind) {
-            Some(OneValue::Areas | OneValue::CellsOfAreas)
-                if !args.iter().any(may_be_several_areas) =>
-            {
+            Some(OneValue::Areas) if !args.iter().any(may_be_several_areas) => {
                 self.call_function(kind, args, cell)
             }
-            Some(OneValue::Areas) => self.per_area(kind, args, cell, |model, nodes| {
+            Some(OneValue::CellsOfAreas) if !args.iter().any(|arg| is_over_areas(kind, arg)) => {
+                self.call_function(kind, args, cell)
+            }
+            Some(OneValue::Areas) => self.per_area(kind, args, cell, |model, nodes, _| {
                 model.call_function(kind, nodes, cell)
             }),
             Some(OneValue::CellsOfAreas) => self.answer_over_areas(kind, args, cell),
@@ -681,41 +732,56 @@ impl Model<'_> {
         args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        let unread = unread_cell(kind);
         let counts = matches!(kind, Function::Count | Function::Counta);
         let mut nodes = Vec::with_capacity(args.len());
         for arg in args {
-            nodes.push(if may_be_several_areas(arg) {
-                let cells = self.per_area(kind, std::slice::from_ref(arg), cell, |model, nodes| {
-                    model.evaluate_node_with_reference(&nodes[0], cell)
-                });
-                let cells = match cells {
-                    // Deliberate Excel quirk: COUNT counts no cell given by several positions
-                    // and COUNTA counts one for each, whatever is in them.
-                    CalcResult::Array(cells) if counts => CalcResult::Array(
-                        cells
-                            .iter()
-                            .map(|row| vec![ArrayNode::Error(Error::VALUE); row.len()])
-                            .collect(),
-                    ),
-                    error @ CalcResult::Error { .. } if !counts => return error,
-                    cells => cells,
-                };
-                value_node(cells).unwrap_or_else(|| arg.clone())
+            if !is_over_areas(kind, arg) {
+                nodes.push(arg.clone());
+                continue;
+            }
+            let cells = if counts {
+                self.read_uncounted_cells(arg, cell)
             } else {
-                arg.clone()
-            });
+                match (self.read_first_cells(arg, cell), &unread) {
+                    (error @ CalcResult::Error { .. }, _) => return error,
+                    (CalcResult::Array(cells), Some(unread)) => all_as(&cells, unread),
+                    (cells, _) => cells,
+                }
+            };
+            nodes.push(value_node(cells).unwrap_or_else(|| arg.clone()));
         }
         self.call_function(kind, &nodes, cell)
     }
 
+    // The first cell of the area at each position of an OFFSET or INDIRECT, or the whole area of
+    // one with a single position.
+    fn first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let mut has_list = false;
+        let cells = self.per_area(
+            &Function::Sum,
+            std::slice::from_ref(node),
+            cell,
+            |model, nodes, is_several| {
+                has_list |= is_several;
+                model.evaluate_node_with_reference(&nodes[0], cell)
+            },
+        );
+        match cells {
+            CalcResult::Array(_) => cells,
+            only if has_list => CalcResult::Array(vec![vec![calc_result_to_array_node(only)]]),
+            area => area,
+        }
+    }
+
     // Calls `compute` with the arguments of `kind`, once for each area where an OFFSET or
-    // INDIRECT has several positions.
+    // INDIRECT has several positions, and tells it whether it has.
     fn per_area(
         &mut self,
         kind: &Function,
         args: &[Node],
         cell: CellReferenceIndex,
-        mut compute: impl FnMut(&mut Self, &[Node]) -> CalcResult,
+        mut compute: impl FnMut(&mut Self, &[Node], bool) -> CalcResult,
     ) -> CalcResult {
         let mut slots = Vec::new();
         for (argument, arg) in args.iter().enumerate() {
@@ -742,7 +808,9 @@ impl Model<'_> {
             slot.position.is_some() && value.is_range_or_array()
         };
         if !slots.iter().zip(&values).any(is_several) {
-            return self.with_values(nodes, &slots, values, cell, compute);
+            return self.with_values(nodes, &slots, values, cell, |model, nodes| {
+                compute(model, nodes, false)
+            });
         }
 
         let mut areas = Vec::new();
@@ -787,7 +855,7 @@ impl Model<'_> {
             if cells > MAX_CELLS_READ {
                 return Err(Error::VALUE.into());
             }
-            let result = match compute(model, &nodes) {
+            let result = match compute(model, &nodes, true) {
                 CalcResult::Range { left, .. } => model.evaluate_cell(left),
                 result => result,
             };
@@ -799,7 +867,7 @@ impl Model<'_> {
         result
     }
 
-    // The value of each slot, a range or an array of one as the value in it.
+    // The value of each slot, a range of one cell or what is computed from it as the value in it.
     fn slot_values(
         &mut self,
         slots: &[Slot],
@@ -813,7 +881,11 @@ impl Model<'_> {
                     CalcResult::Range { left, right } if left == right => {
                         Ok(self.evaluate_cell(left))
                     }
-                    CalcResult::Array(array) if array.len() == 1 && array[0].len() == 1 => {
+                    CalcResult::Array(array)
+                        if array.len() == 1
+                            && array[0].len() == 1
+                            && !gives_a_list(slot.node(args)) =>
+                    {
                         Ok(array_node_to_calc_result(&array[0][0], cell))
                     }
                     CalcResult::Lambda(_) => Err(CalcResult::new_error(
@@ -877,6 +949,69 @@ impl Model<'_> {
             },
         }
     }
+}
+
+impl<'a> Model<'a> {
+    // As the argument would be evaluated, but with the first cell of each area where it is an
+    // OFFSET or INDIRECT with several positions, or a choice that gives one.
+    fn read_first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        if may_be_several_areas(node) {
+            return self.first_cells(node, cell);
+        }
+        match self.read_choice(node, cell, Self::read_first_cells) {
+            Some(value) => value,
+            None => self.evaluate_node_in_context(node, cell),
+        }
+    }
+
+    // The same, with every cell of several areas as COUNT and COUNTA read it.
+    fn read_uncounted_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        if may_be_several_areas(node) {
+            return match self.first_cells(node, cell) {
+                CalcResult::Array(cells) => all_as(&cells, &ArrayNode::Error(Error::VALUE)),
+                area => area,
+            };
+        }
+        match self.read_choice(node, cell, Self::read_uncounted_cells) {
+            Some(value) => value,
+            None => self.evaluate_node_in_context(node, cell),
+        }
+    }
+
+    fn read_choice(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> Option<CalcResult> {
+        let Node::FunctionKind { kind, args } = node.without_parentheses() else {
+            return None;
+        };
+        Some(match kind {
+            Function::If => self.if_reading(args, cell, read),
+            Function::Ifs => self.ifs_reading(args, cell, read),
+            Function::Switch => self.switch_reading(args, cell, read),
+            Function::Choose => self.choose_reading(args, cell, read),
+            // They look for an error in the value of each cell, so they read the cells.
+            Function::Iferror | Function::Ifna
+                if args.len() == 2 && may_choose_several_areas(node) =>
+            {
+                let value = self.read_first_cells(&args[0], cell);
+                let nodes = [value_node(value)?, args[1].clone()];
+                self.call_function(kind, &nodes, cell)
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn all_as(cells: &[Vec<ArrayNode>], node: &ArrayNode) -> CalcResult {
+    CalcResult::Array(
+        cells
+            .iter()
+            .map(|row| vec![node.clone(); row.len()])
+            .collect(),
+    )
 }
 
 // Sets the nodes of the slots with one value, the same for every element, and gives the

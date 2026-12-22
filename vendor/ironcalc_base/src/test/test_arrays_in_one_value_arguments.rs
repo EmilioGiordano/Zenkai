@@ -17,6 +17,9 @@ fn model_with_cells() -> Model<'static> {
         let text = if row % 2 == 1 { "x" } else { "y" };
         model._set(&format!("C{row}"), text);
     }
+    for (row, value) in (1..).zip(["10", "40", "90", "160"]) {
+        model._set(&format!("D{row}"), value);
+    }
     model._set("E1", "abcdef");
     model._set("E2", "45000");
     model._set("E3", "45100");
@@ -147,9 +150,95 @@ fn a_total_reads_the_first_cell_at_each_position() {
         ("COUNTBLANK(OFFSET(B1,ROW(B5:B9),0))", "{0;0;0;0;1}"),
         ("SUM(COUNTIF(OFFSET(B1,ROW(B1:B3),0),\">20\"))", "2"),
         ("SUM(SUMIF(OFFSET(B1,ROW(B1:B3),0),\">20\"))", "70"),
-        // One position is an area read whole, also when it comes in an array.
-        ("SUM(OFFSET(B1,{1},0,2))", "50"),
         ("SUM(OFFSET(B1,A2-1,0,2))", "50"),
+    ]);
+}
+
+#[test]
+fn the_totals_that_read_an_offset_with_several_positions() {
+    check(&[
+        ("PRODUCT(OFFSET(B1,ROW(B1:B3),0))", "24000"),
+        ("SUMSQ(OFFSET(D1,{0,1,2,3},0))", "35400"),
+        ("ROUND(GEOMEAN(OFFSET(D1,{0,1,2,3},0)),6)", "48.989795"),
+        ("ROUND(NPV(0.1,OFFSET(B1,ROW(B1:B3),0)),6)", "73.027799"),
+        ("MIN(OFFSET(D1,{0,1,2,3},0))", "10"),
+        ("MINA(OFFSET(D1,{0,1,2,3},0))", "10"),
+        ("MAXA(OFFSET(B1,ROW(B1:B3),0))", "40"),
+        ("AVEDEV(OFFSET(D1,{0,1,2,3},0))", "50"),
+        ("DEVSQ(OFFSET(D1,{0,1,2,3},0))", "12900"),
+        ("VAR(OFFSET(D1,{0,1,2,3},0))", "4300"),
+        ("VARA(OFFSET(D1,{0,1,2,3},0))", "4300"),
+        ("VARPA(OFFSET(D1,{0,1,2,3},0))", "3225"),
+        ("ROUND(VAR.P(OFFSET(B1,ROW(B1:B3),0)),6)", "66.666667"),
+        ("ROUND(STDEVA(OFFSET(D1,{0,1,2,3},0)),6)", "65.574385"),
+        ("ROUND(STDEV.P(OFFSET(D1,{0,1,2,3},0)),6)", "56.789083"),
+    ]);
+}
+
+#[test]
+fn the_functions_that_refuse_an_offset_with_several_positions() {
+    let refused = [
+        "MEDIAN(#)",
+        "KURT(#)",
+        "SKEW(#)",
+        "SKEW.P(#)",
+        "HARMEAN(#)",
+        "MODE(#)",
+        "LARGE(#,1)",
+        "SMALL(#,1)",
+        "QUARTILE(#,1)",
+        "PERCENTILE(#,0.5)",
+        "TRIMMEAN(#,0.5)",
+        "GCD(#)",
+        "LCM(#)",
+        "MULTINOMIAL(#)",
+        "IRR(#)",
+        "CONCAT(#)",
+        "TEXTJOIN(\",\",TRUE,#)",
+        "SUM(#*1)",
+    ]
+    .map(|formula| formula.replace('#', "OFFSET(D1,{0,1,2,3},0)"));
+    let cases: Vec<(&str, &str)> = refused
+        .iter()
+        .map(|formula| (formula.as_str(), "#VALUE!"))
+        .collect();
+    check(&cases);
+    check(&[
+        ("AND(OFFSET(B1,ROW(B1:B3),0))", "#N/A"),
+        ("OR(OFFSET(B1,ROW(B1:B3),0))", "#N/A"),
+        ("XOR(OFFSET(D1,{0,1,2,3},0))", "#N/A"),
+        ("SUMPRODUCT(OFFSET(D1,{0,1,2,3},0))", "0"),
+    ]);
+}
+
+#[test]
+fn a_choice_gives_the_several_positions_it_holds() {
+    check(&[
+        ("SUM(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "90"),
+        ("COUNTA(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "3"),
+        ("MAX(IF(TRUE,OFFSET(D1,{0,1,2,3},0)))", "160"),
+        ("AVERAGE(CHOOSE(1,OFFSET(D1,{0,1,2,3},0)))", "75"),
+        ("COUNTA(CHOOSE(1,OFFSET(D1,{0,1,2,3},0)))", "4"),
+        ("COUNTA(IFERROR(OFFSET(D1,{0,1,2,3},0),0))", "4"),
+        // The other branch is read as it is without the OFFSET.
+        ("SUM(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B2))", "30"),
+        ("COUNT(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),{1,2}))", "2"),
+        ("SUM(IF(TRUE,IF(TRUE,OFFSET(B1,ROW(B1:B3),0))))", "90"),
+    ]);
+}
+
+// Deliberate Excel quirk: a list of one position is a list.
+#[test]
+fn a_list_of_one_position_is_a_list() {
+    check(&[
+        ("SUM(OFFSET(B1,{1},0,2))", "20"),
+        ("COUNT(OFFSET(B1,{1},0))", "0"),
+        ("COUNTA(OFFSET(B1,{1},0,2))", "1"),
+        ("SUM(INDEX(A1:B5,{1},0))", "1"),
+        ("SUBTOTAL(9,OFFSET(B1,{1},0,2))", "50"),
+        // What is computed from one cell is no list.
+        ("SUM(OFFSET(B1,INDIRECT(\"A2\")-1,0,2))", "50"),
+        ("SUM(INDEX(A1:B5,INDIRECT(\"A1\")*1,0))", "11"),
     ]);
 }
 
@@ -237,8 +326,6 @@ fn only_the_arguments_that_take_one_value_are_lifted() {
         ("COUNTIF(OFFSET(C1,0,0,ROW(1:4)),\"x\")", "{1;1;2;2}"),
         ("SUMIFS(OFFSET(B1,{0;1},0),A1,1)", "{10;20}"),
         ("SUBTOTAL({9;2},OFFSET(B1,0,0,{2;3}))", "{30;3}"),
-        // One position in an array is one position.
-        ("SUM(OFFSET(B1,{1},0))", "20"),
         ("SUMPRODUCT(N(OFFSET(B1,MATCH(30,B1:B9,0)-1,0)))", "30"),
     ]);
 }
@@ -345,7 +432,25 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
         ),
         ("SUM(INDEX(A1:B5,{1,2},0))", "SUM(INDEX(A1:B5,@{1,2},0))"),
         ("SUM(INDEX(A1:B5,0,{1,2}))", "SUM(INDEX(A1:B5,0,@{1,2}))"),
-        ("SUM(INDEX(A1:B5,{1},2))", "SUM(INDEX(A1:B5,{1},2))"),
+        ("SUM(INDEX(A1:B5,{1},0))", "SUM(INDEX(A1:B5,@{1},0))"),
+        (
+            "SUM(INDEX(A1:B5,{1,2}+0,0))",
+            "SUM(INDEX(A1:B5,@{1,2}+0,0))",
+        ),
+        ("SUM(OFFSET(B1,{1},0,2))", "SUM(OFFSET(B1,@{1},0,2))"),
+        (
+            "KURT(OFFSET(B1,{0,1,2,3},0))",
+            "KURT(OFFSET(B1,@{0,1,2,3},0))",
+        ),
+        (
+            "SUM(SUMIF(OFFSET(B1,{0,1},0),\">0\"))",
+            "SUM(SUMIF(OFFSET(B1,{0,1},0),\">0\"))",
+        ),
+        (
+            "COUNTA(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))",
+            "COUNTA(IF(TRUE,OFFSET(B1,@ROW(B1:B3),0)))",
+        ),
+        ("SQRTPI(A1:A3)", "SQRTPI(A1:A3)"),
         // The functions of the old Analysis ToolPak refuse the range, and read one of its cells
         // only where something is computed on it.
         ("SUM(EDATE(C1:C3,1))", "SUM(EDATE(C1:C3,1))"),

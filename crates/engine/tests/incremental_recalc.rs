@@ -251,6 +251,9 @@ fn several_positions() -> impl Strategy<Value = String> {
             .prop_map(|r| format!("=MAX(OFFSET($C$1,ROW({r}),0))+SUM(N(OFFSET($A$1,ROW({r}),0)))")),
         range().prop_map(|r| format!("=COUNT(INDIRECT(\"B\"&ROW({r})))")),
         range().prop_map(|r| format!("=SUM(OFFSET($A$1,ROW({r}),0,2,2))")),
+        (cell(), range()).prop_map(|(a, r)| format!("=SUM(IF({a}>2,OFFSET($A$1,ROW({r}),0),{r}))")),
+        range().prop_map(|r| format!("=COUNTA(CHOOSE(1,OFFSET($A$1,ROW({r}),0)))")),
+        cell().prop_map(|a| format!("=SUM(OFFSET({a},{{1}},0,2))+COUNT(OFFSET({a},{{0,1}},0))")),
         range().prop_map(|r| format!("=SUM(COUNTBLANK(OFFSET($A$1,ROW({r}),0,2,2)))")),
         range().prop_map(|r| format!("=SUM(INDEX($A$1:$D$6,{{1;3}},0))+COUNTA({r})")),
     ]
