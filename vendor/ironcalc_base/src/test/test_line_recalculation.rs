@@ -11,7 +11,7 @@ use crate::expressions::utils::number_to_column;
 use crate::functions::Function;
 use crate::language::get_default_language;
 use crate::line_plan::is_known_to_ignore_position;
-use crate::types::{Dxf, Fill};
+use crate::types::{Dxf, Fill, FormulaValue};
 use crate::{Recalculation, UserModel};
 
 const ROWS: i32 = 12;
@@ -270,7 +270,7 @@ fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
 }
 
 // A formula for each function that is not evaluated again where the edit does not reach it.
-const TEMPLATES: [&str; 72] = [
+const TEMPLATES: [&str; 71] = [
     "=ABS(A3)",
     "=CEILING(A3,2)",
     "=CONCATENATE(A3,B3)",
@@ -283,7 +283,7 @@ const TEMPLATES: [&str; 72] = [
     "=EXACT(A3,B3)",
     "=EXP(A3)",
     "=IF(FALSE(),1,A3)",
-    "=FIND(\"b\",B3)",
+    "=FIND(\"B\",B3)",
     "=FLOOR(A3,2)",
     "=HOUR(A3+0.3)",
     "=IFERROR(A3,1)",
@@ -336,7 +336,6 @@ const TEMPLATES: [&str; 72] = [
     "=MATCH(A4,A3:A5,0)",
     "=MAX(A3:A5)&MIN(A3:A5)&MEDIAN(A3:A5)",
     "=PRODUCT(A3:A5)",
-    "=SUBTOTAL(9,A3:A5)",
     "=SUM(A3:A5)",
     "=SUMPRODUCT(A3:A5,A3:A5)",
     "=TEXTJOIN(\"-\",TRUE,A3:B5)",
@@ -392,6 +391,106 @@ fn a_formula_that_moves_whole_keeps_the_value_a_full_evaluation_gives() {
     }
 }
 
+// The template reading other cells: rows further down by `down`, `$` at random and, half of the
+// times, the other sheet.
+fn varied(random: &mut Random, template: &str) -> String {
+    let (down, other) = (random.up_to(6) - 1, random.chance(50));
+    let letters: Vec<char> = template.chars().collect();
+    let mut formula = String::new();
+    let (mut quoted, mut dollars) = (false, [false; 2]);
+    let mut index = 0;
+    while index < letters.len() {
+        let letter = letters[index];
+        quoted ^= letter == '"';
+        let row = letters.get(index + 1).and_then(|next| next.to_digit(10));
+        let starts = index == 0 || !letters[index - 1].is_alphanumeric();
+        match row {
+            Some(row) if !quoted && starts && matches!(letter, 'A'..='C') => {
+                // Both ends of a range alike, or its size would change as it is filled.
+                if letters[index - 1] != ':' {
+                    dollars = [random.chance(30), random.chance(30)];
+                    if other {
+                        formula.push_str("Sheet2!");
+                    }
+                }
+                let [column, line] = dollars.map(|on| ["", "$"][usize::from(on)]);
+                formula += &format!("{column}{letter}{line}{}", row as i32 + down);
+                index += 2;
+            }
+            _ => {
+                formula.push(letter);
+                index += 1;
+            }
+        }
+    }
+    formula
+}
+
+// Each function of the list over numbers, texts, blanks, booleans and errors, whatever lines
+// are edited around, across or inside what it reads. The ones that gave a value and not an
+// error, which is always evaluated again, are counted for each formula.
+#[test]
+fn every_function_kept_gives_what_a_full_evaluation_gives() {
+    let mut random = Random(0xD1B5_4A32_D192_ED03);
+    let mut values = [0; TEMPLATES.len()];
+    let mut incremental = 0;
+    for round in 0..250 {
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        model.pause_evaluation();
+        model.new_sheet().unwrap();
+        for sheet in 0..2 {
+            for row in 1..=ROWS {
+                for column in 1..=3 {
+                    let content = match random.up_to(12) {
+                        1 => random.content(),
+                        2 => String::new(),
+                        _ if column == 2 => format!("aB{}", random.up_to(30)),
+                        _ => random.up_to(30).to_string(),
+                    };
+                    model.set_user_input(sheet, row, column, &content).unwrap();
+                }
+            }
+        }
+        for (index, template) in (0..).zip(TEMPLATES) {
+            let formula = varied(&mut random, template);
+            let (row, column) = (random.up_to(ROWS), 5 + index);
+            model.set_user_input(0, row, column, &formula).unwrap();
+        }
+        model.resume_evaluation();
+        model.evaluate();
+        for column in 0..TEMPLATES.len() as i32 {
+            let cells = &model.get_model().workbook.worksheets[0].sheet_data;
+            values[column as usize] += (1..=ROWS)
+                .filter_map(|row| cells.get(row, 5 + column))
+                .filter(|cell| !matches!(cell.formula_value(), None | Some(FormulaValue::Error(_))))
+                .count();
+        }
+        for step in 0..6 {
+            let before = model.get_model().full_evaluations();
+            let sheet = random.up_to(2) as u32 - 1;
+            let (at, count) = (random.up_to(ROWS + 2), random.up_to(3));
+            let done = match random.up_to(6) {
+                1 | 2 => model.insert_rows(sheet, at, count),
+                3 => model.delete_rows(sheet, at, count),
+                4 => model.insert_columns(sheet, random.up_to(6), count),
+                5 => model.delete_columns(sheet, random.up_to(4), 1),
+                _ => model.undo(),
+            };
+            done.unwrap();
+            incremental += u64::from(model.get_model().full_evaluations() == before);
+            assert_as_evaluated_in_full(&model, &format!("round {round}, step {step}"));
+        }
+    }
+    let (fewest, template) = values.iter().zip(TEMPLATES).min().unwrap();
+    writeln!(
+        std::io::stderr(),
+        "{incremental} incremental; {template} gave the fewest values, {fewest}"
+    )
+    .unwrap();
+    assert!(incremental > 1_000, "{incremental} incremental");
+    assert!(*fewest > 50, "{template} gave {fewest} values");
+}
+
 // Every formula of a column stays where it was read from, so none is evaluated again: a value
 // planted in one is still there after the edit, and gone after a full evaluation.
 #[test]
@@ -403,7 +502,7 @@ fn a_formula_the_edit_does_not_reach_is_not_evaluated() {
             .set_user_input(0, row, 2, &format!("=A{row}*2"))
             .unwrap();
     }
-    let planted = crate::types::FormulaValue::Number(99.0);
+    let planted = FormulaValue::Number(99.0);
     let cells = &mut model.model.workbook.worksheets[0].sheet_data;
     *cells.get_mut(4, 2).unwrap().formula_value_mut().unwrap() = planted;
     model.insert_rows(0, 2, 1).unwrap();

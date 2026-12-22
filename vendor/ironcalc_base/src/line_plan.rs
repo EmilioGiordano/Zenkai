@@ -334,7 +334,8 @@ enum Reads {
 // the cell the formula is in, nor on where the cells it reads are. The rest, and any added
 // later, count as depending on both, which only makes their formulas be evaluated.
 // SUMIF and the rest of its family are left out: they read past the ranges they are given,
-// and evaluating them again keeps their totals for the next edit.
+// and evaluating them again keeps their totals for the next edit. SUBTOTAL is left out as it
+// tells the rows a filter hides from the others, and the edit may take the filter away.
 fn reads(kind: &Function) -> Option<Reads> {
     match kind {
         Function::Abs
@@ -417,7 +418,6 @@ fn reads(kind: &Function) -> Option<Reads> {
         | Function::Or
         | Function::Product
         | Function::Small
-        | Function::Subtotal
         | Function::Sum
         | Function::Sumproduct
         | Function::Textjoin
