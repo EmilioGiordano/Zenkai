@@ -175,18 +175,20 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                if matches!(signature[index], Signature::Scalar)
-                    && matches!(
-                        run_static_analysis_on_node(&args[index]),
-                        StaticResult::Range(_, _)
+                let add_to_argument =
+                    match (&signature[index], run_static_analysis_on_node(&args[index])) {
+                        (
+                            Signature::Scalar,
+                            StaticResult::Range(_, _)
                             | StaticResult::SingleCell
-                            | StaticResult::Unknown
-                    )
-                {
-                    add_implicit_intersection(&mut args[index], true);
-                } else {
-                    add_implicit_intersection(&mut args[index], false);
-                }
+                            | StaticResult::Unknown,
+                        ) => true,
+                        // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array
+                        // where one is expected, as in SUMPRODUCT(SIN(A1:A3*1)).
+                        (Signature::Scalar, StaticResult::Array(_, _)) => add,
+                        _ => false,
+                    };
+                add_implicit_intersection(&mut args[index], add_to_argument);
             }
             // There are some function that will never add an automatic II:
             let new_function = matches!(kind, Function::Let | Function::Lambda);

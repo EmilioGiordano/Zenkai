@@ -47,6 +47,11 @@ fn simple_test() {
         ("MAX(A1:A10)", "MAX(A1:A10)"),
         ("MIN(A1:A10)", "MIN(A1:A10)"),
         ("ABS(A1:A10)", "ABS(@A1:A10)"),
+        // An array computed from a range, in a cell that shows one value and inside an aggregate
+        ("ABS(A1:A10*2)", "ABS(@A1:A10*2)"),
+        ("ABS(-A1:A10)+1", "ABS(-@A1:A10)+1"),
+        ("SQRT(ABS(A1:A10*2))", "SQRT(ABS(@A1:A10*2))"),
+        ("SUMPRODUCT(ABS(A1:A10*2))", "SUMPRODUCT(ABS(A1:A10*2))"),
         ("FALSE()", "FALSE()"),
         ("TRUE()", "TRUE()"),
         // Defined names
