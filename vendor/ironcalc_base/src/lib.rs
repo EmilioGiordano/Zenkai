@@ -71,6 +71,7 @@ mod lookup_indexes;
 mod model;
 pub mod open_budget;
 mod range_cells;
+mod range_totals;
 mod reference_operand;
 mod styles;
 mod text_limit;

@@ -184,11 +184,13 @@ impl Model<'_> {
             self.workbook.settings.date_system,
         );
         self.lookup_indexes.start();
+        self.range_totals.start();
         for cell in &dirty {
             self.evaluate_cell(reference(*cell));
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
+        self.range_totals.finish();
         // A formula that now spills writes into cells nothing was watching.
         if self.circular_hits != circular_hits
             || dirty.iter().any(|cell| self.is_array_formula(*cell))

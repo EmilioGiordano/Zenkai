@@ -35,6 +35,7 @@ use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lookup_indexes::LookupIndexes;
 use crate::open_budget::ResultText;
+use crate::range_totals::RangeTotals;
 use crate::tz::Tz;
 
 pub const APPLICATION: &str = "IronCalc Sheets";
@@ -835,6 +836,7 @@ impl<'a> Model<'a> {
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
+            range_totals: RangeTotals::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
             conditional_formatting_evaluations: 0,
