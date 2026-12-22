@@ -208,3 +208,16 @@ fn shapes_that_do_not_fit_give_na() {
         ("FIND({\"b\",\"x\"},C1:D1)", "{1,#VALUE!}"),
     ]);
 }
+
+#[test]
+fn len_trim_and_unicode_read_every_element() {
+    check(&[
+        ("LEN(A1:A8)", "{1;2;4;0;0;#N/A;#DIV/0!;1}"),
+        ("LENB(C1:C2)", "{3;3}"),
+        ("SUMPRODUCT(LEN(C1:C4))", "10"),
+        ("TRIM({\" a  b \",\"c\"})", "{\"a b\",\"c\"}"),
+        ("TRIM(A4:A6)", "{\"\";\"\";#N/A}"),
+        ("UNICODE({\"a\",\"\",1})", "{97,#VALUE!,49}"),
+        ("LEN(C1)", "3"),
+    ]);
+}

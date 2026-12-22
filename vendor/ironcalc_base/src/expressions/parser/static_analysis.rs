@@ -1946,7 +1946,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Find => scalar_arguments(args),
         // LEFT/MID/RIGHT broadcast element-wise: an array/range argument yields an array.
         Function::Left => scalar_arguments(args),
-        Function::Len => not_implemented(args),
+        Function::Len => scalar_arguments(args),
         // UPPER/LOWER broadcast element-wise: an array/range argument yields an array.
         Function::Lower => scalar_arguments(args),
         Function::Mid => scalar_arguments(args),
@@ -1968,8 +1968,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Textafter => not_implemented(args),
         Function::Textbefore => not_implemented(args),
         Function::Textjoin => not_implemented(args),
-        Function::Trim => not_implemented(args),
-        Function::Unicode => not_implemented(args),
+        Function::Trim => scalar_arguments(args),
+        Function::Unicode => scalar_arguments(args),
         Function::Unichar => not_implemented(args),
         Function::Char => not_implemented(args),
         Function::Clean => not_implemented(args),
@@ -1980,7 +1980,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Findb => scalar_arguments(args),
         Function::Fixed => not_implemented(args),
         Function::Leftb => not_implemented(args),
-        Function::Lenb => not_implemented(args),
+        Function::Lenb => scalar_arguments(args),
         Function::Midb => not_implemented(args),
         Function::Numbervalue => not_implemented(args),
         Function::Proper => not_implemented(args),
