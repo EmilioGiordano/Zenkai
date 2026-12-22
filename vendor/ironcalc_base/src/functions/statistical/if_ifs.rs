@@ -287,8 +287,6 @@ impl<'a> Model<'a> {
                 ))
             }
         };
-        // A name of one cell or INDEX does not say on its own which cell is read.
-        self.spill_reads.record(range.left, range.right);
         if !takes_one_cell {
             return Ok(range);
         }
@@ -429,9 +427,9 @@ impl<'a> Model<'a> {
             row: left.row.saturating_add(rows).min(LAST_ROW),
             column: left.column.saturating_add(columns).min(LAST_COLUMN),
         };
-        self.spill_reads.record(left, right);
-        // Nothing to add past the used area.
+        // Nothing to add past the used area, which a spill may still enlarge.
         if right.row == LAST_ROW || right.column == LAST_COLUMN {
+            self.spill_reads.record(left, right);
             if let Ok(worksheet) = self.workbook.worksheet(left.sheet) {
                 let used = worksheet.dimension();
                 right.row = right.row.min(used.max_row).max(left.row);
