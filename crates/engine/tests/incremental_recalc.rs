@@ -207,6 +207,12 @@ fn one_value_functions() -> impl Strategy<Value = String> {
 fn one_value_arguments() -> impl Strategy<Value = String> {
     prop_oneof![
         range().prop_map(|r| format!("=SUMPRODUCT((MOD(ROW({r}),2)=0)*(LEN({r})>0))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(HOUR(ABS({r})/24),1))")),
+        (cell(), range())
+            .prop_map(|(a, r)| format!("=IFERROR(ROUND(VLOOKUP({a},{r},1,FALSE)/3,1),-1)")),
+        (range(), cell()).prop_map(|(r, a)| format!(
+            "=IFERROR(SUM(SUBTOTAL(109,{r},OFFSET({a},{{0;1}},0))),-1)"
+        )),
         (range(), cell()).prop_map(|(r, a)| format!("=SUM(IFERROR(ROUND({r}*1.115,{a}),0))")),
         (range(), cell())
             .prop_map(|(r, a)| format!("=CONCAT(IFERROR(CONCATENATE({r},{a}),\"!\"))")),
