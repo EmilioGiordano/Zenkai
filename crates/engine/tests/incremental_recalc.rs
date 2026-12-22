@@ -142,6 +142,17 @@ fn formula() -> impl Strategy<Value = String> {
         2 => one_cell_reference(),
         2 => array_dimensions(),
         2 => rounded(),
+        2 => array_argument(),
+    ]
+}
+
+// Arguments evaluated as arrays, over every cell of a range or the one `@` picks.
+fn array_argument() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUMPRODUCT(ABS({r}))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(ABS(@{r}))")),
+        range().prop_map(|r| format!("=MAX(INDEX(ABS({r}),0))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(IF({r}>2,ABS({r}),0))")),
     ]
 }
 
