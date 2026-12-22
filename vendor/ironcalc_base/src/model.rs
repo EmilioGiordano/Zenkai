@@ -915,28 +915,33 @@ impl<'a> Model<'a> {
             ImplicitIntersection {
                 automatic: _,
                 child,
-            } => match self.evaluate_node_with_reference(child, cell) {
-                CalcResult::Range { left, right } => {
-                    match implicit_intersection(&cell, &Range { left, right }) {
-                        Some(cell_reference) => self.evaluate_cell(cell_reference),
-                        None => CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            format!("Error with Implicit Intersection in cell {cell:?}"),
-                        ),
-                    }
+            } => {
+                if let Some(first) = self.first_row_or_column(child, cell) {
+                    return first;
                 }
-                // Excel takes the top left value of an array, whatever the cell's position.
-                CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
-                    Some(value) => self.array_node_value(value, cell),
-                    None => CalcResult::new_error(
-                        Error::CALC,
-                        cell,
-                        "Implicit intersection of an empty array".to_string(),
-                    ),
-                },
-                _ => self.evaluate_node_in_context(child, cell),
-            },
+                match self.evaluate_node_with_reference(child, cell) {
+                    CalcResult::Range { left, right } => {
+                        match implicit_intersection(&cell, &Range { left, right }) {
+                            Some(cell_reference) => self.evaluate_cell(cell_reference),
+                            None => CalcResult::new_error(
+                                Error::VALUE,
+                                cell,
+                                format!("Error with Implicit Intersection in cell {cell:?}"),
+                            ),
+                        }
+                    }
+                    // Excel takes the top left value of an array, whatever the cell's position.
+                    CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
+                        Some(value) => self.array_node_value(value, cell),
+                        None => CalcResult::new_error(
+                            Error::CALC,
+                            cell,
+                            "Implicit intersection of an empty array".to_string(),
+                        ),
+                    },
+                    _ => self.evaluate_node_in_context(child, cell),
+                }
+            }
             LambdaDefKind { parameters, body } => {
                 let id = self.get_next_lambda_id();
                 self.lambdas.insert(id, (parameters.clone(), *body.clone()));

@@ -143,6 +143,14 @@ impl Context {
         }
     }
 
+    // Whether a function gives one value here, though a range may be read whole.
+    fn takes_one_result(self) -> bool {
+        matches!(
+            self,
+            Context::Value | Context::Reference | Context::ArrayReference
+        )
+    }
+
     // Under an `@` that is written out, which already gives one value.
     fn of_kept_intersection(self) -> Self {
         match self {
@@ -276,6 +284,18 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
                 let argument = context.of_argument(kind, index, &signature);
                 changed |= intersect(&mut args[index], argument, names);
             }
+            // ROW and COLUMN give an array out of a reference, which only an array argument reads
+            // whole: SUM(ROW(A1:A3)) is 1 in a plain formula, SUMPRODUCT(ROW(A1:A3)) is 6.
+            if matches!(kind, Function::Row | Function::Column) && context.takes_one_result() {
+                if !static_analysis_on_function(kind, args).may_spill() {
+                    return changed;
+                }
+                *node = Node::ImplicitIntersection {
+                    automatic: true,
+                    child: Box::new(node.clone()),
+                };
+                return true;
+            }
             // There are some function that will never add an automatic II:
             let new_function = matches!(kind, Function::Let | Function::Lambda);
             if new_function || context != Context::Value {
@@ -352,14 +372,14 @@ fn remove_redundant(node: &mut Node, context: Context, names: Names) {
         | Node::LambdaDefKind { .. }
         | Node::LambdaCallKind { .. } => {}
         Node::ImplicitIntersection { child, .. } => {
-            if context == Context::Value {
+            if context.takes_one_result() {
                 // Would `add_implicit_intersection` re-insert this operator on
-                // import? Probe the child in a scalar context to find out.
+                // import? Probe the child in the same context to find out.
                 let mut probe = child.as_ref().clone();
-                intersect(&mut probe, Context::Value, names);
+                intersect(&mut probe, context, names);
                 if matches!(probe, Node::ImplicitIntersection { .. }) {
                     // Redundant: drop the operator and keep cleaning the child.
-                    // The child is still in the same (scalar) context, so recurse
+                    // The child is still in the same context, so recurse
                     // with `context` to also remove any nested redundant operators.
                     let mut inner = child.as_ref().clone();
                     remove_redundant(&mut inner, context, names);
@@ -677,6 +697,22 @@ fn static_analysis_table_lookup(args: &[Node]) -> StaticResult {
     match lifted_arguments(args, &[0]) {
         StaticResult::Scalar => lifted_arguments(args, &[2]),
         per_lookup_value => per_lookup_value,
+    }
+}
+
+// ROW and COLUMN give a number for each row or column of the reference; `shape` takes how many
+// there are of both.
+fn numbers_of_reference(args: &[Node], shape: fn(i32, i32) -> (i32, i32)) -> StaticResult {
+    match args.first().map(run_static_analysis_on_node) {
+        Some(StaticResult::Range(rows, columns)) => {
+            let count = |distance: i32| distance.saturating_abs().saturating_add(1);
+            match shape(count(rows), count(columns)) {
+                (1, 1) => StaticResult::Scalar,
+                (rows, columns) => StaticResult::Array(rows, columns),
+            }
+        }
+        Some(result @ (StaticResult::OneCellOrMore | StaticResult::Unknown)) => result,
+        _ => StaticResult::Scalar,
     }
 }
 
@@ -2208,7 +2244,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Atan2 => scalar_arguments(args),
         Function::Atanh => scalar_arguments(args),
         Function::Choose => scalar_arguments(args),
-        Function::Column => not_implemented(args),
+        Function::Column => numbers_of_reference(args, |_, columns| (1, columns)),
         Function::Columns => not_implemented(args),
         Function::Cos => scalar_arguments(args),
         Function::Cosh => scalar_arguments(args),
@@ -2261,7 +2297,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Lookup => lifted_arguments(args, &[0]),
         Function::Match => lifted_arguments(args, &[0, 2]),
         Function::Offset => static_analysis_offset(args),
-        Function::Row => StaticResult::Scalar,
+        Function::Row => numbers_of_reference(args, |rows, _| (rows, 1)),
         Function::Rows => not_implemented(args),
         Function::Vlookup => static_analysis_table_lookup(args),
         Function::Vstack => StaticResult::Unknown,

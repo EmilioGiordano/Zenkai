@@ -739,20 +739,59 @@ impl<'a> Model<'a> {
         })
     }
 
+    // What ROW and COLUMN number: the reference they are given, or their own cell.
+    fn numbered_reference(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> Result<Range, CalcResult> {
+        match args {
+            [] => Ok(Range {
+                left: cell,
+                right: cell,
+            }),
+            [reference] => self.get_reference(reference, cell),
+            _ => Err(CalcResult::new_args_number_error(cell)),
+        }
+    }
+
     // ROW([reference])
-    // If reference is not present returns the row of the present cell.
-    // Otherwise returns the row number of reference
+    // The row of the present cell or of the reference, or one number per row of a taller one
     pub(crate) fn fn_row(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() > 1 {
-            return CalcResult::new_args_number_error(cell);
+        match self.numbered_reference(args, cell) {
+            Ok(Range { left, right }) if left.row == right.row => {
+                CalcResult::Number(f64::from(left.row))
+            }
+            Ok(Range { left, right }) => {
+                let rows = left.row.min(right.row)..=left.row.max(right.row);
+                CalcResult::Array(
+                    rows.map(|row| vec![ArrayNode::Number(f64::from(row))])
+                        .collect(),
+                )
+            }
+            Err(error) => error,
         }
-        if args.is_empty() {
-            return CalcResult::Number(cell.row as f64);
-        }
-        match self.get_reference(&args[0], cell) {
-            Ok(c) => CalcResult::Number(c.left.row as f64),
-            Err(s) => s,
-        }
+    }
+
+    // `@ROW(A:A)` needs only the first number, not a million of them. None when `node` is
+    // neither ROW nor COLUMN.
+    pub(crate) fn first_row_or_column(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Option<CalcResult> {
+        let Node::FunctionKind { kind, args } = node.without_parentheses() else {
+            return None;
+        };
+        let first: fn(&Range) -> i32 = match kind {
+            Function::Row => |range| range.left.row.min(range.right.row),
+            Function::Column => |range| range.left.column.min(range.right.column),
+            _ => return None,
+        };
+        Some(match self.numbered_reference(args, cell) {
+            Ok(range) => CalcResult::Number(f64::from(first(&range))),
+            Err(error) => error,
+        })
     }
 
     // Rows and columns of a reference, an array or a scalar, which counts as one cell. A
@@ -804,19 +843,19 @@ impl<'a> Model<'a> {
     }
 
     // COLUMN([reference])
-    // If reference is not present returns the column of the present cell.
-    // Otherwise returns the column number of reference
+    // The column of the present cell or of the reference, or one number per column of a wider one
     pub(crate) fn fn_column(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() > 1 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        if args.is_empty() {
-            return CalcResult::Number(cell.column as f64);
-        }
-
-        match self.get_reference(&args[0], cell) {
-            Ok(range) => CalcResult::Number(range.left.column as f64),
-            Err(s) => s,
+        match self.numbered_reference(args, cell) {
+            Ok(Range { left, right }) if left.column == right.column => {
+                CalcResult::Number(f64::from(left.column))
+            }
+            Ok(Range { left, right }) => {
+                let columns = left.column.min(right.column)..=left.column.max(right.column);
+                CalcResult::Array(vec![columns
+                    .map(|column| ArrayNode::Number(f64::from(column)))
+                    .collect()])
+            }
+            Err(error) => error,
         }
     }
 

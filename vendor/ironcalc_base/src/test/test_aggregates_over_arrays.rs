@@ -144,6 +144,24 @@ fn large_and_small_answer_once_per_position() {
     ]);
 }
 
+#[test]
+fn row_and_column_number_every_line_of_a_reference() {
+    check(&[
+        ("ROW(E2:F4)", "{2;3;4}"),
+        ("COLUMN(E2:G4)", "{5,6,7}"),
+        ("ROW(E2:G2)", "2"),
+        ("COLUMN(E2:E4)", "5"),
+        ("ROW(1:3)", "{1;2;3}"),
+        ("COLUMN(B:D)", "{2,3,4}"),
+        ("ROW(INDIRECT(\"1:3\"))", "{1;2;3}"),
+        ("COLUMN(OFFSET(A1,0,0,1,3))", "{1,2,3}"),
+        ("SUM(LARGE(E1:E4,ROW(1:3)))", "14"),
+        ("SUM(LARGE(E1:E4,ROW(INDIRECT(\"1:\"&2))))", "12"),
+        ("SUM(SMALL(E1:E4,COLUMN(A1:C1)))", "7"),
+        ("MAX((E1:E4>1)*ROW(E1:E4))", "4"),
+    ]);
+}
+
 // Excel does not accept these formulas, so an array is an error and never a silent count.
 #[test]
 fn subtotal_counts_no_array() {

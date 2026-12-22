@@ -794,3 +794,38 @@ fn a_function_with_too_many_arguments_is_imported() {
         "LARGE(A1:A3,1,B1:B3)",
     )]);
 }
+
+// ROW and COLUMN give an array of what they number, kept whole only in an array argument.
+#[test]
+fn the_rows_of_a_reference_are_whole_only_in_an_array_argument() {
+    check(&[
+        ("ROW(A1:A3)", "@ROW(A1:A3)", "ROW(A1:A3)"),
+        ("ROW(A1:C1)", "ROW(A1:C1)", "ROW(A1:C1)"),
+        ("SUM(ROW(1:3))", "SUM(@ROW(1:3))", "SUM(ROW(1:3))"),
+        (
+            "SUM(COLUMN(A1:C1)*2)",
+            "SUM(@COLUMN(A1:C1)*2)",
+            "SUM(COLUMN(A1:C1)*2)",
+        ),
+        (
+            "SUM(LARGE(A1:A9,ROW(1:3)))",
+            "SUM(LARGE(A1:A9,@ROW(1:3)))",
+            "SUM(LARGE(A1:A9,ROW(1:3)))",
+        ),
+        (
+            "SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))",
+            "SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))",
+            "SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))",
+        ),
+        (
+            "SUMPRODUCT(MAX((A1:A3>1)*ROW(A1:A3)))",
+            "SUMPRODUCT(MAX((A1:A3>1)*ROW(A1:A3)))",
+            "SUMPRODUCT(MAX((A1:A3>1)*ROW(A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(ROW(A1:A3)*_xlfn.SINGLE(ROW(A1:A3)))",
+            "SUMPRODUCT(ROW(A1:A3)*@ROW(A1:A3))",
+            "SUMPRODUCT(ROW(A1:A3)*_xlfn.SINGLE(ROW(A1:A3)))",
+        ),
+    ]);
+}
