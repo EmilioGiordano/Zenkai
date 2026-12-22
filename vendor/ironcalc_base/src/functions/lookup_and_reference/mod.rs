@@ -6,6 +6,7 @@ use crate::expressions::types::CellReferenceIndex;
 use crate::functions::Function;
 use crate::implicit_intersection::implicit_intersection;
 use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
+use crate::reference_operand::ReadArgument;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
     utils::ParsedReference,
@@ -862,6 +863,15 @@ impl<'a> Model<'a> {
     /// CHOOSE(index_num, value1, [value2], ...)
     /// Uses index_num to return a value from the list of value arguments.
     pub(crate) fn fn_choose(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.choose_reading(args, cell, Self::evaluate_node_with_reference)
+    }
+
+    pub(crate) fn choose_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
         }
@@ -875,7 +885,7 @@ impl<'a> Model<'a> {
                 if index_num < 1 || index_num > (args.len() - 1) {
                     return CalcResult::new_error(Error::VALUE, cell, "Invalid index".to_string());
                 }
-                self.evaluate_node_with_reference(&args[index_num], cell)
+                read(self, &args[index_num], cell)
             }
             Ok(NumberOrArray::Array(index_array)) => {
                 let result = index_array

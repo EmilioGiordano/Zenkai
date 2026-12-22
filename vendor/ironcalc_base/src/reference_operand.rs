@@ -5,7 +5,10 @@ use crate::{
     model::{Model, ParsedDefinedName},
 };
 
-impl Model<'_> {
+/// How a function that gives one of its arguments reads the one it gives.
+pub(crate) type ReadArgument<'a> = fn(&mut Model<'a>, &Node, CellReferenceIndex) -> CalcResult;
+
+impl<'a> Model<'a> {
     // The reference an operand gives. `INDEX(...)` and a name of one cell give the cell itself,
     // which is not read, while `evaluate_node_with_reference` gives the value in it.
     pub(crate) fn evaluate_reference_operand(
