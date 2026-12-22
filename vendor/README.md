@@ -1637,9 +1637,6 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/static_analysis.rs`). Needs the array argument patches above. Tests:
   `src/test/test_aggregates_over_arrays.rs` and
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
-- NPV leaves out the text or boolean of a cell INDEX or a name of one cell gives, as that of a cell
-  named by its address (`fn_npv` in `src/functions/financial/mod.rs`, through
-  `src/reference_operand.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
@@ -1651,9 +1648,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   IFERROR; COUNT counts none of those cells, COUNTA all, SUMPRODUCT adds none and AND gives `#N/A`.
   Anywhere else they give `#VALUE!`. A plain formula cuts an array constant that is a position of
   INDEX, or of an OFFSET in a total. A single value costs one look at the arguments.
-  `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what
-  is read again for every element. Needs the patches above on functions over arrays, criteria and
-  ROW. Tests: `src/test/test_arrays_in_one_value_arguments.rs`.
+  `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for every element. Needs the
+  patches above on functions over arrays, criteria and ROW. Tests:
+  `src/test/test_arrays_in_one_value_arguments.rs`.
 - NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a
   name of one cell gives, as that of a cell named by its address; one of its own still counts
   (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
