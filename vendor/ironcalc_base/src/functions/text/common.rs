@@ -925,32 +925,57 @@ impl<'a> Model<'a> {
         }
     }
 
+    // TEXTJOIN puts the delimiters of a range or array between the texts in turn.
+    fn join_delimiters(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<Vec<String>, CalcResult> {
+        let array = match self.evaluate_node_in_context(node, cell) {
+            CalcResult::Range { left, right } => self.evaluate_range(left, right, cell)?,
+            CalcResult::Array(array) => array,
+            value => return Ok(vec![self.cast_to_string(value, cell)?]),
+        };
+        array
+            .iter()
+            .flatten()
+            .map(|delimiter| {
+                array_node_to_string(delimiter)
+                    .map_err(|error| CalcResult::new_error(error, cell, String::new()))
+            })
+            .collect()
+    }
+
     // TEXTJOIN(delimiter, ignore_empty, text1, [text2], …)
     pub(crate) fn fn_textjoin(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count < 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let delimiter = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
+        let delimiters = match self.join_delimiters(&args[0], cell) {
+            Ok(delimiters) => delimiters,
             Err(error) => return error,
         };
         let ignore_empty = match self.get_boolean(&args[1], cell) {
             Ok(b) => b,
             Err(error) => return error,
         };
+        let has_delimiter = delimiters.iter().any(|delimiter| !delimiter.is_empty());
         let mut joined = LimitedText::default();
         let mut is_first = true;
+        let mut next_delimiter = delimiters.iter().cycle();
         let mut join = |joined: &mut LimitedText, value: &str| {
             if !is_first {
-                joined.push(&delimiter);
+                if let Some(delimiter) = next_delimiter.next() {
+                    joined.push(delimiter);
+                }
             }
             is_first = false;
             joined.push(value);
         };
         // An empty cell adds only a delimiter to the text, and nothing once it is too long.
         let walk = |joined: &LimitedText| {
-            if ignore_empty || delimiter.is_empty() || joined.is_too_long() {
+            if ignore_empty || !has_delimiter || joined.is_too_long() {
                 RangeWalk::Occupied
             } else {
                 RangeWalk::Every

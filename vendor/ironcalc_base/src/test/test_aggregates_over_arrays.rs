@@ -120,6 +120,11 @@ fn textjoin_joins_an_array_row_by_row() {
             "\"abc, Xx, 1x\"",
         ),
         ("TEXTJOIN(\",\",TRUE,{\"a\",#REF!})", "#REF!"),
+        (
+            "TEXTJOIN({\",\",\"-\"},TRUE,{\"a\",\"b\",\"c\",\"d\"})",
+            "\"a,b-c,d\"",
+        ),
+        ("TEXTJOIN(C1:C2,TRUE,1,2,3)", "\"1box2abc3\""),
     ]);
 }
 
