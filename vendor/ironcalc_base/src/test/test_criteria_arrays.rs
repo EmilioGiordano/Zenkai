@@ -121,3 +121,17 @@ fn an_error_in_the_sum_range_stays_in_its_criterion() {
     assert_eq!(model._get_text("H1"), "#DIV/0!");
     assert_eq!(model._get_text("I1"), "50");
 }
+
+#[test]
+fn averageif_averages_once_per_criterion() {
+    check(&[
+        ("AVERAGEIF(E1:E4,{1,2,9},F1:F4)", "{10,25,#DIV/0!}"),
+        ("AVERAGEIF(E1:E4,{1;\">1\"})", "{1;2.6666666666666665}"),
+        ("AVERAGEIFS(F1:F4,E1:E4,E1:E2)", "{10;25}"),
+        (
+            "AVERAGEIFS(F1:F4,E1:E4,{1,2},C1:C4,{\"box\";\"Xx\"})",
+            "{10,#DIV/0!;#DIV/0!,30}",
+        ),
+        ("AVERAGEIFS(F1:F4,E1:E4,2)", "25"),
+    ]);
+}

@@ -536,6 +536,16 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_averageifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::average_matching)
+    }
+
+    fn average_matching(
+        &mut self,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        _keep: bool,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         let mut total = 0.0;
         let mut count = 0.0;
 
@@ -543,7 +553,7 @@ impl<'a> Model<'a> {
             total += value;
             count += 1.0;
         };
-        if let Err(e) = self.apply_ifs(args, cell, average) {
+        if let Err(e) = self.scan_matching(areas, criteria, average) {
             return e;
         }
 
