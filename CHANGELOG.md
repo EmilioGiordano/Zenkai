@@ -56,9 +56,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#693](https://github.com/EmilioGiordano/Zenkai/issues/693))
 - COUNT counts the numbers of a computed list, as Excel does: `=COUNT(A1:A3*1)` and `=COUNT({1,2,3})` give 3 instead of 0.
   ([#693](https://github.com/EmilioGiordano/Zenkai/issues/693))
-- Functions that read one value work on whole ranges and lists, as in Excel: `=SUMPRODUCT(--ISNUMBER(SEARCH("x",A1:A9)))` counts the texts that hold an x instead of giving 0. This covers the IS functions, SEARCH, FIND, LEN, TRIM, VALUE, EXACT, SUBSTITUTE, UNICODE, NOT, ISODD, ISEVEN and ERROR.TYPE.
+- Functions that read one value work on whole ranges and lists, as in Excel: `=SUMPRODUCT(--ISNUMBER(SEARCH("x",A1:A9)))` counts the texts that hold an x instead of giving 0. This covers the IS functions, SEARCH, FIND, LEN, TRIM, VALUE, EXACT, SUBSTITUTE, UNICODE, NOT and ERROR.TYPE, and ISODD and ISEVEN over lists: over a range they give `#VALUE!`, as in Excel, unless it has a plus sign, as in `=SUMPRODUCT(--ISODD(+A1:A9))`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - N and T of a range read its first cell, as in Excel, and TYPE of a computed list gives 64.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- A formula of a file that gives a list in one cell, such as `=ISNUMBER(SEARCH({"a","b"},A1))`, shows its first element, as in Excel, instead of `#VALUE!`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
