@@ -72,6 +72,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - ROW and COLUMN number every row or column of a range, as in Excel: `=SUM(LARGE(A1:A9,ROW(1:3)))` adds the three largest values instead of only the largest, also with `ROW(INDIRECT("1:3"))`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- Many SUM, AVERAGE, MIN, MAX, COUNT or COUNTA formulas over the same long range read it once per recalculation instead of once per formula, so `=A2/SUM(A:A)` filled down a large sheet finishes. A running sum such as `=SUM($A$2:A2)` adds only the new row, and conditional formats that compare with a total of a long range share it too.
+  ([#733](https://github.com/EmilioGiordano/Zenkai/issues/733))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
