@@ -144,6 +144,18 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
+    // For the sheets in `parts`, whose zoom could not be written over that of `file`.
+    pub(crate) fn keep_zooms_of(&mut self, file: &Contents, parts: &[String]) {
+        for (index, part) in self.worksheets.iter().enumerate() {
+            if parts.contains(part)
+                && let (Some(zoom), Some(in_file)) =
+                    (self.zooms.get_mut(index), file.zooms.get(index))
+            {
+                *zoom = *in_file;
+            }
+        }
+    }
+
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
     pub(crate) fn held_after_deletes(

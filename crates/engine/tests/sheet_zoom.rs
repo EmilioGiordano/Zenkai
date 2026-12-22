@@ -407,6 +407,108 @@ fn a_sheet_written_whole_after_a_refused_splice_keeps_its_zoom() {
     }
 }
 
+fn row(number: u32) -> String {
+    format!(r#"<row r="{number}"><c r="A{number}"><v>{number}</v></c></row>"#)
+}
+
+const SHEET: &str = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main""#;
+
+#[test]
+fn a_sheet_that_prefixes_its_elements_gets_its_zoom_and_keeps_its_panes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    source(&path);
+    let prefixed = |zoom: u16| {
+        format!(
+            r#"<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetViews><x:sheetView zoomScale="{zoom}" zoomScaleNormal="{zoom}" workbookViewId="0"><x:pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><x:selection pane="bottomLeft"/></x:sheetView></x:sheetViews><x:sheetData><x:row r="1"><x:c r="A1"><x:v>1</x:v></x:c></x:row></x:sheetData></x:worksheet>"#
+        )
+    };
+    edit_part(&path, DETAIL_PART, |_| prefixed(85));
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(book.zoom(DETAIL), zoom(85));
+    set(&mut book, DETAIL, 150);
+    save(&book, &path);
+    assert_eq!(part(&path, DETAIL_PART), prefixed(150));
+    let again = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(again.zoom(DETAIL), zoom(150));
+    assert_eq!(again.frozen(DETAIL), (1, 0));
+}
+
+// The views come after an element the schema puts them before, so the zoom has no place.
+fn with_misplaced_views(path: &Path) -> String {
+    source(path);
+    let rows: String = (1..=200).map(row).collect();
+    let sheet = format!(
+        r#"<worksheet {SHEET}><sheetFormatPr defaultRowHeight="15"/><sheetViews><sheetView zoomScale="85" zoomScaleNormal="85" workbookViewId="0"/></sheetViews><sheetData>{rows}</sheetData></worksheet>"#
+    );
+    edit_part(path, DETAIL_PART, |_| sheet.clone());
+    sheet
+}
+
+#[test]
+fn a_zoom_with_no_place_in_the_part_fails_nothing_and_the_next_whole_write_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let sheet = with_misplaced_views(&path);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    set(&mut book, PLAIN, 60);
+    set(&mut book, DETAIL, 150);
+    save(&book, &path);
+    assert_eq!(part(&path, DETAIL_PART), sheet);
+    assert_eq!(zooms(&open_xlsx(&path).unwrap().workbook), [60, 85, 100]);
+
+    book.set_column_width(DETAIL, ColIdx::clamped(1), 120.0)
+        .unwrap();
+    save(&book, &path);
+    assert_eq!(zooms(&open_xlsx(&path).unwrap().workbook), [60, 150, 100]);
+}
+
+#[test]
+fn an_edit_is_saved_when_the_zoom_beside_it_has_no_place_in_the_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    with_misplaced_views(&path);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let edited = CellPos::parse_a1("A150").unwrap();
+    book.set_input(DETAIL, edited, "7.5").unwrap();
+    set(&mut book, DETAIL, 150);
+    save(&book, &path);
+    let again = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(again.input(DETAIL, edited), "7.5");
+    assert_eq!(again.zoom(DETAIL), zoom(85));
+}
+
+// The length and the modification time stay, which is all a save compares.
+fn damage_keeping_stamp(path: &Path, name: &str) {
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let start = usize::try_from(archive.by_name(name).unwrap().data_start()).unwrap();
+    drop(archive);
+    let mut bytes = std::fs::read(path).unwrap();
+    // A deflate block of the one type that does not exist.
+    bytes[start] = 0x07;
+    std::fs::write(path, bytes).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
+fn a_part_that_cannot_be_read_fails_the_save_of_a_zoom_and_the_next_one_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    source(&path);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    set(&mut book, DETAIL, 150);
+    damage_keeping_stamp(&path, DETAIL_PART);
+    let refused = save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap());
+    assert!(
+        matches!(refused, Err(EngineError::BaseUnusable { .. })),
+        "{refused:?}"
+    );
+    save(&book, &path);
+    assert_eq!(zooms(&open_xlsx(&path).unwrap().workbook), [100, 150, 100]);
+}
+
 #[test]
 fn undo_does_not_see_a_zoom() {
     let mut book = Workbook::new_empty().unwrap();

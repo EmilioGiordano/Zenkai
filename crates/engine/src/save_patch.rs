@@ -458,12 +458,20 @@ fn check_strings(
     Ok(())
 }
 
-// Returns what was written, part by part, for the verification. A sheet that cannot be
-// spliced leaves its part in `refused`.
+// The worksheet parts a save could not write in place.
+#[derive(Debug, Default)]
+pub(crate) struct Refused {
+    // Its rows: the save failed, and the next one writes the sheet whole.
+    pub(crate) rows: Option<String>,
+    // Their zoom alone: the save went on, and the file keeps the zoom it has.
+    pub(crate) zooms: Vec<String>,
+}
+
+// Returns what was written, part by part, for the verification.
 pub(crate) fn write_patch<W: Write + Seek>(
     plan: PatchPlan,
     writer: W,
-    refused: &mut Option<String>,
+    refused: &mut Refused,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     let saved = plan.base.as_ref();
     let value_metadata = saved.contents.metadata.value_metadata();
@@ -539,12 +547,15 @@ pub(crate) fn write_patch<W: Write + Seek>(
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
     for mut job in plan.sheets {
-        // A zoom is no reason to fail a save or to write a sheet whole: a part it cannot go
-        // into keeps the zoom it holds.
+        // A zoom is no reason to fail a save or to write a sheet whole.
         if let Some((part, zoom)) = job.zoom_in_place()
             && let Err(error) = base.check_zoom(part, &zoom)
         {
+            if !is_cannot_splice(&error) {
+                return Err(copy_failed(error));
+            }
             tracing::warn!(%error, %part, "the zoom of a sheet is not saved");
+            refused.zooms.push(part.to_string());
             match &mut job {
                 SheetPatch::Rows(rows) => rows.zoom = None,
                 SheetPatch::Zoom { .. } | SheetPatch::Whole(_) => continue,
@@ -574,7 +585,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
                     parts.start_generated(&name)?;
                     if let Err(error) = write_rows(&mut base, &mut parts, &job, value_metadata) {
                         if is_cannot_splice(&error) {
-                            *refused = Some(name);
+                            refused.rows = Some(name);
                         }
                         return Err(copy_failed(error));
                     }
