@@ -1558,11 +1558,6 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   names itself do (`record_support` in `src/model.rs`). Stands on its own. Test:
   `a_spill_into_an_area_being_counted_is_seen_by_every_criterion` in
   `src/test/test_criteria_arrays.rs`.
-- The export leaves out the `@` of a plain formula by the rule the import adds it with, one function
-  for both, so `N(A1:A3*1)` is not saved with a `_xlfn.SINGLE`; a function with more arguments than
-  its signature no longer panics (`intersects_argument` in
-  `src/expressions/parser/static_analysis.rs`). Needs the intersection patch above. Test:
-  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - A plain cell whose formula gives an array holds its first element, as in Excel, instead of `#VALUE!`
   and a debug assertion (`src/model.rs`). Stands on its own. Test:
   `a_plain_formula_of_a_file_shows_the_first_element_of_an_array` in
