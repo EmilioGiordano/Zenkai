@@ -91,6 +91,22 @@ fn simple_test() {
             "SUM(SUMIF(A1:A10,B1:B10,C1:C10))",
             "SUM(SUMIF(A1:A10,B1:B10,C1:C10))",
         ),
+        // So are the values to look for
+        ("MATCH(A1:A10,B1:B10,0)", "MATCH(@A1:A10,B1:B10,0)"),
+        (
+            "VLOOKUP(A1:A10,B1:C10,2,FALSE)",
+            "VLOOKUP(@A1:A10,B1:C10,2,FALSE)",
+        ),
+        (
+            "HLOOKUP(A1:A10,B1:C10,2,FALSE)",
+            "HLOOKUP(@A1:A10,B1:C10,2,FALSE)",
+        ),
+        (
+            "LOOKUP(A1:A10,B1:B10,C1:C10)",
+            "LOOKUP(@A1:A10,B1:B10,C1:C10)",
+        ),
+        ("LARGE(A1:A10,B1:B10)", "LARGE(A1:A10,@B1:B10)"),
+        ("PRODUCT(A1:A10)", "PRODUCT(A1:A10)"),
         // N and T read the first cell of a range
         ("N(A1:A10)", "N(A1:A10)"),
         ("T(A1:A10)", "T(A1:A10)"),
