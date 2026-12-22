@@ -208,7 +208,9 @@ fn a_cut_to_another_sheet_overwrites_the_cells_of_that_sheet_alone() {
     for (row, typed) in [(1, "=Sheet2!B2"), (2, "=SUM(Sheet2!B3:B9)"), (3, "=B2")] {
         model.set_user_input(0, row, 8, typed).unwrap();
     }
+    model.set_user_input(1, 1, 8, "=SUM(B3:B9)+B2").unwrap();
     cut(&mut model, ((1, 1), (3, 1)), (1, 2, 2));
+    assert_eq!(content(&model, 1, 1, 8), "=SUM(B5:B9)+#REF!");
     let read: Vec<String> = (1..=3).map(|row| content(&model, 0, row, 8)).collect();
     assert_eq!(read, ["=#REF!", "=SUM(Sheet2!B5:B9)", "=B2"]);
     // Part of a range on another sheet is not followed.

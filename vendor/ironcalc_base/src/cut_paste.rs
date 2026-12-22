@@ -6,7 +6,7 @@ use crate::{
     cf_types::CfRule,
     expressions::{
         parser::{
-            move_formula::{moved_node, ref_is_in_area, MoveContext},
+            move_formula::{moved_node, moved_whole_node, ref_is_in_area, MoveContext},
             static_analysis::run_static_analysis_on_node,
             stringify::{to_english_string, to_rc_format},
             Node,
@@ -186,7 +186,8 @@ struct CutPlan {
 
 impl<'a> Model<'a> {
     /// Points the formulas that read cells of `area` at `target`, where a cut moved them, and
-    /// returns the cells it changed by sheet. A formula that reads none is left alone, and one
+    /// returns the cells it changed by sheet. What read cells of `target` that are overwritten
+    /// loses them. A formula that reads neither is left alone, and one
     /// that does keeps its cell's value, style and kind. The cells already pasted in `target`
     /// are left alone too: pasting them moved their references.
     pub(crate) fn move_formulas_reading_cut(
@@ -474,7 +475,7 @@ impl<'a> Model<'a> {
                 row_delta,
                 column_delta: col_delta,
             };
-            if let Some(moved) = moved_node(&node, &context) {
+            if let Some(moved) = moved_whole_node(&node, &context) {
                 *formula = format!("{sign}{}", to_english_string(&moved, &cell_ref));
             }
         };
