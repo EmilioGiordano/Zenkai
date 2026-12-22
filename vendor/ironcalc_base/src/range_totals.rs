@@ -113,6 +113,8 @@ pub(crate) struct RangeTotals {
     last_rows: HashMap<u32, i32>,
     // Tells a reading that a spill wrote cells while it ran.
     forgotten: u64,
+    #[cfg(test)]
+    row_walks: u32,
 }
 
 impl RangeTotals {
@@ -124,6 +126,8 @@ impl RangeTotals {
             oldest: VecDeque::new(),
             last_rows: HashMap::new(),
             forgotten: 0,
+            #[cfg(test)]
+            row_walks: 0,
         }
     }
 
@@ -169,6 +173,10 @@ impl Model<'_> {
     pub(crate) fn last_used_row(&mut self, sheet: u32) -> Result<i32, String> {
         if let Some(row) = self.range_totals.last_rows.get(&sheet) {
             return Ok(*row);
+        }
+        #[cfg(test)]
+        {
+            self.range_totals.row_walks += 1;
         }
         let row = self
             .workbook
@@ -224,8 +232,14 @@ impl Model<'_> {
         if height < 1 || width < 1 || height * width < MIN_CELLS || whole_rows {
             return None;
         }
-        // Every cell below is empty, and an empty cell adds nothing.
-        let last_row = right.row.min(self.last_used_row(left.sheet).ok()?);
+        // Every cell below the last used row is empty and adds nothing. Finding that row reads
+        // every row of the sheet, so only a range that has more rows than that looks for it.
+        let worksheet = self.workbook.worksheet(left.sheet).ok()?;
+        let last_row = if height > worksheet.sheet_data.row_count() as i64 {
+            right.row.min(self.last_used_row(left.sheet).ok()?)
+        } else {
+            right.row
+        };
         let anchor = Anchor {
             sheet: left.sheet,
             row: left.row,
@@ -401,6 +415,29 @@ mod tests {
         assert_eq!(sum_to(&mut model, 1_048_576), Some(1500.0));
         let below = model.totals_past_errors(at(ROWS + 1, 1), at(1_048_576, 1));
         assert_eq!(below.map(|totals| totals.filled), Some(0.0));
+    }
+
+    #[test]
+    fn only_a_range_taller_than_the_sheet_walks_its_rows() {
+        let mut model = ones();
+        assert_eq!(sum_to(&mut model, 1100), Some(1100.0));
+        assert_eq!(sum_to(&mut model, ROWS), Some(1500.0));
+        assert_eq!(model.range_totals.row_walks, 0);
+        assert_eq!(sum_to(&mut model, ROWS + 1), Some(1500.0));
+        assert_eq!(sum_to(&mut model, 1_048_576), Some(1500.0));
+        assert_eq!(model.range_totals.row_walks, 1);
+    }
+
+    #[test]
+    fn spills_that_total_a_shorter_range_walk_no_rows() {
+        let mut model = ones();
+        model.range_totals.finish();
+        for row in 1..=20 {
+            model._set(&format!("C{row}"), "=SEQUENCE(1,2)*SUM($A$1:$A$1100)");
+        }
+        model.evaluate();
+        assert_eq!(model._get_text("D20"), "2200");
+        assert_eq!(model.range_totals.row_walks, 0);
     }
 
     #[test]
