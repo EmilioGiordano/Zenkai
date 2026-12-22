@@ -155,3 +155,89 @@ fn a_plain_formula_of_a_file_never_starts_to_spill() {
         }
     }
 }
+
+// Over A1:A4 holding the keys 1, 2, 2 and 4, and B1:B4 the amounts 10, 20, 30 and 40.
+const PER_CRITERION: &[(&str, &str, [&str; 2])] = &[
+    ("D", "=COUNTIF(A1:A4,A1:A2)", ["1", "2"]),
+    ("E", "=COUNTIFS(A1:A4,A1:A2,B1:B4,\">10\")", ["0", "2"]),
+    ("F", "=SUMIFS(B1:B4,A1:A4,A1:A2)", ["10", "50"]),
+    ("G", "=AVERAGEIF(A1:A4,A1:A2,B1:B4)", ["10", "25"]),
+    ("H", "=AVERAGEIFS(B1:B4,A1:A4,A1:A2)", ["10", "25"]),
+    ("I", "=MAXIFS(B1:B4,A1:A4,A1:A2)", ["10", "30"]),
+    ("J", "=MINIFS(B1:B4,A1:A4,A1:A2)", ["10", "20"]),
+    ("K", "=SUMIFS(B1:B4,A1:A4,{1;2})", ["10", "50"]),
+];
+
+fn check_criteria(book: &Workbook, when: &str) {
+    for (column, formula, values) in PER_CRITERION {
+        assert_eq!(book.input(SHEET, at(&format!("{column}1"))), *formula);
+        for (row, value) in (1..).zip(values) {
+            let shown = text(book, &format!("{column}{row}"));
+            assert_eq!(shown, *value, "{when}: {formula} row {row}");
+        }
+    }
+}
+
+#[test]
+fn criteria_functions_answer_per_criterion_through_undo_and_opening() {
+    let mut book = Workbook::new_empty().unwrap();
+    for (row, (key, amount)) in (1..).zip([("1", "10"), ("2", "20"), ("2", "30"), ("4", "40")]) {
+        book.set_input(SHEET, at(&format!("A{row}")), key).unwrap();
+        book.set_input(SHEET, at(&format!("B{row}")), amount)
+            .unwrap();
+    }
+    for (column, formula, _) in PER_CRITERION {
+        book.set_input(SHEET, at(&format!("{column}1")), formula)
+            .unwrap();
+    }
+    check_criteria(&book, "typed");
+    book.set_input(SHEET, at("A4"), "2").unwrap();
+    assert_eq!(text(&book, "D2"), "3");
+    assert_eq!(text(&book, "F2"), "90");
+    book.undo().unwrap();
+    check_criteria(&book, "undone");
+    book.redo().unwrap();
+    assert_eq!(text(&book, "I2"), "40");
+    book.undo().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("criteria.xlsx");
+    std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
+    for reader in READERS {
+        let mut opened = open_xlsx_with(&path, reader).unwrap().workbook;
+        check_criteria(&opened, "opened");
+        opened.set_input(SHEET, at("A4"), "2").unwrap();
+        assert_eq!(text(&opened, "K2"), "90");
+    }
+}
+
+// Column D holds the key of its own row: a plain formula of a file reads only that one.
+#[test]
+fn a_plain_formula_of_a_file_reads_the_criterion_of_its_row() {
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for (row, key) in [(0, 1.0), (1, 2.0), (2, 2.0)] {
+        sheet.write_number(row, 0, key).unwrap();
+        sheet.write_number(row, 1, key * 10.0).unwrap();
+        sheet.write_number(row, 3, key).unwrap();
+    }
+    for (column, formula) in [
+        (5, "=COUNTIF(A1:A3,D1:D3)"),
+        (6, "=SUMIFS(B1:B3,A1:A3,D1:D3)"),
+        (7, "=SUMIF(A1:A3,D1:D3,B1:B3)"),
+    ] {
+        let formula = Formula::new(formula).set_result("0");
+        sheet.write_formula(1, column, formula).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.xlsx");
+    source.save(&path).unwrap();
+    for reader in READERS {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.set_input(SHEET, at("A1"), "2").unwrap();
+        assert_eq!(text(&book, "F2"), "3");
+        assert_eq!(text(&book, "G2"), "50");
+        assert_eq!(text(&book, "H2"), "50");
+        assert_eq!(text(&book, "F3"), "");
+    }
+}
