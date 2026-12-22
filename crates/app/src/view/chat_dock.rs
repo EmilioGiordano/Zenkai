@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::chat::thread::FileCard;
@@ -11,7 +11,7 @@ use zenkai_agent::tools::AgentAccess;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, SheetVisibility, WorkbookId};
 
-use super::{Severity, Workspace, sidebar};
+use super::{Severity, Workspace, sidebar, title_bar};
 use crate::actions::*;
 use crate::agent_folder::FolderHint;
 use crate::agent_routing;
@@ -185,9 +185,7 @@ impl Workspace {
             t!("chat.show.tooltip")
         };
         div().occlude().child(
-            Button::new("toggle-chat")
-                .ghost()
-                .compact()
+            title_bar::bar_button(Button::new("toggle-chat"), cx)
                 .icon(IconName::PanelRight)
                 .selected(self.chat.open)
                 .accessibility_label(label)
