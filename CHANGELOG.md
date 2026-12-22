@@ -72,6 +72,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - ROW and COLUMN number every row or column of a range, as in Excel: `=SUM(LARGE(A1:A9,ROW(1:3)))` adds the three largest values instead of only the largest, also with `ROW(INDIRECT("1:3"))`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- NPV ignores the text or TRUE of a cell reached through INDEX or a name, as in Excel: `=NPV(0.1,INDEX(C1:C6,1),B1:B3)` no longer gives `#VALUE!` when C1 holds a text.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
