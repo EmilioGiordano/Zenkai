@@ -4,7 +4,7 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::lexer::LexerError;
 use crate::expressions::{
     lexer::{Lexer, LexerMode},
-    token::TokenType::*,
+    token::{Error::REF, TokenType::*},
     types::ParsedReference,
 };
 use crate::language::get_language;
@@ -517,4 +517,45 @@ fn range_operator() {
     assert!(matches!(lx.next_token(), Number(_)));
     assert!(matches!(lx.next_token(), RightParenthesis));
     assert_eq!(lx.next_token(), EOF);
+}
+
+// Excel keeps the cells after the error of a sheet that was deleted: `#REF!A1`.
+#[test]
+fn cells_of_a_lost_sheet_are_read_with_the_error() {
+    for cells in [
+        "A1",
+        "$A$1",
+        "a$1",
+        "A1:B2",
+        "$A$1:$B$2",
+        "A:A",
+        "$A:$C",
+        "2:3",
+        "$2:$3",
+    ] {
+        let formula = format!("#REF!{cells},1");
+        let mut lx = new_lexer(&formula);
+        assert_eq!(lx.next_token(), Error(REF), "{formula}");
+        assert_eq!(lx.next_token(), Comma, "{formula}");
+        assert_eq!(lx.next_token(), Number(1.0), "{formula}");
+        assert_eq!(lx.next_token(), EOF, "{formula}");
+    }
+    let mut lx = new_lexer("#REF!A1:INDEX(");
+    assert_eq!(lx.next_token(), Error(REF));
+    assert_eq!(lx.next_token(), Colon);
+    assert!(matches!(lx.next_token(), Ident(_)));
+}
+
+#[test]
+fn what_follows_an_error_and_is_no_cell_is_read_on_its_own() {
+    let mut lx = new_lexer("#REF!Total");
+    assert_eq!(lx.next_token(), Error(REF));
+    assert_eq!(lx.next_token(), Ident("Total".to_string()));
+    let mut lx = new_lexer("#REF!*A1");
+    assert_eq!(lx.next_token(), Error(REF));
+    assert_eq!(
+        lx.next_token(),
+        Product(crate::expressions::token::OpProduct::Times)
+    );
+    assert!(matches!(lx.next_token(), Reference { .. }));
 }
