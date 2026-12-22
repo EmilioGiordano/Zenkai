@@ -1,0 +1,138 @@
+#![allow(clippy::unwrap_used)]
+
+use std::collections::{HashMap, HashSet};
+
+use crate::constants::{DEFAULT_ROW_HEIGHT, ROW_HEIGHT_FACTOR};
+use crate::test::user_model::util::new_empty_user_model;
+use crate::types::Row;
+use crate::UserModel;
+
+const ROWS: i32 = 30;
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, bound: i32) -> i32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) % bound as u64) as i32
+    }
+
+    fn one_in(&mut self, chances: i32) -> bool {
+        self.below(chances) == 0
+    }
+}
+
+// Entries in row order, some rows named twice or three times and some entries bare.
+fn random_entries(random: &mut Random) -> Vec<Row> {
+    let mut entries = Vec::new();
+    for r in 1..=ROWS {
+        let repeats = [0, 0, 1, 1, 1, 1, 2, 3][random.below(8) as usize];
+        for _ in 0..repeats {
+            let has_height = random.one_in(4);
+            let custom_format = random.one_in(5);
+            entries.push(Row {
+                r,
+                height: 14.0 + f64::from(random.below(3)),
+                has_height,
+                custom_format,
+                custom_height: has_height && random.one_in(2),
+                s: 0,
+                hidden: random.one_in(2),
+            });
+        }
+    }
+    entries
+}
+
+fn entries_of(model: &UserModel) -> Vec<Row> {
+    model.get_model().workbook.worksheets[0].rows.clone()
+}
+
+// The plain way: every row looked up on its own, with no order relied on.
+fn entries_after(before: &[Row], request: &[(i32, bool)]) -> Vec<Row> {
+    let wanted: HashMap<i32, bool> = request.iter().copied().collect();
+    let first = |row: i32| before.iter().find(|entry| entry.r == row);
+    let flipped: HashSet<i32> = wanted
+        .iter()
+        .filter(|(row, hidden)| first(**row).is_some_and(|entry| entry.hidden) != **hidden)
+        .map(|(row, _)| *row)
+        .collect();
+    let mut after = before.to_vec();
+    for &row in &flipped {
+        if first(row).is_none() {
+            after.push(Row {
+                r: row,
+                height: DEFAULT_ROW_HEIGHT / ROW_HEIGHT_FACTOR,
+                has_height: false,
+                custom_format: false,
+                custom_height: false,
+                s: 0,
+                hidden: false,
+            });
+        }
+    }
+    after.sort_by_key(|entry| entry.r);
+    for entry in &mut after {
+        if flipped.contains(&entry.r) {
+            entry.hidden = !entry.hidden;
+        }
+    }
+    let entries_of_row = |row: i32| before.iter().filter(|entry| entry.r == row).count();
+    after.retain(|entry| {
+        !(flipped.contains(&entry.r)
+            && !wanted[&entry.r]
+            && entry.is_bare()
+            && entries_of_row(entry.r) == 1)
+    });
+    after
+}
+
+#[test]
+fn scattered_rows_change_as_when_each_is_looked_up_and_undo_and_redo_restore_them() {
+    let mut random = Random(460);
+    let mut changed = 0;
+    for _ in 0..400 {
+        let mut model = new_empty_user_model();
+        let before = random_entries(&mut random);
+        model.model.workbook.worksheet_mut(0).unwrap().rows = before.clone();
+        // In any order, some rows asked twice.
+        let request: Vec<(i32, bool)> = (0..random.below(40))
+            .map(|_| (1 + random.below(ROWS), random.one_in(2)))
+            .collect();
+        let expected = entries_after(&before, &request);
+
+        model.set_scattered_rows_hidden(0, &request).unwrap();
+        assert_eq!(entries_of(&model), expected, "{request:?}");
+        let hidden: Vec<i32> = (1..=ROWS)
+            .filter(|row| model.get_model().is_row_hidden(0, *row).unwrap())
+            .collect();
+        let sheet = &model.get_model().workbook.worksheets[0];
+        assert_eq!(sheet.hidden_rows(), hidden);
+        if !model.can_undo() {
+            assert_eq!(expected, before);
+            continue;
+        }
+        changed += 1;
+        model.undo().unwrap();
+        assert_eq!(entries_of(&model), before, "{request:?}");
+        model.redo().unwrap();
+        assert_eq!(entries_of(&model), expected, "{request:?}");
+    }
+    assert!(changed > 300, "{changed}");
+}
+
+// The rows of a step decoded from bytes can come in any order.
+#[test]
+fn entries_listed_out_of_order_are_flipped_and_removed_once() {
+    let mut model = new_empty_user_model();
+    let sheet = model.model.workbook.worksheet_mut(0).unwrap();
+    sheet.add_default_rows(&[2, 4, 6, 8]);
+    sheet.flip_rows_hidden(&[8, 2, 2, 5]);
+    assert_eq!(sheet.hidden_rows(), [2, 8]);
+    sheet.remove_row_entries(&[6, 2]);
+    let left: Vec<i32> = sheet.rows.iter().map(|entry| entry.r).collect();
+    assert_eq!(left, [4, 8]);
+}
