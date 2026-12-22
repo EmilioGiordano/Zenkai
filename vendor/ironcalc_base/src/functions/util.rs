@@ -40,6 +40,21 @@ fn error_sort_rank(e: &Error) -> u8 {
     }
 }
 
+// Two numbers that round to the same 15 digits are at most one unit of the 15th digit apart,
+// 1e-14 of the smaller one. Twice that also covers the wider steps of subnormal numbers.
+const SAME_NUMBER_GAP: f64 = 2e-14;
+
+/// Whether two numbers are equal as Excel compares them, by their 15 significant digits. An
+/// infinite number equals nothing. Only numbers close enough to be equal are rounded, so a
+/// scan pays a subtraction per cell.
+#[inline]
+pub(crate) fn same_number(left: f64, right: f64) -> bool {
+    let gap = (left - right).abs();
+    gap == 0.0
+        || (gap <= left.abs() * SAME_NUMBER_GAP
+            && to_excel_precision(left, 15) == to_excel_precision(right, 15))
+}
+
 // In Excel there are two ways of comparing cell values.
 // The old school comparison valid in formulas like D3 < D4 or HLOOKUP,... cast empty cells into empty strings or 0
 // For the new formulas like XLOOKUP or SORT an empty cell is always larger than anything else.
@@ -48,9 +63,7 @@ fn error_sort_rank(e: &Error) -> u8 {
 pub(crate) fn compare_values(left: &CalcResult, right: &CalcResult) -> i32 {
     match (left, right) {
         (CalcResult::Number(value1), CalcResult::Number(value2)) => {
-            let value1 = to_excel_precision(*value1, 15);
-            let value2 = to_excel_precision(*value2, 15);
-            if (value2 - value1).abs() < f64::EPSILON {
+            if same_number(*value1, *value2) {
                 return 0;
             }
             if value1 < value2 {
@@ -667,7 +680,8 @@ pub(crate) fn value_keys(value: &CalcResult) -> [Option<MatchKey>; 2] {
 mod tests {
     use super::{
         build_criteria, cmp_lowercase, cmp_uppercase, criterion_key, exact_matcher,
-        from_wildcard_to_regex, result_matches_regex, value_keys, wildcard_matcher, LookupKey,
+        from_wildcard_to_regex, result_matches_regex, same_number, to_excel_precision, value_keys,
+        wildcard_matcher, LookupKey,
     };
     use crate::calc_result::CalcResult;
     use crate::expressions::token::Error;
@@ -944,6 +958,48 @@ break",
                     describe(lookup),
                     describe(value)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn same_number_is_an_equal_rounding_to_fifteen_digits() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state >> 8
+        };
+        let mut equal = 0;
+        for _ in 0..200_000 {
+            let digits = match next() % 4 {
+                0 => 1.0,
+                1 => 9.99999999999999,
+                2 => 9.99999999999999e-2,
+                _ => 1.0 + next() as f64 / 1e16,
+            };
+            let base = digits * 10f64.powi((next() % 620) as i32 - 323);
+            let bits = base.to_bits();
+            let left = f64::from_bits(bits.saturating_sub(next() % 60));
+            let right = f64::from_bits(bits + next() % 60);
+            if !left.is_finite() || !right.is_finite() {
+                continue;
+            }
+            let expected = to_excel_precision(left, 15) == to_excel_precision(right, 15);
+            equal += usize::from(expected);
+            for (left, right) in [(left, right), (right, left), (-left, -right)] {
+                assert_eq!(same_number(left, right), expected, "{left:e} {right:e}");
+            }
+            assert_eq!(same_number(left, -right), left == 0.0 && right == 0.0);
+        }
+        assert!(equal > 10_000);
+        assert!(same_number(0.0, -0.0));
+        let unequal = [f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+        for other in unequal {
+            for value in unequal.into_iter().chain([0.0, 1.0, f64::MAX]) {
+                assert!(!same_number(value, other), "{value} {other}");
+                assert!(!same_number(other, value), "{other} {value}");
             }
         }
     }
