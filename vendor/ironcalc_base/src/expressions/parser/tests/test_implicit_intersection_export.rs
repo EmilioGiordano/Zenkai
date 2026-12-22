@@ -418,3 +418,31 @@ fn an_operation_over_a_range_gives_one_value_where_one_is_expected() {
         ),
     ]);
 }
+
+#[test]
+fn an_operation_over_a_range_gives_one_value_inside_a_reference_argument() {
+    check_shown_by_excel(&[
+        ("SUM(A1:A3*B1:B3)", "SUM(@A1:A3*@B1:B3)"),
+        ("MAX(ABS(A1:A3))", "MAX(ABS(@A1:A3))"),
+        ("LARGE(ABS(A1:A3),1)", "LARGE(ABS(@A1:A3),1)"),
+        ("MATCH(3,ABS(A1:A3),0)", "MATCH(3,ABS(@A1:A3),0)"),
+        (
+            "MATCH(1,(A1:A3=3)*(B1:B3=30),0)",
+            "MATCH(1,(@A1:A3=3)*(@B1:B3=30),0)",
+        ),
+        (
+            "INDEX(A1:A3,MATCH(1,(A1:A3>0)*1,0))",
+            "INDEX(A1:A3,MATCH(1,(@A1:A3>0)*1,0))",
+        ),
+    ]);
+    check(&[
+        ("SUM(-A1:A3)", "SUM(-@A1:A3)", "SUM(-A1:A3)"),
+        ("SUM(A1:A3*{1,2})", "SUM(@A1:A3*{1,2})", "SUM(A1:A3*{1,2})"),
+        ("SUM(A1:A3,B1)", "SUM(A1:A3,B1)", "SUM(A1:A3,B1)"),
+        (
+            "SUM(_xlfn.SINGLE(A1:A3)*B1:B3)",
+            "SUM(@A1:A3*@B1:B3)",
+            "SUM(A1:A3*B1:B3)",
+        ),
+    ]);
+}

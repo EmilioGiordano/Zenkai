@@ -73,6 +73,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
 enum Context {
     /// One value: a range gives the cell in line with the formula's.
     Value,
+    /// A reference argument, see [`is_reference_argument`]: a range alone is read whole, but one
+    /// an operator computes on gives one value.
+    Reference,
     /// A range is read whole, alone or as an operand.
     Vector,
     /// An array argument, see [`is_array_argument`]: everything is read whole.
@@ -93,7 +96,15 @@ impl Context {
             _ if is_array_argument(kind, index) => Context::Array,
             (Context::Array, _) => Context::Array,
             (_, Some(Signature::Scalar)) => Context::Value,
+            _ if is_reference_argument(kind, index) => Context::Reference,
             _ => Context::Vector,
+        }
+    }
+
+    fn of_operand(self) -> Self {
+        match self {
+            Context::Reference => Context::Value,
+            context => context,
         }
     }
 }
@@ -172,14 +183,14 @@ fn intersect(node: &mut Node, context: Context) {
         }
 
         // operations
-        Node::UnaryKind { right, .. } => intersect(right, context),
+        Node::UnaryKind { right, .. } => intersect(right, context.of_operand()),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            intersect(left, context);
-            intersect(right, context);
+            intersect(left, context.of_operand());
+            intersect(right, context.of_operand());
         }
 
         Node::DefinedNameKind(v) => {
@@ -292,14 +303,14 @@ fn remove_redundant(node: &mut Node, context: Context) {
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
             remove_redundant(child, context);
         }
-        Node::UnaryKind { right, .. } => remove_redundant(right, context),
+        Node::UnaryKind { right, .. } => remove_redundant(right, context.of_operand()),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            remove_redundant(left, context);
-            remove_redundant(right, context);
+            remove_redundant(left, context.of_operand());
+            remove_redundant(right, context.of_operand());
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
@@ -1197,6 +1208,61 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         Function::Index | Function::Irr | Function::Mirr | Function::Frequency => index == 0,
         Function::Lookup | Function::Forecast | Function::ForecastLinear => index > 0,
         Function::Prob | Function::TTestCompat | Function::TTest => index < 2,
+        _ => false,
+    }
+}
+
+/// Whether the argument at `index` is of class "reference" in the token classes of the Excel file
+/// format: `SUM(A1:A3)` reads three cells but `SUM(A1:A3*B1:B3)`, in a plain formula, one of each.
+/// The newer names of a function are taken as the old ones are.
+fn is_reference_argument(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Sum
+        | Function::Product
+        | Function::Sumsq
+        | Function::Max
+        | Function::MaxA
+        | Function::Min
+        | Function::MinA
+        | Function::Count
+        | Function::Counta
+        | Function::Average
+        | Function::Averagea
+        | Function::Avedev
+        | Function::Devsq
+        | Function::Geomean
+        | Function::Harmean
+        | Function::Median
+        | Function::Kurt
+        | Function::Skew
+        | Function::Stdev
+        | Function::Stdeva
+        | Function::Stdevpa
+        | Function::StDevP
+        | Function::StDevS
+        | Function::StDevPCompat
+        | Function::VarA
+        | Function::VarpA
+        | Function::VarP
+        | Function::VarS
+        | Function::VarCompat
+        | Function::VarPCompat
+        | Function::And
+        | Function::Or => true,
+        Function::Large
+        | Function::Small
+        | Function::Trimmean
+        | Function::PercentileCompat
+        | Function::PercentileExc
+        | Function::PercentileInc
+        | Function::PercentrankCompat
+        | Function::PercentrankExc
+        | Function::PercentrankInc
+        | Function::QuartileCompat
+        | Function::QuartileExc
+        | Function::QuartileInc => index == 0,
+        Function::Match => index == 1,
+        Function::Npv => index > 0,
         _ => false,
     }
 }
