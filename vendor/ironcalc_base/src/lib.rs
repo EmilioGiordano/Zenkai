@@ -65,6 +65,7 @@ mod criteria_totals;
 mod cut_paste;
 mod dependency_index;
 mod exact_sum;
+mod formula_styles;
 mod functions;
 mod implicit_intersection;
 mod incremental;

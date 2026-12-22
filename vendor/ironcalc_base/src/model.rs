@@ -2806,28 +2806,57 @@ impl<'a> Model<'a> {
         styles: &mut UnitsStyles,
     ) -> Result<(), String> {
         let cell = CellReferenceIndex { sheet, row, column };
-        let (parsed_formula, _static_result) =
-            &self.parsed_formulas[sheet as usize][formula_index as usize];
-        if let Some(units) = self.compute_node_units(parsed_formula, &cell) {
-            let key = (style_index, units.get_num_fmt());
-            let new_style_index = match styles.get(&key) {
-                Some(index) => *index,
-                None => {
-                    let with_format = self
-                        .workbook
-                        .styles
-                        .get_style_with_format(style_index, &key.1)?;
-                    let style = self.workbook.styles.get_style(with_format)?;
-                    let index = self.workbook.styles.get_style_index_or_create(&style);
-                    styles.insert(key, index);
-                    index
-                }
-            };
+        let new_style_index = self.style_with_units(&cell, formula_index, style_index, styles)?;
+        if new_style_index != style_index {
             self.workbook
                 .worksheet_mut(sheet)?
                 .set_cell_style(row, column, new_style_index)?;
         }
         Ok(())
+    }
+
+    // `style_index` with the number format the formula inherits from the cells it reads.
+    fn style_with_units(
+        &mut self,
+        cell: &CellReferenceIndex,
+        formula_index: i32,
+        style_index: i32,
+        styles: &mut UnitsStyles,
+    ) -> Result<i32, String> {
+        let (parsed_formula, _static_result) =
+            &self.parsed_formulas[cell.sheet as usize][formula_index as usize];
+        let Some(units) = self.compute_node_units(parsed_formula, cell) else {
+            return Ok(style_index);
+        };
+        let key = (style_index, units.get_num_fmt());
+        if let Some(index) = styles.get(&key) {
+            return Ok(*index);
+        }
+        let with_format = self
+            .workbook
+            .styles
+            .get_style_with_format(style_index, &key.1)?;
+        let style = self.workbook.styles.get_style(with_format)?;
+        let index = self.workbook.styles.get_style_index_or_create(&style);
+        styles.insert(key, index);
+        Ok(index)
+    }
+
+    /// The style a cell with the style `style_index` gets when the formula is written in it.
+    pub(crate) fn style_with_formula(
+        &mut self,
+        cell: &CellReferenceIndex,
+        formula_index: i32,
+        mut style_index: i32,
+        styles: &mut UnitsStyles,
+    ) -> Result<i32, String> {
+        if self.workbook.styles.style_is_quote_prefix(style_index) {
+            style_index = self
+                .workbook
+                .styles
+                .get_style_without_quote_prefix(style_index)?;
+        }
+        self.style_with_units(cell, formula_index, style_index, styles)
     }
 
     // `set_user_input` for a scalar formula that is already stored, so no text is parsed.
