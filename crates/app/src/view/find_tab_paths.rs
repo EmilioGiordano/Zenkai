@@ -176,3 +176,35 @@ fn tab_in_a_busy_bar_stays_on_cancel(cx: &mut TestAppContext) {
     app.press("shift-tab");
     assert_eq!(focused(&mut app), "close");
 }
+
+// A popover's controls are tab stops too, and it stays open when Ctrl+H comes from inside it.
+#[gpui_kit::test]
+fn tab_stays_in_the_bar_with_the_font_color_popover_open(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book());
+    app.update_in_window(|workspace, window, cx| {
+        let picker = workspace.colors.font.focus_handle(cx);
+        window.focus(&picker, cx);
+    });
+    app.press("enter");
+    let popover_open = |app: &mut Harness<'_>| {
+        app.update(|workspace, cx| workspace.colors.font.read(cx).is_open())
+    };
+    assert!(popover_open(&mut app));
+    app.press("ctrl-h");
+    app.type_text("north");
+    assert!(popover_open(&mut app));
+    assert_cycle(
+        &mut app,
+        &[
+            "find what",
+            "replace with",
+            "options",
+            "replace all",
+            "replace",
+            "find all",
+            "find next",
+            "close",
+        ],
+    );
+    assert!(popover_open(&mut app));
+}

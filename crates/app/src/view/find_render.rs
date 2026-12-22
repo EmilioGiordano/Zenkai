@@ -181,6 +181,8 @@ impl Workspace {
             .id("find-bar")
             .key_context("FindBar")
             .track_focus(&bar.focus.bar)
+            // Index 1 keeps the stops of an open popover, a group at index 0, out of the bar.
+            .tab_index(1)
             .tab_group()
             .role(Role::Search)
             .aria_label(t!("find.region"))
