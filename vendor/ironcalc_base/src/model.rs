@@ -841,18 +841,14 @@ impl<'a> Model<'a> {
                 format!("Variable name \"{name}\" not found."),
             ),
             CompareKind { kind, left, right } => self.handle_comparison(left, right, cell, kind),
-            UnaryKind { kind, right } => {
-                let r = match self.get_number(right, cell) {
-                    Ok(f) => f,
-                    Err(s) => {
-                        return s;
-                    }
-                };
-                match kind {
-                    OpUnary::Minus => CalcResult::Number(-r),
-                    OpUnary::Percentage => CalcResult::Number(r / 100.0),
+            UnaryKind { kind, right } => match kind {
+                OpUnary::Minus => {
+                    self.handle_arithmetic(right, &NumberKind(-1.0), cell, &|f, sign| Ok(f * sign))
                 }
-            }
+                OpUnary::Percentage => {
+                    self.handle_arithmetic(right, &NumberKind(100.0), cell, &|f, by| Ok(f / by))
+                }
+            },
             ErrorKind(kind) => CalcResult::new_error(kind.clone(), cell, "".to_string()),
             ParseErrorKind {
                 formula, message, ..
