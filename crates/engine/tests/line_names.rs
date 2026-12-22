@@ -408,6 +408,39 @@ fn a_renamed_sheet_is_renamed_in_names_that_do_not_parse() {
 }
 
 #[test]
+fn names_follow_a_sheet_whose_name_has_a_sign() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = [
+        ("areas", "=Sheet1!$A$2,Sheet2!$A$2,Sheet1!$B$2"),
+        ("nm", "=Sheet1!$A$3"),
+    ];
+    let mut book = opened(source(&names, &[]), &dir.path().join("names.xlsx"));
+    let start = book.defined_names();
+    book.rename_sheet(OTHER, "L").unwrap();
+    book.rename_sheet(DATA, "P&L").unwrap();
+    let renamed = "'P&L'!$A$2,L!$A$2,'P&L'!$B$2";
+    assert_eq!(refers_to(&book, "areas", None), renamed);
+    Edit::InsertRows(1, 1).apply(&mut book, OTHER);
+    assert_eq!(
+        refers_to(&book, "areas", None),
+        "'P&L'!$A$2,L!$A$3,'P&L'!$B$2"
+    );
+    Edit::InsertRows(1, 1).apply(&mut book, DATA);
+    let edited = book.defined_names();
+    assert_eq!(
+        refers_to(&book, "areas", None),
+        "'P&L'!$A$3,L!$A$3,'P&L'!$B$3"
+    );
+    assert_eq!(refers_to(&book, "nm", None), "'P&L'!$A$4");
+    let copy = reopened(&book, &dir.path().join("copy.xlsx"), SaveTarget::Copy);
+    assert_eq!(copy.defined_names(), edited);
+    for _ in 0..4 {
+        book.undo().unwrap();
+    }
+    assert_eq!(book.defined_names(), start);
+}
+
+#[test]
 fn undoing_an_insert_does_not_shrink_a_name_that_reaches_the_last_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("names.xlsx");
