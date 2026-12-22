@@ -922,6 +922,15 @@ impl<'a> Model<'a> {
                         ),
                     }
                 }
+                // Excel takes the top left value of an array, whatever the cell's position.
+                CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
+                    Some(value) => self.array_node_value(value, cell),
+                    None => CalcResult::new_error(
+                        Error::CALC,
+                        cell,
+                        "Implicit intersection of an empty array".to_string(),
+                    ),
+                },
                 _ => self.evaluate_node_in_context(child, cell),
             },
             LambdaDefKind { parameters, body } => {
@@ -947,6 +956,19 @@ impl<'a> Model<'a> {
             return Err("Invalid row".to_string());
         }
         Ok(format!("{}!{}{}", sheet.name, column, cell_reference.row))
+    }
+
+    fn array_node_value(&self, node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
+        match node {
+            ArrayNode::Number(n) => CalcResult::Number(*n),
+            ArrayNode::Boolean(b) => CalcResult::Boolean(*b),
+            ArrayNode::String(s) => CalcResult::String(s.clone()),
+            ArrayNode::Error(error) => {
+                let message = error.to_localized_error_string(self.language);
+                CalcResult::new_error(error.clone(), cell, message)
+            }
+            ArrayNode::Empty => CalcResult::EmptyCell,
+        }
     }
 
     fn get_value_from_array(
@@ -1736,16 +1758,7 @@ impl<'a> Model<'a> {
                                 "Array result in scalar context".to_string(),
                             )
                         } else {
-                            match a[0][0] {
-                                ArrayNode::Number(n) => CalcResult::Number(n),
-                                ArrayNode::Boolean(b) => CalcResult::Boolean(b),
-                                ArrayNode::String(ref s) => CalcResult::String(s.clone()),
-                                ArrayNode::Error(ref error) => {
-                                    let message = error.to_localized_error_string(self.language);
-                                    CalcResult::new_error(error.clone(), cell_reference, message)
-                                }
-                                ArrayNode::Empty => CalcResult::EmptyCell,
-                            }
+                            self.array_node_value(&a[0][0], cell_reference)
                         }
                     }
                     // Stored as 0 by `set_cells_with_result`; a later read of the cell
