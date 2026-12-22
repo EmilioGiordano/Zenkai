@@ -183,7 +183,6 @@ fn write(workbook: &mut Workbook, sheet: SheetId, writes: Writes) -> Result<usiz
                 .try_for_each(|cells| workbook.set_number_format(sheet, cells, &code))
         })
     })?;
-    workbook.forget_scattered_ignores(sheet, &cells);
     for pos in &cells {
         workbook.log_bookkeeping(sheet, Range::single(*pos));
     }
@@ -193,6 +192,21 @@ fn write(workbook: &mut Workbook, sheet: SheetId, writes: Writes) -> Result<usiz
             model.set_user_inputs(sheet.0, &inputs)
         })
         .map_err(rejected);
+    // Inside the edit group the step is not counted yet, so a mark forgotten after the write
+    // still comes back with its undo. After an error any cell may be written.
+    let written: Vec<CellPos> = match &refused {
+        Ok(refused) if !refused.is_empty() => {
+            let mut left = refused.iter().copied().peekable();
+            cells
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| left.next_if_eq(index).is_none())
+                .map(|(_, pos)| *pos)
+                .collect()
+        }
+        _ => cells,
+    };
+    workbook.forget_scattered_ignores(sheet, &written);
     workbook.settled(refused).map(|refused| refused.len())
 }
 
