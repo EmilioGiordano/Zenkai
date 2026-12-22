@@ -322,6 +322,8 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         Function::Average
         | Function::Count
         | Function::Counta
+        // Takes no array, so it fails where it would count the error of OFFSET as no blank.
+        | Function::Countblank
         | Function::Max
         | Function::Median
         | Function::Min
