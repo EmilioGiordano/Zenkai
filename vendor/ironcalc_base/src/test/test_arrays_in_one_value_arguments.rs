@@ -349,6 +349,23 @@ fn nested_calls_over_an_array_read_it_once() {
 }
 
 #[test]
+fn a_total_gives_the_first_error_of_its_arguments() {
+    check(&[
+        ("SUM(1/0,OFFSET(B1,MATCH(\"zz\",C1:C3,0),0))", "#DIV/0!"),
+        ("SUM(OFFSET(B1,MATCH(\"zz\",C1:C3,0),0),1/0)", "#N/A"),
+        ("SUM(1/0,OFFSET(B1,{1,99999999},0))", "#DIV/0!"),
+        ("SUM(1/0,OFFSET(B1,ROW(1:2),NA()))", "#DIV/0!"),
+        ("SUM(1/0,IF(NA(),OFFSET(B1,ROW(1:2),0)))", "#DIV/0!"),
+        ("SUM(IF(NA(),OFFSET(B1,ROW(1:2),0)),1/0)", "#N/A"),
+        ("SUM(F4,IF(NA(),OFFSET(B1,ROW(1:2),0)))", "#DIV/0!"),
+        ("SUM(B1,IF(NA(),OFFSET(B1,ROW(1:2),0)))", "#N/A"),
+        ("SUMPRODUCT(1/0,OFFSET(B1,INDEX(F1:F4,2),0))", "#DIV/0!"),
+        ("SUMPRODUCT(B1:B3,OFFSET(B1,INDEX(F1:F4,2),0))", "#N/A"),
+        ("COUNT(1/0,OFFSET(B1,{1,2},0))", "0"),
+    ]);
+}
+
+#[test]
 fn a_call_with_one_value_keeps_its_error() {
     let mut model = model_with_cells();
     model._set("H1", "=CHAR(LEN(F2)+1)");
