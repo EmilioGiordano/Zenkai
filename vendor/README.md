@@ -1150,7 +1150,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `DependencyIndex::shift` in `src/dependency_index.rs` carries the dependency index along,
   and `PendingRecalculation::lines_moved` in `src/user_model/recalculation.rs` keeps what was
   pending. A function takes part once it is listed in `line_plan::reads`; any other is
-  evaluated. An array, a spill, a circular reference or a block that moves still evaluates
+  evaluated, and so is one with a range where a function takes one value
+  (`line_plan::takes_one_value`). An array, a spill, a circular reference or a block that moves still evaluates
   everything. The map of evaluated cells is dropped after a full evaluation
   (`Model::settled`), as its keys would have to move too. Needs the two patches above and the
   incremental recalculation. Past `MAX_PENDING_CELLS` pending cells the workbook is

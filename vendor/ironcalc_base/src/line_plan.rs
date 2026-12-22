@@ -428,6 +428,18 @@ fn reads(kind: &Function) -> Option<Reads> {
     }
 }
 
+// The arguments of those that take a range whole that are one value all the same. A range there
+// is an answer for each of its cells or an error, so its formula is evaluated.
+fn takes_one_value(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Hlookup | Function::Match | Function::Vlookup => index != 1,
+        Function::Index | Function::Large | Function::Small => index != 0,
+        Function::Lookup | Function::Xlookup => !matches!(index, 1 | 2),
+        Function::Textjoin => index < 2,
+        _ => false,
+    }
+}
+
 // Whether the formula gives the same value wherever it is, as long as what it reads holds the
 // same. A range outside a function that takes it whole is read at the row or column of the cell.
 fn ignores_position(node: &Node) -> bool {
@@ -458,7 +470,12 @@ fn ignores_position(node: &Node) -> bool {
                 let Some(reads) = reads(kind) else {
                     return false;
                 };
-                pending.extend(args.iter().map(|arg| (arg, reads)));
+                pending.extend(args.iter().enumerate().map(|(index, arg)| {
+                    match takes_one_value(kind, index) {
+                        true => (arg, Reads::Values),
+                        false => (arg, reads),
+                    }
+                }));
             }
             Node::OpRangeKind { .. }
             | Node::NamedFunctionKind { .. }
@@ -676,6 +693,40 @@ mod tests {
         let share = evaluated / FOLLOWED_SHARE;
         assert!(is_worth_following(share, evaluated));
         assert!(!is_worth_following(share + 1, evaluated));
+    }
+
+    #[test]
+    fn a_range_where_one_value_is_taken_is_evaluated_again() {
+        let mut parser = Parser::new(
+            vec!["Sheet1".to_string()],
+            vec![],
+            HashMap::new(),
+            get_default_locale(),
+            get_default_language(),
+        );
+        let anchor = CellReferenceRC {
+            sheet: "Sheet1".to_string(),
+            row: 1,
+            column: 9,
+        };
+        for (one, several) in [
+            ("MATCH(A3,A3:A9,0)", "MATCH(A3:A5,A3:A9,0)"),
+            ("VLOOKUP(A3,A3:B9,2,FALSE)", "VLOOKUP(A3:A5,A3:B9,2,FALSE)"),
+            ("HLOOKUP(A3,A3:B9,2,FALSE)", "HLOOKUP(A3,A3:B9,C1:C2,FALSE)"),
+            ("INDEX(A3:A9,B1)", "INDEX(A3:A9,B1:B2)"),
+            ("LARGE(A3:A9,B1)", "LARGE(A3:A9,B1:B2)"),
+            ("SMALL(A3:A9,B1)", "SMALL(A3:A9,B1:B2)"),
+            ("LOOKUP(A3,A3:A9,B3:B9)", "LOOKUP(A3:A5,A3:A9,B3:B9)"),
+            ("XLOOKUP(A3,A3:A9,B3:B9)", "XLOOKUP(A3:A5,A3:A9,B3:B9)"),
+            ("TEXTJOIN(\",\",TRUE,A3:A9)", "TEXTJOIN(\",\",A1:A2,A3:A9)"),
+            ("ABS(A3)", "ABS(A3:A5)"),
+        ] {
+            let mut is_steady = |text: &str| {
+                ignores_position(&parser.parse(&format!("SUMPRODUCT({text})"), &anchor))
+            };
+            assert!(is_steady(one), "{one}");
+            assert!(!is_steady(several), "{several}");
+        }
     }
 
     // What is worked out for a stretch is what each of its cells gets on its own.
