@@ -43,9 +43,9 @@ const FORMULAS: [[&str; 4]; 9] = [
         "lost",
     ],
     [
-        "=INDIRECT(\"Sales!A1\")",
+        "=SUM(INDIRECT(\"Sales!A1\"))",
         "1",
-        "=INDIRECT(\"Sales!A1\")",
+        "=SUM(INDIRECT(\"Sales!A1\"))",
         "#REF!",
     ],
     ["=SUM(Costs!A1:A2)", "300", "=SUM(Costs!A1:A2)", "300"],
