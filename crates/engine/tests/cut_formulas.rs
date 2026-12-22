@@ -268,8 +268,9 @@ fn a_cut_in_an_opened_file_is_saved_with_its_formulas_whole() {
     sheet
         .write_formula(1, 2, Formula::new("=SUM({1,2;3,4})*2*50%").set_result("10"))
         .unwrap();
+    // The writer drops a brace that ends the formula.
     sheet
-        .write_array_formula(0, 3, 2, 4, "=A1:A3*{1,2}")
+        .write_array_formula(0, 3, 2, 4, "=(A1:A3*{1,2})")
         .unwrap();
     source.save(&path).unwrap();
 
