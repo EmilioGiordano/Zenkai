@@ -45,7 +45,7 @@ fn close_the_workbook(app: &mut Harness<'_>) {
 }
 
 #[gpui_kit::test]
-fn the_chat_is_the_last_stop_before_the_grid_and_escape_leaves_it(cx: &mut TestAppContext) {
+fn the_chat_comes_after_the_sheet_tabs_and_escape_leaves_it(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     show_chat(&mut app);
     assert_eq!(pane(&mut app), Some(Pane::Chat));
@@ -54,7 +54,7 @@ fn the_chat_is_the_last_stop_before_the_grid_and_escape_leaves_it(cx: &mut TestA
     app.press("f6");
     assert_eq!(pane(&mut app), Some(Pane::Chat));
     app.press("f6");
-    assert_eq!(pane(&mut app), Some(Pane::Grid));
+    assert_eq!(pane(&mut app), Some(Pane::TitleBar));
     app.press("shift-f6");
     assert_eq!(pane(&mut app), Some(Pane::Chat));
     app.press("shift-f6");
@@ -71,7 +71,7 @@ fn the_chat_follows_an_open_sidebar_in_the_cycle(cx: &mut TestAppContext) {
     show_chat(&mut app);
     in_grid(&mut app);
     press_f6_until(&mut app, Pane::SheetTabs);
-    for expected in [Pane::Sidebar, Pane::Chat, Pane::Grid] {
+    for expected in [Pane::Sidebar, Pane::Chat, Pane::TitleBar, Pane::Grid] {
         app.press("f6");
         assert_eq!(pane(&mut app), Some(expected));
     }
@@ -103,7 +103,7 @@ fn tab_keeps_the_focus_on_the_sidebar_and_f6_still_leaves_it(cx: &mut TestAppCon
         assert!(focused(&mut app) == first, "{key}");
     }
     app.press("f6");
-    assert_eq!(pane(&mut app), Some(Pane::Grid));
+    assert_eq!(pane(&mut app), Some(Pane::TitleBar));
 }
 
 #[gpui_kit::test]
@@ -142,7 +142,7 @@ fn f6_from_the_palette_starts_from_the_grid_and_the_keys_do_nothing_inside_it(
     app.update_in_window(|workspace, window, cx| {
         workspace.dismiss_palette_after_command(window, cx)
     });
-    assert_eq!(pane(&mut app), Some(Pane::SheetTabs));
+    assert_eq!(pane(&mut app), Some(Pane::TitleBar));
 }
 
 #[gpui_kit::test]
@@ -232,7 +232,13 @@ fn the_sessions_list_of_the_chat_is_not_a_stop_and_f6_does_nothing_in_it(cx: &mu
     assert!(focused(&mut app) == before);
 
     in_grid(&mut app);
-    for expected in [Pane::Toolbar, Pane::FormulaBar, Pane::SheetTabs, Pane::Grid] {
+    for expected in [
+        Pane::Toolbar,
+        Pane::FormulaBar,
+        Pane::SheetTabs,
+        Pane::TitleBar,
+        Pane::Grid,
+    ] {
         app.press("f6");
         assert_eq!(pane(&mut app), Some(expected));
     }

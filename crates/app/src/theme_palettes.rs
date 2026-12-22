@@ -1,4 +1,4 @@
-use gpui_kit::component::Theme;
+use gpui_kit::component::{Theme, ThemeColor};
 use gpui_kit::*;
 use zenkai_agent::preferences::{DarkTheme, LightTheme, ThemeChoice};
 
@@ -193,6 +193,43 @@ fn palette(choice: ThemeChoice) -> Option<Palette> {
     Some(palette)
 }
 
+// The three colours a theme is shown by in the picker, read from the theme itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Swatch {
+    pub background: Hsla,
+    pub ink: Hsla,
+    pub accent: Hsla,
+}
+
+impl Swatch {
+    pub(crate) fn of(choice: ThemeChoice) -> Swatch {
+        if let Some(palette) = palette(choice) {
+            return Swatch {
+                background: rgb(palette.background).into(),
+                ink: rgb(palette.foreground).into(),
+                accent: rgb(palette.accent).into(),
+            };
+        }
+        if choice == ThemeChoice::Dark(DarkTheme::HighContrast) {
+            return Swatch {
+                background: rgb(0x00_00_00).into(),
+                ink: rgb(0xFF_FF_FF).into(),
+                accent: rgb(0xFF_FF_00).into(),
+            };
+        }
+        let colors = if choice.is_dark() {
+            ThemeColor::dark()
+        } else {
+            ThemeColor::light()
+        };
+        Swatch {
+            background: colors.background,
+            ink: colors.foreground,
+            accent: colors.primary,
+        }
+    }
+}
+
 fn lift(color: Hsla, is_dark: bool, amount: f32) -> Hsla {
     let l = if is_dark {
         (color.l + amount).min(1.0)
@@ -344,10 +381,28 @@ pub(crate) fn apply(choice: ThemeChoice, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DarkTheme, ThemeChoice, lift, palette};
+    use super::{DarkTheme, Swatch, ThemeChoice, lift, palette};
     use crate::contrast::{quantised, ratio, readable};
-    use gpui_kit::component::ThemeColor;
-    use gpui_kit::{Hsla, rgb};
+    use gpui_kit::component::{ActiveTheme, ThemeColor};
+    use gpui_kit::{Hsla, TestAppContext, rgb};
+
+    #[gpui_kit::test]
+    fn a_swatch_has_the_colours_the_window_takes_with_that_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for choice in ThemeChoice::ALL {
+                crate::theme::show(choice, cx);
+                let theme = cx.theme();
+                let shown = Swatch {
+                    background: theme.background,
+                    ink: theme.foreground,
+                    accent: theme.primary,
+                };
+                assert_eq!(Swatch::of(choice), shown, "{choice:?}");
+            }
+        });
+    }
 
     fn text_pairs(choice: ThemeChoice) -> [(Hsla, Hsla); 2] {
         let hex = |value: u32| -> Hsla { rgb(value).into() };

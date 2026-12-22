@@ -6,18 +6,20 @@ pub(crate) enum Pane {
     SheetTabs,
     Sidebar,
     Chat,
+    TitleBar,
 }
 
-const ORDER: [Pane; 6] = [
+const ORDER: [Pane; 7] = [
     Pane::Grid,
     Pane::Toolbar,
     Pane::FormulaBar,
     Pane::SheetTabs,
     Pane::Sidebar,
     Pane::Chat,
+    Pane::TitleBar,
 ];
 
-// The panes that are drawn and can hold the focus beyond the three that always are.
+// The panes that are drawn and can hold the focus beyond the four that always are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub formula_bar: bool,
@@ -28,7 +30,7 @@ pub(crate) struct Shown {
 impl Shown {
     fn includes(self, pane: Pane) -> bool {
         match pane {
-            Pane::Grid | Pane::Toolbar | Pane::SheetTabs => true,
+            Pane::Grid | Pane::Toolbar | Pane::SheetTabs | Pane::TitleBar => true,
             Pane::FormulaBar => self.formula_bar,
             Pane::Sidebar => self.sidebar,
             Pane::Chat => self.chat,
@@ -142,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_optional_shown_the_cycle_is_grid_toolbar_tabs() {
+    fn with_nothing_optional_shown_the_cycle_is_grid_toolbar_tabs_title_bar() {
         let none = Shown {
             formula_bar: false,
             sidebar: false,
@@ -150,8 +152,9 @@ mod tests {
         };
         assert_eq!(step(Pane::Grid, none, Step::Next), Pane::Toolbar);
         assert_eq!(step(Pane::Toolbar, none, Step::Next), Pane::SheetTabs);
-        assert_eq!(step(Pane::SheetTabs, none, Step::Next), Pane::Grid);
-        assert_eq!(step(Pane::Grid, none, Step::Previous), Pane::SheetTabs);
+        assert_eq!(step(Pane::SheetTabs, none, Step::Next), Pane::TitleBar);
+        assert_eq!(step(Pane::TitleBar, none, Step::Next), Pane::Grid);
+        assert_eq!(step(Pane::Grid, none, Step::Previous), Pane::TitleBar);
     }
 
     #[test]
@@ -169,7 +172,8 @@ mod tests {
                 Pane::FormulaBar,
                 Pane::SheetTabs,
                 Pane::Sidebar,
-                Pane::Chat
+                Pane::Chat,
+                Pane::TitleBar
             ]
         );
     }

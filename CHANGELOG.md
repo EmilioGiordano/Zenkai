@@ -11,6 +11,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In Find and Replace, Tab goes from Find what to Replace with, as in Excel, and Shift+Tab goes back the same way. Before, Tab went to Options and Replace All could replace every match with nothing.
   ([#649](https://github.com/EmilioGiordano/Zenkai/issues/649))
 
+### Window and appearance
+
+- The title bar has a "Type a command" field, with its shortcut, that opens the command palette. The palette opens where the file search does while the rest of the window dims, fits narrow windows instead of being cut off, and the field becomes a search button under 720 px. The workbook name moves to the left of the title bar, and F6 reaches the title bar after the other panes (Shift+F6 from the sheet goes straight to it).
+  ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
+- The theme button is now in the title bar and opens a theme picker under it: a swatch of every theme, dark and light headings, a search, and a footer that says what Enter and Esc do. A theme is tried on the whole window after a moment on its row and Esc puts yours back. "Follow the system" is the first row, so picking a theme can be undone. "Select theme" in the palette is also found by "dark mode", and the command that steps through the themes is called "Next theme".
+  ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
+
 ## [0.1.4]
 
 ### Selection and navigation
