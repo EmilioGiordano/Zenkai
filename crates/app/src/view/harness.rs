@@ -224,8 +224,12 @@ impl<'a> Harness<'a> {
             .drawn_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is not drawn"))
             .center();
+        self.wheel_down_at(center, lines);
+    }
+
+    pub(super) fn wheel_down_at(&mut self, position: Point<Pixels>, lines: f32) {
         VisualTestContext::from_window(self.window, self.cx).simulate_event(ScrollWheelEvent {
-            position: center,
+            position,
             delta: ScrollDelta::Lines(point(0.0, -lines)),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,

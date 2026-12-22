@@ -499,3 +499,62 @@ fn a_search_that_hides_the_kept_theme_highlights_nothing_when_a_trial_ends(
     app.press("down");
     assert_eq!(tried(&mut app), dracula);
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    Move,
+    Wheel,
+    Press,
+    Release,
+}
+
+// A real window can draw the row of a press and the row of its release in different frames;
+// here each event is drawn, so what comes between the two stands for that change.
+#[gpui_kit::test]
+fn no_order_of_move_wheel_press_and_release_loses_a_click(cx: &mut TestAppContext) {
+    use Input::{Move, Press, Release, Wheel};
+    let mut app = Harness::open(cx, numbers());
+    app.resize(1280.0, 400.0);
+    for order in [
+        [Move, Wheel, Press, Release],
+        [Wheel, Move, Press, Release],
+        [Move, Press, Wheel, Release],
+        [Wheel, Press, Move, Release],
+        [Press, Move, Wheel, Release],
+        [Press, Wheel, Move, Release],
+    ] {
+        app.move_mouse_to(point(px(300.0), px(300.0)));
+        open_with(&mut app, NORD);
+        let mut pointer = drawn(&mut app, "theme-row-Dracula").center();
+        for input in order {
+            match input {
+                Move => {
+                    pointer.x += px(1.0);
+                    app.move_mouse_to(pointer);
+                }
+                Wheel => app.wheel_down_at(pointer, 2.0),
+                Press => app.mouse_press_at(pointer, 1),
+                Release => app.mouse_release_at(pointer, 1),
+            }
+        }
+        assert!(!picker_is_open(&mut app), "{order:?}");
+        if matches!(order[0], Press) {
+            let dracula = ThemeChoice::Dark(DarkTheme::Dracula);
+            assert_eq!(on_screen(&mut app), dracula, "{order:?}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_press_dragged_to_another_row_keeps_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    open_with(&mut app, NORD);
+    let pressed = drawn(&mut app, "theme-row-Dracula").center();
+    let released = drawn(&mut app, "theme-row-Nord").center();
+    app.mouse_press_at(pressed, 1);
+    app.mouse_drag_to(released);
+    app.mouse_release_at(released, 1);
+    assert!(picker_is_open(&mut app));
+    app.press("escape");
+    assert_eq!(on_screen(&mut app), NORD);
+}
