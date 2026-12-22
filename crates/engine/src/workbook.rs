@@ -1069,6 +1069,7 @@ impl Workbook {
         text_at: &TextAt,
         watch: &mut Watch,
     ) -> Result<Vec<PreparedLine>, EngineError> {
+        let _span = tracing::info_span!("fill_prepare").entered();
         let prepared = lines
             .into_iter()
             .map(|(source, line)| {
@@ -1115,6 +1116,7 @@ impl Workbook {
             book.fill_lines_in_group(sheet, lines)?;
             book.write_number_formats(sheet, number_formats)?;
             style_sources.iter().try_for_each(|(source, line)| {
+                let _span = tracing::info_span!("fill_styles").entered();
                 book.model
                     .write_within(sheet, *line, |model| {
                         model.fill_style(
@@ -1138,11 +1140,12 @@ impl Workbook {
             select(model, sheet, rest)?;
             model.begin_edit_group().map_err(rejected)
         })?;
-        let filled = write(self);
-        let ended = self
-            .model
-            .edit_keeping_cells(|model| model.end_edit_group())
-            .map_err(rejected);
+        let filled = tracing::info_span!("fill_write").in_scope(|| write(self));
+        let ended = tracing::info_span!("fill_recalculate").in_scope(|| {
+            self.model
+                .edit_keeping_cells(|model| model.end_edit_group())
+                .map_err(rejected)
+        });
         filled?;
         ended?;
         self.model
@@ -2477,6 +2480,7 @@ impl Engine for Workbook {
             let own_group = model.begin_edit_group().is_ok();
             let was_paused = model.is_evaluation_paused();
             model.pause_evaluation();
+            let writing = tracing::info_span!("inputs_write").entered();
             let mut written = plan.tail.iter().try_for_each(|pos| {
                 model
                     .range_clear_contents(&Area {
@@ -2497,6 +2501,8 @@ impl Engine for Workbook {
             if written.is_ok() {
                 written = select(model, sheet, target);
             }
+            drop(writing);
+            let _span = tracing::info_span!("inputs_recalculate").entered();
             let ended = if own_group {
                 model.end_edit_group().map_err(rejected)
             } else {
@@ -2589,6 +2595,7 @@ impl Engine for Workbook {
             row: row_i32(from.row),
             column: col_i32(from.col),
         };
+        let texts = tracing::info_span!("fill_texts").entered();
         let rows = self.model.select_without_invalidation(|model| {
             (range.start.row.get()..=range.end.row.get())
                 .map(|row| {
@@ -2607,6 +2614,7 @@ impl Engine for Workbook {
                 })
                 .collect::<Result<Vec<_>, _>>()
         })?;
+        drop(texts);
         let skipped = self.skipped_rows(sheet, range)?;
         self.fill_rows(sheet, range, &rows, &skipped)
     }
