@@ -58,6 +58,70 @@ fn a_step_past_the_limit_drops_the_oldest_and_undo_stops_there() {
 }
 
 #[test]
+fn a_step_taken_back_gives_back_the_ones_it_dropped() {
+    let mut model = typed(&["1", "2", "3"]);
+    model.limit_history(model.history_bytes());
+    let bytes = model.history_bytes();
+    let long = "x".repeat(10_000);
+    model.set_user_input(0, 1, 1, &long).unwrap();
+    assert_eq!((model.dropped_steps(), model.forgotten_steps()), (3, 0));
+    model.undo().unwrap();
+    model.clear_redo();
+    model.restore_dropped_steps();
+    assert_eq!(model.history_bytes(), bytes);
+    assert_eq!((model.dropped_steps(), model.undo_depth()), (0, 3));
+    for left in ["2", "1", ""] {
+        model.undo().unwrap();
+        assert_eq!(a1(&model), left);
+    }
+}
+
+#[test]
+fn the_next_edit_or_group_frees_the_dropped_steps() {
+    let mut model = typed(&["1", "2"]);
+    model.limit_history(model.history_bytes());
+    model.set_user_input(0, 1, 1, "3").unwrap();
+    assert_eq!((model.dropped_steps(), model.forgotten_steps()), (1, 0));
+    model.set_user_input(0, 1, 1, "4").unwrap();
+    assert_eq!((model.dropped_steps(), model.forgotten_steps()), (2, 1));
+    model.begin_edit_group().unwrap();
+    assert_eq!((model.dropped_steps(), model.forgotten_steps()), (2, 2));
+    model.end_edit_group().unwrap();
+    model.restore_dropped_steps();
+    assert_eq!((model.dropped_steps(), model.undo_depth()), (2, 4));
+}
+
+#[test]
+fn bytes_kept_beside_a_step_count_and_follow_it() {
+    let mut model = typed(&["1", "2"]);
+    let bytes = model.history_bytes();
+    model.weigh_undo_step(5_000);
+    assert_eq!(model.history_bytes(), bytes + 5_000);
+    model.weigh_undo_step(7_000);
+    assert_eq!(model.history_bytes(), bytes + 7_000);
+    model.undo().unwrap();
+    assert_eq!(model.history_bytes(), bytes + 7_000);
+    model.weigh_redo_step(100);
+    assert_eq!(model.history_bytes(), bytes + 100);
+    model.redo().unwrap();
+
+    let dump = model.to_bytes_with_history().unwrap();
+    let mut woken = UserModel::from_bytes_with_history(&dump, "en").unwrap();
+    assert!(woken.history_bytes() > 100);
+    let counted = woken.history_bytes();
+    woken.weigh_undo_step(0);
+    assert_eq!(woken.history_bytes(), counted - 100);
+
+    model.limit_history(bytes + 100);
+    assert_eq!(model.dropped_steps(), 0);
+    model.weigh_undo_step(101);
+    assert_eq!(model.dropped_steps(), 1);
+    model.undo().unwrap();
+    model.clear_redo();
+    assert_eq!(model.history_bytes(), 0);
+}
+
+#[test]
 fn the_step_just_made_stays_at_any_size_and_goes_whole() {
     let mut model = typed(&["1", "2"]);
     model.limit_history(1);

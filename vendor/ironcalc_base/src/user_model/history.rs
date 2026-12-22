@@ -811,13 +811,27 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
 pub(crate) struct Step {
     pub(crate) diffs: DiffList,
     bytes: usize,
+    // The bytes the caller keeps outside the history for the step.
+    beside: usize,
 }
+
+// More than a caller keeps for a step, and little enough for the sum of any history read from
+// a dump.
+const MAX_BYTES_BESIDE: usize = u32::MAX as usize;
 
 impl Step {
     pub(crate) fn new(mut diffs: DiffList) -> Step {
         diffs.shrink_to_fit();
         let bytes = size_of::<Step>() + diffs.heap_bytes();
-        Step { diffs, bytes }
+        Step {
+            diffs,
+            bytes,
+            beside: 0,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.bytes + self.beside
     }
 }
 
@@ -829,6 +843,9 @@ pub(crate) struct History {
     limit: usize,
     // How many steps were dropped from the bottom of the undo stack.
     dropped: usize,
+    // The last of them, which the newest step dropped. They are freed by the next edit, so
+    // taking the newest step back can still give them back.
+    evicted: VecDeque<Step>,
 }
 
 impl Default for History {
@@ -839,6 +856,7 @@ impl Default for History {
             bytes: 0,
             limit: usize::MAX,
             dropped: 0,
+            evicted: VecDeque::new(),
         }
     }
 }
@@ -846,14 +864,13 @@ impl Default for History {
 impl History {
     /// A history read from a dump, which is not trusted with the size of its steps.
     pub(crate) fn restored(undo: VecDeque<Step>, redo: Vec<Step>, dropped: usize) -> History {
-        let counted = |step: Step| Step::new(step.diffs);
+        let counted = |step: Step| Step {
+            beside: step.beside.min(MAX_BYTES_BESIDE),
+            ..Step::new(step.diffs)
+        };
         let undo_stack: VecDeque<Step> = undo.into_iter().map(counted).collect();
         let redo_stack: Vec<Step> = redo.into_iter().map(counted).collect();
-        let bytes = undo_stack
-            .iter()
-            .chain(&redo_stack)
-            .map(|step| step.bytes)
-            .sum();
+        let bytes = undo_stack.iter().chain(&redo_stack).map(Step::total).sum();
         History {
             undo_stack,
             redo_stack,
@@ -865,20 +882,57 @@ impl History {
 
     pub fn push(&mut self, diff_list: DiffList) {
         self.clear_redo();
+        self.free_evicted();
         let step = Step::new(diff_list);
-        self.bytes += step.bytes;
+        self.bytes += step.total();
         self.undo_stack.push_back(step);
         self.drop_oldest();
     }
 
     pub(crate) fn clear_redo(&mut self) {
         for step in std::mem::take(&mut self.redo_stack) {
-            self.bytes -= step.bytes;
+            self.bytes -= step.total();
         }
     }
 
     pub(crate) fn set_limit(&mut self, limit: usize) {
         self.limit = limit;
+        self.drop_oldest();
+        self.free_evicted();
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub(crate) fn free_evicted(&mut self) {
+        self.evicted = VecDeque::new();
+    }
+
+    /// Gives back the steps the newest one dropped, once it is taken back.
+    pub(crate) fn restore_evicted(&mut self) {
+        while let Some(step) = self.evicted.pop_back() {
+            self.bytes += step.total();
+            self.dropped -= 1;
+            self.undo_stack.push_front(step);
+        }
+    }
+
+    pub(crate) fn weigh_undo(&mut self, beside: usize) {
+        if let Some(step) = self.undo_stack.back_mut() {
+            let beside = beside.min(MAX_BYTES_BESIDE);
+            self.bytes = self.bytes - step.beside + beside;
+            step.beside = beside;
+        }
+        self.drop_oldest();
+    }
+
+    pub(crate) fn weigh_redo(&mut self, beside: usize) {
+        if let Some(step) = self.redo_stack.last_mut() {
+            let beside = beside.min(MAX_BYTES_BESIDE);
+            self.bytes = self.bytes - step.beside + beside;
+            step.beside = beside;
+        }
         self.drop_oldest();
     }
 
@@ -890,6 +944,10 @@ impl History {
         self.dropped
     }
 
+    pub(crate) fn forgotten(&self) -> usize {
+        self.dropped - self.evicted.len()
+    }
+
     /// The step the next undo takes is never dropped, however large, as it can be the one
     /// just made.
     fn drop_oldest(&mut self) {
@@ -897,8 +955,9 @@ impl History {
             let Some(step) = self.undo_stack.pop_front() else {
                 return;
             };
-            self.bytes -= step.bytes;
+            self.bytes -= step.total();
             self.dropped += 1;
+            self.evicted.push_back(step);
         }
     }
 

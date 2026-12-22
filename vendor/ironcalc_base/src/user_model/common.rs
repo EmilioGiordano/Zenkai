@@ -660,9 +660,32 @@ impl<'a> UserModel<'a> {
 
     /// Limits the bytes the undo and redo steps hold together: when an edit passes it, the
     /// oldest steps are dropped whole. The step the next [UserModel::undo] takes is kept
-    /// however large it is. A new model has no limit.
+    /// however large it is. The steps an edit drops stay in memory until the next one, for
+    /// [UserModel::restore_dropped_steps]. A new model has no limit.
     pub fn limit_history(&mut self, bytes: usize) {
         self.history.set_limit(bytes);
+    }
+
+    /// Returns the limit of [UserModel::limit_history]
+    pub fn history_limit(&self) -> usize {
+        self.history.limit()
+    }
+
+    /// Gives back the steps the last edit dropped. For an edit that is taken back, after its
+    /// [UserModel::undo] and [UserModel::clear_redo], so the history is as it was before it.
+    pub fn restore_dropped_steps(&mut self) {
+        self.history.restore_evicted();
+    }
+
+    /// Sets the bytes the caller keeps outside the history for the step the next
+    /// [UserModel::undo] takes, which [UserModel::limit_history] counts as the step's own
+    pub fn weigh_undo_step(&mut self, bytes: usize) {
+        self.history.weigh_undo(bytes);
+    }
+
+    /// As [UserModel::weigh_undo_step], for the next [UserModel::redo]
+    pub fn weigh_redo_step(&mut self, bytes: usize) {
+        self.history.weigh_redo(bytes);
     }
 
     /// Returns the bytes the undo and redo steps hold together, as
@@ -682,6 +705,11 @@ impl<'a> UserModel<'a> {
     /// that undo stops at
     pub fn dropped_steps(&self) -> usize {
         self.history.dropped()
+    }
+
+    /// Returns how many of the [UserModel::dropped_steps] nothing can give back any more
+    pub fn forgotten_steps(&self) -> usize {
+        self.history.forgotten()
     }
 
     /// Returns the cells the next [UserModel::undo] can change, or `None` when it adds,
@@ -717,6 +745,7 @@ impl<'a> UserModel<'a> {
         if self.edit_group.is_some() {
             return Err("An edit group is already open".to_string());
         }
+        self.history.free_evicted();
         self.edit_group = Some(EditGroup {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
