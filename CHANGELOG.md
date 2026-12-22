@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
 - Saving after adding, deleting, moving or renaming a sheet keeps data validations, which were dropped with a warning. Editing a sheet no longer drops the validations that Excel stores apart because they read another sheet.
   ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
+- Duplicating a sheet copies its data validations, as in Excel, and its page setup, zoom and outline. A validation that reads its own sheet by name reads the copy.
+  ([#736](https://github.com/EmilioGiordano/Zenkai/issues/736))
 - Undoing the rename of a sheet no longer changes formulas that already named a missing sheet by the new name.
   ([#714](https://github.com/EmilioGiordano/Zenkai/issues/714))
 - Renaming or copying a sheet no longer changes formulas that read a range of a deleted sheet. Before, `=SUM(Sales!A1:A2)` started to read the renamed sheet, with no error.
