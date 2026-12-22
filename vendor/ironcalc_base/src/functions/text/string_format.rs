@@ -59,7 +59,7 @@ fn round_for_text(value: f64, decimals: i32, cell: CellReferenceIndex) -> Result
         Ok(rounded)
     } else {
         Err(CalcResult::new_error(
-            Error::NUM,
+            Error::VALUE,
             cell,
             "Result is too large".to_string(),
         ))

@@ -13,7 +13,7 @@ use super::decimal_rounding::{round_decimal, Rounding};
 
 // Deliberate: Excel rounds a quotient this close below a tie up, and no further, so
 // MROUND(0.285,0.01) is 0.29 but MROUND(1.005,0.01) is 1. The values Excel computes put the
-// tolerance between 3.6E-15 and 7.1E-15.
+// tolerance between 4.88E-15 and 5.11E-15.
 const MROUND_TIE_TOLERANCE: f64 = 5e-15;
 
 impl<'a> Model<'a> {

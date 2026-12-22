@@ -182,6 +182,10 @@ fn int_gives_the_values_excel_computes() {
 }
 
 const MROUND_VALUES: &[(&str, f64)] = &[
+    ("=MROUND(1.5-4.5E-15,1)", 2.0),
+    ("=MROUND(1.5-5.5E-15,1)", 1.0),
+    ("=MROUND(2.5-4.5E-15,1)", 3.0),
+    ("=MROUND(2.5-5.5E-15,1)", 2.0),
     ("=MROUND(0.285,0.01)", 0.29),
     ("=MROUND(-0.285,-0.01)", -0.29),
     ("=MROUND(0.15,0.1)", 0.2),

@@ -153,6 +153,8 @@ fn test_fixed_rounds_the_digits_excel_shows() {
         ("-2.5,0", "-3"),
         ("-2.5,3", "-2.500"),
         ("-2.5,-1", "0"),
+        ("2^53,0", "9007199254740990"),
+        ("1.7E+307*10,-308", "#VALUE!"),
     ];
     let mut model = new_empty_model();
     for (index, (arguments, _)) in expected.iter().enumerate() {
@@ -162,6 +164,7 @@ fn test_fixed_rounds_the_digits_excel_shows() {
         );
     }
     model._set("B1", "=DOLLAR(1.005,2)");
+    model._set("B2", "=DOLLAR(-1.005,2)");
     model.evaluate();
     let mut mismatches = Vec::new();
     for (index, (arguments, text)) in expected.iter().enumerate() {
@@ -172,6 +175,7 @@ fn test_fixed_rounds_the_digits_excel_shows() {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     assert_eq!(model._get_text("B1"), "$1.01");
+    assert_eq!(model._get_text("B2"), "($1.01)");
 }
 
 // ── NUMBERVALUE ───────────────────────────────────────────────────────────────
