@@ -1,6 +1,12 @@
-use std::collections::HashMap;
+mod size;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    mem::size_of,
+};
 
 use bitcode::{Decode, Encode};
+use size::HeapBytes;
 
 use crate::{
     auto_filter::{FilterFrames, FlippedRows},
@@ -800,16 +806,100 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
     Some(cells)
 }
 
-#[derive(Default)]
+/// A step of the history with the bytes it holds, counted when it is made.
+#[derive(Encode, Decode)]
+pub(crate) struct Step {
+    pub(crate) diffs: DiffList,
+    bytes: usize,
+}
+
+impl Step {
+    pub(crate) fn new(mut diffs: DiffList) -> Step {
+        diffs.shrink_to_fit();
+        let bytes = size_of::<Step>() + diffs.heap_bytes();
+        Step { diffs, bytes }
+    }
+}
+
 pub(crate) struct History {
-    pub(crate) undo_stack: Vec<DiffList>,
-    pub(crate) redo_stack: Vec<DiffList>,
+    pub(crate) undo_stack: VecDeque<Step>,
+    pub(crate) redo_stack: Vec<Step>,
+    // The bytes of the steps of both stacks.
+    bytes: usize,
+    limit: usize,
+    // How many steps were dropped from the bottom of the undo stack.
+    dropped: usize,
+}
+
+impl Default for History {
+    fn default() -> History {
+        History {
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            bytes: 0,
+            limit: usize::MAX,
+            dropped: 0,
+        }
+    }
 }
 
 impl History {
+    /// A history read from a dump, which is not trusted with the size of its steps.
+    pub(crate) fn restored(undo: VecDeque<Step>, redo: Vec<Step>, dropped: usize) -> History {
+        let counted = |step: Step| Step::new(step.diffs);
+        let undo_stack: VecDeque<Step> = undo.into_iter().map(counted).collect();
+        let redo_stack: Vec<Step> = redo.into_iter().map(counted).collect();
+        let bytes = undo_stack
+            .iter()
+            .chain(&redo_stack)
+            .map(|step| step.bytes)
+            .sum();
+        History {
+            undo_stack,
+            redo_stack,
+            bytes,
+            dropped,
+            ..History::default()
+        }
+    }
+
     pub fn push(&mut self, diff_list: DiffList) {
-        self.undo_stack.push(diff_list);
-        self.redo_stack = vec![];
+        self.clear_redo();
+        let step = Step::new(diff_list);
+        self.bytes += step.bytes;
+        self.undo_stack.push_back(step);
+        self.drop_oldest();
+    }
+
+    pub(crate) fn clear_redo(&mut self) {
+        for step in std::mem::take(&mut self.redo_stack) {
+            self.bytes -= step.bytes;
+        }
+    }
+
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.drop_oldest();
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    /// The step the next undo takes is never dropped, however large, as it can be the one
+    /// just made.
+    fn drop_oldest(&mut self) {
+        while self.bytes > self.limit && self.undo_stack.len() > 1 {
+            let Some(step) = self.undo_stack.pop_front() else {
+                return;
+            };
+            self.bytes -= step.bytes;
+            self.dropped += 1;
+        }
     }
 
     /// Keeps in the step just undone the formulas of the sheets that undoing it removed.
@@ -819,11 +909,15 @@ impl History {
         };
         for (position, kept) in removed {
             if let Some(Diff::NewSheet { formulas, .. } | Diff::DuplicateSheet { formulas, .. }) =
-                step.get_mut(position)
+                step.diffs.get_mut(position)
             {
+                let (before, after) = (formulas.heap_bytes(), kept.heap_bytes());
+                step.bytes = step.bytes - before + after;
+                self.bytes = self.bytes - before + after;
                 *formulas = kept;
             }
         }
+        self.drop_oldest();
     }
 }
 

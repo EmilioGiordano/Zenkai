@@ -73,8 +73,8 @@ fn the_pieces_given_to_a_sink_join_into_the_same_bytes() {
         })
         .unwrap();
     // A length and a section for each of the nine parts of the workbook, the sheet count,
-    // the one sheet, the undo history and the redo history.
-    assert_eq!(pieces.len(), 2 * (9 + 1 + 1 + 2));
+    // the one sheet, the steps dropped, the undo history and the redo history.
+    assert_eq!(pieces.len(), 2 * (9 + 1 + 1 + 3));
     assert_eq!(pieces.concat(), model.to_bytes_with_history().unwrap());
 }
 

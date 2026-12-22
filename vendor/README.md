@@ -1283,6 +1283,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
   `a_cell_is_conditionally_formatted_where_a_rule_gave_something` in `src/cf_runs.rs`.
+- `UserModel::limit_history` holds the undo and redo steps to a number of bytes: an edit that
+  passes it drops the oldest steps whole, never the one the next undo takes. Each step is
+  counted once, when it is made, by walking what it holds (`src/user_model/history/size.rs`),
+  so an edit pays for its own step and not for the history. `UserModel::history_bytes` tells
+  the count, `UserModel::dropped_steps` how many went, and `UserModel::undo_depth` counts them
+  too, so what a caller keeps beside the history stays in its place; the dump of
+  `UserModel::write_with_history` keeps their number. A new model has no limit
+  (`src/user_model/history.rs`, `src/user_model/common.rs`). Needs the history dump and the
+  `undo_depth` patches. Tests: `src/test/user_model/test_history_limit.rs`.
 - `UserModel::undo_depth` returns how many steps undo can take and `UserModel::clear_redo`
   forgets those redo could take, so a caller that keeps a change outside the history can
   order it among the steps and end the redo side as an edit would
