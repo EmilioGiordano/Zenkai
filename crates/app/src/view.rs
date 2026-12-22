@@ -5513,7 +5513,7 @@ fn command_overlay(
     focus: &FocusHandle,
     cx: &App,
     close: fn() -> Box<dyn Action>,
-) -> impl IntoElement + use<> {
+) -> Div {
     div()
         .key_context(context)
         .track_focus(focus)
