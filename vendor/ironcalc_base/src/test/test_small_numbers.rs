@@ -179,6 +179,7 @@ fn database_criteria_compare_fifteen_digits() {
             (">=", order.is_ge()),
             ("<", order.is_lt()),
         ] {
+            let criterion = format!("=\"{operator}\"&A2");
             check(
                 &[
                     ("A1", first),
@@ -186,7 +187,7 @@ fn database_criteria_compare_fifteen_digits() {
                     ("E1", "n"),
                     ("E2", "=A1"),
                     ("F1", "n"),
-                    ("F2", &format!("=\"{operator}\"&A2")),
+                    ("F2", criterion.as_str()),
                 ],
                 &[("=DCOUNT(E1:E2,1,F1:F2)", if holds { "1" } else { "0" })],
             );
