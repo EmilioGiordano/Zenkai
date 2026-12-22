@@ -7,7 +7,7 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
-    functions::Function,
+    functions::{lookup_and_reference::array_node_to_calc_result, Function},
     model::Model,
 };
 
@@ -32,7 +32,7 @@ pub(crate) enum OneValue {
     /// Reads references. An OFFSET or INDIRECT with several positions is one area for each,
     /// which every other function refuses with `#VALUE!`.
     Areas,
-    /// Reads together the cells such an OFFSET or INDIRECT gives, when each area is one cell.
+    /// Reads together the first cell of each area such an OFFSET or INDIRECT gives.
     CellsOfAreas,
 }
 
@@ -309,6 +309,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
 
         Function::Averageif
         | Function::Averageifs
+        | Function::Countblank
         | Function::Countif
         | Function::Countifs
         | Function::Maxifs
@@ -319,17 +320,37 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Sumifs
         | Function::T => OneValue::Areas,
 
-        Function::Average
+        Function::Avedev
+        | Function::Average
+        | Function::Averagea
         | Function::Count
         | Function::Counta
-        // Takes no array, so it fails where it would count the error of OFFSET as no blank.
-        | Function::Countblank
+        | Function::Devsq
+        | Function::Geomean
+        | Function::Harmean
+        | Function::Kurt
         | Function::Max
+        | Function::MaxA
         | Function::Median
         | Function::Min
+        | Function::MinA
         | Function::Product
+        | Function::Skew
+        | Function::SkewP
+        | Function::StDevP
+        | Function::StDevPCompat
+        | Function::StDevS
+        | Function::Stdev
+        | Function::Stdeva
+        | Function::Stdevpa
         | Function::Sum
-        | Function::Sumsq => OneValue::CellsOfAreas,
+        | Function::Sumsq
+        | Function::VarA
+        | Function::VarCompat
+        | Function::VarP
+        | Function::VarPCompat
+        | Function::VarS
+        | Function::VarpA => OneValue::CellsOfAreas,
         _ => return None,
     };
     Some(rule)
@@ -660,26 +681,25 @@ impl Model<'_> {
         args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        let counts = matches!(kind, Function::Count | Function::Counta);
         let mut nodes = Vec::with_capacity(args.len());
         for arg in args {
             nodes.push(if may_be_several_areas(arg) {
-                let mut wide = false;
                 let cells = self.per_area(kind, std::slice::from_ref(arg), cell, |model, nodes| {
-                    let area = model.evaluate_node_with_reference(&nodes[0], cell);
-                    wide |= matches!(&area, CalcResult::Range { left, right } if left != right);
-                    area
+                    model.evaluate_node_with_reference(&nodes[0], cell)
                 });
-                if cells.is_error() {
-                    return cells;
-                }
-                // COUNT would leave out the areas that are not one cell instead of failing.
-                if wide && matches!(cells, CalcResult::Array(_)) {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Several areas of more than one cell".to_string(),
-                    );
-                }
+                let cells = match cells {
+                    // Deliberate Excel quirk: COUNT counts no cell given by several positions
+                    // and COUNTA counts one for each, whatever is in them.
+                    CalcResult::Array(cells) if counts => CalcResult::Array(
+                        cells
+                            .iter()
+                            .map(|row| vec![ArrayNode::Error(Error::VALUE); row.len()])
+                            .collect(),
+                    ),
+                    error @ CalcResult::Error { .. } if !counts => return error,
+                    cells => cells,
+                };
                 value_node(cells).unwrap_or_else(|| arg.clone())
             } else {
                 arg.clone()
@@ -746,6 +766,7 @@ impl Model<'_> {
             }
         }
         let varying = take_single_values(&mut nodes, &slots, &values);
+        let reads_whole_areas = one_value_rule(kind) == Some(OneValue::Areas);
         let mut cells: usize = 0;
         let result = self.lift_values(values, cell, |model, elements| {
             if cells > MAX_CELLS_READ {
@@ -754,18 +775,20 @@ impl Model<'_> {
             for &index in &varying {
                 slots[index].set(&mut nodes, element_node(elements[index].clone()));
             }
-            for &area in &areas {
-                if let CalcResult::Range { left, right } =
-                    model.evaluate_node_with_reference(&nodes[area], cell)
-                {
-                    cells = cells.saturating_add(cells_in(left, right));
+            if reads_whole_areas {
+                for &area in &areas {
+                    if let CalcResult::Range { left, right } =
+                        model.evaluate_node_with_reference(&nodes[area], cell)
+                    {
+                        cells = cells.saturating_add(cells_in(left, right));
+                    }
                 }
             }
             if cells > MAX_CELLS_READ {
                 return Err(Error::VALUE.into());
             }
             let result = match compute(model, &nodes) {
-                CalcResult::Range { left, right } if left == right => model.evaluate_cell(left),
+                CalcResult::Range { left, .. } => model.evaluate_cell(left),
                 result => result,
             };
             Ok(calc_result_to_array_node(result))
@@ -776,7 +799,7 @@ impl Model<'_> {
         result
     }
 
-    // The value of each slot, a range of one cell as the value in it.
+    // The value of each slot, a range or an array of one as the value in it.
     fn slot_values(
         &mut self,
         slots: &[Slot],
@@ -789,6 +812,9 @@ impl Model<'_> {
                 |slot| match self.evaluate_node_in_context(slot.node(args), cell) {
                     CalcResult::Range { left, right } if left == right => {
                         Ok(self.evaluate_cell(left))
+                    }
+                    CalcResult::Array(array) if array.len() == 1 && array[0].len() == 1 => {
+                        Ok(array_node_to_calc_result(&array[0][0], cell))
                     }
                     CalcResult::Lambda(_) => Err(CalcResult::new_error(
                         Error::NIMPL,

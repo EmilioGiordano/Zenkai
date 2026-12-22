@@ -2468,7 +2468,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Averageifs => areas_and_criteria(kind, args),
         Function::Count => not_implemented(args),
         Function::Counta => not_implemented(args),
-        Function::Countblank => not_implemented(args),
+        Function::Countblank => areas_and_criteria(kind, args),
         Function::Countif => areas_and_criteria(kind, args),
         Function::Countifs => areas_and_criteria(kind, args),
         Function::Maxifs => areas_and_criteria(kind, args),
