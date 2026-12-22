@@ -292,10 +292,10 @@ impl Elements {
                 return Elements::over(budget);
             }
             let points = points_into_relationships(node);
-            // No schema gives ignoredErrors a relationship. Zenkai writes the element on its
-            // own, so one tied to the relationships part would be written beside it.
-            if points && name == "ignoredErrors" {
-                tracing::warn!("ignored errors with a relationship are not kept");
+            // No schema gives these a relationship. Zenkai writes them on their own, so one tied
+            // to the relationships part would be written beside it.
+            if points && WRITTEN_WHOLE.contains(&name) {
+                tracing::warn!(element = name, "an element with a relationship is not kept");
                 continue;
             }
             // Excel writes part of some elements into the sheet's extension list, which is not
@@ -329,7 +329,8 @@ impl Elements {
                 digest: digest(&xml),
                 reach: match name {
                     "ignoredErrors" => ignored_errors_reach(&xml),
-                    _ if !lists.is_empty() => written_reach(&xml),
+                    // A formula the file cuts with a comment is whole only once rebuilt.
+                    VALIDATIONS => written_reach(&xml),
                     _ => reach(node),
                 },
                 xml: xml.into(),
@@ -510,11 +511,7 @@ impl Elements {
     // A sheet the validations may read was renamed or deleted. Returns them as they were when
     // they change. Longer names can take them past the caps, whose rest for the workbook is
     // `left`; they go then, and the next save says so.
-    pub(crate) fn sheet_changed(
-        &mut self,
-        change: SheetEdit<'_>,
-        left: usize,
-    ) -> Option<Element> {
+    pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, left: usize) -> Option<Element> {
         let at = self
             .standalone
             .iter()
