@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::binary_search::binary_search_on_array;
+use super::one_value::gives_a_list;
 use super::util::{compare_values, exact_matcher, wildcard_matcher};
 
 mod address_areas;
@@ -393,7 +394,9 @@ impl<'a> Model<'a> {
         if !(2..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
-        let positions = self.index_positions(args, cell);
+        let positions = self
+            .index_positions(args, cell)
+            .map(|position| self.single_criterion(position, cell));
         if positions.iter().any(CalcResult::is_range_or_array) {
             return CalcResult::new_error(Error::VALUE, cell, "Expecting one value".to_string());
         }
@@ -405,7 +408,11 @@ impl<'a> Model<'a> {
         std::array::from_fn(|index| match args.get(index + 1) {
             Some(node) => {
                 let value = self.evaluate_node_in_context(node, cell);
-                self.single_criterion(value, cell)
+                if gives_a_list(node) {
+                    value
+                } else {
+                    self.single_criterion(value, cell)
+                }
             }
             None => CalcResult::EmptyArg,
         })

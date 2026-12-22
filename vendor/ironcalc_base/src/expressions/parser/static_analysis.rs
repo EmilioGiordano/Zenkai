@@ -1625,7 +1625,7 @@ fn refuses_a_range(kind: &Function, index: usize) -> bool {
         .is_some_and(|rule| rule.refuses_ranges() && rule.reads_one_value(kind, index))
 }
 
-fn gives_an_argument(kind: &Function) -> bool {
+pub(crate) fn gives_an_argument(kind: &Function) -> bool {
     matches!(
         kind,
         Function::If
