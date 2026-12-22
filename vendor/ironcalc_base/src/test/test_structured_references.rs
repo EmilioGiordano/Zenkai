@@ -291,7 +291,7 @@ fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
 fn a_cut_away_from_the_table_leaves_structured_references_alone() {
     let mut model = sales_model();
     let moved = model
-        .move_formulas_reading_cut(&area(20, 20, 2, 2), 30, 30)
+        .move_formulas_reading_cut(&area(20, 20, 2, 2), &area(30, 30, 2, 2))
         .unwrap();
     assert!(moved.is_empty());
 }
@@ -300,7 +300,7 @@ fn a_cut_away_from_the_table_leaves_structured_references_alone() {
 fn a_cut_of_table_cells_writes_the_moved_range() {
     let mut model = sales_model();
     model
-        .move_formulas_reading_cut(&area(1, 1, 2, 5), 1, 21)
+        .move_formulas_reading_cut(&area(1, 1, 2, 5), &area(1, 21, 2, 5))
         .unwrap();
     assert_eq!(model._get_formula("D1"), "=SUM($V$2:$V$4)");
     assert_eq!(model._get_formula("E1"), "=SUM($V$2:$V$4)");

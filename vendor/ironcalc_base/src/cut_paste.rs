@@ -185,24 +185,22 @@ struct CutPlan {
 // ---------------------------------------------------------------------------
 
 impl<'a> Model<'a> {
-    /// Points the formulas outside `area` that read cells inside it at where a cut moves them,
-    /// and returns the cells it changed by sheet. A formula that reads none is left alone, and
-    /// one that does keeps its cell's value, style and kind.
+    /// Points the formulas that read cells of `area` at `target`, where a cut moved them, and
+    /// returns the cells it changed by sheet. A formula that reads none is left alone, and one
+    /// that does keeps its cell's value, style and kind. The cells already pasted in `target`
+    /// are left alone too: pasting them moved their references.
     pub(crate) fn move_formulas_reading_cut(
         &mut self,
         area: &Area,
-        target_row: i32,
-        target_column: i32,
+        target: &Area,
     ) -> Result<Vec<(u32, Vec<FormulaChange>)>, String> {
-        let row_delta = target_row - area.row;
-        let column_delta = target_column - area.column;
-        if row_delta == 0 && column_delta == 0 {
+        if target.row == area.row && target.column == area.column {
             return Ok(vec![]);
         }
         let mut moved = Vec::new();
         for (sheet, index) in (0u32..).zip(0..self.workbook.worksheets.len()) {
             let plan =
-                self.plan_formulas_reading_cut(sheet, index, area, row_delta, column_delta)?;
+                self.plan_formulas_reading_cut(sheet, index, area, target)?;
             for (text, node) in plan.added {
                 let static_result = run_static_analysis_on_node(&node);
                 self.push_shared_formula(sheet, text, node, static_result)?;
@@ -220,8 +218,7 @@ impl<'a> Model<'a> {
         sheet: u32,
         index: usize,
         area: &Area,
-        row_delta: i32,
-        column_delta: i32,
+        target: &Area,
     ) -> Result<CutPlan, String> {
         let worksheet = &self.workbook.worksheets[index];
         let parsed = &self.parsed_formulas[index];
@@ -237,7 +234,9 @@ impl<'a> Model<'a> {
             let Some(old) = cell.get_formula() else {
                 continue;
             };
-            if ref_is_in_area(sheet, row, column, area) {
+            if ref_is_in_area(sheet, row, column, area)
+                || ref_is_in_area(sheet, row, column, target)
+            {
                 continue;
             }
             let node = usize::try_from(old).ok().and_then(|old| parsed.get(old));
@@ -250,8 +249,8 @@ impl<'a> Model<'a> {
                 column,
                 area,
                 target_sheet_name: &sheet_name,
-                row_delta,
-                column_delta,
+                row_delta: target.row - area.row,
+                column_delta: target.column - area.column,
             };
             let Some(node) = moved_node(node, &context) else {
                 continue;

@@ -528,23 +528,15 @@ impl<'a> UserModel<'a> {
                 }
             }
             // Update external formulas that reference cells in the moved area.
-            // source_sheet is used here (not `sheet`) so cross-sheet paste works.
-            let ext_area = Area {
-                sheet: source_sheet,
-                row: source_first_row,
-                column: source_first_column,
-                width: source_last_column - source_first_column + 1,
-                height: source_last_row - source_first_row + 1,
-            };
-            let moved =
-                self.model
-                    .move_formulas_reading_cut(&ext_area, selected_row, selected_column)?;
+            let moved = self
+                .model
+                .move_formulas_reading_cut(&source_area, target_area)?;
             for (sheet, changes) in moved {
                 diff_list.push(Diff::SetFormulas { sheet, changes });
             }
             // Update defined names whose references land inside the moved area.
             let dn_updates = self.model.get_defined_name_updates_for_cut(
-                &ext_area,
+                &source_area,
                 selected_row,
                 selected_column,
             );
@@ -567,7 +559,7 @@ impl<'a> UserModel<'a> {
             }
             // Update conditional formatting ranges and formula references.
             let cf_updates = self.model.get_conditional_formatting_updates_for_cut(
-                &ext_area,
+                &source_area,
                 selected_row,
                 selected_column,
             )?;
