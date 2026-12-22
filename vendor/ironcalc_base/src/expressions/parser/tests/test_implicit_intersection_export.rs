@@ -712,3 +712,24 @@ fn a_position_in_the_range_if_picks_over_a_constant_gives_one_value() {
         "INDEX(IF(@A1:A3>0,B1:B3,0),2)",
     )]);
 }
+
+// A name the workbook does not define may be a range once it is defined, a LET variable has the
+// value LET gives it.
+#[test]
+fn an_unknown_name_is_intersected_but_not_a_let_variable() {
+    check(&[
+        ("rates", "@rates", "rates"),
+        ("ABS(rates)+1", "ABS(@rates)+1", "ABS(rates)+1"),
+        ("SUM(rates)", "SUM(rates)", "SUM(rates)"),
+        (
+            "SUMPRODUCT(ABS(rates))",
+            "SUMPRODUCT(ABS(rates))",
+            "SUMPRODUCT(ABS(rates))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,A1,ABS(_xlpm.x)+_xlpm.x)",
+            "LET(x,A1,ABS(x)+x)",
+            "_xlfn.LET(_xlpm.x,A1,ABS(_xlpm.x)+_xlpm.x)",
+        ),
+    ]);
+}

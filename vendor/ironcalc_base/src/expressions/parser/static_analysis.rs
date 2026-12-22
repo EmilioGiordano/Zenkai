@@ -65,7 +65,24 @@ fn is_range_reference(s: &str) -> bool {
 ///
 /// Assumes formula return a scalar
 pub fn add_implicit_intersection(node: &mut Node, add: bool) {
-    intersect(node, Context::of_root(add));
+    intersect(node, Context::of_root(add), Names::Unknown);
+}
+
+/// What a name that no defined name has stands for. One a file does not define may turn out to be
+/// a range, and Excel writes a formula where a LET variable may hold one as an array formula.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    Unknown,
+    MaybeVariables,
+}
+
+impl Names {
+    fn inside(self, kind: &Function) -> Self {
+        match kind {
+            Function::Let | Function::Lambda => Names::MaybeVariables,
+            _ => self,
+        }
+    }
 }
 
 /// How Excel reads a node of a plain formula, which depends on the arguments it is in.
@@ -105,7 +122,7 @@ impl Context {
                 Context::Array => Context::ArrayReference,
                 context => context,
             },
-            // Another one, `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`, though MATCH takes every value there.
+            // Another one: `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`. MATCH takes all there.
             _ if matches!(kind, Function::Vlookup | Function::Hlookup) && index == 0 => {
                 Context::Value
             }
@@ -126,7 +143,7 @@ impl Context {
     }
 }
 
-fn intersect(node: &mut Node, context: Context) {
+fn intersect(node: &mut Node, context: Context, names: Names) {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -137,8 +154,6 @@ fn intersect(node: &mut Node, context: Context) {
         | Node::WrongReferenceKind { .. }
         | Node::WrongRangeKind { .. }
         | Node::NamedFunctionKind { .. }
-        // Excel writes a formula where a LET variable may hold a range as an array formula.
-        | Node::NamedVariableKind { .. }
         | Node::ArrayKind(_)
         | Node::ReferenceKind { .. }
         | Node::LambdaDefKind { .. }
@@ -146,14 +161,14 @@ fn intersect(node: &mut Node, context: Context) {
         Node::ImplicitIntersection { child, .. } => {
             // We need to check wether the II can be automatic or not
             let mut new_node = child.as_ref().clone();
-            intersect(&mut new_node, context);
+            intersect(&mut new_node, context, names);
             if matches!(&new_node, Node::ImplicitIntersection { .. }) {
                 *node = new_node
             }
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            intersect(child, context);
+            intersect(child, context, names);
         }
         Node::RangeKind {
             row1,
@@ -200,14 +215,14 @@ fn intersect(node: &mut Node, context: Context) {
         }
 
         // operations
-        Node::UnaryKind { right, .. } => intersect(right, context.of_operand()),
+        Node::UnaryKind { right, .. } => intersect(right, context.of_operand(), names),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            intersect(left, context.of_operand());
-            intersect(right, context.of_operand());
+            intersect(left, context.of_operand(), names);
+            intersect(right, context.of_operand(), names);
         }
 
         Node::DefinedNameKind(v) => {
@@ -222,15 +237,24 @@ fn intersect(node: &mut Node, context: Context) {
                 }
             }
         }
+        Node::NamedVariableKind { .. } => {
+            if context == Context::Value && names == Names::Unknown {
+                *node = Node::ImplicitIntersection {
+                    automatic: true,
+                    child: Box::new(node.clone()),
+                }
+            }
+        }
         Node::TableNameKind(_) => {
             // noop for now
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
+            let names = names.inside(kind);
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
-                intersect(&mut args[index], argument);
+                intersect(&mut args[index], argument, names);
             }
             // There are some function that will never add an automatic II:
             let new_function = matches!(kind, Function::Let | Function::Lambda);
@@ -270,10 +294,10 @@ fn intersect(node: &mut Node, context: Context) {
 /// `add` mirrors the flag in `add_implicit_intersection` and must start `true`
 /// (a formula is evaluated in a scalar context).
 pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
-    remove_redundant(node, Context::of_root(add));
+    remove_redundant(node, Context::of_root(add), Names::Unknown);
 }
 
-fn remove_redundant(node: &mut Node, context: Context) {
+fn remove_redundant(node: &mut Node, context: Context, names: Names) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -299,13 +323,13 @@ fn remove_redundant(node: &mut Node, context: Context) {
                 // Would `add_implicit_intersection` re-insert this operator on
                 // import? Probe the child in a scalar context to find out.
                 let mut probe = child.as_ref().clone();
-                intersect(&mut probe, Context::Value);
+                intersect(&mut probe, Context::Value, names);
                 if matches!(probe, Node::ImplicitIntersection { .. }) {
                     // Redundant: drop the operator and keep cleaning the child.
                     // The child is still in the same (scalar) context, so recurse
                     // with `context` to also remove any nested redundant operators.
                     let mut inner = child.as_ref().clone();
-                    remove_redundant(&mut inner, context);
+                    remove_redundant(&mut inner, context, names);
                     *node = inner;
                     return;
                 }
@@ -315,26 +339,27 @@ fn remove_redundant(node: &mut Node, context: Context) {
                 Context::Array | Context::ArrayReference => context,
                 _ => Context::Vector,
             };
-            remove_redundant(child, kept);
+            remove_redundant(child, kept, names);
         }
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            remove_redundant(child, context);
+            remove_redundant(child, context, names);
         }
-        Node::UnaryKind { right, .. } => remove_redundant(right, context.of_operand()),
+        Node::UnaryKind { right, .. } => remove_redundant(right, context.of_operand(), names),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            remove_redundant(left, context.of_operand());
-            remove_redundant(right, context.of_operand());
+            remove_redundant(left, context.of_operand(), names);
+            remove_redundant(right, context.of_operand(), names);
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
+            let names = names.inside(kind);
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
-                remove_redundant(&mut args[index], argument);
+                remove_redundant(&mut args[index], argument, names);
             }
         }
     };
