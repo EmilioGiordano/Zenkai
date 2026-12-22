@@ -145,6 +145,7 @@ fn formula() -> impl Strategy<Value = String> {
         2 => range_operands(),
         3 => one_value_functions(),
         3 => criteria_arrays(),
+        3 => lookups_and_choices(),
     ]
 }
 
@@ -162,6 +163,24 @@ fn criteria_arrays() -> impl Strategy<Value = String> {
         range().prop_map(|r| format!(
             "=SUM(IFERROR(MAXIFS($B$1:$B$6,$A$1:$A$6,{r})-MINIFS($B$1:$B$6,$A$1:$A$6,{r}),0))"
         )),
+    ]
+}
+
+// One answer per value to look for or to choose by, and aggregates over computed arrays.
+fn lookups_and_choices() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUM(IFERROR(MATCH({r},$A$1:$A$1100,0),0))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(VLOOKUP({r},$A$1:$D$1100,2,FALSE),0))")),
+        range().prop_map(|r| format!(
+            "=CONCAT(IFERROR(XLOOKUP({r},$A$1:$A$6,$D$1:$D$6,\"-\"),\"!\"))"
+        )),
+        range().prop_map(|r| format!("=SUM(IFERROR(LARGE($B$1:$B$6,{r}),0))")),
+        range().prop_map(|r| format!("=CONCAT(IFERROR(SWITCH({r},1,\"a\",2,{r},\"z\"),\"!\"))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(IFS({r}>2,{r},{r}<1,1,TRUE,0),0))")),
+        range().prop_map(|r| format!("=PRODUCT(IFERROR({r}*1,1))+NPV(1,IFERROR({r}*1,0))")),
+        range().prop_map(|r| format!("=TEXTJOIN({{\",\",\"-\"}},TRUE,IFERROR({r},\"!\"))")),
+        range()
+            .prop_map(|r| format!("=IFERROR(AVERAGE(IF({r}>1,{r})),0)+IFERROR(AVERAGEA({r}&1),0)")),
     ]
 }
 
