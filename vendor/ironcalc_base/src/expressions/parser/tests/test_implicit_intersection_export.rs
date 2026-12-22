@@ -255,3 +255,85 @@ fn parentheses_survive_the_import_and_export() {
         ("-(1+2)", "-(1+2)", "-(1+2)"),
     ]);
 }
+
+// Excel evaluates these arguments as arrays in a plain formula too, so nothing inside them is
+// intersected, at any depth, and the formula keeps its text.
+#[test]
+fn array_arguments_are_never_intersected() {
+    for formula in [
+        "SUMPRODUCT(ABS(A1:A3))",
+        "SUMPRODUCT(1*ISNUMBER(A1:A3))",
+        "SUMPRODUCT((YEAR(A1:A3)=2026)*(B1:B3))",
+        "SUMPRODUCT(-(ABS((A1:A3))),SQRT(ABS(B1:B3)))",
+        "SUMPRODUCT(IF(A1:A3>0,A1:A3,0))",
+        "SUMPRODUCT(B1:B3*SUM(ABS(A1:A3)))",
+        "SUMPRODUCT(ABS(A:A))",
+        "SUM(SUMPRODUCT(ABS(A1:A3)),1)",
+        "MDETERM(ABS(A1:B2))",
+        "ROWS(ABS(A1:A3))",
+        "SUMXMY2(ABS(A1:A3),B1:B3)",
+        "SUMX2MY2(ABS(A1:A3),B1:B3)",
+        "SUMX2PY2(ABS(A1:A3),B1:B3)",
+        "CORREL(ABS(A1:A3),ABS(B1:B3))",
+        "MODE(ABS(A1:A3))",
+        "LOOKUP(2,1/ABS(A1:A3),ABS(B1:B3))",
+        "MAX(INDEX(ABS(A1:A3),0))",
+        "FORECAST(1,ABS(A1:A3),B1:B3)",
+        "PROB(ABS(A1:A3),B1:B3,1)",
+        "TTEST(ABS(A1:A3),ABS(B1:B3),1,1)",
+    ] {
+        check(&[(formula, formula, formula)]);
+    }
+}
+
+#[test]
+fn arguments_beside_an_array_argument_are_intersected() {
+    check(&[
+        ("SUM(ABS(A1:A3))", "SUM(ABS(@A1:A3))", "SUM(ABS(A1:A3))"),
+        ("-A1:A3", "-@A1:A3", "-A1:A3"),
+        (
+            "ABS(A1:A3)+SUMPRODUCT(ABS(A1:A3))",
+            "ABS(@A1:A3)+SUMPRODUCT(ABS(A1:A3))",
+            "ABS(A1:A3)+SUMPRODUCT(ABS(A1:A3))",
+        ),
+        (
+            "LOOKUP(ABS(C1:C3),ABS(A1:A3))",
+            "LOOKUP(ABS(@C1:C3),ABS(A1:A3))",
+            "LOOKUP(ABS(C1:C3),ABS(A1:A3))",
+        ),
+        (
+            "INDEX(ABS(A1:A3),C1:C3)",
+            "@INDEX(ABS(A1:A3),@C1:C3)",
+            "INDEX(ABS(A1:A3),C1:C3)",
+        ),
+        (
+            "MMULT(ABS(A1:B2),C1:D2)",
+            "@MMULT(ABS(A1:B2),C1:D2)",
+            "MMULT(ABS(A1:B2),C1:D2)",
+        ),
+    ]);
+}
+
+// The import adds none there, so dropping an explicit `@` would read the whole range.
+#[test]
+fn an_explicit_intersection_in_an_array_argument_is_kept() {
+    check(&[
+        (
+            "SUMPRODUCT(ABS(_xlfn.SINGLE(A1:A3)))",
+            "SUMPRODUCT(ABS(@A1:A3))",
+            "SUMPRODUCT(ABS(_xlfn.SINGLE(A1:A3)))",
+        ),
+        (
+            "ROWS(ABS(_xlfn.SINGLE(A1:A3)))",
+            "ROWS(ABS(@A1:A3))",
+            "ROWS(ABS(_xlfn.SINGLE(A1:A3)))",
+        ),
+    ]);
+}
+
+#[test]
+fn functions_nested_in_an_array_argument_stay_whole() {
+    let nested = format!("{}A1:A3{}", "ABS(".repeat(60), ")".repeat(60));
+    let formula = format!("SUMPRODUCT({nested})");
+    check(&[(formula.as_str(), formula.as_str(), formula.as_str())]);
+}
