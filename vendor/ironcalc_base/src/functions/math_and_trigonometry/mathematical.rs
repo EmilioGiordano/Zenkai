@@ -11,6 +11,11 @@ use std::f64::consts::PI;
 
 use super::decimal_rounding::{round_decimal, Rounding};
 
+// Deliberate: Excel rounds a quotient this close below a tie up, and no further, so
+// MROUND(0.285,0.01) is 0.29 but MROUND(1.005,0.01) is 1. The values Excel computes put the
+// tolerance between 4.88E-15 and 5.11E-15.
+const MROUND_TIE_TOLERANCE: f64 = 5e-15;
+
 impl<'a> Model<'a> {
     pub(crate) fn fn_min(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = f64::NAN;
@@ -979,7 +984,13 @@ impl<'a> Model<'a> {
                 message: "number and multiple must have the same sign".to_string(),
             };
         }
-        let result = (value / multiple).round() * multiple;
+        let ratio = value / multiple;
+        let lower = ratio.floor();
+        let result = if ratio - lower >= 0.5 - MROUND_TIE_TOLERANCE {
+            (lower + 1.0) * multiple
+        } else {
+            lower * multiple
+        };
         CalcResult::Number(result)
     }
 
@@ -1110,7 +1121,14 @@ impl<'a> Model<'a> {
     single_number_fn!(fn_even, |f| Ok(f64::signum(f)
         * f64::ceil(f64::abs(f) / 2.0)
         * 2.0));
-    single_number_fn!(fn_int, |f| Ok(f64::floor(f)));
+    // Deliberate: Excel rounds down the 15 digits it shows, so INT(5-1E-15) is 5.
+    single_number_fn!(fn_int, |f: f64| Ok(if f.fract() == 0.0 {
+        f
+    } else if f < 0.0 {
+        round_decimal(f, 0, Rounding::AwayFromZero)
+    } else {
+        round_decimal(f, 0, Rounding::TowardZero)
+    }));
 
     pub(crate) fn fn_pi(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !args.is_empty() {

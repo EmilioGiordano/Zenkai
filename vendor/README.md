@@ -1391,8 +1391,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   instead of its scaled binary value, so `ROUND(1.005,2)` is 1.01, and any count of digits works
   (`src/functions/math_and_trigonometry/decimal_rounding.rs`). ROUNDUP adds its step in binary
   as Excel does, so `ROUNDUP(0.25,1)` is the f64 of 0.2+0.1. A result past the largest number is
-  `#NUM!`. Stands on its own. Tests: `src/test/test_rounding_excel.rs`, with values computed by
-  Excel.
+  `#NUM!`. The digits come from the shortest decimal of the number, without allocating, and from
+  the exact one only when that is a tie. Stands on its own. Tests: in the module and
+  `src/test/test_rounding_excel.rs`, with values computed by Excel.
 - ROWS and COLUMNS measure an array or a scalar as well as a reference, so `ROWS(UNIQUE(A1:A9))`
   is a count instead of `#VALUE!`; a reference is still measured without evaluating its cells
   (`src/functions/lookup_and_reference/mod.rs`). Stands on its own. Tests:
@@ -1402,6 +1403,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   start day (`src/functions/date_and_time.rs`). Needs `excel_days_in_month` from the early
   serials patch above. Test: `test_datedif_md_gives_the_values_excel_computes` in
   `src/test/test_datedif_leap_month_end.rs`.
+- INT rounds down the 15 significant digits Excel shows of a number, so `INT(2.3*100)` is 230 and
+  not 229; a whole number is returned as it is (`src/functions/math_and_trigonometry/mathematical.rs`).
+  Needs the ROUND patch above. Test: `int_gives_the_values_excel_computes` in
+  `src/test/test_rounding_excel.rs`.
+- MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
+  `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
+  (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
+  `mround_gives_the_values_excel_computes` in `src/test/test_rounding_excel.rs`.
+- FIXED and DOLLAR round the 15 significant digits Excel shows of a number, so `FIXED(1.005,2)` is
+  1.01, and pad them with zeros at any size instead of printing the binary value (`FIXED(1E+23,0)`).
+  FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
+  `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
+  `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
 
 Zenkai-only, not for upstream:
 

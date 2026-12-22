@@ -22,6 +22,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#647](https://github.com/EmilioGiordano/Zenkai/issues/647))
 - DATEDIF with `"md"` matches Excel at month ends, including its zero and negative results: `=DATEDIF(DATE(2000,5,31),DATE(2026,3,1),"md")` gives -2.
   ([#648](https://github.com/EmilioGiordano/Zenkai/issues/648))
+- INT rounds down the decimal number you see, as Excel does: `=INT(2.3*100)` gives 230 instead of 229.
+  ([#661](https://github.com/EmilioGiordano/Zenkai/issues/661))
+- MROUND rounds ties the way Excel does: `=MROUND(0.285,0.01)` gives 0.29 instead of 0.28.
+  ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
+  ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
 ### Window and appearance
 
