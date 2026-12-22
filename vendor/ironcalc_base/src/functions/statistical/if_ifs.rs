@@ -269,7 +269,7 @@ impl<'a> Model<'a> {
             Node::ImplicitIntersection { child, .. } => (child.as_ref(), true),
             node => (node, false),
         };
-        let range = match self.evaluate_reference_operand(node, cell) {
+        let range = match self.evaluate_argument(node, cell) {
             CalcResult::Range { left, right } if left.sheet == right.sheet => Range { left, right },
             CalcResult::Range { .. } => {
                 return Err(CalcResult::new_error(
