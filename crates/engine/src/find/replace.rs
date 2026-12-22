@@ -77,14 +77,15 @@ impl Replacer<'_> {
 
     fn entered(&self, cell: &CellText<'_>, text: String) -> Option<CellWrite> {
         match &cell.holds {
-            Holds::Array | Holds::Time => None,
+            Holds::Array => None,
+            _ if text.is_empty() => Some(CellWrite::keeping_format(text)),
+            Holds::Time => None,
             Holds::DateAndTime { after, time } => {
                 let date = text.strip_suffix(after.as_str())?;
                 let (value, format) = self.number(date.to_string())?;
                 let is_date = format.is_some_and(|code| is_likely_date_number_format(&code));
                 is_date.then(|| number_input(value + time))
             }
-            _ if text.is_empty() => Some(CellWrite::keeping_format(text)),
             Holds::Quoted => Some(CellWrite::keeping_format(format!("'{text}"))),
             // Kept as a formula even in a cell formatted as text, as Excel does.
             Holds::Formula if text.starts_with('=') => Some(CellWrite::keeping_format(text)),
