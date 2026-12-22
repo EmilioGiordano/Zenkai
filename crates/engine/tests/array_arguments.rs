@@ -1,0 +1,157 @@
+// Spec: a function of one value takes a range or an array as Excel does, one element at a time,
+// through typing, undo, saving and opening again, while a plain formula of a file still reads
+// the one cell of a range that its row meets.
+#![allow(clippy::unwrap_used)]
+
+use std::path::PathBuf;
+
+use rust_xlsxwriter::{Formula, Workbook as Source};
+use tempfile::TempDir;
+use zenkai_engine::{Engine, Workbook, XlsxReader, open_xlsx_with};
+use zenkai_types::{CellPos, SheetId};
+
+const SHEET: SheetId = SheetId(0);
+const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
+
+// Over A1:A4 holding box, 12, nothing and fox.
+const TOTALS: &[(&str, &str, &str)] = &[
+    ("H1", "=SUMPRODUCT(--ISNUMBER(SEARCH(\"x\",A1:A4)))", "2"),
+    ("H2", "=SUMPRODUCT(--ISNUMBER(FIND(\"o\",A1:A4)))", "2"),
+    ("H3", "=SUMPRODUCT(--ISBLANK(A1:A4))", "1"),
+    ("H4", "=SUMPRODUCT(LEN(A1:A4))", "8"),
+    ("H5", "=SUMPRODUCT(--NOT(ISTEXT(A1:A4)))", "2"),
+    ("H6", "=SUMPRODUCT(--EXACT(A1:A4,\"fox\"))", "1"),
+];
+
+// Each spills down from its first cell.
+const SPILLS: &[(&str, &str, [&str; 4])] = &[
+    ("C", "=ISNUMBER(A1:A4)", ["FALSE", "TRUE", "FALSE", "FALSE"]),
+    ("D", "=LEN(A1:A4)", ["3", "2", "0", "3"]),
+    (
+        "E",
+        "=SUBSTITUTE(A1:A4,\"o\",\"0\")",
+        ["b0x", "12", "", "f0x"],
+    ),
+    ("F", "=IFERROR(SEARCH(\"x\",A1:A4),0)", ["3", "0", "0", "3"]),
+];
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn text(book: &Workbook, cell: &str) -> String {
+    book.cell(SHEET, at(cell)).text
+}
+
+fn typed() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, value) in [("A1", "box"), ("A2", "12"), ("A4", "fox")] {
+        book.set_input(SHEET, at(cell), value).unwrap();
+    }
+    for (cell, formula, _) in TOTALS {
+        book.set_input(SHEET, at(cell), formula).unwrap();
+    }
+    for (column, formula, _) in SPILLS {
+        book.set_input(SHEET, at(&format!("{column}1")), formula)
+            .unwrap();
+    }
+    book
+}
+
+fn check_totals(book: &Workbook, when: &str) {
+    for (cell, formula, value) in TOTALS {
+        assert_eq!(text(book, cell), *value, "{when}: {formula}");
+    }
+}
+
+fn check_spills(book: &Workbook, when: &str) {
+    for (column, formula, values) in SPILLS {
+        assert_eq!(book.input(SHEET, at(&format!("{column}1"))), *formula);
+        for (row, value) in (1..).zip(values) {
+            let shown = text(book, &format!("{column}{row}"));
+            assert_eq!(shown, *value, "{when}: {formula} row {row}");
+        }
+    }
+}
+
+#[test]
+fn one_value_functions_follow_edits_undo_and_redo() {
+    let mut book = typed();
+    check_totals(&book, "typed");
+    check_spills(&book, "typed");
+    book.set_input(SHEET, at("A3"), "xx").unwrap();
+    assert_eq!(text(&book, "H1"), "3");
+    assert_eq!(text(&book, "H3"), "0");
+    assert_eq!(text(&book, "D3"), "2");
+    book.undo().unwrap();
+    check_totals(&book, "undone");
+    check_spills(&book, "undone");
+    book.redo().unwrap();
+    assert_eq!(text(&book, "H1"), "3");
+    assert_eq!(text(&book, "F3"), "1");
+}
+
+#[test]
+fn undoing_the_formula_takes_its_whole_spill_away() {
+    let mut book = typed();
+    book.set_input(SHEET, at("G1"), "=TRIM(A1:A4)").unwrap();
+    assert_eq!(text(&book, "G4"), "fox");
+    book.undo().unwrap();
+    assert_eq!(text(&book, "G1"), "");
+    assert_eq!(text(&book, "G4"), "");
+    book.redo().unwrap();
+    assert_eq!(text(&book, "G4"), "fox");
+}
+
+#[test]
+fn spilled_functions_are_the_same_after_saving_and_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    std::fs::write(&path, typed().to_xlsx().unwrap()).unwrap();
+    for reader in READERS {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        check_spills(&book, "opened");
+        book.set_input(SHEET, at("A3"), "xx").unwrap();
+        assert_eq!(text(&book, "D3"), "2");
+        assert_eq!(text(&book, "F3"), "1");
+    }
+}
+
+fn plain_formulas() -> (TempDir, PathBuf) {
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for row in 0..3 {
+        sheet.write_number(row, 0, f64::from(row + 1)).unwrap();
+    }
+    for (row, column, formula, result) in [
+        (1, 2, "=ISNUMBER(A1:A3)", "1"),
+        (1, 3, "=LEN(A1:A3*10)", "2"),
+        (1, 4, "=N(A1:A3)", "1"),
+    ] {
+        let formula = Formula::new(formula).set_result(result);
+        sheet.write_formula(row, column, formula).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.xlsx");
+    source.save(&path).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn a_plain_formula_of_a_file_never_starts_to_spill() {
+    let (_dir, path) = plain_formulas();
+    for reader in READERS {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.set_input(SHEET, at("A2"), "100").unwrap();
+        assert_eq!(text(&book, "C2"), "TRUE");
+        assert_eq!(text(&book, "D2"), "4");
+        book.set_input(SHEET, at("A2"), "x").unwrap();
+        assert_eq!(text(&book, "C2"), "FALSE");
+        // N reads the first cell of a range, not the one in its row.
+        book.set_input(SHEET, at("A1"), "7").unwrap();
+        assert_eq!(text(&book, "E2"), "7");
+        for cell in ["C3", "D3", "E3"] {
+            assert_eq!(text(&book, cell), "", "{cell}");
+        }
+    }
+}
