@@ -62,3 +62,16 @@ fn averagea_takes_every_value_of_an_array() {
         ("AVERAGEA({1,#DIV/0!,2})", "#DIV/0!"),
     ]);
 }
+
+#[test]
+fn product_multiplies_the_numbers_of_an_array() {
+    check(&[
+        ("PRODUCT({2,3;4,5})", "120"),
+        ("PRODUCT({2,TRUE,\"3\",5},2)", "20"),
+        ("PRODUCT(E1:E4*1)", "64"),
+        ("PRODUCT(IF(E1:E4>2,E1:E4))", "32"),
+        ("PRODUCT({TRUE,\"x\"})", "0"),
+        ("PRODUCT({2,#N/A})", "#N/A"),
+        ("PRODUCT(1+{0.5,1})", "3"),
+    ]);
+}
