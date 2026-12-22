@@ -809,6 +809,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   every cell whether its row is hidden and by what (`src/functions/subtotal.rs`). Needs
   `AutoFilter::filtered_rows` of the AutoFilter patch and the sorted row entries. Test:
   `subtotal_counts_the_rows_each_looked_up_on_its_own_would_give`.
+- `Model::get_formatted_value_of` gives the text of a cell the caller already has, and
+  formatting a value reads its number format without copying the rest of the style
+  (`src/model.rs`, `src/styles.rs`). Independent. Test:
+  `a_cell_already_read_shows_what_its_place_and_whole_style_say` in
+  `src/test/test_number_format.rs`.
 - Undoing the deletion of a sheet puts back the whole `Worksheet` the step kept
   (`Model::insert_worksheet` in `src/new_empty.rs`, `src/user_model/undo_redo.rs`) instead of
   copying its fields one by one into a new sheet, which lost the conditional formats, the

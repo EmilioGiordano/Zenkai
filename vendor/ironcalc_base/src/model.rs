@@ -3355,6 +3355,12 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// Returns the formatted value of `cell`, a cell of this workbook, as
+    /// [Model::get_formatted_cell_value] does without looking it up again.
+    pub fn get_formatted_value_of(&self, cell: &Cell) -> Result<String, String> {
+        self.formatted_text(cell, self.locale)
+    }
+
     fn formatted_text(&self, cell: &Cell, locale: &Locale) -> Result<String, String> {
         let format = self.workbook.styles.get_style_num_fmt(cell.get_style())?;
         let date_system = self.workbook.settings.date_system;
