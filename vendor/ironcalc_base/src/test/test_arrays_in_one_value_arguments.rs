@@ -334,7 +334,7 @@ fn only_the_arguments_that_take_one_value_are_lifted() {
         ("NETWORKDAYS(E2,E2+ROW(1:3),E2:E3)", "{1;2;2}"),
         ("SUMIF(OFFSET(C1,{0;1},0,3),{\"x\";\"y\"},B1:B3)", "{40;40}"),
         ("COUNTIF(OFFSET(C1,0,0,ROW(1:4)),\"x\")", "{1;1;2;2}"),
-        ("SUMIFS(OFFSET(B1,{0;1},0),A1,1)", "{10;20}"),
+        ("SUMIFS(OFFSET(B1,{0;1},0),A1:A1,1)", "{10;20}"),
         ("SUBTOTAL({9;2},OFFSET(B1,0,0,{2;3}))", "{30;3}"),
         ("SUMPRODUCT(N(OFFSET(B1,MATCH(30,B1:B9,0)-1,0)))", "30"),
     ]);
