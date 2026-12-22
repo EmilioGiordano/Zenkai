@@ -145,12 +145,10 @@ impl Context {
         }
     }
 
-    // Whether a function gives one value here, though a range may be read whole.
+    // Whether ROW and COLUMN give one value here, though a range may be read whole. Not in
+    // `SUMPRODUCT(MAX(ROW(A1:A3)))`, where Excel reads the three rows.
     fn takes_one_result(self) -> bool {
-        matches!(
-            self,
-            Context::Value | Context::Reference | Context::ArrayReference
-        )
+        matches!(self, Context::Value | Context::Reference)
     }
 
     // Under an `@` that is written out, which already gives one value.
