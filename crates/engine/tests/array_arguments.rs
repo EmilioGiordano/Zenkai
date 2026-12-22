@@ -428,3 +428,73 @@ fn a_plain_formula_of_a_file_looks_for_the_value_of_its_row() {
         assert_eq!(text(&book, "D3"), "");
     }
 }
+
+// Over A1:A4 holding 1, 2, 4 and 8: typed, plain in a file, where only SUMPRODUCT reads every
+// position, and saved from either.
+const NUMBERED: &[(&str, &str, &str)] = &[
+    ("SUM(LARGE(A1:A4,ROW(1:3)))", "14", "8"),
+    ("AVERAGE(SMALL(A1:A4,ROW(A1:A2)))", "1.5", "1"),
+    ("SUM(LARGE(A1:A4,ROW(INDIRECT(\"1:3\"))))", "14", "8"),
+    ("SUMPRODUCT(LARGE(A1:A4,ROW(1:3)))", "14", "14"),
+    (
+        "SUMPRODUCT(LARGE(A1:A4,ROW(INDIRECT(\"1:3\"))))",
+        "14",
+        "14",
+    ),
+    ("SUMPRODUCT(SMALL(A1:A4,COLUMN(A1:C1)))", "7", "7"),
+    ("SUMPRODUCT((A1:A4>1)*ROW(A1:A4))", "9", "9"),
+    ("SUM(ROW(A2:A4))", "9", "2"),
+    ("SUM(COLUMN(B1:D1))", "9", "2"),
+];
+
+fn check_numbered(book: &Workbook, plain: bool, when: &str) {
+    for (row, (formula, typed_value, plain_value)) in (1..).zip(NUMBERED) {
+        let value = if plain { plain_value } else { typed_value };
+        assert_eq!(text(book, &format!("H{row}")), *value, "{when}: {formula}");
+    }
+}
+
+fn check_numbered_after_saving(book: &Workbook, plain: bool, when: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.xlsx");
+    std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
+    for reader in READERS {
+        let mut opened = open_xlsx_with(&path, reader).unwrap().workbook;
+        opened.set_input(SHEET, at("A4"), "9").unwrap();
+        opened.set_input(SHEET, at("A4"), "8").unwrap();
+        check_numbered(&opened, plain, when);
+    }
+}
+
+#[test]
+fn row_and_column_number_every_position_typed_plain_and_reopened() {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, value) in [("A1", "1"), ("A2", "2"), ("A3", "4"), ("A4", "8")] {
+        book.set_input(SHEET, at(cell), value).unwrap();
+    }
+    for (row, (formula, ..)) in (1..).zip(NUMBERED) {
+        book.set_input(SHEET, at(&format!("H{row}")), &format!("={formula}"))
+            .unwrap();
+    }
+    check_numbered(&book, false, "typed");
+    check_numbered_after_saving(&book, false, "typed and saved");
+
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for (row, value) in [(0, 1.0), (1, 2.0), (2, 4.0), (3, 0.0)] {
+        sheet.write_number(row, 0, value).unwrap();
+    }
+    for (row, (formula, ..)) in (0..).zip(NUMBERED) {
+        let formula = Formula::new(format!("={formula}")).set_result("0");
+        sheet.write_formula(row, 7, formula).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.xlsx");
+    source.save(&path).unwrap();
+    for reader in READERS {
+        let mut opened = open_xlsx_with(&path, reader).unwrap().workbook;
+        opened.set_input(SHEET, at("A4"), "8").unwrap();
+        check_numbered(&opened, true, "plain");
+        check_numbered_after_saving(&opened, true, "plain and saved");
+    }
+}
