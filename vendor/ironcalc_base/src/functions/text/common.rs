@@ -24,7 +24,9 @@ use crate::{
     model::Model,
     number_format::to_precision,
     range_cells::{RangeCells, RangeWalk},
-    text_limit::{text_length, text_too_long, LimitedText, TextTooLong, MAX_TEXT_LENGTH},
+    text_limit::{
+        text_length, text_too_long, LimitedText, TextTooLong, MAX_TEXT_LENGTH, TEXT_TOO_LONG,
+    },
 };
 
 /// A LEFT/RIGHT/MID argument: a single scalar value or a 2-D array of values.
@@ -1006,61 +1008,47 @@ impl<'a> Model<'a> {
 
     // SUBSTITUTE(text, old_text, new_text, [instance_num])
     pub(crate) fn fn_substitute(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        let arg_count = args.len();
-        if !(2..=4).contains(&arg_count) {
+        if !(3..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
-        let text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        let old_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        let new_text = match self.get_string(&args[2], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        let instance_num = if arg_count > 3 {
-            match self.get_number(&args[3], cell) {
-                Ok(f) => Some(f.floor() as i32),
-                Err(s) => return s,
-            }
-        } else {
-            // means every instance is replaced
-            None
-        };
-        if let Some(num) = instance_num {
-            if num < 1 {
-                return CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid value".to_string(),
-                };
-            }
-            if old_text.is_empty() {
-                return CalcResult::String(text);
-            }
-            // At most the length of its operands together, so it is measured once built.
-            let result = substitute(&text, &old_text, &new_text, num);
-            if text_length(&result) > MAX_TEXT_LENGTH {
-                return text_too_long(cell);
-            }
-            CalcResult::String(result)
-        } else {
-            if old_text.is_empty() {
-                return CalcResult::String(text);
-            }
-            // Measured before it is built: every occurrence can add the whole of new_text.
-            let occurrences = text.matches(old_text.as_str()).count();
-            let length = (text_length(&text) - occurrences * text_length(&old_text))
-                .saturating_add(occurrences.saturating_mul(text_length(&new_text)));
-            if length > MAX_TEXT_LENGTH {
-                return text_too_long(cell);
-            }
-            CalcResult::String(text.replace(&old_text, &new_text))
-        }
+        self.lift(args, cell, |model, elements| {
+            let text = element_text(elements[0])?;
+            let old_text = element_text(elements[1])?;
+            let new_text = element_text(elements[2])?;
+            let too_long = || ElementError::new(Error::VALUE, TEXT_TOO_LONG);
+            let replaced = match elements.get(3) {
+                Some(instance) => {
+                    let instance = model.element_to_number(instance)?.floor() as i32;
+                    if instance < 1 {
+                        return Err(ElementError::new(Error::VALUE, "Invalid value"));
+                    }
+                    if old_text.is_empty() {
+                        return Ok(ArrayNode::String(text.into_owned()));
+                    }
+                    // At most the length of its operands together, so it is measured once built.
+                    let replaced = substitute(&text, &old_text, &new_text, instance);
+                    if text_length(&replaced) > MAX_TEXT_LENGTH {
+                        return Err(too_long());
+                    }
+                    replaced
+                }
+                // Without an instance every one is replaced.
+                None => {
+                    if old_text.is_empty() {
+                        return Ok(ArrayNode::String(text.into_owned()));
+                    }
+                    // Measured before it is built: every occurrence can add the whole of new_text.
+                    let occurrences = text.matches(&*old_text).count();
+                    let length = (text_length(&text) - occurrences * text_length(&old_text))
+                        .saturating_add(occurrences.saturating_mul(text_length(&new_text)));
+                    if length > MAX_TEXT_LENGTH {
+                        return Err(too_long());
+                    }
+                    text.replace(&*old_text, &new_text)
+                }
+            };
+            Ok(ArrayNode::String(replaced))
+        })
     }
     pub(crate) fn fn_concatenate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();

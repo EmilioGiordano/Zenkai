@@ -1953,7 +1953,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Rept => not_implemented(args),
         Function::Right => scalar_arguments(args),
         Function::Search => scalar_arguments(args),
-        Function::Substitute => not_implemented(args),
+        Function::Substitute => scalar_arguments(args),
         Function::Regexextract => {
             if args.len() == 3 {
                 StaticResult::Unknown

@@ -236,3 +236,23 @@ fn value_and_exact_read_every_element() {
         ("VALUE(A8)", "5"),
     ]);
 }
+
+#[test]
+fn substitute_reads_every_element() {
+    check(&[
+        (
+            "SUBSTITUTE(C1:C3,\"x\",\"yy\")",
+            "{\"boyy\";\"abc\";\"Xyy\"}",
+        ),
+        (
+            "SUBSTITUTE(\"aXbXc\",\"X\",{\"1\",\"2\"},{2;1})",
+            "{\"aXb1c\",\"aXb2c\";\"a1bXc\",\"a2bXc\"}",
+        ),
+        (
+            "SUMPRODUCT(LEN(C1:C4)-LEN(SUBSTITUTE(C1:C4,\"x\",\"\")))",
+            "3",
+        ),
+        ("SUBSTITUTE(\"a\",\"a\",\"b\",{0,1})", "{#VALUE!,\"b\"}"),
+        ("SUBSTITUTE(\"a\",\"b\")", "#ERROR!"),
+    ]);
+}

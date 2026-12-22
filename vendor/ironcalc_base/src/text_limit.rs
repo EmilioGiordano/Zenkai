@@ -13,12 +13,10 @@ pub(crate) fn text_length(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+pub(crate) const TEXT_TOO_LONG: &str = "Text longer than 32767 characters";
+
 pub(crate) fn text_too_long(cell: CellReferenceIndex) -> CalcResult {
-    CalcResult::new_error(
-        Error::VALUE,
-        cell,
-        format!("Text longer than {MAX_TEXT_LENGTH} characters"),
-    )
+    CalcResult::new_error(Error::VALUE, cell, TEXT_TOO_LONG.to_string())
 }
 
 #[derive(Debug, PartialEq)]
