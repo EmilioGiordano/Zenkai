@@ -26,7 +26,7 @@ enum Atom {
     Function(&'static str, Vec<Atom>),
 }
 
-const LITERALS: [&str; 31] = [
+const LITERALS: [&str; 33] = [
     "Q1\\x",
     "A1?",
     "A1\\",
@@ -41,6 +41,8 @@ const LITERALS: [&str; 31] = [
     "$A:$B",
     "A1#",
     "#REF!",
+    "#REF!A1",
+    "#REF!$B$2:C3",
     "A\u{f1}o2",
     "Rate2",
     "$5",
