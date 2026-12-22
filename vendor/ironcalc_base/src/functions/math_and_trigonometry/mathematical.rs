@@ -304,6 +304,14 @@ impl<'a> Model<'a> {
                             "Ranges are in different sheets".to_string(),
                         );
                     }
+                    match self.totals_up_to_error(left, right, result) {
+                        Some(Ok(totals)) => {
+                            result = totals.sum;
+                            continue;
+                        }
+                        Some(Err(error)) => return error,
+                        None => {}
+                    }
                     // TODO: We should do this for all functions that run through ranges
                     // Running cargo test for the ironcalc takes around .8 seconds with this speedup
                     // and ~ 3.5 seconds without it. Note that once properly in place sheet.dimension should be almost a noop
