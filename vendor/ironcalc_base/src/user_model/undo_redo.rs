@@ -495,8 +495,9 @@ impl<'a> UserModel<'a> {
                     index,
                     old_value,
                     new_value: _,
+                    losses,
                 } => {
-                    self.model.rename_sheet_by_index(*index, old_value)?;
+                    self.model.restore_sheet_name(*index, old_value, losses)?;
                 }
                 Diff::MoveSheet {
                     sheet_index,
@@ -1178,6 +1179,7 @@ impl<'a> UserModel<'a> {
                     index,
                     old_value: _,
                     new_value,
+                    losses: _,
                 } => {
                     self.model.rename_sheet_by_index(*index, new_value)?;
                 }

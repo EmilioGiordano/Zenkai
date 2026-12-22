@@ -1059,11 +1059,12 @@ impl<'a> UserModel<'a> {
         if old_value == new_name {
             return Ok(());
         }
-        self.model.rename_sheet_by_index(sheet, new_name)?;
+        let losses = self.model.rename_sheet_and_references(sheet, new_name)?;
         self.push_diff_list(vec![Diff::RenameSheet {
             index: sheet,
             old_value,
             new_value: new_name.to_string(),
+            losses: Box::new(losses),
         }]);
         Ok(())
     }

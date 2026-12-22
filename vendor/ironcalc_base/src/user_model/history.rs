@@ -310,6 +310,7 @@ pub(crate) enum Diff {
         index: u32,
         old_value: String,
         new_value: String,
+        losses: Box<SheetLosses>,
     },
     MoveSheet {
         /// Index of the worksheet before the move.

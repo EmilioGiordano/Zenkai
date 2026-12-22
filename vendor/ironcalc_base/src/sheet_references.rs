@@ -1,4 +1,4 @@
-//! What deleting a sheet does to the references to it.
+//! What deleting or renaming a sheet does to the references to it.
 //!
 //! A cell whose formula changes is pointed at another one, and the formula it had stays in the
 //! list as it was, since the history holds cells by the number of their formula. Undo needs
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use bitcode::{Decode, Encode};
 
 use crate::constants::LAST_ROW;
-use crate::expressions::parser::stringify::to_rc_format;
+use crate::expressions::parser::stringify::{rename_sheet_in_node, to_rc_format};
 use crate::expressions::parser::structured_reference::{any_node, change_leaves};
 use crate::expressions::parser::Node;
 use crate::expressions::token::Error;
@@ -36,7 +36,8 @@ pub(crate) struct LostRuleFormula {
     pub(crate) formula: String,
 }
 
-/// The references a deletion wrote over. The sheets are numbered without the deleted one.
+/// The references a deletion or a rename wrote over. After a deletion the sheets are numbered
+/// without the deleted one.
 #[derive(Clone, Default, Encode, Decode)]
 pub(crate) struct SheetLosses {
     pub(crate) formulas: Vec<FormulaRun>,
@@ -140,6 +141,21 @@ impl Model<'_> {
         Ok((deleted, losses))
     }
 
+    pub(crate) fn rename_sheet_in_formulas(
+        &mut self,
+        sheet: u32,
+        new_name: &str,
+    ) -> Vec<FormulaRun> {
+        self.rewrite_formulas(&|node| {
+            if !any_node(node, &|node| reads_sheet(node, sheet)) {
+                return None;
+            }
+            let mut node = node.clone();
+            rename_sheet_in_node(&mut node, sheet, new_name);
+            Some(to_rc_format(&node))
+        })
+    }
+
     // Points the cells at the formula `rewritten` gives for theirs, `None` for one that stays,
     // and returns the ones they had. The new formulas are not parsed.
     fn rewrite_formulas(&mut self, rewritten: &dyn Fn(&Node) -> Option<String>) -> Vec<FormulaRun> {
@@ -237,7 +253,7 @@ impl Model<'_> {
         lost
     }
 
-    /// Puts back what a deletion wrote over. The parsed structures still have to
+    /// Puts back what a deletion or a rename wrote over. The parsed structures still have to
     /// be reset.
     pub(crate) fn put_references_back(&mut self, losses: &SheetLosses) -> Result<(), String> {
         for run in &losses.formulas {
@@ -271,5 +287,40 @@ impl Model<'_> {
             formula.clone_from(&lost.formula);
         }
         self.put_names_back(&losses.names)
+    }
+
+    /// Undoes a rename. `name` may be one a new sheet could not take, such as one over 31
+    /// characters read from a file.
+    pub(crate) fn restore_sheet_name(
+        &mut self,
+        sheet: u32,
+        name: &str,
+        losses: &SheetLosses,
+    ) -> Result<(), String> {
+        let taken = self.get_sheet_index_by_name(name);
+        if taken.is_some_and(|other| other != sheet) {
+            return Err(format!("Sheet already exists: '{name}'."));
+        }
+        self.set_sheet_name(sheet, name)?;
+        self.put_references_back(losses)?;
+        self.reset_parsed_structures();
+        Ok(())
+    }
+
+    // Formulas reach a table by its name, and the table names its sheet. The parser may hold
+    // other tables than the workbook (`set_parser_tables`), so each is renamed in place.
+    pub(crate) fn set_sheet_name(&mut self, sheet: u32, name: &str) -> Result<(), String> {
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        let old_name = worksheet.get_name();
+        worksheet.set_name(name);
+        let mut parser_tables = self.parser.tables().clone();
+        let tables = self.workbook.tables.values_mut();
+        for table in tables.chain(parser_tables.values_mut()) {
+            if table.sheet_name == old_name {
+                table.sheet_name = name.to_string();
+            }
+        }
+        self.parser.set_tables(parser_tables);
+        Ok(())
     }
 }
