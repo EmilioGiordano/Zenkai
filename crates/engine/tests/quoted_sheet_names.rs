@@ -11,7 +11,7 @@ use zenkai_types::{CellPos, SheetId};
 const READER: SheetId = SheetId(0);
 const DATA: SheetId = SheetId(1);
 
-const NAMES: [&str; 18] = [
+const NAMES: [&str; 17] = [
     "R&D",
     "100%",
     "50% off",
