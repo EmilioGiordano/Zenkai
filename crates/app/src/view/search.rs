@@ -63,7 +63,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_search(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let search = self.search.as_ref()?;
         let entity = cx.entity().downgrade();
         let command = search
@@ -106,7 +110,7 @@ impl Workspace {
             command_overlay(
                 command,
                 "SearchOverlay",
-                OverlayPlace::floating(t!("search.placeholder")),
+                OverlayPlace::floating(t!("search.placeholder"), window),
                 &self.overlay_focus,
                 cx,
                 || Box::new(CloseSearch),

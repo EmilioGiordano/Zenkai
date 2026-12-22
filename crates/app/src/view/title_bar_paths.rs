@@ -58,6 +58,30 @@ fn the_list_of_the_palette_stays_inside_a_short_window() {
 }
 
 #[gpui_kit::test]
+fn the_file_search_fits_the_window_as_the_palette_does(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.update(|workspace, _| {
+        workspace.recent = (0..20).map(|n| format!("book-{n}.xlsx").into()).collect();
+    });
+    app.dispatch(actions::SearchFiles);
+    let panel = drawn(&mut app, "command-overlay");
+    assert_eq!(panel.origin, point(px(360.0), px(72.0)));
+    assert_eq!(panel.size.width, px(560.0));
+    let search_and_borders = 38.0;
+    let height = f32::from(panel.size.height);
+    assert!(
+        (height - search_and_borders - 420.0).abs() <= 4.0,
+        "{height}"
+    );
+
+    app.resize(420.0, 300.0);
+    let panel = drawn(&mut app, "command-overlay");
+    assert_eq!(panel.origin, point(px(8.0), px(72.0)));
+    assert_eq!(panel.size.width, px(404.0));
+    assert!(panel.bottom() <= px(294.0), "{panel:?}");
+}
+
+#[gpui_kit::test]
 fn a_click_on_the_field_opens_the_palette_where_the_file_search_opens(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     let field = drawn(&mut app, "command-field");

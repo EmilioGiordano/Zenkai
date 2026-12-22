@@ -1098,7 +1098,10 @@ impl Workspace {
 
     fn render_palette(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
         let state = self.palette.as_ref()?;
-        let place = PalettePlace::in_window(title_bar::interface_size(window));
+        let place = OverlayPlace {
+            scrim: Some(Calm::of(cx).scrim()),
+            ..OverlayPlace::floating(t!("palette.placeholder"), window)
+        };
         let workspace = cx.entity().downgrade();
         Some(command_overlay(
             palette::groups(&self.recent, self.palette_toggles(cx))
@@ -1116,14 +1119,7 @@ impl Workspace {
                 })
                 .on_cancel(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx)),
             "Palette",
-            OverlayPlace {
-                label: t!("palette.placeholder"),
-                align: OverlayAlign::Center,
-                top: title_bar::PALETTE_TOP,
-                width: place.width,
-                list_height: place.list_height,
-                scrim: Some(Calm::of(cx).scrim()),
-            },
+            place,
             &self.overlay_focus,
             cx,
             || Box::new(ClosePalette),
@@ -5474,7 +5470,7 @@ impl Render for Workspace {
             // Last, so they open over the dialogs that leave the title bar in reach.
             .children(self.render_palette(window, cx))
             .children(self.render_theme_picker(window, cx))
-            .children(self.render_search(cx))
+            .children(self.render_search(window, cx))
     }
 }
 
@@ -5495,12 +5491,13 @@ struct OverlayPlace {
 }
 
 impl OverlayPlace {
-    fn floating(label: &'static str) -> OverlayPlace {
+    fn floating(label: &'static str, window: &Window) -> OverlayPlace {
+        let place = PalettePlace::in_window(title_bar::interface_size(window));
         OverlayPlace {
             label,
             top: title_bar::PALETTE_TOP,
-            width: title_bar::PALETTE_WIDTH,
-            list_height: title_bar::PALETTE_LIST_HEIGHT,
+            width: place.width,
+            list_height: place.list_height,
             align: OverlayAlign::Center,
             scrim: None,
         }
