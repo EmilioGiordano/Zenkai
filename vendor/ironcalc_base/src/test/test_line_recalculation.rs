@@ -242,7 +242,7 @@ fn assert_as_evaluated_in_full(model: &UserModel, context: &str) {
 #[test]
 fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
-    let (mut incremental, mut full, mut groups) = (0, 0, 0);
+    let (mut incremental, mut full, mut groups, mut taken_back) = (0, 0, 0, 0);
     for round in 0..500 {
         let mut model = random.model();
         for step in 0..12 {
@@ -250,7 +250,9 @@ fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
             if random.chance(20) {
                 // Evaluated once, with places written before and after the lines moved.
                 model.begin_edit_group().unwrap();
-                for _ in 0..random.up_to(4) {
+                let evaluated_after = random.up_to(6);
+                let mut evaluated = false;
+                for edit in 1..=random.up_to(4) {
                     let done = match random.up_to(3) {
                         1 => random.edit_lines(&mut model),
                         2 => random.enter_batch(&mut model),
@@ -260,9 +262,14 @@ fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
                         }
                     };
                     let _refused = done;
+                    if edit == evaluated_after {
+                        model.evaluate();
+                        evaluated = true;
+                    }
                 }
-                if random.chance(25) {
+                if random.chance(35) {
                     model.abandon_edit_group().unwrap();
+                    taken_back += i32::from(evaluated);
                 } else {
                     model.end_edit_group().unwrap();
                 }
@@ -285,11 +292,13 @@ fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
     }
     writeln!(
         std::io::stderr(),
-        "{incremental} incremental, {full} full, {groups} groups"
+        "{incremental} incremental, {full} full, {groups} groups, {taken_back} taken back after \
+         an evaluation"
     )
     .unwrap();
     assert!(incremental > 2_000, "{incremental} incremental");
     assert!(groups > 500, "{groups} groups");
+    assert!(taken_back > 100, "{taken_back} taken back");
 }
 
 // A formula for each function that is not evaluated again where the edit does not reach it.
