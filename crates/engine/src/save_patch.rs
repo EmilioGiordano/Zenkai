@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ironcalc::export::{get_filter_database_xml, get_shared_string_item_xml};
 use zenkai_xlsx_reader::{
-    BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, WORKBOOK_PART, Written,
+    BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written,
     is_cannot_splice, normalized_part_name, relationships_part,
 };
 
@@ -16,13 +16,14 @@ use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas};
 use crate::held::Held;
-use crate::save::{ModelData, SheetJob, rejected, sheet_job, write_sheet};
+use crate::save::{ModelData, SHEET_BUFFER_BYTES, SheetJob, rejected, sheet_job, write_sheet};
 use crate::save_parts::PartWriter;
 use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings, sheet_ids};
 use crate::sheet_elements::Relationships;
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
+use crate::sheet_zoom::{sheet_zooms, zoom_edit};
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
@@ -31,6 +32,8 @@ use crate::table_shift::SheetTables;
 enum SheetPatch {
     Whole(Box<SheetJob>),
     Rows(Box<RowJob>),
+    // Nothing but the zoom changed: the part is copied with it.
+    Zoom { part: String, zoom: ViewZoom },
 }
 
 impl SheetPatch {
@@ -38,7 +41,20 @@ impl SheetPatch {
         match self {
             SheetPatch::Whole(job) => &job.part,
             SheetPatch::Rows(job) => &job.part,
+            SheetPatch::Zoom { part, .. } => part,
         }
+    }
+
+    fn zoom_in_place(&self) -> Option<(&str, ViewZoom)> {
+        match self {
+            SheetPatch::Whole(_) => None,
+            SheetPatch::Rows(job) => job.zoom.map(|zoom| (job.part.as_str(), zoom)),
+            SheetPatch::Zoom { part, zoom } => Some((part.as_str(), *zoom)),
+        }
+    }
+
+    fn writes_cells(&self) -> bool {
+        !matches!(self, SheetPatch::Zoom { .. })
     }
 }
 
@@ -202,14 +218,9 @@ pub(crate) fn patch_plan(
                 if let Some(sheet) = data.book.worksheets.get(index) {
                     dropped.extend(carried.unwritable_restored(sheet, in_file));
                 }
-                sheets.push(SheetPatch::Rows(Box::new(row_job(
-                    data,
-                    carried,
-                    index,
-                    part,
-                    blocks,
-                    &prints[index].bounds(),
-                )?)));
+                let mut job = row_job(data, carried, index, part, blocks, &prints[index].bounds())?;
+                job.zoom = zoom_edit(data.book, carried, &saved.zooms, index);
+                sheets.push(SheetPatch::Rows(Box::new(job)));
                 continue;
             }
             let in_file = match intact {
@@ -302,6 +313,17 @@ pub(crate) fn patch_plan(
         });
         whole.extend(pending.iter().copied());
     };
+    let written: HashSet<String> = sheets.iter().map(|job| job.part().to_string()).collect();
+    for (index, part) in saved.worksheets.iter().enumerate() {
+        if !written.contains(part)
+            && let Some(zoom) = zoom_edit(data.book, carried, &saved.zooms, index)
+        {
+            sheets.push(SheetPatch::Zoom {
+                part: part.clone(),
+                zoom,
+            });
+        }
+    }
     let mut tables = Vec::new();
     for (index, sheet) in data.book.worksheets.iter().enumerate() {
         let in_file = remains.get(index).copied().unwrap_or(Remains::Nothing);
@@ -326,6 +348,7 @@ pub(crate) fn patch_plan(
         let formulas = match sheet {
             SheetPatch::Whole(job) => &mut job.formulas,
             SheetPatch::Rows(job) => &mut job.formulas,
+            SheetPatch::Zoom { .. } => continue,
         };
         forget_dropped_tables(formulas, data.book, &kept);
     }
@@ -336,6 +359,7 @@ pub(crate) fn patch_plan(
         book,
         filters,
         sheets: prints.to_vec(),
+        zooms: sheet_zooms(data.book, carried),
         selected: saved.selected,
         metadata: saved.metadata,
         held,
@@ -454,10 +478,11 @@ pub(crate) fn write_patch<W: Write + Seek>(
     // The parts every reader opens by a fixed name are written back under the spelling the
     // package keeps them.
     let strings_part = base.entry_name(SHARED_STRINGS_PART).map_err(read_failed)?;
+    let writes_cells = plan.sheets.iter().any(SheetPatch::writes_cells);
     let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     check_facts(saved, &mut base)?;
     // Appending checks the count as it copies.
-    if !plan.sheets.is_empty() && plan.strings.is_empty() {
+    if writes_cells && plan.strings.is_empty() {
         check_strings(saved, &mut base, &names, &strings_part)?;
     }
     // A rewritten sheet written without the elements that point into its relationships
@@ -475,7 +500,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
             );
         }
     }
-    let chain = if plan.sheets.is_empty() && plan.tables.is_empty() {
+    let chain = if !writes_cells && plan.tables.is_empty() {
         None
     } else {
         base.calc_chain().map_err(read_failed)?
@@ -512,16 +537,26 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .clone();
         rewritten.insert(exact, bytes);
     }
+    let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
+    for mut job in plan.sheets {
+        // A zoom is no reason to fail a save or to write a sheet whole: a part it cannot go
+        // into keeps the zoom it holds.
+        if let Some((part, zoom)) = job.zoom_in_place()
+            && let Err(error) = base.check_zoom(part, &zoom)
+        {
+            tracing::warn!(%error, %part, "the zoom of a sheet is not saved");
+            match &mut job {
+                SheetPatch::Rows(rows) => rows.zoom = None,
+                SheetPatch::Zoom { .. } | SheetPatch::Whole(_) => continue,
+            }
+        }
+        sheets.insert(job.part().to_string(), job);
+    }
     drop(checks);
     let mut notes: HashMap<String, Vec<u8>> = HashMap::new();
     for sheet_notes in &plan.notes {
         notes.extend(sheet_notes.parts()?);
     }
-    let mut sheets: HashMap<String, SheetPatch> = plan
-        .sheets
-        .into_iter()
-        .map(|job| (job.part().to_string(), job))
-        .collect();
     let mut strings_left = plan.strings;
     let mut styles_left = plan.styles;
     let mut parts = PartWriter::new(writer)?;
@@ -543,6 +578,15 @@ pub(crate) fn write_patch<W: Write + Seek>(
                         }
                         return Err(copy_failed(error));
                     }
+                }
+                SheetPatch::Zoom { zoom, .. } => {
+                    let _span =
+                        tracing::debug_span!("save_part", kind = "zoom", part = %name).entered();
+                    parts.start_generated(&name)?;
+                    let mut buffered = BufWriter::with_capacity(SHEET_BUFFER_BYTES, &mut parts);
+                    base.copy_with_zoom(&name, &zoom, &mut buffered)
+                        .map_err(copy_failed)?;
+                    buffered.flush().map_err(rejected)?;
                 }
             }
         } else if rels.contains(&name) || dropped.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
@@ -630,6 +674,7 @@ mod tests {
                 book,
                 filters: filter_areas(data.book),
                 sheets,
+                zooms: Vec::new(),
                 selected: 0,
                 metadata: Metadata::Written,
                 held: Held::written_whole(1),

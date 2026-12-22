@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
 use ironcalc::export::ValueMetadata;
+use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
@@ -17,6 +18,7 @@ use crate::held::Held;
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
+use crate::sheet_zoom::sheet_zooms;
 use crate::style_growth::StylesBase;
 use crate::table_headers::tables_on;
 
@@ -121,6 +123,9 @@ pub(crate) struct Contents {
     // The filter ranges the workbook part names, by sheet position.
     pub(crate) filters: Vec<Option<FilterArea>>,
     pub(crate) sheets: Vec<SheetPrint>,
+    // By sheet position. Kept out of the prints: a zoom is written in place, so it alone
+    // never makes a save write a sheet again.
+    pub(crate) zooms: Vec<SheetZoom>,
     // The sheet the file opens on. A save that copies the workbook part keeps it.
     pub(crate) selected: usize,
     pub(crate) metadata: Metadata,
@@ -355,6 +360,7 @@ pub(crate) fn opened(
                 book,
                 filters: filter_areas(data.book),
                 sheets,
+                zooms: sheet_zooms(data.book, carried),
                 selected: selected_sheet(data.book),
                 metadata: Metadata::Unknown,
                 held,

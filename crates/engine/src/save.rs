@@ -27,6 +27,7 @@ use crate::saved::{
 use crate::sheet_copy::copied_sheet;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
+use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::forget_dropped_tables;
 
@@ -169,6 +170,7 @@ pub(crate) fn sheet_job(
             .map(|settings| settings.left_in(remains)),
         &sheet.color,
     );
+    let settings = zoomed(settings, carried.zoom(sheet.sheet_id));
     let (sheet, formulas) = copied_sheet(sheet, formulas)?;
     Ok(SheetJob {
         part,
@@ -257,6 +259,7 @@ fn full_contents(
         book,
         filters: filter_areas(data.book),
         sheets,
+        zooms: sheet_zooms(data.book, carried),
         selected: selected_sheet(data.book),
         metadata: Metadata::Written,
         losses_through: carried.losses(),
