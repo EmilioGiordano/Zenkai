@@ -900,6 +900,15 @@ fn args_signature_offset(arg_count: usize) -> Vec<Signature> {
     }
 }
 
+// CELL describes the top left cell of the reference in its second argument.
+fn args_signature_cell(arg_count: usize) -> Vec<Signature> {
+    match arg_count {
+        1 => vec![Signature::Scalar],
+        2 => vec![Signature::Scalar, Signature::Vector],
+        _ => vec![Signature::Error; arg_count],
+    }
+}
+
 fn args_signature_row(arg_count: usize) -> Vec<Signature> {
     if arg_count == 0 {
         vec![]
@@ -1673,7 +1682,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         }
         Function::N => args_signature_scalars(arg_count, 1, 0),
         Function::Sheets => args_signature_row(arg_count),
-        Function::Cell => args_signature_scalars(arg_count, 1, 1),
+        Function::Cell => args_signature_cell(arg_count),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
         Function::Daverage => vec![Signature::Vector, Signature::Scalar, Signature::Vector],
         Function::Dcount => vec![Signature::Vector, Signature::Scalar, Signature::Vector],

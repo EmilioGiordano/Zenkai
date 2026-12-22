@@ -527,3 +527,12 @@ fn arguments_under_an_explicit_intersection_are_intersected() {
         "SUM(_xlfn.SINGLE(INDEX(A1:B3,ABS(C1:C3))))",
     )]);
 }
+
+#[test]
+fn cell_takes_a_reference() {
+    check(&[(
+        "CELL(\"address\",A1:A3)",
+        "CELL(\"address\",A1:A3)",
+        "CELL(\"address\",A1:A3)",
+    )]);
+}
