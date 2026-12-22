@@ -1204,7 +1204,10 @@ pub fn run_batch_serving(
     let run = zenkai_engine::run_with_engine_stack(|| {
         let errors = edits
             .into_iter()
-            .filter_map(|edit| edit(workbook).err())
+            .filter_map(|edit| {
+                workbook.start_edit();
+                edit(workbook).err()
+            })
             .collect::<Vec<_>>();
         workbook.warm_used_areas();
         Ok(errors)

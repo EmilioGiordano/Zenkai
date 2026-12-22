@@ -396,7 +396,10 @@ impl Workspace {
         let recorded = Arc::clone(&depth);
         let written = self.edit(window, cx, move |workbook| {
             recorded.get_or_init(|| workbook.undo_depth());
-            workbook.set_input(request.sheet, request.change, &text)
+            let written = workbook.set_input(request.sheet, request.change, &text);
+            // Cancel takes it back in an edit of its own.
+            workbook.hold_dropped_steps();
+            written
         });
         if !written {
             self.notify(Severity::Warning, t!("goal.not_shown"), cx);
