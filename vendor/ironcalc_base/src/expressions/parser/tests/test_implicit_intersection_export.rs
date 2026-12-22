@@ -493,6 +493,34 @@ fn if_and_choose_take_one_cell_to_decide_and_give_a_whole_range() {
     ]);
 }
 
+// Excel answered for ROW(A5:A7) and for IF, IFERROR and CHOOSE over ABS; an operator is read as
+// they are.
+#[test]
+fn what_a_choice_gives_is_read_as_outside_of_the_array_argument() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(CHOOSE(1,A1:A3*2))",
+            "SUMPRODUCT(CHOOSE(1,@A1:A3*2))",
+        ),
+        (
+            "SUMPRODUCT(MAX(IF(B1>0,A1:A3*2)))",
+            "SUMPRODUCT(MAX(IF(B1>0,@A1:A3*2)))",
+        ),
+        ("SUMPRODUCT(MAX(A1:A3*2))", "SUMPRODUCT(MAX(A1:A3*2))"),
+    ]);
+}
+
+// Excel answered for ROW(B1:B9)-ROW(B1) and ROW(1:9) as the positions.
+#[test]
+fn offset_and_indirect_give_a_reference_per_position_inside_an_array_argument() {
+    for formula in [
+        "SUMPRODUCT(SUBTOTAL(103,OFFSET(B1,A1:A3-1,0)))",
+        "SUMPRODUCT(SUBTOTAL(9,INDIRECT(\"B\"&A1:A3)))",
+    ] {
+        check_shown_by_excel(&[(formula, formula)]);
+    }
+}
+
 #[test]
 fn iferror_and_ifna_take_one_cell_inside_an_array_argument() {
     check_shown_by_excel(&[
