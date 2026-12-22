@@ -1645,7 +1645,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   circular reference was met, and a spill drops them all. The conditional formatting rules share
   theirs too (`src/cf_runs.rs`). Whole rows, SUBTOTAL and the other aggregates still read every
   cell. Needs the incremental recalculation and the conditional formatting runs above for their
-  hooks. Tests: `src/range_totals.rs`, `src/test/test_range_totals.rs`.
+  hooks, and the order of spills (`src/spill_reads.rs`), which records the whole range of each reader.
+  Tests: `src/range_totals.rs`, `src/test/test_range_totals.rs`.
 - Functions over whole columns take the last used row from the rows of the sheet, once per
   evaluation, instead of walking every cell (`Model::last_used_row` in `src/range_totals.rs`).
   Needs the patch above.
