@@ -1513,6 +1513,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   IFERROR and IFNA even inside SUMPRODUCT, and the whole range IF or CHOOSE picks for SUM. Extends
   the patch above. Tests, with the answers of Excel: those that use `check_shown_by_excel` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- CELL takes its second argument as a reference, so `CELL("address",C1:C3)` is read back without an
+  `@` (`args_signature_cell` in `src/expressions/parser/static_analysis.rs`). Stands on its own.
+  Test: `cell_takes_a_reference` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- A typed formula that the xlsx import would change by adding an `@` is stored and saved as a
+  dynamic array, as Excel saves `SUM(ABS(A1:A3))`; any other that gives one value stays plain
+  (`is_dynamic_when_typed` in `src/expressions/parser/static_analysis.rs`). Needs the patches above
+  on the arguments of plain formulas. Tests: `src/test/test_typed_formula_kind.rs`.
+- A dynamic formula that gives one value costs what a plain one does: it is evaluated with the plain
+  formulas, recalculated incrementally, filled by sharing and keeps the lookup indexes
+  (`Model::may_spill` in `src/model.rs`, `src/incremental.rs`, `src/user_model/fill_formula.rs`). One
+  that spills unannounced makes the evaluation run again with its spill first (`late_spills`).
+  Needs the patches above on incremental recalculation, lookup indexes and filling by sharing.
+  Tests: `src/test/test_incremental.rs`, `src/test/test_typed_formula_kind.rs` and
+  `src/test/user_model/test_fill_formula.rs`.
 
 Zenkai-only, not for upstream:
 
