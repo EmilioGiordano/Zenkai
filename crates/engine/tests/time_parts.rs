@@ -206,6 +206,21 @@ fn a_date_takes_its_day_from_the_rounded_second() {
     assert_eq!(preview(sunday, "ddd", DateSystem::Date1900), "Sun");
 }
 
+// Computed by Excel 2021, where these functions cut the time instead of rounding it.
+#[test]
+fn a_function_that_counts_days_or_weeks_cuts_the_time() {
+    let mut book = book_with(44_731.0 - 0.4 / 86_400.0, &[]);
+    for (formula, expected) in [
+        ("=WEEKNUM(A1)", "25"),
+        ("=EDATE(A1,0)", "44730"),
+        ("=DATEDIF(44700,A1,\"d\")", "30"),
+    ] {
+        book.set_input(SHEET, pos("A4"), formula).unwrap();
+        let number = book.cell(SHEET, pos("A4")).number.unwrap();
+        assert_eq!(number.to_string(), expected, "{formula}");
+    }
+}
+
 // Shown by Excel 2021 for [m]; it shows #### for [h]:mm.
 #[test]
 fn only_elapsed_minutes_go_on_past_the_last_date() {
