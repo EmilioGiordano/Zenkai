@@ -369,6 +369,8 @@ fn check_shown_by_excel(cases: &[(&str, &str)]) {
         "TEXTJOIN(",
         "COVARIANCE.S(",
         "MODE.MULT(",
+        "IFS(",
+        "SWITCH(",
     ];
     for (plain, shown) in cases {
         let in_file = new_names.iter().fold(plain.to_string(), |text, name| {
@@ -630,5 +632,23 @@ fn iferror_and_ifna_give_a_whole_range_instead_of_an_error() {
             "SUMPRODUCT(IFERROR(1/0,ABS(A1:A3)))",
             "SUMPRODUCT(IFERROR(1/0,ABS(@A1:A3)))",
         ),
+    ]);
+}
+
+#[test]
+fn ifs_and_switch_take_one_cell_to_decide_and_give_a_whole_range() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(IFS(A1:A3>0,B1:B3,TRUE,0))",
+            "SUMPRODUCT(IFS(@A1:A3>0,B1:B3,TRUE,0))",
+        ),
+        ("SUM(IFS($A$1=-1,B1:B3))", "SUM(IFS($A$1=-1,B1:B3))"),
+        (
+            "SUMPRODUCT(SWITCH(C1:C3,1,B1:B3,0))",
+            "SUMPRODUCT(SWITCH(@C1:C3,1,B1:B3,0))",
+        ),
+        ("SUM(SWITCH(1,1,B1:B3))", "SUM(SWITCH(1,1,B1:B3))"),
+        ("SUM(IF(A1:A3>0,B1:B3))", "SUM(IF(@A1:A3>0,B1:B3))"),
+        ("SUM(IF(A1:A3>0,B1:B3,0))", "SUM(IF(@A1:A3>0,B1:B3,0))"),
     ]);
 }

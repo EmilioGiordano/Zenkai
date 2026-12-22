@@ -95,13 +95,13 @@ impl Context {
         }
     }
 
-    fn of_argument(self, kind: &Function, index: usize, signature: Option<&Signature>) -> Self {
-        match (self, signature) {
+    fn of_argument(self, kind: &Function, index: usize, signatures: &[Signature]) -> Self {
+        match (self, signatures.get(index)) {
             _ if is_array_argument(kind, index) => Context::Array,
             // Deliberate Excel quirk: these take one cell of a range to decide even inside
             // SUMPRODUCT, and what they give is a reference there.
             _ if gives_an_argument(kind) => match self {
-                _ if is_deciding_argument(kind, index) => Context::Value,
+                _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
                 Context::Array => Context::ArrayReference,
                 context => context,
             },
@@ -225,7 +225,7 @@ fn intersect(node: &mut Node, context: Context) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                let argument = context.of_argument(kind, index, signature.get(index));
+                let argument = context.of_argument(kind, index, &signature);
                 intersect(&mut args[index], argument);
             }
             // There are some function that will never add an automatic II:
@@ -329,7 +329,7 @@ fn remove_redundant(node: &mut Node, context: Context) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                let argument = context.of_argument(kind, index, signature.get(index));
+                let argument = context.of_argument(kind, index, &signature);
                 remove_redundant(&mut args[index], argument);
             }
         }
@@ -1243,13 +1243,23 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
 fn gives_an_argument(kind: &Function) -> bool {
     matches!(
         kind,
-        Function::If | Function::Choose | Function::Iferror | Function::Ifna
+        Function::If
+            | Function::Choose
+            | Function::Iferror
+            | Function::Ifna
+            | Function::Ifs
+            | Function::Switch
     )
 }
 
 // Whether a function that gives one of its arguments reads this one to choose.
-fn is_deciding_argument(kind: &Function, index: usize) -> bool {
-    gives_an_argument(kind) && index == 0
+fn is_deciding_argument(kind: &Function, index: usize, arg_count: usize) -> bool {
+    match kind {
+        Function::Ifs => index.is_multiple_of(2),
+        // A last argument without a pair is what SWITCH gives when nothing matches.
+        Function::Switch => index == 0 || (!index.is_multiple_of(2) && index + 1 < arg_count),
+        _ => index == 0,
+    }
 }
 
 /// Whether the argument at `index` is of class "reference" in the token classes of the Excel file
