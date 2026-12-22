@@ -1511,6 +1511,28 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_starts_with_the_steps_the_last_one_dropped_freed() {
+        use zenkai_engine::Engine;
+        let mut book = Workbook::new_empty().unwrap();
+        crate::whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, book, None, Vec::new());
+        document.queue(Box::new(|book| {
+            book.set_input(SheetId(0), CellPos::default(), "past the limit")
+        }));
+        document.queue(Box::new(move |book| {
+            book.take_back_past(depth)?;
+            assert!(
+                book.dropped_undo_steps() > 0,
+                "nothing is left to give back"
+            );
+            Ok(())
+        }));
+        let (shared, edits) = document.take_batch().unwrap();
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+    }
+
+    #[test]
     fn reads_and_second_batches_wait_for_the_running_batch() {
         let mut document = document();
         document.queue(noop());
