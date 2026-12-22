@@ -163,15 +163,15 @@ fn whole_column_ranges_follow_the_used_area() {
 }
 
 #[test]
-fn ranges_of_different_shapes_are_read_every_time() {
+fn a_total_over_ranges_of_different_shapes_is_kept_too() {
     let mut model = model();
     model
-        .set_user_input(0, 8, 5, "=SUMIF($A$1:$A$3000,\"north\",$C$1:$C$10)")
+        .set_user_input(0, 8, 5, "=SUMIF($A$1:$A$3000,\"<>north\",$C$1:$C$10)")
         .unwrap();
     let before = model.get_model().criteria_deltas();
     model.set_user_input(0, 2000, 3, "5").unwrap();
-    // The three totals over C1:C3000; the one over C1:C10 is read again.
-    assert_eq!(model.get_model().criteria_deltas(), before + 3);
+    // The three totals over C1:C3000, and this one, which adds from there too.
+    assert_eq!(model.get_model().criteria_deltas(), before + 4);
     let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
     fresh.evaluate();
     assert_eq!(
