@@ -185,28 +185,28 @@ fn result_is_equal_to_number(calc_result: &CalcResult, target: f64) -> bool {
 
 fn result_is_less_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f < target,
+        CalcResult::Number(f) => *f < target && !same_number(*f, target),
         _ => false,
     }
 }
 
 fn result_is_less_or_equal_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f <= target,
+        CalcResult::Number(f) => *f <= target || same_number(*f, target),
         _ => false,
     }
 }
 
 fn result_is_greater_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f > target,
+        CalcResult::Number(f) => *f > target && !same_number(*f, target),
         _ => false,
     }
 }
 
 fn result_is_greater_or_equal_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f >= target,
+        CalcResult::Number(f) => *f >= target || same_number(*f, target),
         _ => false,
     }
 }
