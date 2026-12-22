@@ -538,10 +538,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::CompareKind { left, right, .. } => static_analysis_op_nodes(left, right),
 
         // defined names
-        Node::DefinedNameKind(_) => {
-            // TODO: We could do better if we tracked the defined names
-            StaticResult::Unknown
-        }
+        Node::DefinedNameKind((_, _, formula)) => shape_of_name(formula),
         Node::NamedVariableKind { .. } => StaticResult::Scalar,
         Node::TableNameKind(_) => StaticResult::Unknown,
         Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args),
@@ -558,7 +555,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
 fn scalar_arguments(args: &[Node]) -> StaticResult {
     let mut n = 0;
     let mut m = 0;
-    for arg in args.iter().filter(|arg| !is_name_of_one_cell(arg)) {
+    for arg in args {
         match run_static_analysis_on_node(arg) {
             StaticResult::Scalar | StaticResult::SingleCell => {
                 // noop
@@ -590,10 +587,23 @@ fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
 }
 
-fn is_name_of_one_cell(node: &Node) -> bool {
-    let Node::DefinedNameKind((_, _, formula)) = node.without_parentheses() else {
-        return false;
-    };
+// What a name points at, from its formula. A usual one points at one cell: it must not make a
+// formula one that may spill, which drops every value the criteria functions keep.
+fn shape_of_name(formula: &str) -> StaticResult {
+    let formula = formula.strip_prefix('=').unwrap_or(formula);
+    if is_one_cell(formula) {
+        StaticResult::SingleCell
+    } else if is_range_reference(formula) {
+        // Its size is not needed: it counts as more than one cell.
+        StaticResult::Range(1, 1)
+    } else if is_constant(formula) {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Unknown
+    }
+}
+
+fn is_one_cell(formula: &str) -> bool {
     let (sheet, cell) = formula.rsplit_once('!').unwrap_or(("", formula));
     let is_one_sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
         Some(quoted) => !quoted.contains('\''),
@@ -604,13 +614,22 @@ fn is_name_of_one_cell(node: &Node) -> bool {
     is_one_sheet && parse_reference_a1(cell).is_some()
 }
 
+fn is_constant(formula: &str) -> bool {
+    let is_text = formula
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .is_some_and(|text| !text.replace("\"\"", "").contains('"'));
+    is_text
+        || formula.parse::<f64>().is_ok_and(f64::is_finite)
+        || formula.eq_ignore_ascii_case("TRUE")
+        || formula.eq_ignore_ascii_case("FALSE")
+}
+
 /// SUMIF, COUNTIFS and the functions like them spill according to the shape of their criteria;
 /// the ranges they read are consumed, not broadcast.
 fn criteria_static_result<'n>(criteria: impl Iterator<Item = &'n Node>) -> StaticResult {
     let (mut rows, mut columns) = (0, 0);
-    // A formula that may spill drops every value the criteria functions keep, so a name of one
-    // cell, a usual criterion, must not count as one.
-    for criterion in criteria.filter(|criterion| !is_name_of_one_cell(criterion)) {
+    for criterion in criteria {
         match run_static_analysis_on_node(criterion) {
             StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
                 rows = rows.max(a);

@@ -220,3 +220,60 @@ fn cells_above_a_choice_that_spills_read_its_spill() {
     assert_eq!(model._get_text("F4"), "3");
     assert_eq!(model._get_text("A1"), "3");
 }
+
+fn model_with_names() -> Model<'static> {
+    let mut model = model_with_two_columns();
+    for (name, formula) in [
+        ("Start", "Sheet1!$C$1"),
+        ("Rates", "Sheet1!$C$1:$C$3"),
+        ("Whole", "Sheet1!$D:$D"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    model
+}
+
+// What a name points at counts wherever the name is, under a sign, an operator or a function.
+#[test]
+fn a_formula_over_a_name_of_one_cell_is_plain() {
+    let mut model = model_with_names();
+    for formula in [
+        "=Start",
+        "=-Start",
+        "=Start*2",
+        "=LEN(\"x\"&Start)",
+        "=IF(Start>0,Start,0)",
+        "=COUNTIF(D1:D3,Start)",
+        "=COUNTIFS(D:D,\">=\"&Start)",
+        "=SUMIFS(D:D,C:C,\">=\"&Start,C:C,\"<=\"&-Start)",
+        "=COUNTIFS(D:D,\">=\"&D1)",
+        "=COUNTIFS(D:D,\">=\"&INDEX(D1:D9,2))",
+        "=SUM(Rates)",
+        "=N(Rates)",
+    ] {
+        model._set("A1", formula);
+        assert_eq!(model._get_cell("A1").dynamic_range(), None, "{formula}");
+        assert_eq!(model._get_formula("A1"), formula);
+    }
+}
+
+#[test]
+fn a_formula_over_a_name_of_a_range_spills() {
+    let mut model = model_with_names();
+    model._set("F1", "=Rates*2");
+    model._set("G1", "=COUNTIF(Rates,\">=\"&Rates)");
+    model._set("H1", "=COUNTIFS(C1:C3,--Rates)");
+    model.evaluate();
+    for cell in ["F1", "G1", "H1"] {
+        assert_eq!(
+            model._get_cell(cell).dynamic_range(),
+            Some((1, 3)),
+            "{cell}"
+        );
+    }
+    let column =
+        |column: &str| ["1", "2", "3"].map(|row| model._get_text(&format!("{column}{row}")));
+    assert_eq!(column("F"), ["2", "-4", "6"]);
+    assert_eq!(column("G"), ["2", "3", "1"]);
+    assert_eq!(column("H"), ["1", "1", "1"]);
+}
