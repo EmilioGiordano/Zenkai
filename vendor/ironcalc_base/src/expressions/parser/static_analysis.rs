@@ -527,6 +527,14 @@ fn lifted_arguments(args: &[Node], positions: &[usize]) -> StaticResult {
     criteria_static_result(positions.iter().filter_map(|position| args.get(*position)))
 }
 
+// VLOOKUP and HLOOKUP read several indexes only for a single lookup value.
+fn static_analysis_table_lookup(args: &[Node]) -> StaticResult {
+    match lifted_arguments(args, &[0]) {
+        StaticResult::Scalar => lifted_arguments(args, &[2]),
+        per_lookup_value => per_lookup_value,
+    }
+}
+
 fn static_analysis_offset(args: &[Node]) -> StaticResult {
     // If first argument is a single cell reference and there are no4th and 5th argument,
     // or they are 1, then it is a scalar
@@ -853,10 +861,10 @@ fn args_signature_sumif_spill(arg_count: usize) -> Vec<Signature> {
 
 fn args_signature_hlookup(arg_count: usize) -> Vec<Signature> {
     if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Scalar]
+        vec![Signature::Scalar, Signature::Vector, Signature::Scalar]
     } else if arg_count == 4 {
         vec![
-            Signature::Vector,
+            Signature::Scalar,
             Signature::Vector,
             Signature::Scalar,
             Signature::Vector,
@@ -1956,7 +1964,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Choosecols => StaticResult::Unknown,
         Function::Chooserows => StaticResult::Unknown,
         Function::Expand => StaticResult::Unknown,
-        Function::Hlookup => not_implemented(args),
+        Function::Hlookup => static_analysis_table_lookup(args),
         Function::Hstack => StaticResult::Unknown,
         Function::Index => static_analysis_index(args),
         Function::Indirect => static_analysis_indirect(args),
@@ -1965,7 +1973,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Offset => static_analysis_offset(args),
         Function::Row => StaticResult::Scalar,
         Function::Rows => not_implemented(args),
-        Function::Vlookup => not_implemented(args),
+        Function::Vlookup => static_analysis_table_lookup(args),
         Function::Vstack => StaticResult::Unknown,
         Function::Wrapcols => StaticResult::Unknown,
         Function::Wraprows => StaticResult::Unknown,

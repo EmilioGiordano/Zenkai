@@ -102,34 +102,42 @@ impl LookupTable {
     }
 
     /// Finds `lookup_value` in the first column of the table (VLOOKUP) or in its first
-    /// row (HLOOKUP), as `lookup_index` does.
+    /// row (HLOOKUP), as `lookup_index` does. `vector` keeps the values searched from the
+    /// first search that reads them.
     fn find(
         &self,
         model: &mut Model,
         lookup_value: &CalcResult,
         is_sorted: bool,
-        in_first_column: bool,
+        lines: Lines,
+        vector: &mut Option<Vec<CalcResult>>,
         cell: CellReferenceIndex,
     ) -> Option<usize> {
         if let (false, LookupTable::Range { left, .. }) = (is_sorted, self) {
-            let vector = if in_first_column {
-                Vector::down(*left, self.rows())
-            } else {
-                Vector::across(*left, self.columns())
+            let searched = match lines {
+                Lines::Rows => Vector::down(*left, self.rows()),
+                Lines::Columns => Vector::across(*left, self.columns()),
             };
             if let Some(found) =
-                model.indexed_position(vector, Wildcards::Apply, lookup_value, SearchFrom::First)
+                model.indexed_position(searched, Wildcards::Apply, lookup_value, SearchFrom::First)
             {
                 return found;
             }
         }
-        let search_vector = if in_first_column {
-            self.first_column(model, cell)
-        } else {
-            self.first_row(model, cell)
-        };
-        lookup_index(lookup_value, &search_vector, is_sorted)
+        let vector = vector.get_or_insert_with(|| match lines {
+            Lines::Rows => self.first_column(model, cell),
+            Lines::Columns => self.first_row(model, cell),
+        });
+        lookup_index(lookup_value, vector, is_sorted)
     }
+}
+
+/// What a lookup finds: a row of the table, by its first column (VLOOKUP), or a column of it,
+/// by its first row (HLOOKUP).
+#[derive(Clone, Copy)]
+enum Lines {
+    Rows,
+    Columns,
 }
 
 /// Finds the 0-based index of `lookup_value` within `search_vector`.
@@ -534,62 +542,7 @@ impl<'a> Model<'a> {
     /// We return the value in row `row_index` of the same column in `table_array`
     /// `is_sorted` is true by default and assumes that values in first row are ordered
     pub(crate) fn fn_hlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() > 4 || args.len() < 3 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        let lookup_value = self.evaluate_node_in_context(&args[0], cell);
-        if lookup_value.is_error() {
-            return lookup_value;
-        }
-        let row_index = match self.get_number(&args[2], cell) {
-            Ok(v) => v.floor() as i32,
-            Err(s) => return s,
-        };
-        let is_sorted = if args.len() == 4 {
-            match self.get_boolean(&args[3], cell) {
-                Ok(v) => v,
-                Err(s) => return s,
-            }
-        } else {
-            true
-        };
-        let range = self.evaluate_node_in_context(&args[1], cell);
-        let table = match range {
-            CalcResult::Range { left, right } => LookupTable::Range { left, right },
-            CalcResult::Array(array) => LookupTable::Array(array),
-            error @ CalcResult::Error { .. } => return error,
-            CalcResult::String(_) => {
-                return CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Range expected".to_string(),
-                }
-            }
-            _ => {
-                return CalcResult::Error {
-                    error: Error::NA,
-                    origin: cell,
-                    message: "Range expected".to_string(),
-                }
-            }
-        };
-        // `row_index` is 1-based and must point inside the table
-        if row_index < 1 || row_index > table.rows() {
-            return CalcResult::Error {
-                error: Error::REF,
-                origin: cell,
-                message: "Invalid reference".to_string(),
-            };
-        }
-        // We look for `lookup_value` in the first row of the table
-        match table.find(self, &lookup_value, is_sorted, false, cell) {
-            Some(column) => table.get(self, row_index - 1, column as i32, cell),
-            None => CalcResult::Error {
-                error: Error::NA,
-                origin: cell,
-                message: "Not found".to_string(),
-            },
-        }
+        self.table_lookup(args, cell, Lines::Columns)
     }
 
     /// VLOOKUP(lookup_value, table_array, row_index, [is_sorted])
@@ -597,17 +550,31 @@ impl<'a> Model<'a> {
     /// We return the value in column `column_index` of the same row in `table_array`
     /// `is_sorted` is true by default and assumes that values in first column are ordered
     pub(crate) fn fn_vlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.table_lookup(args, cell, Lines::Rows)
+    }
+
+    fn table_lookup(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        lines: Lines,
+    ) -> CalcResult {
         if args.len() > 4 || args.len() < 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let lookup_value = self.evaluate_node_in_context(&args[0], cell);
+        let lookup_value = self.evaluate_lookup_value(&args[0], cell);
         if lookup_value.is_error() {
             return lookup_value;
         }
-        let column_index = match self.get_number(&args[2], cell) {
-            Ok(v) => v.floor() as i32,
-            Err(s) => return s,
-        };
+        let mut index = self.evaluate_node_in_context(&args[2], cell);
+        if lookup_value.is_range_or_array() {
+            // Deliberate: with several values to look for, Excel reads only the first index of
+            // an array, so VLOOKUP({1;4},A1:B4,{1,2},FALSE) gives one column.
+            index = self.first_element(index, cell);
+        }
+        if index.is_error() {
+            return index;
+        }
         let is_sorted = if args.len() == 4 {
             match self.get_boolean(&args[3], cell) {
                 Ok(v) => v,
@@ -636,22 +603,46 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        // `column_index` is 1-based and must point inside the table
-        if column_index < 1 || column_index > table.columns() {
-            return CalcResult::Error {
-                error: Error::REF,
-                origin: cell,
-                message: "Invalid reference".to_string(),
+        let mut vector = None;
+        self.per_criteria(vec![lookup_value, index], cell, |model, values, _| {
+            if values[0].is_error() {
+                return values[0].clone();
+            }
+            let index = match model.cast_to_number(values[1].clone(), cell) {
+                Ok(index) => index.floor() as i32,
+                Err(error) => return error,
             };
-        }
-        // We look for `lookup_value` in the first column of the table
-        match table.find(self, &lookup_value, is_sorted, true, cell) {
-            Some(row) => table.get(self, row as i32, column_index - 1, cell),
-            None => CalcResult::Error {
-                error: Error::NA,
-                origin: cell,
-                message: "Not found".to_string(),
+            let last = match lines {
+                Lines::Rows => table.columns(),
+                Lines::Columns => table.rows(),
+            };
+            // `index` is 1-based and must point inside the table
+            if index < 1 || index > last {
+                return CalcResult::new_error(Error::REF, cell, "Invalid reference".to_string());
+            }
+            match table.find(model, &values[0], is_sorted, lines, &mut vector, cell) {
+                Some(found) => match lines {
+                    Lines::Rows => table.get(model, found as i32, index - 1, cell),
+                    Lines::Columns => table.get(model, index - 1, found as i32, cell),
+                },
+                None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
+            }
+        })
+    }
+
+    // The value at the top left of a range or an array, and any other value as it is.
+    pub(crate) fn first_element(
+        &mut self,
+        value: CalcResult,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match value {
+            CalcResult::Range { left, .. } => self.evaluate_cell(left),
+            CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
+                Some(node) => array_node_to_calc_result(node, cell),
+                None => CalcResult::new_error(Error::VALUE, cell, "Empty array".to_string()),
             },
+            value => value,
         }
     }
 

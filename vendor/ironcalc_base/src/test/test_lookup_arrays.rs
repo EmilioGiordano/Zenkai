@@ -37,3 +37,21 @@ fn a_typed_match_spills_only_over_arrays() {
     assert!(model._get_cell("C1").dynamic_range().is_some());
     assert!(model._get_cell("D1").dynamic_range().is_none());
 }
+
+#[test]
+fn vlookup_and_hlookup_look_for_every_element() {
+    check(&[
+        ("VLOOKUP({1,4,9},E1:F4,2,FALSE)", "{10,30,#N/A}"),
+        ("VLOOKUP(E1:E4,E1:F4,2,FALSE)", "{10;20;30;40}"),
+        ("VLOOKUP({3,0},E1:F4,2)", "{20,#N/A}"),
+        ("VLOOKUP(2,E1:F4,{1,2,3},FALSE)", "{2,20,#REF!}"),
+        ("VLOOKUP({2;4},E1:F4,{1,2},FALSE)", "{2;4}"),
+        ("SUM(VLOOKUP(2,E1:F4,{1,2},FALSE))", "22"),
+        ("VLOOKUP({1,#NUM!},E1:F4,2,FALSE)", "{10,#NUM!}"),
+        ("VLOOKUP({1,3},{1,\"a\";3,\"b\"},2,FALSE)", "{\"a\",\"b\"}"),
+        ("HLOOKUP({1,10},E1:F4,{1;2;3},FALSE)", "{1,10}"),
+        ("HLOOKUP(10,E1:F4,{1;4;5},FALSE)", "{10;40;#REF!}"),
+        ("VLOOKUP(4,E1:F4,2,FALSE)", "30"),
+        ("HLOOKUP(10,E1:F4,3,FALSE)", "30"),
+    ]);
+}
