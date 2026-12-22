@@ -704,3 +704,11 @@ fn the_arrays_of_xlookup_and_filter_are_whole() {
         ("FILTER(B1:B3,A1:A3>0)", "@FILTER(B1:B3,A1:A3>0)"),
     ]);
 }
+
+#[test]
+fn a_position_in_the_range_if_picks_over_a_constant_gives_one_value() {
+    check_shown_by_excel(&[(
+        "INDEX(IF(A1:A3>0,B1:B3,0),2)",
+        "INDEX(IF(@A1:A3>0,B1:B3,0),2)",
+    )]);
+}
