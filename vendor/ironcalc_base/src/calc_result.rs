@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 
 use crate::expressions::{parser::ArrayNode, token::Error, types::CellReferenceIndex};
-use crate::functions::util::same_number;
 
 #[derive(Clone)]
 pub struct Range {
@@ -54,7 +53,7 @@ impl Ord for CalcResult {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (CalcResult::Number(value1), CalcResult::Number(value2)) => {
-                if same_number(*value1, *value2) {
+                if (value2 - value1).abs() < f64::EPSILON {
                     return Ordering::Equal;
                 }
                 if value1 < value2 {
