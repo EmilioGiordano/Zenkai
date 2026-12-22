@@ -1,7 +1,7 @@
 use gpui_kit::{Focusable, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, Range, SheetId};
 
 use super::harness::Harness;
 use crate::actions;
@@ -421,6 +421,55 @@ fn a_refused_replace_keeps_the_cell_and_says_why(cx: &mut TestAppContext) {
     app.dispatch(actions::ReplaceMatch);
     assert_eq!(app.input("A1"), "=1+X");
     assert!(app.notice_texts().len() > notices);
+}
+
+fn formatted(input: &str, code: &str) -> Workbook {
+    let mut book = column(&[input]);
+    book.set_number_format(SHEET, Range::single(CellPos::default()), code)
+        .unwrap();
+    book
+}
+
+fn number(app: &mut Harness<'_>) -> Option<f64> {
+    app.with_workbook(|workbook, _| workbook.cell(SHEET, CellPos::default()).number)
+}
+
+#[gpui_kit::test]
+fn both_replace_buttons_keep_the_day_the_time_and_the_format_of_a_date(cx: &mut TestAppContext) {
+    // 1 February 2026 at 18:00, shown with the day first.
+    let mut app = Harness::open(cx, formatted("46054.75", "dd/mm/yyyy"));
+    open_replace(&mut app, "2026", "2025");
+    app.dispatch(actions::ReplaceAllMatches);
+    assert_eq!(number(&mut app), Some(45_689.75));
+    app.undo();
+    assert_eq!(number(&mut app), Some(46_054.75));
+    app.dispatch(actions::ReplaceMatch);
+    assert_eq!(number(&mut app), Some(45_689.75));
+    let format = app.with_workbook(|workbook, _| {
+        let cell = workbook.cell(SHEET, CellPos::default());
+        cell.style.num_fmt
+    });
+    assert_eq!(format, "dd/mm/yyyy");
+}
+
+#[gpui_kit::test]
+fn replacing_a_time_says_the_cell_was_skipped(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, formatted("0.75", "hh:mm"));
+    open_replace(&mut app, ":00:00", ":30:00");
+    app.dispatch(actions::ReplaceAllMatches);
+    assert_eq!(
+        message(&mut app),
+        Message::Replaced {
+            cells: 0,
+            skipped: 1
+        }
+    );
+    app.dispatch(actions::ReplaceMatch);
+    assert!(
+        app.notice_texts()
+            .contains(&t!("find.skipped", count = 1usize))
+    );
+    assert_eq!(number(&mut app), Some(0.75));
 }
 
 #[gpui_kit::test]
