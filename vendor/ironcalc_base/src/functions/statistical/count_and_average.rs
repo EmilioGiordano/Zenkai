@@ -409,6 +409,10 @@ impl<'a> Model<'a> {
                             "Ranges are in different sheets".to_string(),
                         );
                     }
+                    if let Some(totals) = self.totals_past_errors(left, right) {
+                        result += totals.numbers;
+                        continue;
+                    }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
                             if let CalcResult::Number(_) = self.evaluate_cell(CellReferenceIndex {
@@ -453,6 +457,10 @@ impl<'a> Model<'a> {
                             cell,
                             "Ranges are in different sheets".to_string(),
                         );
+                    }
+                    if let Some(totals) = self.totals_past_errors(left, right) {
+                        result += totals.filled;
+                        continue;
                     }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
