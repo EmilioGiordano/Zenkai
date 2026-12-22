@@ -214,6 +214,9 @@ impl Model<'_> {
         if !self.range_totals.active {
             return None;
         }
+        // Whole, though a kept total or the end of the sheet leaves cells unread: a spill that
+        // reaches any of them later must be evaluated before the formula that reads the total.
+        self.spill_reads.record(left, right);
         let height = i64::from(right.row) - i64::from(left.row) + 1;
         let width = i64::from(right.column) - i64::from(left.column) + 1;
         // SUM stops at the last column used when the range is made of whole rows.
@@ -440,6 +443,21 @@ mod tests {
         put(&mut model, ROWS + 1, 1.0);
         model.range_totals.forget();
         assert_eq!(sum_to(&mut model, 1_048_576), Some(1501.0));
+    }
+
+    #[test]
+    fn a_kept_total_is_recorded_as_read_by_each_formula() {
+        let mut model = ones();
+        model.spill_reads.start();
+        model.spill_reads.set_reader(1);
+        assert_eq!(sum_to(&mut model, 1100), Some(1100.0));
+        model.spill_reads.set_reader(2);
+        assert_eq!(sum_to(&mut model, 2000), Some(1500.0));
+        assert_eq!(sum_to(&mut model, 2000), Some(1500.0));
+        assert_eq!(model.spill_reads.first_reader(at(1100, 1), (1, 1)), Some(1));
+        assert_eq!(model.spill_reads.first_reader(at(1101, 1), (1, 1)), Some(2));
+        assert_eq!(model.spill_reads.first_reader(at(1900, 1), (1, 1)), Some(2));
+        assert_eq!(model.spill_reads.first_reader(at(2001, 1), (1, 1)), None);
     }
 
     #[test]
