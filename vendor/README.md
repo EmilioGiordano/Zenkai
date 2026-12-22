@@ -1651,7 +1651,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and at the calls inside them, three deep; a name, INDEX or XLOOKUP there is evaluated to tell.
   `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for every element, the ranges and
   arrays that are the same for all included; a range counts for its part inside the used area of
-  the sheet, which `Model::used_end` (`src/range_cells.rs`) finds and SUBTOTAL reads no more than.
+  the sheet, which `Model::used_end` (`src/range_cells.rs`) finds and SUBTOTAL reads no more than,
+  and the range SUMIF or AVERAGEIF adds in the shape of the criteria range (`cells_added`).
   Needs the
   patches above on functions over arrays, criteria and ROW. Tests:
   `src/test/test_arrays_in_one_value_arguments.rs`.
