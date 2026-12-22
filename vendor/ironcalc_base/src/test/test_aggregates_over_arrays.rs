@@ -195,12 +195,12 @@ fn npv_tells_a_cell_a_choice_gives_from_a_value_of_its_own() {
 #[test]
 fn a_choice_gives_the_value_of_a_cell_to_other_functions() {
     check(&[
-        ("IFERROR(OFFSET(C1,0,0),1)", "\"box\""),
-        ("IFERROR(OFFSET(E1,2,0),1)+1", "5"),
+        ("IFERROR(OFFSET(C1,0,0),1)", "{\"box\"}"),
+        ("IFERROR(OFFSET(E1,2,0),1)+1", "{5}"),
         ("LEN(XLOOKUP(1,E1:E4,C1:C4))", "3"),
         ("XLOOKUP(4,E1:E4,F1:F4)*2", "60"),
         ("XLOOKUP(9,E1:E4,F1:F4,C1)", "\"box\""),
-        ("CHOOSE(2,1,E3)+1", "5"),
+        ("CHOOSE(2,1,E3)+1", "{5}"),
     ]);
 }
 
