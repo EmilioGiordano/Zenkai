@@ -538,3 +538,59 @@ fn the_cells_read_for_every_element_stop_at_a_limit() {
     assert_eq!(model._get_text("A1"), "#VALUE!");
     assert_eq!(model._get_text("A2"), "#VALUE!");
 }
+
+// The areas may be small: what is read again for each of them is the range beside them.
+#[test]
+fn a_range_beside_several_areas_counts_for_each_of_them() {
+    let range = "B1:AMK1024";
+    let cells_in_range = 1_024 * 1_024;
+    let elements = MAX_CELLS_READ / cells_in_range + 1;
+    let area = |count: usize| format!("OFFSET(A2000,SEQUENCE({count},1,0,0),0)");
+    let mut model = new_empty_model();
+    model._set("B1", "5");
+    let formulas = [
+        format!("SUBTOTAL(9,{range},{})", area(elements)),
+        format!("SUBTOTAL(9,{},{range})", area(elements)),
+        format!("SUMIF({range},0,{})", area(elements)),
+        format!("SUMIF({},0,{range})", area(elements)),
+        format!("AVERAGEIF({},0,{range})", area(elements)),
+        format!("COUNTIFS({},0,{range},0)", area(elements)),
+        format!("SUMIFS({range},{},0)", area(elements)),
+    ];
+    for (row, formula) in (1..).zip(&formulas) {
+        model._set(&format!("A{row}"), &format!("=SUM({formula})"));
+    }
+    model._set(
+        "A100",
+        &format!("=SUM(SUBTOTAL(9,B1:C9,{}))", area(elements)),
+    );
+    model.evaluate();
+    for (row, formula) in (1..).zip(&formulas) {
+        assert_eq!(model._get_text(&format!("A{row}")), "#VALUE!", "{formula}");
+    }
+    assert_eq!(model._get_text("A100"), (5 * elements).to_string());
+}
+
+// A list of delimiters is copied, with its texts, for every element.
+#[test]
+fn the_text_copied_for_every_element_stops_at_a_limit() {
+    let length = 32_000;
+    let texts = 100;
+    let over_the_limit = MAX_TEXT_WALKED / (length * texts) + 1;
+    let count = |elements: usize, delimiter: &str| {
+        format!("=SUM(--ISERROR(TEXTAFTER(SEQUENCE({elements}),{delimiter})))")
+    };
+    let list = format!("REPT(\"x\",SEQUENCE({texts},1,{length},0))");
+    let mut model = new_empty_model();
+    model._set("A1", &format!("=REPT(\"x\",{length})"));
+    model._set("B1", &count(over_the_limit, &list));
+    model._set("B2", &count(3, &list));
+    model._set("B3", &count(MAX_TEXT_WALKED / length + 1, "A1"));
+    model._set("B4", &count(3, "A1"));
+    model.evaluate();
+    // Past the limit the call gives one error, and not one for each element.
+    assert_eq!(model._get_text("B1"), "1");
+    assert_eq!(model._get_text("B2"), "3");
+    assert_eq!(model._get_text("B3"), "1");
+    assert_eq!(model._get_text("B4"), "3");
+}
