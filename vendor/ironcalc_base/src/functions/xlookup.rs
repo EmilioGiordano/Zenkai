@@ -6,6 +6,7 @@ use crate::{
     expressions::parser::{ArrayNode, Node},
     expressions::token::Error,
     model::Model,
+    reference_operand::ReadArgument,
 };
 
 use super::{
@@ -159,13 +160,9 @@ impl<'a> Model<'a> {
                         ..*right
                     }
                 };
-                if first == last {
-                    self.evaluate_cell(first)
-                } else {
-                    CalcResult::Range {
-                        left: first,
-                        right: last,
-                    }
+                CalcResult::Range {
+                    left: first,
+                    right: last,
                 }
             }
             LookupTable::Array(array) => {
@@ -307,6 +304,19 @@ impl<'a> Model<'a> {
     ///   * -2 - Perform a binary search that relies on lookup_array being sorted
     ///     in descending order. If not sorted, invalid results will be returned.
     pub(crate) fn fn_xlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        match self.xlookup_reading(args, cell, Self::evaluate_node_in_context) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            result => result,
+        }
+    }
+
+    // What it finds in a range is given as a reference, one cell too.
+    pub(crate) fn xlookup_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if args.len() < 3 || args.len() > 6 {
             return CalcResult::new_args_number_error(cell);
         }
@@ -317,7 +327,7 @@ impl<'a> Model<'a> {
         // Get optional arguments
         let default = || CalcResult::new_error(Error::NA, cell, "Not found".to_string());
         let if_not_found = match args.get(3) {
-            Some(node) => match self.evaluate_node_in_context(node, cell) {
+            Some(node) => match read(self, node, cell) {
                 CalcResult::EmptyArg => default(),
                 value => value,
             },
