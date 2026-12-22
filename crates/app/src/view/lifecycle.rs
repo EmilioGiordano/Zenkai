@@ -288,6 +288,7 @@ impl Workspace {
             Due::AfterPause | Due::No => document.autosave_cancel(),
         };
         let zooms = document.waiting_zooms();
+        let copied_zooms = document.zooms().all();
         let edits = document.edit_count();
         let generation = document.generation();
         self.start_long_job(LongJob::Autosaving, cx);
@@ -319,6 +320,7 @@ impl Workspace {
                 match result {
                     Ok(SnapshotOutcome::Written { lacks }) => {
                         document.recovery_written(edits);
+                        document.compare_recovery_zooms(&copied_zooms);
                         // A restored copy must not be saved over a file it lacks content of.
                         if document.recovery_lacks(&lacks) {
                             this.persist_session(cx);

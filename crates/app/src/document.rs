@@ -522,6 +522,11 @@ impl Document {
         self.recovery_stale_since = (edits != self.edit_count).then(Instant::now);
     }
 
+    // `copied` are the zooms at the start of the job that wrote the copy.
+    pub fn compare_recovery_zooms(&mut self, copied: &[SheetZoom]) {
+        self.recovery_misses_zoom = self.zooms.all() != copied;
+    }
+
     pub fn recovery_stale_for(&self) -> Option<Duration> {
         self.recovery_stale_since.map(|since| since.elapsed())
     }

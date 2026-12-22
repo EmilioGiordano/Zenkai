@@ -62,6 +62,19 @@ fn unsaved_work_whose_copy_misses_a_zoom_waits_for_the_next_copy() {
 }
 
 #[test]
+fn a_recovery_copy_begun_before_a_zoom_is_not_current() {
+    let (mut documents, id, _dir) = with_unsaved_work();
+    let document = documents.get_mut(id).unwrap();
+    let copied = document.zooms().all();
+    document.set_zoom(SheetZoom::new(150).unwrap());
+    document.recovery_written(document.edit_count());
+    document.compare_recovery_zooms(&copied);
+    assert!(!document.recovery_is_current());
+    document.compare_recovery_zooms(&[SheetZoom::new(150).unwrap()]);
+    assert!(document.recovery_is_current());
+}
+
+#[test]
 fn unsaved_work_leaves_memory_as_a_link_and_comes_back_with_its_history() {
     let (mut documents, id, dir) = with_unsaved_work();
     let (dumped, dump) = dump_of(&mut documents, id, &dir).unwrap();
