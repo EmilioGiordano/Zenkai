@@ -192,11 +192,11 @@ impl<'a> TextReader<'a> {
             Language::English => "h:mm:ss AM/PM",
             Language::Spanish => "h:mm:ss",
         };
-        if value < 1.0 {
-            return Some((shown_as(value, clock, self.days)?, Holds::Time));
-        }
         // The clock can round to the next midnight, and the date beside it is that day's.
         let (day, _) = split_serial(value, 1);
+        if day == 0 {
+            return Some((shown_as(value, clock, self.days)?, Holds::Time));
+        }
         let day = day as f64;
         let date = shown_as(day, short_date_code(self.language), self.days)?;
         let time = value - day;
@@ -260,6 +260,11 @@ mod tests {
                 "19/6/2022  0:00:00"
             );
         }
+        assert_eq!(
+            read("0.999996", "h:mm", Language::Spanish),
+            "1/1/1900  0:00:00"
+        );
+        assert_eq!(read("0.99999", "h:mm", Language::Spanish), "23:59:59");
     }
 
     #[test]
