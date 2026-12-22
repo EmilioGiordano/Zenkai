@@ -213,3 +213,33 @@ fn a_plain_formula_over_an_array_is_saved_as_it_was() {
         }
     }
 }
+
+#[test]
+fn a_plain_formula_of_a_file_shows_the_first_element_of_an_array() {
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    sheet.write_string(0, 0, "abc").unwrap();
+    for (column, formula) in [
+        (1, "=ISNUMBER(SEARCH({\"a\",\"x\"},A1))"),
+        (2, "=IF(ISNUMBER(SEARCH({\"x\",\"a\"},A1)),1,0)"),
+        (3, "=LEN({\"four\";\"one\"})"),
+        (4, "=C1+D1"),
+    ] {
+        let formula = Formula::new(formula).set_result("9");
+        sheet.write_formula(0, column, formula).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("constants.xlsx");
+    source.save(&path).unwrap();
+    for reader in READERS {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.set_input(SHEET, at("A1"), "xyz").unwrap();
+        for (cell, value) in [("B1", "FALSE"), ("C1", "1"), ("E1", "5"), ("C2", "")] {
+            assert_eq!(text(&book, cell), value, "{cell}");
+        }
+        book.set_input(SHEET, at("A1"), "abc").unwrap();
+        for (cell, value) in [("B1", "TRUE"), ("C1", "0"), ("D1", "4"), ("E1", "4")] {
+            assert_eq!(text(&book, cell), value, "{cell}");
+        }
+    }
+}
