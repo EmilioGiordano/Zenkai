@@ -1059,7 +1059,10 @@ impl Model<'_> {
     // that read one range skip.
     fn without_empty_end(&self, left: CellReferenceIndex, right: CellReferenceIndex) -> CalcResult {
         let last_row = match self.workbook.worksheet(left.sheet) {
-            Ok(worksheet) if right.row == LAST_ROW => worksheet.dimension().max_row.max(left.row),
+            Ok(worksheet) if right.row == LAST_ROW => worksheet
+                .sheet_data
+                .last_row()
+                .map_or(left.row, |row| row.max(left.row)),
             _ => right.row,
         };
         CalcResult::Range {
