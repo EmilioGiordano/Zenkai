@@ -73,3 +73,19 @@ fn formulas_that_may_spill_stay_dynamic_arrays() {
     assert_eq!(model._get_text("G2"), "7");
     assert_eq!(model._get_text("M3"), "x");
 }
+
+// `$A$1:$A3` typed in row 3 is one cell as its offsets are stored, and three as it is read.
+#[test]
+fn a_range_with_one_moving_end_spills() {
+    let mut model = new_empty_model();
+    for (cell, value) in [("A1", "-1"), ("A2", "-2"), ("A3", "-3"), ("B1", "-9")] {
+        model._set(cell, value);
+    }
+    model._set("C3", "=ABS($A$1:$A3)");
+    model._set("E7", "=ABS($A1:B1)");
+    model.evaluate();
+    for (first, last, values) in [("C3", "C5", ["1", "3"]), ("E7", "F7", ["1", "9"])] {
+        assert!(model._get_cell(first).dynamic_range().is_some(), "{first}");
+        assert_eq!([model._get_text(first), model._get_text(last)], values);
+    }
+}

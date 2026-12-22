@@ -383,8 +383,26 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
             column1,
             row2,
             column2,
+            absolute_row1,
+            absolute_column1,
+            absolute_row2,
+            absolute_column2,
             ..
-        } => StaticResult::Range(row2 - row1, column2 - column1),
+        } => {
+            // Only one end of A$1:A3 moves with the formula, so its size cannot be told from
+            // the node: it counts as more than one cell, which spills when it has to.
+            let size = |start: i32, start_moves: bool, end: i32, end_moves: bool| {
+                if start_moves == end_moves {
+                    end - start
+                } else {
+                    1
+                }
+            };
+            StaticResult::Range(
+                size(*row1, !absolute_row1, *row2, !absolute_row2),
+                size(*column1, !absolute_column1, *column2, !absolute_column2),
+            )
+        }
         Node::OpRangeKind { .. } => {
             // TODO: We could do a bit better here
             StaticResult::Unknown
