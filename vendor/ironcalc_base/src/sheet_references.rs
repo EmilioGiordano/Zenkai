@@ -102,8 +102,8 @@ impl Model<'_> {
         Ok(taken)
     }
 
-    /// Removes a sheet that undo never had, so whatever names it goes back to naming a sheet
-    /// that is not there.
+    /// Undoes the addition of a sheet. What names it stays as it is, as before the sheet was
+    /// there.
     pub(crate) fn remove_added_sheet(&mut self, sheet: u32) -> Result<(), String> {
         self.take_sheet(sheet)?;
         self.reset_parsed_structures();
