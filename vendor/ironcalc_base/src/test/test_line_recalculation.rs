@@ -70,7 +70,7 @@ impl Random {
         let (a, b, c) = (self.cell_in(columns), self.cell(), self.cell());
         let (range, other) = (self.column(), self.column());
         let n = self.up_to(9);
-        match self.up_to(31) {
+        match self.up_to(36) {
             1..=5 => format!("={from}{a}*2"),
             6 => format!("={from}{a}&\"x\"&{from}{b}"),
             7 | 8 => format!("=SUM({from}{b}:{c})"),
@@ -96,6 +96,12 @@ impl Random {
             28 => format!("=SUM(block)+COUNTIF(block,{n})"),
             29 => format!("=COUNTA(block)+ROWS(below)+{from}{a}"),
             30 => "=SUM(below)+1".to_string(),
+            // Evaluated once for each cell of a range.
+            31 => format!("=SUMPRODUCT(IF({from}{range}>2,ABS({from}{range}),{n}))"),
+            32 => format!("=SUMPRODUCT(IFERROR(MATCH({from}{range},{from}{other},0),0))"),
+            33 => format!("=SUMPRODUCT(IFERROR(LARGE({from}{range},{from}{other}),{n}))"),
+            34 => format!("=SUMPRODUCT(LEN({from}{range}))+SUMPRODUCT(ROUND(A{n}:C{n}/3,1))"),
+            35 => format!("=SUMIF({from}{a},\">2\",{from}{b})+COUNTIF({from}{a},{n})"),
             _ => format!("=SUM(INDEX({from}{range},0))"),
         }
     }
@@ -148,6 +154,10 @@ impl Random {
         }
         if self.chance(5) {
             model.set_user_input(0, 1, 10, "=SEQUENCE(2)").unwrap();
+        }
+        // Stored as an array formula, though it gives one value.
+        if self.chance(5) {
+            model.set_user_input(0, 5, 10, "=SUM(ABS(A1:B9))").unwrap();
         }
         let rule = CfRuleInput::CellIs {
             operator: ValueOperator::GreaterThan,
