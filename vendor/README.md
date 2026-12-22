@@ -1664,7 +1664,6 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   single value costs one look at the arguments. `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what
   is read again for every element. Needs the patches above on functions over arrays, criteria and
   ROW. Tests: `src/test/test_arrays_in_one_value_arguments.rs`.
-
 - NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a
   name of one cell gives, as that of a cell named by its address; one of its own still counts
   (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
