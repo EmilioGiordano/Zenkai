@@ -1406,9 +1406,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
   `mround_gives_the_values_excel_computes` in `src/test/test_rounding_excel.rs`.
 - FIXED and DOLLAR round the 15 significant digits Excel shows of a number, so `FIXED(1.005,2)` is
-  1.01, and FIXED shows no minus sign for a number that rounds to zero
-  (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Test:
-  `test_fixed_rounds_the_digits_excel_shows` in `src/test/text_functions/mod.rs`.
+  1.01, and pad them with zeros at any size instead of printing the binary value (`FIXED(1E+23,0)`).
+  FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
+  `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
+  `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
 
 Zenkai-only, not for upstream:
 

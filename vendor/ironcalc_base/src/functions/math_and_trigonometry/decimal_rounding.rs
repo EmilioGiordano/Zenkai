@@ -24,20 +24,16 @@ pub(crate) fn round_decimal(value: f64, decimal_places: i32, rounding: Rounding)
         return value;
     };
     let last_place = -i64::from(decimal_places);
-    let dropped_digits = last_place - exponent;
-    let magnitude = if dropped_digits <= 0 {
+    let magnitude = if last_place <= exponent {
         // The 15 digits of the largest numbers round past them.
         scaled(mantissa, exponent).min(f64::MAX)
     } else {
-        // One more digit than the mantissa has already drops all of it.
-        let unit = 10_u64.pow(dropped_digits.min(SIGNIFICANT_DIGITS + 1) as u32);
+        let unit = dropped_unit(exponent, last_place);
         let kept = mantissa / unit;
         let remainder = mantissa % unit;
         match rounding {
             Rounding::TowardZero => scaled(kept, last_place),
-            Rounding::HalfAwayFromZero => {
-                scaled(kept + u64::from(remainder * 2 >= unit), last_place)
-            }
+            Rounding::HalfAwayFromZero => scaled(half_up(mantissa, unit), last_place),
             Rounding::AwayFromZero if remainder == 0 => scaled(kept, last_place),
             // Deliberate: Excel adds the step in binary, so ROUNDUP(0.25,1) is 0.2+0.1 and
             // not the f64 nearest to 0.3.
@@ -49,6 +45,31 @@ pub(crate) fn round_decimal(value: f64, decimal_places: i32, rounding: Rounding)
     } else {
         magnitude
     }
+}
+
+/// The digits `round_decimal` gives with `HalfAwayFromZero`, before they become a `f64`: an
+/// integer and the power of ten that scales it. `None` when the number is not finite.
+pub(crate) fn rounded_digits(value: f64, decimal_places: i32) -> Option<(u64, i64)> {
+    if !value.is_finite() {
+        return None;
+    }
+    let (mantissa, exponent) = significant_digits(value.abs())?;
+    let last_place = -i64::from(decimal_places);
+    if last_place <= exponent {
+        return Some((mantissa, exponent));
+    }
+    let unit = dropped_unit(exponent, last_place);
+    Some((half_up(mantissa, unit), last_place))
+}
+
+// What the digits below `last_place` are counted in. One more digit than the mantissa has
+// already drops all of it.
+fn dropped_unit(exponent: i64, last_place: i64) -> u64 {
+    10_u64.pow((last_place - exponent).min(SIGNIFICANT_DIGITS + 1) as u32)
+}
+
+fn half_up(mantissa: u64, unit: u64) -> u64 {
+    mantissa / unit + u64::from(mantissa % unit * 2 >= unit)
 }
 
 // The mantissa, up to 10^15, and the power of ten that scales it.

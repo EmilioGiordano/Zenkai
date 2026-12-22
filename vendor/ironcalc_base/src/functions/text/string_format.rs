@@ -3,12 +3,15 @@
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
-    functions::math_and_trigonometry::decimal_rounding::{round_decimal, Rounding},
+    functions::math_and_trigonometry::decimal_rounding::rounded_digits,
     model::Model,
 };
 
 // Excel's FIXED and DOLLAR take at most 127 decimals and are #VALUE! past it.
 const MAX_DECIMALS: i32 = 127;
+
+// Excel's FIXED and DOLLAR give #VALUE! for a longer text, separators and decimals counted.
+const MAX_FORMATTED_CHARACTERS: usize = 255;
 
 fn decimals_too_many(cell: CellReferenceIndex) -> CalcResult {
     CalcResult::new_error(
@@ -29,41 +32,38 @@ fn group_thousands(digits: &str) -> String {
     result
 }
 
-/// Formats a non-negative number that `round_decimal` already rounded to `decimals`.
-fn format_rounded(rounded: f64, decimals: i32, use_thousands: bool) -> String {
-    // Excel shows at most 15 significant digits and pads the decimals past them with zeros.
-    let magnitude = if rounded > 0.0 {
-        rounded.log10().floor() as i32
+/// Writes `mantissa * 10^exponent`, which `rounded_digits` rounded to `decimals`. Excel pads its
+/// 15 significant digits with zeros, so the text never comes from the binary value.
+fn format_digits(mantissa: u64, exponent: i64, decimals: i32, use_thousands: bool) -> String {
+    let mut digits = mantissa.to_string();
+    let fraction = if exponent < 0 {
+        let places = exponent.unsigned_abs() as usize;
+        digits = format!("{digits:0>width$}", width = places + 1);
+        digits.split_off(digits.len() - places)
     } else {
-        0
+        // Zero rounded to any place is still one digit.
+        if mantissa > 0 {
+            digits.push_str(&"0".repeat(exponent as usize));
+        }
+        String::new()
     };
-    let shown = decimals.min(14 - magnitude).max(0) as usize;
-    let text = format!("{rounded:.shown$}");
-    let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
     let mut result = if use_thousands {
-        group_thousands(integer)
+        group_thousands(&digits)
     } else {
-        integer.to_string()
+        digits
     };
     if decimals > 0 {
-        result.push('.');
-        result.push_str(fraction);
-        result.push_str(&"0".repeat(decimals as usize - shown));
+        let width = decimals as usize;
+        result.push_str(&format!(".{fraction:0<width$}"));
     }
     result
 }
 
-fn round_for_text(value: f64, decimals: i32, cell: CellReferenceIndex) -> Result<f64, CalcResult> {
-    let rounded = round_decimal(value, decimals, Rounding::HalfAwayFromZero);
-    if rounded.is_finite() {
-        Ok(rounded)
-    } else {
-        Err(CalcResult::new_error(
-            Error::VALUE,
-            cell,
-            "Result is too large".to_string(),
-        ))
+fn formatted_or_too_long(text: String, cell: CellReferenceIndex) -> CalcResult {
+    if text.len() > MAX_FORMATTED_CHARACTERS {
+        return CalcResult::new_error(Error::VALUE, cell, "Text is too long".to_string());
     }
+    CalcResult::String(text)
 }
 
 impl<'a> Model<'a> {
@@ -88,17 +88,16 @@ impl<'a> Model<'a> {
         if decimals > MAX_DECIMALS {
             return decimals_too_many(cell);
         }
-        let rounded = match round_for_text(value, decimals, cell) {
-            Ok(f) => f,
-            Err(e) => return e,
+        let Some((mantissa, exponent)) = rounded_digits(value, decimals) else {
+            return CalcResult::new_error(Error::VALUE, cell, "Invalid number".to_string());
         };
-        let formatted = format_rounded(rounded.abs(), decimals, true);
+        let formatted = format_digits(mantissa, exponent, decimals, true);
         let result = if value < 0.0 {
             format!("(${})", formatted)
         } else {
             format!("${}", formatted)
         };
-        CalcResult::String(result)
+        formatted_or_too_long(result, cell)
     }
 
     /// FIXED(number, [decimals], [no_commas]) — Formats a number as text with fixed decimal places.
@@ -129,18 +128,17 @@ impl<'a> Model<'a> {
         if decimals > MAX_DECIMALS {
             return decimals_too_many(cell);
         }
-        let rounded = match round_for_text(value, decimals, cell) {
-            Ok(f) => f,
-            Err(e) => return e,
+        let Some((mantissa, exponent)) = rounded_digits(value, decimals) else {
+            return CalcResult::new_error(Error::VALUE, cell, "Invalid number".to_string());
         };
-        let formatted = format_rounded(rounded.abs(), decimals, !no_commas);
+        let formatted = format_digits(mantissa, exponent, decimals, !no_commas);
         // Excel shows no sign once the number rounds to zero.
-        let result = if rounded < 0.0 {
+        let result = if value < 0.0 && mantissa > 0 {
             format!("-{}", formatted)
         } else {
             formatted
         };
-        CalcResult::String(result)
+        formatted_or_too_long(result, cell)
     }
 
     /// NUMBERVALUE(text, [decimal_separator], [group_separator])

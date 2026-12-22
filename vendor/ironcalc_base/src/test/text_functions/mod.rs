@@ -178,6 +178,88 @@ fn test_fixed_rounds_the_digits_excel_shows() {
     assert_eq!(model._get_text("B2"), "($1.01)");
 }
 
+// Excel writes 15 significant digits and pads with zeros at any size. Computed by Excel 16.0
+// build 14334.
+#[test]
+fn test_fixed_writes_the_decimal_digits_at_any_size() {
+    let expected = [
+        ("FIXED(1E+23,0,TRUE)", format!("1{}", "0".repeat(23))),
+        ("FIXED(-1E+23,0,TRUE)", format!("-1{}", "0".repeat(23))),
+        ("FIXED(1E+23,0)", format!("100{}", ",000".repeat(7))),
+        (
+            "FIXED(1.23456789012345E+22,0,TRUE)",
+            "12345678901234500000000".to_string(),
+        ),
+        (
+            "FIXED(1/3*1E+20,2,TRUE)",
+            "33333333333333300000.00".to_string(),
+        ),
+        (
+            "FIXED(999999999.999999,6,TRUE)",
+            "999999999.999999".to_string(),
+        ),
+        (
+            "FIXED(999999999.999999,5,TRUE)",
+            "1000000000.00000".to_string(),
+        ),
+        (
+            "FIXED(99999999999999.9,1,TRUE)",
+            "99999999999999.9".to_string(),
+        ),
+        (
+            "FIXED(0.999999999999999,15,TRUE)",
+            "0.999999999999999".to_string(),
+        ),
+        (
+            "DOLLAR(999999999.999999,6)",
+            "$999,999,999.999999".to_string(),
+        ),
+        ("DOLLAR(-0.001)", "($0.00)".to_string()),
+    ];
+    let mut model = new_empty_model();
+    for (index, (formula, _)) in expected.iter().enumerate() {
+        model._set(&format!("A{}", index + 1), &format!("={formula}"));
+    }
+    model.evaluate();
+    let mut mismatches = Vec::new();
+    for (index, (formula, text)) in expected.iter().enumerate() {
+        let result = model._get_text(&format!("A{}", index + 1));
+        if result != *text {
+            mismatches.push(format!("{formula}: {result}, Excel {text}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+// Computed by Excel 16.0 build 14334, with a currency of one character less in DOLLAR.
+#[test]
+fn test_fixed_and_dollar_texts_past_255_characters_are_value() {
+    let expected = [
+        ("LEN(FIXED(1E+254,0,TRUE))", "255"),
+        ("LEN(FIXED(1E+255,0,TRUE))", "#VALUE!"),
+        ("LEN(FIXED(1E+150,0))", "201"),
+        ("LEN(FIXED(1E+200,0))", "#VALUE!"),
+        ("LEN(FIXED(1E+100,127,TRUE))", "229"),
+        ("LEN(FIXED(1E+126,127,TRUE))", "255"),
+        ("LEN(DOLLAR(1E+150,0))", "202"),
+        ("LEN(DOLLAR(1E+200,0))", "#VALUE!"),
+        ("FIXED(1.7E+307,-307)", "#VALUE!"),
+    ];
+    let mut model = new_empty_model();
+    for (index, (formula, _)) in expected.iter().enumerate() {
+        model._set(&format!("A{}", index + 1), &format!("={formula}"));
+    }
+    model.evaluate();
+    let mut mismatches = Vec::new();
+    for (index, (formula, text)) in expected.iter().enumerate() {
+        let result = model._get_text(&format!("A{}", index + 1));
+        if result != *text {
+            mismatches.push(format!("{formula}: {result}, Excel {text}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
 // ── NUMBERVALUE ───────────────────────────────────────────────────────────────
 
 #[test]
