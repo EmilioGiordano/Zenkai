@@ -1606,6 +1606,7 @@ fn visit_area_positions(node: &mut Node, visit: VisitConstant) -> bool {
     match node {
         Node::ParenthesesKind { child } => visit_area_positions(child, visit),
         Node::FunctionKind { kind, args } => {
+            let kind = &*kind;
             let count = args.len();
             let mut changed = false;
             for (index, arg) in args.iter_mut().enumerate() {
