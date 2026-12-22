@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Rows, columns and sheets
 
+- Renaming or copying a sheet no longer changes formulas that read a range of a deleted sheet. Before, `=SUM(Sales!A1:A2)` started to read the renamed sheet, with no error.
+  ([#707](https://github.com/EmilioGiordano/Zenkai/issues/707))
 - Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
   ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
 - Undoing a format on a whole hidden column, or clearing its formats, no longer shows the column. Its width and the columns grouped with it stay as they were.
