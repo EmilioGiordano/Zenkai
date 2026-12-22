@@ -1,7 +1,7 @@
 use crate::expressions::utils::parse_reference_a1;
 use crate::functions::Function;
 
-use super::Node;
+use super::{structured_reference::any_node, Node};
 
 #[cfg(target_arch = "wasm32")]
 use regex_lite as regex;
@@ -17,7 +17,7 @@ fn get_re() -> &'static Regex {
         .get_or_init(|| Regex::new(r":\$?[A-Z]*\$?[0-9]*$").expect("Regex is known to be valid"))
 }
 
-fn is_range_reference(s: &str) -> bool {
+pub(crate) fn is_range_reference(s: &str) -> bool {
     get_re().is_match(s)
 }
 
@@ -333,6 +333,19 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
 /// Any other is a plain cell formula.
 pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
     result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Unknown)
+}
+
+/// `node` with the `@` a plain formula takes, when it has a name of a range that needs one.
+pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
+    let has_range_name = any_node(node, &|node| match node {
+        Node::DefinedNameKind((_, _, formula)) => is_range_reference(formula),
+        _ => false,
+    });
+    if !has_range_name {
+        return None;
+    }
+    let mut cut = node.clone();
+    intersect(&mut cut, Context::Value, Names::Unknown).then_some(cut)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.

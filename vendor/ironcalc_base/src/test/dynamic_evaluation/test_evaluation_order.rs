@@ -179,3 +179,31 @@ fn spills_that_read_each_other_through_formulas_end() {
     model.evaluate();
     assert_eq!(model._get_text("B1"), first);
 }
+
+// The formula evaluated first reads the spill of A2 in B2 through a range it puts together.
+#[test]
+fn a_range_put_together_is_read_after_the_spills_in_it() {
+    let mut model = new_empty_model();
+    model._set("E1", "=SUM(B1:OFFSET(B1,9,0))*SEQUENCE(1)");
+    model._set("A2", "=SEQUENCE(1,2)");
+    model.evaluate();
+    assert_eq!(model._get_text("B2"), "2");
+    assert_eq!(model._get_text("E1"), "2");
+}
+
+// SUMIF takes the size of what it adds for both ranges, so B4 is a criterion here.
+#[test]
+fn a_range_a_criteria_function_resizes_is_read_after_the_spills_in_it() {
+    for formula in [
+        "=SUMIF(B1:B2,\">0\",G1:G5)*SEQUENCE(1)",
+        "=SUM(SUMIF(B1:B2,{\">0\",\">9\"},G1:G5))*SEQUENCE(1)",
+    ] {
+        let mut model = new_empty_model();
+        model._set("G4", "7");
+        model._set("E1", formula);
+        model._set("A4", "=SEQUENCE(1,2)");
+        model.evaluate();
+        assert_eq!(model._get_text("B4"), "2");
+        assert_eq!(model._get_text("E1"), "7", "{formula}");
+    }
+}
