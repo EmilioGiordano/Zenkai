@@ -6,7 +6,9 @@ use std::vec::Vec;
 
 use crate::cell_hash::CellHashMap;
 
-use crate::expressions::parser::static_analysis::run_static_analysis_on_node;
+use crate::expressions::parser::static_analysis::{
+    is_dynamic_when_typed, run_static_analysis_on_node,
+};
 use crate::{
     calc_result::{CalcResult, Range},
     cell::CellValue,
@@ -303,7 +305,7 @@ pub(crate) struct StoredFormula {
 /// and `by_text`, all of them by their text, is built when a formula is another one.
 #[derive(Default)]
 pub(crate) struct KnownFormulas {
-    last: i32,
+    last: Option<StoredFormula>,
     by_text: Option<HashMap<String, i32>>,
 }
 
@@ -3009,7 +3011,8 @@ impl<'a> Model<'a> {
     }
 
     /// Parses `formula` as written in (`sheet`, `row`, `column`) and adds it to the sheet's
-    /// shared formulas unless it is there already. Returns its index and whether it may spill.
+    /// shared formulas unless it is there already. Returns its index and whether a cell where it
+    /// is typed holds it as a dynamic array.
     pub(crate) fn store_formula(
         &mut self,
         sheet: u32,
@@ -3019,7 +3022,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = static_result.may_spill();
+        let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
         let found = self
             .workbook
             .worksheet(sheet)?
@@ -3046,12 +3049,12 @@ impl<'a> Model<'a> {
             return self.store_formula(sheet, row, column, formula);
         };
         let stored = self.store_formula_known(sheet, row, column, formula, *last, by_text)?;
-        *last = stored.0;
-        Ok(stored)
+        *last = Some(stored);
+        Ok((stored.index, stored.is_dynamic))
     }
 
-    /// As [Model::store_formula], for a caller storing many formulas: the shared formula at
-    /// `hint` is checked first, then `known`, the sheet's shared formulas by text, which is
+    /// As [Model::store_formula], for a caller storing many formulas: `hint`, one it got here
+    /// before, is checked first, then `known`, the sheet's shared formulas by text, which is
     /// built on first use and kept by the caller, instead of scanning them all each time.
     pub(crate) fn store_formula_known(
         &mut self,
@@ -3059,43 +3062,35 @@ impl<'a> Model<'a> {
         row: i32,
         column: i32,
         formula: &str,
-        hint: i32,
+        hint: Option<StoredFormula>,
         known: &mut Option<HashMap<String, i32>>,
-    ) -> Result<(i32, bool), String> {
+    ) -> Result<StoredFormula, String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = static_result.may_spill();
-        let found = {
-            let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
-            if usize::try_from(hint)
-                .ok()
-                .and_then(|at| shared_formulas.get(at))
-                == Some(&s)
-            {
-                Some(hint)
-            } else {
-                let known = known.get_or_insert_with(|| {
-                    let mut known = HashMap::with_capacity(shared_formulas.len());
-                    for (index, text) in shared_formulas.iter().enumerate() {
-                        known.entry(text.clone()).or_insert(index as i32);
-                    }
-                    known
-                });
-                known.get(&s).copied()
+        let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
+        let at_hint = hint.and_then(|hint| shared_formulas.get(usize::try_from(hint.index).ok()?))
+            == Some(&s);
+        if let Some(hint) = hint.filter(|_| at_hint) {
+            return Ok(hint);
+        }
+        let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
+        let known = known.get_or_insert_with(|| {
+            let mut known = HashMap::with_capacity(shared_formulas.len());
+            for (index, text) in (0..).zip(shared_formulas) {
+                known.entry(text.clone()).or_insert(index);
             }
-        };
-        let formula_index = match found {
-            Some(index) => index,
+            known
+        });
+        let index = match known.get(&s) {
+            Some(index) => *index,
             None => {
                 let index =
                     self.push_shared_formula(sheet, s.clone(), parsed_formula, static_result)?;
-                if let Some(known) = known {
-                    known.insert(s, index);
-                }
+                known.insert(s, index);
                 index
             }
         };
-        Ok((formula_index, is_dynamic))
+        Ok(StoredFormula { index, is_dynamic })
     }
 
     // `formula` parsed as written in (`sheet`, `row`, `column`), its static analysis and its

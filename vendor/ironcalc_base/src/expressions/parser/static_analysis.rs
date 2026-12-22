@@ -132,7 +132,9 @@ impl Context {
     }
 }
 
-fn intersect(node: &mut Node, context: Context) {
+// Returns whether an `@` was added where more than one cell could be read, so that the formula
+// means something else without it. INDIRECT("A1") takes one that changes nothing.
+fn intersect(node: &mut Node, context: Context) -> bool {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -148,20 +150,19 @@ fn intersect(node: &mut Node, context: Context) {
         | Node::ArrayKind(_)
         | Node::ReferenceKind { .. }
         | Node::LambdaDefKind { .. }
-        | Node::LambdaCallKind { .. } => {}
+        | Node::LambdaCallKind { .. } => false,
         Node::ImplicitIntersection { child, .. } => {
-            // We need to check wether the II can be automatic or not
-            let mut new_node = child.as_ref().clone();
-            intersect(&mut new_node, context);
-            if matches!(&new_node, Node::ImplicitIntersection { .. }) {
-                *node = new_node
-            } else {
-                intersect(child, context.of_kept_intersection());
+            if matches!(child.as_ref(), Node::ImplicitIntersection { .. }) {
+                let mut inner = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
+                let changed = intersect(&mut inner, context);
+                *node = inner;
+                return changed;
             }
+            intersect(child, context.of_kept_intersection())
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            intersect(child, context);
+            intersect(child, context)
         }
         Node::RangeKind {
             row1,
@@ -176,7 +177,8 @@ fn intersect(node: &mut Node, context: Context) {
             absolute_column2,
             structured,
         } => {
-            if context == Context::Value {
+            let is_one_value = context == Context::Value;
+            if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::RangeKind {
@@ -194,9 +196,11 @@ fn intersect(node: &mut Node, context: Context) {
                     }),
                 };
             }
+            is_one_value
         }
         Node::OpRangeKind { left, right } => {
-            if context == Context::Value {
+            let is_one_value = context == Context::Value;
+            if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::OpRangeKind {
@@ -205,6 +209,7 @@ fn intersect(node: &mut Node, context: Context) {
                     }),
                 }
             }
+            is_one_value
         }
 
         // operations
@@ -214,48 +219,60 @@ fn intersect(node: &mut Node, context: Context) {
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            intersect(left, context.of_operand());
-            intersect(right, context.of_operand());
+            let left_changed = intersect(left, context.of_operand());
+            intersect(right, context.of_operand()) || left_changed
         }
 
         Node::DefinedNameKind(v) => {
-            if context == Context::Value {
-                // Not all defined names deserve the II operator
-                // For instance =Sheet1!A1 doesn't need to be intersected
-                if is_range_reference(&v.2) {
-                    *node = Node::ImplicitIntersection {
-                        automatic: true,
-                        child: Box::new(Node::DefinedNameKind(v.to_owned())),
-                    }
+            // Not all defined names deserve the II operator
+            // For instance =Sheet1!A1 doesn't need to be intersected
+            let is_intersected = context == Context::Value && is_range_reference(&v.2);
+            if is_intersected {
+                *node = Node::ImplicitIntersection {
+                    automatic: true,
+                    child: Box::new(Node::DefinedNameKind(v.to_owned())),
                 }
             }
+            is_intersected
         }
         Node::TableNameKind(_) => {
             // noop for now
+            false
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
+            let mut changed = false;
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, signature.get(index));
-                intersect(&mut args[index], argument);
+                changed |= intersect(&mut args[index], argument);
             }
             // There are some function that will never add an automatic II:
             let new_function = matches!(kind, Function::Let | Function::Lambda);
-            if !new_function
-                && context == Context::Value
-                && matches!(
-                    run_static_analysis_on_node(node),
-                    StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
-                )
-            {
+            if new_function || context != Context::Value {
+                return changed;
+            }
+            let result = run_static_analysis_on_node(node);
+            if matches!(
+                result,
+                StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
+            ) {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(node.clone()),
-                }
+                };
+                changed |= result != StaticResult::SingleCell;
             }
+            changed
         }
-    };
+    }
+}
+
+/// Whether a typed formula, with this static result, is stored and saved as a dynamic array: it
+/// may spill, or it would be read back with an `@` that changes it, as `SUM(ABS(A1:A3))` would.
+/// Any other is a plain cell formula.
+pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
+    result.may_spill() || intersect(&mut node.clone(), Context::Value)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
@@ -363,8 +380,7 @@ pub enum StaticResult {
 }
 
 impl StaticResult {
-    /// Whether a typed formula with this result is stored as a dynamic array, which may spill.
-    /// Any other formula is stored, and saved to xlsx, as a plain cell formula.
+    /// Whether a formula with this result may fill other cells.
     pub fn may_spill(&self) -> bool {
         !matches!(self, StaticResult::Scalar | StaticResult::SingleCell)
     }
