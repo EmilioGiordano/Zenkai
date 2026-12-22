@@ -568,52 +568,89 @@ fn a_long_text_read_for_every_element_stops_at_a_limit() {
     assert_eq!(model._get_text("C1"), "100");
 }
 
+// The formulas, each in its row of A, beside a B column with a 1 in as many rows as the limit
+// lets 1,024 elements read.
+fn check_beside_ones(formulas: &[(String, String)]) {
+    let mut model = new_empty_model();
+    for row in 1..=MAX_CELLS_READ / 1_024 {
+        model._set(&format!("B{row}"), "1");
+    }
+    for (row, (formula, _)) in (1..).zip(formulas) {
+        model._set(&format!("A{row}"), &format!("=SUM({formula})"));
+    }
+    model.evaluate();
+    for (row, (formula, expected)) in (1..).zip(formulas) {
+        assert_eq!(model._get_text(&format!("A{row}")), *expected, "{formula}");
+    }
+}
+
 // RANK reads its whole range, and SUBTOTAL a whole area, for every element.
 #[test]
 fn the_cells_read_for_every_element_stop_at_a_limit() {
-    let cells_in_range = 1_024 * 1_024;
-    let elements = MAX_CELLS_READ / cells_in_range + 1;
-    let mut model = new_empty_model();
-    model._set(
-        "A1",
-        &format!("=SUM(RANK(SEQUENCE({elements},1,1,0),B1:AMK1024))"),
-    );
-    model._set("A2", "=SUBTOTAL(9,OFFSET(Z1:XFD1048576,0,{0;0}))");
-    model.evaluate();
-    assert_eq!(model._get_text("A1"), "#VALUE!");
-    assert_eq!(model._get_text("A2"), "#VALUE!");
+    let rank = |elements: usize| format!("RANK(SEQUENCE({elements},1,1,0),B:B)");
+    let subtotal =
+        |elements: usize| format!("SUBTOTAL(9,OFFSET(B:B,0,SEQUENCE({elements},1,0,0)))");
+    check_beside_ones(&[
+        (rank(1_024), "1024".to_string()),
+        (rank(1_025), "#VALUE!".to_string()),
+        (subtotal(1_024), MAX_CELLS_READ.to_string()),
+        (subtotal(1_025), "#VALUE!".to_string()),
+    ]);
 }
 
 // The areas may be small: what is read again for each of them is the range beside them.
 #[test]
 fn a_range_beside_several_areas_counts_for_each_of_them() {
-    let range = "B1:AMK1024";
-    let cells_in_range = 1_024 * 1_024;
-    let elements = MAX_CELLS_READ / cells_in_range + 1;
-    let area = |count: usize| format!("OFFSET(A2000,SEQUENCE({count},1,0,0),0)");
-    let mut model = new_empty_model();
-    model._set("B1", "5");
     let formulas = [
-        format!("SUBTOTAL(9,{range},{})", area(elements)),
-        format!("SUBTOTAL(9,{},{range})", area(elements)),
-        format!("SUMIF({range},0,{})", area(elements)),
-        format!("SUMIF({},0,{range})", area(elements)),
-        format!("AVERAGEIF({},0,{range})", area(elements)),
-        format!("COUNTIFS({},0,{range},0)", area(elements)),
-        format!("SUMIFS({range},{},0)", area(elements)),
-    ];
-    for (row, formula) in (1..).zip(&formulas) {
-        model._set(&format!("A{row}"), &format!("=SUM({formula})"));
-    }
-    model._set(
-        "A100",
-        &format!("=SUM(SUBTOTAL(9,B1:C9,{}))", area(elements)),
-    );
-    model.evaluate();
-    for (row, formula) in (1..).zip(&formulas) {
-        assert_eq!(model._get_text(&format!("A{row}")), "#VALUE!", "{formula}");
-    }
-    assert_eq!(model._get_text("A100"), (5 * elements).to_string());
+        "SUBTOTAL(9,B:B,#)",
+        "SUBTOTAL(9,#,B:B)",
+        "SUMIF(B:B,0,#)",
+        "SUMIF(#,0,B:B)",
+        "AVERAGEIF(#,0,B:B)",
+        "COUNTIFS(#,0,B:B,0)",
+        "SUMIFS(B:B,#,0)",
+    ]
+    .map(|formula| {
+        let areas = "OFFSET(C1,SEQUENCE(1025,1,0,0),0)";
+        (formula.replace('#', areas), "#VALUE!".to_string())
+    });
+    check_beside_ones(&formulas);
+}
+
+// A whole column counts for the rows the sheet uses, or two elements would pass the limit.
+#[test]
+fn a_whole_column_of_a_short_sheet_is_read_for_many_elements() {
+    check(&[
+        (
+            "SUM(SUBTOTAL(9,A:A,OFFSET(B1,SEQUENCE(200,1,0,0),0)))",
+            "11000",
+        ),
+        (
+            "SUM(SUBTOTAL(3,A2:A1048576,OFFSET(B1,SEQUENCE(200,1,0,0),0)))",
+            "1800",
+        ),
+        ("SUM(SUBTOTAL(2,OFFSET(A:A,0,SEQUENCE(200,1,0,0))))", "1800"),
+        (
+            "SUM(SUMIF(C:C,\"x\",OFFSET(A:A,0,SEQUENCE(200,1,0,0))))",
+            "5000",
+        ),
+        (
+            "SUM(COUNTIF(OFFSET(C:C,0,SEQUENCE(200,1,0,0)),\"x\"))",
+            "1000",
+        ),
+        // The blanks under the used rows count too.
+        ("SUM(COUNTIF(OFFSET(C:C,0,{0;0}),\"\"))", "2097134"),
+        ("SUM(N(OFFSET(A:A,0,SEQUENCE(200,1,0,0))))", "200"),
+        ("SUM(RANK(SEQUENCE(200,1,9,0),A:A))", "200"),
+        ("SUM(RANK(SEQUENCE(200,1,9,0),A2:A1048576))", "200"),
+        ("SUM(PERCENTILE(A:A,SEQUENCE(200,1,0.5,0)))", "1000"),
+        (
+            "ROUND(SUM(FORECAST(SEQUENCE(200,1,10,0),B:B,A:A)),6)",
+            "20000",
+        ),
+        // Cut to the used rows, the two would have the same size.
+        ("FORECAST({10;11},B1:B40,A1:A30)", "{#VALUE!;#VALUE!}"),
+    ]);
 }
 
 // A list of delimiters is copied, with its texts, for every element.
