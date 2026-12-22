@@ -1358,12 +1358,12 @@ mod tests {
     #[test]
     fn the_history_forgets_the_oldest_validations_past_its_cap() {
         let mut sheet = elements(
-            r#"<dataValidations count="1"><dataValidation sqref="A1"><formula1>S0!A1</formula1></dataValidation></dataValidations>"#,
+            r#"<dataValidations count="1"><dataValidation sqref="A1"><formula1>Data_0!A1</formula1></dataValidation></dataValidations>"#,
         );
         let mut history = ValidationHistory::default();
         let mut one = 0;
         for step in 0..3 {
-            let (old, new) = (format!("S{step}"), format!("S{}", step + 1));
+            let (old, new) = (format!("Data_{step}"), format!("Data_{}", step + 1));
             let edit = SheetEdit::Renamed {
                 old: &old,
                 new: &new,
