@@ -188,6 +188,16 @@ fn a_date_or_a_time_whose_whole_text_goes_is_cleared() {
     }
 }
 
+// The text shows the next midnight, so the new day replaces that one and the time stays.
+#[test]
+fn replacing_the_day_of_a_time_just_before_midnight_moves_it_by_that_day() {
+    let value = 46_054.999_996;
+    let mut book = numbers(&[(value, "d/m/yyyy h:mm")]);
+    let done = replace_as(&mut book, "2/2/", "3/2/", Extent::Part, SPANISH);
+    assert_eq!(done, (1, 0));
+    assert!((number(&book, "A1").unwrap() - (value + 1.0)).abs() < 1e-9);
+}
+
 // Excel leaves 31/02/2026 as text; Zenkai never turns a date into text.
 #[test]
 fn a_date_never_becomes_text() {

@@ -136,7 +136,7 @@ fn test_time_function_precision_edge_cases() {
         ("B3", "=MINUTE(999.75)"),    // Multiple days, extract minute
         // Boundary conditions at rollover points
         ("C1", "=TIME(24,60,60)"), // Should normalize to next day (00:01:00)
-        ("C2", "=HOUR(0.999999999)"), // Almost 24 hours should be 23
+        ("C2", "=HOUR(0.999999999)"), // Rounds to midnight, as Excel does
         ("C3", "=MINUTE(0.999999999)"), // Almost 24 hours, extract minutes
         ("C4", "=SECOND(0.999999999)"), // Almost 24 hours, extract seconds
         // Precision at boundaries
@@ -152,7 +152,9 @@ fn test_time_function_precision_edge_cases() {
 
     // Boundary normalization
     assert_eq!(model._get_text("C1"), *"0.042361111"); // 24:60:60 = 01:01:00 (normalized)
-    assert_eq!(model._get_text("C2"), *"23"); // Almost 24 hours = 23:xx:xx
+    assert_eq!(model._get_text("C2"), *"0"); // Rounds to midnight
+    assert_eq!(model._get_text("C3"), *"0");
+    assert_eq!(model._get_text("C4"), *"0");
 
     // High precision should be handled correctly
     let result_d1 = model._get_text("D1").parse::<f64>().unwrap();
@@ -550,4 +552,24 @@ fn test_performance_stress_with_extreme_values() {
         (0.0..1.0).contains(&time_d1),
         "TIME result should be valid fraction"
     );
+}
+
+#[test]
+fn test_time_parts_give_the_values_excel_computes() {
+    // Computed by Excel 16, which rounds the time to its nearest whole second first.
+    let cases = [
+        ("44730.9923611111", ("23", "49", "0")),
+        ("0.5+59.4/86400", ("12", "0", "59")),
+        ("0.5+59.6/86400", ("12", "1", "0")),
+        ("44731-0.6/86400", ("23", "59", "59")),
+        ("44731-0.4/86400", ("0", "0", "0")),
+    ];
+    for (value, (hour, minute, second)) in cases {
+        let (h, m, s) = test_component_extraction(value);
+        assert_eq!(
+            (h.as_str(), m.as_str(), s.as_str()),
+            (hour, minute, second),
+            "{value}"
+        );
+    }
 }

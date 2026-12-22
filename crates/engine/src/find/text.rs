@@ -248,6 +248,16 @@ mod tests {
     }
 
     #[test]
+    fn a_time_just_before_midnight_reads_as_the_next_day() {
+        for code in ["d h:mm", "dd/mm/yyyy"] {
+            assert_eq!(
+                read("44730.999996", code, Language::Spanish),
+                "19/6/2022  0:00:00"
+            );
+        }
+    }
+
+    #[test]
     fn a_percent_sign_in_quotes_is_no_percentage() {
         assert_eq!(read("5", "0\" %\"", Language::English), "5");
         assert_eq!(read("0.07", "0.0%", Language::English), "7%");
