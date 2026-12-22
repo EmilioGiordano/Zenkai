@@ -228,11 +228,14 @@ pub(crate) fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
         left.push_str(&formula[copied..reference.start]);
         left.push_str(LOST);
         // The sheet goes with whatever it was followed by: `Sheet1!#REF!`, `Sheet1!Total`.
+        // A word before a `!` is the next reference instead.
         let after = &formula[reference.end..];
+        let name = word(after).len();
         copied = reference.end
             + match after.starts_with(LOST) {
                 true => LOST.len(),
-                false => word(after).len(),
+                false if after[name..].starts_with('!') => 0,
+                false => name,
             };
     }
     if copied == 0 {
