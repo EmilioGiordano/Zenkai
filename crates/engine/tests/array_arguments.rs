@@ -3,6 +3,7 @@
 // the one cell of a range that its row meets.
 #![allow(clippy::unwrap_used)]
 
+use std::io::Read;
 use std::path::PathBuf;
 
 use rust_xlsxwriter::{Formula, Workbook as Source};
@@ -152,6 +153,63 @@ fn a_plain_formula_of_a_file_never_starts_to_spill() {
         assert_eq!(text(&book, "E2"), "7");
         for cell in ["C3", "D3", "E3"] {
             assert_eq!(text(&book, cell), "", "{cell}");
+        }
+    }
+}
+
+fn sheet_xml(bytes: &[u8]) -> String {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+// The `@` that opening a plain formula adds is not saved, or Excel would show it.
+#[test]
+fn a_plain_formula_over_an_array_is_saved_as_it_was() {
+    let formulas = [
+        "N(A1:A3*1)",
+        "T(A1:A3&\"x\")",
+        "ABS(N(A1:A3*1))",
+        "SUM(N(A1:A3*1))",
+        "ABS(A1:A3*2)",
+    ];
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for row in 0..3 {
+        sheet.write_number(row, 0, f64::from(row + 1)).unwrap();
+    }
+    for (column, formula) in (2..).zip(formulas) {
+        let formula = Formula::new(format!("={formula}")).set_result("0");
+        sheet.write_formula(1, column, formula).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("arrays.xlsx");
+    source.save(&path).unwrap();
+    for reader in READERS {
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        let saved = book.to_xlsx().unwrap();
+        let xml = sheet_xml(&saved);
+        for formula in formulas {
+            let escaped = formula.replace('&', "&amp;");
+            assert!(xml.contains(&format!("<f>{escaped}</f>")), "{formula}");
+        }
+        assert!(!xml.contains("SINGLE"));
+
+        let copy = dir.path().join("saved.xlsx");
+        std::fs::write(&copy, &saved).unwrap();
+        let mut reopened = open_xlsx_with(&copy, reader).unwrap().workbook;
+        for column in ["C", "D", "E", "F", "G"] {
+            let cell = at(&format!("{column}2"));
+            assert_eq!(reopened.input(SHEET, cell), book.input(SHEET, cell));
+        }
+        reopened.set_input(SHEET, at("A2"), "5").unwrap();
+        for (cell, value) in [("C2", "5"), ("D2", "5x"), ("E2", "5"), ("G2", "10")] {
+            assert_eq!(text(&reopened, cell), value, "{cell}");
         }
     }
 }
