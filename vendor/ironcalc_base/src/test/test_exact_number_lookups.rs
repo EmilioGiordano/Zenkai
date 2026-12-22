@@ -63,7 +63,8 @@ fn position(found: Option<usize>) -> String {
 }
 
 // Sorted numbers a few binary steps apart, which 15 digits do not tell from each other, in
-// column A ascending and in column B descending, against a search of the exact numbers.
+// column A ascending and in column B descending, with the
+// positions of A in column C, against a search of the exact numbers.
 #[test]
 fn every_lookup_compares_the_exact_number() {
     const COUNT: usize = 12;
@@ -88,6 +89,7 @@ fn every_lookup_compares_the_exact_number() {
             for (index, &value) in listed.iter().enumerate() {
                 put(index + 1, 1, value);
                 put(COUNT - index, 2, value);
+                put(index + 1, 3, (index + 1) as f64);
             }
             for (index, &value) in numbers.iter().enumerate() {
                 put(index + 1, 4, value);
@@ -103,25 +105,16 @@ fn every_lookup_compares_the_exact_number() {
                     (format!("=MATCH(D{row},A$1:A$12,0)"), same),
                     (format!("=XMATCH(D{row},A$1:A$12)"), same),
                     (format!("=XMATCH(D{row},A$1:A$12,0,2)"), same),
-                    (
-                        format!("=MATCH(XLOOKUP(D{row},A$1:A$12,A$1:A$12),A$1:A$12,0)"),
-                        same,
-                    ),
-                    (
-                        format!("=MATCH(VLOOKUP(D{row},A$1:B$12,1,FALSE),A$1:A$12,0)"),
-                        same,
-                    ),
+                    (format!("=XLOOKUP(D{row},A$1:A$12,C$1:C$12)"), same),
+                    (format!("=VLOOKUP(D{row},A$1:C$12,3,FALSE)"), same),
                     (format!("=MATCH(D{row},A$1:A$12,1)"), smaller),
-                    (
-                        format!("=MATCH(LOOKUP(D{row},A$1:A$12),A$1:A$12,0)"),
-                        smaller,
-                    ),
+                    (format!("=LOOKUP(D{row},A$1:A$12,C$1:C$12)"), smaller),
                     (format!("=XMATCH(D{row},A$1:A$12,-1)"), smaller),
                     (format!("=XMATCH(D{row},A$1:A$12,-1,2)"), smaller),
                     (format!("=XMATCH(D{row},A$1:A$12,1)"), larger),
                     (format!("=XMATCH(D{row},A$1:A$12,1,2)"), larger),
                     (
-                        format!("=MATCH(XLOOKUP(D{row},A$1:A$12,A$1:A$12,,1),A$1:A$12,0)"),
+                        format!("=XLOOKUP(D{row},A$1:A$12,C$1:C$12,\"#N/A\",1)"),
                         larger,
                     ),
                     (format!("=MATCH(D{row},B$1:B$12,-1)"), descending),
