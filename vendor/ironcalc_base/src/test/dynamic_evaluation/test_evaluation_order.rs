@@ -191,12 +191,12 @@ fn a_range_put_together_is_read_after_the_spills_in_it() {
     assert_eq!(model._get_text("E1"), "2");
 }
 
-// SUMIF takes the size of what it adds for both ranges, so B4 is a criterion here.
+// SUMIF adds as many cells as its criteria range has, so B4 is one of them here.
 #[test]
 fn a_range_a_criteria_function_resizes_is_read_after_the_spills_in_it() {
     for formula in [
-        "=SUMIF(B1:B2,\">0\",G1:G5)*SEQUENCE(1)",
-        "=SUM(SUMIF(B1:B2,{\">0\",\">9\"},G1:G5))*SEQUENCE(1)",
+        "=SUMIF(G1:G5,\">0\",B1:B2)*SEQUENCE(1)",
+        "=SUM(SUMIF(G1:G5,{\">0\",\">9\"},B1:B2))*SEQUENCE(1)",
     ] {
         let mut model = new_empty_model();
         model._set("G4", "7");
@@ -204,15 +204,16 @@ fn a_range_a_criteria_function_resizes_is_read_after_the_spills_in_it() {
         model._set("A4", "=SEQUENCE(1,2)");
         model.evaluate();
         assert_eq!(model._get_text("B4"), "2");
-        assert_eq!(model._get_text("E1"), "7", "{formula}");
+        assert_eq!(model._get_text("E1"), "2", "{formula}");
     }
 }
 
-// Two ways to a name of one cell, B2, that the spill of A2 fills.
+// Three ways to a name of one cell, B2, that the spill of A2 fills.
 #[test]
 fn a_name_of_one_cell_is_read_after_the_spill_in_it() {
     for (formula, value) in [
         ("=NPV(1,n)*SEQUENCE(1)", "1"),
+        ("=SUMIF(n,\">0\")*SEQUENCE(1)", "2"),
         ("=SUM(SUBTOTAL(9,OFFSET(G1,{0;1},0),n))*SEQUENCE(1)", "4"),
     ] {
         let mut model = new_empty_model();
