@@ -65,6 +65,9 @@ const CARRIED: [(&str, Place); 15] = [
     ("tableParts", Place::AfterBreaks),
 ];
 
+// What a save that writes every part writes of these: they need no other part of the file.
+const WRITTEN_WHOLE: [&str; 2] = ["dataValidations", "ignoredErrors"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Axis {
     Rows,
@@ -516,13 +519,13 @@ impl Elements {
                 standalone: self.standalone.clone(),
                 notes: None,
             },
-            // Zenkai keeps ignoredErrors in step with the model, so a whole save writes it too.
+            // Zenkai keeps these in step with the model, so a whole save writes them too.
             Remains::Nothing => Elements {
                 linked: Linked::Dropped,
                 standalone: self
                     .standalone
                     .iter()
-                    .filter(|element| element.name == "ignoredErrors")
+                    .filter(|element| WRITTEN_WHOLE.contains(&element.name))
                     .cloned()
                     .collect(),
                 notes: None,
@@ -1338,11 +1341,16 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_save_writes_the_ignored_errors_alone() {
+    fn a_whole_save_writes_only_the_validations_and_the_ignored_errors() {
         let ignored =
             r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1"/></ignoredErrors>"#;
         let sheet = elements(&format!(r#"<sortState ref="A1:B2"/>{ignored}"#));
         assert_eq!(written(&sheet.left_in(Remains::Nothing)), ignored);
+        let list = r#"<dataValidations count="1"><dataValidation sqref="A1"/></dataValidations>"#;
+        let sheet = elements(&format!(r#"{list}<drawing r:id="rId1"/>{ignored}"#));
+        let whole = sheet.left_in(Remains::Nothing);
+        assert_eq!(written(&whole), format!("{list}{ignored}"));
+        assert_eq!(whole.relationships(), Relationships::Dropped);
         let mut fresh = Elements::default();
         fresh.set_number_text_ignores(Some("B2"));
         assert_eq!(

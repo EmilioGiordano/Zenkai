@@ -580,6 +580,13 @@ impl Carried {
         (!settings.is_empty()).then_some(settings)
     }
 
+    // The kinds a save that writes every part writes for the sheet.
+    pub(crate) fn kinds_written_whole(&self, sheet_id: u32) -> BTreeSet<Unsupported> {
+        self.get(sheet_id)
+            .map(|settings| settings.elements.left_in(Remains::Nothing).kinds())
+            .unwrap_or_default()
+    }
+
     // The elements a move drops are reported by the save that writes the sheet without
     // them, against what the file it copies from holds (`Held`).
     pub(crate) fn lines_moved(&mut self, sheet_id: u32, op: LineOp, book: &Workbook) {
@@ -879,6 +886,14 @@ impl Carried {
             from: model_depth,
             held: self.sheets.remove(&id),
         });
+    }
+
+    // Whether the sheet a file held when `deletion` was the last one is gone, also once a new
+    // sheet took its id.
+    pub(crate) fn deleted_since(&self, id: u32, deletion: u64) -> bool {
+        self.deleted
+            .iter()
+            .any(|sheet| sheet.id == id && sheet.deletion > deletion)
     }
 
     // Tells apart the workbooks before and after a sheet is deleted, also once another one

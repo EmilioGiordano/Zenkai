@@ -86,7 +86,7 @@ pub(crate) enum Remains {
     TablesOnly,
     // Its elements, without the relationships part or anything pointing into it.
     Unlinked,
-    // Nothing: a whole save wrote the sheet from the model alone.
+    // Only the few a whole save writes too, which wrote the sheet from the model.
     Nothing,
 }
 
@@ -148,10 +148,12 @@ pub(crate) struct Contents {
 impl Contents {
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
-    pub(crate) fn held_after_deletes(
+    // `written` is what that save writes of each sheet.
+    pub(crate) fn left_out_whole(
         &self,
         data: ModelData<'_>,
         carried: &Carried,
+        written: &[BTreeSet<Unsupported>],
     ) -> BTreeSet<Unsupported> {
         let mut held = self.held.all();
         let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
@@ -171,7 +173,32 @@ impl Contents {
         if !linking_live.is_empty() && !linking_live.contains(&true) && !live_tables {
             held.remove(&Unsupported::Tables);
         }
+        if !self.loses_validations(data, carried, written) {
+            held.remove(&Unsupported::DataValidation);
+        }
         held
+    }
+
+    // Those of a deleted sheet go with it.
+    fn loses_validations(
+        &self,
+        data: ModelData<'_>,
+        carried: &Carried,
+        written: &[BTreeSet<Unsupported>],
+    ) -> bool {
+        let kind = Unsupported::DataValidation;
+        let written_for: HashMap<u32, bool> = sheet_ids(data.book)
+            .into_iter()
+            .zip(written.iter().map(|kinds| kinds.contains(&kind)))
+            .collect();
+        self.held.in_other_parts(kind)
+            || self
+                .sheet_ids
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.held.has_element(*index, kind))
+                .filter(|(_, id)| !carried.deleted_since(**id, self.deletion))
+                .any(|(_, id)| written_for.get(id) == Some(&false))
     }
 }
 

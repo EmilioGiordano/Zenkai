@@ -313,7 +313,8 @@ fn assert_sound(saved: &Saved, original: &[u8]) {
 
 // Checks every save path against the file it wrote. An edit on the sheet holding the
 // content keeps it: the relationships part goes along unchanged, and `element`, the sheet
-// element holding the content or pointing at it, is written back.
+// element holding the content or pointing at it, is written back. Of all this only the
+// validations are written by a save that writes every part.
 fn kept_by_each_path(source: &Path, element: Option<&str>) {
     let original = std::fs::read(source).unwrap();
     let found = scan(&original);
@@ -346,9 +347,12 @@ fn kept_by_each_path(source: &Path, element: Option<&str>) {
     assert_sound(&same, &original);
 
     let full = saved_after(source, Edit::RenameSheet);
-    assert_eq!(full.dropped, found);
-    assert!(full.kept.is_empty(), "{:?}", full.kept);
-    assert!(scan(&full.bytes).is_empty(), "{:?}", scan(&full.bytes));
+    let (written, lost): (Vec<Unsupported>, Vec<Unsupported>) = found
+        .into_iter()
+        .partition(|kind| *kind == Unsupported::DataValidation);
+    assert_eq!(full.dropped, lost);
+    assert_eq!(full.kept, written);
+    assert_eq!(scan(&full.bytes), written);
 }
 
 // The filter lives in the model, so every save writes it, a whole one too.
