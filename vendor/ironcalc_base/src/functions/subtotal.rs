@@ -136,7 +136,7 @@ impl<'a> Model<'a> {
                                     "Ranges are in different sheets".to_string(),
                                 ));
                             }
-                            // We are not expecting subtotal to have open ranges
+                            let right = self.used_end(left, right);
                             let row1 = left.row;
                             let row2 = right.row;
                             let column1 = left.column;
@@ -396,7 +396,7 @@ impl<'a> Model<'a> {
                                     "Ranges are in different sheets".to_string(),
                                 );
                             }
-                            // We are not expecting subtotal to have open ranges
+                            let right = self.used_end(left, right);
                             let row1 = left.row;
                             let row2 = right.row;
                             let column1 = left.column;
@@ -479,7 +479,7 @@ impl<'a> Model<'a> {
                                     "Ranges are in different sheets".to_string(),
                                 );
                             }
-                            // We are not expecting subtotal to have open ranges
+                            let right = self.used_end(left, right);
                             let row1 = left.row;
                             let row2 = right.row;
                             let column1 = left.column;
