@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::constants::{DEFAULT_ROW_HEIGHT, ROW_HEIGHT_FACTOR};
 use crate::test::user_model::util::new_empty_user_model;
-use crate::types::Row;
+use crate::types::{AutoFilter, FilterColumn, FilterCriteria, Row, Table, TableStyleInfo};
 use crate::UserModel;
 
 const ROWS: i32 = 30;
@@ -122,6 +122,118 @@ fn scattered_rows_change_as_when_each_is_looked_up_and_undo_and_redo_restore_the
         assert_eq!(entries_of(&model), expected, "{request:?}");
     }
     assert!(changed > 300, "{changed}");
+}
+
+fn filter_hiding(filtered_rows: Vec<i32>) -> AutoFilter {
+    AutoFilter {
+        first_row: 1,
+        first_column: 1,
+        last_row: ROWS,
+        last_column: 1,
+        columns: vec![FilterColumn {
+            column: 0,
+            criteria: FilterCriteria::Values {
+                values: Vec::new(),
+                blank: false,
+            },
+            hidden_button: false,
+            show_button: true,
+        }],
+        filtered_rows,
+        kept_rows: Vec::new(),
+        sort_state: None,
+        extensions: String::new(),
+    }
+}
+
+fn table_over(reference: &str) -> Table {
+    Table {
+        name: "Table1".to_string(),
+        display_name: "Table1".to_string(),
+        sheet_name: "Sheet1".to_string(),
+        reference: reference.to_string(),
+        totals_row_count: 0,
+        header_row_count: 1,
+        header_row_dxf_id: None,
+        data_dxf_id: None,
+        totals_row_dxf_id: None,
+        columns: Vec::new(),
+        style_info: TableStyleInfo::default(),
+        has_filters: true,
+    }
+}
+
+// SUBTOTAL reads the rows it counts in one walk; here each row is looked up on its own.
+#[test]
+fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
+    let mut random = Random(482);
+    for _ in 0..150 {
+        let mut model = new_empty_user_model();
+        for row in 1..=ROWS {
+            model
+                .set_user_input(0, row, 1, &(1 + random.below(1000)).to_string())
+                .unwrap();
+        }
+        let entries = random_entries(&mut random);
+        model.model.workbook.worksheet_mut(0).unwrap().rows = entries;
+        let hidden = model.get_model().workbook.worksheets[0].hidden_rows();
+        let filtered: Vec<i32> = hidden
+            .iter()
+            .copied()
+            .filter(|row| *row > 1 && random.one_in(2))
+            .collect();
+        let has_filter = random.one_in(2);
+        if has_filter {
+            model
+                .set_auto_filter(0, Some(filter_hiding(filtered.clone())))
+                .unwrap();
+        }
+        let table = random.one_in(3).then(|| {
+            let first = 1 + random.below(ROWS);
+            (first, first + random.below(ROWS - first + 1))
+        });
+        if let Some((first, last)) = table {
+            let table = table_over(&format!("A{first}:A{last}"));
+            model
+                .model
+                .workbook
+                .tables
+                .insert(table.name.clone(), table);
+        }
+        let first = 1 + random.below(ROWS);
+        let last = first + random.below(ROWS - first + 1);
+        for (function, column) in [(9, 3), (109, 4), (2, 5), (102, 6), (3, 7), (103, 8)] {
+            model
+                .set_user_input(
+                    0,
+                    1,
+                    column,
+                    &format!("=SUBTOTAL({function},A{first}:A{last})"),
+                )
+                .unwrap();
+            let counted = (first..=last).filter(|row| {
+                let is_hidden = hidden.contains(row);
+                let in_table = table.is_some_and(|(top, end)| (top..=end).contains(row));
+                let is_filtered = is_hidden && (in_table || has_filter && filtered.contains(row));
+                !(is_filtered || function > 100 && is_hidden)
+            });
+            let expected: f64 = if function % 100 == 9 {
+                counted
+                    .map(|row| {
+                        let text = model.get_formatted_cell_value(0, row, 1).unwrap();
+                        text.parse::<f64>().unwrap()
+                    })
+                    .sum()
+            } else {
+                counted.count() as f64
+            };
+            assert_eq!(
+                model.get_formatted_cell_value(0, 1, column).unwrap(),
+                expected.to_string(),
+                "SUBTOTAL({function},A{first}:A{last}) hidden {hidden:?} filtered {filtered:?}"
+            );
+        }
+    }
 }
 
 // The rows of a step decoded from bytes can come in any order.
