@@ -29,7 +29,8 @@ mod merges;
 mod name_text;
 mod names;
 
-pub(crate) use name_text::{reads_lost_cells, with_sheet_lost, with_sheet_renamed};
+pub(crate) use name_text::reads_lost_cells;
+pub use name_text::{with_sheet_lost, with_sheet_renamed};
 pub(crate) use names::LostName;
 
 #[derive(Clone, Copy, PartialEq)]
