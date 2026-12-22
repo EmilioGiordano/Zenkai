@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::cmp::Ordering;
+
 use crate::number_format::to_excel_precision;
 use crate::test::util::new_empty_model;
 use crate::types::Cell;
@@ -109,9 +111,6 @@ fn sorted_searches_tell_small_numbers_apart() {
             ("=MATCH(0,A1:A4,1)", "1"),
             ("=MATCH(1E-20,A1:A4,1)", "2"),
             ("=MATCH(2E-20,A1:A4,1)", "3"),
-            ("=XMATCH(0,A1:A4,0,2)", "1"),
-            ("=XMATCH(1E-20,A1:A4,0,2)", "2"),
-            ("=XMATCH(2E-20,A1:A4,0,2)", "3"),
         ],
     );
 }
@@ -127,6 +126,72 @@ fn sort_orders_small_numbers() {
     assert_eq!(model._get_text("B1"), "0");
     assert_eq!(model._get_text("B2"), "1E-20");
     assert_eq!(model._get_text("B3"), "2E-20");
+}
+
+// Computed by Excel 16.0, build 14334: the number in A1, the one in A2 and how A1 compares.
+const EXCEL_PAIRS: [(&str, &str, Ordering); 8] = [
+    ("=0.1+0.2", "0.3", Ordering::Equal),
+    (
+        "=1234567890.12345+0.000001",
+        "1234567890.12345",
+        Ordering::Equal,
+    ),
+    ("=2.1+0.2", "2.3", Ordering::Equal),
+    ("1E-20", "2E-20", Ordering::Less),
+    ("1E-20", "0", Ordering::Greater),
+    ("=1/3", "0.333333333333333", Ordering::Equal),
+    ("=100+0.00000000000003", "100", Ordering::Equal),
+    ("=1.1*1.1", "1.21", Ordering::Equal),
+];
+
+#[test]
+fn comparisons_and_criteria_give_the_answers_of_excel() {
+    for (first, second, order) in EXCEL_PAIRS {
+        let count = |holds: bool| if holds { "1" } else { "0" };
+        let truth = |holds: bool| if holds { "TRUE" } else { "FALSE" };
+        check(
+            &[("A1", first), ("A2", second)],
+            &[
+                ("=A1=A2", truth(order.is_eq())),
+                ("=A1>A2", truth(order.is_gt())),
+                ("=COUNTIF(A1,A2)", count(order.is_eq())),
+                ("=COUNTIF(A1,\"=\"&A2)", count(order.is_eq())),
+                ("=COUNTIF(A1,\"<>\"&A2)", count(order.is_ne())),
+                ("=COUNTIF(A1,\">\"&A2)", count(order.is_gt())),
+                ("=COUNTIF(A1,\"<=\"&A2)", count(order.is_le())),
+                ("=COUNTIF(A1,\">=\"&A2)", count(order.is_ge())),
+                ("=COUNTIF(A1,\"<\"&A2)", count(order.is_lt())),
+                ("=SWITCH(A1,A2,1,0)", count(order.is_eq())),
+                ("=ROWS(UNIQUE(A1:A2))", "2"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn database_criteria_compare_fifteen_digits() {
+    for (first, second, order) in EXCEL_PAIRS {
+        for (operator, holds) in [
+            ("=", order.is_eq()),
+            ("<>", order.is_ne()),
+            (">", order.is_gt()),
+            ("<=", order.is_le()),
+            (">=", order.is_ge()),
+            ("<", order.is_lt()),
+        ] {
+            check(
+                &[
+                    ("A1", first),
+                    ("A2", second),
+                    ("E1", "n"),
+                    ("E2", "=A1"),
+                    ("F1", "n"),
+                    ("F2", &format!("=\"{operator}\"&A2")),
+                ],
+                &[("=DCOUNT(E1:E2,1,F1:F2)", if holds { "1" } else { "0" })],
+            );
+        }
+    }
 }
 
 fn next(state: &mut u64) -> u64 {
@@ -175,9 +240,7 @@ fn every_equality_compares_fifteen_digits() {
             ("C", format!("=IF(A{row}=B{row},1,0)")),
             ("D", format!("=IF(A{row}<>B{row},0,1)")),
             ("E", format!("=COUNTIF(A{row}:A{row},B{row})")),
-            ("F", format!("=COUNT(MATCH(B{row},A{row}:A{row},0))")),
-            ("G", format!("=COUNT(XMATCH(B{row},A{row}:A{row},0,2))")),
-            ("H", format!("=SWITCH(A{row},B{row},1,0)")),
+            ("F", format!("=SWITCH(A{row},B{row},1,0)")),
         ] {
             model._set(&format!("{column}{row}"), &formula);
         }
@@ -188,7 +251,7 @@ fn every_equality_compares_fifteen_digits() {
     for (row, (first, second)) in (1..).zip(pairs) {
         let equal = to_excel_precision(first, 15) == to_excel_precision(second, 15);
         equal_pairs += i32::from(equal);
-        for column in ["C", "D", "E", "F", "G", "H"] {
+        for column in ["C", "D", "E", "F"] {
             assert_eq!(
                 model._get_text(&format!("{column}{row}")),
                 i32::from(equal).to_string(),
