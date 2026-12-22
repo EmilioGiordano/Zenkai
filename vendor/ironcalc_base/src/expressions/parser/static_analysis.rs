@@ -1394,7 +1394,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
         Function::Na => args_signature_no_args(arg_count),
         Function::Sheet => args_signature_row(arg_count),
-        Function::Type => args_signature_one_vector(arg_count),
+        Function::Type => args_signature_scalars(arg_count, 1, 0),
         Function::Address => args_signature_address(arg_count),
         Function::Areas => args_signature_one_vector(arg_count),
         Function::Choosecols => args_signature_choosecols(arg_count),

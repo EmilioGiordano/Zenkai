@@ -671,3 +671,8 @@ fn the_holidays_of_workday_and_networkdays_are_whole() {
         ),
     ]);
 }
+
+#[test]
+fn type_takes_one_cell() {
+    check_shown_by_excel(&[("TYPE(A1:A3)", "TYPE(@A1:A3)")]);
+}
