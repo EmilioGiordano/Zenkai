@@ -169,3 +169,29 @@ fn range_on_the_same_sheet() {
     assert_eq!(model._get_text("G9"), *"7");
     assert_eq!(model._get_text("Sheet2!C2"), *"200");
 }
+
+#[test]
+fn an_array_gives_its_top_left_value() {
+    let mut model = new_empty_model();
+    model._set("A1", "3");
+    model._set("A2", "-2");
+    model._set("B1", "5");
+    model._set("B2", "7");
+    // Away from the rows and columns of the arrays, whose position does not count.
+    model._set("D9", "=@SEQUENCE(3,2,4)");
+    model._set("D10", "=@SEQUENCE(3)+1");
+    model._set("D11", "=SUM(@TRANSPOSE(A1:B2))");
+    model._set("D12", "=@MMULT(A1:B2,A1:B2)");
+    model._set("D13", "=@INDEX(0-A1:A2,0)");
+    model._set("D14", "=D9+1");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("D9"), *"4");
+    assert_eq!(model._get_text("E9"), *"");
+    assert_eq!(model._get_text("D10"), *"2");
+    assert_eq!(model._get_text("D11"), *"3");
+    assert_eq!(model._get_text("D12"), *"-1");
+    assert_eq!(model._get_text("D13"), *"-3");
+    assert_eq!(model._get_text("D14"), *"5");
+}
