@@ -98,10 +98,10 @@ fn assert_shown(book: &Workbook) {
     }
 }
 
-// Whether each cell still shows what it does here once the workbook is saved and opened.
-fn assert_same_when_reopened(book: &Workbook, cells: &[&str]) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("saved.xlsx");
+// Whether each cell still shows what it does here once the workbook is saved in `dir` and opened.
+// The saved file becomes the one the workbook is based on, so `dir` must outlive the workbook.
+fn assert_same_when_reopened(book: &Workbook, dir: &Path, cells: &[&str]) {
+    let path = dir.join("saved.xlsx");
     save(book, &path);
     for reader in READERS {
         let reopened = open(&path, reader);
@@ -150,6 +150,7 @@ fn only_a_formula_that_would_change_is_saved_as_an_array() {
 
 #[test]
 fn filling_down_keeps_each_formula_and_undoes() {
+    let dir = tempfile::tempdir().unwrap();
     let mut book = typed();
     book.set_input(SHEET, at("H1"), "=SUM(ABS(A$1:A1))")
         .unwrap();
@@ -157,16 +158,17 @@ fn filling_down_keeps_each_formula_and_undoes() {
     let shown = |book: &Workbook| ["H1", "H2", "H3"].map(|cell| book.cell(SHEET, at(cell)).text);
     assert_eq!(shown(&book), ["1", "3", "6"]);
     assert_eq!(book.input(SHEET, at("H3")), "=SUM(ABS(A$1:A3))");
-    assert_same_when_reopened(&book, &["H1", "H2", "H3"]);
+    assert_same_when_reopened(&book, dir.path(), &["H1", "H2", "H3"]);
     book.undo().unwrap();
     assert_eq!(shown(&book), ["1", "", ""]);
     book.redo().unwrap();
     assert_eq!(shown(&book), ["1", "3", "6"]);
-    assert_same_when_reopened(&book, &["H1", "H2", "H3"]);
+    assert_same_when_reopened(&book, dir.path(), &["H1", "H2", "H3"]);
 }
 
 #[test]
 fn entering_in_a_selection_and_pasting_keep_each_formula() {
+    let dir = tempfile::tempdir().unwrap();
     let mut book = typed();
     book.fill_with(SHEET, at("H1"), "=SUM(ABS(A1:B1))", range("H1:H3"))
         .unwrap();
@@ -178,16 +180,17 @@ fn entering_in_a_selection_and_pasting_keep_each_formula() {
     assert_eq!(book.input(SHEET, at("L1")), "=SUM(ABS(A1:A3))");
     assert_eq!(book.cell(SHEET, at("L1")).text, "6");
     let cells = ["H1", "H2", "H3", "J1", "J2", "J3", "L1"];
-    assert_same_when_reopened(&book, &cells);
+    assert_same_when_reopened(&book, dir.path(), &cells);
     for _ in 0..3 {
         book.undo().unwrap();
     }
     assert_shown(&book);
-    assert_same_when_reopened(&book, &["D1", "D3", "E1", "F1"]);
+    assert_same_when_reopened(&book, dir.path(), &["D1", "D3", "E1", "F1"]);
 }
 
 #[test]
 fn row_and_column_edits_keep_the_formulas_whole() {
+    let dir = tempfile::tempdir().unwrap();
     let mut book = typed();
     book.insert_rows(SHEET, at("A2").row, 1).unwrap();
     book.insert_columns(SHEET, at("A1").col, 1).unwrap();
@@ -195,7 +198,7 @@ fn row_and_column_edits_keep_the_formulas_whole() {
     assert_eq!(book.cell(SHEET, at("E1")).text, "6");
     book.set_input(SHEET, at("B2"), "-5").unwrap();
     assert_eq!(book.cell(SHEET, at("E1")).text, "11");
-    assert_same_when_reopened(&book, &["E1", "E3", "E4", "F1", "F5"]);
+    assert_same_when_reopened(&book, dir.path(), &["E1", "E3", "E4", "F1", "F5"]);
     for _ in 0..3 {
         book.undo().unwrap();
     }

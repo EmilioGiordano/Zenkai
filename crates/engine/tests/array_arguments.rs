@@ -111,8 +111,10 @@ fn spilled_functions_are_the_same_after_saving_and_opening() {
     std::fs::write(&path, typed().to_xlsx().unwrap()).unwrap();
     for reader in READERS {
         let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        check_totals(&book, "opened");
         check_spills(&book, "opened");
         book.set_input(SHEET, at("A3"), "xx").unwrap();
+        assert_eq!(text(&book, "H1"), "3");
         assert_eq!(text(&book, "D3"), "2");
         assert_eq!(text(&book, "F3"), "1");
     }
