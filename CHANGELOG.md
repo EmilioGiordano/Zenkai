@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#648](https://github.com/EmilioGiordano/Zenkai/issues/648))
 - INT rounds down the decimal number you see, as Excel does: `=INT(2.3*100)` gives 230 instead of 229.
   ([#661](https://github.com/EmilioGiordano/Zenkai/issues/661))
+- MROUND rounds ties the way Excel does: `=MROUND(0.285,0.01)` gives 0.29 instead of 0.28.
+  ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
 ## [0.1.4]
 

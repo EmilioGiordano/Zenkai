@@ -180,3 +180,33 @@ const INT_VALUES: &[(&str, f64)] = &[
 fn int_gives_the_values_excel_computes() {
     assert_excel_values(INT_VALUES);
 }
+
+const MROUND_VALUES: &[(&str, f64)] = &[
+    ("=MROUND(0.285,0.01)", 0.29),
+    ("=MROUND(-0.285,-0.01)", -0.29),
+    ("=MROUND(0.15,0.1)", 0.2),
+    ("=MROUND(0.3,0.2)", 0.4),
+    ("=MROUND(0.35,0.1)", 0.4),
+    ("=MROUND(0.7,0.2)", 0.8),
+    ("=MROUND(1.005,0.01)", 1.0),
+    ("=MROUND(1.255,0.01)", 1.25),
+    ("=MROUND(2.675,0.05)", 2.6500000000000004),
+    ("=MROUND(4.35,0.1)", 4.3),
+    ("=MROUND(6.05,0.1)", 6.0),
+    ("=MROUND(8.325,0.01)", 8.32),
+    ("=MROUND(2.675,0.01)", 2.68),
+    ("=MROUND(1.115,0.01)", 1.12),
+    ("=MROUND(1234.565,0.01)", 1234.57),
+    ("=MROUND(1.005,0.3)", 0.8999999999999999),
+    ("=MROUND(0.35,0.01)", 0.35000000000000003),
+    ("=MROUND(10.25,0.2)", 10.200000000000001),
+    ("=MROUND(-2.5,-1)", -3.0),
+    ("=MROUND(7.5,3)", 9.0),
+    ("=MROUND(0.5,1)", 1.0),
+    ("=MROUND(0.45,1)", 0.0),
+];
+
+#[test]
+fn mround_gives_the_values_excel_computes() {
+    assert_excel_values(MROUND_VALUES);
+}
