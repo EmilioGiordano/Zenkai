@@ -58,7 +58,7 @@ fn a_name_is_measured_without_reading_its_cell() {
         model.set_user_input(0, row, column, &text).unwrap();
     }
     model.set_user_input(0, 4, 3, "=1/0").unwrap();
-    model.new_defined_name("t", None, "=Sheet1!$C$4").unwrap();
+    model.new_defined_name("t", None, "Sheet1!$C$4").unwrap();
     let expected = || NAME_VALUES.iter().chain(NAME_FROM_THE_RULE);
     for (row, (formula, _)) in (1..).zip(expected()) {
         model.set_user_input(0, row, 8, formula).unwrap();

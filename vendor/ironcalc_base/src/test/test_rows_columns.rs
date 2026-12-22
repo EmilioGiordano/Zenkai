@@ -93,9 +93,7 @@ fn a_range_ends_where_index_or_a_name_points() {
         model._set(&format!("C{row}"), &row.to_string());
     }
     model._set("C4", "=1/0");
-    model
-        .new_defined_name("last", None, "=Sheet1!$C$4")
-        .unwrap();
+    model.new_defined_name("last", None, "Sheet1!$C$4").unwrap();
     model._set("A1", "=SUM(C1:INDEX(C:C,3))");
     model._set("A2", "=SUM(C3:INDEX(C:C,1))");
     model._set("A3", "=ROWS(last)");
