@@ -57,7 +57,11 @@ fn criterion(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
 impl Model<'_> {
     // OFFSET and INDIRECT give one cell as a range, and an operator over it an array: answered
     // with an array, it would drop the kept totals of every other formula.
-    fn single_criterion(&mut self, value: CalcResult, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn single_criterion(
+        &mut self,
+        value: CalcResult,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         match value {
             CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
             CalcResult::Array(array) => match array.as_slice() {

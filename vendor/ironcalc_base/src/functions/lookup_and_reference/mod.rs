@@ -945,18 +945,37 @@ impl<'a> Model<'a> {
         }
     }
 
+    // What an argument of OFFSET or INDIRECT gives. Deliberate Excel quirk: several positions are
+    // only read as one area for each inside a few functions, see `OneValue::Areas`.
+    fn one_position(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let value = self.evaluate_node_in_context(node, cell);
+        match self.single_criterion(value, cell) {
+            CalcResult::Range { .. } | CalcResult::Array(_) => {
+                CalcResult::new_error(Error::VALUE, cell, "Expecting one value".to_string())
+            }
+            value => value,
+        }
+    }
+
+    fn offset_number(&mut self, node: &Node, cell: CellReferenceIndex) -> Result<f64, CalcResult> {
+        let value = self.one_position(node, cell);
+        self.cast_to_number(value, cell)
+    }
+
     // INDIRECT(ref_text, [a1])
     // Returns the reference specified by 'ref_text'.
     pub(crate) fn fn_indirect(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 2 || args.is_empty() {
             return CalcResult::new_args_number_error(cell);
         }
-        let s = match self.get_string(&args[0], cell) {
+        let text = self.one_position(&args[0], cell);
+        let s = match self.cast_to_string(text, cell) {
             Ok(s) => s,
             Err(err) => return err,
         };
         let a1 = if args.len() == 2 {
-            match self.get_boolean(&args[1], cell) {
+            let a1 = self.one_position(&args[1], cell);
+            match self.cast_to_bool(a1, cell) {
                 Ok(b) => b,
                 Err(err) => return err,
             }
@@ -1107,7 +1126,7 @@ impl<'a> Model<'a> {
             Ok(c) => c,
             Err(s) => return s,
         };
-        let rows = match self.get_number(&args[1], cell) {
+        let rows = match self.offset_number(&args[1], cell) {
             Ok(c) => {
                 if c < 0.0 {
                     c.ceil() as i32
@@ -1117,7 +1136,7 @@ impl<'a> Model<'a> {
             }
             Err(s) => return s,
         };
-        let cols = match self.get_number(&args[2], cell) {
+        let cols = match self.offset_number(&args[2], cell) {
             Ok(c) => {
                 if c < 0.0 {
                     c.ceil() as i32
@@ -1132,7 +1151,7 @@ impl<'a> Model<'a> {
         let width;
         let height;
         if l == 4 {
-            height = match self.get_number(&args[3], cell) {
+            height = match self.offset_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
                         c.ceil() as i32 - 1
@@ -1144,7 +1163,7 @@ impl<'a> Model<'a> {
             };
             width = reference.right.column - reference.left.column;
         } else if l == 5 {
-            height = match self.get_number(&args[3], cell) {
+            height = match self.offset_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
                         c.ceil() as i32 - 1
@@ -1154,7 +1173,7 @@ impl<'a> Model<'a> {
                 }
                 Err(s) => return s,
             };
-            width = match self.get_number(&args[4], cell) {
+            width = match self.offset_number(&args[4], cell) {
                 Ok(c) => {
                     if c < 1.0 {
                         c.ceil() as i32 - 1
