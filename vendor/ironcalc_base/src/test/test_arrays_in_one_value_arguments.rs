@@ -653,6 +653,17 @@ fn a_whole_column_of_a_short_sheet_is_read_for_many_elements() {
     ]);
 }
 
+#[test]
+fn a_series_keeps_the_place_of_its_coefficients() {
+    let mut model = new_empty_model();
+    model._set("A1", "1");
+    model._set("A2", "1");
+    // B is past the used area: 1 + 2^2 for each.
+    model._set("A20", "=SUM(SERIESSUM({2;2},0,1,A1:B19))");
+    model.evaluate();
+    assert_eq!(model._get_text("A20"), "10");
+}
+
 // A list of delimiters is copied, with its texts, for every element.
 #[test]
 fn the_text_copied_for_every_element_stops_at_a_limit() {

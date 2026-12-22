@@ -1080,6 +1080,7 @@ impl Model<'_> {
     // Cuts the ranges, whole columns as a rule, at the used area of their sheets, all at the same
     // row and column: their cells may be paired. What is past it is empty, which the functions
     // that read these ranges skip, except XNPV and XIRR: they cut whole columns and rows only.
+    // SERIESSUM tells the power of a coefficient by its place, so its rows keep their width.
     fn cut_at_used_area(&self, kind: &Function, ranges: &mut [FixedRange]) {
         let is_strict = matches!(kind, Function::Xnpv | Function::Xirr);
         let Some(last) = ranges.first().map(|range| range.right) else {
@@ -1089,10 +1090,11 @@ impl Model<'_> {
             range.right.row == last.row
                 && (!is_strict || (range.left.row == 1 && last.row == LAST_ROW))
         });
-        let cuts_columns = ranges.iter().all(|range| {
-            range.right.column == last.column
-                && (!is_strict || (range.left.column == 1 && last.column == LAST_COLUMN))
-        });
+        let cuts_columns = *kind != Function::Seriessum
+            && ranges.iter().all(|range| {
+                range.right.column == last.column
+                    && (!is_strict || (range.left.column == 1 && last.column == LAST_COLUMN))
+            });
         let (mut row, mut column) = (0, 0);
         for range in ranges.iter() {
             let end = self.used_end(range.left, range.right);
