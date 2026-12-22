@@ -748,6 +748,40 @@ fn a_group_that_fails_before_writing_forgets_no_ignore() {
 }
 
 #[test]
+fn values_and_operations_refused_after_their_first_cells_write_nothing() {
+    let mut book = book_with(&[
+        ("B1", "1"),
+        ("B2", "2"),
+        ("B3", "3"),
+        ("E1", "7"),
+        ("E2", "8"),
+    ]);
+    // An array over E3:E4, which the paste does not cover whole.
+    book.model
+        .set_user_array_formula(0, 3, 5, 1, 2, "=B1:B2*2")
+        .unwrap();
+    let cells = ["E1", "E2", "E3", "E4"];
+    let (before, depth) = (inputs(&book, &cells), book.undo_depth());
+    for (source, operation) in [
+        ("B1", Operation::None),
+        ("B1:B3", Operation::None),
+        ("B1", Operation::Add),
+    ] {
+        for blanks in [Blanks::Paste, Blanks::Skip] {
+            let source = operands(&book, source);
+            let math = math(&source, operation, blanks, Orientation::AsCopied);
+            let losses = book
+                .math_losses(SHEET, range("E1:E3"), &math, &no_cancel())
+                .unwrap();
+            let pasted = book.paste_math(SHEET, range("E1:E3"), &math, &losses, &no_cancel());
+            assert!(pasted.is_err(), "{operation:?} {blanks:?}");
+            assert_eq!(inputs(&book, &cells), before, "{operation:?} {blanks:?}");
+            assert_eq!(book.undo_depth(), depth);
+        }
+    }
+}
+
+#[test]
 fn a_tiled_paste_that_stops_writes_nothing_and_keeps_the_ignores() {
     let mut book = book_with(&[
         ("A1", "Key"),
