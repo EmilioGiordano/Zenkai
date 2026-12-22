@@ -8,9 +8,10 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ironcalc::base::cf_types::{CfRuleInput, ValueOperator};
-use ironcalc::base::types::{Cell, Dxf, FormulaValue, Style};
+use ironcalc::base::types::{Cell, Dxf, FormulaValue, Style, Worksheet};
 use ironcalc::base::{Model, UserModel};
 use proptest::prelude::*;
+use proptest::sample::Index;
 
 const LAST_ROW: i32 = 1_048_576;
 const LAST_COLUMN: i32 = 16_384;
@@ -74,6 +75,23 @@ enum Edit {
     InsertColumns(i32, i32),
     DeleteColumns(i32, i32),
     MoveColumns(i32, i32, i32),
+}
+
+// One step of a history. A sheet is picked among those the workbook has by then.
+#[derive(Clone, Debug)]
+enum Step {
+    Lines(Edit, Index),
+    AddSheet,
+    CopySheet(Index),
+    // The formula reads its own sheet, or the first one.
+    Type {
+        sheet: Index,
+        row: i32,
+        column: i32,
+        formula: Formula,
+        own: bool,
+    },
+    Undo,
 }
 
 #[derive(Clone, Debug)]
@@ -193,6 +211,47 @@ fn edit() -> impl Strategy<Value = Edit> {
     ]
 }
 
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        4 => (edit(), any::<Index>()).prop_map(|(edit, sheet)| Step::Lines(edit, sheet)),
+        1 => Just(Step::AddSheet),
+        1 => any::<Index>().prop_map(Step::CopySheet),
+        4 => (any::<Index>(), 1..=ROWS, FORMULA_COLUMNS, formula(), any::<bool>()).prop_map(
+            |(sheet, row, column, formula, own)| Step::Type {
+                sheet,
+                row,
+                column,
+                formula,
+                own,
+            }
+        ),
+        2 => Just(Step::Undo),
+    ]
+}
+
+impl Step {
+    fn apply(&self, model: &mut UserModel) -> Result<(), String> {
+        let sheets = model.get_model().workbook.worksheets.len();
+        let pick = |sheet: &Index| u32::try_from(sheet.index(sheets)).unwrap();
+        match self {
+            Step::Lines(edit, sheet) => edit.apply_on(model, pick(sheet)),
+            Step::AddSheet => model.new_sheet(),
+            Step::CopySheet(sheet) => model.duplicate_sheet(pick(sheet)),
+            Step::Type {
+                sheet,
+                row,
+                column,
+                formula,
+                own,
+            } => {
+                let read = if *own { "" } else { "Sheet1!" };
+                model.set_user_input(pick(sheet), *row, *column, &formula.text(read, None))
+            }
+            Step::Undo => model.undo(),
+        }
+    }
+}
+
 fn moved(line: i32, first: i32, count: i32, by: i32) -> i32 {
     if (first..first + count).contains(&line) {
         line + by
@@ -214,13 +273,17 @@ impl Edit {
     }
 
     fn apply(self, model: &mut UserModel) -> Result<(), String> {
+        self.apply_on(model, 0)
+    }
+
+    fn apply_on(self, model: &mut UserModel, sheet: u32) -> Result<(), String> {
         match self {
-            Edit::InsertRows(at, count) => model.insert_rows(0, at, count),
-            Edit::DeleteRows(at, count) => model.delete_rows(0, at, count),
-            Edit::MoveRows(at, count, by) => model.move_rows_action(0, at, count, by),
-            Edit::InsertColumns(at, count) => model.insert_columns(0, at, count),
-            Edit::DeleteColumns(at, count) => model.delete_columns(0, at, count),
-            Edit::MoveColumns(at, count, by) => model.move_columns_action(0, at, count, by),
+            Edit::InsertRows(at, count) => model.insert_rows(sheet, at, count),
+            Edit::DeleteRows(at, count) => model.delete_rows(sheet, at, count),
+            Edit::MoveRows(at, count, by) => model.move_rows_action(sheet, at, count, by),
+            Edit::InsertColumns(at, count) => model.insert_columns(sheet, at, count),
+            Edit::DeleteColumns(at, count) => model.delete_columns(sheet, at, count),
+            Edit::MoveColumns(at, count, by) => model.move_columns_action(sheet, at, count, by),
         }
     }
 
@@ -501,6 +564,12 @@ fn cells(model: &UserModel) -> Cells {
 #[derive(Clone, Debug, PartialEq)]
 struct Whole {
     cells: Cells,
+    sheets: Vec<Lines>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Lines {
+    name: String,
     rows: Vec<i32>,
     row_entries: String,
     columns: Vec<String>,
@@ -508,7 +577,14 @@ struct Whole {
 }
 
 fn whole(model: &UserModel) -> Whole {
-    let worksheet = &model.get_model().workbook.worksheets[0];
+    let worksheets = &model.get_model().workbook.worksheets;
+    Whole {
+        cells: cells(model),
+        sheets: worksheets.iter().map(lines).collect(),
+    }
+}
+
+fn lines(worksheet: &Worksheet) -> Lines {
     let columns = (1..=20)
         .map(|column| {
             let entry = worksheet
@@ -521,8 +597,8 @@ fn whole(model: &UserModel) -> Whole {
             )
         })
         .collect();
-    Whole {
-        cells: cells(model),
+    Lines {
+        name: worksheet.get_name(),
         rows: worksheet.sheet_data.rows_sorted(),
         row_entries: format!("{:?}", worksheet.rows),
         columns,
@@ -614,28 +690,42 @@ proptest! {
     #[test]
     fn undo_and_redo_restore_each_sheet_exactly(
         sheet in sheet(),
-        edits in prop::collection::vec(edit(), 1..5),
+        steps in prop::collection::vec(step(), 1..10),
+        stops in prop::collection::vec(any::<Index>(), 1..4),
     ) {
         let mut model = built(&sheet);
+        // The history does not hold what built the workbook.
+        let start = model.undo_depth();
         let mut states = vec![whole(&model)];
-        for edit in edits {
-            let before = whole(&model);
-            match edit.apply(&mut model) {
-                // A move by nothing is no step.
-                Ok(()) if matches!(edit, Edit::MoveRows(_, _, 0) | Edit::MoveColumns(_, _, 0)) => {
-                    prop_assert_eq!(&whole(&model), &before);
-                }
-                Ok(()) => states.push(whole(&model)),
-                Err(_) => prop_assert_eq!(&whole(&model), &before),
+        for step in steps {
+            if matches!(step, Step::Undo) && states.len() == 1 {
+                continue;
+            }
+            // A refused step, or a move by nothing, is no step of the history.
+            let done = step.apply(&mut model);
+            let depth = model.undo_depth() - start;
+            prop_assert!(done.is_ok() || depth + 1 == states.len(), "{:?}: {:?}", step, done);
+            if depth == states.len() {
+                states.push(whole(&model));
+            } else {
+                states.truncate(depth + 1);
+                prop_assert_eq!(&whole(&model), &states[depth], "{:?}", step);
             }
         }
-        for state in states.iter().rev().skip(1) {
-            model.undo().unwrap();
-            prop_assert_eq!(&whole(&model), state);
-        }
-        for state in states.iter().skip(1) {
-            model.redo().unwrap();
-            prop_assert_eq!(&whole(&model), state);
+        let last = states.len() - 1;
+        let mut at = last;
+        let walk = stops.iter().map(|stop| stop.index(states.len()));
+        for stop in walk.chain([0, last, 0]) {
+            while at != stop {
+                if at > stop {
+                    model.undo().unwrap();
+                    at -= 1;
+                } else {
+                    model.redo().unwrap();
+                    at += 1;
+                }
+                prop_assert_eq!(&whole(&model), &states[at], "at {} of {}", at, last);
+            }
         }
     }
 
