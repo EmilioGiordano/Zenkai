@@ -461,7 +461,7 @@ fn can_fill_formula_answers_as_fill_formula_does_and_changes_nothing() {
 // A style index past the workbook's styles, as only a damaged file has.
 #[test]
 fn a_fill_that_fails_half_way_puts_every_cell_back() {
-    let mut model = model_with("=B5*2");
+    let mut model = model_with("=B5");
     let broken = Cell::NumberCell { v: 1.0, s: 9999 };
     let worksheet = model.model.workbook.worksheet_mut(0).unwrap();
     worksheet.sheet_data.insert(9, 6, broken);

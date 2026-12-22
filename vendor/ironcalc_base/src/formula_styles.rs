@@ -89,14 +89,14 @@ mod tests {
         let mut given = Vec::new();
         // The cell's own style and the one it reads: two to a row.
         for row in 1..=8 {
-            given.push(styles.style_at(&mut model, row, 3).unwrap());
+            given.push(styles.style_at(&mut model, row, 2).unwrap());
             assert_eq!(styles.known_styles, 2 * row as usize);
         }
         assert_eq!(styles.known_styles, MAX_KNOWN_STYLES);
-        given.push(styles.style_at(&mut model, 9, 3).unwrap());
+        given.push(styles.style_at(&mut model, 9, 2).unwrap());
         assert_eq!((styles.known_styles, styles.by_styles.len()), (2, 1));
         for row in 1..=9 {
-            let style = styles.style_at(&mut model, row, 3).unwrap();
+            let style = styles.style_at(&mut model, row, 2).unwrap();
             assert_eq!(style, given[row as usize - 1]);
             let format = model.workbook.styles.get_style(style).unwrap().num_fmt;
             assert_eq!(format, format!("0.{}", "0".repeat(row as usize)));
