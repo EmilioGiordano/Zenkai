@@ -84,10 +84,15 @@ impl Workspace {
                             .child(move |_, cx| {
                                 h_flex()
                                     .w_full()
+                                    .min_w_0()
                                     .gap_3()
-                                    .child(div().child(label.clone()))
+                                    .child(div().min_w_0().truncate().child(label.clone()))
                                     .child(
                                         div()
+                                            .debug_selector(|| "file-hit-detail".into())
+                                            .flex_none()
+                                            .max_w(relative(0.5))
+                                            .truncate()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(detail.clone()),

@@ -97,6 +97,29 @@ fn the_file_search_fits_the_window_as_the_palette_does(cx: &mut TestAppContext) 
     assert!(panel.bottom() <= px(294.0), "{panel:?}");
 }
 
+#[gpui_kit::test]
+fn a_long_file_name_leaves_its_folder_inside_the_file_search(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    let file = format!("{}.xlsx", "quarterly ".repeat(20));
+    app.update(|workspace, _| {
+        workspace.recent = vec![std::path::Path::new("Regional reports").join(file)];
+    });
+    for width in [1280.0, 420.0] {
+        app.resize(width, 560.0);
+        app.dispatch(actions::SearchFiles);
+        app.type_text("quarterly");
+        let panel = drawn(&mut app, "command-overlay");
+        let folder = drawn(&mut app, "file-hit-detail");
+        assert!(folder.size.width > px(100.0), "{width}: {folder:?}");
+        assert!(
+            folder.right() < panel.right(),
+            "{width}: {folder:?} {panel:?}"
+        );
+        app.press("escape");
+        app.press("escape");
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn a_long_command_name_is_cut_before_its_shortcut_and_still_searched_whole(
