@@ -572,11 +572,16 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn undo(&mut self) -> Result<(), String> {
-        if let Some(diff_list) = self.history.undo() {
-            let removed = self.apply_undo_diff_list(&diff_list)?;
-            self.history.keep_removed_formulas(removed);
-            self.queue_diff_list(DiffType::Undo, &diff_list);
+        let Some(diff_list) = self.history.undo_stack.pop() else {
+            return Ok(());
         };
+        let undone = self.apply_undo_diff_list(&diff_list);
+        if undone.is_ok() {
+            self.queue_diff_list(DiffType::Undo, &diff_list);
+        }
+        // A step that failed part way moves over too, as it may have changed the model.
+        self.history.redo_stack.push(diff_list);
+        self.history.keep_removed_formulas(undone?);
         Ok(())
     }
 
@@ -585,11 +590,15 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn redo(&mut self) -> Result<(), String> {
-        if let Some(diff_list) = self.history.redo() {
-            self.apply_diff_list(&diff_list)?;
-            self.queue_diff_list(DiffType::Redo, &diff_list);
+        let Some(diff_list) = self.history.redo_stack.pop() else {
+            return Ok(());
         };
-        Ok(())
+        let redone = self.apply_diff_list(&diff_list);
+        if redone.is_ok() {
+            self.queue_diff_list(DiffType::Redo, &diff_list);
+        }
+        self.history.undo_stack.push(diff_list);
+        redone
     }
 
     /// The indices of the sheets whose rows or columns the next [UserModel::undo] inserts

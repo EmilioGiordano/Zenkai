@@ -733,16 +733,6 @@ impl History {
         self.redo_stack = vec![];
     }
 
-    pub fn undo(&mut self) -> Option<Vec<Diff>> {
-        match self.undo_stack.pop() {
-            Some(diff_list) => {
-                self.redo_stack.push(diff_list.clone());
-                Some(diff_list)
-            }
-            None => None,
-        }
-    }
-
     /// Keeps in the step just undone the formulas of the sheets that undoing it removed.
     pub(crate) fn keep_removed_formulas(&mut self, removed: RemovedFormulas) {
         let Some(step) = self.redo_stack.last_mut() else {
@@ -754,16 +744,6 @@ impl History {
             {
                 *formulas = kept;
             }
-        }
-    }
-
-    pub fn redo(&mut self) -> Option<Vec<Diff>> {
-        match self.redo_stack.pop() {
-            Some(diff_list) => {
-                self.undo_stack.push(diff_list.clone());
-                Some(diff_list)
-            }
-            None => None,
         }
     }
 }
