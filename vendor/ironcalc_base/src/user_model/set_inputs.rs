@@ -7,7 +7,7 @@ use crate::{
         types::{Area, CellReferenceRC},
         utils::{is_valid_column_number, is_valid_row},
     },
-    model::{KnownFormulas, UnitsStyles},
+    model::{KnownFormulas, StoredFormula, UnitsStyles},
     types::{ArrayKind, Cell},
     user_model::history::{CellStyleChange, Diff, EnteredCells},
     UserModel,
@@ -286,8 +286,12 @@ impl UserModel<'_> {
                 .model
                 .set_user_input_knowing(sheet, row, column, value.to_string(), known);
         }
+        let formula = StoredFormula {
+            index,
+            is_dynamic: false,
+        };
         self.model
-            .set_user_formula_index(sheet, row, column, index, &mut batch.units)
+            .set_user_formula_index(sheet, row, column, formula, &mut batch.units)
     }
 
     // By its index: a style given by value would come back from redo without its named style.

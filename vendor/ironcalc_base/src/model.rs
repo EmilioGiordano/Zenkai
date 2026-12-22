@@ -291,6 +291,13 @@ pub struct CellIndex {
 /// given once stays the answer.
 pub(crate) type UnitsStyles = HashMap<(i32, String), i32>;
 
+/// A shared formula of a sheet, and whether a cell holding it is a dynamic array.
+#[derive(Clone, Copy)]
+pub(crate) struct StoredFormula {
+    pub(crate) index: i32,
+    pub(crate) is_dynamic: bool,
+}
+
 /// Where a sheet has each of its shared formulas, for a caller storing many in it, which
 /// keeps one while nothing else changes the shared formulas. `last` is the one stored last
 /// and `by_text`, all of them by their text, is built when a formula is another one.
@@ -2838,13 +2845,14 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    // `set_user_input` for a scalar formula that is already stored, so no text is parsed.
+    // `set_user_input` for a formula that gives one value and is already stored, so no text is
+    // parsed.
     pub(crate) fn set_user_formula_index(
         &mut self,
         sheet: u32,
         row: i32,
         column: i32,
-        formula_index: i32,
+        formula: StoredFormula,
         styles: &mut UnitsStyles,
     ) -> Result<(), String> {
         self.prepare_cell_for_user_input(sheet, row, column)?;
@@ -2855,13 +2863,14 @@ impl<'a> Model<'a> {
                 .styles
                 .get_style_without_quote_prefix(style_index)?;
         }
-        self.workbook.worksheet_mut(sheet)?.set_cell_with_formula(
-            row,
-            column,
-            formula_index,
-            style_index,
-        )?;
-        self.apply_formula_units(sheet, row, column, formula_index, style_index, styles)
+        let StoredFormula { index, is_dynamic } = formula;
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        if is_dynamic {
+            worksheet.set_cell_with_dynamic_formula(row, column, index, style_index, 1, 1)?;
+        } else {
+            worksheet.set_cell_with_formula(row, column, index, style_index)?;
+        }
+        self.apply_formula_units(sheet, row, column, index, style_index, styles)
     }
 
     /// Sets an array formula in an area (CSE formula)
