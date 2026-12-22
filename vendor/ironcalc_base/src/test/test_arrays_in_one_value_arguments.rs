@@ -99,7 +99,6 @@ fn references_with_several_positions_work_where_excel_reads_one_area_each() {
     check(&[
         ("INDIRECT(\"A\"&ROW(1:3))", "#VALUE!"),
         ("OFFSET(B1,ROW(1:3)-1,0)", "#VALUE!"),
-        ("SUM(OFFSET(B1,ROW(1:3)-1,0))", "#VALUE!"),
         (
             "SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))",
             "{1;1;1;1;1;1;1;1;1}",
@@ -115,6 +114,21 @@ fn references_with_several_positions_work_where_excel_reads_one_area_each() {
         ("N(OFFSET(B1,ROW(1:3)-1,0))", "{10;20;30}"),
         ("T(OFFSET(C1,ROW(1:3)-1,0))", "{\"x\";\"y\";\"x\"}"),
         ("SUMIF(OFFSET(B1,ROW(1:3)-1,0),\">10\")", "{0;20;30}"),
+    ]);
+}
+
+// Excel gives 40 and 90 for the first two: SUM and MAX read the cells of all the areas together.
+#[test]
+fn a_total_reads_the_cells_of_all_the_positions() {
+    check(&[
+        ("SUMPRODUCT(MAX(OFFSET(B1,ROW(B1:B3),0)))", "40"),
+        ("SUMPRODUCT(SUM(OFFSET(B1,ROW(B1:B3),0)))", "90"),
+        ("SUM(INDIRECT(\"B\"&ROW(1:3)),1)", "61"),
+        ("COUNT(OFFSET(B1,ROW(1:3),{0,1}))", "3"),
+        // Areas of several cells are not read, and give no wrong total.
+        ("SUM(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
+        ("SUM(OFFSET(B1,{1},0,2))", "50"),
+        ("SUM(OFFSET(B1,A2-1,0,2))", "50"),
     ]);
 }
 
@@ -272,6 +286,14 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
         (
             "SUM(IF(MOD(ROW(A1:A9),2)=0,B1:B9))",
             "SUM(IF(MOD(@ROW(A1:A9),2)=0,B1:B9))",
+        ),
+        (
+            "SUMPRODUCT(MAX(OFFSET(B1,ROW(B1:B3),0)))",
+            "SUMPRODUCT(MAX(OFFSET(B1,ROW(B1:B3),0)))",
+        ),
+        (
+            "SUMPRODUCT(SUM(INDIRECT(\"B\"&ROW(1:3))))",
+            "SUMPRODUCT(SUM(INDIRECT(\"B\"&ROW(1:3))))",
         ),
         (
             "SUMPRODUCT(SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))*(C1:C9=\"x\"))",
