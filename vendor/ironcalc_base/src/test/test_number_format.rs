@@ -2,6 +2,7 @@
 
 use crate::number_format::format_number;
 use crate::test::util::new_empty_model;
+use crate::types::Cell;
 use crate::UserModel;
 
 #[test]
@@ -45,4 +46,50 @@ fn test_leading_comma_text() {
 fn test_wrong_locale() {
     let formatted = format_number(2.3, "General", "ens");
     assert_eq!(formatted.text, "#ERROR!".to_string());
+}
+
+// The text of a cell read with its number format alone, against its whole style and place.
+#[test]
+fn a_cell_already_read_shows_what_its_place_and_whole_style_say() {
+    let mut model = new_empty_model();
+    let formats = [
+        "general",
+        "#,##0.00",
+        "0%",
+        "yyyy-mm-dd",
+        "@",
+        "[Red]-0.0;\"none\"",
+    ];
+    let inputs = [
+        "text", "'12", "1.005", "-0.5", "45000.25", "TRUE", "=1/0", "=\"a\"&1", "=1/3",
+    ];
+    for (row, input) in (1..).zip(inputs) {
+        for (column, format) in (1..).zip(formats) {
+            model
+                .set_user_input(0, row, column, input.to_string())
+                .unwrap();
+            let mut style = model.get_style_for_cell(0, row, column).unwrap();
+            style.num_fmt = format.to_string();
+            model.set_cell_style(0, row, column, &style).unwrap();
+        }
+    }
+    model.evaluate();
+    let sheet = &model.workbook.worksheets[0];
+    for row in 1..=inputs.len() as i32 {
+        for column in 1..=formats.len() as i32 {
+            let cell = sheet.cell(row, column).unwrap();
+            let format = model.get_style_for_cell(0, row, column).unwrap().num_fmt;
+            let expected =
+                cell.formatted_value(&model.workbook.shared_strings, model.language, |value| {
+                    format_number(value, &format, "en").text
+                });
+            assert_eq!(model.get_formatted_value_of(cell).unwrap(), expected);
+            assert_eq!(
+                model.get_formatted_cell_value(0, row, column).unwrap(),
+                expected
+            );
+        }
+    }
+    let unstyled = Cell::NumberCell { v: 1.0, s: 9999 };
+    assert!(model.get_formatted_value_of(&unstyled).is_err());
 }
