@@ -130,3 +130,13 @@ fn isodd_and_iseven_answer_for_every_element() {
         ("ISODD(A3)", "#VALUE!"),
     ]);
 }
+
+#[test]
+fn error_type_gives_the_number_of_every_error() {
+    check(&[
+        ("ERROR.TYPE(A5:A8)", "{#N/A;7;2;#N/A}"),
+        ("ERROR.TYPE({#VALUE!,1,#NUM!})", "{3,#N/A,6}"),
+        ("ERROR.TYPE(A7)", "2"),
+        ("ERROR.TYPE(B1)", "#N/A"),
+    ]);
+}

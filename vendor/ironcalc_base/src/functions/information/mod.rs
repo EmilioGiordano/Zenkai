@@ -23,6 +23,31 @@ fn get_system() -> String {
     "browser".to_string()
 }
 
+fn error_type(error: &Error) -> f64 {
+    match error {
+        Error::NULL => 1.0,
+        Error::DIV => 2.0,
+        Error::VALUE => 3.0,
+        Error::REF => 4.0,
+        Error::NAME => 5.0,
+        Error::NUM => 6.0,
+        Error::NA => 7.0,
+        Error::SPILL => 9.0,
+        Error::CALC => 14.0,
+        // IronCalc specific
+        Error::ERROR => 101.0,
+        Error::NIMPL => 102.0,
+        Error::CIRC => 104.0,
+        // Missing from Excel
+        // #GETTING_DATA => 8
+        // #CONNECT => 10
+        // #BLOCKED => 11
+        // #UNKNOWN => 12
+        // #FIELD => 13
+        // #EXTERNAL => 19
+    }
+}
+
 impl<'a> Model<'a> {
     // One answer per value: an error is a value here, never the result.
     fn is_kind(
@@ -163,37 +188,10 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::Error { error, .. } => {
-                match error {
-                    Error::NULL => CalcResult::Number(1.0),
-                    Error::DIV => CalcResult::Number(2.0),
-                    Error::VALUE => CalcResult::Number(3.0),
-                    Error::REF => CalcResult::Number(4.0),
-                    Error::NAME => CalcResult::Number(5.0),
-                    Error::NUM => CalcResult::Number(6.0),
-                    Error::NA => CalcResult::Number(7.0),
-                    Error::SPILL => CalcResult::Number(9.0),
-                    Error::CALC => CalcResult::Number(14.0),
-                    // IronCalc specific
-                    Error::ERROR => CalcResult::Number(101.0),
-                    Error::NIMPL => CalcResult::Number(102.0),
-                    Error::CIRC => CalcResult::Number(104.0),
-                    // Missing from Excel
-                    // #GETTING_DATA => 8
-                    // #CONNECT => 10
-                    // #BLOCKED => 11
-                    // #UNKNOWN => 12
-                    // #FIELD => 13
-                    // #EXTERNAL => 19
-                }
-            }
-            _ => CalcResult::Error {
-                error: Error::NA,
-                origin: cell,
-                message: "Not an error".to_string(),
-            },
-        }
+        self.lift(args, cell, |_, elements| match elements[0] {
+            ArrayNode::Error(error) => Ok(ArrayNode::Number(error_type(error))),
+            _ => Err(ElementError::new(Error::NA, "Not an error")),
+        })
     }
 
     // Excel believes for some reason that TYPE(A1:A7) is an array formula
