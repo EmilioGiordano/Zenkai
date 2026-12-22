@@ -80,9 +80,10 @@ enum Context {
     Vector,
     /// An array argument, see [`is_array_argument`]: everything is read whole.
     Array,
-    /// A part of an array argument that is computed on: SUM and the functions like it take a
-    /// reference again there, though `SUMPRODUCT(MAX((A1:A3=1)*B1:B3))` reads everything whole.
-    ArrayOperand,
+    /// A reference argument inside an array argument: what an operator computes on is read whole,
+    /// `SUMPRODUCT(MAX((A1:A3=1)*B1:B3))`, but a function takes one cell,
+    /// `SUMPRODUCT(MAX(ABS(@A1:A3)))`.
+    ArrayReference,
 }
 
 impl Context {
@@ -102,13 +103,11 @@ impl Context {
             _ if matches!(kind, Function::Iferror | Function::Ifna) => Context::Value,
             _ if matches!(kind, Function::If | Function::Choose) => match self {
                 _ if index == 0 => Context::Value,
-                Context::Array | Context::ArrayOperand => Context::Reference,
+                Context::Array => Context::ArrayReference,
                 context => context,
             },
-            (Context::Array, Some(Signature::Scalar)) => Context::ArrayOperand,
+            (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
-            (Context::ArrayOperand, _) if is_reference_argument(kind, index) => Context::Reference,
-            (Context::ArrayOperand, _) => Context::ArrayOperand,
             (_, Some(Signature::Scalar)) => Context::Value,
             _ if is_reference_argument(kind, index) => Context::Reference,
             _ => Context::Vector,
@@ -118,7 +117,7 @@ impl Context {
     fn of_operand(self) -> Self {
         match self {
             Context::Reference => Context::Value,
-            Context::Array => Context::ArrayOperand,
+            Context::ArrayReference => Context::Array,
             context => context,
         }
     }
@@ -310,7 +309,7 @@ fn remove_redundant(node: &mut Node, context: Context) {
             }
             // Meaningful operator: keep it, but still clean any nested ones.
             let kept = match context {
-                Context::Array | Context::ArrayOperand => context,
+                Context::Array | Context::ArrayReference => context,
                 _ => Context::Vector,
             };
             remove_redundant(child, kept);

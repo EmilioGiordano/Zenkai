@@ -518,3 +518,55 @@ fn a_position_in_the_range_if_picks_gives_one_value() {
         ),
     ]);
 }
+
+#[test]
+fn a_function_takes_one_cell_in_a_reference_argument_inside_an_array_argument() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(MIN(ABS(A1:A3)))",
+            "SUMPRODUCT(MIN(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(AVERAGE(ABS(A1:A3)))",
+            "SUMPRODUCT(AVERAGE(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(SUM(ABS(A1:A3)))",
+            "SUMPRODUCT(SUM(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(COUNT(ABS(A1:A3)))",
+            "SUMPRODUCT(COUNT(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(MAX((A1:A3>0)*B1:B3))",
+            "SUMPRODUCT(MAX((A1:A3>0)*B1:B3))",
+        ),
+        (
+            "SUMPRODUCT(LARGE((A1:A3>0)*B1:B3,1))",
+            "SUMPRODUCT(LARGE((A1:A3>0)*B1:B3,1))",
+        ),
+        ("SUMPRODUCT(1*AND(A1:A3>0))", "SUMPRODUCT(1*AND(A1:A3>0))"),
+        (
+            "SUMPRODUCT(1*ISNUMBER(MATCH(A1:A3,C1:C3,0)))",
+            "SUMPRODUCT(1*ISNUMBER(MATCH(A1:A3,C1:C3,0)))",
+        ),
+        (
+            "SUMPRODUCT(ROUND(A1:A3/2,0))",
+            "SUMPRODUCT(ROUND(A1:A3/2,0))",
+        ),
+        (
+            "SUMPRODUCT(TEXT(A1:A3,\"0\")*1)",
+            "SUMPRODUCT(TEXT(A1:A3,\"0\")*1)",
+        ),
+        (
+            "SUMPRODUCT(MONTH(B1:B3+46000))",
+            "SUMPRODUCT(MONTH(B1:B3+46000))",
+        ),
+        (
+            "MATCH(1,INDEX((A1:A3>0)*1,0),0)",
+            "MATCH(1,INDEX((A1:A3>0)*1,0),0)",
+        ),
+        ("LOOKUP(2,1/(A1:A3>0),B1:B3)", "LOOKUP(2,1/(A1:A3>0),B1:B3)"),
+    ]);
+}
