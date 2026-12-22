@@ -9,7 +9,6 @@ use crate::{
         types::CellReferenceIndex,
     },
     formatter::dates::from_excel_date,
-    functions::Function,
     model::Model,
 };
 
@@ -817,16 +816,7 @@ impl<'a> Model<'a> {
         }
         let mut values = Vec::new();
         for arg in &args[1..] {
-            let value = match arg.without_parentheses() {
-                Node::ReferenceKind { .. }
-                | Node::DefinedNameKind(_)
-                | Node::FunctionKind {
-                    kind: Function::Index,
-                    ..
-                } => self.evaluate_reference_operand(arg, cell),
-                _ => self.evaluate_node_in_context(arg, cell),
-            };
-            match value {
+            match self.evaluate_argument(arg, cell) {
                 CalcResult::Number(value) => values.push(value),
                 CalcResult::Range { left, right } => {
                     if left.sheet != right.sheet {

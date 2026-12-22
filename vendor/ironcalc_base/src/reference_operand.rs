@@ -1,11 +1,15 @@
 use crate::{
-    calc_result::CalcResult,
+    calc_result::{CalcResult, Range},
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     functions::Function,
+    implicit_intersection::implicit_intersection,
     model::{Model, ParsedDefinedName},
 };
 
-impl Model<'_> {
+/// How a function that gives one of its arguments reads the one it gives.
+pub(crate) type ReadArgument<'a> = fn(&mut Model<'a>, &Node, CellReferenceIndex) -> CalcResult;
+
+impl<'a> Model<'a> {
     // The reference an operand gives. `INDEX(...)` and a name of one cell give the cell itself,
     // which is not read, while `evaluate_node_with_reference` gives the value in it.
     pub(crate) fn evaluate_reference_operand(
@@ -28,6 +32,51 @@ impl Model<'_> {
                 }
             }
             node => self.evaluate_node_with_reference(node, cell),
+        }
+    }
+
+    // An argument as a function reads it that ignores the text or boolean of a cell but not one
+    // of its own: the reference where there is one, whichever function gives it.
+    pub(crate) fn evaluate_argument(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let node = node.without_parentheses();
+        match node {
+            Node::ReferenceKind { .. } | Node::DefinedNameKind(_) => {
+                self.evaluate_reference_operand(node, cell)
+            }
+            Node::FunctionKind { kind, args } => match kind {
+                Function::Index => self.index_reference(args, cell),
+                Function::If => self.if_reading(args, cell, Self::evaluate_argument),
+                Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
+                Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
+                Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
+                Function::Iferror => self.iferror_reading(args, cell, Self::evaluate_argument),
+                Function::Ifna => self.ifna_reading(args, cell, Self::evaluate_argument),
+                Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
+                _ => self.evaluate_node_in_context(node, cell),
+            },
+            Node::ImplicitIntersection { child, .. }
+                if matches!(
+                    child.without_parentheses(),
+                    Node::RangeKind { .. } | Node::DefinedNameKind(_)
+                ) =>
+            {
+                let cells = match self.evaluate_node_with_reference(child, cell) {
+                    CalcResult::Range { left, right } => Range { left, right },
+                    value => return value,
+                };
+                match implicit_intersection(&cell, &cells) {
+                    Some(reference) => CalcResult::Range {
+                        left: reference,
+                        right: reference,
+                    },
+                    None => self.evaluate_node_in_context(node, cell),
+                }
+            }
+            _ => self.evaluate_node_in_context(node, cell),
         }
     }
 

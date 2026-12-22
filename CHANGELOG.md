@@ -72,7 +72,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - ROW and COLUMN number every row or column of a range, as in Excel: `=SUM(LARGE(A1:A9,ROW(1:3)))` adds the three largest values instead of only the largest, also with `ROW(INDIRECT("1:3"))`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
-- NPV ignores the text or TRUE of a cell reached through INDEX or a name, as in Excel: `=NPV(0.1,INDEX(C1:C6,1),B1:B3)` no longer gives `#VALUE!` when C1 holds a text.
+- NPV ignores the text or TRUE of a cell reached through INDEX, XLOOKUP, a name or a function that picks one, such as IF or CHOOSE, as in Excel: `=NPV(0.1,INDEX(C1:C6,1),B1:B3)` no longer gives `#VALUE!` when C1 holds a text.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - More than 250 other functions work on whole ranges and lists instead of giving `#N/IMPL!`, as in Excel: `=SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds every other row. This covers MOD, ROUND, CHAR, PMT, RANK, ADDRESS and the text, date, loan and distribution functions. EDATE, WEEKNUM, DEC2BIN and the others of their family take a computed list and, as in Excel, give `#VALUE!` for a range.
   ([#719](https://github.com/EmilioGiordano/Zenkai/issues/719))
@@ -87,6 +87,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
 - A formula that reads a spilled range through another formula shows the new values at once when the spill appears or grows, instead of the old ones until the next full recalculation.
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- When a name that pointed at one cell is changed to a range, the formulas already using it take the cell of their own row or column, or give `#VALUE!` outside of them, as in Excel. The value stays the same when the file is opened again.
+  ([#730](https://github.com/EmilioGiordano/Zenkai/issues/730))
 
 ### Window and appearance
 

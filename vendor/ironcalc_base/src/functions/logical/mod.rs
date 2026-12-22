@@ -16,6 +16,7 @@ use crate::{
     },
     functions::lift::ElementError,
     model::Model,
+    reference_operand::ReadArgument,
 };
 
 const NO_MATCH: &str = "Did not find a match";
@@ -112,6 +113,15 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_if(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.if_reading(args, cell, Self::evaluate_node_in_context)
+    }
+
+    pub(crate) fn if_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if args.len() != 2 && args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
         }
@@ -134,9 +144,9 @@ impl<'a> Model<'a> {
                     Err(e) => return e,
                 };
                 return if b {
-                    self.evaluate_node_in_context(&args[1], cell)
+                    read(self, &args[1], cell)
                 } else if has_else {
-                    self.evaluate_node_in_context(&args[2], cell)
+                    read(self, &args[2], cell)
                 } else {
                     CalcResult::Boolean(false)
                 };
@@ -206,12 +216,30 @@ impl<'a> Model<'a> {
 
     pub(crate) fn fn_iferror(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // IFERROR replaces every kind of error with the fallback.
-        self.if_error_like(args, cell, |_| true)
+        self.iferror_reading(args, cell, Self::evaluate_node_in_context)
+    }
+
+    pub(crate) fn iferror_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
+        self.if_error_like(args, cell, |_| true, read)
     }
 
     pub(crate) fn fn_ifna(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // IFNA replaces only #N/A; every other error passes through.
-        self.if_error_like(args, cell, |error| error == &Error::NA)
+        self.ifna_reading(args, cell, Self::evaluate_node_in_context)
+    }
+
+    pub(crate) fn ifna_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
+        self.if_error_like(args, cell, |error| error == &Error::NA, read)
     }
 
     /// Shared implementation for IFERROR and IFNA.
@@ -227,14 +255,23 @@ impl<'a> Model<'a> {
         args: &[Node],
         cell: CellReferenceIndex,
         is_handled: impl Fn(&Error) -> bool,
+        read: ReadArgument<'a>,
     ) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = self.evaluate_node_in_context(&args[0], cell);
+        let value = read(self, &args[0], cell);
 
         // Normalize value to a 2-D array, or take the scalar early-return path.
         let value_array: Vec<Vec<ArrayNode>> = match value {
+            CalcResult::Range { left, right } if left == right => {
+                return match self.evaluate_cell(left) {
+                    CalcResult::Error { ref error, .. } if is_handled(error) => {
+                        read(self, &args[1], cell)
+                    }
+                    _ => value,
+                };
+            }
             CalcResult::Range { left, right } => match self.evaluate_range(left, right, cell) {
                 Ok(array) => array,
                 Err(error) => return error,
@@ -243,7 +280,7 @@ impl<'a> Model<'a> {
             CalcResult::Error { ref error, .. } if is_handled(error) => {
                 // Scalar handled error: evaluate the fallback branch directly.
                 // The branch result may itself be an array (it will spill).
-                return self.evaluate_node_in_context(&args[1], cell);
+                return read(self, &args[1], cell);
             }
             // A non-error scalar (or an error this function does not handle)
             // passes through unchanged.
@@ -298,6 +335,15 @@ impl<'a> Model<'a> {
 
     /// =IFS(condition1, value, [condition, value]*)
     pub(crate) fn fn_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_reading(args, cell, Self::evaluate_node_in_context)
+    }
+
+    pub(crate) fn ifs_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         let args_count = args.len();
         if args_count < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -318,7 +364,7 @@ impl<'a> Model<'a> {
                 return self.ifs_elements(args, cell, read);
             }
             match self.cast_to_bool(condition, cell) {
-                Ok(true) => return self.evaluate_node_in_context(&args[position + 1], cell),
+                Ok(true) => return read(self, &args[position + 1], cell),
                 Ok(false) => {}
                 Err(error) => return error,
             }
