@@ -60,6 +60,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - N and T of a range read its first cell, as in Excel, and TYPE of a computed list gives 64.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- COUNTIF, COUNTIFS, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS and MINIFS accept a list or a range of criteria and give one answer for each, as in Excel: `=SUM(COUNTIF(A1:A9,{"yes","no"}))` counts both instead of giving 0.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
