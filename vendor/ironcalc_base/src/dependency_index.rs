@@ -74,6 +74,33 @@ impl References {
         }
     }
 
+    // SUMIF reads from the first cell of its range to add as many as the criteria range has, so
+    // one cell is a range that widens as the others do. Where that cell is a position of INDEX
+    // only the evaluation tells what is read.
+    fn visit_sum_range(&mut self, node: &Node, cell: CellKey) {
+        let first = self.found.len();
+        self.visit(node, cell);
+        match node.without_parentheses() {
+            Node::ReferenceKind { .. } => {
+                for reference in &mut self.found[first..] {
+                    let (sheet, first_row, first_column, last_row, last_column) = bounds(reference);
+                    *reference = Reference::Range {
+                        sheet,
+                        first_row,
+                        first_column,
+                        last_row,
+                        last_column,
+                    };
+                }
+            }
+            Node::RangeKind { .. } => {}
+            _ => {
+                self.volatile = true;
+                self.reads_at_run_time = true;
+            }
+        }
+    }
+
     fn visit(&mut self, node: &Node, cell: CellKey) {
         let (_, row, column) = cell;
         let resolve = |absolute: bool, value: i32, origin: i32| {
@@ -137,7 +164,15 @@ impl References {
             }
             Node::FunctionKind { kind, args } => {
                 let first = self.found.len();
-                self.visit_all(args, cell);
+                match (kind, args.as_slice()) {
+                    (Function::Sumif | Function::Averageif, [criteria @ .., sum_range])
+                        if criteria.len() == 2 =>
+                    {
+                        self.visit_all(criteria, cell);
+                        self.visit_sum_range(sum_range, cell);
+                    }
+                    _ => self.visit_all(args, cell),
+                }
                 if reads_ranges_in_sum_range_shape(kind) {
                     widen_to_largest_shape(&mut self.found[first..]);
                 }
@@ -200,8 +235,8 @@ fn reads_at_run_time(kind: &Function) -> bool {
     )
 }
 
-// These walk the sum range and read every criteria range at the same offsets, so a
-// criteria range smaller than the sum range is read past its end.
+// These read the range to add and every criteria range at the same offsets, so the smaller of
+// them may be read past its end.
 fn reads_ranges_in_sum_range_shape(kind: &Function) -> bool {
     matches!(
         kind,

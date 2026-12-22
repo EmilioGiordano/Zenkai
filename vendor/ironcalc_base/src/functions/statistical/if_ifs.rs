@@ -350,7 +350,7 @@ impl<'a> Model<'a> {
             Ok(arguments) => arguments,
             Err(error) => return error,
         };
-        let areas = match self.ifs_areas(&sum_range, &ranges, cell) {
+        let areas = match self.ifs_areas(&sum_range, &ranges, sizes, cell) {
             Ok(areas) => areas,
             Err(error) => return error,
         };
@@ -418,13 +418,44 @@ impl<'a> Model<'a> {
         self.scan_ifs(&areas.sums, &areas.values, criteria, &fn_criteria, apply)
     }
 
-    // The sum area and the criteria areas, all in the shape of the sum range.
+    // SUMIF adds as many cells as its criteria range has, from the first of the range to add:
+    // `SUMIF(A1:A3,2,B1)` reads B1:B3, as in Excel.
+    fn in_shape_of(&mut self, sum_range: &Range, criteria_range: &Range) -> Range {
+        let left = sum_range.left;
+        let rows = criteria_range.right.row - criteria_range.left.row;
+        let columns = criteria_range.right.column - criteria_range.left.column;
+        let mut right = CellReferenceIndex {
+            sheet: left.sheet,
+            row: left.row.saturating_add(rows).min(LAST_ROW),
+            column: left.column.saturating_add(columns).min(LAST_COLUMN),
+        };
+        self.spill_reads.record(left, right);
+        if right.row == LAST_ROW {
+            // Nothing to add past the used area.
+            if let Ok(worksheet) = self.workbook.worksheet(left.sheet) {
+                right.row = worksheet.dimension().max_row.max(left.row);
+            }
+        }
+        Range { left, right }
+    }
+
+    // The sum area and the criteria areas, all in the shape of the range to add.
     fn ifs_areas(
         &mut self,
         sum_range: &Range,
         ranges: &[Range],
+        sizes: Sizes,
         cell: CellReferenceIndex,
     ) -> Result<IfsAreas, CalcResult> {
+        let same_shape = same_shape(std::iter::once(sum_range).chain(ranges));
+        let resized;
+        let sum_range = match ranges.first() {
+            Some(criteria_range) if sizes == Sizes::Any && !same_shape => {
+                resized = self.in_shape_of(sum_range, criteria_range);
+                &resized
+            }
+            _ => sum_range,
+        };
         let left_row = sum_range.left.row;
         let left_column = sum_range.left.column;
         let mut right_row = sum_range.right.row;
@@ -473,7 +504,7 @@ impl<'a> Model<'a> {
         Ok(IfsAreas {
             sums,
             values,
-            same_shape: same_shape(std::iter::once(sum_range).chain(ranges)),
+            same_shape,
         })
     }
 
