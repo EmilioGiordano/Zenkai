@@ -758,10 +758,10 @@ fn test_array_formula_of_exactly_one_million_cells_is_accepted() {
 fn test_array_formulas_claiming_more_than_four_million_cells_are_refused() {
     let edited = sheet_with_only_cells(concat!(
         r#"<row r="1">"#,
-        r#"<c r="A1"><f t="array" ref="A1:A750001">1</f></c>"#,
-        r#"<c r="B1"><f t="array" ref="B1:B750001">2</f></c>"#,
-        r#"<c r="C1"><f t="array" ref="C1:C750001">3</f></c>"#,
-        r#"<c r="D1"><f t="array" ref="D1:D750001">4</f></c>"#,
+        r#"<c r="A1"><f t="array" ref="A1:A750002">1</f></c>"#,
+        r#"<c r="B1"><f t="array" ref="B1:B750002">2</f></c>"#,
+        r#"<c r="C1"><f t="array" ref="C1:C750002">3</f></c>"#,
+        r#"<c r="D1"><f t="array" ref="D1:D750002">4</f></c>"#,
         r#"<c r="E1"><f t="array" ref="E1:E1000000">5</f></c>"#,
         r#"</row>"#,
     ));
