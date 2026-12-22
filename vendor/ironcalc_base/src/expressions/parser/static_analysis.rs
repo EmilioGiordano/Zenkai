@@ -480,11 +480,27 @@ fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
 }
 
+fn is_name_of_one_cell(node: &Node) -> bool {
+    let Node::DefinedNameKind((_, _, formula)) = node.without_parentheses() else {
+        return false;
+    };
+    let (sheet, cell) = formula.rsplit_once('!').unwrap_or(("", formula));
+    let is_one_sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(quoted) => !quoted.contains('\''),
+        None => sheet
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.'),
+    };
+    is_one_sheet && parse_reference_a1(cell).is_some()
+}
+
 /// SUMIF, COUNTIFS and the functions like them spill according to the shape of their criteria;
 /// the ranges they read are consumed, not broadcast.
 fn criteria_static_result<'n>(criteria: impl Iterator<Item = &'n Node>) -> StaticResult {
     let (mut rows, mut columns) = (0, 0);
-    for criterion in criteria {
+    // A formula that may spill drops every value the criteria functions keep, so a name of one
+    // cell, a usual criterion, must not count as one.
+    for criterion in criteria.filter(|criterion| !is_name_of_one_cell(criterion)) {
         match run_static_analysis_on_node(criterion) {
             StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
                 rows = rows.max(a);

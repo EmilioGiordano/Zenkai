@@ -149,3 +149,27 @@ fn maxifs_and_minifs_answer_once_per_criterion() {
         ("MAXIFS(F1:F4,E1:E4,2)", "30"),
     ]);
 }
+
+#[test]
+fn a_name_of_one_cell_is_one_criterion() {
+    let mut model = model();
+    model.add_sheet("Q 1").unwrap();
+    for (name, formula) in [
+        ("One", "Sheet1!$E$2"),
+        ("Quoted", "'Q 1'!$A$1"),
+        ("Many", "Sheet1!$E$1:$E$2"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    model._set("H1", "=COUNTIF(E1:E4,One)");
+    model._set("H2", "=SUMIFS(F1:F4,E1:E4,Quoted)");
+    model._set("I1", "=COUNTIF(E1:E4,Many)");
+    model.evaluate();
+    assert_eq!(model._get_text("H1"), "2");
+    assert_eq!(model._get_text("H2"), "0");
+    assert_eq!(model._get_text("I1"), "1");
+    assert_eq!(model._get_text("I2"), "2");
+    assert!(model._get_cell("H1").dynamic_range().is_none());
+    assert!(model._get_cell("H2").dynamic_range().is_none());
+    assert!(model._get_cell("I1").dynamic_range().is_some());
+}
