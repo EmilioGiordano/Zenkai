@@ -1,11 +1,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
 use super::matcher::Rewrite;
 use super::scan::{self, Cancelled};
 use super::{Found, LookIn, Matcher, Matches, Scope, Search};
+use crate::error::EngineError;
+use crate::workbook::{Engine, Workbook};
 
 // Replace All refuses more cells than this whole rather than cutting the replace short.
 pub const MAX_REPLACE_CELLS: usize = 100_000;
@@ -178,11 +179,11 @@ pub fn replace_one(
 mod tests {
     use std::sync::atomic::AtomicBool;
 
-    use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{CellPos, SheetId};
 
     use super::{MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
     use crate::find::{Case, Extent, Found, LookIn, Matcher, Scope, Search, SearchOrder};
+    use crate::workbook::{Engine, Workbook};
 
     const SHEET: SheetId = SheetId(0);
 
