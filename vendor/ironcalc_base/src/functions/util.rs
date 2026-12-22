@@ -270,22 +270,13 @@ fn text_matcher(target: String) -> Box<dyn Fn(&CalcResult) -> bool> {
     })
 }
 
-/// The bits two finite numbers share exactly when `same_number` holds them equal.
-fn number_key(value: f64) -> Option<u64> {
-    // Every integer below 1e15 has 15 digits or fewer, so most keys need no rounding.
-    let rounded = if value.trunc() == value && value.abs() < 1e15 {
-        value
-    } else if value.is_finite() {
-        to_excel_precision(value, 15)
-    } else {
-        return None;
-    };
-    let without_sign_of_zero = if rounded == 0.0 { 0.0 } else { rounded };
-    Some(without_sign_of_zero.to_bits())
+/// The bits of a number, the same for 0 and -0.
+fn number_bits(value: f64) -> u64 {
+    if value == 0.0 { 0.0 } else { value }.to_bits()
 }
 
-/// What an exact lookup (MATCH, VLOOKUP, HLOOKUP, XLOOKUP and XMATCH) compares: a number
-/// rounded to 15 significant digits, a text in lowercase, a boolean as it is. Two values with
+/// What an exact lookup (MATCH, VLOOKUP, HLOOKUP, XLOOKUP and XMATCH) compares: a number as
+/// it is, unlike `same_number`, a text in lowercase, a boolean as it is. Two values with
 /// keys are equal exactly when their keys are, so a number never equals a text or a boolean.
 #[derive(PartialEq, Eq, Hash, Debug)]
 pub(crate) enum LookupKey {
@@ -297,7 +288,9 @@ pub(crate) enum LookupKey {
 impl LookupKey {
     /// `None` for an infinite number, which only a file can hold and which equals nothing.
     pub(crate) fn number(value: f64) -> Option<LookupKey> {
-        number_key(value).map(LookupKey::Number)
+        value
+            .is_finite()
+            .then(|| LookupKey::Number(number_bits(value)))
     }
 
     pub(crate) fn text(value: &str) -> LookupKey {
@@ -320,13 +313,10 @@ impl LookupKey {
 pub(crate) fn exact_matcher(lookup_value: &CalcResult) -> Box<dyn Fn(&CalcResult) -> bool> {
     match lookup_value {
         CalcResult::String(text) => text_matcher(text.to_lowercase()),
-        CalcResult::Number(number) => match LookupKey::number(*number) {
-            Some(key) => Box::new(move |x| match x {
-                CalcResult::Number(other) => LookupKey::number(*other).as_ref() == Some(&key),
-                _ => false,
-            }),
-            None => Box::new(|_| false),
-        },
+        CalcResult::Number(number) if number.is_finite() => {
+            let number = *number;
+            Box::new(move |x| matches!(x, CalcResult::Number(other) if *other == number))
+        }
         CalcResult::Boolean(boolean) => {
             let boolean = *boolean;
             Box::new(move |x| matches!(x, CalcResult::Boolean(other) if *other == boolean))
@@ -620,8 +610,17 @@ pub(crate) enum MatchKey {
 }
 
 impl MatchKey {
+    // The key two finite numbers share exactly when `same_number` holds them equal.
     fn number(value: f64) -> Option<MatchKey> {
-        number_key(value).map(MatchKey::Number)
+        // Every integer below 1e15 has 15 digits or fewer, so most keys need no rounding.
+        let rounded = if value.trunc() == value && value.abs() < 1e15 {
+            value
+        } else if value.is_finite() {
+            to_excel_precision(value, 15)
+        } else {
+            return None;
+        };
+        Some(MatchKey::Number(number_bits(rounded)))
     }
 }
 
