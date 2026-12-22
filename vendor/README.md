@@ -1513,6 +1513,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   CHOOSE, IFERROR and IFNA even inside SUMPRODUCT, and the whole range they give; one lookup value in
   VLOOKUP, one position in INDEX and one criterion in SUMIF; one cell in
   `SUMPRODUCT(MIN(ABS(A1:A3)))` though `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
+  A name of a range is read as the range, anchored or not, and `A1#` as one too, so the parser reads
+  back `@A1#` (`src/expressions/parser/mod.rs`). N and T take a range without an `@` and read its
+  first cell (`src/functions/information/mod.rs`).
   Tests, with the answers of Excel: those that use `check_shown_by_excel` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - CELL takes its second argument as a reference, so `CELL("address",C1:C3)` is read back without an

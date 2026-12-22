@@ -14,7 +14,7 @@ static RANGE_REFERENCE_REGEX: OnceLock<Regex> = OnceLock::new();
 #[allow(clippy::expect_used)]
 fn get_re() -> &'static Regex {
     RANGE_REFERENCE_REGEX
-        .get_or_init(|| Regex::new(r":[A-Z]*[0-9]*$").expect("Regex is known to be valid"))
+        .get_or_init(|| Regex::new(r":\$?[A-Z]*\$?[0-9]*$").expect("Regex is known to be valid"))
 }
 
 fn is_range_reference(s: &str) -> bool {
@@ -116,10 +116,10 @@ impl Context {
         match (self, signatures.get(index)) {
             _ if is_array_argument(kind, index) => Context::Array,
             // Deliberate Excel quirk: these take one cell of a range to decide even inside
-            // SUMPRODUCT, and what they give is a reference there.
+            // SUMPRODUCT, and give what they would outside of it.
             _ if gives_an_argument(kind) => match self {
                 _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
-                Context::Array => Context::ArrayReference,
+                Context::Array | Context::ArrayReference => Context::Reference,
                 context => context,
             },
             // Another one: `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`. MATCH takes all there.
@@ -131,6 +131,7 @@ impl Context {
             (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
             (_, Some(Signature::Scalar)) => Context::Value,
+            (_, Some(Signature::WholeRange)) => Context::Reference,
             _ if is_reference_argument(kind, index) => Context::Reference,
             _ => Context::Vector,
         }
@@ -180,8 +181,16 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             intersect(child, context.of_kept_intersection(), names)
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
-        Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            intersect(child, context, names)
+        Node::ParenthesesKind { child } => intersect(child, context, names),
+        Node::SpillRangeOperator { child } => {
+            if context != Context::Value {
+                return intersect(child, context, names);
+            }
+            *node = Node::ImplicitIntersection {
+                automatic: true,
+                child: Box::new(node.clone()),
+            };
+            true
         }
         Node::RangeKind {
             row1,
@@ -539,6 +548,15 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
     StaticResult::Array(n, m)
 }
 
+// N and T read the first cell of a range, and every element of an array.
+fn one_value_or_elements(args: &[Node]) -> StaticResult {
+    match args.first().map(run_static_analysis_on_node) {
+        Some(StaticResult::Array(rows, columns)) => StaticResult::Array(rows, columns),
+        Some(StaticResult::Unknown) => StaticResult::Unknown,
+        _ => StaticResult::Scalar,
+    }
+}
+
 // We only care if the function can return a range or not
 fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
@@ -783,6 +801,9 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
 enum Signature {
     Scalar,
     Vector,
+    // Takes a range without an intersection, for N and T to read its first cell, and an array as
+    // a scalar argument does.
+    WholeRange,
     Error,
 }
 
@@ -801,6 +822,14 @@ fn args_signature_scalars(
 ) -> Vec<Signature> {
     if arg_count >= required_count && arg_count <= required_count + optional_count {
         vec![Signature::Scalar; arg_count]
+    } else {
+        vec![Signature::Error; arg_count]
+    }
+}
+
+fn args_signature_whole_range(arg_count: usize) -> Vec<Signature> {
+    if arg_count == 1 {
+        vec![Signature::WholeRange]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1510,7 +1539,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Regexextract => args_signature_scalars(arg_count, 2, 1),
         Function::Regexreplace => args_signature_scalars(arg_count, 3, 0),
         Function::Regextest => args_signature_scalars(arg_count, 2, 0),
-        Function::T => args_signature_scalars(arg_count, 1, 0),
+        Function::T => args_signature_whole_range(arg_count),
         Function::Text => args_signature_scalars(arg_count, 2, 0),
         Function::Textafter => args_signature_textafter(arg_count),
         Function::Textbefore => args_signature_textafter(arg_count),
@@ -1750,7 +1779,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::N => args_signature_scalars(arg_count, 1, 0),
+        Function::N => args_signature_whole_range(arg_count),
         Function::Sheets => args_signature_row(arg_count),
         Function::Cell => args_signature_cell(arg_count),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
@@ -2386,7 +2415,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Seriessum => StaticResult::Scalar,
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
-        Function::N => scalar_arguments(args),
+        Function::N => one_value_or_elements(args),
         Function::Sheets => StaticResult::Scalar,
         // CELL reads only the first cell of a reference, so it gives a single value.
         Function::Cell => StaticResult::Scalar,
