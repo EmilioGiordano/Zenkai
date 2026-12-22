@@ -32,11 +32,7 @@ const TOTALS: &[(&str, &str, &str)] = &[
 // Each spills down from its first cell.
 const SPILLS: &[(&str, &str, [&str; 3])] = &[
     ("D", "=CHAR(A1:A3+64)", ["A", "B", "C"]),
-    (
-        "E",
-        "=EDATE(45000,ROW(1:3)-1)*1",
-        ["45000", "45031", "45061"],
-    ),
+    ("E", "=DEC2BIN(ROW(1:3))", ["1", "10", "11"]),
     ("F", "=INDEX(B1:B6,ROW(1:3))", ["10", "20", "30"]),
     (
         "G",
