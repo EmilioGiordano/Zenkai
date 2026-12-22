@@ -662,24 +662,12 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Deletes a sheet by index, with the names local to it. Fails if:
+    /// Deletes a sheet by index, with the names local to it, and turns the references to it
+    /// into `#REF!`. Fails if:
     ///   * The sheet does not exists
     ///   * It is the last sheet
     pub fn delete_sheet(&mut self, sheet_index: u32) -> Result<(), String> {
-        let worksheets = &self.workbook.worksheets;
-        let sheet_count = worksheets.len() as u32;
-        if sheet_count == 1 {
-            return Err("Cannot delete only sheet".to_string());
-        };
-        if sheet_index >= sheet_count {
-            return Err("Sheet index too large".to_string());
-        };
-        let deleted = self.workbook.worksheets.remove(sheet_index as usize);
-        self.workbook
-            .defined_names
-            .retain(|name| name.sheet_id != Some(deleted.sheet_id));
-        self.reset_parsed_structures();
-        Ok(())
+        self.delete_sheet_and_references(sheet_index).map(|_| ())
     }
 
     /// Moves the worksheet at `sheet_index` to `new_index`, shifting the other

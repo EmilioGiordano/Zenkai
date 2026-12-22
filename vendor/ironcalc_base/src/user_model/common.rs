@@ -1028,13 +1028,7 @@ impl<'a> UserModel<'a> {
             },
             None,
         );
-        let mut diff_list: DiffList = restored.into_iter().collect();
-        diff_list.push(Diff::DeleteSheet {
-            sheet,
-            old_data: Box::new(worksheet.clone()),
-            names: self.model.names_of_sheet(worksheet.sheet_id),
-        });
-        self.push_diff_list(diff_list);
+        let names = self.model.names_of_sheet(worksheet.sheet_id);
 
         let sheet_count = self.model.workbook.worksheets.len() as u32;
         // If we are deleting the last sheet we need to change the selected sheet
@@ -1044,7 +1038,15 @@ impl<'a> UserModel<'a> {
             };
         }
 
-        self.model.delete_sheet(sheet)?;
+        let (deleted, losses) = self.model.delete_sheet_and_references(sheet)?;
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteSheet {
+            sheet,
+            old_data: Box::new(deleted),
+            names,
+            losses: Box::new(losses),
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
