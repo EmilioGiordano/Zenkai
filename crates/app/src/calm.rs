@@ -53,8 +53,6 @@ pub(crate) struct Calm {
     pub primary_fg: Hsla,
     pub danger_text: Hsla,
     pub danger_halo: Hsla,
-    pub title_field_border: Hsla,
-    pub title_field_hover: Hsla,
     pub title_field_text: Hsla,
     dark: bool,
     light_shadow: bool,
@@ -154,13 +152,8 @@ impl Calm {
                 LINE_CONTRAST.max(ratio(control_border, surface) + HOVER_BORDER_STEP)
             })
         };
-        // The command field is filled with the sheet background and sits on the title bar.
-        let title_surfaces = [theme.background, theme.title_bar];
-        let title_field_border =
-            readable_on_all(control_border, &title_surfaces, ink, |_| LINE_CONTRAST);
-        let title_field_hover = readable_on_all(border_hover, &title_surfaces, ink, |surface| {
-            LINE_CONTRAST.max(ratio(title_field_border, surface) + HOVER_BORDER_STEP)
-        });
+        // The command field is filled with the sheet background. Its icon and label tell what it
+        // is, so its line may be fainter than that of a form control.
         let title_field_text =
             readable(theme.muted_foreground, theme.background, ink, TEXT_CONTRAST);
         let secondary_active = if high_contrast {
@@ -221,8 +214,6 @@ impl Calm {
             primary_fg,
             danger_text,
             danger_halo: danger_text.opacity(if dark { 0.20 } else { 0.14 }),
-            title_field_border,
-            title_field_hover,
             title_field_text,
             dark,
             light_shadow: !dark && !high_contrast,
@@ -946,9 +937,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_command_field_reads_on_the_sheet_colour_and_on_the_title_bar_in_every_theme(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_label_and_the_ring_of_the_command_field_read_in_every_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
@@ -959,13 +948,6 @@ mod tests {
                 let text = ratio(quantised(calm.title_field_text), sheet);
                 assert!(text >= 4.5 - EPSILON, "{choice:?} label {text:.2}");
                 for surface in [sheet, bar] {
-                    let line = ratio(quantised(calm.title_field_border), surface);
-                    assert!(line >= 3.0 - EPSILON, "{choice:?} border {line:.2}");
-                    let hover = ratio(quantised(calm.title_field_hover), surface);
-                    assert!(
-                        calm.high_contrast || hover > line,
-                        "{choice:?} hover {hover:.2} border {line:.2}"
-                    );
                     let ring = ratio(quantised(calm.focus_border), surface);
                     assert!(ring >= 3.0 - EPSILON, "{choice:?} ring {ring:.2}");
                 }
