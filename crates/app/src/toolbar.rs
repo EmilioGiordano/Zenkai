@@ -746,17 +746,6 @@ pub fn render(
             )
             .into_any_element(),
         ),
-        Control::button(
-            "theme",
-            tool(
-                cx,
-                "theme",
-                IconName::SunMoon,
-                t!("toolbar.theme"),
-                ToggleTheme,
-            )
-            .into_any_element(),
-        ),
     ];
     let slots: Vec<(Slot, bool)> = items
         .iter()
