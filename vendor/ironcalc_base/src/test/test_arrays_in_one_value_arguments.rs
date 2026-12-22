@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::arithmetic::MAX_TEXT_WALKED;
 use crate::calc_result::CalcResult;
 use crate::expressions::parser::static_analysis::add_implicit_intersection;
 use crate::expressions::parser::stringify::to_english_string;
 use crate::expressions::types::CellReferenceRC;
+use crate::functions::one_value::MAX_CELLS_READ;
 use crate::model::Model;
 use crate::test::util::new_empty_model;
 
@@ -292,4 +294,39 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
         add_implicit_intersection(&mut node, true);
         assert_eq!(to_english_string(&node, &context), expected);
     }
+}
+
+// The text is walked again for every element, so what it adds up to is bounded.
+#[test]
+fn a_long_text_read_for_every_element_stops_at_a_limit() {
+    let length = 32_000;
+    let mut model = new_empty_model();
+    model._set("A1", &format!("=REPT(\"x\",{length})"));
+    model._set(
+        "B1",
+        &format!(
+            "=SUM(FIND(\"x\",A1,SEQUENCE({},1,1,0)))",
+            MAX_TEXT_WALKED / length + 1
+        ),
+    );
+    model._set("C1", "=SUM(FIND(\"x\",A1,SEQUENCE(100,1,1,0)))");
+    model.evaluate();
+    assert_eq!(model._get_text("B1"), "#VALUE!");
+    assert_eq!(model._get_text("C1"), "100");
+}
+
+// RANK reads its whole range, and SUBTOTAL a whole area, for every element.
+#[test]
+fn the_cells_read_for_every_element_stop_at_a_limit() {
+    let cells_in_range = 1_024 * 1_024;
+    let elements = MAX_CELLS_READ / cells_in_range + 1;
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        &format!("=SUM(RANK(SEQUENCE({elements},1,1,0),B1:AMK1024))"),
+    );
+    model._set("A2", "=SUBTOTAL(9,OFFSET(Z1:XFD1048576,0,{0;0}))");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "#VALUE!");
+    assert_eq!(model._get_text("A2"), "#VALUE!");
 }
