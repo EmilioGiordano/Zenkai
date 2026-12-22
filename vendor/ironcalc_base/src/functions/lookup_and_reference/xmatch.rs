@@ -159,7 +159,7 @@ impl<'a> Model<'a> {
         let mut values = vec![lookup_value];
         for (position, default) in [(2, 0.0), (3, 1.0)] {
             let mode = match args.get(position) {
-                Some(node) => self.evaluate_node_in_context(node, cell),
+                Some(node) => self.evaluate_lookup_value(node, cell),
                 None => CalcResult::Number(default),
             };
             if mode.is_error() {

@@ -287,7 +287,7 @@ impl<'a> Model<'a> {
         }
     }
 
-    // What a lookup function looks for: one value, or a range or an array of them.
+    // What a lookup function looks for, or how: one value, or a range or an array of them.
     pub(crate) fn evaluate_lookup_value(
         &mut self,
         node: &Node,
@@ -452,7 +452,7 @@ impl<'a> Model<'a> {
             return target;
         }
         let match_type = match args.get(2) {
-            Some(node) => self.evaluate_node_in_context(node, cell),
+            Some(node) => self.evaluate_lookup_value(node, cell),
             None => CalcResult::Number(1.0),
         };
         if match_type.is_error() {
@@ -570,7 +570,7 @@ impl<'a> Model<'a> {
         if lookup_value.is_error() {
             return lookup_value;
         }
-        let mut index = self.evaluate_node_in_context(&args[2], cell);
+        let mut index = self.evaluate_lookup_value(&args[2], cell);
         if lookup_value.is_range_or_array() {
             // Deliberate: with several values to look for, Excel reads only the first index of
             // an array, so VLOOKUP({1;4},A1:B4,{1,2},FALSE) gives one column.

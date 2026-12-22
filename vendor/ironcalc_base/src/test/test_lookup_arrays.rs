@@ -123,3 +123,13 @@ fn a_typed_xlookup_spills_only_over_arrays() {
     assert!(model._get_cell("D1").dynamic_range().is_some());
     assert!(model._get_cell("E1").dynamic_range().is_none());
 }
+
+// INDEX gives a reference to its cell: it counts as one value, so the whole row comes back.
+#[test]
+fn a_mode_read_from_one_cell_is_one_lookup() {
+    check(&[
+        ("XLOOKUP(4,E1:E4,E1:F4,,INDEX(E1:F4,1,1))", "{4,30}"),
+        ("VLOOKUP(4,E1:F4,INDEX(E1:F4,2,1),FALSE)", "30"),
+        ("XMATCH(3,E1:E4,INDEX(E1:F4,1,1))", "3"),
+    ]);
+}
