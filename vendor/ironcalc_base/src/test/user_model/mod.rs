@@ -11,6 +11,7 @@ mod test_clear_areas;
 mod test_clear_cells;
 mod test_column_style;
 mod test_conditional_formatting;
+mod test_cut_array_formulas;
 mod test_cut_formulas;
 mod test_cut_n_paste;
 mod test_default_sizes;
