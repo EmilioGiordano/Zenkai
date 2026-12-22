@@ -605,6 +605,9 @@ mod tests {
             .collect();
         let mut book = Workbook::new_empty().unwrap();
         book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        let marked = CellPos::parse_a1("A1").unwrap();
+        book.set_input(SHEET, marked, "'10").unwrap();
+        book.ignore_number_text(SHEET, &[marked], true).unwrap();
         let second = book.add_sheet().unwrap();
         book.set_input(second, CellPos::default(), "=2+1").unwrap();
         book.set_input(second, CellPos::parse_a1("B1").unwrap(), "undone")
@@ -621,18 +624,19 @@ mod tests {
             let after = [contents(&book, SHEET), contents(&book, second)];
             assert!(after == before, "cancelled after {cancels} questions");
             assert_eq!(book.undo_depth(), depth);
+            assert!(book.number_text_ignored(SHEET, marked));
+            book.redo().unwrap();
+            assert_eq!(input(&book, second, "B1"), "undone");
+            book.undo().unwrap();
             cancels += 1;
-            if cancels == 1 {
-                book.redo().unwrap();
-                assert_eq!(input(&book, second, "B1"), "undone");
-                book.undo().unwrap();
-            }
         }
         // Between the two sheets, twice in the cells of the first, and around the evaluation.
         assert!(cancels >= 6, "{cancels}");
         assert_eq!(book.undo_depth(), depth + 1);
         assert_eq!(input(&book, second, "A1"), "=2+2/3");
+        assert!(!book.number_text_ignored(SHEET, marked));
         book.undo().unwrap();
+        assert!(book.number_text_ignored(SHEET, marked));
         assert!([contents(&book, SHEET), contents(&book, second)] == before);
     }
 
