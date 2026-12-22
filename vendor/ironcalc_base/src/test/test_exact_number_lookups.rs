@@ -69,7 +69,7 @@ fn position(found: Option<usize>) -> String {
 fn every_lookup_compares_the_exact_number() {
     const COUNT: usize = 12;
     let mut state = 0x2545_F491_4F6C_DD1D;
-    for base in [1e-300, 1e-20, 0.3, 9.99999999999999, 1234567890.12345, 1e15] {
+    for base in [1e-300_f64, 1e-20, 0.3, 9.99999999999999, 1234567890.12345, 1e15] {
         for sign in [1.0, -1.0] {
             let mut bits = base.to_bits();
             let mut numbers: Vec<f64> = (0..2 * COUNT)
