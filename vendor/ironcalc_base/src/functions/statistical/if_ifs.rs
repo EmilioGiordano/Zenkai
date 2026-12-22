@@ -315,20 +315,6 @@ impl<'a> Model<'a> {
         Ok((sum_range, ranges, criteria))
     }
 
-    pub(crate) fn apply_ifs<F>(
-        &mut self,
-        args: &[Node],
-        cell: CellReferenceIndex,
-        apply: F,
-    ) -> Result<(), CalcResult>
-    where
-        F: FnMut(f64),
-    {
-        let (sum_range, ranges, criteria) = self.ifs_arguments(args, cell)?;
-        let areas = self.ifs_areas(&sum_range, &ranges, cell)?;
-        self.scan_matching(&areas, &criteria, apply)
-    }
-
     // One result of `total` per criterion, over areas that are found once.
     fn ifs_per_criteria(
         &mut self,
@@ -568,9 +554,19 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_minifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::min_matching)
+    }
+
+    fn min_matching(
+        &mut self,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        _keep: bool,
+        _cell: CellReferenceIndex,
+    ) -> CalcResult {
         let mut min = f64::INFINITY;
         let apply_min = |value: f64| min = value.min(min);
-        if let Err(e) = self.apply_ifs(args, cell, apply_min) {
+        if let Err(e) = self.scan_matching(areas, criteria, apply_min) {
             return e;
         }
 
@@ -581,11 +577,22 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_maxifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::max_matching)
+    }
+
+    fn max_matching(
+        &mut self,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        _keep: bool,
+        _cell: CellReferenceIndex,
+    ) -> CalcResult {
         let mut max = -f64::INFINITY;
         let apply_max = |value: f64| max = value.max(max);
-        if let Err(e) = self.apply_ifs(args, cell, apply_max) {
+        if let Err(e) = self.scan_matching(areas, criteria, apply_max) {
             return e;
         }
+
         if max.is_infinite() {
             max = 0.0;
         }

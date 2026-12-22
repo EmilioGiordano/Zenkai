@@ -135,3 +135,17 @@ fn averageif_averages_once_per_criterion() {
         ("AVERAGEIFS(F1:F4,E1:E4,2)", "25"),
     ]);
 }
+
+#[test]
+fn maxifs_and_minifs_answer_once_per_criterion() {
+    check(&[
+        ("MAXIFS(F1:F4,E1:E4,{1,2,9})", "{10,30,0}"),
+        ("MINIFS(F1:F4,E1:E4,{1;2;9})", "{10;20;0}"),
+        ("MAX(MAXIFS(F1:F4,E1:E4,E1:E2))", "30"),
+        (
+            "MINIFS(F1:F4,E1:E4,{1,2},F1:F4,{\">10\",\">20\"})",
+            "{0,30}",
+        ),
+        ("MAXIFS(F1:F4,E1:E4,2)", "30"),
+    ]);
+}
