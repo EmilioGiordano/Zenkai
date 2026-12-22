@@ -275,15 +275,23 @@ fn name_needs_quoting(name: &str) -> bool {
     if !starts_as_word || !is_word {
         return true;
     }
-    if parse_reference_a1(name).is_some() {
-        // cell reference in A1 notation, e.g. B1048576 is quoted, B1048577 is not
-        return true;
-    }
-    if parse_reference_r1c1(name).is_some() {
-        // cell reference in R1C1 notation, e.g. RC, RC2, R5C, R-4C, RC-8, R, C
-        return true;
-    }
-    false
+    // Excel also quotes what reads as a cell, such as B1048576 but not B1048577, or as a
+    // boolean, whatever its case.
+    let upper = sheet.to_uppercase();
+    parse_reference_a1(&upper).is_some()
+        || reads_as_r1c1(&upper)
+        || matches!(upper.as_str(), "TRUE" | "FALSE")
+}
+
+// `R1C1`, and also a part of it, as `R`, `C5` or `RC`.
+fn reads_as_r1c1(name: &str) -> bool {
+    let without = |text: &'_ str, axis: char| match text.strip_prefix(axis) {
+        Some(rest) => rest
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .to_string(),
+        None => text.to_string(),
+    };
+    !name.is_empty() && without(&without(name, 'R'), 'C').is_empty()
 }
 
 /// Quotes a string sheet name if it needs to
@@ -328,6 +336,12 @@ mod tests {
         assert_eq!(quote_name("1Data"), "'1Data'");
         assert_eq!(quote_name("A1"), "'A1'");
         assert_eq!(quote_name("R1C1"), "'R1C1'");
+        for name in ["a1", "r1c1", "R", "c", "RC", "R5", "C12", "true", "FALSE"] {
+            assert_eq!(quote_name(name), format!("'{name}'"));
+        }
+        for name in ["Rows", "Costs", "RC_1", "R1C1D", "Crc", "Truest"] {
+            assert_eq!(quote_name(name), name);
+        }
         assert_eq!(quote_name("MySheet"), "MySheet");
 
         assert_eq!(quote_name("B1048576"), "'B1048576'");
