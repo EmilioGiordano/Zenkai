@@ -1636,9 +1636,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/static_analysis.rs`). Needs the array argument patches above. Tests:
   `src/test/test_aggregates_over_arrays.rs` and
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
-- NPV leaves out the text or boolean of a cell INDEX or a name of one cell gives, as that of a cell
-  named by its address (`fn_npv` in `src/functions/financial/mod.rs`, through
-  `src/reference_operand.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
+- NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a
+  name of one cell gives, as that of a cell named by its address; one of its own still counts
+  (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
+  they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
+  `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
 
 Zenkai-only, not for upstream:
 
