@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use crate::{
-    UserModel,
     constants::{MAX_ROW_HEIGHT, ROW_HEIGHT_FACTOR},
     expressions::{
         parser::Node,
@@ -9,8 +8,9 @@ use crate::{
         utils::{is_valid_column_number, is_valid_row},
     },
     model::{KnownFormulas, UnitsStyles},
-    types::Cell,
+    types::{ArrayKind, Cell},
     user_model::history::Diff,
+    UserModel,
 };
 
 // The height the lines of `value` need in a row, in the unit of `Model::get_row_height`.
@@ -35,7 +35,8 @@ struct Batch {
 impl UserModel<'_> {
     /// Enters each (`row`, `column`, input) in `sheet`, as one undo step evaluated once. It
     /// stores what [UserModel::set_user_input] does, except that a formula entered over a
-    /// formula keeps the style of its cell. An input that is a formula the parser cannot read
+    /// formula keeps the style of its cell, and one entered over an array formula of a single
+    /// cell stays an array formula. An input that is a formula the parser cannot read
     /// changes nothing, and the indexes of those are returned. What was entered before an
     /// error is kept, as one undo step.
     pub fn set_user_inputs(
@@ -91,6 +92,10 @@ impl UserModel<'_> {
         let old_style = self.model.get_cell_style_index(sheet, row, column)?;
         let old_cell = self.model.workbook.worksheet(sheet)?.cell(row, column);
         let over_formula = old_cell.is_some_and(|cell| cell.get_formula().is_some());
+        let over_array = matches!(
+            old_cell,
+            Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse && array.r == (1, 1)
+        );
         let is_text = self.model.workbook.styles.style_is_text_format(old_style);
         let formula = self
             .model
@@ -102,16 +107,18 @@ impl UserModel<'_> {
             }
         }
         let kept_style = (over_formula && formula.is_some()).then_some(old_style);
-        let restores = self.cached_array_restores(&Area {
+        let cell_area = Area {
             sheet,
             row,
             column,
             width: 1,
             height: 1,
-        })?;
+        };
+        let restores = self.cached_array_restores(&cell_area)?;
         batch.diffs.extend(restores);
-        // Entered in a cell formatted as text, the formula would be stored as its text.
-        if kept_style.is_some() && is_text {
+        // Entered in a cell formatted as text, the formula would be stored as its text, but
+        // not one of an array.
+        if kept_style.is_some() && is_text && !over_array {
             let general = self
                 .model
                 .workbook
@@ -126,19 +133,35 @@ impl UserModel<'_> {
             }),
             old_value => old_value.cloned(),
         };
-        match formula {
-            Some(formula) => self.enter_formula(sheet, row, column, (value, formula), batch)?,
-            None => self
-                .model
-                .set_user_input(sheet, row, column, value.to_string())?,
+        if let Some(formula) = formula.filter(|_| over_array) {
+            let formula = format!("={formula}");
+            let known = Some(&mut batch.formulas);
+            self.model
+                .set_user_array_formula_knowing(&cell_area, &formula, known)?;
+            batch.diffs.push(Diff::SetArrayValue {
+                sheet,
+                row,
+                column,
+                width: 1,
+                height: 1,
+                new_value: formula,
+                old_values: vec![vec![old_value]],
+            });
+        } else {
+            match formula {
+                Some(formula) => self.enter_formula(sheet, row, column, (value, formula), batch)?,
+                None => self
+                    .model
+                    .set_user_input(sheet, row, column, value.to_string())?,
+            }
+            batch.diffs.push(Diff::SetCellValue {
+                sheet,
+                row,
+                column,
+                new_value: value.to_string(),
+                old_value: Box::new(old_value),
+            });
         }
-        batch.diffs.push(Diff::SetCellValue {
-            sheet,
-            row,
-            column,
-            new_value: value.to_string(),
-            old_value: Box::new(old_value),
-        });
         let mut style = self.model.get_cell_style_index(sheet, row, column)?;
         if let Some(kept) = kept_style.filter(|kept| *kept != style) {
             self.restyle_input(sheet, row, column, kept, &mut batch.diffs)?;
@@ -191,13 +214,9 @@ impl UserModel<'_> {
             .store_formula_in(sheet, row, column, formula, known)?;
         if may_spill {
             let known = Some(&mut batch.formulas);
-            return self.model.set_user_input_knowing(
-                sheet,
-                row,
-                column,
-                value.to_string(),
-                known,
-            );
+            return self
+                .model
+                .set_user_input_knowing(sheet, row, column, value.to_string(), known);
         }
         self.model
             .set_user_formula_index(sheet, row, column, index, &mut batch.units)

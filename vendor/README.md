@@ -373,11 +373,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
 - `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:
   the formulas are found by their text in a map, row heights are planned once for all the
-  rows, a formula entered over a formula keeps the style of its cell, and a formula that
-  does not parse is reported instead of stored (`src/user_model/set_inputs.rs`, which also
-  takes the row height of an entered text out of `set_user_input`). Needs the incremental
-  recalculation and the row entry changes. Tests:
-  `src/test/user_model/test_set_user_inputs.rs`.
+  rows, a formula entered over a formula keeps the style of its cell, one entered over an array
+  formula of a single cell stays an array formula, and a formula that does not parse is
+  reported instead of stored (`src/user_model/set_inputs.rs`, which also takes the row
+  height of an entered text out of `set_user_input`). Needs the incremental recalculation
+  and the row entry changes. Tests: `src/test/user_model/test_set_user_inputs.rs`.
 - Redoing a long step finds its formulas in an index of the shared formulas instead of
   scanning them for each cell (`KnownFormulas` in `src/model.rs`, `apply_diff_list` in
   `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:

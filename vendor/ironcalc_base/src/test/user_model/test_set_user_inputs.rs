@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::test::user_model::util::new_empty_user_model;
-use crate::types::{Cell, Row};
+use crate::types::{ArrayKind, Cell, Row};
 use crate::{Recalculation, UserModel};
 
 const VALUES: [&str; 14] = [
@@ -194,4 +194,55 @@ fn redoing_many_formulas_around_sheet_edits_gives_each_cell_its_own() {
     model.undo().unwrap();
     model.redo().unwrap();
     assert_eq!(contents(&model), after);
+}
+
+#[test]
+fn a_formula_over_an_array_formula_of_one_cell_stays_an_array_formula() {
+    let mut model = new_empty_user_model();
+    for row in 1..=3 {
+        model.set_user_input(0, row, 1, &format!("${row}")).unwrap();
+    }
+    for (row, format) in [(1, "0.000"), (2, "@")] {
+        model
+            .set_user_array_formula(0, row, 2, 1, 1, "=SUM(A1:A3*A1:A3)")
+            .unwrap();
+        let area = crate::expressions::types::Area {
+            sheet: 0,
+            row,
+            column: 2,
+            width: 1,
+            height: 1,
+        };
+        model.update_range_style(&area, "num_fmt", format).unwrap();
+    }
+    let holds = |model: &UserModel, formula: &str, value: f64| {
+        for row in 1..=2 {
+            let worksheet = model.model.workbook.worksheet(0).unwrap();
+            assert!(matches!(
+                worksheet.cell(row, 2),
+                Some(Cell::ArrayFormula(array))
+                    if array.kind == ArrayKind::Cse && array.r == (1, 1)
+            ));
+            assert_eq!(model.get_cell_content(0, row, 2).unwrap(), formula);
+            assert_eq!(
+                model.model.get_cell_value_by_index(0, row, 2).unwrap(),
+                crate::cell::CellValue::Number(value)
+            );
+        }
+    };
+    let before = snapshot(&model);
+    holds(&model, "=SUM(A1:A3*A1:A3)", 14.0);
+    let inputs = [1, 2].map(|row| (row, 2, "=SUM(A1:A3+A1:A3)".to_string()));
+    assert!(model.set_user_inputs(0, &inputs).unwrap().is_empty());
+    let after = snapshot(&model);
+    holds(&model, "=SUM(A1:A3+A1:A3)", 12.0);
+    assert_eq!(after.1, before.1);
+    model.undo().unwrap();
+    assert_eq!(snapshot(&model), before);
+    model.redo().unwrap();
+    assert_eq!(snapshot(&model), after);
+
+    let broken = [(1, 2, "=SUM((A1:A3)".to_string())];
+    assert_eq!(model.set_user_inputs(0, &broken).unwrap(), [0]);
+    assert_eq!(snapshot(&model), after);
 }
