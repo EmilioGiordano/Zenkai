@@ -16,6 +16,8 @@ use zenkai_types::{
 mod files;
 #[path = "auto_filter/plain_way.rs"]
 mod plain_way;
+#[path = "auto_filter/visibility.rs"]
+mod visibility;
 
 const SHEET: SheetId = SheetId(0);
 
