@@ -205,16 +205,16 @@ impl<'a> Model<'a> {
             CalcResult::Number(_) => CalcResult::Number(1.0),
             CalcResult::Boolean(_) => CalcResult::Number(4.0),
             CalcResult::Error { .. } => CalcResult::Number(16.0),
-            CalcResult::Range { .. } => CalcResult::Number(64.0),
+            CalcResult::Range { .. } | CalcResult::Array(_) => CalcResult::Number(64.0),
             CalcResult::EmptyCell => CalcResult::Number(1.0),
             CalcResult::EmptyArg => {
                 // This cannot happen
                 CalcResult::Number(1.0)
             }
-            CalcResult::Array(_) | CalcResult::Lambda(_) => CalcResult::Error {
+            CalcResult::Lambda(_) => CalcResult::Error {
                 error: Error::NIMPL,
                 origin: cell,
-                message: "Arrays not supported yet".to_string(),
+                message: "Lambdas not supported yet".to_string(),
             },
         }
     }
