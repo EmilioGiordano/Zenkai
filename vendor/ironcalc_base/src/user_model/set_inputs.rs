@@ -8,7 +8,7 @@ use crate::{
         types::{Area, CellReferenceRC},
         utils::{is_valid_column_number, is_valid_row},
     },
-    model::UnitsStyles,
+    model::{KnownFormulas, UnitsStyles},
     types::Cell,
     user_model::history::Diff,
 };
@@ -25,8 +25,7 @@ pub(super) fn entered_height(value: &str, font_size: f64) -> f64 {
 #[derive(Default)]
 struct Batch {
     diffs: Vec<Diff>,
-    last_formula: i32,
-    formulas: Option<HashMap<String, i32>>,
+    formulas: KnownFormulas,
     units: UnitsStyles,
     font_sizes: HashMap<i32, f64>,
     // The highest row each input needs, for the rows lower than that.
@@ -186,19 +185,19 @@ impl UserModel<'_> {
         (value, formula): (&str, &str),
         batch: &mut Batch,
     ) -> Result<(), String> {
-        let (index, may_spill) = self.model.store_formula_known(
-            sheet,
-            row,
-            column,
-            formula,
-            batch.last_formula,
-            &mut batch.formulas,
-        )?;
-        batch.last_formula = index;
+        let known = Some(&mut batch.formulas);
+        let (index, may_spill) = self
+            .model
+            .store_formula_in(sheet, row, column, formula, known)?;
         if may_spill {
-            return self
-                .model
-                .set_user_input(sheet, row, column, value.to_string());
+            let known = Some(&mut batch.formulas);
+            return self.model.set_user_input_knowing(
+                sheet,
+                row,
+                column,
+                value.to_string(),
+                known,
+            );
         }
         self.model
             .set_user_formula_index(sheet, row, column, index, &mut batch.units)

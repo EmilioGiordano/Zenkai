@@ -378,6 +378,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   takes the row height of an entered text out of `set_user_input`). Needs the incremental
   recalculation and the row entry changes. Tests:
   `src/test/user_model/test_set_user_inputs.rs`.
+- Redoing a long step finds its formulas in an index of the shared formulas instead of
+  scanning them for each cell (`KnownFormulas` in `src/model.rs`, `apply_diff_list` in
+  `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:
+  `redoing_many_formulas_around_sheet_edits_gives_each_cell_its_own` in
+  `src/test/user_model/test_set_user_inputs.rs`.
 - `Model::entered_number` gives the number and format an input would be stored as
   (`src/model.rs`). Stands on its own.
 - A workbook with circular references keeps its dependency index, and an edit is

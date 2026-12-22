@@ -162,3 +162,36 @@ fn a_batch_is_evaluated_incrementally_and_once() {
     assert_eq!(model.model.last_recalculation(), Recalculation::Incremental);
     assert_eq!(model.model.full_evaluations(), evaluations);
 }
+
+// Redo keeps an index of the shared formulas, which a sheet edit in the same step makes stale.
+#[test]
+fn redoing_many_formulas_around_sheet_edits_gives_each_cell_its_own() {
+    let mut model = new_empty_user_model();
+    model.new_sheet().unwrap();
+    let formulas = |sheet: u32, step: i32| -> Vec<(i32, i32, String)> {
+        (1..=20)
+            .map(|row| (row, 1, format!("=Sheet{}!B{row}+{}", sheet + 1, row * step)))
+            .collect()
+    };
+    model.begin_edit_group().unwrap();
+    model.set_user_inputs(1, &formulas(1, 1)).unwrap();
+    model.set_user_inputs(0, &formulas(0, 1)).unwrap();
+    model.insert_rows(0, 3, 2).unwrap();
+    model.set_user_inputs(0, &formulas(0, 2)).unwrap();
+    model.delete_sheet(0).unwrap();
+    model.set_user_inputs(0, &formulas(1, 3)).unwrap();
+    model.rename_sheet(0, "Sheet7").unwrap();
+    model.set_user_inputs(0, &formulas(6, 4)).unwrap();
+    model.set_user_input(0, 30, 1, "=Sheet7!B1+3").unwrap();
+    model.end_edit_group().unwrap();
+    let contents = |model: &UserModel| -> Vec<String> {
+        (1..=30)
+            .map(|row| model.get_cell_content(0, row, 1).unwrap())
+            .collect()
+    };
+    let after = contents(&model);
+    assert_eq!(after[4], "=Sheet7!B5+20");
+    model.undo().unwrap();
+    model.redo().unwrap();
+    assert_eq!(contents(&model), after);
+}
