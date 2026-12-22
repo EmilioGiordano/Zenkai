@@ -19,6 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format, and an array formula of one cell stays an array formula.
   ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
 
+### Undo and redo
+
+- The undo history of a workbook holds up to about 1 GB, and past that the oldest steps are dropped, so repeating very large edits no longer uses up the memory. The last edit can always be undone, whatever its size.
+  ([#679](https://github.com/EmilioGiordano/Zenkai/issues/679))
+- Undo and Redo show as disabled when there is nothing to undo or redo, and pressing Ctrl+Z then no longer marks a saved workbook as changed.
+  ([#679](https://github.com/EmilioGiordano/Zenkai/issues/679))
+
 ### Rows, columns and sheets
 
 - Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
