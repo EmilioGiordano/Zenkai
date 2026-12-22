@@ -19,84 +19,101 @@ impl<'a> Model<'a> {
         F: FnMut(f64),
     {
         for arg in args {
-            match self.evaluate_node_in_context(arg, cell) {
-                CalcResult::Number(value) => {
-                    f(value);
-                }
-                CalcResult::Boolean(value)
-                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
-                {
-                    f(if value { 1.0 } else { 0.0 });
-                }
-                CalcResult::String(value)
-                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
-                {
-                    if let Some(parsed) = self.cast_number(&value) {
-                        f(parsed);
-                    } else {
-                        return Err(CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            "Argument cannot be cast into number".to_string(),
-                        ));
-                    }
-                }
-                CalcResult::Array(array) => {
-                    for row in array {
-                        for value in row {
-                            match value {
-                                ArrayNode::Number(value) => {
-                                    f(value);
-                                }
-                                ArrayNode::Error(error) => {
-                                    return Err(CalcResult::Error {
-                                        error,
-                                        origin: cell,
-                                        message: "Error in array".to_string(),
-                                    });
-                                }
-                                // As in Excel, a boolean counts only as an argument of its own.
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                CalcResult::Range { left, right } => {
-                    if left.sheet != right.sheet {
-                        return Err(CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            "Ranges are in different sheets".to_string(),
-                        ));
-                    }
+            let value = self.evaluate_node_in_context(arg, cell);
+            self.for_each_value_of_argument(value, arg, cell, &mut f)?;
+        }
 
-                    for row in left.row..=right.row {
-                        for column in left.column..=right.column {
-                            match self.evaluate_cell(CellReferenceIndex {
-                                sheet: left.sheet,
-                                row,
-                                column,
-                            }) {
-                                CalcResult::Number(value) => {
-                                    f(value);
-                                }
-                                error @ CalcResult::Error { .. } => return Err(error),
-                                CalcResult::Range { .. } => {
-                                    return Err(CalcResult::new_error(
-                                        Error::ERROR,
-                                        cell,
-                                        "Unexpected Range".to_string(),
-                                    ));
-                                }
-                                _ => {}
+        Ok(())
+    }
+
+    // `value` is what `arg` evaluates to.
+    fn for_each_value_of_argument<F>(
+        &mut self,
+        value: CalcResult,
+        arg: &Node,
+        cell: CellReferenceIndex,
+        f: &mut F,
+    ) -> Result<(), CalcResult>
+    where
+        F: FnMut(f64),
+    {
+        match value {
+            CalcResult::Number(value) => {
+                f(value);
+            }
+            CalcResult::Boolean(value)
+                if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+            {
+                f(if value { 1.0 } else { 0.0 });
+            }
+            CalcResult::String(value)
+                if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+            {
+                if let Some(parsed) = self.cast_number(&value) {
+                    f(parsed);
+                } else {
+                    return Err(CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        "Argument cannot be cast into number".to_string(),
+                    ));
+                }
+            }
+            CalcResult::Array(array) => {
+                for row in array {
+                    for value in row {
+                        match value {
+                            ArrayNode::Number(value) => {
+                                f(value);
                             }
+                            ArrayNode::Error(error) => {
+                                return Err(CalcResult::Error {
+                                    error,
+                                    origin: cell,
+                                    message: "Error in array".to_string(),
+                                });
+                            }
+                            // As in Excel, a boolean counts only as an argument of its own.
+                            _ => {}
                         }
                     }
                 }
-                error @ CalcResult::Error { .. } => return Err(error),
-                // Everything else is ignored
-                _ => {}
             }
+            CalcResult::Range { left, right } => {
+                if left.sheet != right.sheet {
+                    return Err(CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        "Ranges are in different sheets".to_string(),
+                    ));
+                }
+
+                for row in left.row..=right.row {
+                    for column in left.column..=right.column {
+                        match self.evaluate_cell(CellReferenceIndex {
+                            sheet: left.sheet,
+                            row,
+                            column,
+                        }) {
+                            CalcResult::Number(value) => {
+                                f(value);
+                            }
+                            error @ CalcResult::Error { .. } => return Err(error),
+                            CalcResult::Range { .. } => {
+                                return Err(CalcResult::new_error(
+                                    Error::ERROR,
+                                    cell,
+                                    "Unexpected Range".to_string(),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            error @ CalcResult::Error { .. } => return Err(error),
+            // Everything else is ignored
+            _ => {}
         }
 
         Ok(())
@@ -208,11 +225,28 @@ impl<'a> Model<'a> {
         }
         let mut count = 0.0;
         let mut sum = 0.0;
-        if let Err(e) = self.for_each_value(args, cell, |f| {
-            count += 1.0;
-            sum += f;
-        }) {
-            return e;
+        for arg in args {
+            let value = self.evaluate_node_in_context(arg, cell);
+            if let CalcResult::Range { left, right } = value {
+                // Ranges over several sheets are refused below.
+                if left.sheet == right.sheet {
+                    match self.totals_up_to_error(left, right, sum) {
+                        Some(Ok(totals)) => {
+                            sum = totals.sum;
+                            count += totals.numbers;
+                            continue;
+                        }
+                        Some(Err(error)) => return error,
+                        None => {}
+                    }
+                }
+            }
+            if let Err(e) = self.for_each_value_of_argument(value, arg, cell, &mut |f| {
+                count += 1.0;
+                sum += f;
+            }) {
+                return e;
+            }
         }
 
         if count == 0.0 {
