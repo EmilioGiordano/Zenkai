@@ -619,7 +619,11 @@ impl<'a> UserModel<'a> {
                     if let Some(s) = old_value.as_ref() {
                         self.model.set_row_style(*sheet, *row, s)?;
                     } else {
-                        self.model.delete_row_style(*sheet, *row)?;
+                        // The row had no entry, and an earlier step expects none.
+                        self.model
+                            .workbook
+                            .worksheet_mut(*sheet)?
+                            .remove_row_entry(*row);
                     }
                 }
                 Diff::DeleteColumnStyle {

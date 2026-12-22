@@ -4,7 +4,7 @@ use crate::constants::LAST_COLUMN;
 use crate::expressions::types::Area;
 use crate::types::Row;
 use crate::user_model::history::RowChange;
-use crate::UserModel;
+use crate::{BorderArea, UserModel};
 
 // Rows 0 to 13 can hold entries; 0 is outside the sheet, as a damaged file can have it.
 const HIGHEST_ROW: i32 = 13;
@@ -285,9 +285,42 @@ fn a_change_whose_entry_names_another_row_keeps_the_entries_in_order() {
     assert_eq!(worksheet.row_entry(6), None);
 }
 
+#[test]
+fn undoing_a_row_style_or_border_takes_back_the_entry_it_made() {
+    let row = Area {
+        sheet: 0,
+        row: 5,
+        column: 1,
+        width: LAST_COLUMN,
+        height: 1,
+    };
+    let border: BorderArea =
+        serde_json::from_str(r##"{"item": {"style": "thin", "color": "#000000"}, "type": "All"}"##)
+            .unwrap();
+    let style_row = |model: &mut UserModel| model.update_range_style(&row, "font.b", "true");
+    let border_row = |model: &mut UserModel| model.set_area_with_border(&row, &border);
+    let edits: [&dyn Fn(&mut UserModel) -> Result<(), String>; 2] = [&style_row, &border_row];
+    for edit in edits {
+        let mut model = loaded(Vec::new());
+        model.set_rows_hidden_in_bulk(0, 5, 5, true).unwrap();
+        model.set_rows_hidden_in_bulk(0, 5, 5, false).unwrap();
+        edit(&mut model).unwrap();
+        let styled = rows_of(&model).to_vec();
+        assert!(styled.iter().any(|entry| entry.r == 5));
+        for _ in 0..3 {
+            model.undo().unwrap();
+        }
+        assert_eq!(rows_of(&model), []);
+        for _ in 0..3 {
+            model.redo().unwrap();
+        }
+        assert_eq!(rows_of(&model), styled);
+    }
+}
+
 // Undoing is checked exactly for the edits that restore their entries exactly on a sheet
-// without repeated entries, and that made a step; IronCalc's per-row hiding and row styles
-// leave an entry behind.
+// without repeated entries, and that made a step; IronCalc's per-row hiding leaves an entry
+// behind, and a row style's undo sets `custom_format` from the style.
 #[test]
 fn every_edit_keeps_entries_in_order_and_found_as_a_scan_finds_them() {
     let mut random = Random(0xD1B5_4A32_D192_ED03);
@@ -352,7 +385,10 @@ fn every_edit_keeps_entries_in_order_and_found_as_a_scan_finds_them() {
                     };
                     let path = ["font.b", "font.i"][random.below(2) as usize];
                     model.update_range_style(&area, path, "true").unwrap();
-                    false
+                    before
+                        .iter()
+                        .filter(|entry| (first..=last).contains(&entry.r))
+                        .all(|entry| entry.custom_format == (entry.s != 0))
                 }
                 9 => {
                     model.clear_row_styles(0, &[a, b]).unwrap();
