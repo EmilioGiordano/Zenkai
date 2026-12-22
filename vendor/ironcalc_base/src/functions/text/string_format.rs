@@ -3,6 +3,7 @@
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
+    functions::math_and_trigonometry::decimal_rounding::{round_decimal, Rounding},
     model::Model,
 };
 
@@ -17,59 +18,51 @@ fn decimals_too_many(cell: CellReferenceIndex) -> CalcResult {
     )
 }
 
-fn format_thousands(n: u64) -> String {
-    let s = n.to_string();
-    let mut result = String::with_capacity(s.len() + s.len() / 3);
-    for (i, c) in s.chars().rev().enumerate() {
-        if i > 0 && i % 3 == 0 {
+fn group_thousands(digits: &str) -> String {
+    let mut result = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             result.push(',');
         }
-        result.push(c);
+        result.push(digit);
     }
-    result.chars().rev().collect()
+    result
 }
 
-/// Formats a non-negative f64 with the given decimal places and optional thousands separator.
-/// Returns the formatted string without sign.
-fn format_abs(abs_value: f64, decimals: i32, use_thousands: bool) -> String {
-    if decimals >= 0 {
-        // Excel shows at most 15 significant digits and pads the decimals past them with
-        // zeros; computing them would overflow and print the binary noise of the number.
-        let magnitude = if abs_value > 0.0 {
-            abs_value.log10().floor() as i32
-        } else {
-            0
-        };
-        let shown = decimals.min((14 - magnitude).max(0));
-        let factor = 10f64.powi(shown);
-        let rounded = (abs_value * factor).round() / factor;
-        let int_part = rounded.floor() as u64;
-        let int_str = if use_thousands {
-            format_thousands(int_part)
-        } else {
-            int_part.to_string()
-        };
-        if decimals == 0 {
-            return int_str;
-        }
-        let mut text = format!("{int_str}.");
-        if shown > 0 {
-            let frac = rounded - rounded.floor();
-            let frac_digits = (frac * factor).round() as u64;
-            text.push_str(&format!("{:0>width$}", frac_digits, width = shown as usize));
-        }
-        text.push_str(&"0".repeat((decimals - shown) as usize));
-        text
+/// Formats a non-negative number that `round_decimal` already rounded to `decimals`.
+fn format_rounded(rounded: f64, decimals: i32, use_thousands: bool) -> String {
+    // Excel shows at most 15 significant digits and pads the decimals past them with zeros.
+    let magnitude = if rounded > 0.0 {
+        rounded.log10().floor() as i32
     } else {
-        // Negative decimals: round to 10^(-decimals) places
-        // -i32::MIN overflows; past 308 decimals any number rounds to 0 all the same.
-        let factor = 10f64.powi(decimals.saturating_neg());
-        let rounded = ((abs_value / factor).round() * factor) as u64;
-        if use_thousands {
-            format_thousands(rounded)
-        } else {
-            rounded.to_string()
-        }
+        0
+    };
+    let shown = decimals.min(14 - magnitude).max(0) as usize;
+    let text = format!("{rounded:.shown$}");
+    let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let mut result = if use_thousands {
+        group_thousands(integer)
+    } else {
+        integer.to_string()
+    };
+    if decimals > 0 {
+        result.push('.');
+        result.push_str(fraction);
+        result.push_str(&"0".repeat(decimals as usize - shown));
+    }
+    result
+}
+
+fn round_for_text(value: f64, decimals: i32, cell: CellReferenceIndex) -> Result<f64, CalcResult> {
+    let rounded = round_decimal(value, decimals, Rounding::HalfAwayFromZero);
+    if rounded.is_finite() {
+        Ok(rounded)
+    } else {
+        Err(CalcResult::new_error(
+            Error::NUM,
+            cell,
+            "Result is too large".to_string(),
+        ))
     }
 }
 
@@ -95,7 +88,11 @@ impl<'a> Model<'a> {
         if decimals > MAX_DECIMALS {
             return decimals_too_many(cell);
         }
-        let formatted = format_abs(value.abs(), decimals, true);
+        let rounded = match round_for_text(value, decimals, cell) {
+            Ok(f) => f,
+            Err(e) => return e,
+        };
+        let formatted = format_rounded(rounded.abs(), decimals, true);
         let result = if value < 0.0 {
             format!("(${})", formatted)
         } else {
@@ -132,9 +129,13 @@ impl<'a> Model<'a> {
         if decimals > MAX_DECIMALS {
             return decimals_too_many(cell);
         }
-        let use_thousands = !no_commas;
-        let formatted = format_abs(value.abs(), decimals, use_thousands);
-        let result = if value < 0.0 {
+        let rounded = match round_for_text(value, decimals, cell) {
+            Ok(f) => f,
+            Err(e) => return e,
+        };
+        let formatted = format_rounded(rounded.abs(), decimals, !no_commas);
+        // Excel shows no sign once the number rounds to zero.
+        let result = if rounded < 0.0 {
             format!("-{}", formatted)
         } else {
             formatted

@@ -7,7 +7,7 @@ const EXACT_POWERS_OF_TEN: [f64; 23] = [
 ];
 
 #[derive(Clone, Copy)]
-pub(super) enum Rounding {
+pub(crate) enum Rounding {
     HalfAwayFromZero,
     AwayFromZero,
     TowardZero,
@@ -16,7 +16,7 @@ pub(super) enum Rounding {
 /// Rounds the 15 significant digits Excel shows of `value`, not its binary expansion: 1.005 is
 /// stored slightly below the tie and still rounds to 1.01. The result is infinite when it does
 /// not fit in a `f64`.
-pub(super) fn round_decimal(value: f64, decimal_places: i32, rounding: Rounding) -> f64 {
+pub(crate) fn round_decimal(value: f64, decimal_places: i32, rounding: Rounding) -> f64 {
     if !value.is_finite() {
         return value;
     }

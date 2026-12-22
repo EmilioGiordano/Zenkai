@@ -1405,6 +1405,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
   `mround_gives_the_values_excel_computes` in `src/test/test_rounding_excel.rs`.
+- FIXED and DOLLAR round the 15 significant digits Excel shows of a number, so `FIXED(1.005,2)` is
+  1.01, and FIXED shows no minus sign for a number that rounds to zero
+  (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Test:
+  `test_fixed_rounds_the_digits_excel_shows` in `src/test/text_functions/mod.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -126,6 +126,54 @@ fn test_fixed_and_dollar_with_huge_negative_decimals_round_to_zero() {
     assert_eq!(model._get_text("A4"), "0");
 }
 
+// Computed by Excel 16.0 build 14334.
+#[test]
+fn test_fixed_rounds_the_digits_excel_shows() {
+    let expected = [
+        ("1.005,2", "1.01"),
+        ("1.005,1", "1.0"),
+        ("2.675,2", "2.68"),
+        ("1.115,2", "1.12"),
+        ("0.285,2", "0.29"),
+        ("0.285,0", "0"),
+        ("8.325,2", "8.33"),
+        ("33.335,2", "33.34"),
+        ("1234.565,2", "1234.57"),
+        ("1234.565,-1", "1230"),
+        ("6.05,1", "6.1"),
+        ("6.05,-1", "10"),
+        ("4.35,1", "4.4"),
+        ("0.15,1", "0.2"),
+        ("0.45,1", "0.5"),
+        ("0.5,0", "1"),
+        ("-0.285,2", "-0.29"),
+        ("-0.285,0", "0"),
+        ("-0.285,-1", "0"),
+        ("-0.15,1", "-0.2"),
+        ("-2.5,0", "-3"),
+        ("-2.5,3", "-2.500"),
+        ("-2.5,-1", "0"),
+    ];
+    let mut model = new_empty_model();
+    for (index, (arguments, _)) in expected.iter().enumerate() {
+        model._set(
+            &format!("A{}", index + 1),
+            &format!("=FIXED({arguments},TRUE)"),
+        );
+    }
+    model._set("B1", "=DOLLAR(1.005,2)");
+    model.evaluate();
+    let mut mismatches = Vec::new();
+    for (index, (arguments, text)) in expected.iter().enumerate() {
+        let result = model._get_text(&format!("A{}", index + 1));
+        if result != *text {
+            mismatches.push(format!("FIXED({arguments}): {result}, Excel {text}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    assert_eq!(model._get_text("B1"), "$1.01");
+}
+
 // ── NUMBERVALUE ───────────────────────────────────────────────────────────────
 
 #[test]
