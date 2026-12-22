@@ -20,6 +20,9 @@ fn model_with_cells() -> Model<'static> {
     for (row, value) in (1..).zip(["10", "40", "90", "160"]) {
         model._set(&format!("D{row}"), value);
     }
+    for (row, time) in (1..).zip(["6,13,23", "12,14,24", "18,15,25"]) {
+        model._set(&format!("G{row}"), &format!("=TIME({time})"));
+    }
     model._set("E1", "abcdef");
     model._set("E2", "45000");
     model._set("E3", "45100");
@@ -70,6 +73,11 @@ fn a_range_and_an_array_give_one_result_per_element() {
         ("ADDRESS(A1:A3,1)", "{\"$A$1\";\"$A$2\";\"$A$3\"}"),
         ("DAYS(E3,E2-A1:A3)", "{101;102;103}"),
         ("DATEVALUE(\"2024-1-\"&ROW(1:3))", "{45292;45293;45294}"),
+        ("HOUR(G1:G3)", "{6;12;18}"),
+        ("SUM(MINUTE(G1:G3))", "42"),
+        ("SUM(SECOND(G1:G3))", "72"),
+        ("SUMPRODUCT(--(HOUR(G1:G3)>=12))", "2"),
+        ("HOUR({0.5,-1,\"x\"})", "{12,#NUM!,#VALUE!}"),
         ("RANK(A1:A3,A1:A9)", "{9;8;7}"),
         ("RANK(ROW(1:3),A1:A9)", "{9;8;7}"),
     ]);
@@ -369,11 +377,13 @@ fn a_typed_call_over_a_range_spills_and_one_over_a_cell_does_not() {
     model._set("J1", "=INDEX(B1:B9,ROW(2:3))");
     model._set("K1", "=SUBTOTAL(9,OFFSET(B1,ROW(1:2),0))");
     model._set("L1", "=DEC2BIN(+A1:A3)");
+    model._set("M1", "=HOUR(G1:G3)");
     model.evaluate();
     assert_eq!(model._get_text("H3"), "C");
     assert_eq!(model._get_text("J2"), "30");
     assert_eq!(model._get_text("K2"), "30");
     assert_eq!(model._get_text("L3"), "11");
+    assert_eq!(model._get_text("M3"), "18");
     assert!(model._get_cell("H1").dynamic_range().is_some());
     assert!(model._get_cell("J1").dynamic_range().is_some());
     assert!(model._get_cell("K1").dynamic_range().is_some());
@@ -470,6 +480,13 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
         ("SUM(BITAND(A1:A3,1))", "SUM(BITAND(@A1:A3,1))"),
         ("SUM(BITLSHIFT(A1:A3,1))", "SUM(BITLSHIFT(@A1:A3,1))"),
         ("SUM(ISOWEEKNUM(C1:C3))", "SUM(ISOWEEKNUM(@C1:C3))"),
+        ("SUM(HOUR(C1:C3))", "SUM(HOUR(@C1:C3))"),
+        ("SUM(MINUTE(C1:C3))", "SUM(MINUTE(@C1:C3))"),
+        ("SUM(SECOND(C1:C3))", "SUM(SECOND(@C1:C3))"),
+        (
+            "SUMPRODUCT(--(HOUR(C1:C3)>=12))",
+            "SUMPRODUCT(--(HOUR(C1:C3)>=12))",
+        ),
     ] {
         let mut node = model.parser.parse(formula, &context);
         add_implicit_intersection(&mut node, true);
