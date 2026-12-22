@@ -570,13 +570,18 @@ impl<'a> UserModel<'a> {
                         self.model.range_clear_all(&area)?;
                     }
                 }
-                Diff::DeleteSheet { sheet, old_data } => {
+                Diff::DeleteSheet {
+                    sheet,
+                    old_data,
+                    names,
+                } => {
                     needs_evaluation = true;
                     // Put back whole, so no field of the sheet can be left behind.
                     let mut worksheet = old_data.as_ref().clone();
                     // A step read from bytes may list them in any order.
                     worksheet.sort_row_entries();
-                    self.model.insert_worksheet(*sheet, worksheet)?;
+                    self.model
+                        .insert_worksheet(*sheet, worksheet, names.clone())?;
                     self.set_selected_sheet(*sheet)?;
                 }
                 Diff::SetColumnStyle {
@@ -1060,7 +1065,7 @@ impl<'a> UserModel<'a> {
                     new_value,
                     old_value: _,
                 } => self.model.set_frozen_columns(*sheet, *new_value)?,
-                Diff::DeleteSheet { sheet, old_data: _ } => {
+                Diff::DeleteSheet { sheet, .. } => {
                     self.model.delete_sheet(*sheet)?;
                     if *sheet > 0 {
                         self.set_selected_sheet(*sheet - 1)?;
