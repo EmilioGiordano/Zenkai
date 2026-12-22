@@ -1645,11 +1645,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
   and by `src/expressions/parser/static_analysis.rs`. The functions of the old Analysis ToolPak
   refuse a range, as in Excel, and take no `@` before one in a plain formula. INDEX gives one value
-  per position, the first cell of a whole row or column, and a plain formula cuts an array constant
-  there. OFFSET and INDIRECT with several positions give one area each inside SUBTOTAL, N, T,
-  COUNTBLANK and the criteria functions, the first cell of each inside SUM, MAX, STDEV and the
-  totals like them, and `#VALUE!` anywhere else; COUNT counts none of those cells and COUNTA all. A
-  single value costs one look at the arguments. `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what
+  per position, the first cell of a whole row or column. OFFSET and INDIRECT with several positions
+  give one area each inside SUBTOTAL, N, T, COUNTBLANK and the criteria functions, and the first
+  cell of each inside SUM, MAX, STDEV, NPV and the totals like them, also through IF, CHOOSE or
+  IFERROR; COUNT counts none of those cells, COUNTA all, SUMPRODUCT adds none and AND gives `#N/A`.
+  Anywhere else they give `#VALUE!`. A plain formula cuts an array constant that is a position of
+  INDEX, or of an OFFSET in a total. A single value costs one look at the arguments.
+  `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what
   is read again for every element. Needs the patches above on functions over arrays, criteria and
   ROW. Tests: `src/test/test_arrays_in_one_value_arguments.rs`.
 - NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a
