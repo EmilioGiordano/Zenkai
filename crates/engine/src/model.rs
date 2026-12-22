@@ -536,8 +536,9 @@ impl CachedModel {
     // could grow, shrink or move. An edit that evaluated nothing in full, `evaluations`
     // being the count before it, left spills alone; no edit may leave evaluation paused.
     // After a full one every sheet holding a dynamic array that may spill is walked again,
-    // including one the edit just gave its first or one that spilled unannounced. Every other sheet keeps its end unless the edit changed
-    // cells of it or it is in `rewalk`, as one whose rows or columns it moved.
+    // including one the edit just gave its first or one that spilled unannounced. Every other
+    // sheet keeps its end unless the edit changed cells of it or it is in `rewalk`, as one
+    // whose rows or columns it moved.
     fn keep_extents(
         &mut self,
         changed: &[(SheetId, Range)],
