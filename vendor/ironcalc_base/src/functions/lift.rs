@@ -101,8 +101,8 @@ impl<'a> Model<'a> {
         self.lift_operands(values, cell, Unfit::Skip, compute)
     }
 
-    /// As [`Model::lift_values`], for SWITCH and IFS, which read only some of their arguments:
-    /// one whose shape does not fit matters only where it is the one chosen.
+    /// As [`Model::lift_values`], for the functions an `#N/A` in one argument does not always
+    /// make an error: SWITCH and IFS read only the ones they choose, and COUNTIFS counts it.
     pub(crate) fn lift_choices(
         &mut self,
         values: Vec<CalcResult>,

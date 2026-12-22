@@ -73,7 +73,9 @@ impl Model<'_> {
         let mut answers: HashMap<Vec<CriterionValue>, ArrayNode> = HashMap::new();
         let mut bytes_left = ANSWERS_BYTES;
         let mut computed: usize = 0;
-        self.lift_values(criteria, cell, |model, elements| {
+        // As in Excel, a criterion whose shape does not fit is `#N/A`, which matches no number:
+        // COUNTIFS gives 0 there and not an error.
+        self.lift_choices(criteria, cell, |model, elements| {
             let key: Vec<CriterionValue> = elements
                 .iter()
                 .map(|node| CriterionValue::new(node))
