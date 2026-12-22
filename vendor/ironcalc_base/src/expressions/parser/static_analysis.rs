@@ -473,18 +473,24 @@ fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
 }
 
-/// SUMIF spills according to the shape of its criteria argument (`args[1]`); the
-/// criteria_range and sum_range arguments are consumed, not broadcast. A scalar
-/// criterion yields a scalar; a range/array criterion yields an array of the
-/// same dimensions.
-fn sumif_static_result(args: &[Node]) -> StaticResult {
-    match args.get(1) {
-        Some(criteria) => match run_static_analysis_on_node(criteria) {
-            StaticResult::Array(a, b) | StaticResult::Range(a, b) => StaticResult::Array(a, b),
-            StaticResult::Scalar | StaticResult::SingleCell => StaticResult::Scalar,
-            StaticResult::Unknown => StaticResult::Unknown,
-        },
-        None => StaticResult::Scalar,
+/// SUMIF, COUNTIFS and the functions like them spill according to the shape of their criteria;
+/// the ranges they read are consumed, not broadcast.
+fn criteria_static_result<'n>(criteria: impl Iterator<Item = &'n Node>) -> StaticResult {
+    let (mut rows, mut columns) = (0, 0);
+    for criterion in criteria {
+        match run_static_analysis_on_node(criterion) {
+            StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
+                rows = rows.max(a);
+                columns = columns.max(b);
+            }
+            StaticResult::Scalar | StaticResult::SingleCell => {}
+            StaticResult::Unknown => return StaticResult::Unknown,
+        }
+    }
+    if rows == 0 && columns == 0 {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Array(rows, columns)
     }
 }
 
@@ -784,6 +790,20 @@ fn args_signature_sumif(arg_count: usize) -> Vec<Signature> {
     } else {
         vec![Signature::Error; arg_count]
     }
+}
+
+// COUNTIFS from 1 and SUMIFS from 2: every other argument is a criterion, which a plain formula
+// intersects as COUNTIF does.
+fn args_signature_ifs(arg_count: usize, first_criterion: usize) -> Vec<Signature> {
+    (0..arg_count)
+        .map(|index| {
+            if index >= first_criterion && (index - first_criterion).is_multiple_of(2) {
+                Signature::Scalar
+            } else {
+                Signature::Vector
+            }
+        })
+        .collect()
 }
 
 /// SUMIF signature with the criteria argument as a `Vector` instead of a
@@ -1329,7 +1349,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Counta => vec![Signature::Vector; arg_count],
         Function::Countblank => vec![Signature::Vector; arg_count],
         Function::Countif => args_signature_sumif(arg_count),
-        Function::Countifs => vec![Signature::Vector; arg_count],
+        Function::Countifs => args_signature_ifs(arg_count, 1),
         Function::Maxifs => vec![Signature::Vector; arg_count],
         Function::Minifs => vec![Signature::Vector; arg_count],
         Function::Date => args_signature_scalars(arg_count, 3, 0),
@@ -1879,7 +1899,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Sqrt => scalar_arguments(args),
         Function::Sqrtpi => StaticResult::Scalar,
         Function::Sum => StaticResult::Scalar,
-        Function::Sumif => sumif_static_result(args),
+        Function::Sumif => criteria_static_result(args.iter().skip(1).take(1)),
         Function::Sumifs => not_implemented(args),
         Function::Tan => scalar_arguments(args),
         Function::Tanh => scalar_arguments(args),
@@ -1999,8 +2019,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Count => not_implemented(args),
         Function::Counta => not_implemented(args),
         Function::Countblank => not_implemented(args),
-        Function::Countif => not_implemented(args),
-        Function::Countifs => not_implemented(args),
+        Function::Countif => criteria_static_result(args.iter().skip(1).take(1)),
+        Function::Countifs => criteria_static_result(args.iter().skip(1).step_by(2)),
         Function::Maxifs => not_implemented(args),
         Function::Minifs => not_implemented(args),
         // DATE broadcasts element-wise: an array/range argument yields an array.

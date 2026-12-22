@@ -28,6 +28,16 @@ fn same_shape<'r>(mut ranges: impl Iterator<Item = &'r Range>) -> bool {
     }
 }
 
+// What COUNTIFS reads, the same for every one of its criteria.
+struct CountAreas {
+    values: Vec<AreaValues>,
+    same_shape: bool,
+    height: i32,
+    width: i32,
+    // The empty cells of an open range past the used area, counted without reading them.
+    cells_past_used_area: f64,
+}
+
 /// Converts a single array element into the equivalent scalar `CalcResult`,
 /// used to feed `build_criteria` from an inline-array criteria argument.
 fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
@@ -76,17 +86,11 @@ impl<'a> Model<'a> {
         }
 
         let case_count = args_count / 2;
-        // NB: this is a beautiful example of the borrow checker
-        // The order of these two definitions cannot be swapped.
         let mut criteria = Vec::new();
-        let mut fn_criteria = Vec::new();
-        let ranges = &mut Vec::new();
+        let mut ranges = Vec::new();
         for case_index in 0..case_count {
             let criterion = self.evaluate_node_in_context(&args[case_index * 2 + 1], cell);
             criteria.push(criterion);
-            // NB: We cannot do:
-            // fn_criteria.push(build_criteria(&criterion));
-            // because criterion doesn't live long enough
             let result = self.evaluate_node_in_context(&args[case_index * 2], cell);
             if result.is_error() {
                 return result;
@@ -105,14 +109,20 @@ impl<'a> Model<'a> {
                 return CalcResult::new_error(Error::VALUE, cell, "Expected a range".to_string());
             }
         }
-        for criterion in criteria.iter() {
-            fn_criteria.push(build_criteria(
-                criterion,
-                self.locale,
-                self.workbook.settings.date_system,
-            ));
-        }
+        let areas = match self.count_areas(&ranges, cell) {
+            Ok(areas) => areas,
+            Err(error) => return error,
+        };
+        self.per_criteria(criteria, cell, |model, criteria, keep| {
+            CalcResult::Number(model.count_matching(&areas, criteria, keep, cell))
+        })
+    }
 
+    fn count_areas(
+        &mut self,
+        ranges: &[Range],
+        cell: CellReferenceIndex,
+    ) -> Result<CountAreas, CalcResult> {
         let first_range = &ranges[0];
         let left_row = first_range.left.row;
         let left_column = first_range.left.column;
@@ -122,11 +132,11 @@ impl<'a> Model<'a> {
         let worksheet = match self.workbook.worksheet(first_range.left.sheet) {
             Ok(s) => s,
             Err(_) => {
-                return CalcResult::new_error(
+                return Err(CalcResult::new_error(
                     Error::ERROR,
                     cell,
                     format!("Invalid worksheet index: '{}'", first_range.left.sheet),
-                )
+                ))
             }
         };
         let open_row = left_row == 1 && right_row == LAST_ROW;
@@ -148,10 +158,15 @@ impl<'a> Model<'a> {
         };
         let height = (last_row - left_row + 1).max(0);
         let width = (last_column - left_column + 1).max(0);
-        let empty_matches = fn_criteria
-            .iter()
-            .all(|fn_criterion| fn_criterion(&CalcResult::EmptyCell));
-
+        let mut cells_past_used_area = 0.0;
+        if open_column && right_column > max_column {
+            cells_past_used_area += f64::from(LAST_COLUMN - max_column) * f64::from(height);
+        }
+        if open_row && right_row > max_row {
+            // In f64: a whole sheet holds more cells than an i32 counts.
+            cells_past_used_area +=
+                f64::from(LAST_ROW - max_row) * f64::from(right_column - left_column + 1);
+        }
         let values: Vec<AreaValues> = ranges
             .iter()
             .map(|range| {
@@ -164,14 +179,42 @@ impl<'a> Model<'a> {
                 )
             })
             .collect();
-        let key = if same_shape(ranges.iter()) {
-            TotalKey::new(&values, &criteria, None)
+        Ok(CountAreas {
+            values,
+            same_shape: same_shape(ranges.iter()),
+            height,
+            width,
+            cells_past_used_area,
+        })
+    }
+
+    fn count_matching(
+        &mut self,
+        areas: &CountAreas,
+        criteria: &[CalcResult],
+        keep: bool,
+        cell: CellReferenceIndex,
+    ) -> f64 {
+        let CountAreas {
+            values,
+            height,
+            width,
+            ..
+        } = areas;
+        let fn_criteria: Vec<Criterion<'_>> = criteria
+            .iter()
+            .map(|criterion| {
+                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
+            })
+            .collect();
+        let key = if keep && areas.same_shape {
+            TotalKey::new(values, criteria, None)
         } else {
             None
         };
         let kept = key
             .as_ref()
-            .and_then(|key| self.kept_total(key, &values, None, cell));
+            .and_then(|key| self.kept_total(key, values, None, cell));
         let mut total = match kept {
             Some(count) => count,
             None => {
@@ -180,17 +223,16 @@ impl<'a> Model<'a> {
                 match self.criterion_cells(&values[0], &criteria[0]) {
                     Some((index, key)) => {
                         for &(row_offset, column_offset) in index.cells(&key) {
-                            if self.criteria_hold(&values, &fn_criteria, row_offset, column_offset)
-                            {
+                            if self.criteria_hold(values, &fn_criteria, row_offset, column_offset) {
                                 count += 1.0;
                             }
                         }
                     }
                     None => {
-                        for row_offset in 0..height {
-                            for column_offset in 0..width {
+                        for row_offset in 0..*height {
+                            for column_offset in 0..*width {
                                 if self.criteria_hold(
-                                    &values,
+                                    values,
                                     &fn_criteria,
                                     row_offset,
                                     column_offset,
@@ -209,14 +251,13 @@ impl<'a> Model<'a> {
                 count
             }
         };
-        if open_column && right_column > max_column && empty_matches {
-            total += f64::from(LAST_COLUMN - max_column) * f64::from(height);
+        let empty_matches = fn_criteria
+            .iter()
+            .all(|fn_criterion| fn_criterion(&CalcResult::EmptyCell));
+        if empty_matches {
+            total += areas.cells_past_used_area;
         }
-        if open_row && right_row > max_row && empty_matches {
-            // In f64: a whole sheet holds more cells than an i32 counts.
-            total += f64::from(LAST_ROW - max_row) * f64::from(right_column - left_column + 1);
-        }
-        CalcResult::Number(total)
+        total
     }
 
     // The sum range, the criteria ranges and the criteria of SUMIFS and the functions

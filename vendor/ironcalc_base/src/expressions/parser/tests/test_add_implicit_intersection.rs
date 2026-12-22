@@ -73,6 +73,12 @@ fn simple_test() {
         ("ISODD(A1:A10)", "ISODD(@A1:A10)"),
         ("ISREF(A1:A10)", "ISREF(A1:A10)"),
         ("ISTEXT(A1:A10)", "ISTEXT(@A1:A10)"),
+        // Criteria are single values, the ranges they apply to are not
+        ("COUNTIF(A1:A10,B1:B10)", "COUNTIF(A1:A10,@B1:B10)"),
+        (
+            "COUNTIFS(A1:A10,B1:B10,C1:C10,D1:D10)",
+            "COUNTIFS(A1:A10,@B1:B10,C1:C10,@D1:D10)",
+        ),
         // N and T read the first cell of a range
         ("N(A1:A10)", "N(A1:A10)"),
         ("T(A1:A10)", "T(A1:A10)"),

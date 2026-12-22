@@ -71,7 +71,7 @@ impl<'a> Model<'a> {
         &mut self,
         args: &[Node],
         cell: CellReferenceIndex,
-        compute: impl FnMut(&Self, &[&ArrayNode]) -> ElementResult,
+        compute: impl FnMut(&mut Self, &[&ArrayNode]) -> ElementResult,
     ) -> CalcResult {
         let values = args
             .iter()
@@ -85,7 +85,7 @@ impl<'a> Model<'a> {
         &mut self,
         values: Vec<CalcResult>,
         cell: CellReferenceIndex,
-        mut compute: impl FnMut(&Self, &[&ArrayNode]) -> ElementResult,
+        mut compute: impl FnMut(&mut Self, &[&ArrayNode]) -> ElementResult,
     ) -> CalcResult {
         let mut operands = Vec::with_capacity(values.len());
         // Kept to give back the cell an error comes from and its message.
