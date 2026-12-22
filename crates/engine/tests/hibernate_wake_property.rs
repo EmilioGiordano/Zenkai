@@ -389,17 +389,19 @@ fn a_limit_only_shortens_the_history(ops: &[Op], limit: usize) -> Result<(), Tes
             prop_assert_eq!(snapshot(&limited), before);
             continue;
         }
-        let dropped = limited.dropped_undo_steps();
+        limited.start_edit();
+        let (dropped, depth) = (limited.dropped_undo_steps(), limited.undo_depth());
         let first = apply(&mut free, op);
         let second = apply(&mut limited, op);
         prop_assert_eq!(describe(&first), describe(&second));
         prop_assert_eq!(snapshot(&free), snapshot(&limited), "after {:?}", op);
-        if matches!(op, Op::TakenBack(..)) {
+        if matches!(op, Op::TakenBack(..) | Op::Undo | Op::Redo) {
             prop_assert_eq!(limited.dropped_undo_steps(), dropped);
+        } else if limited.undo_depth() > depth {
+            // Past the limit an edit drops every step but its own.
+            let left = limited.undo_depth() - limited.dropped_undo_steps();
+            prop_assert!(limited.undo_history_bytes() <= limit || left == 1);
         }
-        // Past the limit every step but the newest is dropped.
-        let left = limited.undo_depth() - limited.dropped_undo_steps();
-        prop_assert!(limited.undo_history_bytes() <= limit || left <= 1);
         prop_assert_eq!(free.undo_depth(), limited.undo_depth());
         prop_assert_eq!(free.can_redo(), limited.can_redo());
     }
