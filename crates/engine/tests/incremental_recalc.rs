@@ -138,6 +138,8 @@ fn formula() -> impl Strategy<Value = String> {
         2 => exact_lookup(),
         2 => date_formula(),
         2 => one_cell_reference(),
+        2 => array_dimensions(),
+        2 => rounded(),
     ]
 }
 
@@ -152,6 +154,22 @@ fn one_cell_reference() -> impl Strategy<Value = String> {
     ]
 }
 
+// ROWS and COLUMNS of an array, which depends on the cells it is computed from.
+fn array_dimensions() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=ROWS(UNIQUE({r}))")),
+        range().prop_map(|r| format!("=COLUMNS(TRANSPOSE({r}))+ROWS({r}*2)")),
+        cell().prop_map(|a| format!("=ROWS(SEQUENCE(MAX(1,MIN(3,{a}))))")),
+    ]
+}
+
+fn rounded() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (cell(), cell()).prop_map(|(a, b)| format!("=ROUND({a}*1.005,{b})")),
+        cell().prop_map(|a| format!("=ROUNDUP({a}/8,2)-TRUNC({a}/8,1)")),
+    ]
+}
+
 // Date functions and date criteria, which read serials in the workbook's date system.
 fn date_formula() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -159,6 +177,7 @@ fn date_formula() -> impl Strategy<Value = String> {
         cell().prop_map(|a| format!("=TEXT({a},\"yyyy-mm-dd\")")),
         range().prop_map(|r| format!("=COUNTIF({r},\">1/3/1904\")")),
         cell().prop_map(|a| format!("=EDATE({a},1)-WORKDAY({a},2)")),
+        cell().prop_map(|a| format!("=DATEDIF({a},45352,\"md\")")),
     ]
 }
 

@@ -750,14 +750,44 @@ impl<'a> Model<'a> {
         }
     }
 
-    // ROWS(range)
-    // Returns the number of rows in range
+    // Rows and columns of a reference, an array or a scalar, which counts as one cell. A
+    // reference is measured without evaluating its cells.
+    fn get_dimensions(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<(usize, usize), CalcResult> {
+        if let Node::ReferenceKind { .. } = node.without_parentheses() {
+            return Ok((1, 1));
+        }
+        match self.evaluate_node_in_context(node, cell) {
+            CalcResult::Range { left, right } => Ok((
+                right.row.abs_diff(left.row) as usize + 1,
+                right.column.abs_diff(left.column) as usize + 1,
+            )),
+            CalcResult::Array(array) => Ok((array.len(), array.first().map_or(0, Vec::len))),
+            error @ CalcResult::Error { .. } => Err(error),
+            CalcResult::Lambda(_) => Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Expected reference or array".to_string(),
+            )),
+            CalcResult::Number(_)
+            | CalcResult::String(_)
+            | CalcResult::Boolean(_)
+            | CalcResult::EmptyCell
+            | CalcResult::EmptyArg => Ok((1, 1)),
+        }
+    }
+
+    // ROWS(array)
+    // Returns the number of rows in a reference or an array
     pub(crate) fn fn_rows(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        match self.get_reference(&args[0], cell) {
-            Ok(c) => CalcResult::Number((c.right.row - c.left.row + 1) as f64),
+        match self.get_dimensions(&args[0], cell) {
+            Ok((rows, _)) => CalcResult::Number(rows as f64),
             Err(s) => s,
         }
     }
@@ -859,8 +889,8 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        match self.get_reference(&args[0], cell) {
-            Ok(c) => CalcResult::Number((c.right.column - c.left.column + 1) as f64),
+        match self.get_dimensions(&args[0], cell) {
+            Ok((_, columns)) => CalcResult::Number(columns as f64),
             Err(s) => s,
         }
     }
