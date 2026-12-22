@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, EngineError, Loss, Workbook};
+use zenkai_engine::{EngineError, Loss, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, WorkbookId};
 

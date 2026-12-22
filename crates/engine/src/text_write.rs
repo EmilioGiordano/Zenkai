@@ -15,7 +15,7 @@ use crate::rectangles::covering_rectangles;
 use crate::text_convert::{CellFormatting, CellInput, TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
-use crate::workbook::{Engine, Workbook, area, col_i32, paste_run, rejected, row_i32};
+use crate::workbook::{Workbook, area, col_i32, paste_run, rejected, row_i32};
 use crate::yearless_date::DAY_MONTH_FORMAT;
 
 pub(crate) struct BlockWrite {
@@ -208,7 +208,7 @@ mod tests {
     use crate::sheet_settings::Carried;
     use crate::text_convert::{ColumnFormat, ImportDateOrder};
     use crate::undo_limit::tests::{assert_history_whole, fill_history};
-    use crate::workbook::evaluated_user_model;
+    use crate::workbook::{Engine, evaluated_user_model};
     use crate::yearless_date::ENGLISH_2026;
 
     const SHEET: SheetId = SheetId(0);
