@@ -3744,7 +3744,7 @@ impl<'a> Model<'a> {
     // Returns true if for every array formula in the range, the whole spill is included in the range,
     // false otherwise.
     pub(crate) fn can_clear_range(&self, range: &Area) -> Result<bool, String> {
-        self.arrays_inside(range, range)
+        self.arrays_inside(range, &[range])
     }
 
     pub(crate) fn is_cached_anchor(
@@ -3801,19 +3801,25 @@ impl<'a> Model<'a> {
             .collect())
     }
 
-    // Returns true if every array formula with a cell in `area` lies wholly inside `bounds`.
+    // Returns true if every array formula with a cell in `area` lies wholly inside one of
+    // `bounds`.
     // A cached dynamic array counts as well when a cell other than its anchor is in `area`:
     // clearing its anchor clears it whole, but part of it cannot be cleared.
-    pub(crate) fn arrays_inside(&self, area: &Area, bounds: &Area) -> Result<bool, String> {
+    pub(crate) fn arrays_inside(&self, area: &Area, bounds: &[&Area]) -> Result<bool, String> {
         let sheet = area.sheet;
+        let is_inside = |(row, column): (i32, i32), (width, height): (i32, i32)| {
+            bounds.iter().any(|bounds| {
+                column >= bounds.column
+                    && row >= bounds.row
+                    && column + width <= bounds.column + bounds.width
+                    && row + height <= bounds.row + bounds.height
+            })
+        };
         for row in area.row..area.row + area.height {
             for column in area.column..area.column + area.width {
                 match self.get_cell_structure(sheet, row, column)? {
                     CellStructure::ArrayFormula { range: r } => {
-                        let (width, height) = r;
-                        if column + width > bounds.column + bounds.width
-                            || row + height > bounds.row + bounds.height
-                        {
+                        if !is_inside((row, column), r) {
                             return Ok(false);
                         }
                     }
@@ -3827,13 +3833,7 @@ impl<'a> Model<'a> {
                         anchor: a,
                         range: r,
                     } => {
-                        let (anchor_row, anchor_column) = a;
-                        let (width, height) = r;
-                        if anchor_column < bounds.column
-                            || anchor_row < bounds.row
-                            || anchor_column + width > bounds.column + bounds.width
-                            || anchor_row + height > bounds.row + bounds.height
-                        {
+                        if !is_inside(a, r) {
                             return Ok(false);
                         }
                     }
