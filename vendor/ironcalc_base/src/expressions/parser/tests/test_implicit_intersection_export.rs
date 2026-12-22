@@ -828,6 +828,17 @@ fn the_holidays_of_workday_and_networkdays_are_whole() {
 }
 
 #[test]
+fn n_and_t_take_the_whole_range_and_one_cell_of_a_computed_one() {
+    check_shown_by_excel(&[
+        ("T(A1:A3)", "T(A1:A3)"),
+        ("N(A1:A3)", "N(A1:A3)"),
+        ("SUM(N(A1:A3))", "SUM(N(A1:A3))"),
+        ("SUM(N(A1:A3*1))", "SUM(N(@A1:A3*1))"),
+        ("SUMPRODUCT(N(A1:A3*1))", "SUMPRODUCT(N(A1:A3*1))"),
+    ]);
+}
+
+#[test]
 fn type_takes_one_cell() {
     check_shown_by_excel(&[("TYPE(A1:A3)", "TYPE(@A1:A3)")]);
 }

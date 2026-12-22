@@ -17,7 +17,7 @@ const SWITCH_AS_WRITTEN: &str = "SWITXH";
 
 // Row, how Excel shows the formula and its value. The file holds it without the `@`.
 type Answer = (u32, &'static str, &'static str);
-const ANSWERS: [Answer; 27] = [
+const ANSWERS: [Answer; 30] = [
     (2, "SUMPRODUCT(MAX((A1:A3>0)*B1:B3))", "0"),
     (10, "SUMPRODUCT(MIN(ABS(@A1:A3)))", "#VALUE!"),
     (14, "SUMPRODUCT(AVERAGE(ABS(@A1:A3)))", "#VALUE!"),
@@ -44,15 +44,19 @@ const ANSWERS: [Answer; 27] = [
     (178, "NETWORKDAYS(46000,46010,C1:C3)", "9"),
     (218, "SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))", "#VALUE!"),
     (222, "SUM(SUMIF(A1:A3,@A1:A3,B1:B3))", "0"),
+    (226, "T(A1:A3)", ""),
     (230, "TYPE(@A1:A3)", "16"),
+    (241, "N(A1:A3)", "-1"),
+    (245, "SUMPRODUCT(N(A1:A3))", "-1"),
 ];
 
 // Over the numbers from 1 to 9, from rows no range is in line with.
 const COUNTED: [[f64; 9]; 1] = [[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]];
-const COUNTED_ANSWERS: [Answer; 3] = [
+const COUNTED_ANSWERS: [Answer; 4] = [
     (12, "SUM(IFERROR(@A1:A3*1,0))", "0"),
     (13, "SUMPRODUCT(IFERROR(@A1:A3*1,0))", "0"),
     (14, "INDEX(A1:A9,MATCH(1,(@A1:A9>1)*1,0))", "#VALUE!"),
+    (15, "SUM(N(A1:A3))", "1"),
 ];
 
 fn in_file(shown: &str) -> String {
