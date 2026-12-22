@@ -209,6 +209,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   181..254 included, and 0 or absent writes nothing (`src/import/styles.rs`,
   `src/export/styles_util.rs`). Needs the `text_rotation` patch in `ironcalc_base`. Test:
   `text_rotation_round_trip` in `src/export/test/test_export.rs`.
+- The export leaves out a defined name local to a sheet the workbook does not hold, such as a
+  chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
+  Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
+  `src/export/test/test_export.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -782,6 +786,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `undoing_a_sheet_deletion_gives_back_the_whole_sheet` and
   `undoing_the_deletion_of_a_sheet_with_a_long_name_gives_it_back` in
   `src/test/user_model/test_sheets_undo_redo.rs`.
+- Deleting a sheet deletes the names local to it, as Excel does, and undo puts them back in
+  their places in `Workbook::defined_names` (`Diff::DeleteSheet` keeps them, so the bitcode
+  encoding of the history changes). They stayed behind, and a new sheet with the same id took
+  them. `Model::get_new_sheet_id` also skips the ids that names use, since a file can hold
+  names of a chart sheet (`src/new_empty.rs`, `src/user_model/{common,history,undo_redo}.rs`).
+  Needs the whole sheet undo above. Tests:
+  `deleting_a_sheet_takes_its_names_and_undo_gives_them_back_in_place`,
+  `a_deleted_sheet_read_back_from_bytes_returns_with_its_names` and
+  `a_new_sheet_does_not_take_a_name_whose_sheet_is_not_a_worksheet` in
+  `src/test/user_model/test_defined_names.rs`.
+- A name that refers to a sheet the workbook lacks, or to `#REF!`, evaluates to `#REF!`, as
+  in Excel, instead of `#NAME?` (`ParsedDefinedName::MissingReference` in `src/model.rs`,
+  `src/new_empty.rs`, `src/functions/information/mod.rs`). Stands on its own. Test:
+  `delete_sheet` in `src/test/user_model/test_defined_names.rs`.
 - The number format lexer reads a locale-only section such as `[$-409]` as no token, so a format like `[$-409]d-mmm-yy` is a date format instead of an error (`src/formatter/lexer.rs`). Stands on its own. Tests: `src/formatter/test/test_special_dollar.rs`.
 - `to_excel_precision` and `to_precision` return a number whose shortest decimal already has
   at most the requested digits (up to 15) without formatting and parsing it, which every

@@ -214,6 +214,7 @@ pub(crate) enum Diff {
     DeleteSheet {
         sheet: u32,
         old_data: Box<Worksheet>,
+        names: crate::new_empty::SheetNames,
     },
     SetFrozenRowsCount {
         sheet: u32,

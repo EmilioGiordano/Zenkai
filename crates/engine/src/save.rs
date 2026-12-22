@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -214,6 +214,19 @@ fn full_sheets(data: ModelData<'_>, carried: &Carried) -> Result<Vec<SheetJob>, 
 }
 
 fn package_parts(model: &Model<'_>) -> Result<Vec<(String, String)>, EngineError> {
+    let sheets: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
+    let left_out = model
+        .workbook
+        .defined_names
+        .iter()
+        .filter(|name| name.sheet_id.is_some_and(|id| !sheets.contains(&id)))
+        .count();
+    if left_out > 0 {
+        tracing::warn!(
+            left_out,
+            "names of sheets that are not in the workbook are not saved"
+        );
+    }
     get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))
 }
 

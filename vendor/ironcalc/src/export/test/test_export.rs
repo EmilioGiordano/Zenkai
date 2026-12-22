@@ -269,6 +269,31 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
 }
 
 #[test]
+fn a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out() {
+    use ironcalc_base::types::DefinedName;
+
+    let mut model = new_empty_model();
+    for (name, sheet_id) in [("Kept", None), ("Orphan", Some(99))] {
+        model.workbook.defined_names.push(DefinedName {
+            name: name.to_string(),
+            formula: "Sheet1!$A$1".to_string(),
+            sheet_id,
+        });
+    }
+    let temp_file_name = "temp_file_test_orphan_name.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let model = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    let names: Vec<&str> = model
+        .workbook
+        .defined_names
+        .iter()
+        .map(|name| name.name.as_str())
+        .collect();
+    assert_eq!(names, ["Kept"]);
+}
+
+#[test]
 fn shown_grid_lines_and_headers_write_no_attribute() {
     let model = new_empty_model();
     let temp_file_name = "temp_file_test_shown_grid_lines_and_headers.xlsx";

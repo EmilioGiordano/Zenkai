@@ -18,6 +18,7 @@ use crate::{
             structured_reference::forget_structured_references,
             Node, Parser,
         },
+        token::Error,
         types::CellReferenceRC,
     },
     language::{get_default_language, get_language},
@@ -39,6 +40,9 @@ use crate::tz::Tz;
 pub const APPLICATION: &str = "IronCalc Sheets";
 pub const APP_VERSION: &str = "10.0000";
 pub const IRONCALC_USER: &str = "IronCalc User";
+
+/// The names local to a sheet, each with its place in `Workbook::defined_names`, in order.
+pub(crate) type SheetNames = Vec<(u32, DefinedName)>;
 
 /// Name cannot be blank, must be shorter than 31 characters.
 /// You can use all alphanumeric characters but not the following special characters:
@@ -108,6 +112,11 @@ impl<'a> Model<'a> {
         let worksheets = &self.workbook.worksheets;
         for worksheet in worksheets {
             index = index.max(worksheet.sheet_id);
+        }
+        // A file can hold names local to a sheet that is not a worksheet, such as a chart
+        // sheet. A new sheet with its id would take them.
+        for name in &self.workbook.defined_names {
+            index = index.max(name.sheet_id.unwrap_or(0));
         }
         index + 1
     }
@@ -224,6 +233,9 @@ impl<'a> Model<'a> {
                     Node::LambdaDefKind { parameters, body } => {
                         ParsedDefinedName::LambdaDefinition(parameters, *body)
                     }
+                    Node::WrongReferenceKind { .. }
+                    | Node::WrongRangeKind { .. }
+                    | Node::ErrorKind(Error::REF) => ParsedDefinedName::MissingReference,
                     _ => ParsedDefinedName::InvalidDefinedNameFormula,
                 }
             };
@@ -316,15 +328,25 @@ impl<'a> Model<'a> {
         };
         let view_ids: Vec<&u32> = self.workbook.views.keys().collect();
         let worksheet = Model::new_empty_worksheet(sheet_name, sheet_id, &view_ids);
-        self.insert_worksheet(sheet_index, worksheet)
+        self.insert_worksheet(sheet_index, worksheet, SheetNames::new())
     }
 
-    // Takes the worksheet with the id and name it has. The name is only checked to be free: one
-    // read from a file may be longer than a new sheet's can be.
+    pub(crate) fn names_of_sheet(&self, sheet_id: u32) -> SheetNames {
+        let names = self.workbook.defined_names.iter().enumerate();
+        names
+            .filter(|(_, name)| name.sheet_id == Some(sheet_id))
+            .map(|(place, name)| (place as u32, name.clone()))
+            .collect()
+    }
+
+    // Takes the worksheet with the id and name it has, and puts `names` in their places. The
+    // sheet's name is only checked to be free: one read from a file may be longer than a new
+    // sheet's can be.
     pub(crate) fn insert_worksheet(
         &mut self,
         sheet_index: u32,
         worksheet: Worksheet,
+        names: SheetNames,
     ) -> Result<(), String> {
         let name = worksheet.name.to_uppercase();
         if self
@@ -341,6 +363,16 @@ impl<'a> Model<'a> {
         self.workbook
             .worksheets
             .insert(sheet_index as usize, worksheet);
+        if !names.is_empty() {
+            let mut others = std::mem::take(&mut self.workbook.defined_names).into_iter();
+            let defined_names = &mut self.workbook.defined_names;
+            for (place, name) in names {
+                let before = (place as usize).saturating_sub(defined_names.len());
+                defined_names.extend(others.by_ref().take(before));
+                defined_names.push(name);
+            }
+            defined_names.extend(others);
+        }
         self.reset_parsed_structures();
         Ok(())
     }
@@ -621,7 +653,7 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Deletes a sheet by index. Fails if:
+    /// Deletes a sheet by index, with the names local to it. Fails if:
     ///   * The sheet does not exists
     ///   * It is the last sheet
     pub fn delete_sheet(&mut self, sheet_index: u32) -> Result<(), String> {
@@ -633,7 +665,10 @@ impl<'a> Model<'a> {
         if sheet_index >= sheet_count {
             return Err("Sheet index too large".to_string());
         };
-        self.workbook.worksheets.remove(sheet_index as usize);
+        let deleted = self.workbook.worksheets.remove(sheet_index as usize);
+        self.workbook
+            .defined_names
+            .retain(|name| name.sheet_id != Some(deleted.sheet_id));
         self.reset_parsed_structures();
         Ok(())
     }

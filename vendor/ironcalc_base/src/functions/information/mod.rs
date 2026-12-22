@@ -294,7 +294,8 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::RangeReference(range) => {
                             return CalcResult::Number(range.left.sheet as f64 + 1.0)
                         }
-                        ParsedDefinedName::InvalidDefinedNameFormula
+                        ParsedDefinedName::MissingReference
+                        | ParsedDefinedName::InvalidDefinedNameFormula
                         | ParsedDefinedName::LambdaDefinition(..) => {
                             return CalcResult::Error {
                                 error: Error::ERROR,
@@ -410,7 +411,8 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::RangeReference(range) => CalcResult::Number(
                             range.left.sheet.abs_diff(range.right.sheet) as f64 + 1.0,
                         ),
-                        ParsedDefinedName::InvalidDefinedNameFormula
+                        ParsedDefinedName::MissingReference
+                        | ParsedDefinedName::InvalidDefinedNameFormula
                         | ParsedDefinedName::LambdaDefinition(..) => CalcResult::Error {
                             error: Error::REF,
                             origin: cell,

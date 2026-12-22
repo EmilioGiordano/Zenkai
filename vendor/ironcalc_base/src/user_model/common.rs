@@ -1011,6 +1011,7 @@ impl<'a> UserModel<'a> {
         diff_list.push(Diff::DeleteSheet {
             sheet,
             old_data: Box::new(worksheet.clone()),
+            names: self.model.names_of_sheet(worksheet.sheet_id),
         });
         self.push_diff_list(diff_list);
 
