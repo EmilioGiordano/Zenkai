@@ -128,6 +128,10 @@ fn a_total_reads_the_cells_of_all_the_positions() {
         // Areas of several cells are not read, and give no wrong total.
         ("SUM(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
         ("COUNT(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
+        ("COUNTA(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
+        ("COUNTA(OFFSET(B1,ROW(7:9),0))", "2"),
+        ("COUNTBLANK(OFFSET(B1,ROW(1:3),0))", "#VALUE!"),
+        ("AVERAGEA(OFFSET(B1,ROW(1:3),0))", "#VALUE!"),
         ("SUM(OFFSET(B1,{1},0,2))", "50"),
         ("SUM(OFFSET(B1,A2-1,0,2))", "50"),
     ]);
@@ -154,6 +158,7 @@ fn the_totals_of_the_issue() {
             "5",
         ),
         ("SUM(CHOOSE(1,ROW(A5:A7)))", "18"),
+        ("SUM(IFERROR(INDEX(A1:A9,ROW(1:3)),0))", "6"),
         ("SUMPRODUCT(LEN(DEC2BIN(ROW(1:3))))", "5"),
         ("SUMPRODUCT(LEN(EDATE(E2:E3,1)))", "#VALUE!"),
     ]);
