@@ -1620,6 +1620,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the patches above on incremental recalculation, lookup indexes and filling by sharing.
   Tests: `src/test/test_incremental.rs`, `src/test/test_typed_formula_kind.rs` and
   `src/test/user_model/test_fill_formula.rs`.
+- ROW and COLUMN give one number per row or column of a range, so `SUM(LARGE(A1:A9,ROW(1:3)))` adds
+  three values; they gave only the first. A plain formula takes the first one unless an array
+  argument reads it, as `SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))` does, and `@ROW(A:A)` never builds the
+  array (`src/functions/lookup_and_reference/mod.rs`, `src/model.rs` and
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches above. Tests:
+  `src/test/test_aggregates_over_arrays.rs` and
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 
 Zenkai-only, not for upstream:
 
