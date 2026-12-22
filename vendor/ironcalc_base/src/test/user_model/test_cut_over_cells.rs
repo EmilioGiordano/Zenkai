@@ -179,6 +179,19 @@ fn a_name_follows_the_cut_of_one_edge() {
 }
 
 #[test]
+fn a_formula_that_reads_a_lost_name_shows_the_error() {
+    let mut model = model_with_readers();
+    model.set_user_input(0, 1, 8, "=SUM(block)").unwrap();
+    let shown = |model: &UserModel| model.get_formatted_cell_value(0, 1, 8).unwrap();
+    cut(&mut model, ((1, 1), (3, 1)), (0, 1, 2));
+    assert_eq!(shown(&model), "#REF!");
+    model.undo().unwrap();
+    assert_eq!(shown(&model), "60");
+    model.redo().unwrap();
+    assert_eq!(shown(&model), "#REF!");
+}
+
+#[test]
 fn a_range_keeps_its_absolute_ends_when_one_moves() {
     let mut model = model_with_readers();
     model.set_user_input(0, 1, 8, "=SUM(A$1:$A5)").unwrap();
