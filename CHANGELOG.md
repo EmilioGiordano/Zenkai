@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Rows, columns and sheets
+
+- Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
+  ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
+
 ## [0.1.4]
 
 ### Selection and navigation
