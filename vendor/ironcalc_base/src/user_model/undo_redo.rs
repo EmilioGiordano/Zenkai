@@ -354,6 +354,9 @@ impl<'a> UserModel<'a> {
                         .insert_rows(*sheet, *row, old_data.len() as i32)?;
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, row_data) in old_data.iter().enumerate() {
+                        if !row_data.stored {
+                            continue;
+                        }
                         let r = *row + i as i32;
                         worksheet.sheet_data.insert_row(
                             r,
@@ -671,6 +674,10 @@ impl<'a> UserModel<'a> {
                 Diff::RestoreFormulas { formulas, .. } => {
                     needs_evaluation = true;
                     self.restore_formulas(formulas)?;
+                }
+                Diff::RestoreLineLosses { sheet, losses } => {
+                    needs_evaluation = true;
+                    self.model.restore_line_losses(*sheet, losses)?;
                 }
                 Diff::SetLocale {
                     old_value,
@@ -1277,6 +1284,7 @@ impl<'a> UserModel<'a> {
                 Diff::RestoreFormulas { table_moves, .. } => {
                     self.model.table_moves = table_moves.clone();
                 }
+                Diff::RestoreLineLosses { .. } => {}
                 Diff::SetLocale {
                     old_value: _,
                     new_value,

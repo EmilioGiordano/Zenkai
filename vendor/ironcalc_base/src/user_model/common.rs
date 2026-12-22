@@ -19,6 +19,7 @@ use crate::{
         utils::{is_valid_column_number, is_valid_row},
     },
     incremental::Recalculation,
+    line_edit::{Axis, LineEdit},
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -222,9 +223,11 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             let rotation = if value.is_empty() {
                 None
             } else {
-                Some(value.parse::<u16>().map_err(|_| {
-                    format!("Invalid value for text rotation: '{value}'.")
-                })?)
+                Some(
+                    value
+                        .parse::<u16>()
+                        .map_err(|_| format!("Invalid value for text rotation: '{value}'."))?,
+                )
             };
             match style.alignment {
                 Some(ref mut s) => s.text_rotation = rotation,
@@ -1210,6 +1213,21 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // Does the edit and starts its step with what undoing it alone would not give back.
+    // `structured` goes first, so that undo reaches it last.
+    fn edit_lines(
+        &mut self,
+        edit: &LineEdit,
+        structured: Option<Diff>,
+    ) -> Result<DiffList, String> {
+        let losses = self.model.edit_lines(edit)?;
+        let losses = (!losses.is_empty()).then(|| Diff::RestoreLineLosses {
+            sheet: edit.sheet,
+            losses: Box::new(losses),
+        });
+        Ok(structured.into_iter().chain(losses).collect())
+    }
+
     // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so
     // only its style is kept; one of a cached array is never evaluated again and is kept whole.
     fn kept_for_undo(&self, sheet: u32, cell: &Cell) -> Result<Cell, String> {
@@ -1630,9 +1648,8 @@ impl<'a> UserModel<'a> {
     /// See also [`Model::insert_rows`].
     pub fn insert_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
         let restored = self.structured_formulas()?;
-        self.model.insert_rows(sheet, row, row_count)?;
-
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let edit = LineEdit::insert(sheet, Axis::Row, row, row_count);
+        let mut diff_list = self.edit_lines(&edit, restored)?;
         diff_list.push(Diff::InsertRows {
             sheet,
             row,
@@ -1672,9 +1689,8 @@ impl<'a> UserModel<'a> {
         column_count: i32,
     ) -> Result<(), String> {
         let restored = self.structured_formulas()?;
-        self.model.insert_columns(sheet, column, column_count)?;
-
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let edit = LineEdit::insert(sheet, Axis::Column, column, column_count);
+        let mut diff_list = self.edit_lines(&edit, restored)?;
         diff_list.push(Diff::InsertColumns {
             sheet,
             column,
@@ -1718,14 +1734,14 @@ impl<'a> UserModel<'a> {
                 .collect::<Result<_, String>>()?;
             old_data.push(RowData {
                 row: row_data,
+                stored: worksheet.sheet_data.has_row(r),
                 data,
             });
         }
 
         let restored = self.structured_formulas()?;
-        self.model.delete_rows(sheet, row, row_count)?;
-
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let edit = LineEdit::delete(sheet, Axis::Row, row, row_count);
+        let mut diff_list = self.edit_lines(&edit, restored)?;
         diff_list.push(Diff::DeleteRows {
             sheet,
             row,
@@ -1793,9 +1809,8 @@ impl<'a> UserModel<'a> {
         }
 
         let restored = self.structured_formulas()?;
-        self.model.delete_columns(sheet, column, column_count)?;
-
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let edit = LineEdit::delete(sheet, Axis::Column, column, column_count);
+        let mut diff_list = self.edit_lines(&edit, restored)?;
         diff_list.push(Diff::DeleteColumns {
             sheet,
             column,
@@ -1847,10 +1862,8 @@ impl<'a> UserModel<'a> {
         }
 
         let restored = self.structured_formulas()?;
-        self.model
-            .move_columns_action(sheet, column, column_count, new_delta)?;
-
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let edit = LineEdit::block(sheet, Axis::Column, column, column_count, new_delta);
+        let mut diff_list = self.edit_lines(&edit, restored)?;
         diff_list.push(Diff::MoveColumns {
             sheet,
             column,
@@ -1890,10 +1903,8 @@ impl<'a> UserModel<'a> {
         }
 
         let restored = self.structured_formulas()?;
-        self.model
-            .move_rows_action(sheet, row, row_count, new_delta)?;
-
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let edit = LineEdit::block(sheet, Axis::Row, row, row_count, new_delta);
+        let mut diff_list = self.edit_lines(&edit, restored)?;
         diff_list.push(Diff::MoveRows {
             sheet,
             row,

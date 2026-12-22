@@ -424,8 +424,13 @@ fn bulk_delete_columns_round_trip() {
 
     // Check diff structure
     let list = last_diff_list(&mut model);
-    assert_eq!(list.len(), 1);
-    match &list[0] {
+    assert_eq!(list.len(), 2);
+    // The width entries as they were, which undo puts back after the columns.
+    assert!(matches!(
+        &list[0],
+        Diff::RestoreLineLosses { losses, .. } if losses.columns.as_ref().is_some_and(|cols| cols.len() == 2)
+    ));
+    match &list[1] {
         Diff::DeleteColumns {
             sheet,
             column,

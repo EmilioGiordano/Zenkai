@@ -6,6 +6,7 @@ use crate::{
     auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
     expressions::{parser::structured_reference::TableMoves, types::Area},
+    line_edit::LineLosses,
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
         Worksheet,
@@ -15,6 +16,8 @@ use crate::{
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct RowData {
     pub(crate) row: Option<Row>,
+    // Whether the sheet held the row; it can hold one with no cells.
+    pub(crate) stored: bool,
     pub(crate) data: HashMap<i32, Cell>,
 }
 
@@ -458,6 +461,12 @@ pub(crate) enum Diff {
         formulas: Vec<KeptFormula>,
         table_moves: Option<TableMoves>,
     },
+    // What undoing the row or column edit this step precedes does not give back. Redo has
+    // nothing to do.
+    RestoreLineLosses {
+        sheet: u32,
+        losses: Box<LineLosses>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -652,6 +661,12 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 formulas
                     .iter()
                     .map(|kept| cell_area(kept.sheet, kept.row, kept.column, 1, 1)),
+            ),
+            Diff::RestoreLineLosses { losses, .. } => cells.areas.extend(
+                losses
+                    .formulas
+                    .iter()
+                    .map(|lost| cell_area(lost.sheet, lost.row, lost.column, 1, 1)),
             ),
             Diff::SetColumnWidth { .. }
             | Diff::SetColumnHidden { .. }
