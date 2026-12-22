@@ -71,6 +71,65 @@ impl RowChange {
 }
 
 #[derive(Clone, Encode, Decode)]
+struct EnteredCell {
+    row: i32,
+    column: i32,
+    old_value: Option<Cell>,
+    // Where the input of this cell ends in the text of them all.
+    input_end: usize,
+}
+
+// Cells entered one after another. Their inputs share one text, as a string for each would
+// take more memory than most inputs do, and copying a step would allocate every one.
+#[derive(Clone, Default, Encode, Decode)]
+pub(crate) struct EnteredCells {
+    cells: Vec<EnteredCell>,
+    inputs: String,
+}
+
+impl EnteredCells {
+    pub(crate) fn push(&mut self, (row, column): (i32, i32), input: &str, old_value: Option<Cell>) {
+        self.inputs.push_str(input);
+        self.cells.push(EnteredCell {
+            row,
+            column,
+            old_value,
+            input_end: self.inputs.len(),
+        });
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.cells.shrink_to_fit();
+        self.inputs.shrink_to_fit();
+    }
+
+    pub(crate) fn positions(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.cells.iter().map(|cell| (cell.row, cell.column))
+    }
+
+    pub(crate) fn old_values(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (i32, i32, &Option<Cell>)> + '_ {
+        self.cells
+            .iter()
+            .map(|cell| (cell.row, cell.column, &cell.old_value))
+    }
+
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = (i32, i32, &str)> + '_ {
+        let mut start = 0;
+        self.cells.iter().map(move |cell| {
+            let input = self.inputs.get(start..cell.input_end).unwrap_or_default();
+            start = cell.input_end;
+            (cell.row, cell.column, input)
+        })
+    }
+}
+
+#[derive(Clone, Encode, Decode)]
 pub(crate) enum Diff {
     // Cell diffs
     SetCellValue {
@@ -79,6 +138,11 @@ pub(crate) enum Diff {
         column: i32,
         new_value: String,
         old_value: Box<Option<Cell>>,
+    },
+    // Many cells of a sheet entered as `SetCellValue` enters one, in order.
+    SetCellValues {
+        sheet: u32,
+        cells: EnteredCells,
     },
     // The formula of the cell at `source_row`, `source_column` written over the area; redo
     // reads it from there again, as the cell is outside the area and unchanged.
@@ -577,6 +641,15 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             } => {
                 cells.areas.push(cell_area(*sheet, *row, *column, 1, 1));
                 cells.content.push(cell_area(*sheet, *row, *column, 1, 1));
+            }
+            Diff::SetCellValues {
+                sheet,
+                cells: entered,
+            } => {
+                for (row, column) in entered.positions() {
+                    cells.areas.push(cell_area(*sheet, row, column, 1, 1));
+                    cells.content.push(cell_area(*sheet, row, column, 1, 1));
+                }
             }
             Diff::CellClearFormatting {
                 sheet, row, column, ..

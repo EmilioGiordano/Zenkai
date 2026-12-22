@@ -9,7 +9,7 @@ use crate::{
     },
     model::{KnownFormulas, UnitsStyles},
     types::{ArrayKind, Cell},
-    user_model::history::{CellStyleChange, Diff},
+    user_model::history::{CellStyleChange, Diff, EnteredCells},
     UserModel,
 };
 
@@ -32,6 +32,21 @@ struct Batch {
     heights: HashMap<i32, f64>,
 }
 
+impl Batch {
+    // Joins the inputs entered one after another in a single diff.
+    fn entered(&mut self, sheet: u32, at: (i32, i32), input: &str, old_value: Option<Cell>) {
+        if let Some(Diff::SetCellValues { sheet: last, cells }) = self.diffs.last_mut() {
+            if *last == sheet {
+                cells.push(at, input, old_value);
+                return;
+            }
+        }
+        let mut cells = EnteredCells::default();
+        cells.push(at, input, old_value);
+        self.diffs.push(Diff::SetCellValues { sheet, cells });
+    }
+}
+
 impl UserModel<'_> {
     /// Enters each (`row`, `column`, input) in `sheet`, as one undo step evaluated once. It
     /// stores what [UserModel::set_user_input] does, except that a formula entered over a
@@ -42,13 +57,13 @@ impl UserModel<'_> {
     pub fn set_user_inputs(
         &mut self,
         sheet: u32,
-        inputs: &[(i32, i32, String)],
+        inputs: impl IntoIterator<Item = (i32, i32, String)>,
     ) -> Result<Vec<usize>, String> {
         let mut batch = Batch::default();
         let mut refused = Vec::new();
         let mut entered = Ok(());
-        for (index, (row, column, value)) in inputs.iter().enumerate() {
-            match self.enter_input(sheet, *row, *column, value, &mut batch) {
+        for (index, (row, column, value)) in inputs.into_iter().enumerate() {
+            match self.enter_input(sheet, row, column, &value, &mut batch) {
                 Ok(true) => {}
                 Ok(false) => refused.push(index),
                 Err(error) => {
@@ -59,6 +74,11 @@ impl UserModel<'_> {
         }
         if batch.diffs.is_empty() {
             return entered.map(|()| refused);
+        }
+        for diff in &mut batch.diffs {
+            if let Diff::SetCellValues { cells, .. } = diff {
+                cells.shrink_to_fit();
+            }
         }
         if !batch.heights.is_empty() {
             let heights: Vec<(i32, f64)> = batch.heights.into_iter().collect();
@@ -208,13 +228,7 @@ impl UserModel<'_> {
                     .model
                     .set_user_input(sheet, row, column, value.to_string())?,
             }
-            batch.diffs.push(Diff::SetCellValue {
-                sheet,
-                row,
-                column,
-                new_value: value.to_string(),
-                old_value: Box::new(old_value),
-            });
+            batch.entered(sheet, (row, column), value, old_value);
         }
         let mut style = self.model.get_cell_style_index(sheet, row, column)?;
         if let Some(kept) = kept_style.filter(|kept| *kept != style) {

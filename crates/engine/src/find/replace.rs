@@ -184,7 +184,7 @@ fn write(workbook: &mut Workbook, sheet: SheetId, writes: Writes) -> Result<usiz
     let refused = workbook
         .model
         .write_cells(sheet, &cells, |model| {
-            model.set_user_inputs(sheet.0, &inputs)
+            model.set_user_inputs(sheet.0, inputs)
         })
         .map_err(rejected);
     // Inside the edit group the step is not counted yet, so a mark forgotten after the write

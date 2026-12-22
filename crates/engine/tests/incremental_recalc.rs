@@ -636,7 +636,9 @@ fn unfilter(model: &mut UserModel, sheet: u32) -> Result<(), String> {
 fn apply(model: &mut UserModel, op: &Op) -> bool {
     let result = match op {
         Op::Set(sheet, row, column, value) => model.set_user_input(*sheet, *row, *column, value),
-        Op::SetScattered(sheet, inputs) => model.set_user_inputs(*sheet, inputs).map(|_| ()),
+        Op::SetScattered(sheet, inputs) => model
+            .set_user_inputs(*sheet, inputs.iter().cloned())
+            .map(|_| ()),
         Op::Paste(sheet, row, column, rows) => paste(model, *sheet, *row, *column, rows),
         Op::GroupedPastes(pastes) => grouped_pastes(model, pastes),
         Op::Clear(sheet, row, column, height, width) => model.range_clear_contents(&Area {

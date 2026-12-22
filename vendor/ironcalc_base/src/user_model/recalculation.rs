@@ -116,6 +116,18 @@ impl PendingRecalculation {
                         cells.push((*sheet, *row, *column));
                     }
                 }
+                Diff::SetCellValues {
+                    sheet,
+                    cells: entered,
+                } => {
+                    if let Some(cells) = self.cells_mut() {
+                        cells.extend(
+                            entered
+                                .positions()
+                                .map(|(row, column)| (*sheet, row, column)),
+                        );
+                    }
+                }
                 Diff::FillFormula {
                     sheet,
                     row,
