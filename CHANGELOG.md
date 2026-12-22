@@ -46,6 +46,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
 - After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
   ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))
+### Rows, columns and sheets
+
+- Undoing the deletion of a sheet gives back its conditional formats, and saving afterwards keeps them in the file.
+  ([#671](https://github.com/EmilioGiordano/Zenkai/issues/671))
 
 ### Window and appearance
 

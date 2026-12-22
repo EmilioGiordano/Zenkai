@@ -310,21 +310,31 @@ impl<'a> Model<'a> {
         if !is_valid_sheet_name(sheet_name) {
             return Err(format!("Invalid name for a sheet: '{sheet_name}'"));
         }
-        if self
-            .workbook
-            .get_worksheet_names()
-            .iter()
-            .map(|s| s.to_uppercase())
-            .any(|x| x == sheet_name.to_uppercase())
-        {
-            return Err("A worksheet already exists with that name".to_string());
-        }
         let sheet_id = match sheet_id {
             Some(id) => id,
             None => self.get_new_sheet_id(),
         };
         let view_ids: Vec<&u32> = self.workbook.views.keys().collect();
         let worksheet = Model::new_empty_worksheet(sheet_name, sheet_id, &view_ids);
+        self.insert_worksheet(sheet_index, worksheet)
+    }
+
+    // Takes the worksheet with the id and name it has. The name is only checked to be free: one
+    // read from a file may be longer than a new sheet's can be.
+    pub(crate) fn insert_worksheet(
+        &mut self,
+        sheet_index: u32,
+        worksheet: Worksheet,
+    ) -> Result<(), String> {
+        let name = worksheet.name.to_uppercase();
+        if self
+            .workbook
+            .get_worksheet_names()
+            .iter()
+            .any(|s| s.to_uppercase() == name)
+        {
+            return Err("A worksheet already exists with that name".to_string());
+        }
         if sheet_index as usize > self.workbook.worksheets.len() {
             return Err("Sheet index out of range".to_string());
         }
