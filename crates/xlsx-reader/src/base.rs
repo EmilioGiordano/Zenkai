@@ -263,6 +263,61 @@ pub struct NameFormula {
     pub xml: String,
 }
 
+// Whether a save can give the names of a workbook part other formulas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamesPlace {
+    Found,
+    // Some name or sheet is where only the importer looks, as inside mc:AlternateContent.
+    Uncertain,
+}
+
+pub(crate) fn names_place(document: &roxmltree::Document) -> NamesPlace {
+    let all_listed = |list: &str, item: &str| {
+        let listed = main_child(document, list).map(|list| {
+            list.map_or(0, |list| {
+                list.children()
+                    .filter(|node| node.has_tag_name((MAIN_NAMESPACE, item)))
+                    .count()
+            })
+        });
+        // The importer takes an element of the name wherever it is.
+        let read = document
+            .descendants()
+            .filter(|node| node.has_tag_name(item));
+        listed.is_ok_and(|listed| listed == read.count())
+    };
+    match all_listed("sheets", "sheet") && all_listed("definedNames", "definedName") {
+        true => NamesPlace::Found,
+        false => NamesPlace::Uncertain,
+    }
+}
+
+// `element` with `text` as all it holds. It is found by its tags: a CDATA section next to
+// text makes nodes that do not say where they end.
+fn with_text(element: &str, text: &str) -> Option<String> {
+    let mut quote = None;
+    let (open, _) = element.char_indices().find(|(_, c)| match quote {
+        Some(opened) => {
+            if opened == *c {
+                quote = None;
+            }
+            false
+        }
+        None => {
+            if matches!(c, '"' | '\'') {
+                quote = Some(*c);
+            }
+            *c == '>'
+        }
+    })?;
+    if let Some(start) = element[..open].strip_suffix('/') {
+        let name = start[1..].split(|c: char| c.is_ascii_whitespace()).next()?;
+        return Some(format!("{start}>{text}</{name}>"));
+    }
+    let close = element.rfind("</")?;
+    Some(format!("{}{text}{}", &element[..=open], &element[close..]))
+}
+
 // The workbook part with the text of the names in `formulas` replaced and the rest of each
 // element kept. A name the part does not hold refuses the whole.
 fn with_name_formulas(text: &str, formulas: &[NameFormula]) -> Result<Vec<u8>, ReadError> {
@@ -314,10 +369,9 @@ fn with_name_formulas(text: &str, formulas: &[NameFormula]) -> Result<Vec<u8>, R
         let Some(formula) = formula else {
             continue;
         };
-        let (Some(first), Some(last)) = (node.first_child(), node.last_child()) else {
-            return Err(unreadable("a defined name of the workbook part is empty"));
-        };
-        edits.push((first.range().start..last.range().end, formula.to_string()));
+        let element = with_text(&text[node.range()], formula)
+            .ok_or_else(|| unreadable("a defined name of the workbook part has no tags"))?;
+        edits.push((node.range(), element));
     }
     // A save that writes everything leaves out the names of sheets it does not write, and a
     // filter that was removed took the name of its range along.
@@ -1174,6 +1228,57 @@ mod tests {
         ] {
             assert!(with_name_formulas(&before, &[missing]).is_err());
         }
+    }
+
+    #[test]
+    fn the_formula_takes_the_place_of_all_a_name_holds() {
+        let name = |element: &str| {
+            format!(
+                r#"<workbook xmlns="{MAIN}"><sheets><sheet name="A" sheetId="1"/></sheets><definedNames>{element}</definedNames></workbook>"#
+            )
+        };
+        for (before, after) in [
+            (
+                r#"<definedName name="N">A!<![CDATA[$A$1]]>:$B$2</definedName>"#,
+                r#"<definedName name="N">A!$B$9&amp;1</definedName>"#,
+            ),
+            (
+                r#"<definedName name="N" comment="a > b"><![CDATA[A!$A$1</definedName>]]><!-- x --></definedName >"#,
+                r#"<definedName name="N" comment="a > b">A!$B$9&amp;1</definedName >"#,
+            ),
+            (
+                r#"<definedName comment='>"' name="N" />"#,
+                r#"<definedName comment='>"' name="N" >A!$B$9&amp;1</definedName>"#,
+            ),
+            (
+                r#"<definedName name="N"></definedName>"#,
+                r#"<definedName name="N">A!$B$9&amp;1</definedName>"#,
+            ),
+        ] {
+            let written = with_name_formulas(&name(before), &[name_formula("N", None, 0)]);
+            assert_eq!(String::from_utf8(written.unwrap()).unwrap(), name(after));
+        }
+    }
+
+    #[test]
+    fn names_a_save_cannot_point_elsewhere_are_told_apart() {
+        let place = |names: &str| {
+            let part = format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:mc="mc"><sheets><sheet name="A" sheetId="1"/></sheets>{names}</workbook>"#
+            );
+            names_place(&roxmltree::Document::parse(&part).unwrap())
+        };
+        let names = r#"<definedNames><definedName name="N">A!$A$1</definedName></definedNames>"#;
+        assert_eq!(place(""), NamesPlace::Found);
+        assert_eq!(place(names), NamesPlace::Found);
+        assert_eq!(
+            place(&format!("<mc:Choice>{names}</mc:Choice>")),
+            NamesPlace::Uncertain
+        );
+        assert_eq!(
+            place(&format!("{names}<mc:Choice>{names}</mc:Choice>")),
+            NamesPlace::Uncertain
+        );
     }
 
     #[test]

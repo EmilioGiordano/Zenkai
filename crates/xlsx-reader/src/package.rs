@@ -6,7 +6,7 @@ use ironcalc::base::expressions::parser::DefinedNameS;
 use ironcalc::import::{PartEntries, relationship_part_name, relationships_part};
 
 use crate::ReadError;
-use crate::base::WORKBOOK_PART;
+use crate::base::{NamesPlace, WORKBOOK_PART, names_place};
 use crate::limits::describe_bytes;
 use crate::shapes::SheetNames;
 use crate::skipped_part;
@@ -45,6 +45,7 @@ pub(crate) struct Package {
     pub(crate) sheet_names: Vec<String>,
     pub(crate) hidden: Vec<bool>,
     pub(crate) defined_names: Vec<DefinedNameS>,
+    pub(crate) names_place: NamesPlace,
     pub(crate) worksheets: Vec<WorksheetPart>,
     pub(crate) shared_strings: Option<String>,
 }
@@ -107,6 +108,7 @@ pub(crate) fn read_package<R: Read + Seek>(
     let workbook_name = entries.entry_name(archive, WORKBOOK_PART)?;
     let workbook = read_text(archive, &workbook_name, meter, budgets)?;
     let workbook = roxmltree::Document::parse(&workbook).map_err(unreadable)?;
+    let names_place = names_place(&workbook);
     let mut sheets = Vec::new();
     for node in workbook.descendants().filter(|n| n.has_tag_name("sheet")) {
         let attribute = |name| {
@@ -219,6 +221,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         hidden: sheets.iter().map(|s| s.hidden).collect(),
         sheet_names: sheets.into_iter().map(|s| s.name).collect(),
         defined_names,
+        names_place,
         worksheets,
         shared_strings,
     })

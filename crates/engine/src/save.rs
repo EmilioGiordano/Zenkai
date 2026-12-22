@@ -9,7 +9,7 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::Written;
+use zenkai_xlsx_reader::{NamesPlace, Written};
 
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
@@ -257,6 +257,7 @@ fn full_contents(
         book,
         filters: filter_areas(data.book),
         names: name_formulas(data.book),
+        names_place: NamesPlace::Found,
         sheets,
         selected: selected_sheet(data.book),
         metadata: Metadata::Written,

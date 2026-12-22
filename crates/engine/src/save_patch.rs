@@ -11,8 +11,9 @@ use ironcalc::export::{
     get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
 use zenkai_xlsx_reader::{
-    BasePackage, FILTER_DATABASE, NameFormula, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix,
-    WORKBOOK_PART, Written, is_cannot_splice, normalized_part_name, relationships_part,
+    BasePackage, FILTER_DATABASE, NameFormula, NamesPlace, SHARED_STRINGS_PART, STYLES_PART,
+    StyleAppendix, WORKBOOK_PART, Written, is_cannot_splice, normalized_part_name,
+    relationships_part,
 };
 
 use crate::error::EngineError;
@@ -375,6 +376,12 @@ pub(crate) fn patch_plan(
     }
     let name_prints = name_formulas(data.book);
     let names = moved_names(data.book, &saved.names, &name_prints, &kept);
+    if !names.is_empty() && saved.names_place == NamesPlace::Uncertain {
+        tracing::info!(
+            "a name changed where the file cannot be edited; the save writes everything"
+        );
+        return Ok(None);
+    }
     let contents = Contents {
         worksheets: saved.worksheets.clone(),
         strings: written_strings,
@@ -382,6 +389,7 @@ pub(crate) fn patch_plan(
         book,
         filters,
         names: name_prints,
+        names_place: saved.names_place,
         sheets: prints.to_vec(),
         selected: saved.selected,
         metadata: saved.metadata,
@@ -682,6 +690,7 @@ mod tests {
                 book,
                 filters: filter_areas(data.book),
                 names: name_formulas(data.book),
+                names_place: zenkai_xlsx_reader::NamesPlace::Found,
                 sheets,
                 selected: 0,
                 metadata: Metadata::Written,

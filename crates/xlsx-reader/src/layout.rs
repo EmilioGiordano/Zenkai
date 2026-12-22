@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::io::{Read, Seek};
 
 use crate::ReadError;
+use crate::base::NamesPlace;
 use crate::links::SheetLinks;
 use crate::package::Package;
 use crate::shared_strings::{SST_HEAD_BYTES, sst_root};
@@ -16,6 +17,7 @@ pub struct PackageLayout {
     pub shared_strings: SharedStrings,
     pub styles: StyleCounts,
     pub part_names: PartNames,
+    pub names_place: NamesPlace,
     // By position, as `worksheets`.
     pub sheet_links: Vec<SheetLinks>,
 }
