@@ -151,6 +151,7 @@ fn n_and_t_read_the_first_cell_of_a_range() {
         ("SUMPRODUCT(N(B1:B3))", "1"),
         ("SUMPRODUCT(N(B1:B3>1))", "2"),
         ("N(A6:A7)", "#N/A"),
+        ("N(-B1:B3)", "{-1;-2;-3}"),
         ("T(A2:A5)", "\"x1\""),
         ("T(B1:B3)", "\"\""),
         ("T({\"a\",1,TRUE})", "{\"a\",\"\",\"\"}"),
@@ -164,7 +165,10 @@ fn n_of_a_range_stays_a_plain_formula() {
     model._set("A1", "4");
     model._set("C1", "=N(A1:A2)");
     model._set("D1", "=N(A1:A2*2)");
+    model._set("E1", "=N(-A1:A2)");
     model.evaluate();
+    assert_eq!(model._get_text("E1"), "-4");
+    assert!(model._get_cell("E1").dynamic_range().is_some());
     assert_eq!(model._get_text("C1"), "4");
     assert_eq!(model._get_text("D1"), "8");
     assert!(model._get_cell("C1").dynamic_range().is_none());

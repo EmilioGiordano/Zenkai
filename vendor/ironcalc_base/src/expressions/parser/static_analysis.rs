@@ -388,7 +388,11 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::StringKind(_)
         | Node::ErrorKind(_)
         | Node::EmptyArgKind => StaticResult::Scalar,
-        Node::UnaryKind { right, .. } => run_static_analysis_on_node(right),
+        // A sign or a `%` over a range computes an array from it.
+        Node::UnaryKind { right, .. } => match run_static_analysis_on_node(right) {
+            StaticResult::Range(rows, columns) => StaticResult::Array(rows, columns),
+            result => result,
+        },
         Node::ParseErrorKind { .. } => {
             // StaticResult::Unknown is also valid
             StaticResult::Scalar
