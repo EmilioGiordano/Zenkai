@@ -637,6 +637,17 @@ fn spans_of(node: &Node) -> Option<(Span, Span)> {
             ))
         }
         node if is_one_cell_or_constant(node) => Some((Span::One, Span::One)),
+        Node::FunctionKind {
+            kind: Function::If,
+            args,
+        } => match args.as_slice() {
+            [condition, value, other]
+                if run_static_analysis_on_node(condition) == StaticResult::Scalar =>
+            {
+                range_spans(value).filter(|spans| range_spans(other).as_ref() == Some(spans))
+            }
+            _ => None,
+        },
         node => range_spans(node),
     }
 }
@@ -652,7 +663,8 @@ fn is_position(node: &Node) -> bool {
 }
 
 /// INDEX gives the value of one cell unless an index picks a whole row or column of more than
-/// one cell. With only one index, a reference or array of one row takes it as the column.
+/// one cell. With only one index, a reference or array of one row takes it as the column. An IF
+/// between two ranges of one shape has that shape.
 /// Anything whose shape the parser cannot know is Unknown.
 fn static_analysis_index(args: &[Node]) -> StaticResult {
     let Some((rows, columns)) = args.first().and_then(spans_of) else {

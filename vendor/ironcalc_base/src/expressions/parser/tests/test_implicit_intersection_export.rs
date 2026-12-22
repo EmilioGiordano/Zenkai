@@ -498,3 +498,23 @@ fn a_reference_argument_computed_on_inside_an_array_argument_takes_one_cell() {
         "SUMPRODUCT(B1:B3*SUM(ABS(@A1:A3)))",
     )]);
 }
+
+#[test]
+fn a_position_in_the_range_if_picks_gives_one_value() {
+    check_shown_by_excel(&[(
+        "INDEX(IF($A$1=1,A1:A3,B1:B3),3)",
+        "INDEX(IF($A$1=1,A1:A3,B1:B3),3)",
+    )]);
+    check(&[
+        (
+            "INDEX(IF($A$1=1,A1:A3,B1:C3),3)",
+            "@INDEX(IF($A$1=1,A1:A3,B1:C3),3)",
+            "INDEX(IF($A$1=1,A1:A3,B1:C3),3)",
+        ),
+        (
+            "INDEX(IF($A$1=1,A1:A3,B1:B3),0)",
+            "@INDEX(IF($A$1=1,A1:A3,B1:B3),0)",
+            "INDEX(IF($A$1=1,A1:A3,B1:B3),0)",
+        ),
+    ]);
+}
