@@ -443,9 +443,17 @@ fn may_be_several_areas(node: &Node) -> bool {
     area_positions(node).is_some_and(|(_, positions)| !positions.iter().all(gives_one_value))
 }
 
-// Whether the node is sure to give one value, told without evaluating it. The calls inside it
-// are not looked into, so a formula of nested calls is not walked once for each of them.
+// How many calls inside each other `gives_one_value` looks into. ROUND(IFERROR(VLOOKUP())) needs
+// two; without a limit a formula of nested calls would be walked whole for each of them.
+const CALLS_LOOKED_INTO: usize = 3;
+
+// Whether the node is sure to give one value, told without evaluating it.
 fn gives_one_value(node: &Node) -> bool {
+    gives_one_value_within(node, CALLS_LOOKED_INTO)
+}
+
+fn gives_one_value_within(node: &Node, calls: usize) -> bool {
+    let is_one = |node: &Node| gives_one_value_within(node, calls);
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -454,34 +462,88 @@ fn gives_one_value(node: &Node) -> bool {
         | Node::EmptyArgKind
         | Node::ReferenceKind { .. }
         | Node::ImplicitIntersection { .. } => true,
-        Node::ParenthesesKind { child } => gives_one_value(child),
-        Node::UnaryKind { right, .. } => gives_one_value(right),
+        Node::ParenthesesKind { child } => is_one(child),
+        Node::UnaryKind { right, .. } => is_one(right),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
-        | Node::CompareKind { left, right, .. } => gives_one_value(left) && gives_one_value(right),
-        Node::FunctionKind { kind, .. } => matches!(
-            kind,
-            Function::Sum
-                | Function::Sumproduct
-                | Function::Product
-                | Function::Count
-                | Function::Counta
-                | Function::Average
-                | Function::Max
-                | Function::Min
-                | Function::And
-                | Function::Or
-                | Function::Rows
-                | Function::Columns
-                | Function::Pi
-                | Function::Today
-                | Function::Now
-                | Function::Rand
-        ),
+        | Node::CompareKind { left, right, .. } => is_one(left) && is_one(right),
+        Node::FunctionKind { kind, args } => call_gives_one_value(kind, args, calls),
         _ => false,
     }
+}
+
+// A call this does not know may still give one value: it is evaluated to tell.
+fn call_gives_one_value(kind: &Function, args: &[Node], calls: usize) -> bool {
+    if matches!(
+        kind,
+        Function::Rows
+            | Function::Columns
+            | Function::Pi
+            | Function::Today
+            | Function::Now
+            | Function::Rand
+    ) {
+        return true;
+    }
+    let rule = one_value_rule(kind);
+    if rule == Some(OneValue::CellsOfAreas) {
+        return true;
+    }
+    let Some(calls) = calls.checked_sub(1) else {
+        return false;
+    };
+    args.iter().enumerate().all(|(index, arg)| {
+        let is_one = || gives_one_value_within(arg, calls);
+        match (kind, rule) {
+            // The table is read whole.
+            (Function::Hlookup | Function::Match | Function::Vlookup, _) => index == 1 || is_one(),
+            (
+                Function::Abs
+                | Function::Date
+                | Function::Day
+                | Function::Exact
+                | Function::Exp
+                | Function::Find
+                | Function::If
+                | Function::Iferror
+                | Function::Ifna
+                | Function::Int
+                | Function::Isblank
+                | Function::Iserr
+                | Function::Iserror
+                | Function::Islogical
+                | Function::Isna
+                | Function::Isnontext
+                | Function::Isnumber
+                | Function::Istext
+                | Function::Left
+                | Function::Len
+                | Function::Ln
+                | Function::Log10
+                | Function::Lower
+                | Function::Mid
+                | Function::Month
+                | Function::Not
+                | Function::Right
+                | Function::Search
+                | Function::Sign
+                | Function::Sqrt
+                | Function::Substitute
+                | Function::Trim
+                | Function::Upper
+                | Function::Value
+                | Function::Year,
+                _,
+            ) => is_one(),
+            (_, Some(OneValue::Areas)) if !is_criterion(kind, index) => {
+                matches!(arg, Node::ReferenceKind { .. } | Node::RangeKind { .. })
+            }
+            (_, Some(rule)) => !rule.reads_one_value(kind, index) || is_one(),
+            _ => false,
+        }
+    })
 }
 
 // An argument that takes one value: one of the function's own, or a position of the OFFSET or
