@@ -5,12 +5,14 @@
 
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
+use zenkai_engine::find::{Case, Extent, Matcher, Replaced, Scope, replace_all};
 use zenkai_engine::{
-    DateSystem, Engine, ReaderComparison, SaveTarget, Workbook, XlsxReader, compare_readers,
-    open_xlsx_with, save_xlsx,
+    DateSystem, Engine, ReaderComparison, SaveTarget, Workbook, XlsxReader, YearlessDates,
+    compare_readers, open_xlsx_with, save_xlsx,
 };
-use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Language, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
@@ -159,6 +161,29 @@ fn a_date_typed_into_a_1904_workbook_gets_its_serial_and_survives_a_save() {
             assert_eq!(column(&open(&resaved, again), 10), before);
         }
     }
+}
+
+// The time reads as the next midnight, a little above the serial it holds.
+#[test]
+fn replacing_a_date_with_the_first_of_1904_never_writes_a_negative_serial() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = written(dir.path(), "mac.xlsx", &package(DATE1904));
+    let mut book = open(&path, XlsxReader::Fast);
+    book.set_input(SHEET, pos(1), "42368.999996").unwrap();
+    let (replaced, result) = replace_all(
+        &mut book,
+        &Matcher::new("1/1/2020", Case::Ignore, Extent::Part).unwrap(),
+        "1/1/1904",
+        &Scope::Sheets(vec![SHEET]),
+        YearlessDates {
+            language: Language::English,
+            this_year: 2026,
+        },
+        &AtomicBool::new(false),
+    );
+    result.unwrap();
+    assert!(matches!(replaced, Replaced::All { cells: 1, .. }));
+    assert_eq!(book.cell(SHEET, pos(1)).number, Some(0.0));
 }
 
 #[test]
