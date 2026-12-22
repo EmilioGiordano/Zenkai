@@ -289,6 +289,19 @@ fn a_cut_moves_a_dynamic_formula_with_its_first_cell() {
 }
 
 #[test]
+fn a_cut_moves_a_dynamic_formula_onto_its_own_spill() {
+    for from in [((1, 3), (1, 3)), C1_C3] {
+        assert_cut_moves(model_with_spill(), from, (0, 2, 3), |model| {
+            assert_eq!(array_at(model, 0, 2, 3), Some((ArrayKind::Dynamic, 1, 3)));
+            assert_eq!(content(model, 0, 2, 3), "=A1:A3*2");
+            assert_eq!(shown(model, 0, [2, 3, 4], 3), ["2", "4", "6"]);
+            assert_eq!(content(model, 0, 1, 3), "");
+            assert_eq!(content(model, 0, 1, 8), "=SUM(C2#)");
+        });
+    }
+}
+
+#[test]
 fn a_cut_of_spilled_cells_alone_moves_nothing() {
     assert_cut_moves(model_with_spill(), ((2, 3), (3, 3)), (0, 1, 5), |model| {
         assert_eq!(content(model, 0, 1, 3), "=A1:A3*2");
