@@ -652,3 +652,11 @@ fn ifs_and_switch_take_one_cell_to_decide_and_give_a_whole_range() {
         ("SUM(IF(A1:A3>0,B1:B3,0))", "SUM(IF(@A1:A3>0,B1:B3,0))"),
     ]);
 }
+
+#[test]
+fn a_table_lookup_looks_for_one_value_inside_an_array_argument() {
+    check_shown_by_excel(&[(
+        "SUMPRODUCT(VLOOKUP(A1:A3,A1:B3,2,FALSE))",
+        "SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))",
+    )]);
+}

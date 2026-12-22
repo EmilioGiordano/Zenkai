@@ -100,6 +100,10 @@ impl Context {
             _ if is_array_argument(kind, index) => Context::Array,
             // Deliberate Excel quirk: these take one cell of a range to decide even inside
             // SUMPRODUCT, and what they give is a reference there.
+            // Another one, though MATCH takes every value there.
+            _ if matches!(kind, Function::Vlookup | Function::Hlookup) && index == 0 => {
+                Context::Value
+            }
             _ if gives_an_argument(kind) => match self {
                 _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
                 Context::Array => Context::ArrayReference,
