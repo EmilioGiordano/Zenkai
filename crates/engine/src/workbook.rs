@@ -18,7 +18,7 @@ use ironcalc::base::{
 use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::column_units;
-use crate::data_validations::SheetChange;
+use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
 use crate::edit_profile::{EditProfile, RecalcMode};
@@ -3922,7 +3922,7 @@ impl Engine for Workbook {
         let depth = self.model.undo_depth();
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
         if let Some(old) = old {
-            let change = SheetChange::Renamed {
+            let change = SheetEdit::Renamed {
                 old: &old,
                 new: name,
             };
@@ -3952,7 +3952,7 @@ impl Engine for Workbook {
             self.carried.sheet_deleted(id, depth);
         }
         if let Some(name) = name {
-            let change = SheetChange::Deleted { name: &name };
+            let change = SheetEdit::Deleted { name: &name };
             self.carried.sheet_changed(change, depth);
         }
         // A sheet added next may take the identity of this one, so what is logged for it

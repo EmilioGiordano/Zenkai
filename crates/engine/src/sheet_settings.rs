@@ -15,7 +15,7 @@ use zenkai_types::{LineAxis, LineOp};
 
 use crate::carried_moves::{DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken};
 use crate::column_units;
-use crate::data_validations::{ChangedValidations, SheetChange, ValidationHistory};
+use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
@@ -882,7 +882,7 @@ impl Carried {
 
     // The step after `model_depth` renamed or deleted a sheet, which the validations of the
     // sheets that are left follow.
-    pub(crate) fn sheet_changed(&mut self, change: SheetChange<'_>, model_depth: usize) {
+    pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, model_depth: usize) {
         let held: usize = self.sheets.values().map(|held| held.elements.bytes()).sum();
         let mut left = MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held);
         let mut ids: Vec<u32> = self.sheets.keys().copied().collect();

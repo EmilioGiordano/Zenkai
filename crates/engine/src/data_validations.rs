@@ -135,16 +135,16 @@ fn text_of(node: Node) -> String {
 
 // What happened to a sheet that validations on any sheet may read.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum SheetChange<'a> {
+pub(crate) enum SheetEdit<'a> {
     Renamed { old: &'a str, new: &'a str },
     Deleted { name: &'a str },
 }
 
-impl SheetChange<'_> {
+impl SheetEdit<'_> {
     fn applied(self, formula: &str) -> Option<String> {
         match self {
-            SheetChange::Renamed { old, new } => with_sheet_renamed(formula, old, new),
-            SheetChange::Deleted { name } => with_sheet_lost(formula, name),
+            SheetEdit::Renamed { old, new } => with_sheet_renamed(formula, old, new),
+            SheetEdit::Deleted { name } => with_sheet_lost(formula, name),
         }
     }
 }
@@ -152,7 +152,7 @@ impl SheetChange<'_> {
 // `xml` is the element as `sheet_elements` keeps it; `None` when no formula changes.
 pub(crate) fn following(
     xml: &str,
-    change: SheetChange<'_>,
+    change: SheetEdit<'_>,
     limit: usize,
 ) -> Result<Option<String>, Unbuildable> {
     let head = format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">"#);
@@ -246,13 +246,13 @@ mod tests {
         )
     }
 
-    fn followed(formula: &str, change: SheetChange) -> Option<String> {
+    fn followed(formula: &str, change: SheetEdit) -> Option<String> {
         following(&list(formula), change, LIMIT).ok().flatten()
     }
 
     #[test]
     fn formulas_follow_the_sheet_and_nothing_else_changes() {
-        let renamed = SheetChange::Renamed {
+        let renamed = SheetEdit::Renamed {
             old: "Data",
             new: "A&B's",
         };
@@ -265,7 +265,7 @@ mod tests {
         ] {
             assert_eq!(followed(before, renamed), Some(list(after)));
         }
-        let deleted = SheetChange::Deleted { name: "Data" };
+        let deleted = SheetEdit::Deleted { name: "Data" };
         assert_eq!(followed("Data!$A$1:$A$3", deleted), Some(list("#REF!")));
         for kept in ["'My Data'!A1", "\"Data!A1\"", "[1]Data!A1", "$A$1", ""] {
             assert_eq!(followed(kept, renamed), None, "{kept}");
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn a_name_that_does_not_fit_is_told() {
         let before = list("Data!$A$1");
-        let renamed = SheetChange::Renamed {
+        let renamed = SheetEdit::Renamed {
             old: "Data",
             new: "Datum",
         };

@@ -15,7 +15,7 @@ use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
 use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
 
-use crate::data_validations::{self, SheetChange, VALIDATIONS};
+use crate::data_validations::{self, SheetEdit, VALIDATIONS};
 use crate::file::Unsupported;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
@@ -512,7 +512,7 @@ impl Elements {
     // `left`; they go then, and the next save says so.
     pub(crate) fn sheet_changed(
         &mut self,
-        change: SheetChange<'_>,
+        change: SheetEdit<'_>,
         left: usize,
     ) -> Option<Element> {
         let at = self
@@ -1112,7 +1112,7 @@ mod tests {
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
         Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
     };
-    use crate::data_validations::SheetChange;
+    use crate::data_validations::SheetEdit;
     use crate::file::Unsupported;
     use crate::saved::Remains;
 
@@ -1272,7 +1272,7 @@ mod tests {
             r#"<ignoredErrors><ignoredError sqref="A1" formula="1"/></ignoredErrors>"#
         );
         let read = elements(sheet);
-        let renamed = SheetChange::Renamed {
+        let renamed = SheetEdit::Renamed {
             old: "Data",
             new: "Sales",
         };
