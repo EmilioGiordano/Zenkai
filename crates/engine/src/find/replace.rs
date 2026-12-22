@@ -24,6 +24,11 @@ pub(crate) const REPLACE_BUDGET_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 const REPLACED_CELL_BYTES: u64 = 256;
 const REPLACED_FORMULA_BYTES: u64 = 1024;
 const COPIES_OF_INPUT: u64 = 4;
+// A million values and a million formulas of 32 bytes each always fit.
+const _: () = assert!(
+    1_000_000 * (REPLACED_CELL_BYTES + REPLACED_FORMULA_BYTES + 2 * 32 * COPIES_OF_INPUT)
+        <= REPLACE_BUDGET_BYTES
+);
 
 fn replaced_bytes(input: &str) -> u64 {
     let cell = if input.starts_with('=') {
