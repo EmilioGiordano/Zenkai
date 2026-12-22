@@ -11,10 +11,9 @@ use super::text::{CellText, Holds};
 use super::{Found, Matcher, Matches, Scope, Search};
 use crate::date_system::DateSystem;
 use crate::error::EngineError;
-use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::typed_entry::{CellWrite, typed_write};
-use crate::workbook::{Engine, Workbook, check_input, col_i32, rejected, row_i32};
+use crate::workbook::{Workbook, check_input, col_i32, rejected, row_i32};
 use crate::yearless_date::YearlessDates;
 
 #[derive(Debug)]
@@ -159,89 +158,126 @@ fn plan(
 }
 
 // Writes one sheet's cells without evaluating and returns how many the engine refused, which
-// are the formulas that would not parse.
-fn write(workbook: &mut Workbook, sheet: SheetId, writes: Writes) -> Result<usize, EngineError> {
-    let mut formatted: BTreeMap<String, Vec<CellPos>> = BTreeMap::new();
-    let mut cells = Vec::with_capacity(writes.len());
-    let mut inputs = Vec::with_capacity(writes.len());
-    for (pos, CellWrite { input, format }) in writes {
-        if let Some(code) = format {
-            formatted.entry(code).or_default().push(pos);
+// are the formulas that would not parse. Stops soon after a cancel, with some cells written.
+fn write(
+    workbook: &mut Workbook,
+    sheet: SheetId,
+    mut writes: Writes,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<usize, EngineError> {
+    let mut formatted: BTreeMap<String, Vec<(i32, i32)>> = BTreeMap::new();
+    for (pos, write) in &mut writes {
+        if let Some(code) = write.format.take() {
+            formatted
+                .entry(code)
+                .or_default()
+                .push((row_i32(pos.row), col_i32(pos.col)));
         }
-        cells.push(pos);
-        inputs.push((row_i32(pos.row), col_i32(pos.col), input));
     }
-    workbook.without_counting(|workbook| {
-        formatted.into_iter().try_for_each(|(code, cells)| {
-            covering_rectangles(cells)
-                .into_iter()
-                .try_for_each(|cells| workbook.set_number_format(sheet, cells, &code))
-        })
-    })?;
+    for (code, cells) in formatted {
+        workbook
+            .model
+            .edit_keeping_cells(|model| model.set_cells_number_format(sheet.0, &cells, &code))
+            .map_err(rejected)?;
+    }
+    let cells: Vec<CellPos> = writes.iter().map(|(pos, _)| *pos).collect();
     for pos in &cells {
         workbook.log_bookkeeping(sheet, Range::single(*pos));
     }
+    let inputs = writes
+        .into_iter()
+        .enumerate()
+        .take_while(|(index, _)| !stops_at(*index, cancelled))
+        .map(|(_, (pos, write))| (row_i32(pos.row), col_i32(pos.col), write.input));
     let refused = workbook
         .model
         .write_cells(sheet, &cells, |model| {
             model.set_user_inputs(sheet.0, inputs)
         })
-        .map_err(rejected);
+        .map_err(rejected)?;
+    let mut left = refused.iter().copied().peekable();
+    let written: Vec<CellPos> = cells
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| left.next_if_eq(index).is_none())
+        .map(|(_, pos)| pos)
+        .collect();
     // Inside the edit group the step is not counted yet, so a mark forgotten after the write
-    // still comes back with its undo. After an error any cell may be written.
-    let written: Vec<CellPos> = match &refused {
-        Ok(refused) if !refused.is_empty() => {
-            let mut left = refused.iter().copied().peekable();
-            cells
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| left.next_if_eq(index).is_none())
-                .map(|(_, pos)| *pos)
-                .collect()
-        }
-        _ => cells,
-    };
+    // still comes back with its undo.
     workbook.forget_scattered_ignores(sheet, &written);
-    workbook.settled(refused).map(|refused| refused.len())
+    Ok(refused.len())
 }
 
-// Writes the cells as one undo step evaluated once, at its end. Returns how many cells the
-// engine refused. A cancel is read between sheets.
+fn stops_at(index: usize, cancelled: &dyn Fn() -> bool) -> bool {
+    index.is_multiple_of(scan::CHECK_EVERY) && cancelled()
+}
+
+// Writes the cells of every sheet and evaluates once, at the end. Returns how many cells the
+// engine refused, or `None` once cancelled.
+fn write_sheets(
+    workbook: &mut Workbook,
+    sheets: Vec<(SheetId, Writes)>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<usize>, EngineError> {
+    let mut refused = 0;
+    tracing::info_span!("replace_write").in_scope(|| {
+        for (sheet, writes) in sheets {
+            if cancelled() {
+                break;
+            }
+            refused += write(workbook, sheet, writes, cancelled)?;
+        }
+        Ok::<(), EngineError>(())
+    })?;
+    if cancelled() {
+        return Ok(None);
+    }
+    tracing::info_span!("replace_recalculate").in_scope(|| {
+        workbook.model.edit_keeping_cells(|model| model.evaluate());
+    });
+    Ok((!cancelled()).then_some(refused))
+}
+
+// Why a write left the workbook as it was, or could not.
+enum Unwritten {
+    Cancelled,
+    Refused(EngineError),
+    NotTakenBack(EngineError),
+}
+
+// Writes the cells as one undo step. One that fails or is cancelled is taken back without
+// recording anything, so what could be undone and redone before it still can.
 fn write_all(
     workbook: &mut Workbook,
     sheets: Vec<(SheetId, Writes)>,
     cancelled: &dyn Fn() -> bool,
-) -> Result<usize, EngineError> {
+) -> Result<usize, Unwritten> {
     if sheets.iter().all(|(_, writes)| writes.is_empty()) {
         return Ok(0);
     }
-    workbook.as_one_undo_step(|workbook| {
-        workbook
+    workbook
+        .model
+        .edit_keeping_cells(|model| model.begin_edit_group())
+        .map_err(|error| Unwritten::Refused(rejected(error)))?;
+    let written = write_sheets(workbook, sheets, cancelled);
+    let ended = match &written {
+        Ok(Some(_)) => workbook
             .model
-            .edit_keeping_cells(|model| model.pause_evaluation());
-        let mut refused = 0;
-        let written = tracing::info_span!("replace_write").in_scope(|| {
-            for (sheet, writes) in sheets {
-                if cancelled() {
-                    break;
-                }
-                refused += write(workbook, sheet, writes)?;
-            }
-            Ok(())
-        });
-        tracing::info_span!("replace_recalculate").in_scope(|| {
-            workbook.model.edit_keeping_cells(|model| {
-                model.resume_evaluation();
-                model.evaluate();
-            });
-        });
-        written.map(|()| refused)
-    })
+            .edit_keeping_cells(|model| model.end_edit_group()),
+        _ => workbook.model.abandon_edit_group(),
+    };
+    workbook
+        .settled(ended.map_err(rejected))
+        .map_err(Unwritten::NotTakenBack)?;
+    match written {
+        Ok(Some(refused)) => Ok(refused),
+        Ok(None) => Err(Unwritten::Cancelled),
+        Err(error) => Err(Unwritten::Refused(error)),
+    }
 }
 
-// Replace All as one undo step. A cancel before the write leaves the workbook untouched, and
-// one that arrives while it writes takes the step back, so a cancelled replace never shows in
-// the undo history.
+// Replace All as one undo step. A cancelled one leaves the workbook and its undo history as
+// they were.
 pub fn replace_all(
     workbook: &mut Workbook,
     matcher: &Matcher,
@@ -271,16 +307,7 @@ fn write_plan(
     if count == 0 {
         return (Replaced::NothingToReplace, Ok(()));
     }
-    let depth = workbook.undo_depth();
-    let written = write_all(workbook, sheets, cancelled);
-    let stopped = cancelled();
-    if (stopped || written.is_err())
-        && let Err(error) = workbook.take_back_past(depth)
-    {
-        return (Replaced::Failed(Leftover::Unknown), Err(error));
-    }
-    match written {
-        Ok(_) if stopped => (Replaced::Cancelled, Ok(())),
+    match write_all(workbook, sheets, cancelled) {
         Ok(refused) => {
             let skipped = skipped + refused;
             (
@@ -291,7 +318,9 @@ fn write_plan(
                 Ok(()),
             )
         }
-        Err(error) => (Replaced::Failed(Leftover::Nothing), Err(error)),
+        Err(Unwritten::Cancelled) => (Replaced::Cancelled, Ok(())),
+        Err(Unwritten::Refused(error)) => (Replaced::Failed(Leftover::Nothing), Err(error)),
+        Err(Unwritten::NotTakenBack(error)) => (Replaced::Failed(Leftover::Unknown), Err(error)),
     }
 }
 
@@ -337,8 +366,8 @@ pub fn replace_one(
     let refused = match plan_one(workbook, at, with, search, dates) {
         Some(plan) if plan.skipped == 0 => match write_all(workbook, plan.sheets, &|| false) {
             Ok(0) => None,
-            Ok(_) => Some(EngineError::NotReplaced),
-            Err(error) => Some(error),
+            Ok(_) | Err(Unwritten::Cancelled) => Some(EngineError::NotReplaced),
+            Err(Unwritten::Refused(error) | Unwritten::NotTakenBack(error)) => Some(error),
         },
         _ => Some(EngineError::NotReplaced),
     };
@@ -353,9 +382,10 @@ mod tests {
     use std::cell::Cell;
     use std::sync::atomic::AtomicBool;
 
-    use zenkai_types::{CellPos, SheetId};
+    use zenkai_types::{CellPos, Range, SheetId};
 
     use super::{Replaced, plan, replace_all, replace_one, write_plan};
+    use crate::find::scan::CHECK_EVERY;
     use crate::find::{Case, Extent, Found, LookIn, Matcher, Scope, Search, SearchOrder};
     use crate::workbook::{Engine, Workbook};
     use crate::yearless_date::ENGLISH_2026;
@@ -483,36 +513,67 @@ mod tests {
         assert_eq!(book.undo_depth(), depth);
     }
 
+    // A replace that is cancelled from the question after the first `allowed` on.
+    fn replace_asking(allowed: usize, book: &mut Workbook, scope: &Scope) -> Replaced {
+        let never = AtomicBool::new(false);
+        let plan = plan(book, &matcher("1"), "2/3", scope, ENGLISH_2026, &never).unwrap();
+        let asked = Cell::new(0);
+        let cancelled = || asked.replace(asked.get() + 1) >= allowed;
+        let (outcome, result) = write_plan(book, plan, &cancelled);
+        result.unwrap();
+        outcome
+    }
+
+    fn contents(book: &Workbook, sheet: SheetId) -> Vec<(String, String, String)> {
+        Range::new(CellPos::default(), book.used_end(sheet))
+            .positions()
+            .map(|pos| {
+                let view = book.cell(sheet, pos);
+                (book.input(sheet, pos), view.text, view.style.num_fmt)
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_replace_all_cancelled_between_two_sheets_takes_the_first_back() {
-        let mut book = book(&["North", "=A1"]);
+    fn a_replace_all_cancelled_at_any_point_leaves_the_workbook_as_it_was() {
+        // Numbers that become dates with a format of their own, texts and formulas over both.
+        let rows: Vec<Vec<String>> = (1..=CHECK_EVERY + 50)
+            .map(|row| {
+                let text = ["1", "item 1", "10.5"][row % 3];
+                vec![text.to_string(), format!("=LEN(A{row})+1")]
+            })
+            .collect();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
         let second = book.add_sheet().unwrap();
-        book.set_input(second, CellPos::default(), "north lead")
+        book.set_input(second, CellPos::default(), "=2+1").unwrap();
+        book.set_input(second, CellPos::parse_a1("B1").unwrap(), "undone")
             .unwrap();
+        book.undo().unwrap();
+        let before = [contents(&book, SHEET), contents(&book, second)];
         let depth = book.undo_depth();
         let scope = Scope::Sheets(vec![SHEET, second]);
-        let never = AtomicBool::new(false);
-        let plan = plan(
-            &book,
-            &matcher("north"),
-            "Upper",
-            &scope,
-            ENGLISH_2026,
-            &never,
-        )
-        .unwrap();
-        let asked = Cell::new(0);
-        let (outcome, result) = write_plan(&mut book, plan, &|| asked.replace(asked.get() + 1) > 0);
-        assert!(result.is_ok());
-        assert_eq!(asked.get(), 3);
-        assert!(matches!(outcome, Replaced::Cancelled), "{outcome:?}");
-        assert_eq!(input(&book, SHEET, "A1"), "North");
-        assert_eq!(
-            book.cell(SHEET, CellPos::parse_a1("A2").unwrap()).text,
-            "North"
-        );
-        assert_eq!(input(&book, second, "A1"), "north lead");
-        assert_eq!(book.undo_depth(), depth);
+        let mut cancels = 0;
+        while matches!(
+            replace_asking(cancels, &mut book, &scope),
+            Replaced::Cancelled
+        ) {
+            let after = [contents(&book, SHEET), contents(&book, second)];
+            assert!(after == before, "cancelled after {cancels} questions");
+            assert_eq!(book.undo_depth(), depth);
+            cancels += 1;
+            if cancels == 1 {
+                book.redo().unwrap();
+                assert_eq!(input(&book, second, "B1"), "undone");
+                book.undo().unwrap();
+            }
+        }
+        // Between the two sheets, twice in the cells of the first, and around the evaluation.
+        assert!(cancels >= 6, "{cancels}");
+        assert_eq!(book.undo_depth(), depth + 1);
+        assert_eq!(input(&book, second, "A1"), "=2+2/3");
+        book.undo().unwrap();
+        assert!([contents(&book, SHEET), contents(&book, second)] == before);
     }
 
     #[test]
@@ -567,7 +628,7 @@ mod tests {
     #[test]
     fn replace_all_keeps_to_the_selection() {
         let mut book = book(&["north", "north", "north"]);
-        let scope = Scope::Selection(SHEET, vec![zenkai_types::Range::parse_a1("A2:A3").unwrap()]);
+        let scope = Scope::Selection(SHEET, vec![Range::parse_a1("A2:A3").unwrap()]);
         let (outcome, _) = replace_all(
             &mut book,
             &matcher("north"),
