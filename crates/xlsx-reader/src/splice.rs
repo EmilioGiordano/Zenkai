@@ -662,9 +662,22 @@ enum SheetData {
     Empty,
 }
 
+// The prefix, colon included, of the root of a sheet that names its elements with one, when the
+// root binds it (or the lack of one) to the main namespace.
+fn root_prefix(root: &[u8]) -> Option<Vec<u8>> {
+    let prefix = tag_name(root).strip_suffix(b"worksheet")?;
+    let declaration = match prefix.strip_suffix(b":") {
+        Some(name) => [&b"xmlns:"[..], name].concat(),
+        None if prefix.is_empty() => b"xmlns".to_vec(),
+        None => return None,
+    };
+    let (start, end) = attribute_span(root, &declaration)?;
+    (&root[start..end] == MAIN_NAMESPACE).then(|| prefix.to_vec())
+}
+
 // Copies everything before <sheetData>, whose tag is left in `scan`, with the dimension and
-// the zoom replaced by the ones given. The rows written in place are unprefixed, so the root
-// must make the main namespace the default one.
+// the zoom replaced by the ones given. A dimension comes with rows to write in place, which are
+// unprefixed, so then the root must make the main namespace the default one.
 fn head<R: Read>(
     scan: &mut Scanner<R>,
     out: &mut dyn Write,
@@ -673,20 +686,20 @@ fn head<R: Read>(
 ) -> io::Result<SheetData> {
     let mut depth = 0usize;
     let mut unwritten = zoom;
+    let mut prefix = Vec::new();
     loop {
         if !scan.text(Some(&mut *out))? {
             return Err(cannot_splice("the sheet has no sheet data"));
         }
         let kind = scan.markup()?;
         let name = tag_name(&scan.tag);
-        let (is_root, is_sheet_data, is_dimension) = (
-            name == b"worksheet",
-            name == b"sheetData",
-            name == b"dimension",
-        );
-        let prefixed_data = name.ends_with(b":sheetData");
-        let is_views = name == b"sheetViews" || name.ends_with(b":sheetViews");
-        let before_views = is_dimension || name == b"sheetPr";
+        // The name of an element of the sheet's own namespace, by the prefix its root uses.
+        let own = name.strip_prefix(prefix.as_slice()).unwrap_or_default();
+        let (is_sheet_data, is_views) = (own == b"sheetData", own == b"sheetViews");
+        let is_dimension = own == b"dimension";
+        let foreign_data = name == b"sheetData" || name.ends_with(b":sheetData");
+        let foreign_views = name == b"sheetViews" || name.ends_with(b":sheetViews");
+        let before_views = is_dimension || own == b"sheetPr";
         match kind {
             Markup::Other => {
                 if name == b"?xml" {
@@ -700,45 +713,47 @@ fn head<R: Read>(
                 depth -= 1;
             }
             Markup::Start | Markup::Empty if depth == 0 => {
-                let main = attribute_span(&scan.tag, b"xmlns")
-                    .is_some_and(|(start, end)| &scan.tag[start..end] == MAIN_NAMESPACE);
-                if !is_root || !main || kind == Markup::Empty {
-                    return Err(cannot_splice("the sheet's root is not a plain worksheet"));
-                }
+                prefix = root_prefix(&scan.tag)
+                    .filter(|prefix| prefix.is_empty() || dimension.is_none())
+                    .filter(|_| kind == Markup::Start)
+                    .ok_or_else(|| cannot_splice("the sheet's root is not a plain worksheet"))?;
                 out.write_all(&scan.tag)?;
                 depth = 1;
             }
             Markup::Start | Markup::Empty if is_sheet_data => {
-                let plain = matches!(scan.tag.as_slice(), b"<sheetData>" | b"<sheetData/>");
+                let plain = dimension.is_none()
+                    || matches!(scan.tag.as_slice(), b"<sheetData>" | b"<sheetData/>");
                 if depth != 1 || !plain {
                     return Err(cannot_splice(
                         "the sheet data is not where a worksheet keeps it",
                     ));
                 }
                 if let Some(zoom) = unwritten.take() {
-                    out.write_all(&zoom.new_views())?;
+                    out.write_all(&zoom.new_views(&prefix))?;
                 }
                 return Ok(match kind {
                     Markup::Start => SheetData::Open,
                     _ => SheetData::Empty,
                 });
             }
-            Markup::Start | Markup::Empty if prefixed_data => {
-                return Err(cannot_splice("prefixed sheet data"));
+            Markup::Start | Markup::Empty if foreign_data => {
+                return Err(cannot_splice(
+                    "sheet data of another prefix than the sheet's",
+                ));
             }
-            Markup::Start | Markup::Empty if is_views && depth == 1 && zoom.is_some() => {
+            Markup::Start | Markup::Empty if foreign_views && depth == 1 && zoom.is_some() => {
                 let zoom = unwritten
                     .take()
-                    .filter(|_| scan.tag.starts_with(b"<sheetViews"))
+                    .filter(|_| is_views)
                     .ok_or_else(|| cannot_splice("the sheet's views are not where Excel's are"))?;
-                out.write_all(&zoom.on_views(scan, kind)?)?;
+                out.write_all(&zoom.on_views(scan, kind, &prefix)?)?;
             }
             Markup::Start | Markup::Empty => {
                 if depth == 1
                     && !before_views
                     && let Some(zoom) = unwritten.take()
                 {
-                    out.write_all(&zoom.new_views())?;
+                    out.write_all(&zoom.new_views(&prefix))?;
                 }
                 let reference = attribute_span(&scan.tag, b"ref")
                     .filter(|_| is_dimension && depth == 1)
