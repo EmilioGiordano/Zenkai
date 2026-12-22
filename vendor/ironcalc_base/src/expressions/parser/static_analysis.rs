@@ -126,6 +126,8 @@ impl Context {
             _ if matches!(kind, Function::Vlookup | Function::Hlookup) && index == 0 => {
                 Context::Value
             }
+            // And so do the positions of INDEX, `SUMPRODUCT(INDEX(A1:A9,ABS(@C1:C3)))`.
+            _ if matches!(kind, Function::Index) => Context::Value,
             (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
             (_, Some(Signature::Scalar)) => Context::Value,
