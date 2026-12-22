@@ -258,12 +258,13 @@ pub fn is_valid_identifier(name: &str) -> bool {
 }
 
 // Without quotes the lexer reads letters, digits, `_` and `.` after a letter or `_`, so any
-// other name needs them. The `[1]` of a sheet in another workbook does not count.
+// other name needs them. Excel writes a sheet of another workbook as `[1]Sheet1`, by its number.
 fn name_needs_quoting(name: &str) -> bool {
-    let sheet = match name.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
-        Some((_, sheet)) => sheet,
-        None => name,
-    };
+    let sheet = name
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .filter(|(book, _)| !book.is_empty() && book.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(name, |(_, sheet)| sheet);
     let starts_as_word = sheet
         .chars()
         .next()
@@ -318,6 +319,10 @@ mod tests {
         assert_eq!(quote_name("_Año.2024"), "_Año.2024");
         assert_eq!(quote_name("[1]Sheet1"), "[1]Sheet1");
         assert_eq!(quote_name("[1]R&D"), "'[1]R&D'");
+        for book in ["My Book.xlsx", "Sales-2024.xlsx", "Book1"] {
+            let name = format!("[{book}]Sheet1");
+            assert_eq!(quote_name(&name), format!("'{name}'"));
+        }
 
         assert_eq!(quote_name("2024"), "'2024'");
         assert_eq!(quote_name("1Data"), "'1Data'");
