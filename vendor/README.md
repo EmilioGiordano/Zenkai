@@ -1496,6 +1496,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
   `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
   `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
+- An implicit intersection over an array takes its top left value, as Excel does, instead of giving
+  the whole array, which a plain cell shows as `#VALUE!` (`src/model.rs`). Stands on its own. Test:
+  `an_array_gives_its_top_left_value` in `src/test/test_implicit_intersection.rs`.
+- The xlsx import adds no `@` inside an argument Excel evaluates as an array in a plain formula too,
+  at any depth, so `SUMPRODUCT(ABS(A1:A3))` reads the three cells, and the export keeps an `@` typed
+  there (`is_array_argument` in `src/expressions/parser/static_analysis.rs`). Needs the patch above
+  for `INDEX(ABS(A1:A3),0)` in a plain cell. Tests: `array_arguments_are_never_intersected`,
+  `arguments_beside_an_array_argument_are_intersected`,
+  `an_explicit_intersection_in_an_array_argument_is_kept` and
+  `functions_nested_in_an_array_argument_stay_whole` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 
 Zenkai-only, not for upstream:
 
