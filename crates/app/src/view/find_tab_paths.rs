@@ -158,6 +158,51 @@ fn tab_in_a_read_only_replace_skips_what_cannot_be_used(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn tab_in_replace_reaches_the_results_list(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book());
+    app.press("ctrl-h");
+    app.type_text("north");
+    app.dispatch(actions::FindAll);
+    assert_cycle(
+        &mut app,
+        &[
+            "find what",
+            "replace with",
+            "options",
+            "replace all",
+            "replace",
+            "find all",
+            "find next",
+            "close",
+            "results",
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn tab_in_a_read_only_replace_walks_the_shown_options(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book());
+    app.update(|workspace, _| workspace.documents.active_mut().unwrap().read_only = true);
+    app.press("ctrl-h");
+    app.type_text("north");
+    app.dispatch(actions::ToggleFindOptions);
+    assert_cycle(
+        &mut app,
+        &[
+            "find what",
+            "options",
+            "within",
+            "search",
+            "match case",
+            "match entire",
+            "find all",
+            "find next",
+            "close",
+        ],
+    );
+}
+
+#[gpui_kit::test]
 fn tab_in_a_busy_bar_stays_on_cancel(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, book());
     app.press("ctrl-h");
