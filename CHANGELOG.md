@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Rows, columns and sheets
 
+- Inserting or deleting rows and columns, and undoing it, is faster on large sheets: only the formulas the change can affect are calculated again, instead of all of them.
+  ([#651](https://github.com/EmilioGiordano/Zenkai/issues/651))
 - Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
   ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
 - Undoing a format on a whole hidden column, or clearing its formats, no longer shows the column. Its width and the columns grouped with it stay as they were.
@@ -53,32 +55,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
-### Find and replace
-
-- Replace All reads only the cells it searches, on several threads, and writes and recalculates them together, so it no longer takes many seconds on a sheet with a million rows. Find and Find All in formulas are faster too.
-  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
-- Find and Replace read a cell as Excel does: a date as the short date in the interface language with its time after it, a percentage as `10%`, and text behind an apostrophe without the apostrophe. Replacing part of a date keeps the date, its time and its format instead of swapping day and month or leaving text.
-  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
-- Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format, and an array formula of one cell stays an array formula.
-  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
-### Rows, columns and sheets
-
-- Inserting or deleting rows and columns, and undoing it, is faster on large sheets: only the formulas the change can affect are calculated again, instead of all of them.
-  ([#651](https://github.com/EmilioGiordano/Zenkai/issues/651))
-- Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
-  ([#652](https://github.com/EmilioGiordano/Zenkai/issues/652))
-- Undoing the deletion of rows or columns gives back every formula, range and conditional format that lost a cell, instead of leaving `#REF!`.
-  ([#653](https://github.com/EmilioGiordano/Zenkai/issues/653))
-- Deleting the first or last row or column of a range shrinks the range, as in Excel: with row 2 deleted, `=SUM(A2:A5)` becomes `=SUM(A2:A4)` instead of an error. Conditional formats shrink the same way, and one that loses all its cells is removed.
-  ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
-- After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
-  ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))
-### Rows, columns and sheets
-
-- Undoing the deletion of a sheet gives back its conditional formats, and saving afterwards keeps them in the file.
-  ([#671](https://github.com/EmilioGiordano/Zenkai/issues/671))
-- Saving after deleting a sheet that has names of its own, a print area or print titles no longer closes Zenkai. Those names go with the sheet, as in Excel, undo gives them back, and a new sheet never takes them. A formula that uses a workbook name of the deleted sheet shows `#REF!` instead of `#NAME?`.
-  ([#672](https://github.com/EmilioGiordano/Zenkai/issues/672))
 
 ### Window and appearance
 
