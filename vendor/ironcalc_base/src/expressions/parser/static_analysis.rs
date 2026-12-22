@@ -477,6 +477,57 @@ impl StaticResult {
     }
 }
 
+/// Whether a formula gives one value whatever its variables hold, which [`StaticResult`] does not
+/// tell: every LET and LAMBDA is Unknown there, and is still stored and saved as a dynamic array.
+pub(crate) fn gives_one_value(node: &Node) -> bool {
+    match node.without_parentheses() {
+        Node::BooleanKind(_)
+        | Node::NumberKind(_)
+        | Node::StringKind(_)
+        | Node::ErrorKind(_)
+        | Node::ReferenceKind { .. } => true,
+        Node::UnaryKind { right, .. } => gives_one_value(right),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => gives_one_value(left) && gives_one_value(right),
+        Node::LambdaCallKind { lambda, .. } => match lambda.as_ref() {
+            Node::LambdaDefKind { body, .. } => gives_one_value(body),
+            _ => false,
+        },
+        Node::FunctionKind { kind, args } => match kind {
+            Function::Let => args.last().is_some_and(gives_one_value),
+            Function::If | Function::Iferror | Function::Ifna => args.iter().all(gives_one_value),
+            Function::Sum
+            | Function::Sumproduct
+            | Function::Average
+            | Function::Count
+            | Function::Counta
+            | Function::Max
+            | Function::Min => true,
+            Function::Sumif
+            | Function::Sumifs
+            | Function::Averageif
+            | Function::Averageifs
+            | Function::Countif
+            | Function::Countifs
+            | Function::Maxifs
+            | Function::Minifs => {
+                static_analysis_on_function(kind, args) == StaticResult::Scalar
+                    && one_value_rule(kind).is_some_and(|rule| {
+                        args.iter()
+                            .enumerate()
+                            .filter(|(index, _)| rule.reads_one_value(kind, *index))
+                            .all(|(_, criterion)| gives_one_value(criterion))
+                    })
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 // Whether the node may be a reference to several cells once evaluated. An operator never is.
 pub(super) fn may_be_a_range(node: &Node) -> bool {
     match node.without_parentheses() {

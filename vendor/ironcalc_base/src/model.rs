@@ -7,7 +7,7 @@ use std::vec::Vec;
 use crate::cell_hash::CellHashMap;
 
 use crate::expressions::parser::static_analysis::{
-    is_dynamic_when_typed, run_static_analysis_on_node,
+    gives_one_value, is_dynamic_when_typed, run_static_analysis_on_node,
 };
 use crate::{
     calc_result::{CalcResult, Range},
@@ -3492,7 +3492,7 @@ impl<'a> Model<'a> {
             self.parsed_formulas
                 .get(sheet as usize)
                 .and_then(|formulas| formulas.get(usize::try_from(array.f).ok()?))
-                .is_some_and(|(_, result)| !result.may_spill())
+                .is_some_and(|(node, result)| !result.may_spill() || gives_one_value(node))
         };
         let is_blocked =
             || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
