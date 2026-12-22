@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
 - Find and Replace read a cell as Excel does: a date as the short date in the interface language with its time after it, a percentage as `10%`, and text behind an apostrophe without the apostrophe. Replacing part of a date keeps the date, its time and its format instead of swapping day and month or leaving text.
   ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
-- Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format.
+- Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format, and an array formula of one cell stays an array formula.
   ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
 
 ## [0.1.4]
