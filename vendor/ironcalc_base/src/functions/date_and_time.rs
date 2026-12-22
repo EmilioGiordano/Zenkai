@@ -143,7 +143,9 @@ macro_rules! time_part_fn {
                     message: "Invalid time".to_string(),
                 };
             }
-            CalcResult::Number(($extract)(value))
+            let date_system = self.workbook.settings.date_system;
+            let (_, seconds) = split_serial(value, 1, date_system);
+            CalcResult::Number(($extract)(seconds) as f64)
         }
     };
 }
@@ -154,8 +156,8 @@ use crate::expressions::types::CellReferenceIndex;
 use crate::formatter::dates::convert_to_serial_number;
 use crate::formatter::dates::date_to_serial_number;
 use crate::formatter::dates::permissive_date_to_serial_number;
+use crate::formatter::dates::split_serial;
 use crate::formatter::dates::DATE_OUT_OF_RANGE_MESSAGE;
-use crate::number_format::to_precision;
 use crate::{
     calc_result::CalcResult,
     expressions::parser::{ArrayNode, Node},
@@ -1219,15 +1221,9 @@ impl<'a> Model<'a> {
     // Auto-generated TIME part helpers (HOUR / MINUTE / SECOND)
     // -----------------------------------------------------------------------
 
-    time_part_fn!(fn_hour, |v: f64| (v.rem_euclid(1.0) * 24.0).floor());
-    time_part_fn!(fn_minute, |v: f64| {
-        let total_seconds = (v.rem_euclid(1.0) * SECONDS_PER_DAY_F64).floor();
-        ((total_seconds / 60.0) as i64 % 60) as f64
-    });
-    time_part_fn!(fn_second, |v: f64| {
-        let total_seconds = to_precision(v.rem_euclid(1.0) * SECONDS_PER_DAY_F64, 15).floor();
-        (total_seconds as i64 % 60) as f64
-    });
+    time_part_fn!(fn_hour, |seconds: i64| seconds / 3600);
+    time_part_fn!(fn_minute, |seconds: i64| seconds / 60 % 60);
+    time_part_fn!(fn_second, |seconds: i64| seconds % 60);
 
     pub(crate) fn fn_timevalue(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
