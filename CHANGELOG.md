@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Rows, columns and sheets
+
+- Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
+  ([#652](https://github.com/EmilioGiordano/Zenkai/issues/652))
+- Undoing the deletion of rows or columns gives back every formula, range and conditional format that lost a cell, instead of leaving `#REF!`.
+  ([#653](https://github.com/EmilioGiordano/Zenkai/issues/653))
+- Deleting the first or last row or column of a range shrinks the range, as in Excel: with row 2 deleted, `=SUM(A2:A5)` becomes `=SUM(A2:A4)` instead of an error. Conditional formats shrink the same way, and one that loses all its cells is removed.
+  ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
+
 ## [0.1.4]
 
 ### Selection and navigation
