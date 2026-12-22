@@ -2,11 +2,13 @@
 // (`sheet_elements`). Excel writes one that reads another sheet into the sheet's extension
 // list, in a form of its own, and also reads it among the sheet's others, where it goes here.
 
-use roxmltree::Node;
+use ironcalc::base::{with_sheet_lost, with_sheet_renamed};
+use roxmltree::{Document, Node};
 
+use crate::model::HistoryStep;
 use crate::sheet_elements::{
-    Unbuildable, attribute_entity, in_main, points_into_relationships, push_escaped, rebuild,
-    text_entity,
+    Element, MAIN, RELATIONSHIPS, Unbuildable, attribute_entity, in_main,
+    points_into_relationships, push_escaped, rebuild, text_entity,
 };
 
 pub(crate) const VALIDATIONS: &str = "dataValidations";
@@ -129,4 +131,160 @@ fn text_of(node: Node) -> String {
         .filter(Node::is_text)
         .filter_map(|text| text.text())
         .collect()
+}
+
+// What happened to a sheet that validations on any sheet may read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SheetChange<'a> {
+    Renamed { old: &'a str, new: &'a str },
+    Deleted { name: &'a str },
+}
+
+impl SheetChange<'_> {
+    fn applied(self, formula: &str) -> Option<String> {
+        match self {
+            SheetChange::Renamed { old, new } => with_sheet_renamed(formula, old, new),
+            SheetChange::Deleted { name } => with_sheet_lost(formula, name),
+        }
+    }
+}
+
+// `xml` is the element as `sheet_elements` keeps it; `None` when no formula changes.
+pub(crate) fn following(
+    xml: &str,
+    change: SheetChange<'_>,
+    limit: usize,
+) -> Result<Option<String>, Unbuildable> {
+    let head = format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">"#);
+    let declared = format!("{head}{xml}</worksheet>");
+    let document = Document::parse(&declared).map_err(|_| Unbuildable::Foreign)?;
+    let formulas = document.descendants().filter(|node| {
+        node.is_text()
+            && node.parent().is_some_and(|parent| {
+                in_main(parent) && matches!(parent.tag_name().name(), "formula1" | "formula2")
+            })
+    });
+    let mut changed = String::new();
+    let mut copied = head.len();
+    for text in formulas {
+        let Some(formula) = text.text().and_then(|formula| change.applied(formula)) else {
+            continue;
+        };
+        changed.push_str(&declared[copied..text.range().start]);
+        push_escaped(&mut changed, &formula, text_entity, limit)?;
+        copied = text.range().end;
+    }
+    if copied == head.len() {
+        return Ok(None);
+    }
+    changed.push_str(&declared[copied..head.len() + xml.len()]);
+    match changed.len() > limit {
+        true => Err(Unbuildable::TooLarge),
+        false => Ok(Some(changed)),
+    }
+}
+
+// The validations a renamed or deleted sheet changed, as the sheets held them before. `from`
+// is the model's undo depth before that step; each undo or redo of it exchanges them.
+#[derive(Clone, Debug)]
+pub(crate) struct ChangedValidations {
+    pub(crate) from: usize,
+    pub(crate) sheets: Vec<(u32, Option<Element>)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ValidationHistory {
+    done: Vec<ChangedValidations>,
+    undone: Vec<ChangedValidations>,
+}
+
+impl ValidationHistory {
+    pub(crate) fn push(&mut self, changed: ChangedValidations) {
+        self.undone.clear();
+        if !changed.sheets.is_empty() {
+            self.done.push(changed);
+        }
+    }
+
+    pub(crate) fn redo_emptied(&mut self) {
+        self.undone.clear();
+    }
+
+    // The next change of the step the model replayed, now at `model_depth`.
+    pub(crate) fn pop(
+        &mut self,
+        step: HistoryStep,
+        model_depth: usize,
+    ) -> Option<ChangedValidations> {
+        match step {
+            HistoryStep::Undo => self.done.pop_if(|changed| changed.from >= model_depth),
+            HistoryStep::Redo => self.undone.pop_if(|changed| changed.from < model_depth),
+        }
+    }
+
+    pub(crate) fn push_inverse(&mut self, step: HistoryStep, inverse: ChangedValidations) {
+        match step {
+            HistoryStep::Undo => self.undone.push(inverse),
+            HistoryStep::Redo => self.done.push(inverse),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: usize = 1 << 12;
+
+    fn list(formula: &str) -> String {
+        format!(
+            concat!(
+                r#"<dataValidations count="1"><dataValidation prompt="Data!A1" sqref="A1">"#,
+                r#"<formula1>{}</formula1></dataValidation></dataValidations>"#
+            ),
+            formula
+        )
+    }
+
+    fn followed(formula: &str, change: SheetChange) -> Option<String> {
+        following(&list(formula), change, LIMIT).ok().flatten()
+    }
+
+    #[test]
+    fn formulas_follow_the_sheet_and_nothing_else_changes() {
+        let renamed = SheetChange::Renamed {
+            old: "Data",
+            new: "A&B's",
+        };
+        for (before, after) in [
+            ("Data!$A$1", "'A&amp;B''s'!$A$1"),
+            (
+                "IF(data!A1&lt;1,'Data 2'!A1,\"Data!A1\")",
+                "IF('A&amp;B''s'!A1&lt;1,'Data 2'!A1,\"Data!A1\")",
+            ),
+        ] {
+            assert_eq!(followed(before, renamed), Some(list(after)));
+        }
+        let deleted = SheetChange::Deleted { name: "Data" };
+        assert_eq!(followed("Data!$A$1:$A$3", deleted), Some(list("#REF!")));
+        for kept in ["'My Data'!A1", "\"Data!A1\"", "[1]Data!A1", "$A$1", ""] {
+            assert_eq!(followed(kept, renamed), None, "{kept}");
+            assert_eq!(followed(kept, deleted), None, "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_does_not_fit_is_told() {
+        let before = list("Data!$A$1");
+        let renamed = SheetChange::Renamed {
+            old: "Data",
+            new: "Datum",
+        };
+        let fits = following(&before, renamed, before.len() + 1);
+        assert_eq!(fits.ok().flatten(), Some(list("Datum!$A$1")));
+        assert!(matches!(
+            following(&before, renamed, before.len()),
+            Err(Unbuildable::TooLarge)
+        ));
+    }
 }

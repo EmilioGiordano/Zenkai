@@ -18,6 +18,7 @@ use ironcalc::base::{
 use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::column_units;
+use crate::data_validations::SheetChange;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
 use crate::edit_profile::{EditProfile, RecalcMode};
@@ -1854,6 +1855,11 @@ impl Workbook {
         self.model.sheet_key(sheet.0)
     }
 
+    fn sheet_name(&self, sheet: SheetId) -> Option<String> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        Some(worksheet.name.clone())
+    }
+
     // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
     // it carries along, then shifts the tables, settings and ignored errors kept outside the
     // model.
@@ -1982,6 +1988,7 @@ impl Workbook {
         let depth = self.model.undo_depth();
         // Before the ignored errors, which write into the settings a delete's undo restores.
         self.carried.deletes_replayed(step, depth, replayed);
+        self.carried.sheet_changes_replayed(step, depth, replayed);
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
             if replayed {
                 self.carried.move_replayed(step);
@@ -3911,13 +3918,15 @@ impl Engine for Workbook {
     }
 
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError> {
-        let changed = self
-            .model
-            .get_worksheets_properties()
-            .get(sheet.0 as usize)
-            .is_some_and(|props| props.name != name);
+        let old = self.sheet_name(sheet).filter(|old| old != name);
+        let depth = self.model.undo_depth();
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
-        if changed {
+        if let Some(old) = old {
+            let change = SheetChange::Renamed {
+                old: &old,
+                new: name,
+            };
+            self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
             self.sync_parser_tables(DroppedTables::Unresolved);
         }
@@ -3932,6 +3941,7 @@ impl Engine for Workbook {
             ));
         }
         let id = self.sheet_key(sheet);
+        let name = self.sheet_name(sheet);
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
         if let Some(id) = id {
@@ -3940,6 +3950,10 @@ impl Engine for Workbook {
                 self.write_ignored_xml(id);
             }
             self.carried.sheet_deleted(id, depth);
+        }
+        if let Some(name) = name {
+            let change = SheetChange::Deleted { name: &name };
+            self.carried.sheet_changed(change, depth);
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.

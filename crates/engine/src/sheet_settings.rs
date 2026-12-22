@@ -15,10 +15,11 @@ use zenkai_types::{LineAxis, LineOp};
 
 use crate::carried_moves::{DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken};
 use crate::column_units;
+use crate::data_validations::{ChangedValidations, SheetChange, ValidationHistory};
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{ElementBudget, Elements, Place};
+use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place};
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
 
 const MAX_ROW: u32 = 1_048_576;
@@ -464,6 +465,7 @@ pub struct Carried {
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
+    validations: ValidationHistory,
     taken: Moves,
     deleted_tables_done: Vec<DeletedSheetTables>,
     deleted_tables_undone: Vec<DeletedSheetTables>,
@@ -491,6 +493,7 @@ impl Carried {
             deleted: Vec::new(),
             undeleted: Vec::new(),
             deletions: 0,
+            validations: ValidationHistory::default(),
             taken: Moves::default(),
             deleted_tables_done: Vec::new(),
             deleted_tables_undone: Vec::new(),
@@ -874,6 +877,56 @@ impl Carried {
         self.taken.redo_emptied();
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
+        self.validations.redo_emptied();
+    }
+
+    // The step after `model_depth` renamed or deleted a sheet, which the validations of the
+    // sheets that are left follow.
+    pub(crate) fn sheet_changed(&mut self, change: SheetChange<'_>, model_depth: usize) {
+        let held: usize = self.sheets.values().map(|held| held.elements.bytes()).sum();
+        let mut left = MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held);
+        let mut ids: Vec<u32> = self.sheets.keys().copied().collect();
+        ids.sort_unstable();
+        let mut sheets = Vec::new();
+        for id in ids {
+            let Some(settings) = self.sheets.get_mut(&id) else {
+                continue;
+            };
+            let before = settings.elements.bytes();
+            if let Some(validations) = settings.elements.sheet_changed(change, left) {
+                left = (left + before).saturating_sub(settings.elements.bytes());
+                sheets.push((id, Some(validations)));
+            }
+        }
+        self.validations.push(ChangedValidations {
+            from: model_depth,
+            sheets,
+        });
+    }
+
+    // After `deletes_replayed`, which gives a deleted sheet its settings back.
+    pub(crate) fn sheet_changes_replayed(
+        &mut self,
+        step: HistoryStep,
+        model_depth: usize,
+        replayed: bool,
+    ) {
+        while let Some(mut changed) = self.validations.pop(step, model_depth) {
+            if !replayed {
+                continue;
+            }
+            for (id, validations) in &mut changed.sheets {
+                match self.sheets.get_mut(id) {
+                    Some(settings) => {
+                        *validations = settings.elements.exchange_validations(validations.take());
+                    }
+                    None => {
+                        tracing::warn!(sheet_id = *id, "validations of a missing sheet changed");
+                    }
+                }
+            }
+            self.validations.push_inverse(step, changed);
+        }
     }
 
     // The step after `model_depth` deleted the sheet `id`.

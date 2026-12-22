@@ -10,7 +10,7 @@ use rust_xlsxwriter::{
     ConditionalFormatFormula, DataValidation, Format, Formula, Workbook as Source,
 };
 use zenkai_engine::{
-    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, DefinedName, RowIdx, SheetId};
 
@@ -359,7 +359,8 @@ fn a_conditional_format_loses_a_deleted_sheet_and_gets_it_back() {
 }
 
 // The new sheet takes the place, the name and the identity of the deleted one, so the book
-// looks unchanged while the file still holds a list that reads the old sheet.
+// looks unchanged while the file still holds a list that reads the old sheet. The list is
+// written without it, so the save drops nothing.
 #[test]
 fn a_save_after_a_sheet_was_replaced_copies_nothing_that_names_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -374,7 +375,7 @@ fn a_save_after_a_sheet_was_replaced_copies_nothing_that_names_the_old_one() {
     let added = book.add_sheet().unwrap();
     book.rename_sheet(added, "Sales").unwrap();
     let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
-    assert_eq!(snapshot.dropped(), [Unsupported::DataValidation]);
+    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
 
     for _ in 0..3 {
         book.undo().unwrap();
@@ -387,6 +388,7 @@ fn a_save_after_a_sheet_was_replaced_copies_nothing_that_names_the_old_one() {
     save(&book, &path, SaveTarget::Document);
     let xml = part(&path, "xl/worksheets/sheet1.xml");
     assert!(!xml.contains("Sales!"), "{xml}");
+    assert!(xml.contains("<formula1>#REF!</formula1>"), "{xml}");
 }
 
 #[test]

@@ -15,14 +15,15 @@ use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
 use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
 
-use crate::data_validations::{self, VALIDATIONS};
+use crate::data_validations::{self, SheetChange, VALIDATIONS};
 use crate::file::Unsupported;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
 use crate::sheet_notes::Notes;
 
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(crate) const RELATIONSHIPS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 // Bound to the xml prefix in every document, so xml:space needs no declaration.
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const MAX_ROW: u32 = 1_048_576;
@@ -150,7 +151,7 @@ impl Reach {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Element {
+pub(crate) struct Element {
     // Position in CARRIED, which is the schema order.
     order: usize,
     name: &'static str,
@@ -500,6 +501,53 @@ impl Elements {
             reach: ignored_errors_reach(&xml),
             xml: xml.into(),
         });
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.all().map(|element| element.xml.len()).sum()
+    }
+
+    // A sheet the validations may read was renamed or deleted. Returns them as they were when
+    // they change. Longer names can take them past the caps, whose rest for the workbook is
+    // `left`; they go then, and the next save says so.
+    pub(crate) fn sheet_changed(
+        &mut self,
+        change: SheetChange<'_>,
+        left: usize,
+    ) -> Option<Element> {
+        let at = self
+            .standalone
+            .iter()
+            .position(|e| e.name == VALIDATIONS && e.reach == Reach::Workbook)?;
+        let own = self.standalone[at].xml.clone();
+        let room = left.min(MAX_ELEMENT_BYTES.saturating_sub(self.bytes()));
+        match data_validations::following(&own, change, own.len() + room) {
+            Ok(None) => None,
+            Ok(Some(xml)) => {
+                let element = &mut self.standalone[at];
+                let changed = Element {
+                    digest: digest(&xml),
+                    xml: xml.into(),
+                    ..element.clone()
+                };
+                Some(std::mem::replace(element, changed))
+            }
+            Err(_) => {
+                tracing::warn!("validations too large with the new sheet name are not kept");
+                Some(self.standalone.remove(at))
+            }
+        }
+    }
+
+    pub(crate) fn exchange_validations(&mut self, held: Option<Element>) -> Option<Element> {
+        let at = self.standalone.iter().position(|e| e.name == VALIDATIONS);
+        let now = at.map(|at| self.standalone.remove(at));
+        if let Some(held) = held {
+            let after = self.standalone.iter().position(|e| e.order > held.order);
+            let at = after.unwrap_or(self.standalone.len());
+            self.standalone.insert(at, held);
+        }
+        now
     }
 
     // What a save may write into a file that holds `remains` of the sheet.
@@ -1064,6 +1112,7 @@ mod tests {
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
         Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
     };
+    use crate::data_validations::SheetChange;
     use crate::file::Unsupported;
     use crate::saved::Remains;
 
@@ -1213,6 +1262,38 @@ mod tests {
         }
         assert_eq!(written(&extended(OWN_LIST, "<x14:dataValidations/>")), "");
         assert_eq!(written(&extended("", "")), "");
+    }
+
+    #[test]
+    fn validations_follow_a_renamed_sheet_and_are_exchanged_in_place() {
+        let sheet = concat!(
+            r#"<sheetProtection sheet="1"/><dataValidations count="1"><dataValidation sqref="A1">"#,
+            r#"<formula1>Data!A1</formula1></dataValidation></dataValidations>"#,
+            r#"<ignoredErrors><ignoredError sqref="A1" formula="1"/></ignoredErrors>"#
+        );
+        let read = elements(sheet);
+        let renamed = SheetChange::Renamed {
+            old: "Data",
+            new: "Sales",
+        };
+        let mut changed = read.clone();
+        let before = changed.sheet_changed(renamed, 1).unwrap();
+        assert_eq!(changed, elements(&sheet.replace("Data!", "Sales!")));
+        assert_eq!(
+            hashed(&changed),
+            hashed(&elements(&sheet.replace("Data!", "Sales!")))
+        );
+        assert_eq!(changed.sheet_changed(renamed, 1), None);
+        let after = changed.exchange_validations(Some(before));
+        assert_eq!(changed, read);
+        changed.exchange_validations(after);
+        assert_eq!(changed, elements(&sheet.replace("Data!", "Sales!")));
+
+        let mut full = read.clone();
+        let before = full.sheet_changed(renamed, 0);
+        assert!(!full.kinds().contains(&Unsupported::DataValidation));
+        assert_eq!(full.exchange_validations(before), None);
+        assert_eq!(full, read);
     }
 
     #[test]
