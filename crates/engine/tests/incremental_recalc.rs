@@ -148,6 +148,7 @@ fn formula() -> impl Strategy<Value = String> {
         3 => one_value_arguments(),
         3 => several_positions(),
         3 => criteria_arrays(),
+        3 => criteria_over_one_cell(),
         3 => lookups_and_choices(),
     ]
 }
@@ -218,6 +219,22 @@ fn one_value_arguments() -> impl Strategy<Value = String> {
         (cell(), cell()).prop_map(|(a, b)| format!("=IFERROR(MOD(ABS({a}),ABS({b})+1),9)")),
         // Spills, so what it fills moves and hides with the rest.
         cell().prop_map(|a| format!("=IFERROR(POWER({a},{{1;2}}),0)")),
+    ]
+}
+
+// One cell as a range, and a range to add that is read past what the formula names.
+fn criteria_over_one_cell() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (cell(), cell()).prop_map(|(a, b)| format!("=COUNTIF({a},\">2\")+COUNTIF({b},{a})")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=SUMIF({a},\">2\",{b})")),
+        (range(), cell()).prop_map(|(r, a)| format!("=SUMIF({r},\"<5\",{a})")),
+        (cell(), range()).prop_map(|(a, r)| format!("=SUMIF({a},\"<5\",{r})")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=SUMIFS({b},{a},\">1\")+MAXIFS({b},{a},1)")),
+        (range(), cell()).prop_map(|(r, a)| format!(
+            "=IFERROR(AVERAGEIF({r},\">1\",INDEX($A$1:$D$6,MAX(1,MIN(6,{a})),2)),0)"
+        )),
+        range().prop_map(|r| format!("=COUNTIF(INDEX({r},1,1),\">2\")")),
+        range().prop_map(|r| format!("=SUMIF({r},\">2\",OFFSET($B$1,1,0))")),
     ]
 }
 
