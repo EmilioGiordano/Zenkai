@@ -1051,6 +1051,39 @@ fn rows_clear_all_skips(book: &Workbook) -> Vec<u32> {
         .collect()
 }
 
+fn undo_all_then_redo_all(mut book: Workbook, ops: &[FilterOp]) {
+    let start = filter_snapshot(&book);
+    let applied = ops
+        .iter()
+        .filter(|op| apply_filter_op(&mut book, op))
+        .count();
+    let end = filter_snapshot(&book);
+    for _ in 0..applied {
+        book.undo().unwrap();
+    }
+    assert_eq!(filter_snapshot(&book), start);
+    for _ in 0..applied {
+        book.redo().unwrap();
+    }
+    assert_eq!(filter_snapshot(&book), end);
+}
+
+const SHOWN_THEN_STYLED: [FilterOp; 3] = [
+    FilterOp::HideRow(5, true),
+    FilterOp::HideRow(5, false),
+    FilterOp::RowBold(5),
+];
+
+#[test]
+fn undoing_a_row_style_after_showing_the_row_leaves_it_visible() {
+    undo_all_then_redo_all(people(), &SHOWN_THEN_STYLED);
+}
+
+#[test]
+fn undoing_a_row_style_after_showing_the_row_needs_no_filter() {
+    undo_all_then_redo_all(Workbook::new_empty().unwrap(), &SHOWN_THEN_STYLED);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
@@ -1079,18 +1112,7 @@ proptest! {
     fn undoing_filter_commands_restores_the_start_and_redoing_them_the_end(
         ops in prop::collection::vec(filter_op(), 1..12),
     ) {
-        let mut book = people();
-        let start = filter_snapshot(&book);
-        let applied = ops.iter().filter(|op| apply_filter_op(&mut book, op)).count();
-        let end = filter_snapshot(&book);
-        for _ in 0..applied {
-            book.undo().unwrap();
-        }
-        prop_assert_eq!(filter_snapshot(&book), start);
-        for _ in 0..applied {
-            book.redo().unwrap();
-        }
-        prop_assert_eq!(filter_snapshot(&book), end);
+        undo_all_then_redo_all(people(), &ops);
     }
 }
 
