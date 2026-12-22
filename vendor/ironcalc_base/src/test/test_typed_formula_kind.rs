@@ -89,3 +89,24 @@ fn a_range_with_one_moving_end_spills() {
         assert_eq!([model._get_text(first), model._get_text(last)], values);
     }
 }
+
+#[test]
+fn a_function_of_a_name_of_one_cell_is_a_plain_formula() {
+    let mut model = new_empty_model();
+    model._set("A1", "-5");
+    model._set("A2", "text");
+    model.new_defined_name("Rate", None, "Sheet1!$A$1").unwrap();
+    model
+        .new_defined_name("Rates", None, "Sheet1!$A$1:$A$2")
+        .unwrap();
+    model._set("C1", "=ABS(Rate)");
+    model._set("D1", "=ISNUMBER(Rate)");
+    model._set("E1", "=ISNUMBER(Rates)");
+    model.evaluate();
+    assert_eq!(model._get_text("C1"), "5");
+    assert_eq!(model._get_text("D1"), "TRUE");
+    assert_eq!(model._get_text("E2"), "FALSE");
+    assert!(model._get_cell("C1").dynamic_range().is_none());
+    assert!(model._get_cell("D1").dynamic_range().is_none());
+    assert!(model._get_cell("E1").dynamic_range().is_some());
+}

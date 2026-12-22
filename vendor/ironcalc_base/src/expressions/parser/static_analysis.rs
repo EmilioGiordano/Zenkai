@@ -448,7 +448,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
 fn scalar_arguments(args: &[Node]) -> StaticResult {
     let mut n = 0;
     let mut m = 0;
-    for arg in args {
+    for arg in args.iter().filter(|arg| !is_name_of_one_cell(arg)) {
         match run_static_analysis_on_node(arg) {
             StaticResult::Scalar | StaticResult::SingleCell => {
                 // noop
