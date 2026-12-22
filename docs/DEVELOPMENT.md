@@ -259,6 +259,16 @@ the workbook was recalculated in full:
 .\target\release\zenkai-bench.exe scale-stage replace big.xlsx B City CityX --filter C P-00012
 ```
 
+What formulas that total a long range cost: over a million numbers in column A it fills
+`=A1/SUM(A:A)` down `--shares` rows and the running sum `=SUM($A$1:A1)` down `--running` rows,
+and prints the time of each fill. Reading the range in every formula, 100 shares and 20,000
+running rows are about 300 million cell reads; 100,000 running rows would be 5 billion, so raise
+it only on a build that shares the totals:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage totals --shares 100 --running 20000
+```
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:
