@@ -287,6 +287,8 @@ impl<'a> Model<'a> {
                 ))
             }
         };
+        // A name of one cell or INDEX does not say on its own which cell is read.
+        self.spill_reads.record(range.left, range.right);
         if !takes_one_cell {
             return Ok(range);
         }
