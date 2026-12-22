@@ -140,3 +140,33 @@ fn error_type_gives_the_number_of_every_error() {
         ("ERROR.TYPE(B1)", "#N/A"),
     ]);
 }
+
+// Excel gives N and T of a range from its first cell only, and of an array element by element.
+#[test]
+fn n_and_t_read_the_first_cell_of_a_range() {
+    check(&[
+        ("N(B2:B3)", "2"),
+        ("N(B1:B3*1)", "{1;2;3}"),
+        ("N({1,\"a\";TRUE,FALSE})", "{1,0;1,0}"),
+        ("SUMPRODUCT(N(B1:B3))", "1"),
+        ("SUMPRODUCT(N(B1:B3>1))", "2"),
+        ("N(A6:A7)", "#N/A"),
+        ("T(A2:A5)", "\"x1\""),
+        ("T(B1:B3)", "\"\""),
+        ("T({\"a\",1,TRUE})", "{\"a\",\"\",\"\"}"),
+        ("T(A7)", "#DIV/0!"),
+    ]);
+}
+
+#[test]
+fn n_of_a_range_stays_a_plain_formula() {
+    let mut model = new_empty_model();
+    model._set("A1", "4");
+    model._set("C1", "=N(A1:A2)");
+    model._set("D1", "=N(A1:A2*2)");
+    model.evaluate();
+    assert_eq!(model._get_text("C1"), "4");
+    assert_eq!(model._get_text("D1"), "8");
+    assert!(model._get_cell("C1").dynamic_range().is_none());
+    assert!(model._get_cell("D1").dynamic_range().is_some());
+}

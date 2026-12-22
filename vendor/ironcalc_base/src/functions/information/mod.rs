@@ -82,6 +82,18 @@ impl<'a> Model<'a> {
         })
     }
 
+    // N and T are the functions Excel gives only the first cell of a range.
+    pub(crate) fn first_cell_or_value(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match self.evaluate_node_in_context(node, cell) {
+            CalcResult::Range { left, .. } => self.evaluate_cell(left),
+            value => value,
+        }
+    }
+
     pub(crate) fn fn_isnumber(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_kind(args, cell, |value| {
             matches!(value, Some(ArrayNode::Number(_)))
@@ -304,39 +316,19 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_n(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        let arg_count = args.len();
-        if arg_count != 1 {
+        if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::Number(n) => n,
-            CalcResult::String(_) => 0.0,
-            CalcResult::Boolean(f) => {
-                if f {
-                    1.0
-                } else {
-                    0.0
-                }
+        // As in Excel, N of a range reads its first cell and N of an array every element.
+        let value = self.first_cell_or_value(&args[0], cell);
+        self.lift_values(vec![value], cell, |_, elements| match elements[0] {
+            ArrayNode::Number(number) => Ok(ArrayNode::Number(*number)),
+            ArrayNode::Boolean(true) => Ok(ArrayNode::Number(1.0)),
+            ArrayNode::Error(error) => Err(error.clone().into()),
+            ArrayNode::Boolean(false) | ArrayNode::String(_) | ArrayNode::Empty => {
+                Ok(ArrayNode::Number(0.0))
             }
-            CalcResult::EmptyCell | CalcResult::EmptyArg => 0.0,
-            error @ CalcResult::Error { .. } => return error,
-            CalcResult::Range { .. } => {
-                return CalcResult::Error {
-                    error: Error::NIMPL,
-                    origin: cell,
-                    message: "Arrays not supported yet".to_string(),
-                }
-            }
-            CalcResult::Array(_) | CalcResult::Lambda(_) => {
-                return CalcResult::Error {
-                    error: Error::NIMPL,
-                    origin: cell,
-                    message: "Arrays not supported yet".to_string(),
-                }
-            }
-        };
-
-        CalcResult::Number(value)
+        })
     }
 
     pub(crate) fn fn_sheets(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {

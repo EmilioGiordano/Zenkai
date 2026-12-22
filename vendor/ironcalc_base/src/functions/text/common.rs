@@ -1281,13 +1281,13 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        // FIXME: Implicit intersection
-        let result = self.evaluate_node_in_context(&args[0], cell);
-        match result {
-            CalcResult::String(_) => result,
-            error @ CalcResult::Error { .. } => error,
-            _ => CalcResult::String("".to_string()),
-        }
+        // As in Excel, T of a range reads its first cell and T of an array every element.
+        let value = self.first_cell_or_value(&args[0], cell);
+        self.lift_values(vec![value], cell, |_, elements| match elements[0] {
+            ArrayNode::String(text) => Ok(ArrayNode::String(text.clone())),
+            ArrayNode::Error(error) => Err(error.clone().into()),
+            _ => Ok(ArrayNode::String(String::new())),
+        })
     }
 
     // VALUETOTEXT(value)

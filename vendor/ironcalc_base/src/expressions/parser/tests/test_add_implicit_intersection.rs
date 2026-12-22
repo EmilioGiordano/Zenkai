@@ -73,6 +73,9 @@ fn simple_test() {
         ("ISODD(A1:A10)", "ISODD(@A1:A10)"),
         ("ISREF(A1:A10)", "ISREF(A1:A10)"),
         ("ISTEXT(A1:A10)", "ISTEXT(@A1:A10)"),
+        // N and T read the first cell of a range
+        ("N(A1:A10)", "N(A1:A10)"),
+        ("T(A1:A10)", "T(A1:A10)"),
     ];
     for (formula, expected) in cases {
         let mut t = parser.parse(formula, &cell_reference);
