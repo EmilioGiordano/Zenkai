@@ -103,6 +103,7 @@ struct Sheet {
     array_row: Option<i32>,
     spill_row: Option<i32>,
     rules: Vec<(i32, i32)>,
+    merges: Vec<((i32, i32), (i32, i32))>,
 }
 
 fn end(last: i32) -> impl Strategy<Value = End> {
@@ -176,6 +177,15 @@ fn one_per_place(cells: Vec<Placed>) -> Vec<Placed> {
     places.into_values().collect()
 }
 
+// The rows and the columns of a merged range of two cells or more.
+fn merge() -> impl Strategy<Value = ((i32, i32), (i32, i32))> {
+    (1..=ROWS, 0..3i32, 1..=READ_COLUMNS, 0..3i32)
+        .prop_filter("a merge has two cells", |(_, rows, _, columns)| {
+            rows + columns > 0
+        })
+        .prop_map(|(row, rows, column, columns)| ((row, row + rows), (column, column + columns)))
+}
+
 fn sheet() -> impl Strategy<Value = Sheet> {
     (
         prop::collection::vec(placed(), 4..30).prop_map(one_per_place),
@@ -185,9 +195,10 @@ fn sheet() -> impl Strategy<Value = Sheet> {
         prop::option::of(1..ROWS),
         prop::option::weighted(0.3, 1..ROWS),
         prop::collection::vec((1..=ROWS, 0..4i32), 0..3),
+        prop::collection::vec(merge(), 0..3),
     )
         .prop_map(
-            |(cells, outside, text_column, text_row, array_row, spill_row, rules)| Sheet {
+            |(cells, outside, text_column, text_row, array_row, spill_row, rules, merges)| Sheet {
                 cells,
                 outside,
                 text_column,
@@ -195,6 +206,7 @@ fn sheet() -> impl Strategy<Value = Sheet> {
                 array_row,
                 spill_row,
                 rules,
+                merges,
             },
         )
 }
@@ -422,6 +434,36 @@ impl Formula {
     }
 }
 
+fn merge_text(rows: (i32, i32), columns: (i32, i32)) -> String {
+    let cell = |row: i32, column: i32| {
+        let line = |line| End {
+            line,
+            absolute: false,
+        };
+        format!("{}{}", column_text(line(column)), row_text(line(row)))
+    };
+    format!("{}:{}", cell(rows.0, columns.0), cell(rows.1, columns.1))
+}
+
+// The lines a merge covers after an edit, read off where each of them lands: lines inserted
+// inside it join it.
+fn merge_after(
+    edit: Edit,
+    (rows, columns): ((i32, i32), (i32, i32)),
+) -> Option<((i32, i32), (i32, i32))> {
+    let landed = |(first, last): (i32, i32)| {
+        let mut left = (first..=last).filter_map(|line| edit.line(line));
+        let low = left.next()?;
+        Some((low, left.next_back().unwrap_or(low)))
+    };
+    let (rows, columns) = if edit.on_rows() {
+        (landed(rows)?, columns)
+    } else {
+        (rows, landed(columns)?)
+    };
+    (rows.0 < rows.1 || columns.0 < columns.1).then_some((rows, columns))
+}
+
 fn text_style() -> Style {
     Style {
         num_fmt: "@".to_string(),
@@ -480,6 +522,11 @@ fn built(sheet: &Sheet) -> UserModel<'static> {
         .unwrap();
     model.set_column_width(0, 3, 131.7).unwrap();
     model.set_row_height(0, 4, 33.3).unwrap();
+    model.workbook.worksheets[0].merge_cells = sheet
+        .merges
+        .iter()
+        .map(|(rows, columns)| merge_text(*rows, *columns))
+        .collect();
     let mut user = UserModel::from_model(model);
     for (row, height) in &sheet.rules {
         user.add_conditional_formatting(
@@ -574,6 +621,7 @@ struct Lines {
     row_entries: String,
     columns: Vec<String>,
     rules: String,
+    merges: Vec<String>,
 }
 
 fn whole(model: &UserModel) -> Whole {
@@ -603,6 +651,7 @@ fn lines(worksheet: &Worksheet) -> Lines {
         row_entries: format!("{:?}", worksheet.rows),
         columns,
         rules: format!("{:?}", worksheet.conditional_formatting),
+        merges: worksheet.merge_cells.clone(),
     }
 }
 
@@ -680,6 +729,13 @@ proptest! {
             prop_assert_eq!(&whole(&model), &start);
             return Ok(());
         }
+        let merges: Vec<String> = sheet
+            .merges
+            .iter()
+            .filter_map(|merge| merge_after(edit, *merge))
+            .map(|(rows, columns)| merge_text(rows, columns))
+            .collect();
+        prop_assert_eq!(&model.get_model().workbook.worksheets[0].merge_cells, &merges);
         let moved = check_moved(&sheet, edit, &start.cells, &cells(&model));
         let total = MOVED.fetch_add(u32::try_from(moved).unwrap(), Ordering::Relaxed);
         if total / 1000 != (total + u32::try_from(moved).unwrap()) / 1000 {
@@ -783,4 +839,39 @@ fn undoing_an_insert_gives_back_the_sizes_and_reads_it_pushed_off_the_sheet() {
         assert_eq!(sizes(&model), start);
         assert_eq!(cells(&model), before);
     }
+}
+
+#[test]
+fn moving_lines_never_tears_a_merged_range() {
+    let merges = |model: &UserModel| model.get_model().workbook.worksheets[0].merge_cells.clone();
+    let mut model = Model::new_empty("merges", "en", "UTC", "en").unwrap();
+    model.workbook.worksheets[0].merge_cells = vec!["B3:C4".to_string(), "E8:F8".to_string()];
+    let mut model = UserModel::from_model(model);
+    model.set_user_input(0, 3, 2, "7").unwrap();
+    let before = (merges(&model), cells(&model));
+    assert!(model.move_rows_action(0, 4, 1, 2).is_err());
+    assert!(model.move_rows_action(0, 1, 1, 2).is_err());
+    assert!(model.move_columns_action(0, 3, 1, 2).is_err());
+    assert_eq!((merges(&model), cells(&model)), before);
+
+    model.move_rows_action(0, 3, 2, 3).unwrap();
+    assert_eq!(merges(&model), ["B6:C7", "E8:F8"]);
+    model.undo().unwrap();
+    assert_eq!((merges(&model), cells(&model)), before);
+}
+
+#[test]
+fn undoing_an_insert_gives_back_a_merge_pushed_off_the_sheet() {
+    let merges = |model: &UserModel| model.get_model().workbook.worksheets[0].merge_cells.clone();
+    let mut model = Model::new_empty("merges", "en", "UTC", "en").unwrap();
+    let start = vec!["A1048575:B1048576".to_string(), "XFC2:XFD3".to_string()];
+    model.workbook.worksheets[0].merge_cells.clone_from(&start);
+    let mut model = UserModel::from_model(model);
+    model.insert_rows(0, 1, 1).unwrap();
+    assert_eq!(merges(&model), ["A1048576:B1048576", "XFC3:XFD4"]);
+    model.insert_columns(0, 1, 1).unwrap();
+    assert_eq!(merges(&model), ["B1048576:C1048576", "XFD3:XFD4"]);
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(merges(&model), start);
 }

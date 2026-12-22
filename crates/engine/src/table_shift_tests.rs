@@ -588,7 +588,7 @@ fn fallback_overlap_with_merged_range_drops_and_reports() {
         &book,
         &[ExtraSheetParts {
             sheet_index: 0,
-            merge_cells: vec!["B8:C8".to_string()],
+            merge_cells: vec!["C4:D4".to_string()],
             table_parts: vec![(
                 "rId1".to_string(),
                 "xl/tables/table1.xml".to_string(),
@@ -598,7 +598,7 @@ fn fallback_overlap_with_merged_range_drops_and_reports() {
         }],
     );
     let mut book = open_xlsx(&path).unwrap().workbook;
-    // Inserting 3 rows above moves the table to B5:D9, overlapping merge B8:C8.
+    // The file merges cells of its table, and the insert moves both.
     book.insert_rows(sheet, RowIdx::new(0).unwrap(), 3).unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
