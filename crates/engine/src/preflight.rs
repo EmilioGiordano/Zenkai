@@ -512,10 +512,19 @@ mod tests {
 
     #[test]
     fn engine_stack_survives_the_longest_allowed_chain() {
-        let formula = format!(
-            "={}1",
-            "1+".repeat((zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS - 2) / 2)
+        let longest = zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
+        let deepest = zenkai_xlsx_reader::limits::MAX_FORMULA_DEPTH;
+        assert_eq!(
+            shown(format!("={}1", "1+".repeat((longest - 2) / 2))),
+            "4096"
         );
+        assert_eq!(shown(format!("={}1", "-".repeat(longest - 2))), "1");
+        let nested = format!("{}1{}", "--(".repeat(deepest), ")".repeat(deepest));
+        assert_eq!(shown(format!("={nested}")), "1");
+        assert_eq!(shown(format!("=0{}", "%".repeat(longest - 2))), "0");
+    }
+
+    fn shown(formula: String) -> String {
         let result = run_with_engine_stack(move || {
             let mut book = crate::Workbook::new_empty()?;
             crate::Engine::set_input(
@@ -531,7 +540,7 @@ mod tests {
             )
             .text)
         });
-        assert_eq!(result.unwrap(), "4096");
+        result.unwrap()
     }
 
     #[test]

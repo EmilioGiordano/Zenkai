@@ -155,6 +155,8 @@ fn range_operands() -> impl Strategy<Value = String> {
         )),
         range().prop_map(|r| format!("=SUM(-{r})")),
         range().prop_map(|r| format!("=SUM({r}%)")),
+        range().prop_map(|r| format!("=SUMPRODUCT(--({r}>2))")),
+        cell().prop_map(|a| format!("=--{a}")),
         range().prop_map(|r| format!("=ROWS(-{r})+COLUMNS(INDEX({r},1,1))+ROWS(total)")),
     ]
 }

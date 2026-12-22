@@ -908,6 +908,7 @@ fn stringify(
             let y = match **right {
                 BooleanKind(_)
                 | NumberKind(_)
+                | UnaryKind { .. }
                 | StringKind(_)
                 | ReferenceKind { .. }
                 | RangeKind { .. }
@@ -933,7 +934,6 @@ fn stringify(
                 | LambdaDefKind { .. }
                 | LambdaCallKind { .. }
                 | ArrayKind(_)
-                | UnaryKind { .. }
                 | ErrorKind(_)
                 | ParseErrorKind { .. }
                 | OpSumKind { .. }
@@ -1041,7 +1041,17 @@ fn stringify(
                     | ParseErrorKind { .. }
                     | EmptyArgKind => false,
 
-                    OpPowerKind { .. } | OpSumKind { .. } | UnaryKind { .. } => true,
+                    UnaryKind {
+                        kind: OpUnary::Minus,
+                        ..
+                    } => false,
+
+                    OpPowerKind { .. }
+                    | OpSumKind { .. }
+                    | UnaryKind {
+                        kind: OpUnary::Percentage,
+                        ..
+                    } => true,
                 };
                 if needs_parentheses {
                     format!(

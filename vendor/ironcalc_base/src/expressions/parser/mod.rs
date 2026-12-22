@@ -317,6 +317,10 @@ pub(crate) fn unknown_function_name(language: &Language, name: &str) -> String {
     }
 }
 
+// The minus signs a formula may nest. The tree is walked recursively, so past this a run of
+// them is read as the one or two signs that give the same value.
+const MAX_NESTED_MINUSES: usize = 64;
+
 #[derive(Clone)]
 pub struct Parser<'a> {
     lexer: lexer::Lexer<'a>,
@@ -335,6 +339,8 @@ pub struct Parser<'a> {
     /// function/name completion even when the surrounding parse succeeds (`SU`,
     /// `A1+F`) or fails for an unrelated reason (`IF(VLOOK`). See that method.
     trailing_name: Option<(String, usize)>,
+    // The minus signs around the operand being parsed.
+    nested_minuses: usize,
 }
 
 pub fn new_parser_english<'a>(
@@ -371,6 +377,7 @@ impl<'a> Parser<'a> {
             language,
             expecting_here: vec![ExpectedTokens::Other],
             trailing_name: None,
+            nested_minuses: 0,
         }
     }
     pub fn set_lexer_mode(&mut self, mode: lexer::LexerMode) {
@@ -632,20 +639,26 @@ impl<'a> Parser<'a> {
 
     fn parse_power(&mut self) -> Node {
         let mut next_token = self.lexer.peek_token();
-        let mut sign = 1;
+        let mut minuses: usize = 0;
         while let TokenType::Addition(op) = next_token {
             self.lexer.advance_token();
             if op == token::OpSum::Minus {
-                sign = -sign;
+                minuses += 1;
             }
             next_token = self.lexer.peek_token();
         }
 
+        // Two signs are never dropped: `--` turns text and booleans into numbers.
+        if self.nested_minuses + minuses > MAX_NESTED_MINUSES {
+            minuses = minuses.min(2 - minuses % 2);
+        }
+        self.nested_minuses += minuses;
         let mut t = self.parse_range();
+        self.nested_minuses -= minuses;
         if let Node::ParseErrorKind { .. } = t {
             return t;
         }
-        if sign == -1 {
+        for _ in 0..minuses {
             t = Node::UnaryKind {
                 kind: token::OpUnary::Minus,
                 right: Box::new(t),

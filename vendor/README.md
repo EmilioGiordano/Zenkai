@@ -1504,6 +1504,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   INDEX and a name the same way (`src/reference_operand.rs`, called from `src/model.rs` and
   `src/functions`). Needs the ROWS patch above. Tests: `src/test/test_rows_columns.rs` and
   `crates/engine/tests/range_arguments_excel.rs`.
+- Every minus of a formula is kept, so `--x` turns text and booleans into numbers and is written
+  back; the parser dropped them in pairs, and `SUMPRODUCT(--(A1:A3>0))` gave 0
+  (`src/expressions/parser/mod.rs`). Past 64 nested signs a run is read as the one or two that give
+  the same value, so a hostile formula cannot nest thousands deep. A sign or a `%` after `^` is
+  written without the parentheses it did not have (`src/expressions/parser/stringify.rs`). Over
+  ranges it needs the minus patch above. Tests: `src/expressions/parser/tests/test_double_minus.rs`
+  and `crates/engine/tests/double_minus.rs`.
+- Arithmetic reads the text of an array element by the same rules as the text of a cell, so `"5%"`,
+  `"1,000"`, dates and spaces around a number work in both, and `inf` and `nan` are never numbers
+  (`src/arithmetic.rs`, `src/cast.rs`). Stands on its own. Test:
+  `a_text_gives_the_same_number_alone_and_inside_an_array` in `crates/engine/tests/double_minus.rs`.
 
 Zenkai-only, not for upstream:
 
