@@ -318,8 +318,8 @@ fn test_time_component_extraction_comprehensive() {
     );
 
     // Test precision at boundaries
-    let (hour, _, _) = test_component_extraction("0.041666666"); // Just under 1:00 AM
-    assert_eq!(hour, "0");
+    let (hour, _, _) = test_component_extraction("0.041666666"); // Rounds to 1:00 AM, as Excel does
+    assert_eq!(hour, "1");
 
     let (hour, _, _) = test_component_extraction("0.041666667"); // Exactly 1:00 AM
     assert_eq!(hour, "1");
@@ -515,7 +515,7 @@ fn test_performance_stress_with_extreme_values() {
         ("A2", "=TIME(0, 2147483647, 0)"), // Max i32 minutes
         ("A3", "=TIME(0, 0, 2147483647)"), // Max i32 seconds
         // Component extraction with extreme day values
-        ("B1", "=HOUR(1e15)"), // Very large day number
+        ("B1", "=HOUR(1e15)"), // Past the last date
         ("B2", "=MINUTE(1e15)"),
         ("B3", "=SECOND(1e15)"),
         // Edge of floating point precision
@@ -529,7 +529,7 @@ fn test_performance_stress_with_extreme_values() {
     ]);
 
     // All results should be valid (not errors) even with extreme inputs
-    for cell in ["A1", "A2", "A3", "B1", "B2", "B3", "D1", "D2", "D3", "D4"] {
+    for cell in ["A1", "A2", "A3", "D1", "D2", "D3", "D4"] {
         let result = model._get_text(cell);
         assert!(
             result != *"#ERROR!" && result != *"#NUM!" && result != *"#VALUE!",
@@ -537,14 +537,10 @@ fn test_performance_stress_with_extreme_values() {
         );
     }
 
-    // Results should be mathematically valid
-    let hour_b1 = model._get_text("B1").parse::<i32>().unwrap();
-    let minute_b2 = model._get_text("B2").parse::<i32>().unwrap();
-    let second_b3 = model._get_text("B3").parse::<i32>().unwrap();
-
-    assert!((0..=23).contains(&hour_b1));
-    assert!((0..=59).contains(&minute_b2));
-    assert!((0..=59).contains(&second_b3));
+    // Excel has no time past 31 December 9999.
+    for cell in ["B1", "B2", "B3", "C1"] {
+        assert_eq!(model._get_text(cell), *"#NUM!", "{cell}");
+    }
 
     // TIME function results should be valid time fractions
     let time_d1 = model._get_text("D1").parse::<f64>().unwrap();
@@ -571,5 +567,26 @@ fn test_time_parts_give_the_values_excel_computes() {
             (hour, minute, second),
             "{value}"
         );
+    }
+}
+
+#[test]
+fn test_date_parts_give_the_values_excel_computes() {
+    let cases = [
+        ("44731-0.4/86400", ["19", "6", "2022", "1"]),
+        ("44731-0.6/86400", ["18", "6", "2022", "7"]),
+        ("44562-0.4/86400", ["1", "1", "2022", "7"]),
+        ("2958465.999999", ["#NUM!"; 4]),
+        ("-0.4/86400", ["#NUM!"; 4]),
+    ];
+    for (value, expected) in cases {
+        let model = test_time_expressions(&[
+            ("A1", &format!("=DAY({value})")),
+            ("A2", &format!("=MONTH({value})")),
+            ("A3", &format!("=YEAR({value})")),
+            ("A4", &format!("=WEEKDAY({value})")),
+        ]);
+        let read = ["A1", "A2", "A3", "A4"].map(|cell| model._get_text(cell));
+        assert_eq!(read, expected, "{value}");
     }
 }

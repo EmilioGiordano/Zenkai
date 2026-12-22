@@ -201,10 +201,24 @@ fn a_time_is_rounded_to_the_second_before_it_is_split() {
 }
 
 #[test]
-fn the_last_half_second_of_9999_stays_on_the_last_date() {
+fn a_date_takes_its_day_from_the_rounded_second() {
     let locale = get_default_locale();
+    let shown = |value, format| format_number(value, format, locale).text;
+    assert_eq!(shown(44_731.0 - 0.4 / 86_400.0, "dd/mm/yyyy"), "19/06/2022");
+    assert_eq!(shown(44_731.0 - 0.6 / 86_400.0, "dd/mm/yyyy"), "18/06/2022");
+    assert_eq!(shown(44_562.0 - 0.4 / 86_400.0, "d mmmm"), "1 January");
+}
+
+#[test]
+fn a_time_that_rounds_past_the_last_date_is_an_error() {
+    let locale = get_default_locale();
+    let format = "yyyy-mm-dd h:mm:ss";
     assert_eq!(
-        format_number(2_958_465.999_999, "yyyy-mm-dd h:mm:ss", locale).text,
+        format_number(2_958_466.0 - 0.6 / 86_400.0, format, locale).text,
         "9999-12-31 23:59:59"
     );
+    for format in [format, "yyyy-mm-dd", "h:mm", "[h]:mm"] {
+        let shown = format_number(2_958_465.999_999, format, locale);
+        assert!(shown.error.is_some(), "{format}");
+    }
 }

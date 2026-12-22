@@ -114,7 +114,7 @@ macro_rules! date_part_fn {
             let date_system = self.workbook.settings.date_system;
             // Broadcasts element-wise over ranges/arrays.
             self.apply_number_unary(&args[0], cell, |f| {
-                match excel_serial_to_ymd(date_system.to_1900(f.floor() as i64)) {
+                match excel_serial_to_ymd(date_system.to_1900(serial_day(f))) {
                     Some(year_month_day) => Ok(($part)(year_month_day) as f64),
                     None => Err(Error::NUM),
                 }
@@ -136,15 +136,15 @@ macro_rules! time_part_fn {
                 Ok(v) => v,
                 Err(e) => return e,
             };
-            if value < 0.0 {
+            let date_system = self.workbook.settings.date_system;
+            let (day, seconds) = split_serial(value, 1);
+            if value < 0.0 || date_system.is_past_last_day(day) {
                 return CalcResult::Error {
                     error: Error::NUM,
                     origin: cell,
                     message: "Invalid time".to_string(),
                 };
             }
-            let date_system = self.workbook.settings.date_system;
-            let (_, seconds) = split_serial(value, 1, date_system);
             CalcResult::Number(($extract)(seconds) as f64)
         }
     };
@@ -156,6 +156,7 @@ use crate::expressions::types::CellReferenceIndex;
 use crate::formatter::dates::convert_to_serial_number;
 use crate::formatter::dates::date_to_serial_number;
 use crate::formatter::dates::permissive_date_to_serial_number;
+use crate::formatter::dates::serial_day;
 use crate::formatter::dates::split_serial;
 use crate::formatter::dates::DATE_OUT_OF_RANGE_MESSAGE;
 use crate::{
@@ -1461,7 +1462,7 @@ impl<'a> Model<'a> {
         let date_system = self.workbook.settings.date_system;
         // Broadcasts element-wise over a range/array date argument.
         self.apply_number_unary(&args[0], cell, move |serial| {
-            let serial = date_system.to_1900(serial.floor() as i64);
+            let serial = date_system.to_1900(serial_day(serial));
             let weekday = excel_serial_weekday(serial).ok_or(Error::NUM)?;
             weekday_number(weekday, return_type)
         })

@@ -122,6 +122,7 @@ proptest! {
                 prop_assert_eq!(&preview(value, code, days), text, "{} {}", value, code);
             }
             let date = preview(day as f64, "ddd yyyy-mm-dd", days);
+            prop_assert_eq!(&preview(value, "ddd yyyy-mm-dd", days), &date);
             prop_assert_eq!(
                 preview(value, "ddd yyyy-mm-dd h:mm:ss", days),
                 format!("{date} {clock}")
@@ -131,11 +132,11 @@ proptest! {
 
     #[test]
     fn no_part_of_a_time_reads_60(
-        half_seconds in 0..=(LAST_DAY + 1) * DAY_SECONDS * 2,
+        half_seconds in 0..(LAST_DAY + 1) * DAY_SECONDS * 2 - 1,
         nudge in prop_oneof![Just(0.0), -1e-3..1e-3_f64],
     ) {
         let value = ((half_seconds as f64 / 2.0 + nudge) / DAY_SECONDS as f64)
-            .clamp(0.0, 2_958_465.999_999_999);
+            .max(0.0);
         let read = preview(value, "h m s", DateSystem::Date1900);
         let read: Vec<i64> = read.split(' ').map(|part| part.parse().unwrap()).collect();
         prop_assert!(read[0] < 24 && read[1] < 60 && read[2] < 60, "{value} {read:?}");
@@ -147,25 +148,26 @@ proptest! {
     }
 }
 
+// Excel 16 shows #### for a time that rounds past 31 December 9999 and gives errors for its parts.
 #[test]
-fn the_last_half_second_of_9999_does_not_round_past_the_last_date() {
-    for (days, last) in [
-        (DateSystem::Date1900, 2_958_465.999_999),
-        (DateSystem::Date1904, 2_957_003.999_999),
+fn a_time_that_rounds_past_the_last_day_of_9999_is_out_of_range() {
+    for (last, days) in [
+        (2_958_465.0, DateSystem::Date1900),
+        (2_957_003.0, DateSystem::Date1904),
     ] {
+        let kept = last + 1.0 - 0.6 / 86_400.0;
         assert_eq!(
-            preview(last, "yyyy-mm-dd h:mm:ss", days),
+            preview(kept, "yyyy-mm-dd h:mm:ss", days),
             "9999-12-31 23:59:59"
         );
-        assert_eq!(
-            preview(last, "yyyy-mm-dd h:mm:ss.0", days),
-            "9999-12-31 23:59:59.9"
-        );
+        for code in ["yyyy-mm-dd", "d h:mm", "h:mm:ss", "[h]:mm"] {
+            let shown = format_preview(last + 0.999_999, code, days, Language::English);
+            assert!(shown.is_err(), "{code}");
+        }
     }
-    assert_eq!(
-        parts(&book_with(2_958_465.999_999, &[])),
-        ["23", "59", "59"]
-    );
+    let book = book_with(2_958_465.999_999, &["h:mm"]);
+    assert_eq!(parts(&book), ["#NUM!"; 3]);
+    assert_eq!(shown(&book, "A2"), "#VALUE!");
 }
 
 #[test]
@@ -175,14 +177,33 @@ fn a_negative_time_of_the_1904_system_rounds_its_size() {
     assert_eq!(shown("[m]"), "-721");
 }
 
-// Excel was not measured here: a format without a time keeps the day the serial starts with.
+// Shown and computed by Excel 16: the date, then DAY, MONTH, YEAR and WEEKDAY.
 #[test]
-fn a_date_without_a_time_keeps_its_own_day() {
-    let value = 44_731.0 - 0.4 / 86_400.0;
-    assert_eq!(
-        preview(value, "yyyy-mm-dd", DateSystem::Date1900),
-        "2022-06-18"
-    );
+fn a_date_takes_its_day_from_the_rounded_second() {
+    let cases = [
+        (44_731.0, 0.4, "19/06/2022", ["19", "6", "2022", "1"]),
+        (44_731.0, 0.6, "18/06/2022", ["18", "6", "2022", "7"]),
+        (44_562.0, 0.4, "01/01/2022", ["1", "1", "2022", "7"]),
+    ];
+    for (midnight, before, date, functions) in cases {
+        let value = midnight - before / 86_400.0;
+        let mut book = book_with(value, &["dd/mm/yyyy"]);
+        assert_eq!(shown(&book, "A2"), date, "{value}");
+        for (row, (function, expected)) in (4..).zip(
+            ["DAY", "MONTH", "YEAR", "WEEKDAY"]
+                .into_iter()
+                .zip(functions),
+        ) {
+            let a1 = format!("A{row}");
+            book.set_input(SHEET, pos(&a1), &format!("={function}(A1)"))
+                .unwrap();
+            assert_eq!(shown(&book, &a1), expected, "{function} {value}");
+        }
+    }
+    let new_year = 44_562.0 - 0.4 / 86_400.0;
+    assert_eq!(preview(new_year, "mmmm", DateSystem::Date1900), "January");
+    let sunday = 44_731.0 - 0.4 / 86_400.0;
+    assert_eq!(preview(sunday, "ddd", DateSystem::Date1900), "Sun");
 }
 
 #[test]

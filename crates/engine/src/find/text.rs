@@ -196,7 +196,7 @@ impl<'a> TextReader<'a> {
             return Some((shown_as(value, clock, self.days)?, Holds::Time));
         }
         // The clock can round to the next midnight, and the date beside it is that day's.
-        let (day, _) = split_serial(value, 1, self.days.into());
+        let (day, _) = split_serial(value, 1);
         let day = day as f64;
         let date = shown_as(day, short_date_code(self.language), self.days)?;
         let time = value - day;

@@ -54,26 +54,6 @@ fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str)
     false
 }
 
-fn is_time_token(token: &TextToken) -> bool {
-    matches!(
-        token,
-        TextToken::Hour
-            | TextToken::HourPadded
-            | TextToken::Minute
-            | TextToken::MinutePadded
-            | TextToken::Second
-            | TextToken::SecondPadded
-            | TextToken::SubSecond(_)
-            | TextToken::ElapsedHour
-            | TextToken::ElapsedHourPadded
-            | TextToken::ElapsedMinute
-            | TextToken::ElapsedMinutePadded
-            | TextToken::ElapsedSecond
-            | TextToken::ElapsedSecondPadded
-            | TextToken::AMPM
-    )
-}
-
 pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Formatted {
     format_number_with_date_system(value_original, format, locale, DateSystem::Date1900)
 }
@@ -203,7 +183,14 @@ pub fn format_number_with_date_system(
             };
             let tokens = &p.tokens;
             let units_per_second = 10_i64.pow(p.sub_second_digits as u32);
-            let (day, day_units) = split_serial(value, units_per_second, date_system);
+            let (day, day_units) = split_serial(value, units_per_second);
+            if date_system.is_past_last_day(day) {
+                return Formatted {
+                    text: "#VALUE!".to_owned(),
+                    color: None,
+                    error: Some(format!("Invalid date value: '{value}'")),
+                };
+            }
             let day_seconds = day_units.div_euclid(units_per_second);
             let sub_seconds = day_units.rem_euclid(units_per_second);
             let hours = day_seconds.div_euclid(3600);
@@ -212,9 +199,8 @@ pub fn format_number_with_date_system(
             let elapsed_seconds = day.saturating_mul(86_400).saturating_add(day_seconds);
             let elapsed_minutes = elapsed_seconds.div_euclid(60);
             let elapsed_hours = elapsed_seconds.div_euclid(3600);
-            // A negative serial has no date, however close to zero it is. A format without a
-            // time keeps the day the serial starts with.
-            let serial = if value < 0.0 || !tokens.iter().any(is_time_token) {
+            // A negative serial has no date, however close to zero it is.
+            let serial = if value < 0.0 {
                 value.floor() as i64
             } else {
                 day
