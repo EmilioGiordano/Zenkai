@@ -139,6 +139,8 @@ impl Context {
             }
             (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
+            // They give `#VALUE!` for a range, `EDATE(C1:C3,1)`, but `EDATE(@C1:C3*1,1)`.
+            (_, Some(Signature::Scalar)) if refuses_a_range(kind, index) => Context::Reference,
             (_, Some(Signature::Scalar)) => Context::Value,
             (_, Some(Signature::WholeRange)) => Context::Reference,
             _ if is_reference_argument(kind, index) => Context::Reference,
@@ -735,7 +737,14 @@ fn one_value_arguments(kind: &Function, args: &[Node]) -> StaticResult {
     shape_of_elements(
         args.iter()
             .enumerate()
-            .filter(|(index, _)| rule.reads_one_value(kind, *index))
+            .filter(|(index, arg)| {
+                rule.reads_one_value(kind, *index)
+                    && !(rule.refuses_ranges()
+                        && matches!(
+                            arg.without_parentheses(),
+                            Node::OpRangeKind { .. } | Node::SpillRangeOperator { .. }
+                        ))
+            })
             .map(|(_, arg)| run_static_analysis_on_node(arg))
             .filter(|shape| !(rule.refuses_ranges() && matches!(shape, StaticResult::Range(_, _)))),
     )
@@ -1567,6 +1576,11 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         Function::Sort | Function::Unique => index == 0,
         _ => false,
     }
+}
+
+fn refuses_a_range(kind: &Function, index: usize) -> bool {
+    one_value_rule(kind)
+        .is_some_and(|rule| rule.refuses_ranges() && rule.reads_one_value(kind, index))
 }
 
 fn gives_an_argument(kind: &Function) -> bool {
