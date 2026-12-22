@@ -151,7 +151,7 @@ fn shown(model: &Model, sheet: SheetId, row: i32, column: i32) -> Shown {
 // taken to hide the rows it hides that every list of values lets through, read from the
 // values the file stores, the ones Excel filtered by.
 pub(crate) fn narrow_kept_rows(model: &mut Model, cancel: &AtomicBool) -> Result<(), EngineError> {
-    for (sheet, index) in (0u32..).zip(0..model.workbook.worksheets.len()) {
+    for index in 0..model.workbook.worksheets.len() {
         let Some(filter) = &model.workbook.worksheets[index].auto_filter else {
             continue;
         };
@@ -178,15 +178,15 @@ pub(crate) fn narrow_kept_rows(model: &mut Model, cancel: &AtomicBool) -> Result
             );
             continue;
         }
-        let sheet = SheetId(sheet);
         let sheet_data = &model.workbook.worksheets[index].sheet_data;
         let values = RowCriteria::of(filter, CriteriaRead::Values);
+        let mut tester = values.tester(model, sheet_data);
         let mut kept = Vec::new();
         for &row in &filter.kept_rows {
             if cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
             }
-            if values.passes(model, sheet_data, sheet, row) {
+            if tester.passes(row) {
                 kept.push(row);
             }
         }
@@ -335,6 +335,7 @@ impl Workbook {
         let hidden =
             tracing::info_span!("filter_hidden_set").in_scope(|| hidden_rows(model, sheet))?;
         let tests = RowCriteria::of(&filter, CriteriaRead::All);
+        let mut tester = tests.tester(model, sheet_data);
         let mut changes = Vec::new();
         let mut filtered_rows = Vec::new();
         for row in filter.data_rows() {
@@ -344,7 +345,7 @@ impl Workbook {
             let hidden_now = hidden.contains(&row);
             let by_filter = hidden_now && filter.is_filtered(row);
             let by_hand = hidden_now && !by_filter;
-            let fails = !tests.passes(model, sheet_data, sheet, row);
+            let fails = !tester.passes(row);
             if fails && !by_hand {
                 filtered_rows.push(row);
             }
@@ -556,6 +557,7 @@ impl Workbook {
         let model = self.model.get_model();
         let sheet_data = &worksheet(model, sheet)?.sheet_data;
         let others = RowCriteria::of(filter, CriteriaRead::AllBut(offset));
+        let mut others = others.tester(model, sheet_data);
         let search = search.to_lowercase();
         let column = filter.first_column + offset;
         let mut items: BTreeMap<ItemOrder, (String, u32)> = BTreeMap::new();
@@ -564,7 +566,7 @@ impl Workbook {
         let mut truncated = false;
         let mut text_bytes = 0usize;
         for row in filter.data_rows() {
-            if !others.passes(model, sheet_data, sheet, row) {
+            if !others.passes(row) {
                 continue;
             }
             if matches!(
