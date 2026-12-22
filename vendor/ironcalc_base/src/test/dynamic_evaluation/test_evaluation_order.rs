@@ -212,7 +212,7 @@ fn a_range_a_criteria_function_resizes_is_read_after_the_spills_in_it() {
 #[test]
 fn a_name_of_one_cell_is_read_after_the_spill_in_it() {
     for (formula, value) in [
-        ("=NPV(1,n)*SEQUENCE(1)", "1"),
+        ("=NPV(1,n)*SEQUENCE(1)", "$1.00"),
         ("=SUM(SUBTOTAL(9,OFFSET(G1,{0;1},0),n))*SEQUENCE(1)", "4"),
     ] {
         let mut model = new_empty_model();
