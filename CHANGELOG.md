@@ -52,6 +52,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- Cutting and pasting any cell no longer rewrites the formulas that do not read it. A formula with an array constant such as `{1,2}` was broken, `=2*50%` gained parentheses, a formula in a cell formatted as Text became text, and a sheet with an array formula could leave the cut half done and without undo.
+  ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
+- Cells cut to another sheet are followed by the formulas and names that read them, and the formulas cut with them keep reading the sheet they came from, as in Excel. A cut that lands on part of itself no longer makes a formula read itself.
+  ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
 
 ### Window and appearance
 
