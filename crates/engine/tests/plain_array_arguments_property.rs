@@ -12,9 +12,9 @@ use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 const SHEET: SheetId = SheetId(0);
 const ROWS: i64 = 4;
 const EDITED_COLUMNS: i64 = 2;
-const SHOWN_COLUMNS: i64 = 4;
+const SHOWN_COLUMNS: i64 = 5;
 
-const FORMULAS: [(u32, u16, &str); 8] = [
+const FORMULAS: [(u32, u16, &str); 11] = [
     (0, 2, "=SUMPRODUCT(ABS(A1:A4))"),
     (1, 2, "=SUMPRODUCT((ABS(A1:A4)>2)*(B1:B4=1))"),
     (2, 2, "=MAX(INDEX(ABS(A1:B4),0))"),
@@ -23,6 +23,9 @@ const FORMULAS: [(u32, u16, &str); 8] = [
     (1, 3, "=LOOKUP(2,ABS(A1:A4),B1:B4)"),
     (2, 3, "=SUMPRODUCT(IF(A1:A4>0,ABS(B1:B4),1))"),
     (3, 3, "=SUMPRODUCT(ABS(C1:C3))"),
+    (0, 4, "=SUM(A1:A4*B1:B4)"),
+    (1, 4, "=INDEX(IF($A$1>0,A1:A4,B1:B4),3)"),
+    (2, 4, "=SUMPRODUCT(B1:B4*SUM(ABS(A1:A4)))"),
 ];
 
 #[derive(Clone, Debug)]

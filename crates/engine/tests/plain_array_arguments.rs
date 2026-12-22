@@ -30,7 +30,7 @@ const WHOLE: [(&str, &str, &str); 10] = [
     ("C1", "SUMPRODUCT(ABS(A1:A3))", "6"),
     ("C2", "SUMPRODUCT((ABS(A1:A3)=1)*B1:B3)", "10"),
     ("C3", "SUMPRODUCT(YEAR(D1:D3))", "5703"),
-    ("C4", "SUMPRODUCT(IF(ABS(A1:A3)>1,ABS(A1:A3),0))", "5"),
+    ("C4", "SUM(IF($A$1=1,A1:A3,B1:B3))", "2"),
     ("C5", "MAX(INDEX(ABS(A1:A3),0))", "3"),
     ("C7", "LOOKUP(2,ABS(A1:A3),B1:B3)", "20"),
     ("C8", "ROWS(ABS(A1:A3))", "3"),
@@ -40,11 +40,31 @@ const WHOLE: [(&str, &str, &str); 10] = [
 ];
 
 // Cell, formula of the file, how it is shown and value. The first is computed by Excel 2021.
-const INTERSECTED: [(&str, &str, &str, &str); 4] = [
+const INTERSECTED: [(&str, &str, &str, &str); 9] = [
     ("E2", "SUM(ABS(A1:A3))", "=SUM(ABS(@A1:A3))", "2"),
     ("F2", "-A1:A3", "=-@A1:A3", "2"),
     ("C6", "INDEX(ABS(A1:A3),2)", "=@INDEX(ABS(A1:A3),2)", "2"),
     ("G9", "INDEX(ABS(A1:A3),0)", "=@INDEX(ABS(A1:A3),0)", "1"),
+    ("G3", "SUM(A1:A3*B1:B3)", "=SUM(@A1:A3*@B1:B3)", "90"),
+    ("G5", "SUM(A1:A3*B1:B3)", "=SUM(@A1:A3*@B1:B3)", "#VALUE!"),
+    (
+        "G1",
+        "SUMPRODUCT(IF(A1:A3>0,A1:A3,0))",
+        "=SUMPRODUCT(IF(@A1:A3>0,A1:A3,0))",
+        "2",
+    ),
+    (
+        "G2",
+        "SUMPRODUCT(IF(A1:A3>0,A1:A3,0))",
+        "=SUMPRODUCT(IF(@A1:A3>0,A1:A3,0))",
+        "0",
+    ),
+    (
+        "F3",
+        "SUMPRODUCT(B1:B3*SUM(ABS(A1:A3)))",
+        "=SUMPRODUCT(B1:B3*SUM(ABS(@A1:A3)))",
+        "180",
+    ),
 ];
 
 fn at(text: &str) -> CellPos {
