@@ -430,8 +430,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   sheet with no formulas (`src/model.rs`, `get_formula_cells`, `collect_spill_cells`,
   `src/incremental.rs`, `build_dependencies`). Stands on its own. Tests:
   `src/test/test_full_evaluation_cells.rs`.
-- `Model::support` recorded only when the workbook has spills (`src/model.rs`,
-  `record_support`).
+- A full evaluation orders a spill before the formulas that read its cells through others,
+  names, OFFSET or INDIRECT too, not only before the spills that read them directly; it
+  starts again only for a spill that reached cells it did not cover, and records reads only
+  while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
+  `order_grown_spills`). Upstream has the fault. Tests:
+  `src/test/dynamic_evaluation/test_evaluation_order.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is
