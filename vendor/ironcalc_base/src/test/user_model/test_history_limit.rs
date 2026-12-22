@@ -300,3 +300,23 @@ fn a_step_counts_the_merges_and_names_a_line_edit_lost() {
     let named = step_bytes(&mut model, |model| model.delete_rows(0, 1, 1).unwrap());
     assert!(named >= plain + 100 * (2 * string + 20 + 11), "{named}");
 }
+
+#[test]
+fn a_step_counts_the_references_a_deleted_or_renamed_sheet_had() {
+    let edits: [fn(&mut UserModel) -> Result<(), String>; 2] = [
+        |model| model.delete_sheet(1),
+        |model| model.rename_sheet(1, "Other"),
+    ];
+    for edit in edits {
+        let mut model = new_empty_user_model();
+        model.new_sheet().unwrap();
+        let alone = step_bytes(&mut model, |model| edit(model).unwrap());
+        model.undo().unwrap();
+        // Two formulas by turns, so no two cells below each other share one.
+        let readers = (1..=1000).map(|row| (row, 2, format!("=Sheet2!$A${}", row % 2 + 1)));
+        model.set_user_inputs(0, readers).unwrap();
+        let read = step_bytes(&mut model, |model| edit(model).unwrap());
+        // The sheet, the first cell, the length and the formula of each run.
+        assert!(read >= alone + 1000 * 20, "{alone} and {read}");
+    }
+}
