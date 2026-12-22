@@ -418,7 +418,7 @@ impl<'a> Model<'a> {
 
     // SUMIF adds as many cells as its criteria range has, from the first of the range to add:
     // `SUMIF(A1:A3,2,B1)` reads B1:B3, as in Excel.
-    fn in_shape_of(&mut self, sum_range: &Range, criteria_range: &Range) -> Range {
+    pub(crate) fn in_shape_of(&mut self, sum_range: &Range, criteria_range: &Range) -> Range {
         let left = sum_range.left;
         let rows = criteria_range.right.row - criteria_range.left.row;
         let columns = criteria_range.right.column - criteria_range.left.column;

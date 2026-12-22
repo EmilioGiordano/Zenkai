@@ -1,6 +1,6 @@
 use crate::{
     arithmetic::MAX_TEXT_WALKED,
-    calc_result::CalcResult,
+    calc_result::{CalcResult, Range},
     cast::calc_result_to_array_node,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
@@ -946,6 +946,10 @@ impl Model<'_> {
         let mut reread = RereadSize::default();
         // The cells of the range in each argument.
         let mut read = vec![0; args.len()];
+        // SUMIF and AVERAGEIF read the range to add in the shape of the criteria range.
+        let adds_in_shape =
+            matches!(kind, Function::Sumif | Function::Averageif) && args.len() == 3;
+        let mut ranges = vec![None; args.len()];
         for (index, arg) in args.iter().enumerate() {
             if is_criterion(kind, index) {
                 continue;
@@ -964,6 +968,9 @@ impl Model<'_> {
             } else {
                 self.read_reference_once(&mut nodes[index], cell);
                 match self.evaluate_node_with_reference(&nodes[index], cell) {
+                    CalcResult::Range { left, right } if adds_in_shape => {
+                        ranges[index] = Some(Range { left, right });
+                    }
                     CalcResult::Range { left, right } => {
                         read[index] = self.cells_read(kind, left, right);
                     }
@@ -988,12 +995,24 @@ impl Model<'_> {
             }
             if reads_whole_areas {
                 for &area in &areas {
-                    read[area] = match model.evaluate_node_with_reference(&nodes[area], cell) {
-                        CalcResult::Range { left, right } => model.cells_read(kind, left, right),
-                        _ => 0,
+                    let range = match model.evaluate_node_with_reference(&nodes[area], cell) {
+                        CalcResult::Range { left, right } => Some(Range { left, right }),
+                        _ => None,
                     };
+                    if adds_in_shape {
+                        ranges[area] = range;
+                    } else {
+                        read[area] = range
+                            .map_or(0, |range| model.cells_read(kind, range.left, range.right));
+                    }
                 }
-                cells = cells.saturating_add(cells_per_element(kind, &read));
+                let read_now = match (ranges.first(), ranges.last()) {
+                    (Some(Some(criteria)), Some(Some(sums))) => {
+                        model.cells_added(kind, criteria, sums)
+                    }
+                    _ => cells_per_element(kind, &read),
+                };
+                cells = cells.saturating_add(read_now);
             }
             if cells > MAX_CELLS_READ {
                 return Err(Error::VALUE.into());
@@ -1143,16 +1162,40 @@ impl Model<'_> {
             return cells;
         }
         // Finding where the used area ends reads every row of the sheet.
-        let rows = self
-            .workbook
-            .worksheet(left.sheet)
-            .map_or(0, |worksheet| worksheet.sheet_data.row_count());
-        cells.max(rows)
+        cells.max(self.rows_of_sheet(left.sheet))
+    }
+
+    // How many cells SUMIF or AVERAGEIF reads of the criteria range and of the range to add.
+    fn cells_added(&mut self, kind: &Function, criteria: &Range, sums: &Range) -> usize {
+        let rows = criteria.right.row - criteria.left.row;
+        let columns = criteria.right.column - criteria.left.column;
+        let is_resized = sums.right.row - sums.left.row != rows
+            || sums.right.column - sums.left.column != columns;
+        if !is_resized {
+            return self
+                .cells_read(kind, sums.left, sums.right)
+                .saturating_mul(2);
+        }
+        let added = self.in_shape_of(sums, criteria);
+        let cells = cells_in(added.left, added.right).saturating_mul(2);
+        let reaches_the_end = sums.left.row.saturating_add(rows) >= LAST_ROW
+            || sums.left.column.saturating_add(columns) >= LAST_COLUMN;
+        if reaches_the_end {
+            cells.max(self.rows_of_sheet(sums.left.sheet))
+        } else {
+            cells
+        }
+    }
+
+    fn rows_of_sheet(&self, sheet: u32) -> usize {
+        self.workbook
+            .worksheet(sheet)
+            .map_or(0, |worksheet| worksheet.sheet_data.row_count())
     }
 }
 
 // What a function of areas reads for one element, from the cells of each of its ranges. The
-// criteria functions read all of them in the shape of one.
+// criteria functions read all of them in the shape of one, see `cells_added` for SUMIF.
 fn cells_per_element(kind: &Function, ranges: &[usize]) -> usize {
     if *kind == Function::Subtotal {
         return ranges
