@@ -432,7 +432,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/incremental.rs`, `build_dependencies`). Stands on its own. Tests:
   `src/test/test_full_evaluation_cells.rs`.
 - A full evaluation orders a spill before the formulas that read its cells through others,
-  names, OFFSET or INDIRECT too, not only before the spills that read them directly; it
+  names, OFFSET, INDIRECT, `B1:OFFSET(B1,9,0)` or the size SUMIF gives a range too, not only
+  before the spills that read them directly; it
   starts again only for a spill that reached cells it did not cover, and records reads only
   while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
   `order_grown_spills`). Upstream has the fault. Tests:
@@ -1655,6 +1656,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   add as many cells as the criteria range has, whatever the size of the range to add, and
   `src/dependency_index.rs` knows those cells. The dependencies need the incremental recalculation
   patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
+  refuse a range, as in Excel, and take no `@` before one in a plain formula. INDEX gives one value
+  per position, the first cell of a whole row or column, and a plain formula cuts an array constant
+  there. OFFSET and INDIRECT with several positions give one area each inside SUBTOTAL, N, T,
+  COUNTBLANK and the criteria functions, the first cell of each inside SUM, MAX, STDEV and the
+  totals like them, and `#VALUE!` anywhere else; COUNT counts none of those cells and COUNTA all. A
+  single value costs one look at the arguments. `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what
+  is read again for every element. Needs the patches above on functions over arrays, criteria and
+  ROW. Tests: `src/test/test_arrays_in_one_value_arguments.rs`.
+
+- NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a
+  name of one cell gives, as that of a cell named by its address; one of its own still counts
+  (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
+  they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
+  `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
+- A plain formula typed while a name pointed at one cell takes the cell of its row or column once the
+  name points at a range, as Excel does, and stays plain and written without an `@`; it gave an array
+  its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
+  `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
+  formula patches above. Test: `src/test/test_names_redefined.rs`.
 
 Zenkai-only, not for upstream:
 

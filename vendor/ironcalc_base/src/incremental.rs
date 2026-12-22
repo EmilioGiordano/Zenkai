@@ -173,6 +173,7 @@ impl Model<'_> {
         for cell in &dirty {
             self.cells.remove(cell);
         }
+        self.forget_name_cuts();
         self.clear_variable_stack();
         self.clear_lambdas();
         let circular_hits = self.circular_hits;

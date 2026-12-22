@@ -3,7 +3,7 @@
 use crate::arithmetic::MAX_TEXT_WALKED;
 use crate::calc_result::CalcResult;
 use crate::expressions::parser::static_analysis::add_implicit_intersection;
-use crate::expressions::parser::stringify::to_english_string;
+use crate::expressions::parser::stringify::{to_english_string, to_excel_string};
 use crate::expressions::types::CellReferenceRC;
 use crate::functions::one_value::MAX_CELLS_READ;
 use crate::model::Model;
@@ -89,6 +89,15 @@ fn the_add_in_functions_take_an_array_and_refuse_a_range() {
         ("MROUND(A1:A3,2)", "#VALUE!"),
         ("RANDBETWEEN(A1:A3,9)", "#VALUE!"),
         ("GCD(A1:A3,2)", "1"),
+        ("ERF.PRECISE(A1:A3)", "#VALUE!"),
+        ("IMABS(IMCOSH(A1:A3))", "#VALUE!"),
+        ("WORKDAY.INTL(E2:E3,1)", "#VALUE!"),
+        ("WORKDAY.INTL(E2:E3*1,1)", "{45001;45103}"),
+        ("NETWORKDAYS.INTL(E2:E3,46010)", "#VALUE!"),
+        // Newer than the add-in, or no part of it.
+        ("SUM(BITAND(A1:A3,1))", "2"),
+        ("SUM(BITLSHIFT(A1:A3,1))", "12"),
+        ("ISOWEEKNUM(E2:E3)", "{11;25}"),
         // A range of one cell is that cell.
         ("EDATE(E2:E2,0)", "45000"),
     ]);
@@ -117,21 +126,28 @@ fn references_with_several_positions_work_where_excel_reads_one_area_each() {
     ]);
 }
 
-// Excel gives 40 and 90 for the first two: SUM and MAX read the cells of all the areas together.
+// The answers of Excel: a total reads the first cell of each area, however large they are.
 #[test]
-fn a_total_reads_the_cells_of_all_the_positions() {
+fn a_total_reads_the_first_cell_at_each_position() {
     check(&[
         ("SUMPRODUCT(MAX(OFFSET(B1,ROW(B1:B3),0)))", "40"),
         ("SUMPRODUCT(SUM(OFFSET(B1,ROW(B1:B3),0)))", "90"),
         ("SUM(INDIRECT(\"B\"&ROW(1:3)),1)", "61"),
-        ("COUNT(OFFSET(B1,ROW(1:3),{0,1}))", "3"),
-        // Areas of several cells are not read, and give no wrong total.
-        ("SUM(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
-        ("COUNT(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
-        ("COUNTA(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
-        ("COUNTA(OFFSET(B1,ROW(7:9),0))", "2"),
-        ("COUNTBLANK(OFFSET(B1,ROW(1:3),0))", "#VALUE!"),
-        ("AVERAGEA(OFFSET(B1,ROW(1:3),0))", "#VALUE!"),
+        ("SUM(OFFSET(B1,ROW(B1:B2),0,2))", "50"),
+        ("MAX(OFFSET(B1,ROW(B1:B2),0,2))", "30"),
+        ("AVERAGE(OFFSET(B1,ROW(B1:B3),0))", "30"),
+        ("AVERAGEA(OFFSET(B1,ROW(B1:B3),0))", "30"),
+        ("STDEV(OFFSET(B1,ROW(B1:B3),0))", "10"),
+        // COUNT counts none of them and COUNTA one for each.
+        ("COUNT(OFFSET(B1,ROW(B1:B3),0))", "0"),
+        ("COUNT(OFFSET(B1,ROW(B1:B2),0,2))", "0"),
+        ("COUNT(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "0"),
+        ("COUNTA(OFFSET(B1,ROW(B1:B3),0))", "3"),
+        // COUNTBLANK reads whole areas and answers for each; the last one here is empty.
+        ("COUNTBLANK(OFFSET(B1,ROW(B5:B9),0))", "{0;0;0;0;1}"),
+        ("SUM(COUNTIF(OFFSET(B1,ROW(B1:B3),0),\">20\"))", "2"),
+        ("SUM(SUMIF(OFFSET(B1,ROW(B1:B3),0),\">20\"))", "70"),
+        // One position is an area read whole, also when it comes in an array.
         ("SUM(OFFSET(B1,{1},0,2))", "50"),
         ("SUM(OFFSET(B1,A2-1,0,2))", "50"),
     ]);
@@ -172,8 +188,10 @@ fn an_index_with_two_positions_broadcasts_them() {
         ("INDEX(B1:B9,{1;10;-1})", "{10;#REF!;#VALUE!}"),
         ("INDEX(B1:B9,{2})", "20"),
         ("INDEX(A1:C1,{2,3})", "{10,\"x\"}"),
-        // A whole row for each position does not fit in one element.
-        ("INDEX(A1:B9,{1;2},0)", "{#VALUE!;#VALUE!}"),
+        // The first cell of each whole row or column.
+        ("SUM(INDEX(A1:B5,{1,2},0))", "3"),
+        ("SUM(INDEX(A1:B5,0,{1,2}))", "11"),
+        ("INDEX({1,2;3,4},{1;2},0)", "{1;3}"),
         ("SUM(A1:INDEX(A1:A9,3))", "6"),
         ("SUM(A1:INDEX(A1:A9,{3;4}))", "#VALUE!"),
     ]);
@@ -317,11 +335,51 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
             "SUMPRODUCT(LEN(N(OFFSET(B1,ROW(1:3)-1,0))))",
             "SUMPRODUCT(LEN(N(OFFSET(B1,ROW(1:3)-1,0))))",
         ),
+        (
+            "COUNT(OFFSET(B1,ROW(B1:B3),0))",
+            "COUNT(OFFSET(B1,@ROW(B1:B3),0))",
+        ),
+        (
+            "SUM(COUNTIF(OFFSET(B1,ROW(B1:B3),0),\">20\"))",
+            "SUM(COUNTIF(OFFSET(B1,@ROW(B1:B3),0),\">20\"))",
+        ),
+        ("SUM(INDEX(A1:B5,{1,2},0))", "SUM(INDEX(A1:B5,@{1,2},0))"),
+        ("SUM(INDEX(A1:B5,0,{1,2}))", "SUM(INDEX(A1:B5,0,@{1,2}))"),
+        ("SUM(INDEX(A1:B5,{1},2))", "SUM(INDEX(A1:B5,{1},2))"),
+        // The functions of the old Analysis ToolPak refuse the range, and read one of its cells
+        // only where something is computed on it.
+        ("SUM(EDATE(C1:C3,1))", "SUM(EDATE(C1:C3,1))"),
+        ("SUM(DEC2BIN(A1:A3)*1)", "SUM(DEC2BIN(A1:A3)*1)"),
+        ("SUM(ERF.PRECISE(A1:A3))", "SUM(ERF.PRECISE(A1:A3))"),
+        ("SUM(IMABS(IMCOSH(A1:A3)))", "SUM(IMABS(IMCOSH(A1:A3)))"),
+        (
+            "SUM(NETWORKDAYS(C1:C3,46010))",
+            "SUM(NETWORKDAYS(C1:C3,46010))",
+        ),
+        ("SUM(WORKDAY.INTL(C1:C3,1))", "SUM(WORKDAY.INTL(C1:C3,1))"),
+        (
+            "SUM(WORKDAY.INTL(C1:C3*1,1))",
+            "SUM(WORKDAY.INTL(@C1:C3*1,1))",
+        ),
+        ("EDATE(A1:C3,1)", "EDATE(A1:C3,1)"),
+        ("SUM(BITAND(A1:A3,1))", "SUM(BITAND(@A1:A3,1))"),
+        ("SUM(BITLSHIFT(A1:A3,1))", "SUM(BITLSHIFT(@A1:A3,1))"),
+        ("SUM(ISOWEEKNUM(C1:C3))", "SUM(ISOWEEKNUM(@C1:C3))"),
     ] {
         let mut node = model.parser.parse(formula, &context);
         add_implicit_intersection(&mut node, true);
         assert_eq!(to_english_string(&node, &context), expected);
+        assert_eq!(to_excel_string(&node, &context), excel_name(formula));
     }
+}
+
+// The name a function added after 2007 has in a file.
+fn excel_name(formula: &str) -> String {
+    ["BITAND", "BITLSHIFT", "ISOWEEKNUM", "ERF.PRECISE", "IMCOSH"]
+        .iter()
+        .fold(formula.to_string(), |text, name| {
+            text.replace(&format!("{name}("), &format!("_xlfn.{name}("))
+        })
 }
 
 // The text is walked again for every element, so what it adds up to is bounded.

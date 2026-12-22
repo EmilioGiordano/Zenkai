@@ -130,6 +130,85 @@ fn npv_ignores_the_text_of_a_cell_reached_through_index_or_a_name() {
     }
 }
 
+// Each function in the first list gives one of its arguments, or a cell it finds, as a reference:
+// the text or boolean of the cell takes no period, its number does, and one of its own counts.
+// C1 holds a text, C2 a boolean, E3 a 4 and F1 an error.
+#[test]
+fn npv_tells_a_cell_a_choice_gives_from_a_value_of_its_own() {
+    let mut model = model();
+    model._set("C2", "TRUE");
+    model._set("F1", "=1/0");
+    let mut row = 0;
+    let mut expected = Vec::new();
+    for choice in [
+        "IF(TRUE,?)",
+        "IF(FALSE,1,?)",
+        "IFS(FALSE,1,TRUE,?)",
+        "SWITCH(2,1,8,2,?)",
+        "SWITCH(3,1,8,?)",
+        "CHOOSE(2,8,?)",
+        "XLOOKUP(9,E1:E4,F1:F4,?)",
+        "IF(TRUE,CHOOSE(1,SWITCH(1,1,?)))",
+        "(IF(TRUE,(?)))",
+    ] {
+        for (value, result) in [
+            ("C1", "2"),
+            ("C2", "2"),
+            ("E3", "3"),
+            ("4", "3"),
+            ("\"4\"", "3"),
+            ("TRUE", "1.5"),
+            ("\"x\"", "#VALUE!"),
+        ] {
+            row += 1;
+            let formula = format!("=NPV(1,{},4)", choice.replace('?', value));
+            model._set(&format!("H{row}"), &formula);
+            model._set(&format!("I{row}"), &format!("=ARRAYTOTEXT(H{row},1)"));
+            expected.push((row, formula, result));
+        }
+    }
+    for (argument, result) in [
+        // IFERROR and IFNA give the value of the cell, which counts as one of its own.
+        ("IFERROR(C1,8)", "#VALUE!"),
+        ("IFERROR(C2,8)", "1.5"),
+        ("IFERROR(E3,8)", "3"),
+        ("IFERROR(F1,C1)", "#VALUE!"),
+        ("IFERROR(F1,4)", "3"),
+        ("IFNA(C1,8)", "#VALUE!"),
+        ("IFNA(C2,8)", "1.5"),
+        ("IFNA(NA(),4)", "3"),
+        ("IF(TRUE,IFERROR(C1,8))", "#VALUE!"),
+        ("XLOOKUP(1,E1:E4,C1:C4)", "2"),
+        ("XLOOKUP(2,E1:E4,C1:C4)", "2"),
+        ("XLOOKUP(4,E1:E4,E1:E4)", "3"),
+        ("XLOOKUP(1,{1,2},{\"x\",4})", "#VALUE!"),
+        ("XLOOKUP(2,{1,2},{\"x\",4})", "3"),
+    ] {
+        row += 1;
+        let formula = format!("=NPV(1,{argument},4)");
+        model._set(&format!("H{row}"), &formula);
+        model._set(&format!("I{row}"), &format!("=ARRAYTOTEXT(H{row},1)"));
+        expected.push((row, formula, result));
+    }
+    model.evaluate();
+    for (row, formula, result) in expected {
+        assert_eq!(model._get_text(&format!("I{row}")), result, "{formula}");
+    }
+}
+
+// What a choice gives in any other place stays the value of the cell.
+#[test]
+fn a_choice_gives_the_value_of_a_cell_to_other_functions() {
+    check(&[
+        ("IFERROR(OFFSET(C1,0,0),1)", "{\"box\"}"),
+        ("IFERROR(OFFSET(E1,2,0),1)+1", "{5}"),
+        ("LEN(XLOOKUP(1,E1:E4,C1:C4))", "3"),
+        ("XLOOKUP(4,E1:E4,F1:F4)*2", "60"),
+        ("XLOOKUP(9,E1:E4,F1:F4,C1)", "\"box\""),
+        ("CHOOSE(2,1,E3)+1", "{5}"),
+    ]);
+}
+
 #[test]
 fn concat_joins_an_array_row_by_row() {
     check(&[

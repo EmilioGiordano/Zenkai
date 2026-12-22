@@ -16,6 +16,7 @@ use crate::{
     },
     functions::lift::ElementError,
     model::Model,
+    reference_operand::ReadArgument,
 };
 
 const NO_MATCH: &str = "Did not find a match";
@@ -112,6 +113,15 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_if(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.if_reading(args, cell, Self::evaluate_node_in_context)
+    }
+
+    pub(crate) fn if_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if args.len() != 2 && args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
         }
@@ -134,9 +144,9 @@ impl<'a> Model<'a> {
                     Err(e) => return e,
                 };
                 return if b {
-                    self.evaluate_node_in_context(&args[1], cell)
+                    read(self, &args[1], cell)
                 } else if has_else {
-                    self.evaluate_node_in_context(&args[2], cell)
+                    read(self, &args[2], cell)
                 } else {
                     CalcResult::Boolean(false)
                 };
@@ -298,6 +308,15 @@ impl<'a> Model<'a> {
 
     /// =IFS(condition1, value, [condition, value]*)
     pub(crate) fn fn_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_reading(args, cell, Self::evaluate_node_in_context)
+    }
+
+    pub(crate) fn ifs_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         let args_count = args.len();
         if args_count < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -318,7 +337,7 @@ impl<'a> Model<'a> {
                 return self.ifs_elements(args, cell, read);
             }
             match self.cast_to_bool(condition, cell) {
-                Ok(true) => return self.evaluate_node_in_context(&args[position + 1], cell),
+                Ok(true) => return read(self, &args[position + 1], cell),
                 Ok(false) => {}
                 Err(error) => return error,
             }

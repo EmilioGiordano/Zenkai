@@ -4,7 +4,7 @@ use crate::functions::{
     Function,
 };
 
-use super::Node;
+use super::{structured_reference::any_node, Node};
 
 #[cfg(target_arch = "wasm32")]
 use regex_lite as regex;
@@ -20,7 +20,7 @@ fn get_re() -> &'static Regex {
         .get_or_init(|| Regex::new(r":\$?[A-Z]*\$?[0-9]*$").expect("Regex is known to be valid"))
 }
 
-fn is_range_reference(s: &str) -> bool {
+pub(crate) fn is_range_reference(s: &str) -> bool {
     get_re().is_match(s)
 }
 
@@ -139,6 +139,8 @@ impl Context {
             }
             (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
+            // They give `#VALUE!` for a range, `EDATE(C1:C3,1)`, but `EDATE(@C1:C3*1,1)`.
+            (_, Some(Signature::Scalar)) if refuses_a_range(kind, index) => Context::Reference,
             (_, Some(Signature::Scalar)) => Context::Value,
             (_, Some(Signature::WholeRange)) => Context::Reference,
             _ if is_reference_argument(kind, index) => Context::Reference,
@@ -300,6 +302,9 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
                 changed |= intersect(&mut args[index], argument, names);
+                if is_index_position(kind, index) {
+                    changed |= cut_constant(&mut args[index]);
+                }
             }
             // ROW and COLUMN give an array out of a reference, which only an array argument reads
             // whole: SUM(ROW(A1:A3)) is 1 in a plain formula, SUMPRODUCT(ROW(A1:A3)) is 6.
@@ -342,6 +347,19 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
 /// Any other is a plain cell formula.
 pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
     result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Unknown)
+}
+
+/// `node` with the `@` a plain formula takes, when it has a name of a range that needs one.
+pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
+    let has_range_name = any_node(node, &|node| match node {
+        Node::DefinedNameKind((_, _, formula)) => is_range_reference(formula),
+        _ => false,
+    });
+    if !has_range_name {
+        return None;
+    }
+    let mut cut = node.clone();
+    intersect(&mut cut, Context::Value, Names::Unknown).then_some(cut)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
@@ -425,6 +443,9 @@ fn remove_redundant(node: &mut Node, context: Context, names: Names) {
             let names = names.inside(kind);
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
+                if is_index_position(kind, index) {
+                    remove_constant_cut(&mut args[index]);
+                }
                 remove_redundant(&mut args[index], argument, names);
             }
         }
@@ -722,7 +743,14 @@ fn one_value_arguments(kind: &Function, args: &[Node]) -> StaticResult {
     shape_of_elements(
         args.iter()
             .enumerate()
-            .filter(|(index, _)| rule.reads_one_value(kind, *index))
+            .filter(|(index, arg)| {
+                rule.reads_one_value(kind, *index)
+                    && !(rule.refuses_ranges()
+                        && matches!(
+                            arg.without_parentheses(),
+                            Node::OpRangeKind { .. } | Node::SpillRangeOperator { .. }
+                        ))
+            })
             .map(|(_, arg)| run_static_analysis_on_node(arg))
             .filter(|shape| !(rule.refuses_ranges() && matches!(shape, StaticResult::Range(_, _)))),
     )
@@ -1554,6 +1582,47 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         Function::Sort | Function::Unique => index == 0,
         _ => false,
     }
+}
+
+fn is_index_position(kind: &Function, index: usize) -> bool {
+    matches!(kind, Function::Index) && index > 0
+}
+
+fn is_array_constant(node: &Node) -> bool {
+    matches!(node, Node::ArrayKind(rows) if rows.iter().map(Vec::len).sum::<usize>() > 1)
+}
+
+// Deliberate Excel quirk: a plain formula reads one element of an array constant only as a
+// position of INDEX, `SUM(INDEX(A1:B5,@{1,2},0))`.
+fn cut_constant(node: &mut Node) -> bool {
+    match node {
+        Node::ParenthesesKind { child } => cut_constant(child),
+        node if is_array_constant(node) => {
+            let constant = std::mem::replace(node, Node::EmptyArgKind);
+            *node = Node::ImplicitIntersection {
+                automatic: true,
+                child: Box::new(constant),
+            };
+            true
+        }
+        _ => false,
+    }
+}
+
+fn remove_constant_cut(node: &mut Node) {
+    match node {
+        Node::ParenthesesKind { child } => remove_constant_cut(child),
+        Node::ImplicitIntersection { child, .. } if is_array_constant(child) => {
+            let constant = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
+            *node = constant;
+        }
+        _ => {}
+    }
+}
+
+fn refuses_a_range(kind: &Function, index: usize) -> bool {
+    one_value_rule(kind)
+        .is_some_and(|rule| rule.refuses_ranges() && rule.reads_one_value(kind, index))
 }
 
 fn gives_an_argument(kind: &Function) -> bool {
@@ -2455,7 +2524,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Averageifs => areas_and_criteria(kind, args),
         Function::Count => not_implemented(args),
         Function::Counta => not_implemented(args),
-        Function::Countblank => not_implemented(args),
+        Function::Countblank => areas_and_criteria(kind, args),
         Function::Countif => areas_and_criteria(kind, args),
         Function::Countifs => areas_and_criteria(kind, args),
         Function::Maxifs => areas_and_criteria(kind, args),
