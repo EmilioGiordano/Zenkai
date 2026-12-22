@@ -141,12 +141,6 @@ impl<'a> Model<'a> {
                                 ArrayNode::Number(value) => {
                                     f(value);
                                 }
-                                ArrayNode::Boolean(b) => {
-                                    f(if b { 1.0 } else { 0.0 });
-                                }
-                                ArrayNode::String(_) => {
-                                    f(0.0);
-                                }
                                 ArrayNode::Error(error) => {
                                     return Err(CalcResult::Error {
                                         error,
@@ -154,7 +148,9 @@ impl<'a> Model<'a> {
                                         message: "Error in array".to_string(),
                                     });
                                 }
-                                ArrayNode::Empty => {}
+                                // Excel reads booleans and texts in the cells of a range and
+                                // skips them inside an array.
+                                _ => {}
                             }
                         }
                     }

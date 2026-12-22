@@ -155,3 +155,17 @@ fn countblank_counts_no_array() {
         ("COUNTBLANK(E1:E6&\"\")", "#VALUE!"),
     ]);
 }
+
+#[test]
+fn the_functions_ending_in_a_skip_what_is_not_a_number_in_an_array() {
+    check(&[
+        ("MAXA({-1,TRUE})", "-1"),
+        ("MAXA({-1,\"a\"})", "-1"),
+        ("MINA({5,TRUE})", "5"),
+        ("MINA({5,\"a\"})", "5"),
+        ("STDEVA({1,\"5\",TRUE,\"a\"})", "#DIV/0!"),
+        ("STDEVPA({1,TRUE,3})", "1"),
+        ("VARA({1,TRUE,3})", "2"),
+        ("VARPA({1,\"a\",3})", "1"),
+    ]);
+}
