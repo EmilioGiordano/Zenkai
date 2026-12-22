@@ -570,7 +570,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Deleting columns that start at the first column of a width or style range drops or
   shrinks that range instead of leaving one whose `max` is below its `min` (written to the
   file as `<col min="5" max="4">`), as undoing an insert after setting a width did
-  (`src/actions.rs`, `delete_columns`). Stands on its own. Tests:
+  (`src/line_edit.rs`, `moved_column_entries`). Stands on its own. Tests:
   `src/test/test_column_width.rs`.
 - NOW and TODAY read the clock once per evaluation, as Excel does, so `=NOW()-NOW()` is
   always 0 (`src/model.rs` `evaluation_milliseconds`, `src/incremental.rs`, `src/tz/`).
@@ -894,8 +894,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Clear Formats drops the quote prefix — as `'text`, so sorting, filling and the fill handle
   keep it a string too. They read the text back through `set_user_input`, so a text cell
   holding `00123` became the number 123 and one holding `=1+1` became a formula
-  (`src/actions.rs`, `move_cell`, `move_column_unchecked`, `move_row_unchecked`;
-  `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
+  (`src/line_edit.rs`; `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
   `test_moving_a_text_cell_keeps_it_text`,
   `test_moving_columns_and_rows_keeps_text_cells_text`,
   `test_extending_a_text_cell_gives_text_to_type_again` and
@@ -990,15 +989,29 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `defined_name_with_text_after_the_lambda_is_refused` in `src/test/test_fn_lambda.rs`.
 - A cell with a cached value moves as it is when rows or columns are inserted, deleted or
   moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
-  one block: the anchor keeps its kind, range and value, and the cells of its range are
-  lifted out before the move and put back around the anchor where it lands. A cached
+  one block: the anchor keeps its kind, range and value. A cached
   dynamic array is kept whole like a CSE array, so a step that would split it is refused.
   `Model::store_formula` is split out of `set_cell_with_formula` for this. The undo of a
   row or column delete, and of an array formula entered over cells, keeps the cells of a
   cached array as they were instead of their style alone, since no evaluation brings them
-  back (`src/actions.rs`, `src/model.rs`, `src/cell.rs`, `src/user_model/common.rs`). Needs
+  back (`src/line_edit.rs`, `src/model.rs`, `src/cell.rs`, `src/user_model/common.rs`). Needs
   the unknown function cached values patch. Tests:
   `src/test/user_model/test_cached_arrays.rs`.
+- Inserting, deleting and moving rows and columns moves every cell as it is stored
+  (`Model::edit_lines` in `src/line_edit.rs`, `CellStore::move_rows` and `move_columns` in
+  `src/cell_store.rs`). Each cell used to be written as text and typed again where it
+  landed, which rounded its number to 15 digits and, under a Text format, made text of
+  numbers and formulas. References are displaced in the parsed formula
+  (`src/expressions/parser/displace.rs`) instead of through its text, so a formula that
+  moves with what it reads keeps its shared formula. A range or a conditional format that
+  loses an edge shrinks and one that loses every line becomes `#REF!` or goes, as in Excel,
+  where IronCalc wrote `#REF!` for the edge and left the rule alone. Everything that can
+  fail is worked out before the first cell is written. `Diff::RestoreLineLosses` holds what
+  the opposite edit does not give back: formulas that lost a reference or an edge, and the
+  rules, column entries and row entries it changed. `to_string_displaced_carrying` is gone.
+  Needs the cached array moves above, and `carry_tables` and the AutoFilter patch for the
+  tables and `LineMove`. Tests: `src/test/test_line_edits.rs`, which compares the edits with
+  the former path, and `crates/engine/tests/line_edits.rs` and `line_edits_excel.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
@@ -1339,11 +1352,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_undo_restores_structured_formulas_while_the_table_is_away` in `src/model.rs`.
 - `UserModel::carry_tables` (and `Model::carry_tables`) hands the next row or column insert
   or delete the tables it carries along, each with the range it covers after the edit
-  (`TableMoves` in `structured_reference.rs`). The edit takes them first thing: stringify
+  (`TableMoves` in `structured_reference.rs`). The edit takes them first thing: `displace`
   keeps the structured references to those tables as written, as Excel does when a table
   grows or moves, and the parser then reads the tables at their new ranges, parsing again
-  only the formulas naming them (`displace_cells` and `move_parser_tables` in
-  `src/actions.rs`, `Displacement` in `stringify.rs`). The edit's `Diff::RestoreFormulas`
+  only the formulas naming them (`edit_lines` and `move_parser_tables` in
+  `src/line_edit.rs`, `CellMove` in `displace.rs`). The edit's `Diff::RestoreFormulas`
   keeps the moves, and redo hands them to the edit again, so redo writes what the edit
   wrote. Without moves an edit writes the moved range, as before. Needs the parser tables
   patch above. Tests: `test_row_edit_carrying_a_table_keeps_its_structured_references` and
