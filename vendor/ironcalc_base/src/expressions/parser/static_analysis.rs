@@ -122,6 +122,14 @@ impl Context {
             context => context,
         }
     }
+
+    // Under an `@` that is written out, which already gives one value.
+    fn of_kept_intersection(self) -> Self {
+        match self {
+            Context::Array | Context::ArrayOperand => self,
+            _ => Context::Vector,
+        }
+    }
 }
 
 fn intersect(node: &mut Node, context: Context) {
@@ -147,6 +155,8 @@ fn intersect(node: &mut Node, context: Context) {
             intersect(&mut new_node, context);
             if matches!(&new_node, Node::ImplicitIntersection { .. }) {
                 *node = new_node
+            } else {
+                intersect(child, context.of_kept_intersection());
             }
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
@@ -309,11 +319,7 @@ fn remove_redundant(node: &mut Node, context: Context) {
                 }
             }
             // Meaningful operator: keep it, but still clean any nested ones.
-            let kept = match context {
-                Context::Array | Context::ArrayOperand => context,
-                _ => Context::Vector,
-            };
-            remove_redundant(child, kept);
+            remove_redundant(child, context.of_kept_intersection());
         }
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
             remove_redundant(child, context);

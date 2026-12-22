@@ -518,3 +518,12 @@ fn a_position_in_the_range_if_picks_gives_one_value() {
         ),
     ]);
 }
+
+#[test]
+fn arguments_under_an_explicit_intersection_are_intersected() {
+    check(&[(
+        "SUM(_xlfn.SINGLE(INDEX(A1:B3,ABS(C1:C3))))",
+        "SUM(@INDEX(A1:B3,ABS(@C1:C3)))",
+        "SUM(_xlfn.SINGLE(INDEX(A1:B3,ABS(C1:C3))))",
+    )]);
+}
