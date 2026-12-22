@@ -265,7 +265,6 @@ fn array_arguments_are_never_intersected() {
         "SUMPRODUCT(1*ISNUMBER(A1:A3))",
         "SUMPRODUCT((YEAR(A1:A3)=2026)*(B1:B3))",
         "SUMPRODUCT(-(ABS((A1:A3))),SQRT(ABS(B1:B3)))",
-        "SUMPRODUCT(IF(A1:A3>0,A1:A3,0))",
         "SUMPRODUCT(B1:B3*SUM(ABS(A1:A3)))",
         "SUMPRODUCT(ABS(A:A))",
         "SUM(SUMPRODUCT(ABS(A1:A3)),1)",
@@ -444,5 +443,48 @@ fn an_operation_over_a_range_gives_one_value_inside_a_reference_argument() {
             "SUM(@A1:A3*@B1:B3)",
             "SUM(A1:A3*B1:B3)",
         ),
+    ]);
+}
+
+#[test]
+fn if_and_choose_take_one_cell_to_decide_and_give_a_whole_range() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(IF(A1:A3>0,A1:A3,0))",
+            "SUMPRODUCT(IF(@A1:A3>0,A1:A3,0))",
+        ),
+        (
+            "SUMPRODUCT(IF(A1:A3>0,1,0))",
+            "SUMPRODUCT(IF(@A1:A3>0,1,0))",
+        ),
+        (
+            "SUMPRODUCT(IF($A$1=1,ABS(A1:A3),0))",
+            "SUMPRODUCT(IF($A$1=1,ABS(@A1:A3),0))",
+        ),
+        (
+            "SUMPRODUCT(CHOOSE(1,ABS(A1:A3),0))",
+            "SUMPRODUCT(CHOOSE(1,ABS(@A1:A3),0))",
+        ),
+        (
+            "SUMPRODUCT(CHOOSE(ABS(A1:A3),1,2,3))",
+            "SUMPRODUCT(CHOOSE(ABS(@A1:A3),1,2,3))",
+        ),
+        ("SUM(IF($A$1=1,A1:A3,B1:B3))", "SUM(IF($A$1=1,A1:A3,B1:B3))"),
+        // From CHOOSE.xlsx of the calculation tests, where Excel gives the sum of the three cells.
+        (
+            "SUM(CHOOSE(2,A9:A10,A9:A11,A9:A12))",
+            "SUM(CHOOSE(2,A9:A10,A9:A11,A9:A12))",
+        ),
+    ]);
+}
+
+#[test]
+fn iferror_and_ifna_take_one_cell_inside_an_array_argument() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(IFERROR(ABS(A1:A3),0))",
+            "SUMPRODUCT(IFERROR(ABS(@A1:A3),0))",
+        ),
+        ("SUMPRODUCT(IFNA(A1:A3,0))", "SUMPRODUCT(IFNA(@A1:A3,0))"),
     ]);
 }

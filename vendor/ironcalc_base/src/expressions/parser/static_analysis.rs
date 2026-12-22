@@ -94,6 +94,14 @@ impl Context {
     fn of_argument(self, kind: &Function, index: usize, signature: Option<&Signature>) -> Self {
         match (self, signature) {
             _ if is_array_argument(kind, index) => Context::Array,
+            // Deliberate Excel quirk: these take one cell of a range even inside SUMPRODUCT, except
+            // for the value IF and CHOOSE pick, which is a reference there.
+            _ if matches!(kind, Function::Iferror | Function::Ifna) => Context::Value,
+            _ if matches!(kind, Function::If | Function::Choose) => match self {
+                _ if index == 0 => Context::Value,
+                Context::Array => Context::Reference,
+                context => context,
+            },
             (Context::Array, _) => Context::Array,
             (_, Some(Signature::Scalar)) => Context::Value,
             _ if is_reference_argument(kind, index) => Context::Reference,
