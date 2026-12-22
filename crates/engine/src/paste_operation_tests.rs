@@ -748,7 +748,7 @@ fn a_group_that_fails_before_writing_forgets_no_ignore() {
 }
 
 #[test]
-fn a_tiled_paste_that_stops_gives_back_the_ignores_it_did_not_reach() {
+fn a_tiled_paste_that_stops_writes_nothing_and_keeps_the_ignores() {
     let mut book = book_with(&[
         ("A1", "Key"),
         ("A2", "x"),
@@ -780,9 +780,7 @@ fn a_tiled_paste_that_stops_gives_back_the_ignores_it_did_not_reach() {
             blanks,
         );
         assert!(matches!(pasted, Err(EngineError::FilteredPaste)));
-        assert_eq!(shown(&book, &["B2", "B3", "B4"]), ["7", "20", "30"]);
-        assert_ignored(&book, "B3:B4");
-        book.undo().unwrap();
+        assert_eq!(shown(&book, &["B2", "B3", "B4"]), ["10", "20", "30"]);
         assert_ignored(&book, "B2:B4");
     }
 }
