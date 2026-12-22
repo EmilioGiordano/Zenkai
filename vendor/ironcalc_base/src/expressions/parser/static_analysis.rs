@@ -629,8 +629,8 @@ fn range_spans(node: &Node) -> Option<(Span, Span)> {
     }
 }
 
-// A function can return a range its own analysis calls a scalar (SWITCH, IFS), so only a
-// constant or one cell is sure to be one.
+// A function can return a range its own analysis calls a scalar, so only a constant or one
+// cell is sure to be one.
 fn is_one_cell_or_constant(node: &Node) -> bool {
     matches!(
         node.without_parentheses(),
@@ -1876,12 +1876,12 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::If => scalar_arguments(args),
         Function::Iferror => scalar_arguments(args),
         Function::Ifna => scalar_arguments(args),
-        Function::Ifs => not_implemented(args),
+        Function::Ifs => scalar_arguments(args),
         Function::Lambda => StaticResult::Unknown,
         Function::Let => StaticResult::Unknown,
         Function::Not => scalar_arguments(args),
         Function::Or => StaticResult::Scalar,
-        Function::Switch => not_implemented(args),
+        Function::Switch => scalar_arguments(args),
         Function::True => StaticResult::Scalar,
         Function::Xor => StaticResult::Scalar,
         Function::Abs => scalar_arguments(args),
