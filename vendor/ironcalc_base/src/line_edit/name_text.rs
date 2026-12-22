@@ -196,8 +196,8 @@ fn names_sheet(reference: &Written, sheet: &str) -> bool {
     named.is_some_and(|named| named.to_uppercase() == sheet.to_uppercase())
 }
 
-/// The formula of a name that does not parse once a sheet is called `new`, `None` when it
-/// stays as it is.
+/// The formula of a rule, or of a name that does not parse, once a sheet is called `new`,
+/// `None` when it stays as it is.
 pub(crate) fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
     let mut renamed = String::new();
     let mut copied = 0;
