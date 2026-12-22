@@ -349,6 +349,22 @@ impl StaticResult {
     }
 }
 
+// Whether the node may be a reference to several cells once evaluated. An operator never is.
+pub(super) fn may_be_a_range(node: &Node) -> bool {
+    match node.without_parentheses() {
+        Node::RangeKind { .. }
+        | Node::OpRangeKind { .. }
+        | Node::DefinedNameKind(_)
+        | Node::TableNameKind(_)
+        | Node::NamedVariableKind { .. }
+        | Node::NamedFunctionKind { .. }
+        | Node::LambdaCallKind { .. }
+        | Node::SpillRangeOperator { .. } => true,
+        Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args).may_spill(),
+        _ => false,
+    }
+}
+
 fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
     let lhs = run_static_analysis_on_node(left);
     let rhs = run_static_analysis_on_node(right);

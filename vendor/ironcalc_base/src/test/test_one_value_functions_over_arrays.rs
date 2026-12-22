@@ -116,6 +116,18 @@ fn typed_functions_over_a_range_spill() {
     assert!(model._get_cell("D1").dynamic_range().is_none());
 }
 
+// N and T read the first cell of a range and every element of the array a plus makes of it.
+#[test]
+fn a_plus_makes_an_array_of_a_range() {
+    check(&[
+        ("N(+B1:B3)", "{1;2;3}"),
+        ("T(+C1:C3)", "{\"box\";\"abc\";\"Xx\"}"),
+        ("T(+A1:A3)", "{\"\";\"x1\";\"\"}"),
+        ("SUM(+B1:B3)", "6"),
+        ("+B2", "2"),
+    ]);
+}
+
 #[test]
 fn isodd_and_iseven_answer_for_every_element() {
     check(&[

@@ -805,6 +805,23 @@ impl<'a> Model<'a> {
             ),
             CompareKind { kind, left, right } => self.handle_comparison(left, right, cell, kind),
             UnaryKind { kind, right } => match kind {
+                OpUnary::Plus => match self.evaluate_node_in_context(right, cell) {
+                    CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+                    CalcResult::Range { left, right } if left.sheet != right.sheet => {
+                        CalcResult::new_error(
+                            Error::ERROR,
+                            cell,
+                            "3D ranges are not allowed".to_string(),
+                        )
+                    }
+                    CalcResult::Range { left, right } => {
+                        match self.evaluate_range(left, right, cell) {
+                            Ok(array) => CalcResult::Array(array),
+                            Err(error) => error,
+                        }
+                    }
+                    value => value,
+                },
                 OpUnary::Minus => {
                     self.handle_arithmetic(right, &NumberKind(-1.0), cell, &|f, sign| Ok(f * sign))
                 }

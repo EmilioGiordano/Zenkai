@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::expressions::parser::stringify::{to_excel_string, to_rc_format};
+use crate::expressions::parser::stringify::{to_excel_array_string, to_excel_string, to_rc_format};
 use crate::expressions::parser::tests::utils::{new_parser, to_english_localized_string};
 use crate::expressions::parser::{Node, Parser};
 use crate::expressions::types::CellReferenceRC;
@@ -41,6 +41,30 @@ fn every_minus_is_written_back() {
     }
     assert_eq!(to_rc_format(&parser.parse("--1", &at)), "--1");
     assert_eq!(to_rc_format(&parser.parse("+-+-1", &at)), "--1");
+}
+
+// A plus is written back where it makes an array of a range, and is dropped before one value.
+#[test]
+fn a_plus_over_a_range_is_written_back() {
+    let (mut parser, at) = parser_at_a1();
+    for (formula, written) in [
+        ("+A1:A3", "+A1:A3"),
+        ("ISODD(+A1:A3)", "ISODD(+A1:A3)"),
+        ("N(+(A1:A3))", "N(+(A1:A3))"),
+        ("SUM(++A1:A3)", "SUM(+A1:A3)"),
+        ("SUM(+(+(+A1:A3)))", "SUM(((+A1:A3)))"),
+        ("SUM(+-A1:A3)", "SUM(-A1:A3)"),
+        ("SUM(+A1:A3%)", "SUM(A1:A3%)"),
+        ("+A1+B1", "A1+B1"),
+        ("+SUM(A1:A3)", "SUM(A1:A3)"),
+        ("+5", "5"),
+    ] {
+        let node = parser.parse(formula, &at);
+        assert_eq!(to_english_localized_string(&node, &at), written);
+        assert_eq!(to_excel_array_string(&node, &at), written);
+        let again = parser.parse(written, &at);
+        assert_eq!(to_english_localized_string(&again, &at), written);
+    }
 }
 
 fn nested_minuses(node: &Node) -> usize {
