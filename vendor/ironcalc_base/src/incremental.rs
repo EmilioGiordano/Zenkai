@@ -212,6 +212,12 @@ impl Model<'_> {
         self.full_evaluations
     }
 
+    /// Whether the last full evaluation may have added or removed spilled cells on `sheet`,
+    /// those of a formula it did not expect to spill included.
+    pub fn may_have_spilled(&self, sheet: u32) -> bool {
+        self.spill_cells.iter().any(|cell| cell.sheet == sheet)
+    }
+
     /// How many times every conditional formatting rule was evaluated, since the model was
     /// created. An incremental evaluation that reaches only some rules leaves it alone.
     pub fn conditional_formatting_evaluations(&self) -> u64 {
