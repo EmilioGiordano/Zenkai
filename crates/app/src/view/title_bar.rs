@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -8,12 +11,13 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::{Workspace, sidebar};
-use crate::actions::{TogglePalette, ToggleSidebar};
+use crate::actions::{SelectTheme, TogglePalette, ToggleSidebar};
 use crate::calm::Calm;
 use crate::focus_ring;
 use crate::interface_scale::rem_px;
 use crate::keymap;
 use crate::pane_cycle::Step;
+use crate::theme;
 
 pub(super) const CONTEXT: &str = "TitleBar";
 
@@ -39,30 +43,36 @@ pub(super) const PALETTE_WIDTH: f32 = 560.0;
 pub(super) const PALETTE_LIST_HEIGHT: f32 = 420.0;
 const PALETTE_MIN_LIST_HEIGHT: f32 = 96.0;
 const PALETTE_SEARCH_HEIGHT: f32 = 38.0;
-const WINDOW_MARGIN: f32 = 8.0;
+pub(super) const WINDOW_MARGIN: f32 = 8.0;
 
 // The size of the window at 100% interface size, which is what the breakpoints are written
 // for: a larger interface runs out of room sooner.
 pub(super) fn interface_size(window: &Window) -> Size<f32> {
     let viewport = window.viewport_size();
-    let frame = frame_size(window_paddings(window), window.window_decorations());
+    let frame = frame_edges(window);
     let scale = 1.0 / rem_px(1.0).to_pixels(window.rem_size()).as_f32();
     size(
-        (viewport.width - frame.width).as_f32() * scale,
-        (viewport.height - frame.height).as_f32() * scale,
+        (viewport.width - frame.left - frame.right).as_f32() * scale,
+        (viewport.height - frame.top - frame.bottom).as_f32() * scale,
     )
 }
 
 // On Linux the app may draw its own shadow and border, and the viewport counts them.
-fn frame_size(shadow: Edges<Pixels>, decorations: Decorations) -> Size<Pixels> {
+fn frame_edges(window: &Window) -> Edges<Pixels> {
+    with_border(window_paddings(window), window.window_decorations())
+}
+
+fn with_border(shadow: Edges<Pixels>, decorations: Decorations) -> Edges<Pixels> {
     let Decorations::Client { tiling } = decorations else {
-        return Size::default();
+        return Edges::default();
     };
     let border = |tiled: bool| if tiled { px(0.0) } else { FRAME_BORDER };
-    size(
-        shadow.left + shadow.right + border(tiling.left) + border(tiling.right),
-        shadow.top + shadow.bottom + border(tiling.top) + border(tiling.bottom),
-    )
+    Edges {
+        top: shadow.top + border(tiling.top),
+        right: shadow.right + border(tiling.right),
+        bottom: shadow.bottom + border(tiling.bottom),
+        left: shadow.left + border(tiling.left),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,12 +118,41 @@ impl PalettePlace {
     }
 }
 
+const PICKER_WIDTH: f32 = 336.0;
+const PICKER_TOP: f32 = 38.0;
+const PICKER_AROUND_LIST: f32 = 76.0;
+
+// The theme picker hangs from its button; in a narrow window it goes to the window's edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PickerPlace {
+    pub top: f32,
+    pub width: f32,
+    pub list_height: f32,
+    pub under_its_button: bool,
+}
+
+impl PickerPlace {
+    pub(super) fn in_window(window: Size<f32>) -> PickerPlace {
+        let below = window.height - PICKER_TOP - PICKER_AROUND_LIST - WINDOW_MARGIN;
+        PickerPlace {
+            top: PICKER_TOP,
+            width: PICKER_WIDTH.min(window.width - 2.0 * WINDOW_MARGIN),
+            list_height: below.max(PALETTE_MIN_LIST_HEIGHT),
+            under_its_button: CommandField::for_width(window.width) != CommandField::Icon,
+        }
+    }
+}
+
 // The bar itself never tracks the focus: a tracked element takes it on a mouse press, and
 // dragging the window would pull it out of the sheet. Two empty marks stand at its ends
 // instead, and the key context says whether the focus is between them.
 pub(super) struct TitleBarFocus {
     start: FocusHandle,
     pub field: FocusHandle,
+    pub theme: FocusHandle,
+    // How far the theme button ends from the right edge of the window, as last drawn: the
+    // window buttons beside it differ from one system to another.
+    pub theme_edge: Rc<Cell<Pixels>>,
     end: FocusHandle,
 }
 
@@ -122,6 +161,8 @@ impl TitleBarFocus {
         TitleBarFocus {
             start: cx.focus_handle(),
             field: cx.focus_handle().tab_stop(true),
+            theme: cx.focus_handle().tab_stop(true),
+            theme_edge: Rc::default(),
             end: cx.focus_handle(),
         }
     }
@@ -210,6 +251,7 @@ impl Workspace {
         };
         let cycles = self.pane_cycle_applies();
         let command_field = self.render_command_field(field, window, cx);
+        let theme_button = self.render_theme_button(window, cx);
         let (centred, beside_buttons) = match field_left {
             Some(left) => (
                 Some(
@@ -260,6 +302,7 @@ impl Workspace {
                             .items_center()
                             .gap_0p5()
                             .children(beside_buttons)
+                            .child(theme_button)
                             .child(self.render_chat_toggle(cx)),
                     )
                     .child(div().track_focus(&self.panes.title_bar.end)),
@@ -318,54 +361,26 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let calm = Calm::of(cx);
+        let handle = &self.panes.title_bar.field;
         let label = t!("palette.placeholder");
         let shortcut = keymap::shortcut(cx, &TogglePalette);
-        let ring = focus_ring::keyboard_focus(&self.panes.title_bar.field, window, cx);
-        let sheet = cx.theme().background;
+        let ring = focus_ring::keyboard_focus(handle, window, cx);
         let open = self.palette.is_some();
-        let field = h_flex()
-            .id("command-field")
-            .debug_selector(|| "command-field".into())
-            .track_focus(&self.panes.title_bar.field)
-            .occlude()
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_expanded(open)
+        let covered = self.an_overlay_is_open();
+        let field = opener("command-field", handle, label.to_string(), open)
             .when_some(shortcut.clone(), |field, keys| {
                 field.aria_keyshortcuts(keys)
             })
-            .flex_none()
-            .items_center()
-            .cursor_default()
-            .rounded(rem_px(6.0))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(layout != CommandField::WithShortcut && !covered, |field| {
+                with_tip(field, move |cx| keymap::labeled(cx, label, &TogglePalette))
+            })
             .on_click(cx.listener(|this, event, window, cx| {
                 if sidebar::is_primary_click(event) {
                     this.toggle_palette(window, cx);
                 }
-            }))
-            .when(layout != CommandField::WithShortcut, |field| {
-                field.tooltip(move |window, cx| {
-                    Tooltip::new(keymap::labeled(cx, label, &TogglePalette)).build(window, cx)
-                })
-            });
+            }));
         let Some(width) = layout.width() else {
-            let fills = BarFills::of(cx);
-            return field
-                .justify_center()
-                .w(rem_px(BUTTON_WIDTH))
-                .h(rem_px(BUTTON_HEIGHT))
-                .text_color(calm.ink)
-                .map(|field| {
-                    if open {
-                        return field.bg(fills.pressed);
-                    }
-                    field
-                        .hover(|style| style.bg(fills.hover))
-                        .active(|style| style.bg(fills.pressed))
-                })
-                .when(ring, |field| field.shadow(calm.inset_focus()))
-                .child(Icon::new(IconName::Search).size(rem_px(16.0)));
+            return icon_face(field, IconName::Search, open, ring, cx);
         };
         field
             .w(rem_px(width))
@@ -373,30 +388,9 @@ impl Workspace {
             .px(rem_px(10.0))
             .gap(rem_px(8.0))
             .border_1()
-            .bg(sheet)
+            .bg(cx.theme().background)
             .text_size(rem_px(13.0))
-            .map(|field| {
-                if ring {
-                    return field
-                        .border_color(calm.keyboard_border())
-                        .text_color(calm.ink)
-                        .shadow(calm.flush_focus());
-                }
-                field
-                    .border_color(calm.hairline)
-                    .text_color(calm.title_field_text)
-                    .hover(|style| {
-                        let style = style
-                            .border_color(calm.hairline_strong)
-                            .text_color(calm.ink);
-                        if calm.high_contrast {
-                            style.bg(calm.row_wash)
-                        } else {
-                            style
-                        }
-                    })
-                    .active(|style| style.bg(calm.row_wash))
-            })
+            .map(|field| field_face(field, ring, calm))
             .child(Icon::new(IconName::Search).size(rem_px(14.0)))
             .child(
                 div()
@@ -417,13 +411,133 @@ impl Workspace {
                 }))
             })
     }
+
+    fn render_theme_button(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let handle = &self.panes.title_bar.theme;
+        let edge = self.panes.title_bar.theme_edge.clone();
+        let name = t!("theme_picker.button", name = theme::kept_theme(cx).name()).to_string();
+        let ring = focus_ring::keyboard_focus(handle, window, cx);
+        let open = self.theme_picker.is_some();
+        let button = opener("theme-button", handle, name, open)
+            .when_some(keymap::shortcut(cx, &SelectTheme), |button, keys| {
+                button.aria_keyshortcuts(keys)
+            })
+            .when(!self.an_overlay_is_open(), |button| {
+                with_tip(button, |cx| {
+                    keymap::labeled(cx, t!("theme_picker.label"), &SelectTheme)
+                })
+            })
+            .on_click(cx.listener(|this, event, window, cx| {
+                if sidebar::is_primary_click(event) {
+                    this.toggle_theme_picker(window, cx);
+                }
+            }));
+        icon_face(button, IconName::Palette, open, ring, cx)
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let frame = frame_edges(window).right;
+                        edge.set(window.viewport_size().width - frame - bounds.right());
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+}
+
+// A control of the bar that opens a list: a press never takes the focus from the sheet.
+fn opener(id: &'static str, handle: &FocusHandle, name: String, expanded: bool) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .track_focus(handle)
+        .occlude()
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_expanded(expanded)
+        .flex_none()
+        .items_center()
+        .cursor_default()
+        .rounded(rem_px(6.0))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+// Left out while an overlay is open: gpui paints a tooltip over everything, even when the
+// control it belongs to is covered.
+fn with_tip(control: Stateful<Div>, tip: impl Fn(&App) -> String + 'static) -> Stateful<Div> {
+    control.tooltip(move |window, cx| {
+        let text = SharedString::from(tip(cx));
+        Tooltip::element(move |_, _| {
+            div()
+                .debug_selector(|| "title-bar-tip".into())
+                .child(text.clone())
+        })
+        .build(window, cx)
+    })
+}
+
+fn icon_face(
+    control: Stateful<Div>,
+    icon: IconName,
+    open: bool,
+    ring: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let calm = Calm::of(cx);
+    let fills = BarFills::of(cx);
+    control
+        .justify_center()
+        .w(rem_px(BUTTON_WIDTH))
+        .h(rem_px(BUTTON_HEIGHT))
+        .text_color(calm.ink)
+        .map(|control| {
+            if open {
+                control.bg(fills.pressed)
+            } else {
+                control
+                    .hover(|style| style.bg(fills.hover))
+                    .active(|style| style.bg(fills.pressed))
+            }
+        })
+        .when(ring, |control| control.shadow(calm.inset_focus()))
+        .child(Icon::new(icon).size(rem_px(16.0)))
+}
+
+fn field_face(field: Stateful<Div>, ring: bool, calm: Calm) -> Stateful<Div> {
+    if ring {
+        return field
+            .border_color(calm.keyboard_border())
+            .text_color(calm.ink)
+            .shadow(calm.flush_focus());
+    }
+    field
+        .border_color(calm.hairline)
+        .text_color(calm.title_field_text)
+        .hover(|style| {
+            let style = style
+                .border_color(calm.hairline_strong)
+                .text_color(calm.ink);
+            if calm.high_contrast {
+                style.bg(calm.row_wash)
+            } else {
+                style
+            }
+        })
+        .active(|style| style.bg(calm.row_wash))
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Decorations, Edges, Size, Tiling, px, size};
+    use gpui_kit::{Decorations, Edges, Tiling, px};
 
-    use super::frame_size;
+    use super::with_border;
 
     #[test]
     fn a_frame_the_app_draws_is_left_out_of_its_size_except_on_tiled_sides() {
@@ -431,16 +545,16 @@ mod tests {
             tiling: Tiling::default(),
         };
         assert_eq!(
-            frame_size(Edges::all(px(20.0)), floating),
-            size(px(42.0), px(42.0))
+            with_border(Edges::all(px(20.0)), floating),
+            Edges::all(px(21.0))
         );
         let maximized = Decorations::Client {
             tiling: Tiling::tiled(),
         };
-        assert_eq!(frame_size(Edges::all(px(0.0)), maximized), Size::default());
+        assert_eq!(with_border(Edges::default(), maximized), Edges::default());
         assert_eq!(
-            frame_size(Edges::all(px(0.0)), Decorations::Server),
-            Size::default()
+            with_border(Edges::default(), Decorations::Server),
+            Edges::default()
         );
     }
 }

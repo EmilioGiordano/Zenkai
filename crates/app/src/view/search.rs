@@ -106,7 +106,7 @@ impl Workspace {
             command_overlay(
                 command,
                 "SearchOverlay",
-                OverlayPlace::FLOATING,
+                OverlayPlace::floating(t!("search.placeholder")),
                 &self.overlay_focus,
                 cx,
                 || Box::new(CloseSearch),

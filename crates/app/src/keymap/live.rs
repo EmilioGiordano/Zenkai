@@ -14,6 +14,8 @@ use crate::actions::{FocusNextPane, FocusPreviousPane};
 use crate::agent_settings;
 use crate::prompt_gate::PROMPT_OPEN_CONTEXT;
 
+const LIST_CONTEXTS: [&str; 3] = ["Palette", "ThemePicker", "SearchOverlay"];
+
 // What settings.json asks for, as last applied to the app's key bindings.
 #[derive(Default)]
 pub struct KeymapState {
@@ -63,18 +65,20 @@ fn rebuild(cx: &mut App, model: &Model, overrides: &Overrides) {
         .filter(|binding| !owned.contains(binding.action().name()))
         .filter(|binding| !is_dialog_shield(binding))
         .filter(|binding| !is_prompt_shield(binding))
-        .filter(|binding| !is_palette_shield(binding))
+        .filter(|binding| !is_list_shield(binding))
         .cloned()
         .collect();
     let effective = model.effective(overrides);
     let shields = shield_close_dialog(&effective);
     let prompt_shields = shield_open_prompt(&effective);
     let palette_shields = shield_palette_pane_cycle(&effective);
+    let tab_shields = shield_tab_in_lists();
     let ours = effective
         .into_iter()
         .chain(shields)
         .chain(prompt_shields)
         .chain(palette_shields)
+        .chain(tab_shields)
         .filter_map(load);
     let rebuilt: Vec<KeyBinding> = others.into_iter().chain(ours).collect();
     cx.clear_key_bindings();
@@ -135,11 +139,32 @@ fn shield_open_prompt(bindings: &[Binding]) -> Vec<Binding> {
         .collect()
 }
 
-fn is_palette_shield(binding: &KeyBinding) -> bool {
+fn is_list_shield(binding: &KeyBinding) -> bool {
     binding.action().as_any().is::<NoAction>()
-        && binding
-            .predicate()
-            .is_some_and(|predicate| mentions(&predicate, "Palette"))
+        && binding.predicate().is_some_and(|predicate| {
+            LIST_CONTEXTS
+                .iter()
+                .any(|context| mentions(&predicate, context))
+        })
+}
+
+// These lists have one control, their search. Tab would reach the window they cover, where
+// Escape no longer closes them.
+fn shield_tab_in_lists() -> Vec<Binding> {
+    let chords: Vec<Chord> = ["tab", "shift-tab"]
+        .into_iter()
+        .filter_map(|keys| Chord::parse(keys).ok())
+        .collect();
+    LIST_CONTEXTS
+        .into_iter()
+        .flat_map(|context| {
+            chords.iter().map(move |chord| Binding {
+                chord: chord.clone(),
+                action: Box::new(NoAction),
+                context: Some(context),
+            })
+        })
+        .collect()
 }
 
 // The palette leaves the pane keys alone: only a command it runs cycles the panes, from the
@@ -354,8 +379,8 @@ mod tests {
     use gpui_kit::{KeyBinding, NoAction};
 
     use super::{
-        Chord, Model, Overrides, PROMPT_OPEN_CONTEXT, is_palette_shield, is_prompt_shield, load,
-        shield_open_prompt, shield_palette_pane_cycle,
+        Chord, Model, Overrides, PROMPT_OPEN_CONTEXT, is_list_shield, is_prompt_shield, load,
+        shield_open_prompt, shield_palette_pane_cycle, shield_tab_in_lists,
     };
 
     #[test]
@@ -386,7 +411,16 @@ mod tests {
             shield.context == Some("Palette") && shield.action.as_any().is::<NoAction>()
         }));
         let loaded: Vec<KeyBinding> = shields.into_iter().filter_map(load).collect();
-        assert!(loaded.iter().all(is_palette_shield));
+        assert!(loaded.iter().all(is_list_shield));
+    }
+
+    #[test]
+    fn tab_is_switched_off_in_every_list_and_a_rebuild_does_not_duplicate_it() {
+        let shields = shield_tab_in_lists();
+        assert_eq!(shields.len(), 6);
+        let loaded: Vec<KeyBinding> = shields.into_iter().filter_map(load).collect();
+        assert_eq!(loaded.len(), 6);
+        assert!(loaded.iter().all(is_list_shield));
     }
 
     #[test]
