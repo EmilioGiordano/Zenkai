@@ -81,3 +81,45 @@ fn xmatch_looks_for_every_element() {
         ("XMATCH(4,E1:E4)", "3"),
     ]);
 }
+
+#[test]
+fn xlookup_looks_for_every_element() {
+    check(&[
+        ("XLOOKUP({1,4,9},E1:E4,F1:F4)", "{10,30,#N/A}"),
+        ("XLOOKUP({1,4,9},E1:E4,F1:F4,\"none\")", "{10,30,\"none\"}"),
+        ("XLOOKUP({3,9},E1:E4,F1:F4,\"none\",1)", "{30,\"none\"}"),
+        (
+            "XLOOKUP(E1:E4,E1:E4,C1:C4)",
+            "{\"box\";\"abc\";\"Xx\";\"1x\"}",
+        ),
+        ("XLOOKUP({1,#N/A},E1:E4,F1:F4,\"none\")", "{10,#N/A}"),
+        ("SUM(XLOOKUP({1,2,9},E1:E4,F1:F4,0))", "30"),
+        // Several lookups give one value each, even from a table two columns wide.
+        ("XLOOKUP({1;4},E1:E4,E1:F4)", "{1;4}"),
+        ("XLOOKUP({1,4},E1:E4,E1:F4)", "{1,4}"),
+        ("XLOOKUP(4,E1:E4,E1:F4)", "{4,30}"),
+        ("XLOOKUP(2,{1,2,2},{5,6,7},,0,{1,-1})", "{6,7}"),
+        ("XLOOKUP(2,E1:E4*1,F1:F4*1)", "20"),
+        ("XLOOKUP(2,E1:E4*1,E1:F4*1)", "{2,20}"),
+        ("XLOOKUP(2,{1;2},{3,4;5,6})", "{5,6}"),
+        ("XLOOKUP(4,E1:E4,F1:F4,,0,2)", "30"),
+        ("XLOOKUP(5,E1:E4,F1:F4,\"none\",-1,2)", "30"),
+    ]);
+}
+
+#[test]
+fn a_typed_xlookup_spills_only_over_arrays() {
+    let mut model = new_empty_model();
+    for (row, value) in (1..).zip(["5", "7", "9"]) {
+        model._set(&format!("A{row}"), value);
+        model._set(&format!("B{row}"), &format!("=A{row}*10"));
+    }
+    model._set("D1", "=XLOOKUP(A2:A3,A1:A3,B1:B3)");
+    model._set("E1", "=XLOOKUP(A3,A1:A3,B1:B3)");
+    model.evaluate();
+    assert_eq!(model._get_text("D1"), "70");
+    assert_eq!(model._get_text("D2"), "90");
+    assert_eq!(model._get_text("E1"), "90");
+    assert!(model._get_cell("D1").dynamic_range().is_some());
+    assert!(model._get_cell("E1").dynamic_range().is_none());
+}

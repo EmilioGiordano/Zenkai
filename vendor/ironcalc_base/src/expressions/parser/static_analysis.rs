@@ -712,6 +712,11 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
     let Some(return_array) = args.get(2) else {
         return StaticResult::Scalar;
     };
+    // Several lookups give one value for each.
+    let per_lookup = lifted_arguments(args, &[0, 4, 5]);
+    if per_lookup != StaticResult::Scalar && args.get(3).is_none_or(is_one_cell_or_constant) {
+        return per_lookup;
+    }
     if args
         .get(3)
         .is_some_and(|if_not_found| !is_one_cell_or_constant(if_not_found))
@@ -949,7 +954,6 @@ fn args_signature_xlookup(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
     result[1] = Signature::Vector;
     result[2] = Signature::Vector;
     result
