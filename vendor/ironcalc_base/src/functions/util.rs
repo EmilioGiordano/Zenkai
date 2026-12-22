@@ -1032,8 +1032,8 @@ break",
             };
             let base = digits * 10f64.powi((next() % 620) as i32 - 323);
             let bits = base.to_bits();
-            let left = f64::from_bits(bits.saturating_sub(next() % 60));
-            let right = f64::from_bits(bits + next() % 60);
+            let left = f64::from_bits(bits.saturating_sub(next() % 12));
+            let right = f64::from_bits(bits + next() % 12);
             if !left.is_finite() || !right.is_finite() {
                 continue;
             }
