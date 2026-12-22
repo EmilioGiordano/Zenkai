@@ -1,0 +1,295 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::calc_result::CalcResult;
+use crate::expressions::parser::static_analysis::add_implicit_intersection;
+use crate::expressions::parser::stringify::to_english_string;
+use crate::expressions::types::CellReferenceRC;
+use crate::model::Model;
+use crate::test::util::new_empty_model;
+
+fn model_with_cells() -> Model<'static> {
+    let mut model = new_empty_model();
+    for row in 1..=9 {
+        model._set(&format!("A{row}"), &format!("{row}"));
+        model._set(&format!("B{row}"), &format!("{}", row * 10));
+        let text = if row % 2 == 1 { "x" } else { "y" };
+        model._set(&format!("C{row}"), text);
+    }
+    model._set("E1", "abcdef");
+    model._set("E2", "45000");
+    model._set("E3", "45100");
+    model._set("F1", "say \"\"hi\"\"");
+    model._set("F2", "=NA()");
+    model._set("F4", "=1/0");
+    model
+}
+
+// Every expression is read whole, as ARRAYTOTEXT writes it: shape, types and errors.
+fn check(cases: &[(&str, &str)]) {
+    let mut model = model_with_cells();
+    for (row, (expression, _)) in (1..).zip(cases) {
+        model._set(&format!("Z{row}"), &format!("=ARRAYTOTEXT({expression},1)"));
+    }
+    model.evaluate();
+    for (row, (expression, expected)) in (1..).zip(cases) {
+        assert_eq!(
+            model._get_text(&format!("Z{row}")),
+            *expected,
+            "{expression}"
+        );
+    }
+}
+
+// Every answer here and in the next four tests is the one Excel 2021 gives.
+#[test]
+fn a_range_and_an_array_give_one_result_per_element() {
+    check(&[
+        ("MOD(ROW(A1:A3),2)", "{1;0;1}"),
+        ("ROUND(A1:A3/3,1)", "{0.3;0.7;1}"),
+        ("ROUND(5.555,A1:A3)", "{5.6;5.56;5.555}"),
+        ("POWER(A1:A3,2)", "{1;4;9}"),
+        ("CHAR(ROW(65:67))", "{\"A\";\"B\";\"C\"}"),
+        ("CODE(C1:C3)", "{120;121;120}"),
+        ("REPT(\"a\",A1:A3)", "{\"a\";\"aa\";\"aaa\"}"),
+        ("PROPER(C1:C3)", "{\"X\";\"Y\";\"X\"}"),
+        ("FIXED(A1:A3,0)", "{\"1\";\"2\";\"3\"}"),
+        ("TEXT(A1:A3,\"0\")", "{\"1\";\"2\";\"3\"}"),
+        ("ROUND(ATAN2(A1:A3,1),6)", "{0.785398;0.463648;0.321751}"),
+        ("COMBIN(5,A1:A3)", "{5;10;10}"),
+        ("CEILING(A1:A3,2)", "{2;2;4}"),
+        ("ROUND(PMT(0.1,A1:A3,100),6)", "{-110;-57.619048;-40.21148}"),
+        (
+            "ROUND(NORM.S.DIST(A1:A3,TRUE),6)",
+            "{0.841345;0.97725;0.99865}",
+        ),
+        ("ADDRESS(A1:A3,1)", "{\"$A$1\";\"$A$2\";\"$A$3\"}"),
+        ("DAYS(E3,E2-A1:A3)", "{101;102;103}"),
+        ("DATEVALUE(\"2024-1-\"&ROW(1:3))", "{45292;45293;45294}"),
+        ("RANK(A1:A3,A1:A9)", "{9;8;7}"),
+        ("RANK(ROW(1:3),A1:A9)", "{9;8;7}"),
+    ]);
+}
+
+#[test]
+fn the_add_in_functions_take_an_array_and_refuse_a_range() {
+    check(&[
+        ("EDATE(E2,ROW(1:3)-1)", "{45000;45031;45061}"),
+        ("EDATE(E2:E3,1)", "#VALUE!"),
+        ("EOMONTH(E2,ROW(1:3)-1)", "{45016;45046;45077}"),
+        ("EOMONTH(+E2:E3,0)", "{45016;45107}"),
+        ("WEEKNUM(E2:E3)", "#VALUE!"),
+        ("WEEKNUM(+E2:E3)", "{11;25}"),
+        ("WORKDAY(E2,ROW(1:3))", "{45001;45002;45005}"),
+        ("NETWORKDAYS(E2,E2+ROW(1:3))", "{2;3;3}"),
+        ("DEC2BIN(ROW(1:3))", "{\"1\";\"10\";\"11\"}"),
+        ("DEC2BIN(A1:A3)", "#VALUE!"),
+        ("QUOTIENT(A1:A3,2)", "#VALUE!"),
+        ("MROUND(A1:A3,2)", "#VALUE!"),
+        ("RANDBETWEEN(A1:A3,9)", "#VALUE!"),
+        ("GCD(A1:A3,2)", "1"),
+        // A range of one cell is that cell.
+        ("EDATE(E2:E2,0)", "45000"),
+    ]);
+}
+
+#[test]
+fn references_with_several_positions_work_where_excel_reads_one_area_each() {
+    check(&[
+        ("INDIRECT(\"A\"&ROW(1:3))", "#VALUE!"),
+        ("OFFSET(B1,ROW(1:3)-1,0)", "#VALUE!"),
+        ("SUM(OFFSET(B1,ROW(1:3)-1,0))", "#VALUE!"),
+        (
+            "SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))",
+            "{1;1;1;1;1;1;1;1;1}",
+        ),
+        (
+            "SUBTOTAL(9,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))",
+            "{10;20;30;40;50;60;70;80;90}",
+        ),
+        (
+            "SUBTOTAL(9,INDIRECT(\"B\"&ROW(1:9)))",
+            "{10;20;30;40;50;60;70;80;90}",
+        ),
+        ("N(OFFSET(B1,ROW(1:3)-1,0))", "{10;20;30}"),
+        ("T(OFFSET(C1,ROW(1:3)-1,0))", "{\"x\";\"y\";\"x\"}"),
+        ("SUMIF(OFFSET(B1,ROW(1:3)-1,0),\">10\")", "{0;20;30}"),
+    ]);
+}
+
+#[test]
+fn index_gives_one_value_per_position() {
+    check(&[
+        ("INDEX(B1:B9,ROW(1:3))", "{10;20;30}"),
+        ("INDEX(B1:B9,N(IF(1,ROW(1:3))))", "{10;20;30}"),
+        ("INDEX(ROW(1:3),2)", "2"),
+        ("CHOOSE(ROW(1:2),10,20)", "{10;20}"),
+        ("CHOOSE(1,ROW(A5:A7))", "{5;6;7}"),
+    ]);
+}
+
+#[test]
+fn the_totals_of_the_issue() {
+    check(&[
+        ("SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)", "200"),
+        ("SUM(IF(MOD(ROW(A1:A9),2)=0,B1:B9))", "200"),
+        (
+            "SUMPRODUCT(SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))*(C1:C9=\"x\"))",
+            "5",
+        ),
+        ("SUM(CHOOSE(1,ROW(A5:A7)))", "18"),
+        ("SUMPRODUCT(LEN(DEC2BIN(ROW(1:3))))", "5"),
+        ("SUMPRODUCT(LEN(EDATE(E2:E3,1)))", "#VALUE!"),
+    ]);
+}
+
+#[test]
+fn an_index_with_two_positions_broadcasts_them() {
+    check(&[
+        ("INDEX(A1:B9,{1;3},{2,1})", "{10,1;30,3}"),
+        ("INDEX({1,2;3,4},{2;1},2)", "{4;2}"),
+        ("INDEX(B1:B9,{1;10;-1})", "{10;#REF!;#VALUE!}"),
+        ("INDEX(B1:B9,{2})", "20"),
+        ("INDEX(A1:C1,{2,3})", "{10,\"x\"}"),
+        // A whole row for each position does not fit in one element.
+        ("INDEX(A1:B9,{1;2},0)", "{#VALUE!;#VALUE!}"),
+        ("SUM(A1:INDEX(A1:A9,3))", "6"),
+        ("SUM(A1:INDEX(A1:A9,{3;4}))", "#VALUE!"),
+    ]);
+}
+
+#[test]
+fn errors_blanks_and_texts_stay_in_their_element() {
+    check(&[
+        ("REPT(\"a\",F2:F4)", "{#N/A;\"\";#DIV/0!}"),
+        ("CHAR({65,0,\"x\"})", "{\"A\",#VALUE!,#VALUE!}"),
+        (
+            "CONCATENATE(A1:A2,\"-\",{\"p\",\"q\"})",
+            "{\"1-p\",\"1-q\";\"2-p\",\"2-q\"}",
+        ),
+        // Shapes that do not fit give #N/A there.
+        ("MOD(A1:A3,{2;3})", "{1;2;#N/A}"),
+        ("MOD(1/{1;0},1)", "{0;#DIV/0!}"),
+        // Two quotes in a cell are two characters, not one written twice.
+        ("LEN(REPLACE(F1:F1,1,4,\"\"))", "6"),
+        ("LEN(REPLACE(F1&\"\",1,4,\"\"))", "6"),
+        ("LEN(CLEAN(F1:F2&\"\"))", "{10;#N/A}"),
+    ]);
+}
+
+#[test]
+fn an_argument_left_out_is_still_left_out() {
+    check(&[
+        ("FIXED(1234.5+ROW(1:2),,TRUE)", "{\"1236\";\"1237\"}"),
+        ("FIXED(1234.5+A1,,TRUE)", "\"1236\""),
+        ("ROUND(PMT(A1/10,A2+0,100,,),6)", "-57.619048"),
+    ]);
+}
+
+#[test]
+fn only_the_arguments_that_take_one_value_are_lifted() {
+    check(&[
+        ("PERCENTILE(A1:A9,{0,0.5,1})", "{1,5,9}"),
+        ("PERCENTILE(A1:A9*10,{0,0.5,1})", "{10,50,90}"),
+        ("QUARTILE(A1:A9,ROW(1:3))", "{3;5;7}"),
+        ("RANK(A1:A3,A:A)", "{9;8;7}"),
+        ("NETWORKDAYS(E2,E2+ROW(1:3),E2:E3)", "{1;2;2}"),
+        ("SUMIF(OFFSET(C1,{0;1},0,3),{\"x\";\"y\"},B1:B3)", "{40;40}"),
+        ("COUNTIF(OFFSET(C1,0,0,ROW(1:4)),\"x\")", "{1;1;2;2}"),
+        ("SUMIFS(OFFSET(B1,{0;1},0),A1,1)", "{10;20}"),
+        ("SUBTOTAL({9;2},OFFSET(B1,0,0,{2;3}))", "{30;3}"),
+        // One position in an array is one position.
+        ("SUM(OFFSET(B1,{1},0))", "20"),
+        ("SUMPRODUCT(N(OFFSET(B1,MATCH(30,B1:B9,0)-1,0)))", "30"),
+    ]);
+}
+
+// Each level reads its argument once: twice would make this 2^36 calls.
+#[test]
+fn nested_calls_over_an_array_read_it_once() {
+    let mut expression = "ROW(1:3)".to_string();
+    for _ in 0..12 {
+        expression = format!("MOD(QUOTIENT(N({expression}),1),7)");
+    }
+    check(&[(&expression, "{1;2;3}")]);
+}
+
+#[test]
+fn a_call_with_one_value_keeps_its_error() {
+    let mut model = model_with_cells();
+    model._set("H1", "=CHAR(LEN(F2)+1)");
+    model._set("H2", "=CHAR(F2)");
+    model._set("H3", "=MOD(LEN(E1),0)");
+    model.evaluate();
+    let mut origin = |cell: &str| {
+        let reference = model._parse_reference(cell);
+        match model.evaluate_cell(reference) {
+            CalcResult::Error {
+                origin, message, ..
+            } => (origin, message),
+            _ => panic!("{cell} is not an error"),
+        }
+    };
+    assert_eq!(origin("H1"), origin("H2"));
+    assert_eq!(model._get_text("H1"), "#N/A");
+    assert_eq!(model._get_text("H3"), "#DIV/0!");
+}
+
+#[test]
+fn a_typed_call_over_a_range_spills_and_one_over_a_cell_does_not() {
+    let mut model = model_with_cells();
+    model._set("H1", "=CHAR(A1:A3+64)");
+    model._set("I1", "=CHAR(A1+64)");
+    model._set("J1", "=INDEX(B1:B9,ROW(2:3))");
+    model._set("K1", "=SUBTOTAL(9,OFFSET(B1,ROW(1:2),0))");
+    model._set("L1", "=DEC2BIN(+A1:A3)");
+    model.evaluate();
+    assert_eq!(model._get_text("H3"), "C");
+    assert_eq!(model._get_text("J2"), "30");
+    assert_eq!(model._get_text("K2"), "30");
+    assert_eq!(model._get_text("L3"), "11");
+    assert!(model._get_cell("H1").dynamic_range().is_some());
+    assert!(model._get_cell("J1").dynamic_range().is_some());
+    assert!(model._get_cell("K1").dynamic_range().is_some());
+    assert!(model._get_cell("I1").dynamic_range().is_none());
+}
+
+// How Excel shows a plain formula of a file, where its `@` go.
+#[test]
+fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
+    let mut model = new_empty_model();
+    let context = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 8,
+    };
+    for (formula, expected) in [
+        (
+            "SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)",
+            "SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)",
+        ),
+        (
+            "SUM(IF(MOD(ROW(A1:A9),2)=0,B1:B9))",
+            "SUM(IF(MOD(@ROW(A1:A9),2)=0,B1:B9))",
+        ),
+        (
+            "SUMPRODUCT(SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))*(C1:C9=\"x\"))",
+            "SUMPRODUCT(SUBTOTAL(103,OFFSET(B1,ROW(B1:B9)-ROW(B1),0))*(C1:C9=\"x\"))",
+        ),
+        (
+            "SUMPRODUCT(LEN(SUBTOTAL(9,INDIRECT(\"B\"&ROW(1:9)))))",
+            "SUMPRODUCT(LEN(SUBTOTAL(9,INDIRECT(\"B\"&ROW(1:9)))))",
+        ),
+        (
+            "SUMPRODUCT(LEN(INDEX(B1:B9,ROW(1:3))))",
+            "SUMPRODUCT(LEN(INDEX(B1:B9,@ROW(1:3))))",
+        ),
+        (
+            "SUMPRODUCT(LEN(N(OFFSET(B1,ROW(1:3)-1,0))))",
+            "SUMPRODUCT(LEN(N(OFFSET(B1,ROW(1:3)-1,0))))",
+        ),
+    ] {
+        let mut node = model.parser.parse(formula, &context);
+        add_implicit_intersection(&mut node, true);
+        assert_eq!(to_english_string(&node, &context), expected);
+    }
+}
