@@ -115,3 +115,18 @@ fn typed_functions_over_a_range_spill() {
     assert!(model._get_cell("C1").dynamic_range().is_some());
     assert!(model._get_cell("D1").dynamic_range().is_none());
 }
+
+#[test]
+fn isodd_and_iseven_answer_for_every_element() {
+    check(&[
+        ("ISODD(B1:B3)", "{TRUE;FALSE;TRUE}"),
+        ("ISEVEN(B1:B3)", "{FALSE;TRUE;FALSE}"),
+        ("ISODD({-3,2.9,\"5\"})", "{TRUE,FALSE,TRUE}"),
+        (
+            "ISEVEN(A1:A8)",
+            "{FALSE;#VALUE!;#VALUE!;TRUE;#VALUE!;#N/A;#DIV/0!;FALSE}",
+        ),
+        ("ISODD(3)", "TRUE"),
+        ("ISODD(A3)", "#VALUE!"),
+    ]);
+}

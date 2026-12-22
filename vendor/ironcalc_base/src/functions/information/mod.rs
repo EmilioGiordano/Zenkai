@@ -8,6 +8,7 @@ use crate::{
         types::CellReferenceIndex,
         utils::number_to_column,
     },
+    functions::lift::ElementError,
     get_all_timezones,
     model::{Model, ParsedDefinedName},
 };
@@ -40,6 +41,19 @@ impl<'a> Model<'a> {
         }
         self.lift_values(vec![value], cell, |_, elements| {
             Ok(ArrayNode::Boolean(test(Some(elements[0]))))
+        })
+    }
+
+    fn is_parity(&mut self, args: &[Node], cell: CellReferenceIndex, remainder: i64) -> CalcResult {
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
+        }
+        self.lift(args, cell, |model, elements| {
+            if matches!(elements[0], ArrayNode::Boolean(_)) {
+                return Err(ElementError::new(Error::VALUE, "Expecting number"));
+            }
+            let value = model.element_to_number(elements[0])?.abs().trunc() as i64;
+            Ok(ArrayNode::Boolean(value % 2 == remainder))
         })
     }
 
@@ -100,25 +114,11 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_isodd(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() != 1 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        let value = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.abs().trunc() as i64,
-            Err(s) => return s,
-        };
-        CalcResult::Boolean(value % 2 == 1)
+        self.is_parity(args, cell, 1)
     }
 
     pub(crate) fn fn_iseven(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() != 1 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        let value = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.abs().trunc() as i64,
-            Err(s) => return s,
-        };
-        CalcResult::Boolean(value % 2 == 0)
+        self.is_parity(args, cell, 0)
     }
 
     // ISFORMULA arg needs to be a reference or something that evaluates to a reference

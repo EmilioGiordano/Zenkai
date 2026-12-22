@@ -109,7 +109,7 @@ fn joined<'a>(
 
 impl<'a> Model<'a> {
     // An element of an array as a number, by the same rules as the value of a cell.
-    fn element_to_number(&self, value: &ArrayNode) -> Result<f64, Error> {
+    pub(crate) fn element_to_number(&self, value: &ArrayNode) -> Result<f64, Error> {
         match value {
             ArrayNode::Number(f) => Ok(*f),
             ArrayNode::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
