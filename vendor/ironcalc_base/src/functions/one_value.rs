@@ -124,6 +124,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::GammaLn
         | Function::GammaLnPrecise
         | Function::Gauss
+        | Function::Hour
         | Function::HypGeomDist
         | Function::HypGeomDistCompat
         | Function::Ipmt
@@ -134,6 +135,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::LogNormDistCompat
         | Function::LogNormInv
         | Function::LoginvCompat
+        | Function::Minute
         | Function::Mod
         | Function::NegbinomDist
         | Function::NegbinomDistCompat
@@ -169,6 +171,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Rounddown
         | Function::Roundup
         | Function::Rri
+        | Function::Second
         | Function::Sln
         | Function::Standardize
         | Function::Syd
