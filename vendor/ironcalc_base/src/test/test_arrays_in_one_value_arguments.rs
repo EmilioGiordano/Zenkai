@@ -192,6 +192,8 @@ fn the_functions_that_refuse_an_offset_with_several_positions() {
         "SKEW.P(#)",
         "HARMEAN(#)",
         "MODE(#)",
+        "MODE.SNGL(#)",
+        "MODE.MULT(#)",
         "LARGE(#,1)",
         "SMALL(#,1)",
         "QUARTILE(#,1)",
