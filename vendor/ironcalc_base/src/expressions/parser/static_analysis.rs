@@ -169,8 +169,16 @@ fn intersect(node: &mut Node, context: Context, names: Names) {
             }
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
-        Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            intersect(child, context, names);
+        Node::ParenthesesKind { child } => intersect(child, context, names),
+        Node::SpillRangeOperator { child } => {
+            if context == Context::Value {
+                *node = Node::ImplicitIntersection {
+                    automatic: true,
+                    child: Box::new(node.clone()),
+                };
+            } else {
+                intersect(child, context, names);
+            }
         }
         Node::RangeKind {
             row1,
