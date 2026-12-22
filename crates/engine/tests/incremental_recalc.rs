@@ -240,6 +240,10 @@ fn criteria_over_one_cell() -> impl Strategy<Value = String> {
             .prop_map(|(r, a)| format!("=IFERROR(LAMBDA(r,AVERAGEIF(r,\">1\",{a}))({r}),0)")),
         (range(), range()).prop_map(|(r, s)| format!("=LET(s,{s},SUMIF({r},\"<5\",INDEX(s,1,1)))")),
         (cell(), cell()).prop_map(|(a, b)| format!("=IFERROR(SUMIF({a}#,\">0\",{b}),0)")),
+        (range(), cell()).prop_map(|(r, a)| format!(
+            "=LET(r,$A$1,s,{r},SUM(LET(r,s,SUMIF(r,{{\">2\",\"<1\"}},{a}))))"
+        )),
+        (cell(), cell()).prop_map(|(a, b)| format!("=IFERROR(LET(r,{a}#,SUMIF(r,\">0\",{b})),0)")),
         (range(), cell(), cell())
             .prop_map(|(r, a, b)| format!("=SUMIF({r},\">1\",IF({a}>2,{a},{b}))")),
         (cell(), cell()).prop_map(|(a, b)| format!("=LET(c,{a},COUNTIF(c,{b}))")),
