@@ -21,12 +21,12 @@ use crate::sheet_settings::Carried;
 use crate::workbook::{DroppedTables, LANGUAGE, Workbook, evaluated_user_model};
 
 // The largest workbook the app opens is charged about 2.7 GB of memory (38 million cells at
-// 70 bytes), and one step of the undo history can take about 3 GB more (a Replace All at its
-// budget, `find/replace.rs`). The history as a whole has no cap: a dump past this is refused
-// and the workbook stays in memory.
+// 70 bytes), and its undo history about 3 GB more: the history is held to 1 GB
+// (`undo_limit.rs`), but its newest step is kept at any size (a Replace All at its budget,
+// `find/replace.rs`). A dump past this is refused and the workbook stays in memory.
 pub const MAX_DUMP_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x02";
+const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x03";
 const LENGTH_BYTES: usize = 8;
 const CHECKSUM_BYTES: usize = 4;
 const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;
@@ -323,12 +323,12 @@ mod tests {
     }
 
     #[test]
-    fn a_dump_of_the_layout_before_rows_knew_their_height_is_refused() {
+    fn a_dump_of_the_layout_before_steps_were_dropped_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dump_in(dir.path(), b"some cells");
         let mut bytes = fs::read(&path).unwrap();
-        assert_eq!(bytes[MAGIC.len() - 1], 2);
-        bytes[MAGIC.len() - 1] = 1;
+        assert_eq!(bytes[MAGIC.len() - 1], 3);
+        bytes[MAGIC.len() - 1] = 2;
         fs::write(&path, &bytes).unwrap();
         assert!(matches!(
             read_dump(&path, MAX_DUMP_BYTES),
