@@ -9,6 +9,7 @@ use super::{Choice, Content, Merges, Paste, Refusal, Written};
 use crate::internal_clip::{CopyOutcome, InternalClip};
 use crate::line_size::Lines;
 use crate::visible_cells::{CopyScope, CopyShape, layout_hiding};
+use crate::whole_history;
 
 const SHEET: SheetId = SheetId(0);
 
@@ -700,6 +701,7 @@ fn multiplying_only_the_visible_rows_is_one_undo_step_and_warns_over_all_of_them
 fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_paste() {
     let mut book = factor_book();
     let clip = copy(&mut book, "B2", &[], false);
+    whole_history::fill(&mut book);
     let before = snapshot(&book);
     let choice = operation_choice(Content::All, Operation::Multiply, Blanks::Paste);
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -722,6 +724,7 @@ fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_p
         "{outcome:?}"
     );
     assert_eq!(snapshot(&book), before);
+    whole_history::assert_whole(&mut book);
     // The next undo takes back the edit before the paste, not a half paste.
     book.undo().unwrap();
     assert!(!book.cell(SHEET, cell("B2")).style.bold);

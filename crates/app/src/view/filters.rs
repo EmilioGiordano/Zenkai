@@ -21,6 +21,30 @@ use crate::region;
 
 const MAX_LABELLED_COLUMNS: u16 = 1_000;
 
+// A cancel that arrived while the filter was written takes back the step past `depth`.
+fn filter_ended(
+    wb: &mut Workbook,
+    depth: usize,
+    written: Result<(), EngineError>,
+    cancelled: bool,
+) -> Ended {
+    match written {
+        Err(EngineError::Cancelled) => Ended::Skipped,
+        Err(error) => {
+            tracing::warn!(%error, "a filter could not be applied");
+            Ended::Failed
+        }
+        Ok(()) if cancelled => match wb.take_back_past(depth) {
+            Ok(()) => Ended::Undone,
+            Err(error) => {
+                tracing::warn!(%error, "a canceled filter could not be taken back");
+                Ended::Applied
+            }
+        },
+        Ok(()) => Ended::Applied,
+    }
+}
+
 // A filter being applied in the background: a cancel stops the row scan before anything is
 // written, or takes the write back if it arrived while writing.
 pub(super) struct FilterJob {
@@ -299,22 +323,10 @@ impl Workspace {
                 job_outcome.set(Ended::Skipped);
                 return Ok(());
             }
-            let ended = match wb.set_column_filter_cancellable(sheet, col, shown, &job_cancel) {
-                Err(EngineError::Cancelled) => Ended::Skipped,
-                Err(error) => {
-                    tracing::warn!(%error, "a filter could not be applied");
-                    Ended::Failed
-                }
-                Ok(()) if job_cancel.load(Ordering::SeqCst) => match wb.undo() {
-                    Ok(()) => Ended::Undone,
-                    Err(error) => {
-                        tracing::warn!(%error, "a canceled filter could not be taken back");
-                        Ended::Applied
-                    }
-                },
-                Ok(()) => Ended::Applied,
-            };
-            job_outcome.set(ended);
+            let depth = wb.undo_depth();
+            let written = wb.set_column_filter_cancellable(sheet, col, shown, &job_cancel);
+            let cancelled = job_cancel.load(Ordering::SeqCst);
+            job_outcome.set(filter_ended(wb, depth, written, cancelled));
             Ok(())
         });
         if queued {
@@ -379,5 +391,35 @@ impl Workspace {
             open_list: on_header && self.filter_job.is_none(),
             cancel: self.filter_job.is_some(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_engine::{Engine, Workbook};
+    use zenkai_types::{CellPos, SheetId};
+
+    use super::filter_ended;
+    use crate::filter::apply::Ended;
+    use crate::whole_history;
+
+    #[test]
+    fn a_cancel_while_the_filter_is_written_keeps_every_older_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        let written = book.set_input(SheetId(0), CellPos::default(), "written");
+        let ended = filter_ended(&mut book, depth, written, true);
+        assert_eq!(ended, Ended::Undone);
+        whole_history::assert_whole(&mut book);
+    }
+
+    #[test]
+    fn a_cancelled_filter_that_wrote_nothing_takes_nothing_back() {
+        let mut book = Workbook::new_empty().unwrap();
+        whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        assert_eq!(filter_ended(&mut book, depth, Ok(()), true), Ended::Undone);
+        whole_history::assert_whole(&mut book);
     }
 }

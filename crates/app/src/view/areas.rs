@@ -121,6 +121,7 @@ mod tests {
     use zenkai_types::{CellPos, Range, SheetId, StyleChange};
 
     use super::{Budget, in_areas_step, in_every_area, total_cells, within_budget};
+    use crate::whole_history;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -196,6 +197,7 @@ mod tests {
     #[test]
     fn a_failure_in_a_later_area_takes_back_the_earlier_ones_and_leaves_no_step() {
         let mut book = Workbook::new_empty().unwrap();
+        whole_history::fill(&mut book);
         let areas = [area("A1:A2"), area("C1:C2")];
         let depth = book.undo_depth();
         let failed = in_every_area(&mut book, &areas, Budget::Styled, |book, range| {
@@ -209,6 +211,7 @@ mod tests {
         assert!(!is_bold(&book, "A1") && !is_bold(&book, "A2"));
         assert!(!is_bold(&book, "C1"));
         assert_eq!(book.undo_depth(), depth);
+        whole_history::assert_whole(&mut book);
     }
 
     #[test]

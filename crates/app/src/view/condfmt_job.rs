@@ -219,9 +219,11 @@ impl Workspace {
 mod tests {
     use std::cell::Cell;
 
-    use zenkai_engine::{ClearedRules, EngineError, RuleAdded, Workbook};
+    use zenkai_engine::{ClearedRules, Engine, EngineError, RuleAdded, Workbook};
+    use zenkai_types::{CellPos, SheetId};
 
     use super::{Outcome, Settled, Written, apply, settle};
+    use crate::whole_history;
 
     fn written(rule: RuleAdded) -> Result<Written, EngineError> {
         Ok(Written::Rule(rule))
@@ -265,6 +267,35 @@ mod tests {
         );
         assert_eq!(outcome, Outcome::Cancelled);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_rule_edit_cancelled_or_failed_part_way_keeps_every_older_step() {
+        for cancelled in [true, false] {
+            let mut book = Workbook::new_empty().unwrap();
+            whole_history::fill(&mut book);
+            let calls = Cell::new(0);
+            let (outcome, _) = apply(
+                &mut book,
+                || {
+                    calls.set(calls.get() + 1);
+                    cancelled && calls.get() > 1
+                },
+                |book, _| {
+                    book.set_input(SheetId(0), CellPos::default(), "part")?;
+                    match cancelled {
+                        true => written(RuleAdded::Added),
+                        false => Err(EngineError::UnknownSheet(SheetId(9))),
+                    }
+                },
+            );
+            let expected = match cancelled {
+                true => Outcome::Cancelled,
+                false => Outcome::Failed,
+            };
+            assert_eq!(outcome, expected);
+            whole_history::assert_whole(&mut book);
+        }
     }
 
     #[test]
