@@ -16,6 +16,7 @@ use crate::error::EngineError;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
+use crate::typed_digits::is_formula;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
@@ -157,6 +158,9 @@ impl Workbook {
         dates: YearlessDates,
     ) -> Result<(), EngineError> {
         let target = TargetFormat::of_code(&self.cell(sheet, pos).style.num_fmt);
+        if let Some(cut) = self.cut_typed_digits(text, target) {
+            return self.set_input(sheet, pos, &cut);
+        }
         match typed_write(text, dates, self.date_system(), target) {
             None => self.set_input(sheet, pos, text),
             Some(CellWrite {
@@ -186,7 +190,18 @@ impl Workbook {
         dates: YearlessDates,
     ) -> Result<(), EngineError> {
         let days = self.date_system();
-        let write_in = |target| typed_write(text, dates, days, target);
+        // A formula is filled, so that its references move from cell to cell.
+        if is_formula(text) {
+            let target = TargetFormat::of_code(&self.cell(sheet, from).style.num_fmt);
+            let cut = self.cut_typed_digits(text, target);
+            return self.fill_with(sheet, from, cut.as_deref().unwrap_or(text), range);
+        }
+        let cut = self.cut_typed_digits(text, TargetFormat::General);
+        let write_in = |target| {
+            cut.clone()
+                .map(CellWrite::keeping_format)
+                .or_else(|| typed_write(text, dates, days, target))
+        };
         let general = write_in(TargetFormat::General);
         let date = write_in(TargetFormat::Date);
         let fraction = write_in(TargetFormat::Fraction);
