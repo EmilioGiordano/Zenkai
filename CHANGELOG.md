@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Window and appearance
+
+- The title bar has a "Type a command" field, with its shortcut, that opens the command palette. The palette opens where the file search does while the rest of the window dims, fits narrow windows instead of being cut off, and the field becomes a search button under 720 px. The workbook name moves to the left of the title bar, and F6 reaches the title bar after the other panes (Shift+F6 from the sheet goes straight to it).
+  ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
+
 ## [0.1.4]
 
 ### Selection and navigation

@@ -3,18 +3,19 @@ use gpui_kit::*;
 use zenkai_agent::preferences::ThemeChoice;
 use zenkai_i18n::t;
 
-use super::{Workspace, command_overlay};
+use super::{OverlayPlace, Workspace, command_overlay};
 use crate::actions::CancelThemePicker;
 use crate::theme::{self, ThemePreview};
 use crate::{agent_settings, theme_list};
 
 pub(super) struct ThemePicker {
-    state: Entity<CommandState>,
+    pub(super) state: Entity<CommandState>,
     preview: ThemePreview,
 }
 
 impl Workspace {
     pub(super) fn open_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_focus_under_overlay(window, cx);
         self.palette = None;
         self.search = None;
         let appearance = agent_settings::settings(cx).appearance;
@@ -69,8 +70,7 @@ impl Workspace {
     }
 
     fn leave_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.grid.focus_handle(cx);
-        window.focus(&focus, cx);
+        self.leave_overlay(window, cx);
         cx.notify();
     }
 
@@ -99,8 +99,15 @@ impl Workspace {
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CancelThemePicker), cx));
         Some(
-            command_overlay(command, "ThemePicker", || Box::new(CancelThemePicker))
-                .into_any_element(),
+            command_overlay(
+                command,
+                "ThemePicker",
+                OverlayPlace::FLOATING,
+                &self.overlay_focus,
+                cx,
+                || Box::new(CancelThemePicker),
+            )
+            .into_any_element(),
         )
     }
 }
