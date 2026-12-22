@@ -6,6 +6,7 @@ use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{parser::parse_range, types::Area},
     formatter::format::format_number_with_date_system,
+    model::StoredFormula,
     types::{ArrayKind, Cell, Worksheet},
     user_model::history::{Diff, KeptCell},
     UserModel,
@@ -772,8 +773,11 @@ impl UserModel<'_> {
         for (column, formula, mut cell) in row_move.moved {
             if let Some(formula) = formula {
                 let text = formula.strip_prefix('=').unwrap_or(&formula);
-                let hint = cell.get_formula().unwrap_or(-1);
-                let (index, _) = self.model.store_formula_known(
+                let hint = cell.get_formula().map(|index| StoredFormula {
+                    index,
+                    is_dynamic: cell.dynamic_range().is_some(),
+                });
+                let stored = self.model.store_formula_known(
                     sheet,
                     target,
                     column,
@@ -781,7 +785,7 @@ impl UserModel<'_> {
                     hint,
                     known_formulas,
                 )?;
-                cell.set_formula(index);
+                cell.set_formula(stored.index);
             }
             self.model
                 .workbook

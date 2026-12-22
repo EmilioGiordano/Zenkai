@@ -6,7 +6,7 @@ use crate::{
     dependency_index::{CellKey, DependencyIndex},
     expressions::{parser::Node, types::CellReferenceIndex},
     model::Model,
-    types::Cell,
+    types::{ArrayKind, Cell},
 };
 
 /// How the last recalculation of a [`Model`] was done.
@@ -236,7 +236,7 @@ impl Model<'_> {
                 if let Some(node) = self.formula_node(key) {
                     index.add(key, node);
                 }
-                if !cell.is_cached_value() {
+                if !cell.is_cached_value() && self.may_spill(sheet, cell) {
                     if let Some(size) = cell.dynamic_range() {
                         spills.push(Spill { anchor: key, size });
                     }
@@ -273,15 +273,20 @@ impl Model<'_> {
 
     // Includes a dynamic formula whose result fits in its own cell: a full evaluation
     // visits dynamic formulas first, so cells reading one that just became blocked get
-    // `#SPILL!` there and its first value here.
+    // `#SPILL!` there and its first value here. One known to give a single value is left out.
     fn is_array_formula(&self, (sheet, row, column): CellKey) -> bool {
-        matches!(
-            self.workbook
-                .worksheets
-                .get(sheet as usize)
-                .and_then(|worksheet| worksheet.cell(row, column)),
-            Some(Cell::ArrayFormula { .. }) | Some(Cell::SpillCell { .. })
-        )
+        let cell = self
+            .workbook
+            .worksheets
+            .get(sheet as usize)
+            .and_then(|worksheet| worksheet.cell(row, column));
+        match cell {
+            Some(cell @ Cell::ArrayFormula(array)) => {
+                array.kind == ArrayKind::Cse || self.may_spill(sheet, cell)
+            }
+            Some(Cell::SpillCell(_)) => true,
+            _ => false,
+        }
     }
 
     fn spill_size(&self, (sheet, row, column): CellKey) -> Option<(i32, i32)> {

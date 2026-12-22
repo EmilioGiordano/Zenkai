@@ -420,6 +420,18 @@ fn an_array_in_the_written_cells_is_refused_whole() {
 }
 
 #[test]
+fn an_array_formula_that_gives_one_value_is_overwritten_and_undone() {
+    let formula = "=SUM(ABS(D1:D2))";
+    let mut book = book_with(&[("A2", "a,b"), ("B2", formula), ("D1", "-4"), ("D2", "5")]);
+    assert_eq!(text(&book, "B2"), "9");
+    run(&mut book, &job("A2", comma_split())).unwrap();
+    assert_eq!(text(&book, "B2"), "b");
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, pos("B2")), formula);
+    assert_eq!(text(&book, "B2"), "9");
+}
+
+#[test]
 fn merged_cells_in_the_way_are_refused() {
     let mut source = rust_xlsxwriter::Workbook::new();
     let sheet = source.add_worksheet();

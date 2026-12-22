@@ -89,7 +89,7 @@ fn simple_test() {
         ),
         (
             "SUM(SUMIF(A1:A10,B1:B10,C1:C10))",
-            "SUM(SUMIF(A1:A10,B1:B10,C1:C10))",
+            "SUM(SUMIF(A1:A10,@B1:B10,C1:C10))",
         ),
         // N and T read the first cell of a range
         ("N(A1:A10)", "N(A1:A10)"),
