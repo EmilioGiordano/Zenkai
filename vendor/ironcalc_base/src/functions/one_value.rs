@@ -1,0 +1,808 @@
+use crate::{
+    calc_result::CalcResult,
+    cast::calc_result_to_array_node,
+    constants::LAST_ROW,
+    expressions::{
+        parser::{ArrayNode, Node},
+        token::Error,
+        types::CellReferenceIndex,
+    },
+    functions::Function,
+    model::Model,
+};
+
+// Cells one formula may read again for every element of an array: RANK(A1:A10000,A1:A10000)
+// reads 100 million, some seconds of work. Excel has no such limit; past it the result is
+// `#VALUE!` instead of a recalculation that does not end.
+pub(crate) const MAX_CELLS_READ: usize = 128 * 1024 * 1024;
+
+/// How a function answers when an argument that takes one value gets several.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum OneValue {
+    /// One result per element of any argument, a range or an array.
+    Every,
+    /// The same, but the function itself answers for every element of the first argument.
+    EveryAfterFirst,
+    /// Only these arguments take one value; the others are read whole.
+    At(&'static [usize]),
+    /// Deliberate Excel quirk: the functions that came from the old Analysis ToolPak take a
+    /// computed array but give `#VALUE!` for a range, `EDATE(A1:A3,1)`.
+    EveryComputed,
+    ComputedAt(&'static [usize]),
+    /// Reads references. An OFFSET or INDIRECT with several positions is one area for each,
+    /// which every other function refuses with `#VALUE!`.
+    Areas,
+}
+
+impl OneValue {
+    pub(crate) fn reads_one_value(self, kind: &Function, index: usize) -> bool {
+        match self {
+            OneValue::Every | OneValue::EveryAfterFirst | OneValue::EveryComputed => true,
+            OneValue::At(positions) | OneValue::ComputedAt(positions) => positions.contains(&index),
+            OneValue::Areas => is_criterion(kind, index),
+        }
+    }
+
+    pub(crate) fn refuses_ranges(self) -> bool {
+        matches!(self, OneValue::EveryComputed | OneValue::ComputedAt(_))
+    }
+}
+
+/// The functions `Model::evaluate_function` answers for once per element. Those that do it by
+/// themselves, as ABS, LEFT and IF do, are not here.
+pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
+    let rule = match kind {
+        Function::Address
+        | Function::Arabic
+        | Function::Asc
+        | Function::Atan2
+        | Function::Base
+        | Function::BetaDist
+        | Function::BetaDistCompat
+        | Function::BetaInv
+        | Function::BetaInvCompat
+        | Function::BinomDist
+        | Function::BinomDistCompat
+        | Function::BinomDistRange
+        | Function::BinomInv
+        | Function::Bitand
+        | Function::Bitlshift
+        | Function::Bitor
+        | Function::Bitrshift
+        | Function::Bitxor
+        | Function::Ceiling
+        | Function::CeilingMath
+        | Function::CeilingPrecise
+        | Function::Char
+        | Function::ChiDistCompat
+        | Function::ChiInvCompat
+        | Function::ChisqDist
+        | Function::ChisqDistRT
+        | Function::ChisqInv
+        | Function::ChisqInvRT
+        | Function::Clean
+        | Function::Code
+        | Function::Combin
+        | Function::Combina
+        | Function::Concatenate
+        | Function::ConfidenceCompat
+        | Function::ConfidenceNorm
+        | Function::ConfidenceT
+        | Function::CritbinomCompat
+        | Function::Datedif
+        | Function::Datevalue
+        | Function::Days
+        | Function::Days360
+        | Function::Db
+        | Function::Ddb
+        | Function::Decimal
+        | Function::Dollar
+        | Function::ErfPrecise
+        | Function::ErfcPrecise
+        | Function::ExponDist
+        | Function::ExponDistCompat
+        | Function::FDist
+        | Function::FDistCompat
+        | Function::FDistRT
+        | Function::FInv
+        | Function::FInvCompat
+        | Function::FInvRT
+        | Function::Fisher
+        | Function::FisherInv
+        | Function::Fixed
+        | Function::Floor
+        | Function::FloorMath
+        | Function::FloorPrecise
+        | Function::Fv
+        | Function::Gamma
+        | Function::GammaDist
+        | Function::GammaDistCompat
+        | Function::GammaInv
+        | Function::GammaInvCompat
+        | Function::GammaLn
+        | Function::GammaLnPrecise
+        | Function::Gauss
+        | Function::HypGeomDist
+        | Function::HypGeomDistCompat
+        | Function::Imcosh
+        | Function::Imcot
+        | Function::Imcsc
+        | Function::Imcsch
+        | Function::Imsec
+        | Function::Imsech
+        | Function::Imsinh
+        | Function::Imtan
+        | Function::Ipmt
+        | Function::IsoCeiling
+        | Function::Ispmt
+        | Function::Log
+        | Function::LogNormDist
+        | Function::LogNormDistCompat
+        | Function::LogNormInv
+        | Function::LoginvCompat
+        | Function::Mod
+        | Function::NegbinomDist
+        | Function::NegbinomDistCompat
+        | Function::NormDist
+        | Function::NormDistCompat
+        | Function::NormInv
+        | Function::NormInvCompat
+        | Function::NormSDistCompat
+        | Function::NormSInv
+        | Function::NormSInvCompat
+        | Function::NormSdist
+        | Function::Nper
+        | Function::Numbervalue
+        | Function::Pduration
+        | Function::Permut
+        | Function::Permutationa
+        | Function::Phi
+        | Function::Pmt
+        | Function::PoissonCompat
+        | Function::PoissonDist
+        | Function::Power
+        | Function::Ppmt
+        | Function::Proper
+        | Function::Pv
+        | Function::Rate
+        | Function::Regexreplace
+        | Function::Regextest
+        | Function::Replace
+        | Function::Replaceb
+        | Function::Rept
+        | Function::Roman
+        | Function::Round
+        | Function::Rounddown
+        | Function::Roundup
+        | Function::Rri
+        | Function::Sln
+        | Function::Standardize
+        | Function::Syd
+        | Function::TDist
+        | Function::TDist2T
+        | Function::TDistCompat
+        | Function::TDistRT
+        | Function::TInv
+        | Function::TInv2T
+        | Function::TInvCompat
+        | Function::Time
+        | Function::Timevalue
+        | Function::Trunc
+        | Function::Unichar
+        | Function::Valuetotext
+        | Function::Vdb
+        | Function::WeibullCompat
+        | Function::WeibullDist => OneValue::Every,
+
+        Function::Text | Function::Weekday => OneValue::EveryAfterFirst,
+
+        Function::Forecast | Function::ForecastLinear => OneValue::At(&[0]),
+        Function::Irr
+        | Function::PercentileCompat
+        | Function::PercentileExc
+        | Function::PercentileInc
+        | Function::QuartileCompat
+        | Function::QuartileExc
+        | Function::QuartileInc
+        | Function::Trimmean => OneValue::At(&[1]),
+        Function::RankAvg | Function::RankCompat | Function::RankEq => OneValue::At(&[0, 2]),
+        Function::Mirr
+        | Function::PercentrankCompat
+        | Function::PercentrankExc
+        | Function::PercentrankInc
+        | Function::ZTest
+        | Function::ZTestCompat => OneValue::At(&[1, 2]),
+        Function::Prob | Function::TTest | Function::TTestCompat => OneValue::At(&[2, 3]),
+        // The delimiters, in the second argument, are read whole.
+        Function::Textafter | Function::Textbefore => OneValue::At(&[0, 2, 3, 4, 5]),
+
+        Function::Accrint
+        | Function::Accrintm
+        | Function::Amordegrc
+        | Function::Amorlinc
+        | Function::Besseli
+        | Function::Besselj
+        | Function::Besselk
+        | Function::Bessely
+        | Function::Bin2dec
+        | Function::Bin2hex
+        | Function::Bin2oct
+        | Function::Complex
+        | Function::Convert
+        | Function::Coupdaybs
+        | Function::Coupdays
+        | Function::Coupdaysnc
+        | Function::Coupncd
+        | Function::Coupnum
+        | Function::Couppcd
+        | Function::Cumipmt
+        | Function::Cumprinc
+        | Function::Dec2Bin
+        | Function::Dec2hex
+        | Function::Dec2oct
+        | Function::Delta
+        | Function::Disc
+        | Function::Dollarde
+        | Function::Dollarfr
+        | Function::Duration
+        | Function::Edate
+        | Function::Effect
+        | Function::Eomonth
+        | Function::Erf
+        | Function::Erfc
+        | Function::Factdouble
+        | Function::Gestep
+        | Function::Hex2bin
+        | Function::Hex2dec
+        | Function::Hex2oct
+        | Function::Imabs
+        | Function::Imaginary
+        | Function::Imargument
+        | Function::Imconjugate
+        | Function::Imcos
+        | Function::Imdiv
+        | Function::Imexp
+        | Function::Imln
+        | Function::Imlog10
+        | Function::Imlog2
+        | Function::Impower
+        | Function::Imreal
+        | Function::Imsin
+        | Function::Imsqrt
+        | Function::Imsub
+        | Function::Intrate
+        | Function::Mduration
+        | Function::Mround
+        | Function::Nominal
+        | Function::Oct2bin
+        | Function::Oct2dec
+        | Function::Oct2hex
+        | Function::Oddfprice
+        | Function::Oddfyield
+        | Function::Oddlprice
+        | Function::Oddlyield
+        | Function::Price
+        | Function::Pricedisc
+        | Function::Pricemat
+        | Function::Quotient
+        | Function::Randbetween
+        | Function::Received
+        | Function::Sqrtpi
+        | Function::Tbilleq
+        | Function::Tbillprice
+        | Function::Tbillyield
+        | Function::Weeknum
+        | Function::Yearfrac
+        | Function::Yield
+        | Function::Yielddisc
+        | Function::Yieldmat => OneValue::EveryComputed,
+
+        Function::Fvschedule | Function::Xnpv => OneValue::ComputedAt(&[0]),
+        Function::Networkdays | Function::Workday => OneValue::ComputedAt(&[0, 1]),
+        Function::NetworkdaysIntl | Function::Seriessum | Function::WorkdayIntl => {
+            OneValue::ComputedAt(&[0, 1, 2])
+        }
+        Function::Xirr => OneValue::ComputedAt(&[2]),
+
+        Function::Averageif
+        | Function::Averageifs
+        | Function::Countif
+        | Function::Countifs
+        | Function::Maxifs
+        | Function::Minifs
+        | Function::N
+        | Function::Subtotal
+        | Function::Sumif
+        | Function::Sumifs
+        | Function::T => OneValue::Areas,
+        _ => return None,
+    };
+    Some(rule)
+}
+
+// The argument of a function of areas that is a value, not a reference.
+fn is_criterion(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Subtotal => index == 0,
+        Function::Averageif | Function::Countif | Function::Sumif => index == 1,
+        Function::Countifs => !index.is_multiple_of(2),
+        Function::Averageifs | Function::Maxifs | Function::Minifs | Function::Sumifs => {
+            index > 0 && index.is_multiple_of(2)
+        }
+        _ => false,
+    }
+}
+
+/// The arguments of an OFFSET or INDIRECT that say where its area is, with the index of the
+/// first of them.
+pub(crate) fn area_positions(node: &Node) -> Option<(usize, &[Node])> {
+    match node.without_parentheses() {
+        Node::FunctionKind {
+            kind: Function::Offset,
+            args,
+        } => Some((1, args.get(1..)?)),
+        Node::FunctionKind {
+            kind: Function::Indirect,
+            args,
+        } => Some((0, args)),
+        _ => None,
+    }
+}
+
+// Whether the node is sure to give one value, told without evaluating it. The calls inside it
+// are not looked into, so a formula of nested calls is not walked once for each of them.
+fn gives_one_value(node: &Node) -> bool {
+    match node {
+        Node::BooleanKind(_)
+        | Node::NumberKind(_)
+        | Node::StringKind(_)
+        | Node::ErrorKind(_)
+        | Node::EmptyArgKind
+        | Node::ReferenceKind { .. }
+        | Node::ImplicitIntersection { .. } => true,
+        Node::ParenthesesKind { child } => gives_one_value(child),
+        Node::UnaryKind { right, .. } => gives_one_value(right),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => gives_one_value(left) && gives_one_value(right),
+        Node::FunctionKind { kind, .. } => matches!(
+            kind,
+            Function::Sum
+                | Function::Sumproduct
+                | Function::Product
+                | Function::Count
+                | Function::Counta
+                | Function::Average
+                | Function::Max
+                | Function::Min
+                | Function::And
+                | Function::Or
+                | Function::Rows
+                | Function::Columns
+                | Function::Pi
+                | Function::Today
+                | Function::Now
+                | Function::Rand
+        ),
+        _ => false,
+    }
+}
+
+// An argument that takes one value: one of the function's own, or a position of the OFFSET or
+// INDIRECT that is one of them.
+struct Slot {
+    argument: usize,
+    position: Option<usize>,
+}
+
+impl Slot {
+    fn node<'n>(&self, args: &'n [Node]) -> &'n Node {
+        let argument = &args[self.argument];
+        match (self.position, argument.without_parentheses()) {
+            (Some(position), Node::FunctionKind { args, .. }) => &args[position],
+            _ => argument,
+        }
+    }
+
+    fn set(&self, args: &mut [Node], node: Node) {
+        let argument = &mut args[self.argument];
+        match (self.position, inside_parentheses(argument)) {
+            (Some(position), Node::FunctionKind { args, .. }) => args[position] = node,
+            (_, argument) => *argument = node,
+        }
+    }
+}
+
+fn inside_parentheses(node: &mut Node) -> &mut Node {
+    match node {
+        Node::ParenthesesKind { child } => inside_parentheses(child),
+        node => node,
+    }
+}
+
+// A node that evaluates to exactly this element.
+fn element_node(element: ArrayNode) -> Node {
+    match element {
+        ArrayNode::Number(number) => Node::NumberKind(number),
+        ArrayNode::Boolean(boolean) => Node::BooleanKind(boolean),
+        ArrayNode::Error(error) => Node::ErrorKind(error),
+        // A text node writes each quote twice, as a formula does.
+        ArrayNode::String(text) if !text.contains("\"\"") => Node::StringKind(text),
+        element => Node::ImplicitIntersection {
+            automatic: false,
+            child: Box::new(Node::ArrayKind(vec![vec![element]])),
+        },
+    }
+}
+
+fn range_node(left: CellReferenceIndex, right: CellReferenceIndex) -> Node {
+    Node::RangeKind {
+        sheet_name: None,
+        sheet_index: left.sheet,
+        absolute_row1: true,
+        absolute_column1: true,
+        row1: left.row,
+        column1: left.column,
+        absolute_row2: true,
+        absolute_column2: true,
+        row2: right.row,
+        column2: right.column,
+        structured: None,
+    }
+}
+
+// A node that evaluates to exactly this value, none for a LAMBDA.
+fn value_node(value: CalcResult) -> Option<Node> {
+    Some(match value {
+        CalcResult::Range { left, right } => range_node(left, right),
+        CalcResult::Array(array) => Node::ArrayKind(array),
+        CalcResult::EmptyArg => Node::EmptyArgKind,
+        CalcResult::Lambda(_) => return None,
+        value => element_node(calc_result_to_array_node(value)),
+    })
+}
+
+fn cells_in(left: CellReferenceIndex, right: CellReferenceIndex) -> usize {
+    let count = |first: i32, last: i32| (last - first + 1).max(0) as usize;
+    count(left.row, right.row) * count(left.column, right.column)
+}
+
+fn dims(value: &CalcResult) -> (usize, usize) {
+    match value {
+        CalcResult::Range { left, right } => (
+            (right.row - left.row + 1).max(0) as usize,
+            (right.column - left.column + 1).max(0) as usize,
+        ),
+        CalcResult::Array(array) => (array.len(), array.first().map_or(0, Vec::len)),
+        _ => (1, 1),
+    }
+}
+
+fn too_many_cells(cell: CellReferenceIndex) -> CalcResult {
+    CalcResult::new_error(
+        Error::VALUE,
+        cell,
+        format!("More than {MAX_CELLS_READ} cells to read"),
+    )
+}
+
+// The error an argument gave, with the cell it comes from and its message, where the function
+// passes on the one of the node that stood for it.
+fn with_origin(
+    result: CalcResult,
+    errors: Vec<CalcResult>,
+    cell: CellReferenceIndex,
+) -> CalcResult {
+    match &result {
+        CalcResult::Error {
+            error,
+            origin,
+            message,
+        } if message.is_empty() && *origin == cell => errors
+            .into_iter()
+            .find(|value| matches!(value, CalcResult::Error { error: given, .. } if given == error))
+            .unwrap_or(result),
+        _ => result,
+    }
+}
+
+impl Model<'_> {
+    /// Calls a function, once for each element where an argument that takes one value gets
+    /// several (see [`one_value_rule`]).
+    pub(crate) fn evaluate_function(
+        &mut self,
+        kind: &Function,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match one_value_rule(kind) {
+            Some(OneValue::Areas) => self.answer_per_area(kind, args, cell),
+            Some(rule) => {
+                let checked = usize::from(rule == OneValue::EveryAfterFirst);
+                let is_single =
+                    args.iter().enumerate().skip(checked).all(|(index, arg)| {
+                        !rule.reads_one_value(kind, index) || gives_one_value(arg)
+                    });
+                if is_single {
+                    self.call_function(kind, args, cell)
+                } else {
+                    self.answer_per_element(kind, rule, args, cell)
+                }
+            }
+            None => self.call_function(kind, args, cell),
+        }
+    }
+
+    fn answer_per_element(
+        &mut self,
+        kind: &Function,
+        rule: OneValue,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let mut slots = Vec::with_capacity(args.len());
+        let mut fixed = Vec::new();
+        let mut nodes = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            if rule.reads_one_value(kind, index) {
+                slots.push(Slot {
+                    argument: index,
+                    position: None,
+                });
+                nodes.push(Node::EmptyArgKind);
+            } else {
+                fixed.push(index);
+                nodes.push(arg.clone());
+            }
+        }
+        let values = match self.slot_values(&slots, args, cell) {
+            Ok(values) => values,
+            Err(error) => return error,
+        };
+        if rule.refuses_ranges()
+            && values
+                .iter()
+                .any(|value| matches!(value, CalcResult::Range { .. }))
+        {
+            return CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Expecting one value or an array".to_string(),
+            );
+        }
+        let checked = usize::from(rule == OneValue::EveryAfterFirst);
+        if !values
+            .iter()
+            .skip(checked)
+            .any(CalcResult::is_range_or_array)
+        {
+            return self.call_with_values(kind, nodes, &slots, values, cell);
+        }
+
+        // Read once here, and not again for each element.
+        let mut cells = 0;
+        for &index in &fixed {
+            if matches!(
+                args[index].without_parentheses(),
+                Node::ReferenceKind { .. }
+            ) {
+                continue;
+            }
+            let value = self.evaluate_node_in_context(&args[index], cell);
+            let value = match value {
+                // With a second range its cells may be paired, so both are kept whole.
+                CalcResult::Range { left, right } if fixed.len() == 1 => {
+                    self.without_empty_end(left, right)
+                }
+                value => value,
+            };
+            if value.is_range_or_array() {
+                let (rows, columns) = dims(&value);
+                cells += rows * columns;
+                if let Some(node) = value_node(value) {
+                    nodes[index] = node;
+                }
+            } else if !matches!(args[index], Node::DefinedNameKind(_)) {
+                if let Some(node) = value_node(value) {
+                    nodes[index] = node;
+                }
+            }
+        }
+        let (rows, columns) = values.iter().map(dims).fold((1, 1), |total, dims| {
+            (total.0.max(dims.0), total.1.max(dims.1))
+        });
+        if cells.saturating_mul(rows).saturating_mul(columns) > MAX_CELLS_READ {
+            return too_many_cells(cell);
+        }
+        let varying = take_single_values(&mut nodes, &slots, &values);
+        self.lift_values(values, cell, |model, elements| {
+            for &index in &varying {
+                slots[index].set(&mut nodes, element_node(elements[index].clone()));
+            }
+            Ok(calc_result_to_array_node(
+                model.call_function(kind, &nodes, cell),
+            ))
+        })
+    }
+
+    fn answer_per_area(
+        &mut self,
+        kind: &Function,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let may_be_several = |arg: &Node| {
+            area_positions(arg).is_some_and(|(_, positions)| !positions.iter().all(gives_one_value))
+        };
+        if !args.iter().any(may_be_several) {
+            return self.call_function(kind, args, cell);
+        }
+        let mut slots = Vec::new();
+        for (argument, arg) in args.iter().enumerate() {
+            if is_criterion(kind, argument) {
+                slots.push(Slot {
+                    argument,
+                    position: None,
+                });
+            } else if let Some((first, positions)) =
+                area_positions(arg).filter(|_| may_be_several(arg))
+            {
+                slots.extend((first..first + positions.len()).map(|position| Slot {
+                    argument,
+                    position: Some(position),
+                }));
+            }
+        }
+        let values = match self.slot_values(&slots, args, cell) {
+            Ok(values) => values,
+            Err(error) => return error,
+        };
+        let mut nodes = args.to_vec();
+        let is_several = |(slot, value): (&Slot, &CalcResult)| {
+            slot.position.is_some() && value.is_range_or_array()
+        };
+        if !slots.iter().zip(&values).any(is_several) {
+            return self.call_with_values(kind, nodes, &slots, values, cell);
+        }
+
+        let mut areas = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            if is_criterion(kind, index) {
+                continue;
+            }
+            if may_be_several(arg) {
+                areas.push(index);
+                if let Node::FunctionKind {
+                    kind: Function::Offset,
+                    args,
+                } = inside_parentheses(&mut nodes[index])
+                {
+                    if let Some(reference) = args.first_mut() {
+                        self.read_reference_once(reference, cell);
+                    }
+                }
+            } else {
+                self.read_reference_once(&mut nodes[index], cell);
+            }
+        }
+        let varying = take_single_values(&mut nodes, &slots, &values);
+        let mut cells: usize = 0;
+        let result = self.lift_values(values, cell, |model, elements| {
+            if cells > MAX_CELLS_READ {
+                return Err(Error::VALUE.into());
+            }
+            for &index in &varying {
+                slots[index].set(&mut nodes, element_node(elements[index].clone()));
+            }
+            for &area in &areas {
+                if let CalcResult::Range { left, right } =
+                    model.evaluate_node_with_reference(&nodes[area], cell)
+                {
+                    cells = cells.saturating_add(cells_in(left, right));
+                }
+            }
+            if cells > MAX_CELLS_READ {
+                return Err(Error::VALUE.into());
+            }
+            Ok(calc_result_to_array_node(
+                model.call_function(kind, &nodes, cell),
+            ))
+        });
+        if cells > MAX_CELLS_READ {
+            return too_many_cells(cell);
+        }
+        result
+    }
+
+    // The value of each slot, a range of one cell as the value in it.
+    fn slot_values(
+        &mut self,
+        slots: &[Slot],
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> Result<Vec<CalcResult>, CalcResult> {
+        slots
+            .iter()
+            .map(
+                |slot| match self.evaluate_node_in_context(slot.node(args), cell) {
+                    CalcResult::Range { left, right } if left == right => {
+                        Ok(self.evaluate_cell(left))
+                    }
+                    CalcResult::Lambda(_) => Err(CalcResult::new_error(
+                        Error::NIMPL,
+                        cell,
+                        "Lambdas not supported yet".to_string(),
+                    )),
+                    value => Ok(value),
+                },
+            )
+            .collect()
+    }
+
+    // Calls the function once, with the values its slots were evaluated to.
+    fn call_with_values(
+        &mut self,
+        kind: &Function,
+        mut nodes: Vec<Node>,
+        slots: &[Slot],
+        values: Vec<CalcResult>,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let mut errors = Vec::new();
+        for (slot, value) in slots.iter().zip(values) {
+            if value.is_error() {
+                errors.push(value.clone());
+            }
+            if let Some(node) = value_node(value) {
+                slot.set(&mut nodes, node);
+            }
+        }
+        let result = self.call_function(kind, &nodes, cell);
+        with_origin(result, errors, cell)
+    }
+
+    fn read_reference_once(&mut self, node: &mut Node, cell: CellReferenceIndex) {
+        if matches!(
+            node.without_parentheses(),
+            Node::ReferenceKind { .. } | Node::RangeKind { .. }
+        ) {
+            return;
+        }
+        let value = self.evaluate_reference_operand(node, cell);
+        if let Some(value) = value_node(value) {
+            *node = value;
+        }
+    }
+
+    // A whole column as the part of it with content: what follows is empty, which the functions
+    // that read one range skip.
+    fn without_empty_end(&self, left: CellReferenceIndex, right: CellReferenceIndex) -> CalcResult {
+        let last_row = match self.workbook.worksheet(left.sheet) {
+            Ok(worksheet) if right.row == LAST_ROW => worksheet.dimension().max_row.max(left.row),
+            _ => right.row,
+        };
+        CalcResult::Range {
+            left,
+            right: CellReferenceIndex {
+                row: last_row,
+                ..right
+            },
+        }
+    }
+}
+
+// Sets the nodes of the slots with one value, the same for every element, and gives the
+// indexes of the others.
+fn take_single_values(nodes: &mut [Node], slots: &[Slot], values: &[CalcResult]) -> Vec<usize> {
+    let mut varying = Vec::new();
+    for (index, (slot, value)) in slots.iter().zip(values.iter()).enumerate() {
+        if value.is_range_or_array() {
+            varying.push(index);
+        } else if let Some(node) = value_node(value.clone()) {
+            slot.set(nodes, node);
+        }
+    }
+    varying
+}

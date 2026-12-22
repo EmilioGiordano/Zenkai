@@ -18,6 +18,7 @@ mod logical;
 mod lookup_and_reference;
 mod macros;
 pub(crate) mod math_and_trigonometry;
+pub(crate) mod one_value;
 mod spill_functions;
 mod statistical;
 mod subtotal;
@@ -2318,7 +2319,8 @@ pub fn implemented_function_names() -> Vec<String> {
 }
 
 impl<'a> Model<'a> {
-    pub(crate) fn evaluate_function(
+    // One call, whatever its arguments are: `evaluate_function` tells whether it takes several.
+    fn call_function(
         &mut self,
         kind: &Function,
         args: &[Node],
