@@ -629,6 +629,12 @@ impl<'a> Model<'a> {
         CalcResult::Range { left, right }
     }
 
+    fn record_range(&mut self, result: &CalcResult) {
+        if let CalcResult::Range { left, right } = result {
+            self.spill_reads.record(*left, *right);
+        }
+    }
+
     pub(crate) fn evaluate_node_in_context(
         &mut self,
         node: &Node,
@@ -671,7 +677,11 @@ impl<'a> Model<'a> {
             WrongReferenceKind { .. } => {
                 CalcResult::new_error(Error::REF, cell, "Wrong reference".to_string())
             }
-            OpRangeKind { left, right } => self.get_range(left, right, cell),
+            OpRangeKind { left, right } => {
+                let result = self.get_range(left, right, cell);
+                self.record_range(&result);
+                result
+            }
             WrongRangeKind { .. } => {
                 CalcResult::new_error(Error::REF, cell, "Wrong range".to_string())
             }
@@ -740,9 +750,7 @@ impl<'a> Model<'a> {
             FunctionKind { kind, args } => {
                 let result = self.evaluate_function(kind, args, cell);
                 // OFFSET and INDIRECT name what they read only here.
-                if let CalcResult::Range { left, right } = &result {
-                    self.spill_reads.record(*left, *right);
-                }
+                self.record_range(&result);
                 result
             }
             NamedFunctionKind { name, args, id } => {
