@@ -11,7 +11,8 @@ const COLUMNS: [[f64; 3]; 3] = [[-1.0, 2.0, -3.0], [10.0, -20.0, 30.0], [1.0, 2.
 const NEW_NAMES: [&str; 4] = ["XOR(", "IFS(", "IFNA(", "SWITCH("];
 
 // Row, how Excel shows the formula and its value. The file holds it without the `@`.
-const ANSWERS: [(u32, &str, &str); 27] = [
+type Answer = (u32, &'static str, &'static str);
+const ANSWERS: [Answer; 27] = [
     (2, "SUMPRODUCT(MAX((A1:A3>0)*B1:B3))", "0"),
     (10, "SUMPRODUCT(MIN(ABS(@A1:A3)))", "#VALUE!"),
     (14, "SUMPRODUCT(AVERAGE(ABS(@A1:A3)))", "#VALUE!"),
@@ -41,14 +42,22 @@ const ANSWERS: [(u32, &str, &str); 27] = [
     (230, "TYPE(@A1:A3)", "16"),
 ];
 
+// Over the numbers from 1 to 9, from rows no range is in line with.
+const COUNTED: [[f64; 9]; 1] = [[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]];
+const COUNTED_ANSWERS: [Answer; 3] = [
+    (12, "SUM(IFERROR(@A1:A3*1,0))", "0"),
+    (13, "SUMPRODUCT(IFERROR(@A1:A3*1,0))", "0"),
+    (14, "INDEX(A1:A9,MATCH(1,(@A1:A9>1)*1,0))", "#VALUE!"),
+];
+
 fn in_file(shown: &str) -> String {
     NEW_NAMES.iter().fold(shown.replace('@', ""), |text, name| {
         text.replace(name, &format!("_xlfn.{name}"))
     })
 }
 
-fn assert_shown(book: &Workbook) {
-    for (row, shown, value) in ANSWERS {
+fn assert_shown(book: &Workbook, answers: &[Answer]) {
+    for &(row, shown, value) in answers {
         let at = CellPos::new(
             RowIdx::clamped(i64::from(row) - 1),
             ColIdx::clamped(i64::from(FORMULA_COLUMN)),
@@ -58,18 +67,28 @@ fn assert_shown(book: &Workbook) {
     }
 }
 
-#[test]
-fn both_readers_show_what_excel_shows_and_a_save_keeps_it() {
+// Changes every cell the formulas read and changes it back, so no value saved in the file counts.
+fn recalculate<const ROWS: usize>(book: &mut Workbook, columns: &[[f64; ROWS]]) {
+    for (col, values) in (0..).zip(columns) {
+        for (row, value) in (0..).zip(values) {
+            let at = CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+            book.set_input(SHEET, at, "0").unwrap();
+            book.set_input(SHEET, at, &value.to_string()).unwrap();
+        }
+    }
+}
+
+fn check_opened_and_saved<const ROWS: usize>(columns: &[[f64; ROWS]], answers: &[Answer]) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plain.xlsx");
     let mut source = Source::new();
     let sheet = source.add_worksheet();
-    for (col, values) in (0..).zip(COLUMNS) {
+    for (col, values) in (0..).zip(columns) {
         for (row, value) in (0..).zip(values) {
-            sheet.write_number(row, col, value).unwrap();
+            sheet.write_number(row, col, *value).unwrap();
         }
     }
-    for (row, shown, value) in ANSWERS {
+    for &(row, shown, value) in answers {
         let formula = Formula::new(format!("={}", in_file(shown))).set_result(value);
         sheet
             .write_formula(row - 1, FORMULA_COLUMN, formula)
@@ -77,12 +96,24 @@ fn both_readers_show_what_excel_shows_and_a_save_keeps_it() {
     }
     source.save(&path).unwrap();
     for reader in [XlsxReader::IronCalc, XlsxReader::Fast] {
-        let opened = open_xlsx_with(&path, reader).unwrap();
+        let mut opened = open_xlsx_with(&path, reader).unwrap();
         assert_eq!(opened.fallback, None);
-        assert_shown(&opened.workbook);
+        assert_shown(&opened.workbook, answers);
+        recalculate(&mut opened.workbook, columns);
+        assert_shown(&opened.workbook, answers);
         let saved = dir.path().join("saved.xlsx");
         let snapshot = opened.workbook.save_snapshot(&saved, SaveTarget::Document);
         save_xlsx(snapshot.unwrap()).unwrap();
-        assert_shown(&open_xlsx_with(&saved, reader).unwrap().workbook);
+        assert_shown(&open_xlsx_with(&saved, reader).unwrap().workbook, answers);
     }
+}
+
+#[test]
+fn both_readers_show_what_excel_shows_and_a_save_keeps_it() {
+    check_opened_and_saved(&COLUMNS, &ANSWERS);
+}
+
+#[test]
+fn a_formula_out_of_line_with_its_ranges_opens_as_in_excel() {
+    check_opened_and_saved(&COUNTED, &COUNTED_ANSWERS);
 }
