@@ -1261,6 +1261,7 @@ fn is_reference_argument(kind: &Function, index: usize) -> bool {
         | Function::Median
         | Function::Kurt
         | Function::Skew
+        | Function::SkewP
         | Function::Stdev
         | Function::Stdeva
         | Function::Stdevpa
@@ -1273,8 +1274,10 @@ fn is_reference_argument(kind: &Function, index: usize) -> bool {
         | Function::VarS
         | Function::VarCompat
         | Function::VarPCompat
+        | Function::Concat
         | Function::And
-        | Function::Or => true,
+        | Function::Or
+        | Function::Xor => true,
         Function::Large
         | Function::Small
         | Function::Trimmean
@@ -1289,6 +1292,7 @@ fn is_reference_argument(kind: &Function, index: usize) -> bool {
         | Function::QuartileInc => index == 0,
         Function::Match => index == 1,
         Function::Npv => index > 0,
+        Function::Textjoin => index > 1,
         _ => false,
     }
 }

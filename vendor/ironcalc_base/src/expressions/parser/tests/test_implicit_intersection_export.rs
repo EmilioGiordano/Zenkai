@@ -363,6 +363,10 @@ fn check_shown_by_excel(cases: &[(&str, &str)]) {
         "CHISQ.TEST(",
         "MODE.SNGL(",
         "IFNA(",
+        "XOR(",
+        "SKEW.P(",
+        "CONCAT(",
+        "TEXTJOIN(",
     ];
     for (plain, shown) in cases {
         let in_file = new_names.iter().fold(plain.to_string(), |text, name| {
@@ -568,5 +572,28 @@ fn a_function_takes_one_cell_in_a_reference_argument_inside_an_array_argument() 
             "MATCH(1,INDEX((A1:A3>0)*1,0),0)",
         ),
         ("LOOKUP(2,1/(A1:A3>0),B1:B3)", "LOOKUP(2,1/(A1:A3>0),B1:B3)"),
+    ]);
+}
+
+#[test]
+fn a_computed_argument_of_the_functions_like_sum_takes_one_cell() {
+    check_shown_by_excel(&[
+        ("AND(ABS(A1:A3)>0)", "AND(ABS(@A1:A3)>0)"),
+        ("OR(A1:A3>1)", "OR(@A1:A3>1)"),
+        ("XOR(A1:A3>0)", "XOR(@A1:A3>0)"),
+        ("COUNT(ABS(A1:A3))", "COUNT(ABS(@A1:A3))"),
+        ("SMALL(ABS(A1:A3),1)", "SMALL(ABS(@A1:A3),1)"),
+        ("PERCENTILE(ABS(A1:A3),0.5)", "PERCENTILE(ABS(@A1:A3),0.5)"),
+        ("MEDIAN(ABS(A1:A3))", "MEDIAN(ABS(@A1:A3))"),
+        ("STDEV(ABS(A1:A3))", "STDEV(ABS(@A1:A3))"),
+        ("PRODUCT(ABS(A1:A3))", "PRODUCT(ABS(@A1:A3))"),
+        ("SKEW(ABS(A1:A3))", "SKEW(ABS(@A1:A3))"),
+        ("SKEW.P(ABS(A1:A3))", "SKEW.P(ABS(@A1:A3))"),
+        ("CONCAT(ABS(A1:A3))", "CONCAT(ABS(@A1:A3))"),
+        (
+            "TEXTJOIN(\",\",TRUE,ABS(A1:A3))",
+            "TEXTJOIN(\",\",TRUE,ABS(@A1:A3))",
+        ),
+        ("NPV(0.1,ABS(A1:A3))", "NPV(0.1,ABS(@A1:A3))"),
     ]);
 }
