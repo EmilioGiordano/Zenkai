@@ -966,9 +966,6 @@ impl<'a> Model<'a> {
         let mut numbers: Vec<f64> = values.into_iter().flatten().collect();
         numbers.sort_by(compare);
         self.lift(&args[1..], cell, |model, elements| {
-            if matches!(elements[0], ArrayNode::Boolean(_)) {
-                return Err(ElementError::new(Error::VALUE, "Expecting number"));
-            }
             let k = model.element_to_number(elements[0])?.trunc();
             if k < 1.0 {
                 return Err(ElementError::new(Error::NUM, "K must be >= 1"));

@@ -126,12 +126,10 @@ fn large_and_small_answer_once_per_position() {
         ("SMALL(E1:E4,{1;3})", "{1;4}"),
         ("SUM(LARGE(E1:E4,{1,2}))", "12"),
         ("LARGE({5,TRUE,\"9\",7},{1,2,3})", "{7,5,#NUM!}"),
-        (
-            "SMALL(E1:E4,{0,1.9,\"2\",TRUE,#N/A})",
-            "{#NUM!,1,2,#VALUE!,#N/A}",
-        ),
+        ("SMALL(E1:E4,{0,1.9,\"2\",TRUE,#N/A})", "{#NUM!,1,2,1,#N/A}"),
         ("AVERAGE(SMALL(E1:E4,ROW(E1:E2)))", "1.5"),
         ("LARGE(E1:E4,2)", "4"),
+        ("LARGE({TRUE,1,2},1)", "2"),
         ("LARGE({1,#DIV/0!},1)", "#DIV/0!"),
     ]);
 }
