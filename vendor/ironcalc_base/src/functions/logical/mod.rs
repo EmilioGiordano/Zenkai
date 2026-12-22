@@ -14,8 +14,11 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
+    functions::lift::ElementError,
     model::Model,
 };
+
+const NO_MATCH: &str = "Did not find a match";
 
 // ── IF array helpers ──────────────────────────────────────────────────────────
 
@@ -303,22 +306,42 @@ impl<'a> Model<'a> {
             // Missing value for last condition
             return CalcResult::new_args_number_error(cell);
         }
-        let case_count = args_count / 2;
-        for case_index in 0..case_count {
-            let value = self.get_boolean(&args[2 * case_index], cell);
-            match value {
-                Ok(b) => {
-                    if b {
-                        return self.evaluate_node_in_context(&args[2 * case_index + 1], cell);
-                    }
-                }
-                Err(s) => return s,
+        for case_index in 0..args_count / 2 {
+            let position = 2 * case_index;
+            let condition = self.evaluate_node_in_context(&args[position], cell);
+            if condition.is_range_or_array() {
+                // Every condition before this one is false.
+                let mut read: Vec<(usize, CalcResult)> = (0..case_index)
+                    .map(|index| (2 * index, CalcResult::Boolean(false)))
+                    .collect();
+                read.push((position, condition));
+                return self.ifs_elements(args, cell, read);
+            }
+            match self.cast_to_bool(condition, cell) {
+                Ok(true) => return self.evaluate_node_in_context(&args[position + 1], cell),
+                Ok(false) => {}
+                Err(error) => return error,
             }
         }
-        CalcResult::Error {
-            error: Error::NA,
-            origin: cell,
-            message: "Did not find a match".to_string(),
-        }
+        CalcResult::new_error(Error::NA, cell, NO_MATCH.to_string())
+    }
+
+    fn ifs_elements(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: Vec<(usize, CalcResult)>,
+    ) -> CalcResult {
+        let values = self.evaluate_rest(args, cell, read);
+        self.lift_choices(values, cell, |_, elements| {
+            for condition_and_value in elements.chunks_exact(2) {
+                match array_node_to_bool(condition_and_value[0]) {
+                    Ok(true) => return Ok(condition_and_value[1].clone()),
+                    Ok(false) => {}
+                    Err(error) => return Ok(error),
+                }
+            }
+            Err(ElementError::new(Error::NA, NO_MATCH))
+        })
     }
 }

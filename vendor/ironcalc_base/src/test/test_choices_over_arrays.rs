@@ -57,3 +57,28 @@ fn nested_switches_evaluate_each_argument_once() {
     model.evaluate();
     assert_eq!(model._get_text("A1"), "21");
 }
+
+#[test]
+fn ifs_chooses_for_every_element() {
+    check(&[
+        (
+            "IFS({1,5,9}>4,\"high\",TRUE,\"low\")",
+            "{\"low\",\"high\",\"high\"}",
+        ),
+        (
+            "IFS(E1:E4>4,F1:F4,E1:E4>1,C1:C4)",
+            "{#N/A;\"abc\";\"Xx\";40}",
+        ),
+        ("IFS(FALSE,\"x\",{TRUE,FALSE},1,TRUE,2)", "{1,2}"),
+        ("IFS({TRUE;FALSE},{1,2},TRUE,0)", "{1,2;0,0}"),
+        ("IFS({TRUE,FALSE,FALSE},{1,2},TRUE,0)", "{1,0,0}"),
+        (
+            "IFS({#REF!,\"x\",\"true\",0},1,TRUE,2)",
+            "{#REF!,#VALUE!,1,2}",
+        ),
+        ("SUM(IFS(E1:E4>2,F1:F4,TRUE,0))", "70"),
+        ("IFS(E1>4,\"high\",TRUE,\"low\")", "\"low\""),
+        ("IFS(FALSE,1)", "#N/A"),
+        ("IFS(TRUE,E1:E2)", "{1;2}"),
+    ]);
+}

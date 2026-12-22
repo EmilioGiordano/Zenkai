@@ -11,7 +11,7 @@ use crate::{
     model::Model,
 };
 
-const NO_MATCH: &str = "Did not find a match";
+use super::NO_MATCH;
 
 impl<'a> Model<'a> {
     /// =SWITCH(expression, case1, value1, [case, value]*, [default])
