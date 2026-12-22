@@ -677,6 +677,12 @@ impl<'a> UserModel<'a> {
         self.history.restore_evicted();
     }
 
+    /// Frees the steps the last edit dropped, once nothing can take that edit back. For the
+    /// start of an edit, which would otherwise hold them next to its own step until it ends.
+    pub fn free_dropped_steps(&mut self) {
+        self.history.free_evicted();
+    }
+
     /// Sets the bytes the caller keeps outside the history for the step the next
     /// [UserModel::undo] takes, which [UserModel::limit_history] counts as the step's own
     pub fn weigh_undo_step(&mut self, bytes: usize) {
