@@ -349,7 +349,7 @@ impl<'a> Model<'a> {
                 }
                 CalcResult::String(s)
                     if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. })
-                        && s.parse::<f64>().is_ok() =>
+                        && self.cast_number(&s).is_some() =>
                 {
                     result += 1.0;
                 }

@@ -95,3 +95,19 @@ fn test_fn_count_only_counts_the_numbers_of_an_array() {
         assert_eq!(model._get_text(&cell), count, "{formula}");
     }
 }
+
+#[test]
+fn test_fn_count_reads_text_as_a_formula_does() {
+    let mut model = new_empty_model();
+    for (row, (formula, count)) in (1..).zip([
+        ("=COUNT(\"inf\")", "0"),
+        ("=COUNT(\"nan\",\"-infinity\")", "0"),
+        ("=COUNT(\"5%\")", "1"),
+        ("=COUNT(\"$5\",\" 7 \",\"\")", "2"),
+    ]) {
+        let cell = format!("C{row}");
+        model._set(&cell, formula);
+        model.evaluate();
+        assert_eq!(model._get_text(&cell), count, "{formula}");
+    }
+}
