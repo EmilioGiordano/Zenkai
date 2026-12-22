@@ -27,8 +27,8 @@ use crate::{
 };
 
 use crate::user_model::history::{
-    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, KeptFormula,
-    QueueDiffs, RowChange, RowData, StepCells,
+    moves_lines, sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History,
+    KeptFormula, QueueDiffs, RowChange, RowData, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -572,11 +572,16 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn undo(&mut self) -> Result<(), String> {
-        if let Some(diff_list) = self.history.undo() {
-            let removed = self.apply_undo_diff_list(&diff_list)?;
-            self.history.keep_removed_formulas(removed);
-            self.queue_diff_list(DiffType::Undo, &diff_list);
+        let Some(diff_list) = self.history.undo_stack.pop() else {
+            return Ok(());
         };
+        let undone = self.apply_undo_diff_list(&diff_list);
+        if undone.is_ok() {
+            self.queue_diff_list(DiffType::Undo, &diff_list);
+        }
+        // A step that failed part way moves over too, as it may have changed the model.
+        self.history.redo_stack.push(diff_list);
+        self.history.keep_removed_formulas(undone?);
         Ok(())
     }
 
@@ -585,11 +590,15 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn redo(&mut self) -> Result<(), String> {
-        if let Some(diff_list) = self.history.redo() {
-            self.apply_diff_list(&diff_list)?;
-            self.queue_diff_list(DiffType::Redo, &diff_list);
+        let Some(diff_list) = self.history.redo_stack.pop() else {
+            return Ok(());
         };
-        Ok(())
+        let redone = self.apply_diff_list(&diff_list);
+        if redone.is_ok() {
+            self.queue_diff_list(DiffType::Redo, &diff_list);
+        }
+        self.history.undo_stack.push(diff_list);
+        redone
     }
 
     /// The indices of the sheets whose rows or columns the next [UserModel::undo] inserts
@@ -608,6 +617,18 @@ impl<'a> UserModel<'a> {
             Some(list) => sheets_moved(list),
             None => Some(Vec::new()),
         }
+    }
+
+    /// Returns true if the next [UserModel::undo] moves whole rows or columns to another
+    /// place in their sheet. Unlike [UserModel::undo_cells] it lists no cell, so it takes no
+    /// longer for a step of many cells.
+    pub fn undo_moves_lines(&self) -> bool {
+        self.history.undo_stack.last().is_some_and(moves_lines)
+    }
+
+    /// As [UserModel::undo_moves_lines], for the next [UserModel::redo].
+    pub fn redo_moves_lines(&self) -> bool {
+        self.history.redo_stack.last().is_some_and(moves_lines)
     }
 
     /// Returns true if there are items to be undone

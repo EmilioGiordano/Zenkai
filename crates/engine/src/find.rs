@@ -8,7 +8,7 @@ mod scan;
 mod text;
 
 pub use matcher::{Matcher, Rewrite};
-pub use replace::{Leftover, MAX_REPLACE_CELLS, Replaced, changes_cell, replace_all, replace_one};
+pub use replace::{Leftover, Replaced, changes_cell, replace_all, replace_one};
 pub use scan::{Cancelled, checkpoint, search};
 
 pub const MAX_MATCHES: usize = 100_000;

@@ -248,7 +248,8 @@ the hidden row index or runs a filter span:
 Where the time of Replace All goes: it finds and replaces a text in one column, or in the
 whole first sheet with `sheet`, through the function the button calls, then undoes and redoes
 it. `--session` first writes lookups and totals over the columns, a formula filled down column
-G and an edit of D2; `--filter` hides the rows that do not hold a value. The stage prints the
+G and an edit of D2; `--filter` hides the rows that do not hold a value; `--rest` ends by
+hibernating the workbook to a file, with the replace in its history, and waking it. The stage prints the
 `replace_*` spans, the kind of recalculation and the cells replaced and skipped. It fails if
 the count differs from what Find finds, if undo or redo does not give back every cell, or if
 the workbook was recalculated in full:

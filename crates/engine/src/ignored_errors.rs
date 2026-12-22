@@ -237,6 +237,13 @@ impl IgnoredNumbers {
         Some(op)
     }
 
+    // Whether the sheet holds an ignore that writing a cell could forget.
+    pub fn holds_any(&self, id: u32) -> bool {
+        self.sheets
+            .get(&id)
+            .is_some_and(|sheet| !sheet.file.is_empty() || !sheet.session.is_empty())
+    }
+
     // Forgets the ignores of `cells`, about to be written by the step after `model_depth`.
     // Whether the file's ignored errors changed.
     pub fn forget(&mut self, id: u32, cells: &RangeSet, model_depth: usize) -> bool {

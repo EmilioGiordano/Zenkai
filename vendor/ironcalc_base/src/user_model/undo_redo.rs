@@ -18,12 +18,24 @@ use crate::user_model::history::{Diff, DiffList, RemovedFormulas, RowChange};
 // A shorter list looks its formulas up one by one: the index reads every formula of the sheet.
 const DIFFS_WORTH_AN_INDEX: usize = 16;
 
+// How many inputs `diff_list` may enter, a diff of any other kind counting as one.
+fn inputs_in(diff_list: &DiffList) -> usize {
+    diff_list
+        .iter()
+        .map(|diff| match diff {
+            Diff::SetCellValues { cells, .. } => cells.len(),
+            _ => 1,
+        })
+        .sum()
+}
+
 // Whether redoing `diff` leaves the shared formulas of every sheet where they are, except for
 // those it stores through the index redo keeps.
 fn keeps_shared_formulas(diff: &Diff) -> bool {
     matches!(
         diff,
         Diff::SetCellValue { .. }
+            | Diff::SetCellValues { .. }
             | Diff::SetArrayValue { .. }
             | Diff::RangeClearContents { .. }
             | Diff::SetCellStyle { .. }
@@ -33,6 +45,59 @@ fn keeps_shared_formulas(diff: &Diff) -> bool {
 }
 
 impl<'a> UserModel<'a> {
+    // Puts back what a cell held before an input was entered in it.
+    fn restore_entered(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        old_value: &Option<Cell>,
+    ) -> Result<(), String> {
+        // If the current cell is a dynamic ArrayFormula anchor, its
+        // spill cells are not tracked in the diff (they are created
+        // as a side-effect of evaluate()). Clear them now so that
+        // after undo evaluate() re-spills into a clean area.
+        let spill_dims = self
+            .model
+            .workbook
+            .worksheet(sheet)
+            .ok()
+            .and_then(|ws| ws.cell(row, column))
+            .and_then(Cell::dynamic_range);
+        if let Some((w, h)) = spill_dims {
+            let ws = self.model.workbook.worksheet_mut(sheet)?;
+            for r in row..row + h {
+                for c in column..column + w {
+                    if r == row && c == column {
+                        continue;
+                    }
+                    if ws.cell(r, c).and_then(Cell::spill_anchor) == Some((row, column)) {
+                        let _ = ws.cell_clear_spill(r, c);
+                    }
+                }
+            }
+        }
+        match old_value {
+            Some(value) => {
+                self.model.workbook.worksheet_mut(sheet)?.update_cell(
+                    row,
+                    column,
+                    value.clone(),
+                )?;
+            }
+            None => {
+                // There was no cell: remove it, so the number format the
+                // input gave it (5%, a date) goes too and row and column
+                // styles apply again. The spill cells were cleared above.
+                self.model
+                    .workbook
+                    .worksheet_mut(sheet)?
+                    .remove_cell(row, column)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_undo_diff_list(
         &mut self,
         diff_list: &DiffList,
@@ -50,48 +115,12 @@ impl<'a> UserModel<'a> {
                     old_value,
                 } => {
                     needs_evaluation = true;
-                    // If the current cell is a dynamic ArrayFormula anchor, its
-                    // spill cells are not tracked in the diff (they are created
-                    // as a side-effect of evaluate()). Clear them now so that
-                    // after undo evaluate() re-spills into a clean area.
-                    let spill_dims = self
-                        .model
-                        .workbook
-                        .worksheet(*sheet)
-                        .ok()
-                        .and_then(|ws| ws.cell(*row, *column))
-                        .and_then(Cell::dynamic_range);
-                    if let Some((w, h)) = spill_dims {
-                        let ws = self.model.workbook.worksheet_mut(*sheet)?;
-                        for r in *row..*row + h {
-                            for c in *column..*column + w {
-                                if r == *row && c == *column {
-                                    continue;
-                                }
-                                if ws.cell(r, c).and_then(Cell::spill_anchor)
-                                    == Some((*row, *column))
-                                {
-                                    let _ = ws.cell_clear_spill(r, c);
-                                }
-                            }
-                        }
-                    }
-                    match *old_value.clone() {
-                        Some(value) => {
-                            self.model
-                                .workbook
-                                .worksheet_mut(*sheet)?
-                                .update_cell(*row, *column, value)?;
-                        }
-                        None => {
-                            // There was no cell: remove it, so the number format the
-                            // input gave it (5%, a date) goes too and row and column
-                            // styles apply again. The spill cells were cleared above.
-                            self.model
-                                .workbook
-                                .worksheet_mut(*sheet)?
-                                .remove_cell(*row, *column)?;
-                        }
+                    self.restore_entered(*sheet, *row, *column, old_value)?;
+                }
+                Diff::SetCellValues { sheet, cells } => {
+                    needs_evaluation = true;
+                    for (row, column, old_value) in cells.old_values().rev() {
+                        self.restore_entered(*sheet, row, column, old_value)?;
                     }
                 }
                 Diff::SetCell {
@@ -856,7 +885,7 @@ impl<'a> UserModel<'a> {
     pub(super) fn apply_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
         let mut needs_evaluation = false;
         let mut known: Option<HashMap<u32, KnownFormulas>> =
-            (diff_list.len() > DIFFS_WORTH_AN_INDEX).then(HashMap::new);
+            (inputs_in(diff_list) > DIFFS_WORTH_AN_INDEX).then(HashMap::new);
         for diff in diff_list {
             self.pending_recalculation.add(std::slice::from_ref(diff));
             if !keeps_shared_formulas(diff) {
@@ -880,6 +909,18 @@ impl<'a> UserModel<'a> {
                         new_value.to_string(),
                         known.as_mut().map(|known| known.entry(*sheet).or_default()),
                     )?;
+                }
+                Diff::SetCellValues { sheet, cells } => {
+                    needs_evaluation = true;
+                    for (row, column, input) in cells.inputs() {
+                        self.model.set_user_input_knowing(
+                            *sheet,
+                            row,
+                            column,
+                            input.to_string(),
+                            known.as_mut().map(|known| known.entry(*sheet).or_default()),
+                        )?;
+                    }
                 }
                 Diff::SetCell {
                     sheet,

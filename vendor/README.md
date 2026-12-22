@@ -382,6 +382,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   reported instead of stored (`src/user_model/set_inputs.rs`, which also takes the row
   height of an entered text out of `set_user_input`). Needs the incremental recalculation
   and the row entry changes. Tests: `src/test/user_model/test_set_user_inputs.rs`.
+- The step of `UserModel::set_user_inputs` holds its cells in one list and their inputs in one
+  text (`Diff::SetCellValues` and `EnteredCells` in `src/user_model/history.rs`), instead of a
+  diff, a box and a string per cell, and takes its inputs one by one from an iterator, so a
+  caller frees each as it is entered or stops part way (`src/user_model/set_inputs.rs`,
+  `undo_redo.rs`, `recalculation.rs`). Needs `UserModel::set_user_inputs`. Tests:
+  `a_batch_keeps_its_step_through_a_dump` and
+  `a_step_of_many_inputs_reports_every_cell_it_changes` in
+  `src/test/user_model/test_set_user_inputs.rs`.
+- `UserModel::set_cells_number_format` gives scattered cells a number format as one undo step
+  of two style indexes per cell (`src/user_model/set_inputs.rs`). Needs
+  `UserModel::paint_format`. Test:
+  `many_cells_take_a_number_format_and_keep_the_rest_of_their_style` in
+  `src/test/user_model/test_set_user_inputs.rs`.
+- Undo and redo move a step from one list to the other instead of copying it
+  (`src/user_model/common.rs`, `src/user_model/history.rs`). Stands on its own. Covered by the
+  history tests.
+- `UserModel::undo_moves_lines` and `UserModel::redo_moves_lines` tell whether a step moves rows
+  or columns without listing its cells (`src/user_model/common.rs`,
+  `src/user_model/history.rs`). Stands on its own.
 - Redoing a long step finds its formulas in an index of the shared formulas instead of
   scanning them for each cell (`KnownFormulas` in `src/model.rs`, `apply_diff_list` in
   `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:

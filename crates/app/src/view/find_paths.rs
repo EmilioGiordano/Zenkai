@@ -117,6 +117,32 @@ fn replace_all_over_many_cells_is_one_undo_and_one_redo(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn replace_all_changes_more_than_a_hundred_thousand_cells_in_one_undo_step(
+    cx: &mut TestAppContext,
+) {
+    const CELLS: usize = 100_001;
+    let mut app = Harness::open(cx, column(&vec!["North"; CELLS]));
+    open_replace(&mut app, "north", "Upper");
+    let depth = undo_depth(&mut app);
+    app.dispatch(actions::ReplaceAllMatches);
+    assert_eq!(
+        message(&mut app),
+        Message::Replaced {
+            cells: CELLS,
+            skipped: 0
+        }
+    );
+    let ends = |app: &mut Harness<'_>| [app.input("A1"), app.input("A100001")];
+    assert_eq!(ends(&mut app), ["Upper", "Upper"]);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert_eq!(ends(&mut app), ["North", "North"]);
+    assert_eq!(undo_depth(&mut app), depth);
+    app.dispatch(actions::Redo);
+    assert_eq!(ends(&mut app), ["Upper", "Upper"]);
+}
+
+#[gpui_kit::test]
 fn replace_all_over_the_workbook_crosses_sheets_in_one_undo_step(cx: &mut TestAppContext) {
     let mut book = column(&["North"]);
     let second = book.add_sheet().unwrap();

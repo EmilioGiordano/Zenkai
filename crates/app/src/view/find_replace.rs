@@ -197,8 +197,8 @@ impl Workspace {
                 bar.message = Message::NothingToReplace;
                 false
             }
-            Replaced::TooMany { count } => {
-                bar.message = Message::TooMany { count };
+            Replaced::TooLarge { count } => {
+                bar.message = Message::TooLarge { count };
                 false
             }
             Replaced::Cancelled => {

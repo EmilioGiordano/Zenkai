@@ -76,7 +76,7 @@ fn a_batch_stores_what_entering_each_input_stores_as_one_step() {
         let mut batch = model();
         let before = snapshot(&batch);
         let depth = batch.undo_depth();
-        assert!(batch.set_user_inputs(0, &inputs).unwrap().is_empty());
+        assert!(batch.set_user_inputs(0, inputs).unwrap().is_empty());
         let after = snapshot(&batch);
         assert_eq!(after, snapshot(&one_by_one), "shift {shift}");
         assert_eq!(batch.undo_depth(), depth + 1);
@@ -96,7 +96,7 @@ fn a_formula_that_does_not_parse_changes_nothing_and_is_reported() {
     let refused = model
         .set_user_inputs(
             0,
-            &[
+            [
                 (1, 1, "=SUM((B1:B2)".to_string()),
                 (2, 1, "=B1+*2".to_string()),
             ],
@@ -107,7 +107,7 @@ fn a_formula_that_does_not_parse_changes_nothing_and_is_reported() {
     assert_eq!(model.undo_depth(), depth);
 
     let refused = model
-        .set_user_inputs(0, &[(1, 1, "=B1+*2".to_string()), (2, 1, "7".to_string())])
+        .set_user_inputs(0, [(1, 1, "=B1+*2".to_string()), (2, 1, "7".to_string())])
         .unwrap();
     assert_eq!(refused, [0]);
     assert_eq!(model.get_cell_content(0, 2, 1).unwrap(), "7");
@@ -130,7 +130,7 @@ fn a_formula_over_a_formula_keeps_the_style_of_its_cell() {
     }
     let before = snapshot(&model);
     let inputs = [(1, 2, "=A1+1".to_string()), (2, 2, "=A1+1".to_string())];
-    model.set_user_inputs(0, &inputs).unwrap();
+    model.set_user_inputs(0, inputs).unwrap();
     let after = snapshot(&model);
     assert_eq!(after.1, ["$#,##0", "0.000", "@"]);
     for row in 1..=2 {
@@ -157,7 +157,7 @@ fn a_batch_is_evaluated_incrementally_and_once() {
     model.set_user_input(0, 1, 2, "=SUM(A1:A50)").unwrap();
     let evaluations = model.model.full_evaluations();
     let inputs: Vec<(i32, i32, String)> = (1..=50).map(|row| (row, 1, "2".to_string())).collect();
-    model.set_user_inputs(0, &inputs).unwrap();
+    model.set_user_inputs(0, inputs).unwrap();
     assert_eq!(model.get_formatted_cell_value(0, 1, 2).unwrap(), "100");
     assert_eq!(model.model.last_recalculation(), Recalculation::Incremental);
     assert_eq!(model.model.full_evaluations(), evaluations);
@@ -174,14 +174,14 @@ fn redoing_many_formulas_around_sheet_edits_gives_each_cell_its_own() {
             .collect()
     };
     model.begin_edit_group().unwrap();
-    model.set_user_inputs(1, &formulas(1, 1)).unwrap();
-    model.set_user_inputs(0, &formulas(0, 1)).unwrap();
+    model.set_user_inputs(1, formulas(1, 1)).unwrap();
+    model.set_user_inputs(0, formulas(0, 1)).unwrap();
     model.insert_rows(0, 3, 2).unwrap();
-    model.set_user_inputs(0, &formulas(0, 2)).unwrap();
+    model.set_user_inputs(0, formulas(0, 2)).unwrap();
     model.delete_sheet(0).unwrap();
-    model.set_user_inputs(0, &formulas(1, 3)).unwrap();
+    model.set_user_inputs(0, formulas(1, 3)).unwrap();
     model.rename_sheet(0, "Sheet7").unwrap();
-    model.set_user_inputs(0, &formulas(6, 4)).unwrap();
+    model.set_user_inputs(0, formulas(6, 4)).unwrap();
     model.set_user_input(0, 30, 1, "=Sheet7!B1+3").unwrap();
     model.end_edit_group().unwrap();
     let contents = |model: &UserModel| -> Vec<String> {
@@ -233,7 +233,7 @@ fn a_formula_over_an_array_formula_of_one_cell_stays_an_array_formula() {
     let before = snapshot(&model);
     holds(&model, "=SUM(A1:A3*A1:A3)", 14.0);
     let inputs = [1, 2].map(|row| (row, 2, "=SUM(A1:A3+A1:A3)".to_string()));
-    assert!(model.set_user_inputs(0, &inputs).unwrap().is_empty());
+    assert!(model.set_user_inputs(0, inputs).unwrap().is_empty());
     let after = snapshot(&model);
     holds(&model, "=SUM(A1:A3+A1:A3)", 12.0);
     assert_eq!(after.1, before.1);
@@ -243,6 +243,78 @@ fn a_formula_over_an_array_formula_of_one_cell_stays_an_array_formula() {
     assert_eq!(snapshot(&model), after);
 
     let broken = [(1, 2, "=SUM((A1:A3)".to_string())];
-    assert_eq!(model.set_user_inputs(0, &broken).unwrap(), [0]);
+    assert_eq!(model.set_user_inputs(0, broken).unwrap(), [0]);
     assert_eq!(snapshot(&model), after);
+}
+
+#[test]
+fn a_batch_keeps_its_step_through_a_dump() {
+    let mut batch = model();
+    let before = snapshot(&batch);
+    let inputs: Vec<(i32, i32, String)> = (1..)
+        .zip(VALUES)
+        .map(|(row, value)| (row, 1, value.to_string()))
+        .collect();
+    batch.set_user_inputs(0, inputs).unwrap();
+    let after = snapshot(&batch);
+    let bytes = batch.to_bytes_with_history().unwrap();
+    let mut read = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+    read.undo().unwrap();
+    assert_eq!(snapshot(&read), before);
+    read.redo().unwrap();
+    assert_eq!(snapshot(&read), after);
+}
+
+#[test]
+fn a_step_of_many_inputs_reports_every_cell_it_changes() {
+    let mut batch = model();
+    let inputs = [(2, 1, "=B1".to_string()), (5, 3, "x".to_string())];
+    batch.set_user_inputs(0, inputs).unwrap();
+    let at = |cells: &[crate::expressions::types::Area]| -> Vec<(i32, i32, i32, i32)> {
+        cells
+            .iter()
+            .map(|area| (area.row, area.column, area.width, area.height))
+            .collect()
+    };
+    let step = batch.undo_cells().unwrap();
+    assert_eq!(at(&step.content), [(2, 1, 1, 1), (5, 3, 1, 1)]);
+    assert_eq!(at(&step.areas), at(&step.content));
+}
+
+#[test]
+fn many_cells_take_a_number_format_and_keep_the_rest_of_their_style() {
+    let mut model = model();
+    let bold = crate::expressions::types::Area {
+        sheet: 0,
+        row: 2,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    model.update_range_style(&bold, "font.b", "true").unwrap();
+    let before = snapshot(&model);
+    let depth = model.undo_depth();
+    // A cell with content, one with only the style of its area, one that is not stored and one
+    // in another column.
+    let cells = [(2, 1), (3, 1), (12, 1), (5, 2)];
+    model
+        .set_cells_number_format(0, &cells, "yyyy-mm-dd")
+        .unwrap();
+    assert_eq!(model.undo_depth(), depth + 1);
+    for (row, column) in cells {
+        let style = model.get_cell_style(0, row, column).unwrap();
+        assert_eq!(style.num_fmt, "yyyy-mm-dd", "row {row}");
+    }
+    let style = model.get_cell_style(0, 2, 1).unwrap();
+    assert!(style.font.b);
+    assert_eq!(style.font.sz, 30.0);
+    let after = snapshot(&model);
+    model.undo().unwrap();
+    assert_eq!(snapshot(&model), before);
+    model.redo().unwrap();
+    assert_eq!(snapshot(&model), after);
+    model
+        .set_cells_number_format(0, &cells, "yyyy-mm-dd")
+        .unwrap();
+    assert_eq!(model.undo_depth(), depth + 1);
 }
