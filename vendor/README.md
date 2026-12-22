@@ -506,12 +506,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   without it, only the hooks in `Model::evaluate` remain. Tests:
   `src/test/test_lookup_indexes.rs`, `src/lookup_indexes.rs`.
 - VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find an exact match by one rule, as Excel
-  does: numbers rounded to 15 significant digits, text in lowercase, booleans as they are,
+  does: numbers by their exact value, 0 equal to -0, text in lowercase, booleans as they are,
   and a blank cell only for XLOOKUP's and XMATCH's blank lookup value, never for FALSE, 0
-  or "". Upstream compared blanks as FALSE, 0 and "", text in uppercase in XLOOKUP and
-  numbers unrounded in MATCH (`LookupKey` and `exact_matcher` in `src/functions/util.rs`,
+  or "". Sorted and approximate searches, LOOKUP included, order numbers by their exact value too
+  (`compare_lookup_values` in `src/functions/util.rs`, `Ord` in `src/calc_result.rs`), so 0.1+0.2
+  is above 0.3 there. Upstream compared blanks as FALSE, 0 and "", text in uppercase in XLOOKUP and
+  numbers within `f64::EPSILON` or by 15 digits (`LookupKey` and `exact_matcher` in `src/functions/util.rs`,
   used by the functions and by `src/lookup_indexes.rs`). Needs the lookup index patch
-  above, whose keys it replaces. Tests: `src/test/test_lookup_indexes.rs`,
+  above, whose keys it replaces. Tests: `src/test/test_exact_number_lookups.rs`,
+  `src/test/test_lookup_indexes.rs`,
   `src/functions/util.rs`, `src/lookup_indexes.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
@@ -1515,7 +1518,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   operators, SWITCH, SORT, number criteria and database criteria share the rule (`same_number` in
   `src/functions/util.rs`, `src/functions/database.rs`), and only numbers close enough to be equal
   are rounded. The keys of the criteria index follow it, so numbers below 2 are indexed too; that part
-  needs the criteria index and the exact match patches above. Tests: `src/test/test_small_numbers.rs`,
+  needs the criteria index patch above. Lookups do not follow it: they compare the exact number. Tests: `src/test/test_small_numbers.rs`,
   `src/test/test_criteria_index.rs`, `src/test/test_criteria_totals.rs`, `src/functions/util.rs`.
 
 Zenkai-only, not for upstream:
