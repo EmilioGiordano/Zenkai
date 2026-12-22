@@ -92,6 +92,18 @@ fn a_cell_or_an_argument_without_content_is_blank() {
     ]);
 }
 
+#[test]
+fn isformula_answers_for_every_cell() {
+    check(&[
+        ("ISFORMULA(A4:A7)", "{FALSE;TRUE;TRUE;TRUE}"),
+        ("ISFORMULA(A5:B6)", "{TRUE,FALSE;TRUE,FALSE}"),
+        ("SUMPRODUCT(--ISFORMULA(A1:A8))", "3"),
+        ("ISFORMULA(A5)", "TRUE"),
+        ("ISFORMULA(A1)", "FALSE"),
+        ("ISFORMULA(A:Z)", "#VALUE!"),
+    ]);
+}
+
 // The error of a range too large to hold is the result, not a value ISERROR may answer for.
 #[test]
 fn a_range_too_large_is_an_error_even_for_iserror() {

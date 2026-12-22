@@ -1,6 +1,7 @@
 mod isomitted;
 
 use crate::{
+    arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -11,6 +12,7 @@ use crate::{
     functions::lift::ElementError,
     get_all_timezones,
     model::{Model, ParsedDefinedName},
+    types::Cell,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -186,21 +188,32 @@ impl<'a> Model<'a> {
                     message: "3D ranges not supported".to_string(),
                 };
             }
-            if left.row != right.row && left.column != right.column {
-                // FIXME: Implicit intersection or dynamic arrays
-                return CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "argument must be a reference to a single cell".to_string(),
-                };
-            }
-            let is_formula = if let Ok(f) = self.get_cell_formula(left.sheet, left.row, left.column)
-            {
-                f.is_some()
-            } else {
-                false
+            let Ok(worksheet) = self.workbook.worksheet(left.sheet) else {
+                return CalcResult::Boolean(false);
             };
-            CalcResult::Boolean(is_formula)
+            let is_formula =
+                |row, column| worksheet.cell(row, column).is_some_and(Cell::has_formula);
+            if left == right {
+                return CalcResult::Boolean(is_formula(left.row, left.column));
+            }
+            let cells =
+                i64::from(right.row - left.row + 1) * i64::from(right.column - left.column + 1);
+            if cells > (MAX_TEXT_ARRAY_BYTES / BYTES_PER_ELEMENT) as i64 {
+                return CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    format!("Range larger than {MAX_TEXT_ARRAY_BYTES} bytes as an array"),
+                );
+            }
+            CalcResult::Array(
+                (left.row..=right.row)
+                    .map(|row| {
+                        (left.column..=right.column)
+                            .map(|column| ArrayNode::Boolean(is_formula(row, column)))
+                            .collect()
+                    })
+                    .collect(),
+            )
         } else {
             CalcResult::Error {
                 error: Error::ERROR,
