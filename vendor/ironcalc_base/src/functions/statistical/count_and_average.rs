@@ -493,6 +493,10 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                // Excel counts blanks only in a range and takes no array here.
+                CalcResult::Array(_) => {
+                    return CalcResult::new_error(Error::VALUE, cell, "Range expected".to_string());
+                }
                 _ => {}
             };
         }

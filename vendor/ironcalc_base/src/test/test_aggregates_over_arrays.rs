@@ -144,3 +144,12 @@ fn subtotal_counts_no_array() {
         ("SUBTOTAL(9,{1,2})", "#N/IMPL!"),
     ]);
 }
+
+#[test]
+fn countblank_counts_no_array() {
+    check(&[
+        ("COUNTBLANK(E1:E6)", "2"),
+        ("COUNTBLANK({1,\"\"})", "#VALUE!"),
+        ("COUNTBLANK(E1:E6&\"\")", "#VALUE!"),
+    ]);
+}
