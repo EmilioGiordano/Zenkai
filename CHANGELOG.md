@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
 ### Rows, columns and sheets
 
+- Inserting or deleting rows and columns, and undoing it, is faster on large sheets: only the formulas the change can affect are calculated again, instead of all of them.
+  ([#651](https://github.com/EmilioGiordano/Zenkai/issues/651))
 - Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
   ([#652](https://github.com/EmilioGiordano/Zenkai/issues/652))
 - Undoing the deletion of rows or columns gives back every formula, range and conditional format that lost a cell, instead of leaving `#REF!`.
