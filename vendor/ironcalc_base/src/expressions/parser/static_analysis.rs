@@ -302,6 +302,9 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
                 changed |= intersect(&mut args[index], argument, names);
+                if is_index_position(kind, index) {
+                    changed |= cut_constant(&mut args[index]);
+                }
             }
             // ROW and COLUMN give an array out of a reference, which only an array argument reads
             // whole: SUM(ROW(A1:A3)) is 1 in a plain formula, SUMPRODUCT(ROW(A1:A3)) is 6.
@@ -440,6 +443,9 @@ fn remove_redundant(node: &mut Node, context: Context, names: Names) {
             let names = names.inside(kind);
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
+                if is_index_position(kind, index) {
+                    remove_constant_cut(&mut args[index]);
+                }
                 remove_redundant(&mut args[index], argument, names);
             }
         }
@@ -1575,6 +1581,42 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         Function::Xmatch => index == 1,
         Function::Sort | Function::Unique => index == 0,
         _ => false,
+    }
+}
+
+fn is_index_position(kind: &Function, index: usize) -> bool {
+    matches!(kind, Function::Index) && index > 0
+}
+
+fn is_array_constant(node: &Node) -> bool {
+    matches!(node, Node::ArrayKind(rows) if rows.iter().map(Vec::len).sum::<usize>() > 1)
+}
+
+// Deliberate Excel quirk: a plain formula reads one element of an array constant only as a
+// position of INDEX, `SUM(INDEX(A1:B5,@{1,2},0))`.
+fn cut_constant(node: &mut Node) -> bool {
+    match node {
+        Node::ParenthesesKind { child } => cut_constant(child),
+        node if is_array_constant(node) => {
+            let constant = std::mem::replace(node, Node::EmptyArgKind);
+            *node = Node::ImplicitIntersection {
+                automatic: true,
+                child: Box::new(constant),
+            };
+            true
+        }
+        _ => false,
+    }
+}
+
+fn remove_constant_cut(node: &mut Node) {
+    match node {
+        Node::ParenthesesKind { child } => remove_constant_cut(child),
+        Node::ImplicitIntersection { child, .. } if is_array_constant(child) => {
+            let constant = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
+            *node = constant;
+        }
+        _ => {}
     }
 }
 
