@@ -21,8 +21,16 @@ use crate::expressions::parser::static_analysis::add_implicit_intersection;
 // import nothing would re-insert it. An `@` in a *scalar* context (SIN, the
 // formula root, ...) is dropped, because the import re-adds it automatically.
 fn check(cases: &[(&str, &str, &str)]) {
-    let worksheets = vec!["Sheet1".to_string()];
-    let mut parser = new_parser(worksheets, vec![], HashMap::new());
+    check_with_names(&[], cases);
+}
+
+fn check_with_names(names: &[(&str, &str)], cases: &[(&str, &str, &str)]) {
+    let worksheets = vec!["Sheet1".to_string(), "My data".to_string()];
+    let names = names
+        .iter()
+        .map(|(name, formula)| (name.to_string(), None, formula.to_string()))
+        .collect();
+    let mut parser = new_parser(worksheets, names, HashMap::new());
 
     // Reference cell is Sheet1!A1
     let cell_reference = CellReferenceRC {
@@ -314,6 +322,95 @@ fn arguments_beside_an_array_argument_are_intersected() {
             "MMULT(ABS(A1:B2),C1:D2)",
         ),
     ]);
+}
+
+// A name takes an `@` where the range it points at would, however its address is written.
+#[test]
+fn a_name_of_a_range_is_intersected_as_the_range() {
+    for address in [
+        "Sheet1!$A$1:$A$3",
+        "Sheet1!A1:A3",
+        "Sheet1!$A1:A$3",
+        "Sheet1!$A:$A",
+        "Sheet1!$1:$3",
+        "'My data'!$A$1:$A$3",
+        "$A$1:$A$3",
+    ] {
+        check_with_names(
+            &[("rates", address)],
+            &[
+                ("SUM(rates)", "SUM(rates)", "SUM(rates)"),
+                ("SUM(rates*2)", "SUM(@rates*2)", "SUM(rates*2)"),
+                (
+                    "SUM(-(-(rates=\"x\")))",
+                    "SUM(-(-(@rates=\"x\")))",
+                    "SUM(-(-(rates=\"x\")))",
+                ),
+                ("MAX(rates-rates)", "MAX(@rates-@rates)", "MAX(rates-rates)"),
+                (
+                    "SUMPRODUCT(rates*2)",
+                    "SUMPRODUCT(rates*2)",
+                    "SUMPRODUCT(rates*2)",
+                ),
+            ],
+        );
+    }
+    for address in [
+        "Sheet1!$A$1",
+        "Sheet1!A1",
+        "'My data'!$A$1",
+        "0.5",
+        "\"a:B1\"",
+    ] {
+        check_with_names(
+            &[("rate", address)],
+            &[
+                ("SUM(rate*2)", "SUM(rate*2)", "SUM(rate*2)"),
+                ("rate", "rate", "rate"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_spill_reference_is_intersected_as_a_range() {
+    check(&[
+        (
+            "SUM(_xlfn.ANCHORARRAY(A1)*2)",
+            "SUM(@A1#*2)",
+            "SUM(_xlfn.ANCHORARRAY(A1)*2)",
+        ),
+        (
+            "SUM(_xlfn.ANCHORARRAY(A1))",
+            "SUM(A1#)",
+            "SUM(_xlfn.ANCHORARRAY(A1))",
+        ),
+        (
+            "SUMPRODUCT(_xlfn.ANCHORARRAY(A1)*2)",
+            "SUMPRODUCT(A1#*2)",
+            "SUMPRODUCT(_xlfn.ANCHORARRAY(A1)*2)",
+        ),
+        (
+            "SUM(_xlfn.SINGLE(_xlfn.ANCHORARRAY(A1)))",
+            "SUM(@A1#)",
+            "SUM(_xlfn.SINGLE(_xlfn.ANCHORARRAY(A1)))",
+        ),
+    ]);
+}
+
+// The model keeps the text of a formula, so the `@` of a spill reference must be read back.
+#[test]
+fn an_intersected_spill_reference_is_read_back() {
+    let mut parser = new_parser(vec!["Sheet1".to_string()], vec![], HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    for formula in ["@B2#", "SUM(@B2#*2)+B2#", "@B2"] {
+        let node = parser.parse(formula, &cell_reference);
+        assert_eq!(to_english_localized_string(&node, &cell_reference), formula);
+    }
 }
 
 // The import adds none there, so dropping an explicit `@` would read the whole range.
