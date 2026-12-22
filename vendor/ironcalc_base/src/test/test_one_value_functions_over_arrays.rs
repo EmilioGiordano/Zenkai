@@ -170,3 +170,15 @@ fn n_of_a_range_stays_a_plain_formula() {
     assert!(model._get_cell("C1").dynamic_range().is_none());
     assert!(model._get_cell("D1").dynamic_range().is_some());
 }
+
+#[test]
+fn not_answers_for_every_element() {
+    check(&[
+        ("NOT(B1:B3>1)", "{TRUE;FALSE;FALSE}"),
+        ("NOT({0,2,\"true\",\"x\"})", "{TRUE,FALSE,FALSE,#VALUE!}"),
+        ("NOT(A6:A7)", "{#N/A;#DIV/0!}"),
+        ("SUM(--NOT(B1:B3>1))", "1"),
+        ("AND(NOT(B1:B3>5))", "TRUE"),
+        ("NOT(A4)", "TRUE"),
+    ]);
+}
