@@ -631,6 +631,16 @@ impl Workbook {
         col: ColIdx,
         search: &str,
     ) -> Result<FilterList, EngineError> {
+        self.filter_values_within(MAX_STRING_MEMO_BYTES, sheet, col, search)
+    }
+
+    fn filter_values_within(
+        &self,
+        string_bytes: usize,
+        sheet: SheetId,
+        col: ColIdx,
+        search: &str,
+    ) -> Result<FilterList, EngineError> {
         let filter = self.existing_filter(sheet)?;
         let offset = Workbook::column_offset(filter, col)?;
         let criteria = filter
@@ -651,7 +661,7 @@ impl Workbook {
         let mut others = others.tester(model, sheet_data, data_rows);
         let column = filter.first_column + offset;
         let strings = &model.workbook.shared_strings;
-        let keeps_strings = strings.len() <= MAX_STRING_MEMO_BYTES / size_of::<u32>();
+        let keeps_strings = strings.len() <= string_bytes / size_of::<u32>();
         // The rows each shared string is in.
         let mut repeats: PerString<u32> = PerString::new(strings.len(), data_rows);
         let mut list = ListedItems::searching(search);
@@ -867,6 +877,38 @@ mod tests {
         assert!(past.truncated);
         assert_eq!(past.items.len(), fitting);
         assert!(past.items[0].text.starts_with("00000"));
+    }
+
+    #[test]
+    fn a_list_that_does_not_count_by_string_says_the_same() {
+        let sheet = SheetId(0);
+        let mut book = Workbook::new_empty().unwrap();
+        let texts = ["Lima", "lima", "", "Quito", "Lima", "7", "Quito"];
+        let rows: Vec<Vec<String>> = (0..60)
+            .map(|row| vec![texts[row % texts.len()].to_string(), (row % 4).to_string()])
+            .collect();
+        book.set_inputs(sheet, CellPos::default(), &rows).unwrap();
+        let last = CellPos::new(RowIdx::clamped(59), ColIdx::clamped(1));
+        book.toggle_auto_filter(sheet, Range::new(CellPos::default(), last))
+            .unwrap();
+        let shown = ShownValues {
+            values: vec!["1".to_string(), "2".to_string()],
+            blanks: false,
+        };
+        book.set_column_filter(sheet, ColIdx::clamped(1), Some(shown))
+            .unwrap();
+        let strings = book.model.get_model().workbook.shared_strings.len();
+        let at_limit = strings * size_of::<u32>();
+        for search in ["", "li"] {
+            let list = |bytes| {
+                book.filter_values_within(bytes, sheet, ColIdx::clamped(0), search)
+                    .unwrap()
+            };
+            let counted = list(at_limit);
+            assert!(counted.items.iter().any(|item| item.count > 1));
+            assert_eq!(list(at_limit - 1), counted);
+            assert_eq!(list(0), counted);
+        }
     }
 
     // One kept rule on column 0 plus `value_columns` blank-allowing value lists; row 2 holds
