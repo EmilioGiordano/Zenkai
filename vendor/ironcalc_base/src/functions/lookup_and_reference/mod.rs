@@ -13,7 +13,6 @@ use crate::{
 };
 
 use super::binary_search::binary_search_on_array;
-use super::lift::ElementError;
 use super::util::{compare_values, exact_matcher, wildcard_matcher};
 
 mod address_areas;
@@ -427,7 +426,8 @@ impl<'a> Model<'a> {
         }
     }
 
-    // INDEX(B1:B9,ROW(1:3)) gives one value for each position.
+    // INDEX(B1:B9,ROW(1:3)) gives one value for each position, and INDEX(A1:B5,{1,2},0) the first
+    // of each row, as in Excel.
     fn index_per_position(
         &mut self,
         args: &[Node],
@@ -435,13 +435,10 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         let source = self.evaluate_node_in_context(&args[0], cell);
-        let (num_rows, num_cols) = match &source {
-            CalcResult::Range { left, right } => (
-                (right.row - left.row + 1) as usize,
-                (right.column - left.column + 1) as usize,
-            ),
-            CalcResult::Array(array) => (array.len(), array.first().map_or(0, Vec::len)),
-            _ => (1, 1),
+        let num_rows = match &source {
+            CalcResult::Range { left, right } => (right.row - left.row + 1) as usize,
+            CalcResult::Array(array) => array.len(),
+            _ => 1,
         };
         let two_arg = args.len() == 2;
         self.lift_values(positions.into(), cell, |model, elements| {
@@ -451,10 +448,7 @@ impl<'a> Model<'a> {
                 Ok((row_num, col_num)) => {
                     let (row, column) =
                         index_effective_indices(num_rows, row_num, col_num, two_arg);
-                    if (row == 0 && num_rows > 1) || (column == 0 && num_cols > 1) {
-                        return Err(ElementError::new(Error::VALUE, "More than one value"));
-                    }
-                    match index_in(&source, row_num, col_num, two_arg, cell) {
+                    match index_in(&source, row.max(1), column.max(1), false, cell) {
                         CalcResult::Range { left, .. } => model.evaluate_cell(left),
                         result => result,
                     }
