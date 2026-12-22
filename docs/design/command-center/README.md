@@ -29,8 +29,9 @@ theme picker. The mockups are static HTML, with windows drawn at real size.
    the key. The wording can be revisited when this is built.
 3. **The workbook name moves left and the word "Zenkai" goes.** Excel has the name on the left
    and search in the centre. With no document open the name is still "Zenkai".
-4. **The palette opens from the field.** Same component, same 560 px, top at 3 px instead of
-   72.
+4. **The palette opens from the field.** Same component, same 560 px and same place,
+   72 px from the top, where the file search (Ctrl+E) opens too. The boards draw it at 3 px, over
+   the field; the maintainer moved it down after trying the build.
 5. **The theme button gets the `palette` icon.** Sun and moon promise a two-state switch.
 6. **The picker hangs under its button, 336 px wide.** A centred 560 px panel hides the sheet
    whose colours you are judging. `Ctrl+Alt+T` and "Select theme…" open it in the same place.
@@ -53,8 +54,7 @@ theme picker. The mockups are static HTML, with windows drawn at real size.
 
 - Field: 25 px high in the 34 px bar, radius 6. 360 px wide from 1000 px, 220 px without the
   shortcut from 720, icon button below that. Widths scale with the interface size.
-- Palette: 560 px; window less 220 px between 720 and 999; below 720 it hangs under the title
-  bar, at most the window less 16 px.
+- Palette: 560 px, at most the window less 16 px; top at 72 px at every width.
 - Dimming: one layer under the palette, on the full-window click catcher that
   `command_overlay` already has. The theme's `overlay` colour is 5% in light and 20% in dark,
   too faint for this, so it needs its own value.
@@ -74,8 +74,6 @@ theme picker. The mockups are static HTML, with windows drawn at real size.
   "current" needs a label on the row, or a change in gpui-component.
 - The yellow ring on a highlighted row in High Contrast is not in the stock `Command` row. The
   picker can draw it in its own row content. For the palette it is a separate, optional fix.
-- The top of the open palette sits on the window's drag area. Confirm that clicks there reach
-  the search input.
 - macOS was not drawn. The left group starts after the traffic lights and the shortcut text
   comes from the keymap.
 

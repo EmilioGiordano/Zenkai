@@ -1111,7 +1111,7 @@ impl Workspace {
                 .on_cancel(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx)),
             "Palette",
             OverlayPlace {
-                top: place.top,
+                top: title_bar::PALETTE_TOP,
                 width: place.width,
                 list_height: place.list_height,
                 scrim: Some(Calm::of(cx).scrim()),
@@ -5477,9 +5477,9 @@ struct OverlayPlace {
 
 impl OverlayPlace {
     const FLOATING: OverlayPlace = OverlayPlace {
-        top: 72.0,
-        width: 560.0,
-        list_height: 420.0,
+        top: title_bar::PALETTE_TOP,
+        width: title_bar::PALETTE_WIDTH,
+        list_height: title_bar::PALETTE_LIST_HEIGHT,
         scrim: None,
     };
 }
