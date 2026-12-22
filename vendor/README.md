@@ -1534,6 +1534,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A range with only one end anchored, such as `$A$1:$A3`, never counts as one cell, so a function over
   it is stored as a formula that may spill (`src/expressions/parser/static_analysis.rs`). Stands on
   its own. Test: `a_range_with_one_moving_end_spills` in `src/test/test_typed_formula_kind.rs`.
+- The export leaves out the `@` of a plain formula by the rule the import adds it with, one function
+  for both, so `N(A1:A3*1)` is not saved with a `_xlfn.SINGLE`; a function with more arguments than
+  its signature no longer panics (`intersects_argument` in
+  `src/expressions/parser/static_analysis.rs`). Needs the intersection patch above. Test:
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- A plain cell whose formula gives an array holds its first element, as in Excel, instead of `#VALUE!`
+  and a debug assertion (`src/model.rs`). Stands on its own. Test:
+  `a_plain_formula_of_a_file_shows_the_first_element_of_an_array` in
+  `crates/engine/tests/array_arguments.rs`.
+- A sign over a range, and IFS and SWITCH with a range to give, are analysed as arrays, so a typed
+  function of them spills (`src/expressions/parser/static_analysis.rs`). Stands on its own. Tests:
+  `src/test/test_typed_formula_kind.rs` and `src/test/test_one_value_functions_over_arrays.rs`.
+- A plus before a range is kept as `OpUnary::Plus` and makes an array of it, as in Excel, where
+  `ISODD(A1:A3)` is `#VALUE!` and `ISODD(+A1:A3)` answers for every cell; before a single value it is
+  still dropped (`src/expressions/parser/mod.rs`, `src/model.rs` and `src/functions/information`).
+  Needs the array argument patch above. Tests: `a_plus_over_a_range_is_written_back` in
+  `src/expressions/parser/tests/test_double_minus.rs` and
+  `src/test/test_one_value_functions_over_arrays.rs`.
 
 Zenkai-only, not for upstream:
 
