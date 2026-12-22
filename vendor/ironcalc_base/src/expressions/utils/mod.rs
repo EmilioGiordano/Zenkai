@@ -257,17 +257,22 @@ pub fn is_valid_identifier(name: &str) -> bool {
     is_valid_a1_identifier(name)
 }
 
+// Without quotes the lexer reads letters, digits, `_` and `.` after a letter or `_`, so any
+// other name needs them. The `[1]` of a sheet in another workbook does not count.
 fn name_needs_quoting(name: &str) -> bool {
-    let chars = name.chars();
-    // it contains any of these characters: ()'$,;-+{} or space
-    for (i, char) in chars.enumerate() {
-        if [' ', '(', ')', '\'', '$', ',', ';', '-', '+', '{', '}'].contains(&char) {
-            return true;
-        }
-        // if it starts with a number
-        if i == 0 && char.is_ascii_digit() {
-            return true;
-        }
+    let sheet = match name.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((_, sheet)) => sheet,
+        None => name,
+    };
+    let starts_as_word = sheet
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_alphabetic() || c == '_');
+    let is_word = sheet
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'));
+    if !starts_as_word || !is_word {
+        return true;
     }
     if parse_reference_a1(name).is_some() {
         // cell reference in A1 notation, e.g. B1048576 is quoted, B1048577 is not
@@ -306,6 +311,13 @@ mod tests {
         assert_eq!(quote_name("Data,2024"), "'Data,2024'");
         assert_eq!(quote_name("Data;2024"), "'Data;2024'");
         assert_eq!(quote_name("Data{2024}"), "'Data{2024}'");
+        for sign in "&%#@=<>|~^!\"`€".chars() {
+            let name = format!("R{sign}D");
+            assert_eq!(quote_name(&name), format!("'{name}'"));
+        }
+        assert_eq!(quote_name("_Año.2024"), "_Año.2024");
+        assert_eq!(quote_name("[1]Sheet1"), "[1]Sheet1");
+        assert_eq!(quote_name("[1]R&D"), "'[1]R&D'");
 
         assert_eq!(quote_name("2024"), "'2024'");
         assert_eq!(quote_name("1Data"), "'1Data'");
