@@ -28,6 +28,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+### Find and replace
+
+- Replace All reads only the cells it searches, on several threads, and writes and recalculates them together, so it no longer takes many seconds on a sheet with a million rows. Find and Find All in formulas are faster too.
+  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
+- Find and Replace read a cell as Excel does: a date as the short date in the interface language with its time after it, a percentage as `10%`, and text behind an apostrophe without the apostrophe. Replacing part of a date keeps the date, its time and its format instead of swapping day and month or leaving text.
+  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
+- Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format, and an array formula of one cell stays an array formula.
+  ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
 
 ### Window and appearance
 

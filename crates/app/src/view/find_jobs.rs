@@ -49,6 +49,7 @@ impl Workspace {
             look_in: bar.options.look_in_for(bar.mode),
             order: bar.options.order,
             scope,
+            language: zenkai_i18n::active().language(),
         })
     }
 

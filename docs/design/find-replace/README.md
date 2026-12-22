@@ -146,7 +146,7 @@ Taken in this design (record in `DECISIONS.md`):
 - **Busy:** under 300 ms nothing shows; after that the controls lock, a spinner (static text under reduce motion) and `Searching…` or `Replacing…` appear in the message row, and `Cancel` replaces `Close` and takes focus. The bar is the only busy indicator for Find. A cancelled Replace All writes nothing and adds no undo step.
 - **Enter in `Replace with:`** runs Find Next, not Replace All (a change from today, safer and Excel's).
 - **Close button** replaces today's `✕`; the bar is taller by the Find label row, buttons and message row.
-- **Hidden and filtered rows:** `Look in: Values` skips hidden or filtered rows, `Formulas` does not; believed to match Excel, not verified.
+- **Hidden and filtered rows:** rows a filter hides are never searched or replaced. Rows hidden by hand are, except that `Look in: Values` skips them. Checked in Excel 16.
 - **Formula column** is filled only for cells that hold a formula. Believed Excel's behaviour, not verified.
 - **No Comments or Notes in Look in** (Zenkai v0.1 has none).
 

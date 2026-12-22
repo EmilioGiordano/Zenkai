@@ -1,17 +1,23 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId};
 
-use super::{Direction, Found, LookIn, MAX_MATCHES, Matches, Search, SearchOrder};
+use super::text::{CellText, TextReader};
+use super::{Found, LookIn, MAX_MATCHES, Matches, Scope, Search, SearchOrder};
+use crate::auto_filter::worksheet;
+use crate::error::EngineError;
+use crate::model::{for_each_within, position};
+use crate::range_set::RangeSet;
+use crate::row_split::over_listed_rows;
+use crate::workbook::{Engine, Workbook, row_i32};
 
 const CHECK_EVERY: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cancelled;
 
-pub(super) fn checkpoint(index: usize, cancel: &AtomicBool) -> Result<(), Cancelled> {
+pub fn checkpoint(index: usize, cancel: &AtomicBool) -> Result<(), Cancelled> {
     if index.is_multiple_of(CHECK_EVERY) && cancel.load(Ordering::Relaxed) {
         Err(Cancelled)
     } else {
@@ -19,7 +25,7 @@ pub(super) fn checkpoint(index: usize, cancel: &AtomicBool) -> Result<(), Cancel
     }
 }
 
-// Rows the user hid or a filter hides: a Values search skips them, a Formulas search does not.
+// Rows the user hid or a filter hides: a Values search skips them all.
 fn hidden_rows(workbook: &Workbook, sheet: SheetId) -> HashSet<RowIdx> {
     workbook
         .sizes(sheet)
@@ -30,40 +36,114 @@ fn hidden_rows(workbook: &Workbook, sheet: SheetId) -> HashSet<RowIdx> {
         .collect()
 }
 
-// Every cell of the sheet holding something, by row, with the text `look_in` compares. The
-// cost follows the filled cells, never the area up to the sheet's end.
-pub(super) fn each_cell(
+fn whole_sheet() -> Range {
+    Range::new(CellPos::default(), CellPos::new(RowIdx::LAST, ColIdx::LAST))
+}
+
+// The rows of `area` that have cells and that no filter hides. Excel's Find and Replace leave
+// a filtered-out row alone and read one hidden by hand; both are deliberate.
+fn rows_within(workbook: &Workbook, sheet: SheetId, area: Range) -> Result<Vec<i32>, EngineError> {
+    let ws = worksheet(workbook.model.get_model(), sheet)?;
+    let filtered = workbook.skipped_rows(sheet, area)?;
+    let (first, last) = (row_i32(area.start.row), row_i32(area.end.row));
+    let read = |row: &i32| {
+        filtered.is_empty() || u32::try_from(*row - 1).is_ok_and(|row| !filtered.contains(&row))
+    };
+    let store = &ws.sheet_data;
+    // Whichever is shorter, the rows of the area or those of the sheet.
+    Ok(
+        if usize::try_from(area.rows()).is_ok_and(|rows| rows < store.row_count()) {
+            (first..=last)
+                .filter(|row| store.has_row(*row))
+                .filter(read)
+                .collect()
+        } else {
+            store
+                .rows()
+                .filter(|row| (first..=last).contains(row))
+                .filter(read)
+                .collect()
+        },
+    )
+}
+
+// What `pick` takes from the cells of `sheet` in the scope, by row. The cost follows the filled
+// rows of the scope, never the area up to the sheet's end; a cell outside it is not read.
+pub(super) fn pick_cells<T: Send>(
     workbook: &Workbook,
     sheet: SheetId,
-    look_in: LookIn,
+    scope: &Scope,
+    language: Language,
     cancel: &AtomicBool,
-    mut visit: impl FnMut(CellPos, &str),
-) -> Result<(), Cancelled> {
-    match look_in {
-        LookIn::Formulas => {
-            for (index, pos) in workbook.filled_cells(sheet).into_iter().enumerate() {
-                checkpoint(index, cancel)?;
-                visit(pos, &workbook.input(sheet, pos));
-            }
+    pick: impl Fn(&CellText<'_>) -> Option<T> + Sync,
+) -> Result<Vec<(CellPos, T)>, Cancelled> {
+    let areas = match scope {
+        Scope::Selection(_, areas) => RangeSet::of(areas.iter().copied()),
+        Scope::Sheets(_) => RangeSet::of([whole_sheet()]),
+    };
+    let Some(hull) = areas.hull() else {
+        return Ok(Vec::new());
+    };
+    let rows = rows_within(workbook, sheet, hull);
+    let (Ok(rows), Ok(ws)) = (rows, worksheet(workbook.model.get_model(), sheet)) else {
+        tracing::debug!(
+            sheet = sheet.0,
+            "a sheet that is gone has nothing to search"
+        );
+        return Ok(Vec::new());
+    };
+    let one_area = areas.len() == 1;
+    let reader = TextReader::new(workbook, sheet, language);
+    let shares = over_listed_rows(&rows, |rows| {
+        let mut picked = Vec::new();
+        for (index, &row) in rows.iter().enumerate() {
+            checkpoint(index, cancel)?;
+            let at = position(row, 1).row;
+            let in_row = Range::new(
+                CellPos::new(at, hull.start.col),
+                CellPos::new(at, hull.end.col),
+            );
+            for_each_within(&ws.sheet_data, in_row, |row, col, cell| {
+                let pos = position(row, col);
+                if (one_area || areas.contains(pos))
+                    && let Some(taken) = reader.read(row, col, cell).as_ref().and_then(&pick)
+                {
+                    picked.push((pos, taken));
+                }
+            });
         }
-        LookIn::Values => {
-            let shown = match workbook.shown_cells(sheet) {
-                Ok(shown) => shown,
-                Err(error) => {
-                    tracing::debug!(%error, "a sheet that is gone has nothing to search");
-                    return Ok(());
-                }
-            };
-            let hidden = hidden_rows(workbook, sheet);
-            for (index, (pos, text)) in shown.cells.iter().enumerate() {
-                checkpoint(index, cancel)?;
-                if !hidden.contains(&pos.row) {
-                    visit(*pos, text);
-                }
-            }
+        Ok(picked)
+    });
+    let mut picked = Vec::new();
+    for share in shares {
+        picked.extend(share?);
+    }
+    picked.sort_unstable_by_key(|(pos, _)| (pos.row, pos.col));
+    Ok(picked)
+}
+
+fn shown_matches(
+    workbook: &Workbook,
+    sheet: SheetId,
+    search: &Search,
+    cancel: &AtomicBool,
+) -> Result<Vec<CellPos>, Cancelled> {
+    let shown = match workbook.shown_cells(sheet) {
+        Ok(shown) => shown,
+        Err(error) => {
+            tracing::debug!(%error, "a sheet that is gone has nothing to search");
+            return Ok(Vec::new());
+        }
+    };
+    let hidden = hidden_rows(workbook, sheet);
+    let mut found = Vec::new();
+    for (index, (pos, text)) in shown.cells.iter().enumerate() {
+        checkpoint(index, cancel)?;
+        if !hidden.contains(&pos.row) && search.scope.covers(*pos) && search.matcher.finds(text) {
+            found.push(*pos);
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 // The matches in the order Find Next visits them: sheet by sheet in tab order, then by rows or
@@ -75,12 +155,20 @@ pub fn search(
 ) -> Result<Matches, Cancelled> {
     let mut found = Vec::new();
     for &sheet in search.scope.sheets() {
-        let mut on_sheet = Vec::new();
-        each_cell(workbook, sheet, search.look_in, cancel, |pos, text| {
-            if search.scope.covers(pos) && search.matcher.finds(text) {
-                on_sheet.push(pos);
-            }
-        })?;
+        let mut on_sheet = match search.look_in {
+            LookIn::Formulas => pick_cells(
+                workbook,
+                sheet,
+                &search.scope,
+                search.language,
+                cancel,
+                |cell| search.matcher.finds(&cell.text).then_some(()),
+            )?
+            .into_iter()
+            .map(|(pos, ())| pos)
+            .collect(),
+            LookIn::Values => shown_matches(workbook, sheet, search, cancel)?,
+        };
         if search.order == SearchOrder::ByColumns {
             on_sheet.sort_unstable_by_key(|pos| SearchOrder::ByColumns.key(*pos));
         }
@@ -94,52 +182,17 @@ pub fn search(
     Ok(Matches { found, more })
 }
 
-// The index of the first match after `from` (or before it, going back), wrapping around.
-// `matches` must be in the order `search` gives, with `sheets` the scope's tab order.
-pub fn next_index(
-    matches: &[Found],
-    sheets: &[SheetId],
-    order: SearchOrder,
-    from: Found,
-    direction: Direction,
-) -> Option<usize> {
-    let last = matches.len().checked_sub(1)?;
-    let key = |found: &Found| {
-        (
-            sheets.iter().position(|sheet| *sheet == found.sheet),
-            order.key(found.pos),
-        )
-    };
-    let from_key = key(&from);
-    if from_key.0.is_none() {
-        return Some(match direction {
-            Direction::Next => 0,
-            Direction::Previous => last,
-        });
-    }
-    Some(match direction {
-        Direction::Next => {
-            let after = matches.partition_point(|found| key(found) <= from_key);
-            if after > last { 0 } else { after }
-        }
-        Direction::Previous => {
-            let before = matches.partition_point(|found| key(found) < from_key);
-            before.checked_sub(1).unwrap_or(last)
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
 
-    use zenkai_engine::{Engine, Workbook};
-    use zenkai_types::{CellPos, Range, SheetId};
+    use zenkai_types::{CellPos, Language, Range, SheetId};
 
-    use super::{Cancelled, next_index, search};
+    use super::{Cancelled, search};
     use crate::find::{
-        Case, Direction, Extent, Found, LookIn, MAX_MATCHES, Matcher, Scope, Search, SearchOrder,
+        Case, Extent, Found, LookIn, MAX_MATCHES, Matcher, Scope, Search, SearchOrder,
     };
+    use crate::workbook::{Engine, Workbook};
 
     const SHEET: SheetId = SheetId(0);
 
@@ -159,6 +212,7 @@ mod tests {
             look_in,
             order,
             scope: Scope::Sheets(vec![SHEET]),
+            language: Language::English,
         };
         search(book, &search_for, &AtomicBool::new(false))
             .unwrap()
@@ -212,6 +266,7 @@ mod tests {
             matcher: Matcher::new("north", Case::Ignore, Extent::Part).unwrap(),
             look_in: LookIn::Formulas,
             order: SearchOrder::ByRows,
+            language: Language::English,
             scope: Scope::Selection(SHEET, vec![Range::parse_a1("B1:B2").unwrap()]),
         };
         let found: Vec<String> = search(&book, &search_for, &AtomicBool::new(false))
@@ -233,6 +288,7 @@ mod tests {
             matcher: Matcher::new("north", Case::Ignore, Extent::Part).unwrap(),
             look_in: LookIn::Formulas,
             order: SearchOrder::ByRows,
+            language: Language::English,
             scope: Scope::Sheets(vec![second, SHEET]),
         };
         let found = search(&book, &search_for, &AtomicBool::new(false))
@@ -260,6 +316,7 @@ mod tests {
             matcher: Matcher::new("north", Case::Ignore, Extent::Part).unwrap(),
             look_in: LookIn::Formulas,
             order: SearchOrder::ByRows,
+            language: Language::English,
             scope: Scope::Sheets(vec![SHEET]),
         };
         assert_eq!(
@@ -269,34 +326,12 @@ mod tests {
     }
 
     #[test]
-    fn the_next_match_crosses_sheets_and_wraps() {
-        let (one, two) = (SheetId(1), SheetId(0));
-        let at = |sheet, a1: &str| Found {
-            sheet,
-            pos: CellPos::parse_a1(a1).unwrap(),
-        };
-        let matches = [at(one, "B2"), at(two, "A1"), at(two, "C9")];
-        let sheets = [one, two];
-        let rows = SearchOrder::ByRows;
-        let next = |from, direction| next_index(&matches, &sheets, rows, from, direction);
-        assert_eq!(next(at(one, "A1"), Direction::Next), Some(0));
-        assert_eq!(next(at(one, "B2"), Direction::Next), Some(1));
-        assert_eq!(next(at(two, "C9"), Direction::Next), Some(0));
-        assert_eq!(next(at(two, "A1"), Direction::Previous), Some(0));
-        assert_eq!(next(at(one, "A1"), Direction::Previous), Some(2));
-        assert_eq!(next(at(SheetId(7), "A1"), Direction::Next), Some(0));
-        assert_eq!(
-            next_index(&[], &sheets, rows, at(one, "A1"), Direction::Next),
-            None
-        );
-    }
-
-    #[test]
     fn exactly_the_cap_is_not_more_and_one_past_it_is() {
         let search_for = Search {
             matcher: Matcher::new("a", Case::Ignore, Extent::Part).unwrap(),
             look_in: LookIn::Formulas,
             order: SearchOrder::ByRows,
+            language: Language::English,
             scope: Scope::Sheets(vec![SHEET]),
         };
         let mut book = Workbook::new_empty().unwrap();

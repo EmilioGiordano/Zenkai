@@ -1,15 +1,35 @@
 #![deny(missing_docs)]
 
+use std::collections::HashMap;
+
 use crate::{
     cf_types::ConditionalFormatting,
     constants::COLUMN_WIDTH_FACTOR,
     expressions::types::Area,
+    model::KnownFormulas,
     types::{Cell, Style},
     UserModel,
 };
 
 use crate::user_model::common::selected_sheet_after_move;
 use crate::user_model::history::{Diff, DiffList, RowChange};
+
+// A shorter list looks its formulas up one by one: the index reads every formula of the sheet.
+const DIFFS_WORTH_AN_INDEX: usize = 16;
+
+// Whether redoing `diff` leaves the shared formulas of every sheet where they are, except for
+// those it stores through the index redo keeps.
+fn keeps_shared_formulas(diff: &Diff) -> bool {
+    matches!(
+        diff,
+        Diff::SetCellValue { .. }
+            | Diff::SetArrayValue { .. }
+            | Diff::RangeClearContents { .. }
+            | Diff::SetCellStyle { .. }
+            | Diff::FillStyle { .. }
+            | Diff::SetRowEntries { .. }
+    )
+}
 
 impl<'a> UserModel<'a> {
     pub(super) fn apply_undo_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
@@ -797,7 +817,14 @@ impl<'a> UserModel<'a> {
     pub(super) fn apply_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
         self.pending_recalculation.add(diff_list);
         let mut needs_evaluation = false;
+        let mut known: Option<HashMap<u32, KnownFormulas>> =
+            (diff_list.len() > DIFFS_WORTH_AN_INDEX).then(HashMap::new);
         for diff in diff_list {
+            if !keeps_shared_formulas(diff) {
+                if let Some(known) = &mut known {
+                    known.clear();
+                }
+            }
             match diff {
                 Diff::SetCellValue {
                     sheet,
@@ -807,8 +834,13 @@ impl<'a> UserModel<'a> {
                     old_value: _,
                 } => {
                     needs_evaluation = true;
-                    self.model
-                        .set_user_input(*sheet, *row, *column, new_value.to_string())?;
+                    self.model.set_user_input_knowing(
+                        *sheet,
+                        *row,
+                        *column,
+                        new_value.to_string(),
+                        known.as_mut().map(|known| known.entry(*sheet).or_default()),
+                    )?;
                 }
                 Diff::SetCell {
                     sheet,
@@ -936,8 +968,16 @@ impl<'a> UserModel<'a> {
                     old_values: _,
                 } => {
                     needs_evaluation = true;
-                    self.model.set_user_array_formula(
-                        *sheet, *row, *column, *width, *height, new_value,
+                    self.model.set_user_array_formula_knowing(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        new_value,
+                        known.as_mut().map(|known| known.entry(*sheet).or_default()),
                     )?;
                 }
                 Diff::SetColumnWidth {

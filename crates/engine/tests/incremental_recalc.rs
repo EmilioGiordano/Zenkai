@@ -27,6 +27,8 @@ const RULE_KINDS: u8 = 18;
 #[derive(Clone, Debug)]
 enum Op {
     Set(u32, i32, i32, String),
+    // Inputs over scattered cells of a sheet as one step, as Replace All writes them.
+    SetScattered(u32, Vec<(i32, i32, String)>),
     Paste(u32, i32, i32, Vec<Vec<String>>),
     Clear(u32, i32, i32, i32, i32),
     CopyPaste {
@@ -254,6 +256,11 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         10 => (0..SHEETS, row.clone(), column.clone(), input())
             .prop_map(|(s, r, c, v)| Op::Set(s, r, c, v)),
+        3 => (
+            0..SHEETS,
+            prop::collection::vec((row.clone(), column.clone(), input()), 1..8)
+        )
+            .prop_map(|(s, inputs)| Op::SetScattered(s, inputs)),
         // Beside the grid, so the totals do not read their own cell.
         4 => (0..SHEETS, row.clone(), criteria_total())
             .prop_map(|(s, r, v)| Op::Set(s, r, COLUMNS + 1, v)),
@@ -629,6 +636,7 @@ fn unfilter(model: &mut UserModel, sheet: u32) -> Result<(), String> {
 fn apply(model: &mut UserModel, op: &Op) -> bool {
     let result = match op {
         Op::Set(sheet, row, column, value) => model.set_user_input(*sheet, *row, *column, value),
+        Op::SetScattered(sheet, inputs) => model.set_user_inputs(*sheet, inputs).map(|_| ()),
         Op::Paste(sheet, row, column, rows) => paste(model, *sheet, *row, *column, rows),
         Op::GroupedPastes(pastes) => grouped_pastes(model, pastes),
         Op::Clear(sheet, row, column, height, width) => model.range_clear_contents(&Area {

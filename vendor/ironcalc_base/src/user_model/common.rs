@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
-    constants::{
-        LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MAX_ROW_HEIGHT, MIN_FONT_SIZE, ROW_HEIGHT_FACTOR,
-    },
+    constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
     expressions::{
         parser::{
             structured_reference::{names_table, TableMoves},
@@ -34,6 +32,7 @@ use crate::user_model::history::{
 
 use super::border_utils::is_max_border;
 use super::recalculation::PendingRecalculation;
+use super::set_inputs::entered_height;
 
 #[derive(Serialize, Deserialize)]
 pub enum CellArrayStructure {
@@ -866,14 +865,8 @@ impl<'a> UserModel<'a> {
         });
         let style = self.model.get_style_for_cell(sheet, row, column)?;
 
-        let line_count = value.split('\n').count() as f64;
         let row_height = self.model.get_row_height(sheet, row)?;
-        // This is in sync with the front-end auto fit row
-        let font_size = style.font.sz;
-        let line_height = font_size * 1.5;
-        // `get_row_height` reports points times the factor, so the cap is in those units.
-        let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
-            .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
+        let cell_height = entered_height(value, style.font.sz);
         if cell_height > row_height {
             // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
             let changes = self

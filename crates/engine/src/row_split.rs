@@ -58,6 +58,41 @@ pub(crate) fn over_rows<T: Send, U>(
     })
 }
 
+// Runs `share` over consecutive shares of `rows` and returns their results in share order. For
+// work that may turn formulas into text: they are trees walked recursively, so the other
+// threads get the engine's stack; the calling thread runs the first share, and any share no
+// thread could be started for.
+pub(crate) fn over_listed_rows<T: Send>(
+    rows: &[i32],
+    share: impl Fn(&[i32]) -> T + Sync,
+) -> Vec<T> {
+    let per_thread = rows.len().div_ceil(threads()).max(MIN_ROWS_PER_THREAD);
+    let share = &share;
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = rows
+            .chunks(per_thread)
+            .skip(1)
+            .map(|rows| {
+                std::thread::Builder::new()
+                    .stack_size(ENGINE_STACK_BYTES)
+                    .spawn_scoped(scope, move || share(rows))
+                    .map_err(|_| rows)
+            })
+            .collect();
+        let mut results = Vec::with_capacity(workers.len() + 1);
+        results.extend(rows.chunks(per_thread).next().map(share));
+        for worker in workers {
+            results.push(match worker {
+                Ok(worker) => worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(rows) => share(rows),
+            });
+        }
+        results
+    })
+}
+
 // A formula costs about a microsecond to hash or copy, a share about 4 ms.
 pub(crate) const MIN_FORMULAS_PER_THREAD: usize = 4 * 1024;
 
@@ -109,7 +144,9 @@ mod tests {
     use ironcalc::base::Model;
     use ironcalc::base::cell_store::CellStore;
 
-    use super::{MIN_FORMULAS_PER_THREAD, MIN_ROWS_PER_THREAD, over_formulas, over_rows};
+    use super::{
+        MIN_FORMULAS_PER_THREAD, MIN_ROWS_PER_THREAD, over_formulas, over_listed_rows, over_rows,
+    };
 
     #[test]
     fn every_row_is_in_exactly_one_share() {
@@ -132,6 +169,16 @@ mod tests {
         assert_eq!(also, "meanwhile");
         let (none, _) = over_rows(&CellStore::new(), |_, rows| rows.len(), || Ok(())).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn every_listed_row_is_in_one_share_in_order() {
+        let count = i32::try_from(MIN_ROWS_PER_THREAD * 3 + 5).unwrap();
+        let rows: Vec<i32> = (1..=count).collect();
+        let shares = over_listed_rows(&rows, <[i32]>::to_vec);
+        assert!(shares.len() > 1);
+        assert_eq!(shares.concat(), rows);
+        assert!(over_listed_rows(&[], <[i32]>::len).is_empty());
     }
 
     #[test]
