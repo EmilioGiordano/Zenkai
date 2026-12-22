@@ -28,9 +28,6 @@ pub enum Message {
         cells: usize,
         skipped: usize,
     },
-    TooMany {
-        count: usize,
-    },
     SearchCancelled,
     ReplaceCancelled,
     ReplaceFailed,
@@ -57,14 +54,6 @@ impl Message {
                     "{} {}",
                     t!("find.replaced", count = cells),
                     t!("find.skipped", count = skipped)
-                ),
-            ),
-            Message::TooMany { count } => (
-                Tone::Warning,
-                t!(
-                    "find.too_many",
-                    count = count,
-                    limit = zenkai_i18n::number(super::MAX_REPLACE_CELLS as u64)
                 ),
             ),
             Message::SearchCancelled => (Tone::Info, t!("find.search_cancelled").into()),
@@ -328,15 +317,6 @@ mod tests {
         );
         assert_eq!(expanded.1, "We couldn't find what you were looking for.");
         assert_eq!(Message::None.text(OptionsRow::Collapsed), None);
-    }
-
-    #[test]
-    fn too_many_groups_the_count_like_the_limit() {
-        let (_, text) = Message::TooMany { count: 123_456 }
-            .text(OptionsRow::Collapsed)
-            .unwrap();
-        assert!(text.starts_with("123,456 "), "{text}");
-        assert!(text.contains("100,000"), "{text}");
     }
 
     #[test]

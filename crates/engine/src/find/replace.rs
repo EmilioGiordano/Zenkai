@@ -17,9 +17,6 @@ use crate::typed_entry::{CellWrite, typed_write};
 use crate::workbook::{Engine, Workbook, check_input, col_i32, rejected, row_i32};
 use crate::yearless_date::YearlessDates;
 
-// Replace All refuses more cells than this whole rather than cutting the replace short.
-pub const MAX_REPLACE_CELLS: usize = 100_000;
-
 #[derive(Debug)]
 pub enum Replaced {
     All {
@@ -27,9 +24,6 @@ pub enum Replaced {
         skipped: usize,
     },
     NothingToReplace,
-    TooMany {
-        count: usize,
-    },
     Cancelled,
     // The engine refused the edit and reported it through the edit batch.
     Failed(Leftover),
@@ -123,7 +117,7 @@ struct Plan {
     skipped: usize,
 }
 
-// Every cell of the scope whose text changes; past the limit the cells are only counted.
+// Every cell of the scope whose text changes.
 fn plan(
     workbook: &Workbook,
     matcher: &Matcher,
@@ -150,7 +144,8 @@ fn plan(
                 None
             }
             Outcome::Written(write) => {
-                (count.fetch_add(1, Ordering::Relaxed) < MAX_REPLACE_CELLS).then_some(write)
+                count.fetch_add(1, Ordering::Relaxed);
+                Some(write)
             }
         };
         let writes = scan::pick_cells(workbook, sheet, scope, dates.language, cancel, pick)?;
@@ -276,9 +271,6 @@ fn write_plan(
     if count == 0 {
         return (Replaced::NothingToReplace, Ok(()));
     }
-    if count > MAX_REPLACE_CELLS {
-        return (Replaced::TooMany { count }, Ok(()));
-    }
     let depth = workbook.undo_depth();
     let written = write_all(workbook, sheets, cancelled);
     let stopped = cancelled();
@@ -363,7 +355,7 @@ mod tests {
 
     use zenkai_types::{CellPos, SheetId};
 
-    use super::{MAX_REPLACE_CELLS, Replaced, plan, replace_all, replace_one, write_plan};
+    use super::{Replaced, plan, replace_all, replace_one, write_plan};
     use crate::find::{Case, Extent, Found, LookIn, Matcher, Scope, Search, SearchOrder};
     use crate::workbook::{Engine, Workbook};
     use crate::yearless_date::ENGLISH_2026;
@@ -558,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_all_says_when_nothing_matches_or_too_much_does() {
+    fn replace_all_says_when_nothing_matches() {
         let mut book = book(&["South"]);
         let scope = Scope::Sheets(vec![SHEET]);
         let none = replace_all(
@@ -570,19 +562,6 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(none.0, Replaced::NothingToReplace));
-        let rows = vec![vec!["a".to_string()]; MAX_REPLACE_CELLS + 1];
-        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
-        let depth = book.undo_depth();
-        let many = replace_all(
-            &mut book,
-            &matcher("a"),
-            "b",
-            &scope,
-            ENGLISH_2026,
-            &AtomicBool::new(false),
-        );
-        assert!(matches!(many.0, Replaced::TooMany { count } if count == MAX_REPLACE_CELLS + 1));
-        assert_eq!(book.undo_depth(), depth);
     }
 
     #[test]
