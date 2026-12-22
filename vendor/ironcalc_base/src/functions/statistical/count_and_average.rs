@@ -955,6 +955,7 @@ impl<'a> Model<'a> {
                     };
                 }
             }
+            error @ CalcResult::Error { .. } => return error,
             _ => {
                 return CalcResult::Error {
                     error: Error::NIMPL,
