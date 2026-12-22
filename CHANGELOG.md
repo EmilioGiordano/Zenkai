@@ -58,6 +58,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
 - An array formula that is cut moves whole, with its size, also onto part of itself, with the cells it reads or to another sheet, as in Excel. Before, the paste failed with the cut left half done. Cutting part of an array formula, or pasting over part of one, is refused before anything changes, and redoing a paste over a whole one works.
   ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
+- A paste that repeats a block, skips blanks or comes from cells with hidden rows between them changes nothing when part of it is refused, for example over part of an array formula or over rows a filter hides. Before, what came first stayed pasted.
+  ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
 
 ### Window and appearance
 
