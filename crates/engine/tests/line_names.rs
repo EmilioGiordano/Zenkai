@@ -441,6 +441,16 @@ fn names_follow_a_sheet_whose_name_has_a_sign() {
 }
 
 #[test]
+fn a_name_of_a_deleted_sheet_keeps_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = [("gone", "=#REF!$A$3:$D$20")];
+    let mut book = opened(source(&names, &[]), &dir.path().join("names.xlsx"));
+    let start = refers_to(&book, "gone", None);
+    Edit::InsertRows(1, 1).apply(&mut book, DATA);
+    assert_eq!(refers_to(&book, "gone", None), start);
+}
+
+#[test]
 fn undoing_an_insert_does_not_shrink_a_name_that_reaches_the_last_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("names.xlsx");

@@ -122,7 +122,9 @@ impl NameText {
                     ':' if before == Before::Word => (at + 1, Before::WordAndColon),
                     '#' if rest.starts_with(LOST) => {
                         read.lost = true;
-                        (at + LOST.len(), Before::Other)
+                        // `#REF!$A$1` names cells of a deleted sheet, so none that move.
+                        let after = at + LOST.len();
+                        (after + cells(&text[after..]), Before::Other)
                     }
                     '(' => {
                         read.calls |= text[..at].ends_with(is_in_word);
