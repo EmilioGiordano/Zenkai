@@ -51,6 +51,7 @@ use super::utils::number_to_column;
 use structured_reference::{without_cells, StructuredReference};
 use token::OpCompare;
 
+pub(crate) mod cut_range;
 pub(crate) mod displace;
 mod lambda;
 pub mod move_formula;
