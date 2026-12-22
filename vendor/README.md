@@ -1509,9 +1509,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - The xlsx import and export follow how Excel 2021 reads each argument of a plain formula (`Context`,
   `is_reference_argument` and `spans_of` in `src/expressions/parser/static_analysis.rs`): one cell of
-  each operand in `SUM(A1:A3*B1:B3)` and `ABS(A1:A3*2)`, one cell in the condition of IF and in
-  IFERROR and IFNA even inside SUMPRODUCT, and the whole range IF or CHOOSE picks for SUM. Extends
-  the patch above. Tests, with the answers of Excel: those that use `check_shown_by_excel` in
+  each operand in `SUM(A1:A3*B1:B3)` and `ABS(A1:A3*2)`; one cell to decide in IF, IFS, SWITCH,
+  CHOOSE, IFERROR and IFNA even inside SUMPRODUCT, and the whole range they give; one lookup value in
+  VLOOKUP and one criterion in SUMIF; one cell in `SUMPRODUCT(MIN(ABS(A1:A3)))` though
+  `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
+  Tests, with the answers of Excel: those that use `check_shown_by_excel` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 
 Zenkai-only, not for upstream:
