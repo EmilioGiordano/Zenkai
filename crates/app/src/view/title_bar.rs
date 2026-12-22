@@ -383,11 +383,11 @@ impl Workspace {
                         .shadow(calm.flush_focus());
                 }
                 field
-                    .border_color(calm.title_field_border)
+                    .border_color(calm.hairline)
                     .text_color(calm.title_field_text)
                     .hover(|style| {
                         let style = style
-                            .border_color(calm.title_field_hover)
+                            .border_color(calm.hairline_strong)
                             .text_color(calm.ink);
                         if calm.high_contrast {
                             style.bg(calm.row_wash)

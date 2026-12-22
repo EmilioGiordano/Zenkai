@@ -61,9 +61,10 @@ theme picker. The mockups are static HTML, with windows drawn at real size.
 - Picker: top at 38 px, right edge on the theme button (8 px from the window edge below 720).
   Rows are 30 px, the system row 44. All 16 rows fit in a window about 680 px high; a shorter
   one scrolls the list.
-- Colours: calm-style tokens, plus the sheet background as the field fill. The field border
-  must also be checked against `title_bar`, which `control_border` is not today.
-- Contrast computed from the theme values, lowest of the 15: field border 3.06:1, field label
+- Colours: calm-style tokens, plus the sheet background as the field fill. The field has a faint
+  line, `hairline`, and `hairline_strong` on hover (fainter than the boards, chosen by the
+  maintainer): its icon and label name it, so the line does not need 3:1.
+- Contrast computed from the theme values, lowest of the 15: field label
   4.73:1, focus ring 5.37:1 (Ayu Light, limited by its own ink), picker text 4.5:1 or more.
   The system row's detail uses the ink colour when highlighted, because muted text falls to
   4.41:1 there in Catppuccin Latte.
