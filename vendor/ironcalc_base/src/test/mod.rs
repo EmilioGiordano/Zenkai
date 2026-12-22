@@ -155,6 +155,7 @@ mod test_rounding_excel;
 mod test_rows_columns;
 mod test_set_functions_error_handling;
 mod test_sheet_names;
+mod test_small_numbers;
 mod test_spill_functions;
 mod test_structured_references;
 mod test_today;
