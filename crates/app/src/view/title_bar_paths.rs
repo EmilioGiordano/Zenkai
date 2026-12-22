@@ -42,28 +42,23 @@ fn the_field_gives_up_its_shortcut_under_1000_and_its_label_under_720() {
 }
 
 #[test]
-fn the_palette_narrows_with_the_window_and_hangs_under_the_bar_when_the_field_is_an_icon() {
-    let place = |width| PalettePlace::in_window(size(width, 800.0));
-    let top_and_width = |width| (place(width).top, place(width).width);
-    assert_eq!(top_and_width(1280.0), (3.0, 560.0));
-    assert_eq!(top_and_width(800.0), (3.0, 560.0));
-    assert_eq!(top_and_width(720.0), (3.0, 500.0));
-    assert_eq!(top_and_width(640.0), (38.0, 560.0));
-    assert_eq!(top_and_width(420.0), (38.0, 404.0));
+fn the_palette_narrows_only_when_the_window_has_no_room_for_it() {
+    let width = |window| PalettePlace::in_window(size(window, 800.0)).width;
+    assert_eq!(width(1280.0), 560.0);
+    assert_eq!(width(576.0), 560.0);
+    assert_eq!(width(420.0), 404.0);
 }
 
 #[test]
 fn the_list_of_the_palette_stays_inside_a_short_window() {
     let list = |height| PalettePlace::in_window(size(1280.0, height)).list_height;
     assert_eq!(list(800.0), 420.0);
-    assert_eq!(list(300.0), 300.0 - 3.0 - 38.0 - 8.0);
+    assert_eq!(list(300.0), 300.0 - 72.0 - 38.0 - 8.0);
     assert_eq!(list(60.0), 96.0);
 }
 
 #[gpui_kit::test]
-fn a_click_on_the_field_opens_the_palette_over_it_and_escape_returns_to_the_sheet(
-    cx: &mut TestAppContext,
-) {
+fn a_click_on_the_field_opens_the_palette_where_the_file_search_opens(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     let field = drawn(&mut app, "command-field");
     assert_eq!(field.size, size(px(360.0), px(25.0)));
@@ -72,16 +67,20 @@ fn a_click_on_the_field_opens_the_palette_over_it_and_escape_returns_to_the_shee
     app.click_center("command-field");
     assert!(palette_is_open(&mut app));
     let palette = drawn(&mut app, "command-overlay");
-    assert_eq!(palette.origin, point(px(360.0), px(3.0)));
+    assert_eq!(palette.origin, point(px(360.0), px(72.0)));
     assert_eq!(palette.size.width, px(560.0));
 
     app.press("escape");
     assert!(!palette_is_open(&mut app));
     assert_eq!(pane(&mut app), Some(Pane::Grid));
+
+    app.dispatch(actions::SearchFiles);
+    let files = drawn(&mut app, "command-overlay");
+    assert_eq!(files.origin, palette.origin);
 }
 
 #[gpui_kit::test]
-fn the_open_palette_takes_the_clicks_on_the_title_bar_under_it(cx: &mut TestAppContext) {
+fn a_click_in_the_palette_keeps_it_and_one_on_the_title_bar_closes_it(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     app.dispatch(actions::TogglePalette);
     let palette = drawn(&mut app, "command-overlay");

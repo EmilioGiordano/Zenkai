@@ -1115,7 +1115,7 @@ impl Workspace {
             OverlayPlace {
                 label: t!("palette.placeholder"),
                 align: OverlayAlign::Center,
-                top: place.top,
+                top: title_bar::PALETTE_TOP,
                 width: place.width,
                 list_height: place.list_height,
                 scrim: Some(Calm::of(cx).scrim()),
@@ -5494,9 +5494,9 @@ impl OverlayPlace {
     fn floating(label: &'static str) -> OverlayPlace {
         OverlayPlace {
             label,
-            top: 72.0,
-            width: 560.0,
-            list_height: 420.0,
+            top: title_bar::PALETTE_TOP,
+            width: title_bar::PALETTE_WIDTH,
+            list_height: title_bar::PALETTE_LIST_HEIGHT,
             align: OverlayAlign::Center,
             scrim: None,
         }

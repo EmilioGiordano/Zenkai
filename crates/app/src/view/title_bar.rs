@@ -37,8 +37,10 @@ const LEFT_PADDING: Pixels = px(12.0);
 // What gpui-component draws around the app when it also draws the window's frame.
 const FRAME_BORDER: Pixels = px(1.0);
 
-const PALETTE_WIDTH: f32 = 560.0;
-const PALETTE_LIST_HEIGHT: f32 = 420.0;
+// The palette and the file search open at the same place, clear of the field.
+pub(super) const PALETTE_TOP: f32 = 72.0;
+pub(super) const PALETTE_WIDTH: f32 = 560.0;
+pub(super) const PALETTE_LIST_HEIGHT: f32 = 420.0;
 const PALETTE_MIN_LIST_HEIGHT: f32 = 96.0;
 const PALETTE_SEARCH_HEIGHT: f32 = 38.0;
 pub(super) const WINDOW_MARGIN: f32 = 8.0;
@@ -100,26 +102,17 @@ impl CommandField {
     }
 }
 
-// Where the palette opens: over the field it grows out of, or under the bar when the field is
-// only an icon.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PalettePlace {
-    pub top: f32,
     pub width: f32,
     pub list_height: f32,
 }
 
 impl PalettePlace {
     pub(super) fn in_window(window: Size<f32>) -> PalettePlace {
-        let (top, room) = match CommandField::for_width(window.width) {
-            CommandField::WithShortcut => (3.0, PALETTE_WIDTH),
-            CommandField::LabelOnly => (3.0, window.width - 220.0),
-            CommandField::Icon => (38.0, window.width - 2.0 * WINDOW_MARGIN),
-        };
-        let below = window.height - top - PALETTE_SEARCH_HEIGHT - WINDOW_MARGIN;
+        let below = window.height - PALETTE_TOP - PALETTE_SEARCH_HEIGHT - WINDOW_MARGIN;
         PalettePlace {
-            top,
-            width: room.min(PALETTE_WIDTH),
+            width: PALETTE_WIDTH.min(window.width - 2.0 * WINDOW_MARGIN),
             list_height: below.clamp(PALETTE_MIN_LIST_HEIGHT, PALETTE_LIST_HEIGHT),
         }
     }
