@@ -660,3 +660,14 @@ fn a_table_lookup_looks_for_one_value_inside_an_array_argument() {
         "SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))",
     )]);
 }
+
+#[test]
+fn the_holidays_of_workday_and_networkdays_are_whole() {
+    check_shown_by_excel(&[
+        ("WORKDAY(46000,5,C1:C3)", "WORKDAY(46000,5,C1:C3)"),
+        (
+            "NETWORKDAYS(46000,46010,C1:C3)",
+            "NETWORKDAYS(46000,46010,C1:C3)",
+        ),
+    ]);
+}
