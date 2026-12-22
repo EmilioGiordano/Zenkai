@@ -55,6 +55,19 @@ fn criterion(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
 }
 
 impl Model<'_> {
+    // OFFSET and INDIRECT give one cell as a range, and an operator over it an array: answered
+    // with an array, it would drop the kept totals of every other formula.
+    fn single_criterion(&mut self, value: CalcResult, cell: CellReferenceIndex) -> CalcResult {
+        match value {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            CalcResult::Array(array) => match array.as_slice() {
+                [row] if row.len() == 1 => criterion(&row[0], cell),
+                _ => CalcResult::Array(array),
+            },
+            value => value,
+        }
+    }
+
     /// Calls `compute` with the criteria of COUNTIFS, SUMIFS and the functions like them: once
     /// when each is a single value, and once per element, giving an array, when any is a range
     /// or an array. `compute` is also told whether to keep its total for the next edit.
@@ -64,6 +77,10 @@ impl Model<'_> {
         cell: CellReferenceIndex,
         mut compute: impl FnMut(&mut Self, &[CalcResult], bool) -> CalcResult,
     ) -> CalcResult {
+        let criteria: Vec<CalcResult> = criteria
+            .into_iter()
+            .map(|value| self.single_criterion(value, cell))
+            .collect();
         let is_single =
             |value: &CalcResult| !matches!(value, CalcResult::Range { .. } | CalcResult::Array(_));
         if criteria.iter().all(is_single) {
