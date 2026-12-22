@@ -79,7 +79,7 @@ fn is_functions_answer_for_every_element() {
 }
 
 #[test]
-fn only_a_cell_without_content_is_blank() {
+fn a_cell_or_an_argument_without_content_is_blank() {
     check(&[
         (
             "ISBLANK(A1:A8)",
@@ -88,7 +88,7 @@ fn only_a_cell_without_content_is_blank() {
         ("ISBLANK(A4)", "TRUE"),
         ("ISBLANK(A5)", "FALSE"),
         ("ISBLANK({\"\",1})", "{FALSE,FALSE}"),
-        ("ISBLANK(IF(TRUE,))", "FALSE"),
+        ("ISBLANK(IF(TRUE,))", "TRUE"),
     ]);
 }
 

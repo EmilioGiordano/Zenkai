@@ -60,9 +60,12 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let value = self.evaluate_node_in_context(&args[0], cell);
-        // A missing argument, as in ISBLANK(IF(TRUE,)), and a LAMBDA are of no kind at all.
-        if matches!(value, CalcResult::EmptyArg | CalcResult::Lambda(_)) {
-            return CalcResult::Boolean(test(None));
+        match value {
+            // Deliberate: for Excel a missing argument, as in ISBLANK(IF(TRUE,)), is blank.
+            CalcResult::EmptyArg => return CalcResult::Boolean(test(Some(&ArrayNode::Empty))),
+            // A LAMBDA is of no kind at all.
+            CalcResult::Lambda(_) => return CalcResult::Boolean(test(None)),
+            _ => {}
         }
         self.lift_values(vec![value], cell, |_, elements| {
             Ok(ArrayNode::Boolean(test(Some(elements[0]))))
