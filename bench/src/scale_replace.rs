@@ -4,8 +4,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, anyhow, bail};
 use zenkai_engine::find::{
-    Case, Extent, LookIn, MAX_REPLACE_CELLS, Matcher, Replaced, Scope, Search, SearchOrder,
-    replace_all, search,
+    Case, Extent, LookIn, Matcher, Replaced, Scope, Search, SearchOrder, replace_all, search,
 };
 use zenkai_engine::{Engine, RecalcMode, Workbook, YearlessDates, open_xlsx};
 use zenkai_types::{CellPos, Language, Range, RowIdx, SheetId, ShownValues};
@@ -92,9 +91,6 @@ pub fn run(path: &Path, within: &str, find: &str, with: &str, args: &[&str]) -> 
     };
     let found = search(&workbook, &asked_for, &never).map_err(|_| anyhow!("cancelled"))?;
     stage.end(&format!("matches={}", found.found.len()));
-    if found.more {
-        bail!("more than {MAX_REPLACE_CELLS} cells match");
-    }
 
     let original = digest(&workbook);
     let stage = recorder.begin("replace");
@@ -108,7 +104,13 @@ pub fn run(path: &Path, within: &str, find: &str, with: &str, args: &[&str]) -> 
     let (cells, skipped) = counts.unwrap_or_default();
     stage.end(&format!("cells={cells} skipped={skipped} recalc={mode:?}"));
     result?;
-    if counts.is_none() || cells + skipped != found.found.len() {
+    let matched = cells + skipped;
+    let agrees = match found.more {
+        // Find stops listing at its own limit, so past it only the lower bound is known.
+        true => matched > found.found.len(),
+        false => matched == found.found.len(),
+    };
+    if counts.is_none() || !agrees {
         bail!(
             "{cells} cells replaced and {skipped} skipped of {} found",
             found.found.len()
