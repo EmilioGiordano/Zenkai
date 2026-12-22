@@ -372,11 +372,15 @@ fn check_shown_by_excel(cases: &[(&str, &str)]) {
         "MODE.MULT(",
         "IFS(",
         "SWITCH(",
+        "XLOOKUP(",
     ];
     for (plain, shown) in cases {
-        let in_file = new_names.iter().fold(plain.to_string(), |text, name| {
-            text.replace(name, &format!("_xlfn.{name}"))
-        });
+        let in_file = new_names
+            .iter()
+            .fold(plain.to_string(), |text, name| {
+                text.replace(name, &format!("_xlfn.{name}"))
+            })
+            .replace("FILTER(", "_xlfn._xlws.FILTER(");
         check(&[(&in_file, shown, &in_file)]);
     }
 }
@@ -687,5 +691,16 @@ fn a_criterion_takes_one_cell() {
             "SUM(SUMIF(A1:A3,A1:A3,B1:B3))",
             "SUM(SUMIF(A1:A3,@A1:A3,B1:B3))",
         ),
+    ]);
+}
+
+#[test]
+fn the_arrays_of_xlookup_and_filter_are_whole() {
+    check_shown_by_excel(&[
+        (
+            "XLOOKUP(2,ABS(A1:A3),B1:B3)",
+            "@XLOOKUP(2,ABS(A1:A3),B1:B3)",
+        ),
+        ("FILTER(B1:B3,A1:A3>0)", "@FILTER(B1:B3,A1:A3>0)"),
     ]);
 }

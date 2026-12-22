@@ -1225,7 +1225,10 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         | Function::Frequency => true,
         Function::Index | Function::Irr | Function::Mirr => index == 0,
         Function::Lookup | Function::Forecast | Function::ForecastLinear => index > 0,
-        Function::Prob | Function::TTestCompat | Function::TTest => index < 2,
+        Function::Prob | Function::TTestCompat | Function::TTest | Function::Filter => index < 2,
+        Function::Xlookup => index == 1 || index == 2,
+        Function::Xmatch => index == 1,
+        Function::Sort | Function::Unique => index == 0,
         _ => false,
     }
 }
