@@ -27,8 +27,8 @@ use crate::{
 };
 
 use crate::user_model::history::{
-    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, KeptFormula,
-    QueueDiffs, RowChange, RowData, StepCells,
+    moves_lines, sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History,
+    KeptFormula, QueueDiffs, RowChange, RowData, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -617,6 +617,18 @@ impl<'a> UserModel<'a> {
             Some(list) => sheets_moved(list),
             None => Some(Vec::new()),
         }
+    }
+
+    /// Returns true if the next [UserModel::undo] moves whole rows or columns to another
+    /// place in their sheet. Unlike [UserModel::undo_cells] it lists no cell, so it takes no
+    /// longer for a step of many cells.
+    pub fn undo_moves_lines(&self) -> bool {
+        self.history.undo_stack.last().is_some_and(moves_lines)
+    }
+
+    /// As [UserModel::undo_moves_lines], for the next [UserModel::redo].
+    pub fn redo_moves_lines(&self) -> bool {
+        self.history.redo_stack.last().is_some_and(moves_lines)
     }
 
     /// Returns true if there are items to be undone

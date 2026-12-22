@@ -531,6 +531,12 @@ pub(crate) fn sheets_moved(list: &DiffList) -> Option<Vec<u32>> {
     Some(sheets)
 }
 
+// Whether the list moves whole rows or columns to another place in their sheet.
+pub(crate) fn moves_lines(list: &DiffList) -> bool {
+    list.iter()
+        .any(|diff| matches!(diff, Diff::MoveRows { .. } | Diff::MoveColumns { .. }))
+}
+
 /// The cells an undo or redo step can change. See [crate::UserModel::undo_cells].
 #[derive(Default)]
 pub struct StepCells {

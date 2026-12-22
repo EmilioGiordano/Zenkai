@@ -2132,10 +2132,7 @@ impl Workbook {
         match self.model.sheets_moved_by_undo() {
             None => true,
             Some(sheets) if !sheets.is_empty() => true,
-            Some(_) => self
-                .model
-                .undo_cells()
-                .is_some_and(|cells| !cells.sheets.is_empty()),
+            Some(_) => self.model.undo_moves_lines(),
         }
     }
 
@@ -2143,10 +2140,7 @@ impl Workbook {
         match self.model.sheets_moved_by_redo() {
             None => true,
             Some(sheets) if !sheets.is_empty() => true,
-            Some(_) => self
-                .model
-                .redo_cells()
-                .is_some_and(|cells| !cells.sheets.is_empty()),
+            Some(_) => self.model.redo_moves_lines(),
         }
     }
 

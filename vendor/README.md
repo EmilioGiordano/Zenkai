@@ -385,6 +385,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Undo and redo move a step from one list to the other instead of copying it
   (`src/user_model/common.rs`, `src/user_model/history.rs`). Stands on its own. Covered by the
   history tests.
+- `UserModel::undo_moves_lines` and `UserModel::redo_moves_lines` tell whether a step moves rows
+  or columns without listing its cells (`src/user_model/common.rs`,
+  `src/user_model/history.rs`). Stands on its own.
 - Redoing a long step finds its formulas in an index of the shared formulas instead of
   scanning them for each cell (`KnownFormulas` in `src/model.rs`, `apply_diff_list` in
   `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:
