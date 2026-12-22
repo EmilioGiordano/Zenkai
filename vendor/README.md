@@ -1661,12 +1661,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
   `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
   formula patches above. Test: `src/test/test_names_redefined.rs`.
-- COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX or a
-  name gives, as a range of one cell instead of refusing its value (`criteria_area` in
-  `src/functions/statistical/if_ifs.rs`, through `src/reference_operand.rs`). SUMIF and AVERAGEIF
-  add as many cells as the criteria range has, whatever the size of the range to add, and
-  `src/dependency_index.rs` knows those cells. The dependencies need the incremental recalculation
-  patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
+- COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
+  choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
+  its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
+  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`). SUMIF and
+  AVERAGEIF add as many cells as the criteria range has, whatever the size of the range to add, and
+  keep that total. `src/dependency_index.rs` knows those cells, and takes the formula as volatile
+  where only the evaluation tells them. The dependencies need the incremental recalculation patch
+  above. Tests: `src/test/test_criteria_over_one_cell.rs`.
 
 Zenkai-only, not for upstream:
 
