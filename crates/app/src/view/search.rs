@@ -4,26 +4,23 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::{Workspace, command_overlay};
+use super::{OverlayPlace, Workspace, command_overlay};
 use crate::actions::CloseSearch;
 use crate::file_search::{self, Group, Target};
 
 pub(super) struct SearchOverlay {
-    state: Entity<CommandState>,
+    pub(super) state: Entity<CommandState>,
     // Kept as built: the palette reports a choice as a group and a row.
     groups: Vec<Group>,
 }
 
 impl Workspace {
     pub(super) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self
-            .search
-            .as_ref()
-            .is_some_and(|search| search.state.focus_handle(cx).contains_focused(window, cx));
-        if focused {
+        if self.search.is_some() && self.overlay_holds_focus(window, cx) {
             self.close_search(window, cx);
             return;
         }
+        self.remember_focus_under_overlay(window, cx);
         self.palette = None;
         self.revert_theme_preview(cx);
         let groups = file_search::collect(&self.documents, &self.recent);
@@ -35,8 +32,7 @@ impl Workspace {
 
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
-        let focus = self.grid.focus_handle(cx);
-        window.focus(&focus, cx);
+        self.leave_overlay(window, cx);
         cx.notify();
     }
 
@@ -106,6 +102,16 @@ impl Workspace {
                 }
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CloseSearch), cx));
-        Some(command_overlay(command, "SearchOverlay", || Box::new(CloseSearch)).into_any_element())
+        Some(
+            command_overlay(
+                command,
+                "SearchOverlay",
+                OverlayPlace::floating(t!("search.placeholder")),
+                &self.overlay_focus,
+                cx,
+                || Box::new(CloseSearch),
+            )
+            .into_any_element(),
+        )
     }
 }

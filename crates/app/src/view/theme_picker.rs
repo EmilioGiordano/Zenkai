@@ -1,52 +1,149 @@
-use gpui_kit::component::command::{Command, CommandState};
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::h_flex;
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::{Icon, IndexPath};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use zenkai_agent::preferences::ThemeChoice;
+use zenkai_agent::preferences::{AppearanceSettings, ThemeChoice};
 use zenkai_i18n::t;
 
-use super::{Workspace, command_overlay};
+use super::title_bar::{self, PickerPlace};
+use super::{OverlayAlign, OverlayPlace, Workspace, command_overlay};
 use crate::actions::CancelThemePicker;
-use crate::theme::{self, ThemePreview};
-use crate::{agent_settings, theme_list};
+use crate::calm::Calm;
+use crate::focus_ring;
+use crate::interface_scale::rem_px;
+use crate::theme::{self, KeptTheme, ThemeRow};
+use crate::theme_palettes::Swatch;
+
+// Crossing the list with the pointer would flash the whole window through every theme.
+const PREVIEW_DELAY: Duration = Duration::from_millis(100);
+const SYSTEM_SECTION: usize = 0;
+const DARK_SECTION: usize = 1;
+const LIGHT_SECTION: usize = 2;
+// The room gpui-component leaves around the content of a row, which the bar and the ring of
+// the highlighted one are drawn over.
+const ROW_PADDING_X: f32 = 8.0;
+const ROW_PADDING_Y: f32 = 6.0;
+const ROW_RADIUS: f32 = 5.0;
+const NAME_HEIGHT: f32 = 18.0;
+const DETAIL_HEIGHT: f32 = 16.0;
+// The two lines of the system row are 2 px taller than its content and share the overflow.
+const TWO_LINE_HEIGHT: f32 = 32.0;
+const SWATCH_WIDTH: f32 = 34.0;
+const SWATCH_HEIGHT: f32 = 20.0;
+const SWATCH_ACCENT_WIDTH: f32 = 10.0;
+const FOOTER_HEIGHT: f32 = 34.0;
 
 pub(super) struct ThemePicker {
-    state: Entity<CommandState>,
-    preview: ThemePreview,
+    pub(super) state: Entity<CommandState>,
+    pub(super) highlighted: Option<ThemeRow>,
+    opened_under: Point<Pixels>,
+    waiting: Option<Task<()>>,
+}
+
+fn themes(dark: bool) -> impl Iterator<Item = ThemeChoice> {
+    ThemeChoice::ALL
+        .into_iter()
+        .filter(move |choice| choice.is_dark() == dark)
+}
+
+fn row_at(path: IndexPath) -> Option<ThemeRow> {
+    match path.section {
+        SYSTEM_SECTION => Some(ThemeRow::System),
+        DARK_SECTION => themes(true).nth(path.row).map(ThemeRow::Fixed),
+        LIGHT_SECTION => themes(false).nth(path.row).map(ThemeRow::Fixed),
+        _ => None,
+    }
+}
+
+fn path_of(row: ThemeRow) -> Option<IndexPath> {
+    let ThemeRow::Fixed(choice) = row else {
+        return Some(IndexPath::new(0).section(SYSTEM_SECTION));
+    };
+    let section = if choice.is_dark() {
+        DARK_SECTION
+    } else {
+        LIGHT_SECTION
+    };
+    themes(choice.is_dark())
+        .position(|theme| theme == choice)
+        .map(|at| IndexPath::new(at).section(section))
 }
 
 impl Workspace {
-    pub(super) fn open_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_picker.is_some() {
+            self.cancel_theme_picker(window, cx);
+            return;
+        }
+        self.remember_focus_under_overlay(window, cx);
         self.palette = None;
         self.search = None;
-        let appearance = agent_settings::settings(cx).appearance;
+        let kept = theme::kept(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
-        state.update(cx, |state, cx| state.focus(window, cx));
+        // The list only knows its rows once it is given them, so it gets them here to open on
+        // the kept one instead of the first.
+        drop(RenderOnce::render(
+            theme_command(&state, Some(kept.row), kept, cx),
+            window,
+            cx,
+        ));
+        state.update(cx, |state, cx| {
+            state.set_selected_index(path_of(kept.row), window, cx);
+            state.focus(window, cx);
+        });
         self.theme_picker = Some(ThemePicker {
             state,
-            preview: ThemePreview::begin(appearance, theme::shown(cx)),
+            highlighted: Some(kept.row),
+            opened_under: window.mouse_position(),
+            waiting: None,
         });
         cx.notify();
     }
 
-    fn preview_theme(&mut self, row: usize, cx: &mut Context<Self>) {
+    // A row that appears under a pointer that has not moved was not pointed at.
+    fn select_theme(&mut self, row: Option<ThemeRow>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &self.theme_picker else {
+            return;
+        };
+        if picker.opened_under == window.mouse_position() && !focus_ring::keyboard_in_use(cx) {
+            let highlighted = picker.highlighted.and_then(path_of);
+            picker.state.update(cx, |state, cx| {
+                state.set_selected_index(highlighted, window, cx)
+            });
+            return;
+        }
+        self.highlight_theme(row, cx);
+    }
+
+    fn highlight_theme(&mut self, row: Option<ThemeRow>, cx: &mut Context<Self>) {
         let Some(picker) = self.theme_picker.as_mut() else {
             return;
         };
-        let Some(choice) = ThemeChoice::ALL.get(row) else {
+        if picker.highlighted == row {
             return;
-        };
-        if let Some(shown) = picker.preview.highlight(*choice) {
-            theme::show(shown, cx);
         }
+        picker.highlighted = row;
+        picker.waiting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_DELAY).await;
+            if let Err(error) = this.update(cx, |_, cx| match row {
+                Some(row) => theme::try_on(row, cx),
+                None => theme::end_trial(cx),
+            }) {
+                tracing::debug!(%error, "workspace dropped");
+            }
+        }));
+        cx.notify();
     }
 
-    fn keep_theme(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(picker), Some(choice)) = (self.theme_picker.take(), ThemeChoice::ALL.get(row))
-        else {
+    fn keep_theme(&mut self, row: ThemeRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_picker.take().is_none() {
             return;
-        };
-        let appearance = picker.preview.keep(*choice);
-        theme::show(*choice, cx);
-        agent_settings::change(cx, move |settings| settings.appearance = appearance);
+        }
+        theme::keep(row, cx);
         self.leave_theme_picker(window, cx);
     }
 
@@ -56,51 +153,439 @@ impl Workspace {
         }
     }
 
-    // Any other overlay opening over the picker ends the preview, so a theme that was only
-    // being tried never stays on screen.
+    // Any other overlay opening over the picker ends the trial, so a theme that was only being
+    // tried never stays on screen.
     pub(super) fn revert_theme_preview(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(mut picker) = self.theme_picker.take() else {
+        if self.theme_picker.take().is_none() {
             return false;
-        };
-        if let Some(original) = picker.preview.cancel() {
-            theme::show(original, cx);
         }
+        theme::end_trial(cx);
         true
     }
 
     fn leave_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.grid.focus_handle(cx);
-        window.focus(&focus, cx);
+        self.leave_overlay(window, cx);
         cx.notify();
     }
 
-    pub(super) fn render_theme_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_theme_picker(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let picker = self.theme_picker.as_ref()?;
-        let entity = cx.entity().downgrade();
-        let selected = entity.clone();
-        let command = Command::new(&picker.state)
-            .items(theme_list::items(
-                &ThemeChoice::ALL,
-                picker.preview.original_shown(),
-            ))
-            .placeholder(t!("palette.select_theme"))
-            .on_select(move |path, _, cx| {
-                if let Err(error) = selected.update(cx, |this, cx| this.preview_theme(path.row, cx))
-                {
+        let place = PickerPlace::in_window(title_bar::interface_size(window));
+        let right = if place.under_its_button {
+            self.panes.title_bar.theme_edge.get()
+        } else {
+            rem_px(title_bar::WINDOW_MARGIN).to_pixels(window.rem_size())
+        };
+        let selected = cx.entity().downgrade();
+        let searched = selected.clone();
+        let confirmed = selected.clone();
+        let list = picker.state.downgrade();
+        let command = theme_command(&picker.state, picker.highlighted, theme::kept(cx), cx)
+            .on_select(move |path, window, cx| {
+                let update =
+                    selected.update(cx, |this, cx| this.select_theme(row_at(path), window, cx));
+                if let Err(error) = update {
+                    tracing::debug!(%error, "workspace dropped");
+                }
+            })
+            // A search that empties the list selects nothing and is not told as a selection, and
+            // neither is one the list filtered while it was being drawn.
+            .on_query(move |_, _, cx| {
+                let Some(list) = list.upgrade() else {
+                    return;
+                };
+                let row = list.read(cx).selected_index().and_then(row_at);
+                let update = searched.update(cx, |this, cx| this.highlight_theme(row, cx));
+                if let Err(error) = update {
                     tracing::debug!(%error, "workspace dropped");
                 }
             })
             .on_confirm(move |path, window, cx| {
-                if let Err(error) =
-                    entity.update(cx, |this, cx| this.keep_theme(path.row, window, cx))
-                {
+                let update = confirmed.update(cx, |this, cx| {
+                    if let Some(row) = row_at(path) {
+                        this.keep_theme(row, window, cx);
+                    }
+                });
+                if let Err(error) = update {
                     tracing::debug!(%error, "workspace dropped");
                 }
             })
             .on_cancel(|window, cx| window.dispatch_action(Box::new(CancelThemePicker), cx));
+        let place = OverlayPlace {
+            label: t!("theme_picker.label"),
+            top: place.top,
+            width: place.width,
+            list_height: place.list_height,
+            align: OverlayAlign::Right(right),
+            scrim: None,
+        };
         Some(
-            command_overlay(command, "ThemePicker", || Box::new(CancelThemePicker))
-                .into_any_element(),
+            command_overlay(
+                command,
+                "ThemePicker",
+                place,
+                &self.overlay_focus,
+                cx,
+                || Box::new(CancelThemePicker),
+            )
+            .into_any_element(),
         )
+    }
+}
+
+fn theme_command(
+    state: &Entity<CommandState>,
+    highlighted: Option<ThemeRow>,
+    kept: KeptTheme,
+    cx: &App,
+) -> Command {
+    let calm = Calm::of(cx);
+    let item = |row: ThemeRow| item(RowContent::new(row, highlighted, kept, calm));
+    let group = |dark: bool| {
+        let heading = if dark {
+            t!("settings.color_mode.dark")
+        } else {
+            t!("settings.color_mode.light")
+        };
+        CommandGroup::new()
+            .label(heading)
+            .items(themes(dark).map(|choice| item(ThemeRow::Fixed(choice))))
+    };
+    Command::new(state)
+        .item(item(ThemeRow::System))
+        .group(group(true))
+        .group(group(false))
+        .placeholder(t!("theme_picker.search"))
+        .rounded(rem_px(crate::calm::SHELL_RADIUS))
+        .border_color(calm.hairline_strong)
+        .empty(move |_, _, _| {
+            div()
+                .w_full()
+                .py(rem_px(22.0))
+                .text_center()
+                .text_sm()
+                .text_color(calm.muted_text)
+                .child(t!("theme_picker.none"))
+        })
+        .footer(move |state, _, _| footer(state, kept.row, kept.theme.name(), &calm))
+}
+
+fn item(content: RowContent) -> CommandItem {
+    let command = CommandItem::new().label(content.name);
+    let command = match content.row {
+        ThemeRow::System => command,
+        ThemeRow::Fixed(choice) => command.keywords([choice.tag()]),
+    };
+    command.child(move |_, _| content.render())
+}
+
+#[derive(Clone)]
+struct RowContent {
+    row: ThemeRow,
+    name: &'static str,
+    detail: Option<String>,
+    appearance: AppearanceSettings,
+    kept: bool,
+    highlighted: bool,
+    calm: Calm,
+}
+
+impl RowContent {
+    fn new(
+        row: ThemeRow,
+        highlighted: Option<ThemeRow>,
+        kept: KeptTheme,
+        calm: Calm,
+    ) -> RowContent {
+        let appearance = kept.appearance;
+        let (name, detail) = match row {
+            ThemeRow::System => (
+                t!("theme_picker.system"),
+                Some(
+                    t!(
+                        "theme_picker.system_detail",
+                        light = ThemeChoice::Light(appearance.light_theme).name(),
+                        dark = ThemeChoice::Dark(appearance.dark_theme).name()
+                    )
+                    .to_string(),
+                ),
+            ),
+            ThemeRow::Fixed(choice) => (choice.name(), None),
+        };
+        RowContent {
+            row,
+            name,
+            detail,
+            appearance,
+            kept: row == kept.row,
+            highlighted: highlighted == Some(row),
+            calm,
+        }
+    }
+
+    // What a screen reader is told: the headings, the check and the swatch are only seen.
+    fn spoken(&self) -> String {
+        let mut parts = vec![self.name.to_string()];
+        match self.row {
+            ThemeRow::System => parts.extend(self.detail.clone()),
+            ThemeRow::Fixed(choice) => parts.push(choice.tag().to_lowercase()),
+        }
+        if self.kept {
+            parts.push(t!("theme_picker.current").to_string());
+        }
+        parts.join(", ")
+    }
+
+    fn render(&self) -> impl IntoElement + use<> {
+        let calm = self.calm;
+        let height = match self.detail {
+            Some(_) => TWO_LINE_HEIGHT,
+            None => NAME_HEIGHT,
+        };
+        let detail_color = if self.highlighted {
+            calm.ink
+        } else {
+            calm.muted_text
+        };
+        let check_color = if calm.high_contrast {
+            calm.focus_border
+        } else {
+            calm.ink
+        };
+        h_flex()
+            .id("theme-row")
+            .role(Role::Label)
+            // A label is named by its value.
+            .aria_value(self.spoken())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(rem_px(height))
+            .gap(rem_px(10.0))
+            .items_center()
+            .children(self.highlighted.then(|| highlight_mark(&calm)))
+            .child(match self.row {
+                ThemeRow::System => system_swatch(self.appearance, &calm),
+                ThemeRow::Fixed(choice) => theme_swatch(Swatch::of(choice), &calm),
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(line(self.name, NAME_HEIGHT))
+                    .children(self.detail.clone().map(|detail| {
+                        line(detail, DETAIL_HEIGHT)
+                            .text_xs()
+                            .text_color(detail_color)
+                    })),
+            )
+            .children(self.kept.then(|| {
+                Icon::new(IconName::Check)
+                    .size(rem_px(14.0))
+                    .text_color(check_color)
+            }))
+    }
+}
+
+fn line(text: impl IntoElement, height: f32) -> Div {
+    div()
+        .h(rem_px(height))
+        .line_height(rem_px(height))
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(text)
+}
+
+// Grey on black is 1.7:1, so high contrast rings the highlighted row in yellow; the other
+// themes put a bar on its left edge.
+fn highlight_mark(calm: &Calm) -> Div {
+    let mark = div()
+        .absolute()
+        .left(rem_px(-ROW_PADDING_X))
+        .top(rem_px(-ROW_PADDING_Y));
+    if calm.high_contrast {
+        return mark
+            .right(rem_px(-ROW_PADDING_X))
+            .bottom(rem_px(-ROW_PADDING_Y))
+            .rounded(rem_px(ROW_RADIUS))
+            .shadow(calm.inset_line());
+    }
+    mark.top_0()
+        .bottom_0()
+        .w(rem_px(2.0))
+        .rounded(rem_px(1.0))
+        .bg(calm.ink)
+}
+
+fn swatch_frame(calm: &Calm) -> Div {
+    let outline = BoxShadow::new(px(0.0), px(0.0), calm.hairline_strong).spread_radius(px(1.0));
+    h_flex()
+        .flex_none()
+        .w(rem_px(SWATCH_WIDTH))
+        .h(rem_px(SWATCH_HEIGHT))
+        .rounded(rem_px(4.0))
+        .shadow(vec![outline])
+}
+
+fn swatch_letters(letters: &'static str, colors: Swatch) -> Div {
+    div()
+        .flex_1()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(rem_px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(colors.background)
+        .text_color(colors.ink)
+        .child(letters)
+}
+
+fn theme_swatch(colors: Swatch, calm: &Calm) -> Div {
+    swatch_frame(calm)
+        .child(swatch_letters("Aa", colors).rounded_l(rem_px(4.0)))
+        .child(
+            div()
+                .w(rem_px(SWATCH_ACCENT_WIDTH))
+                .h_full()
+                .rounded_r(rem_px(4.0))
+                .bg(colors.accent),
+        )
+}
+
+fn system_swatch(appearance: AppearanceSettings, calm: &Calm) -> Div {
+    let light = Swatch::of(ThemeChoice::Light(appearance.light_theme));
+    let dark = Swatch::of(ThemeChoice::Dark(appearance.dark_theme));
+    swatch_frame(calm)
+        .child(swatch_letters("A", light).rounded_l(rem_px(4.0)))
+        .child(swatch_letters("A", dark).rounded_r(rem_px(4.0)))
+}
+
+// What Enter and Esc do from here. It reads the list itself, so it is never a step behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FooterKeys {
+    NothingFound,
+    OnKept,
+    Trying,
+}
+
+impl FooterKeys {
+    fn of(highlighted: Option<ThemeRow>, kept: ThemeRow) -> FooterKeys {
+        match highlighted {
+            None => FooterKeys::NothingFound,
+            Some(row) if row == kept => FooterKeys::OnKept,
+            Some(_) => FooterKeys::Trying,
+        }
+    }
+}
+
+fn footer(
+    state: &CommandState,
+    kept: ThemeRow,
+    kept_name: &'static str,
+    calm: &Calm,
+) -> impl IntoElement + use<> {
+    let keys = FooterKeys::of(state.selected_index().and_then(row_at), kept);
+    let calm = *calm;
+    let key = move |name: &'static str| {
+        div()
+            .flex_none()
+            .px(rem_px(5.0))
+            .py(rem_px(1.0))
+            .rounded(rem_px(4.0))
+            .bg(if calm.high_contrast {
+                calm.dialog_bg
+            } else {
+                calm.row_wash
+            })
+            .when(calm.high_contrast, |key| {
+                key.border_1().px(rem_px(4.0)).py_0().border_color(calm.ink)
+            })
+            .child(name)
+    };
+    let row = h_flex()
+        .debug_selector(move || format!("theme-footer-{keys:?}"))
+        .flex_none()
+        .h(rem_px(FOOTER_HEIGHT))
+        .px(rem_px(10.0))
+        .gap(rem_px(6.0))
+        .items_center()
+        .border_t_1()
+        .border_color(calm.hairline)
+        .text_size(rem_px(12.0))
+        .line_height(rem_px(16.0))
+        .text_color(calm.muted_text)
+        .whitespace_nowrap();
+    let row = match keys {
+        FooterKeys::NothingFound => row,
+        FooterKeys::OnKept => row
+            .child(key("↑"))
+            .child(key("↓"))
+            .child(t!("theme_picker.preview")),
+        FooterKeys::Trying => row.child(key("Enter")).child(t!("theme_picker.keep")),
+    };
+    let leave = match keys {
+        FooterKeys::Trying => t!("theme_picker.back", name = kept_name).to_string(),
+        FooterKeys::NothingFound | FooterKeys::OnKept => t!("theme_picker.close").to_string(),
+    };
+    row.child(div().flex_1()).child(key("Esc")).child(leave)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::IndexPath;
+    use zenkai_agent::preferences::{AppearanceSettings, DarkTheme, LightTheme, ThemeChoice};
+
+    use super::{Calm, FooterKeys, RowContent, path_of, row_at};
+    use crate::theme::{KeptTheme, ThemeRow};
+
+    #[test]
+    fn every_row_is_found_again_at_its_own_place_in_the_list() {
+        let rows = std::iter::once(ThemeRow::System)
+            .chain(ThemeChoice::ALL.into_iter().map(ThemeRow::Fixed));
+        for row in rows {
+            assert_eq!(path_of(row).and_then(row_at), Some(row));
+        }
+        assert_eq!(row_at(IndexPath::new(99).section(1)), None);
+        assert_eq!(row_at(IndexPath::new(0).section(3)), None);
+    }
+
+    #[test]
+    fn the_footer_offers_to_keep_only_a_theme_that_is_not_the_kept_one() {
+        let kept = ThemeRow::Fixed(ThemeChoice::Dark(DarkTheme::Nord));
+        let other = ThemeRow::Fixed(ThemeChoice::Light(LightTheme::OneLight));
+        assert_eq!(FooterKeys::of(Some(kept), kept), FooterKeys::OnKept);
+        assert_eq!(FooterKeys::of(Some(other), kept), FooterKeys::Trying);
+        assert_eq!(FooterKeys::of(None, kept), FooterKeys::NothingFound);
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_spoken_with_its_kind_and_whether_it_is_the_current_one(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let calm = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            Calm::of(cx)
+        });
+        let nord = ThemeRow::Fixed(ThemeChoice::Dark(DarkTheme::Nord));
+        let kept = KeptTheme {
+            appearance: AppearanceSettings::default(),
+            row: nord,
+            theme: ThemeChoice::Dark(DarkTheme::Nord),
+        };
+        let spoken = |row| RowContent::new(row, None, kept, calm).spoken();
+        assert_eq!(spoken(nord), "Nord, dark, current");
+        let light = ThemeRow::Fixed(ThemeChoice::Light(LightTheme::OneLight));
+        assert_eq!(spoken(light), "One Light, light");
+        assert_eq!(
+            spoken(ThemeRow::System),
+            "Follow the system, Zenkai Light or Zenkai Dark"
+        );
     }
 }
