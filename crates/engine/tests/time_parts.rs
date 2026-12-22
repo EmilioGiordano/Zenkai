@@ -206,6 +206,16 @@ fn a_date_takes_its_day_from_the_rounded_second() {
     assert_eq!(preview(sunday, "ddd", DateSystem::Date1900), "Sun");
 }
 
+// Shown by Excel 2021 for [m]; it shows #### for [h]:mm.
+#[test]
+fn only_elapsed_minutes_go_on_past_the_last_date() {
+    for (value, minutes) in [(2_958_466.0, "4260191040"), (3_000_000.0, "4320000000")] {
+        assert_eq!(preview(value, "[m]", DateSystem::Date1900), minutes);
+        let hours = format_preview(value, "[h]:mm", DateSystem::Date1900, Language::English);
+        assert!(hours.is_err(), "{value}");
+    }
+}
+
 #[test]
 fn a_serial_past_every_date_does_not_panic() {
     for value in [2_958_466.0, 1e15, 1e300, -1e300, -0.3] {

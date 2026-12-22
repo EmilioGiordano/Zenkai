@@ -222,3 +222,13 @@ fn a_time_that_rounds_past_the_last_date_is_an_error() {
         assert!(shown.error.is_some(), "{format}");
     }
 }
+
+#[test]
+fn elapsed_minutes_are_counted_past_the_last_date() {
+    let locale = get_default_locale();
+    // Shown by Excel 2021, which has no text for [h]:mm of the same values.
+    for (value, minutes) in [(2_958_466.0, "4260191040"), (3_000_000.0, "4320000000")] {
+        assert_eq!(format_number(value, "[m]", locale).text, minutes);
+        assert!(format_number(value, "[h]:mm", locale).error.is_some());
+    }
+}

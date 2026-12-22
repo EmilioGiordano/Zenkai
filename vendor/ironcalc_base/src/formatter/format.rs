@@ -184,7 +184,17 @@ pub fn format_number_with_date_system(
             let tokens = &p.tokens;
             let units_per_second = 10_i64.pow(p.sub_second_digits as u32);
             let (day, day_units) = split_serial(value, units_per_second);
-            if date_system.is_past_last_day(day) {
+            // Excel still counts minutes past the last date, but not hours. Seconds are not measured.
+            let counts_past_last_day = tokens.iter().any(|token| {
+                matches!(
+                    token,
+                    TextToken::ElapsedMinute
+                        | TextToken::ElapsedMinutePadded
+                        | TextToken::ElapsedSecond
+                        | TextToken::ElapsedSecondPadded
+                )
+            });
+            if date_system.is_past_last_day(day) && !counts_past_last_day {
                 return Formatted {
                     text: "#VALUE!".to_owned(),
                     color: None,
