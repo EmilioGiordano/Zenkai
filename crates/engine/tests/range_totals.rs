@@ -245,3 +245,124 @@ fn aggregates_over_long_ranges_match_reading_every_cell() {
     .unwrap();
     assert!(incremental.get() > 0 && full.get() > 0);
 }
+
+// Column A holds 1 to row 1100. In a formula `[1200]` stands for A1:A1200, whole in one workbook
+// and split in the other, so both evaluate the same cells in the same order.
+fn whole_and_split(cells: &[(i32, i32, &str)]) -> [UserModel<'static>; 2] {
+    let whole = |row: i32| format!("A1:A{row}");
+    let split = |row: i32| split_rows("A", "A", 1, row);
+    [&whole as &dyn Fn(i32) -> String, &split].map(|range| {
+        let mut model = UserModel::new_empty("book", "en", "UTC", "en").unwrap();
+        model.pause_evaluation();
+        for row in 1..=1100 {
+            model.set_user_input(0, row, 1, "1").unwrap();
+        }
+        for (row, column, input) in cells {
+            let mut input = (*input).to_string();
+            for end in [1100, 1200, 1250] {
+                input = input.replace(&format!("[{end}]"), &range(end));
+            }
+            model.set_user_input(0, *row, *column, &input).unwrap();
+        }
+        model.resume_evaluation();
+        model.evaluate();
+        model
+    })
+}
+
+fn all_cells(model: &UserModel) -> Vec<(i32, i32, String)> {
+    (1..=1260)
+        .flat_map(|row| (1..=8).map(move |column| (row, column)))
+        .map(|(row, column)| (row, column, exact(model, row, column)))
+        .collect()
+}
+
+const SPILL_SIZE_COLUMN: i32 = 8;
+
+// The formulas spill, so they are evaluated in the order of their cells before the others, and
+// the ones above row 1101 read the range before the spill has its rows.
+#[test]
+fn a_spill_that_grows_into_a_shared_total_reaches_every_reader() {
+    let readers = [(1, 3), (2, 5), (1210, 3), (1211, 5)];
+    for (first, (first_row, first_column)) in readers.into_iter().enumerate() {
+        for (second_row, second_column) in readers.into_iter().skip(first + 1) {
+            for ends in [[1200, 1200], [1100, 1200], [1200, 1100], [1200, 1250]] {
+                let [first, second] =
+                    ends.map(|end| format!("=SEQUENCE(1,2)*SUM([{end}])+COUNT([{end}])"));
+                let mut models = whole_and_split(&[
+                    (first_row, first_column, &first),
+                    (second_row, second_column, &second),
+                    (1101, 1, "=SEQUENCE(H1)"),
+                    (1, SPILL_SIZE_COLUMN, "3"),
+                ]);
+                for size in ["3", "5", "2", "9"] {
+                    for model in &mut models {
+                        model.set_user_input(0, 1, SPILL_SIZE_COLUMN, size).unwrap();
+                    }
+                    let [whole, split] = &models;
+                    let case = format!("{first} and {second}, {size} rows");
+                    assert_eq!(all_cells(whole), all_cells(split), "{case}");
+                    let rows: i32 = size.parse().unwrap();
+                    let places = [(first_row, first_column), (second_row, second_column)];
+                    for ((row, column), end) in places.into_iter().zip(ends) {
+                        let spilled = if end == 1100 { 0 } else { rows };
+                        let total = 1100 + spilled * (spilled + 1) / 2 + 1100 + spilled;
+                        let shown = whole.get_formatted_cell_value(0, row, column).unwrap();
+                        assert_eq!(shown, total.to_string(), "R{row}C{column} of {case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cycle_through_the_second_reader_of_a_total_is_found() {
+    let cycles: [&[(i32, i32, &str)]; 5] = [
+        // Closes outside of the range, through the reader of a total already kept.
+        &[
+            (1, 3, "=SUM([1200])"),
+            (2, 3, "=SUM([1200])+D2"),
+            (2, 4, "=C2*0.5"),
+        ],
+        &[
+            (1, 3, "=SUM([1200])"),
+            (2, 3, "=SUM([1200])"),
+            (5, 1, "=C2*0.5"),
+        ],
+        // The second reader continues from the first one into the cell that reads it.
+        &[
+            (1, 3, "=SUM([1100])"),
+            (2, 3, "=SUM([1200])"),
+            (1150, 1, "=C2*0.5"),
+        ],
+        &[
+            (1, 3, "=SUM([1200])"),
+            (2, 3, "=SUM([1100])"),
+            (1150, 1, "=C1*0.5+C2"),
+        ],
+        &[
+            (1, 3, "=MAX([1200])"),
+            (2, 3, "=COUNT([1200])"),
+            (1150, 1, "=AVERAGE([1200])"),
+        ],
+    ];
+    for cells in cycles {
+        let mut models = whole_and_split(cells);
+        for (row, value) in [(3, "4"), (1150, "2"), (5, "1")] {
+            let [whole, split] = &models;
+            assert_eq!(all_cells(whole), all_cells(split), "{cells:?}");
+            if row == 3 {
+                let circular = all_cells(whole)
+                    .iter()
+                    .any(|(_, _, value)| value.contains("#CIRC!"));
+                assert!(circular, "{cells:?}");
+            }
+            for model in &mut models {
+                model.set_user_input(0, row, 1, value).unwrap();
+            }
+        }
+        let [whole, split] = &models;
+        assert_eq!(all_cells(whole), all_cells(split), "{cells:?}");
+    }
+}
