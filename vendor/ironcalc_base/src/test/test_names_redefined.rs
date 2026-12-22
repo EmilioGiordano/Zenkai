@@ -1,13 +1,12 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::test::user_model::util::new_empty_user_model;
 use crate::UserModel;
 
 const FORMULAS: [&str; 5] = ["=n", "=n*2", "=ABS(n)", "=SUM(n*2)", "=n+B9"];
 
 // The formulas go in row 5, outside of A1:A3, and in row 2.
 fn model_with_a_name_of_one_cell() -> UserModel<'static> {
-    let mut model = new_empty_user_model();
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     for (row, value) in [(1, "1"), (2, "2"), (3, "4")] {
         model.set_user_input(0, row, 1, value).unwrap();
     }
