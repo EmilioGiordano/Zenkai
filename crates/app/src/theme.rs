@@ -9,16 +9,21 @@ use zenkai_agent::preferences::{AppearanceSettings, ColorMode, DarkTheme, ThemeC
 
 use crate::agent_settings;
 
-// What is on screen now, the theme in force, and the appearance settings that one was last
-// derived from. A trial changes only the first.
+// What is on screen now, and the appearance settings the theme in force was last derived from.
 #[derive(Default)]
 struct OnScreen {
     shown: Option<ThemeChoice>,
-    kept: Option<ThemeChoice>,
     from_settings: Option<AppearanceSettings>,
 }
 
 impl Global for OnScreen {}
+
+// The theme in force. It is set each time that theme is drawn, even the same one again, so
+// whoever observes it hears of every trial that ended.
+#[derive(Default)]
+pub struct Kept(Option<ThemeChoice>);
+
+impl Global for Kept {}
 
 fn on_screen(cx: &App) -> &OnScreen {
     cx.global::<OnScreen>()
@@ -26,6 +31,7 @@ fn on_screen(cx: &App) -> &OnScreen {
 
 pub fn init(cx: &mut App) {
     cx.set_global(OnScreen::default());
+    cx.set_global(Kept::default());
     crate::calm::refresh(cx);
 }
 
@@ -43,12 +49,12 @@ pub fn system_is_dark(cx: &App) -> bool {
 }
 
 pub fn kept_theme(cx: &App) -> ThemeChoice {
-    on_screen(cx).kept.unwrap_or_else(|| shown(cx))
+    cx.global::<Kept>().0.unwrap_or_else(|| shown(cx))
 }
 
 pub fn show(choice: ThemeChoice, cx: &mut App) {
     draw(choice, cx);
-    cx.update_global::<OnScreen, _>(|screen, _| screen.kept = Some(choice));
+    cx.set_global(Kept(Some(choice)));
 }
 
 fn draw(choice: ThemeChoice, cx: &mut App) {
@@ -83,13 +89,17 @@ pub fn sync_with_settings(cx: &mut App) {
 
 // In System mode the theme follows the window setting; a fixed mode ignores it.
 pub fn follow_system(window: &mut Window, cx: &mut App) {
-    let appearance = agent_settings::settings(cx).appearance;
     let system_is_dark = matches!(
         window.appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     );
-    show(appearance.effective(system_is_dark), cx);
+    show_for_system(system_is_dark, cx);
     window.refresh();
+}
+
+pub fn show_for_system(system_is_dark: bool, cx: &mut App) {
+    let appearance = agent_settings::settings(cx).appearance;
+    show(appearance.effective(system_is_dark), cx);
 }
 
 // A settings write that failed leaves the file as it was, so what is on screen goes back to it.

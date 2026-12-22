@@ -122,6 +122,19 @@ impl Workspace {
         }
     }
 
+    // The settings, the system or a command drew the theme in force over the one being tried.
+    pub(super) fn point_at_kept_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = path_of(theme::kept(cx).row);
+        let Some(picker) = self.theme_picker.as_mut() else {
+            return;
+        };
+        picker.highlighted = picker.state.update(cx, |state, cx| {
+            state.set_selected_index(kept, window, cx);
+            state.selected_index().and_then(row_at)
+        });
+        self.rest_pointer(window, cx);
+    }
+
     fn highlight_theme(&mut self, row: Option<ThemeRow>, cx: &mut Context<Self>) {
         let Some(picker) = self.theme_picker.as_mut() else {
             return;

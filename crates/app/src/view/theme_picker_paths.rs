@@ -437,3 +437,65 @@ fn a_small_move_inside_the_row_the_picker_opened_under_tries_it_on(cx: &mut Test
     app.move_mouse_to(over_a_row + point(px(2.0), px(0.0)));
     assert_ne!(tried(&mut app), NORD);
 }
+
+#[gpui_kit::test]
+fn settings_that_change_during_a_trial_take_the_list_to_the_kept_theme(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut app, _) = open_saved(cx, &folder, larger_nord());
+    app.dispatch(actions::SelectTheme);
+    app.press("up");
+    app.update_app(|cx| {
+        agent_settings::change(cx, |settings| settings.appearance.mode = ColorMode::Light)
+    });
+    app.settle();
+    app.update_app(theme::sync_with_settings);
+    let one_light = ThemeChoice::Light(LightTheme::OneLight);
+    assert_eq!(tried(&mut app), one_light);
+    assert!(app.drawn_bounds("theme-footer-OnKept").is_some());
+
+    app.press("up");
+    let above = ThemeChoice::ALL[position(one_light) - 1];
+    assert_eq!(tried(&mut app), above);
+    app.press("escape");
+    assert_eq!(on_screen(&mut app), one_light);
+}
+
+#[gpui_kit::test]
+fn the_system_going_dark_and_light_during_a_trial_takes_the_list_with_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.dispatch(actions::SelectTheme);
+    assert_eq!(highlighted(&mut app), Some(ThemeRow::System));
+    for (dark, theme) in [
+        (true, ThemeChoice::Dark(DarkTheme::ZenkaiDark)),
+        (false, LIGHT),
+    ] {
+        app.press("down");
+        app.press("down");
+        assert_ne!(on_screen(&mut app), theme);
+        app.update_app(|cx| theme::show_for_system(dark, cx));
+        assert_eq!(on_screen(&mut app), theme);
+        let kept = app.update_app(|cx| theme::kept(cx).row);
+        assert_eq!(highlighted(&mut app), Some(kept));
+        assert!(app.drawn_bounds("theme-footer-OnKept").is_some());
+    }
+    assert_eq!(highlighted(&mut app), Some(ThemeRow::System));
+    app.press("enter");
+    assert!(!picker_is_open(&mut app));
+    assert_eq!(on_screen(&mut app), LIGHT);
+}
+
+#[gpui_kit::test]
+fn a_search_that_hides_the_kept_theme_highlights_nothing_when_a_trial_ends(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    app.dispatch(actions::SelectTheme);
+    app.type_text("dracula");
+    let dracula = ThemeChoice::Dark(DarkTheme::Dracula);
+    assert_eq!(tried(&mut app), dracula);
+    app.update_app(|cx| theme::show_for_system(false, cx));
+    assert_eq!(on_screen(&mut app), LIGHT);
+    assert_eq!(highlighted(&mut app), None);
+    app.press("down");
+    assert_eq!(tried(&mut app), dracula);
+}

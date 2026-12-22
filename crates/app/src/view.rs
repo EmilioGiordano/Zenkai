@@ -665,6 +665,7 @@ impl Workspace {
         });
         let update_reports = cx.observe_global::<crate::updates::Updates>(Self::show_update_report);
         let settings = cx.observe_global_in::<AgentConfig>(window, Self::on_settings_changed);
+        let kept_theme = cx.observe_global_in::<theme::Kept>(window, Self::point_at_kept_theme);
         let space_look = cx.observe_global::<SpaceAppearance>(|this, cx| {
             this.persist_session(cx);
             cx.notify();
@@ -817,6 +818,7 @@ impl Workspace {
                 appearance,
                 activation,
                 settings,
+                kept_theme,
                 space_look,
                 update_reports,
                 quit,
