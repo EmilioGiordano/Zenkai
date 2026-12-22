@@ -465,6 +465,38 @@ mod tests {
         assert_eq!(sum_to(&mut model, 1100), Some(1100.0));
     }
 
+    // A1100 reads A9, which spills into A10:A12 after those rows were read as they were.
+    #[test]
+    fn a_range_a_spill_reaches_during_the_reading_is_read_again() {
+        let mut model = ones();
+        for row in 10..=12 {
+            model._cell_clear_all(0, row, 1).unwrap();
+        }
+        model._set("A9", "=SEQUENCE(4)*100");
+        model._set("A1100", "=A9");
+        let mut sum = || {
+            let totals = model.totals_up_to_error(at(10, 1), at(ROWS, 1), 0.0);
+            totals.and_then(|totals| totals.ok().map(|totals| totals.sum))
+        };
+        // 1487 ones and the 100 of A1100, without the 200, 300 and 400 of the spill at first.
+        assert_eq!(sum(), Some(1587.0));
+        assert_eq!(sum(), Some(2487.0));
+    }
+
+    // A1100 counts the range it is in, so the count that is running reads it as an error, and
+    // the next one reads the number it ends up with.
+    #[test]
+    fn a_range_that_met_a_cycle_during_the_reading_is_read_again() {
+        let mut model = ones();
+        model._set("A1100", "=C1200");
+        model._set("C1200", "=COUNT(A1:A1500)");
+        model._set("C1201", "=COUNT(A1:A1500)");
+        model.evaluate();
+        assert!(model.circular_hits > 0);
+        assert_eq!(model._get_text("C1200"), "1499");
+        assert_eq!(model._get_text("C1201"), "1500");
+    }
+
     #[test]
     fn a_sum_that_starts_elsewhere_is_another_reading() {
         let mut model = ones();
