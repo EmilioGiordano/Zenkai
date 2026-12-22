@@ -87,3 +87,15 @@ fn npv_discounts_the_numbers_of_an_array() {
         ("NPV(1,{2,#NUM!})", "#NUM!"),
     ]);
 }
+
+#[test]
+fn concat_joins_an_array_row_by_row() {
+    check(&[
+        ("CONCAT({\"a\",\"b\";\"c\",\"d\"})", "\"abcd\""),
+        ("CONCAT({1,TRUE;\"x\",0.5},\"!\")", "\"1TRUEx0.5!\""),
+        ("CONCAT(E1:E4&\"-\")", "\"1-2-4-8-\""),
+        ("CONCAT(IF(E1:E4>2,C1:C4,\"\"))", "\"Xx1x\""),
+        ("CONCAT({\"a\",#N/A})", "#N/A"),
+        ("CONCAT(REPT(\"a\",32767)&{\"\",\"\"})", "#VALUE!"),
+    ]);
+}
