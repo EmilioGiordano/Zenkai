@@ -1551,6 +1551,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `a_rename_takes_no_formula_of_a_missing_sheet_along_when_undone` and
   `a_history_read_from_bytes_gives_the_references_back` in
   `src/test/user_model/test_sheet_references.rs`.
+- Renaming a sheet gives the conditional formats that read it the new name, as Excel does, and undo
+  gives back the text they had (`src/sheet_references.rs`, `src/new_empty.rs`). They kept the old
+  name, on screen and in the file. Needs the patch above. Test:
+  `rules_follow_a_renamed_sheet_and_come_back` in `src/test/user_model/test_sheet_references.rs`.
+- `with_sheet_renamed` and `with_sheet_lost` are public, so a program that keeps formulas the model
+  does not hold, as Zenkai keeps data validations, rewrites them in the same way
+  (`src/line_edit.rs`, `src/lib.rs`). Needs the two sheet patches above. Test:
+  `crates/engine/src/data_validations.rs` in Zenkai.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
