@@ -79,7 +79,10 @@ fn simple_test() {
             "COUNTIFS(A1:A10,B1:B10,C1:C10,D1:D10)",
             "COUNTIFS(A1:A10,@B1:B10,C1:C10,@D1:D10)",
         ),
-        ("SUMIFS(A1:A10,B1:B10,C1:C10)", "SUMIFS(A1:A10,B1:B10,@C1:C10)"),
+        (
+            "SUMIFS(A1:A10,B1:B10,C1:C10)",
+            "SUMIFS(A1:A10,B1:B10,@C1:C10)",
+        ),
         // N and T read the first cell of a range
         ("N(A1:A10)", "N(A1:A10)"),
         ("T(A1:A10)", "T(A1:A10)"),
@@ -122,5 +125,36 @@ fn one_cell_reference_and_information_functions() {
         assert_eq!(r, expected);
         let excel_formula = to_excel_string(&t, &cell_reference);
         assert_eq!(excel_formula, formula);
+    }
+}
+
+// A name that points at a range is intersected as the range is, whether its reference has `$`
+// or not, and one that points at a cell needs nothing.
+#[test]
+fn names_of_ranges() {
+    let names = vec![
+        ("Rates".to_string(), None, "Sheet1!$A$1:$A$10".to_string()),
+        ("Whole".to_string(), None, "Sheet1!$A:$A".to_string()),
+        ("Rate".to_string(), None, "Sheet1!$A$1".to_string()),
+    ];
+    let worksheets = vec!["Sheet1".to_string()];
+    let mut parser = new_parser(worksheets, names, HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    for (formula, expected) in [
+        ("ABS(Rates)", "ABS(@Rates)"),
+        ("Rates*2", "@Rates*2"),
+        ("LEN(Whole)", "LEN(@Whole)"),
+        ("COUNTIF(Rates,Rates)", "COUNTIF(Rates,@Rates)"),
+        ("SUM(Rates)", "SUM(Rates)"),
+        ("ABS(Rate)", "ABS(Rate)"),
+    ] {
+        let mut t = parser.parse(formula, &cell_reference);
+        add_implicit_intersection(&mut t, true);
+        assert_eq!(to_english_localized_string(&t, &cell_reference), expected);
+        assert_eq!(to_excel_string(&t, &cell_reference), formula);
     }
 }
