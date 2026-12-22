@@ -373,11 +373,12 @@ impl Workspace {
         let shortcut = keymap::shortcut(cx, &TogglePalette);
         let ring = focus_ring::keyboard_focus(handle, window, cx);
         let open = self.palette.is_some();
+        let covered = self.an_overlay_is_open();
         let field = opener("command-field", handle, label.to_string(), open)
             .when_some(shortcut.clone(), |field, keys| {
                 field.aria_keyshortcuts(keys)
             })
-            .when(layout != CommandField::WithShortcut, |field| {
+            .when(layout != CommandField::WithShortcut && !covered, |field| {
                 with_tip(field, move |cx| keymap::labeled(cx, label, &TogglePalette))
             })
             .on_click(cx.listener(|this, event, window, cx| {
@@ -432,7 +433,7 @@ impl Workspace {
             .when_some(keymap::shortcut(cx, &SelectTheme), |button, keys| {
                 button.aria_keyshortcuts(keys)
             })
-            .map(|button| {
+            .when(!self.an_overlay_is_open(), |button| {
                 with_tip(button, |cx| {
                     keymap::labeled(cx, t!("theme_picker.label"), &SelectTheme)
                 })
@@ -475,8 +476,18 @@ fn opener(id: &'static str, handle: &FocusHandle, name: String, expanded: bool) 
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
+// Left out while an overlay is open: gpui paints a tooltip over everything, even when the
+// control it belongs to is covered.
 fn with_tip(control: Stateful<Div>, tip: impl Fn(&App) -> String + 'static) -> Stateful<Div> {
-    control.tooltip(move |window, cx| Tooltip::new(tip(cx)).build(window, cx))
+    control.tooltip(move |window, cx| {
+        let text = SharedString::from(tip(cx));
+        Tooltip::element(move |_, _| {
+            div()
+                .debug_selector(|| "title-bar-tip".into())
+                .child(text.clone())
+        })
+        .build(window, cx)
+    })
 }
 
 fn icon_face(

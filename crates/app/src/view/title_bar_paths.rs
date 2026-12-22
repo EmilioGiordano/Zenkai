@@ -280,6 +280,32 @@ fn tab_never_leaves_an_open_list_so_escape_still_closes_it(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_tip_of_the_title_bar_never_shows_over_a_list(cx: &mut TestAppContext) {
+    let wait = std::time::Duration::from_secs(1);
+    let mut app = Harness::open(cx, numbers());
+    app.resize(800.0, 600.0);
+    for control in ["command-field", "theme-button"] {
+        app.move_mouse_to_center("document-name");
+        app.advance(wait);
+        app.move_mouse_to_center(control);
+        app.advance(wait);
+        assert!(app.drawn_bounds("title-bar-tip").is_some(), "{control}");
+        app.press("ctrl-shift-p");
+        assert!(palette_is_open(&mut app));
+        assert!(app.drawn_bounds("title-bar-tip").is_none(), "{control}");
+        app.press("escape");
+
+        app.move_mouse_to_center("document-name");
+        app.advance(wait);
+        app.move_mouse_to_center(control);
+        app.press("ctrl-shift-p");
+        app.advance(wait);
+        assert!(app.drawn_bounds("title-bar-tip").is_none(), "{control}");
+        app.press("escape");
+    }
+}
+
+#[gpui_kit::test]
 fn a_command_that_is_clicked_returns_the_focus_to_the_sheet(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     app.click_center("command-field");
