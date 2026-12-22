@@ -1528,6 +1528,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
   `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
   `src/test/user_model/test_cut_formulas.rs`.
+- A cut moves an array formula whole, with its kind and size, also onto itself, with the cells it
+  reads and to another sheet. `UserModel::check_arrays_stay_whole` refuses a cut of part of one, and
+  a paste over part of one, before anything is written. The arrays a cut moves are cleared first and
+  the clearing of the pasted area is a step of its own, so redo works over a whole array too. A paste
+  that fails later is undone (`src/user_model/clipboard.rs`, `src/model.rs`). Needs the cached arrays
+  and the cut patches above. Tests: `src/test/user_model/test_cut_array_formulas.rs`.
+- `Model::update_defined_name` checks a name only when it changes, so one a file brought, such as
+  `Área`, can follow its cells (`src/model.rs`). Stands on its own. Test:
+  `a_cut_is_followed_by_a_name_this_engine_would_not_accept` in the same file.
 
 Zenkai-only, not for upstream:
 
