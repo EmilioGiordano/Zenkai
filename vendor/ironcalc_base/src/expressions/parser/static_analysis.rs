@@ -61,6 +61,7 @@ fn is_range_reference(s: &str) -> bool {
 /// expect a scalar but get a range.
 ///  * A:A => @A:A
 ///  * SIN(A1:D1) => SIN(@A1:D1)
+///  * SUMPRODUCT(SIN(A1:D1)) stays as it is, see [`is_array_argument`]
 ///
 /// Assumes formula return a scalar
 pub fn add_implicit_intersection(node: &mut Node, add: bool) {
@@ -175,6 +176,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
+                if is_array_argument(kind, index) {
+                    continue;
+                }
                 if matches!(signature[index], Signature::Scalar)
                     && matches!(
                         run_static_analysis_on_node(&args[index]),
@@ -220,7 +224,8 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
 /// automatic intersection is added there, so dropping it would change the result
 /// (e.g. `SUM(A1,B1,@J:J)` would become `SUM(A1,B1,J:J)`, scanning the whole
 /// column). This pass removes only the redundant operators, leaving the rest to
-/// be stringified as `_xlfn.SINGLE`.
+/// be stringified as `_xlfn.SINGLE`. Nothing inside an array argument is redundant either
+/// (see [`is_array_argument`]).
 ///
 /// `add` mirrors the flag in `add_implicit_intersection` and must start `true`
 /// (a formula is evaluated in a scalar context).
@@ -280,6 +285,9 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
+                if is_array_argument(kind, index) {
+                    continue;
+                }
                 // Scalar arguments are an intersecting context; vector arguments
                 // (ranges/arrays) are not.
                 let child_add = matches!(signature[index], Signature::Scalar);
@@ -1136,6 +1144,42 @@ fn args_signature_wrapcols(arg_count: usize) -> Vec<Signature> {
     let mut result = vec![Signature::Scalar; arg_count];
     result[0] = Signature::Vector;
     result
+}
+
+/// Whether Excel evaluates the argument at `index` as an array even in a plain formula, so that
+/// nothing inside it is intersected, at any depth: `SUMPRODUCT(ABS(A1:A3))` reads three cells
+/// while `SUM(ABS(A1:A3))` reads one.
+///
+/// These are the arguments of class "array" in the token classes of the Excel file format, plus
+/// those of LOOKUP and INDEX, known to take `LOOKUP(2,1/ABS(A1:A3),B1:B3)` and
+/// `MAX(INDEX(ABS(A1:A3),0))` without Ctrl+Shift+Enter. MATCH and FREQUENCY are not among them.
+fn is_array_argument(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Sumproduct
+        | Function::Mmult
+        | Function::Mdeterm
+        | Function::Minverse
+        | Function::Transpose
+        | Function::Rows
+        | Function::Columns
+        | Function::Sumx2my2
+        | Function::Sumx2py2
+        | Function::Sumxmy2
+        | Function::Correl
+        | Function::Pearson
+        | Function::Rsq
+        | Function::Slope
+        | Function::Intercept
+        | Function::Steyx
+        | Function::CovarCompat
+        | Function::ChiTestCompat
+        | Function::FTestCompat
+        | Function::ModeCompat => true,
+        Function::Index | Function::Irr | Function::Mirr => index == 0,
+        Function::Lookup | Function::Forecast => index > 0,
+        Function::Prob | Function::TTestCompat => index < 2,
+        _ => false,
+    }
 }
 
 // The signature of the functions should be defined only once
