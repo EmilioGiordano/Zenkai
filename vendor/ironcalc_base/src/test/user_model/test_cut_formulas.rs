@@ -116,10 +116,24 @@ fn a_cut_leaves_alone_the_formulas_that_do_not_read_it() {
         .areas
         .iter()
         .any(|area| (area.row, area.column) == (1, 9)));
+}
+
+#[test]
+fn a_cut_recalculates_only_what_reads_it() {
+    let mut model = model_with_numbers();
+    for (row, typed) in (1..).zip(["=SUM({1,2;3,4})", "=2*50%", "=2*-A1", "=H1+1"]) {
+        model.set_user_input(0, row, 6, typed).unwrap();
+    }
+    model.set_user_input(0, 1, 8, "7").unwrap();
+
+    cut(&mut model, (0, (1, 8), (1, 8)), (0, 5, 8));
+
     assert_eq!(
         model.get_model().last_recalculation(),
         Recalculation::Incremental
     );
+    assert_eq!(content(&model, 0, 4, 6), "=H5+1");
+    assert_eq!(shown(&model, 4, 6), "8");
 }
 
 #[test]
@@ -182,6 +196,8 @@ fn a_cut_keeps_the_array_formulas_that_read_it() {
 #[test]
 fn a_cut_keeps_a_plain_formula_plain() {
     let mut model = model_with_numbers();
+    // A plain formula holds one value, so the sequence it gives has one.
+    model.set_user_input(0, 5, 1, "1").unwrap();
     model.set_user_input(0, 1, 3, "=SEQUENCE(A1)").unwrap();
     let formula = model.model._get_cell("C1").get_formula().unwrap();
     model
