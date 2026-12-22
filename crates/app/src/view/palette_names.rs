@@ -11,9 +11,8 @@ const CHECK_WIDTH: f32 = 16.0;
 // Wider than any shortcut: a name that leaves this much free is not measured beside its own.
 const SHORTCUT_ROOM: f32 = 160.0;
 
-// gpui-component never shrinks the name of a command, so a long one pushes its shortcut out of
-// the row. It is cut here because a row of our own would have all the rows of the palette
-// measured again in each frame.
+// gpui-component never shrinks a name, and measures every row in each frame if one is our own:
+// https://docs.rs/gpui-component/0.7.1/src/gpui_component/command/item.rs.html#141
 pub(super) struct NameCutter {
     wrapper: LineWrapperHandle,
     style: TextStyle,
