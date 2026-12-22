@@ -1085,6 +1085,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the opposite edit would not give it back, so the bitcode encoding of an undo step changed.
   Needs the patch above that moves cells as they are stored. Tests:
   `crates/engine/tests/line_merges.rs` and `crates/engine/tests/line_edits.rs`.
+- `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
+  split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
+  workbook part can write the names that moved. Stands on its own. Test:
+  `crates/engine/tests/line_names.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their

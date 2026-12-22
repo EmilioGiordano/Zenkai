@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ironcalc::base::types::Workbook;
 use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 
-pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
+pub use base::{BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, WORKBOOK_PART};
 pub use diff::workbook_differences;
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;

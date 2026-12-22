@@ -14,7 +14,7 @@ use zenkai_xlsx_reader::Written;
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
 use crate::file::{Unsupported, create_temp, remove_temp};
-use crate::fingerprint::{SheetPrint, book_print, filter_areas};
+use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::save_parts::PartWriter;
@@ -256,6 +256,7 @@ fn full_contents(
         styles: StylesBase::written(&data.book.styles)?,
         book,
         filters: filter_areas(data.book),
+        names: name_formulas(data.book),
         sheets,
         selected: selected_sheet(data.book),
         metadata: Metadata::Written,
