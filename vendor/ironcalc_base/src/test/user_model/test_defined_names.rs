@@ -115,6 +115,81 @@ fn delete_sheet() {
 }
 
 #[test]
+fn deleting_a_sheet_takes_its_names_and_undo_gives_them_back_in_place() {
+    let mut model = new_empty_user_model();
+    model.new_sheet().unwrap();
+    model.set_user_input(1, 1, 1, "7").unwrap();
+    for (name, scope) in [
+        ("first", Some(1)),
+        ("shared", None),
+        ("second", Some(1)),
+        ("other", Some(0)),
+        ("third", Some(1)),
+    ] {
+        model.new_defined_name(name, scope, "Sheet2!$A$1").unwrap();
+    }
+    model.set_user_input(0, 1, 1, "=shared").unwrap();
+    model.set_user_input(1, 1, 2, "=second+third").unwrap();
+    let before = model.get_defined_name_list();
+    let names_left = |model: &crate::UserModel| -> Vec<String> {
+        let names = model.get_defined_name_list().into_iter();
+        names.map(|(name, _, _)| name).collect()
+    };
+
+    for _ in 0..2 {
+        model.delete_sheet(1).unwrap();
+        assert_eq!(names_left(&model), ["shared", "other"]);
+        // As in Excel, a name that reads the deleted sheet stays and is a reference error.
+        assert_eq!(
+            model.get_formatted_cell_value(0, 1, 1),
+            Ok("#REF!".to_string())
+        );
+        model.undo().unwrap();
+        assert_eq!(model.get_defined_name_list(), before);
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1), Ok("7".to_string()));
+        assert_eq!(
+            model.get_formatted_cell_value(1, 1, 2),
+            Ok("14".to_string())
+        );
+        model.redo().unwrap();
+        assert_eq!(names_left(&model), ["shared", "other"]);
+        model.undo().unwrap();
+        assert_eq!(model.get_defined_name_list(), before);
+    }
+}
+
+#[test]
+fn a_deleted_sheet_read_back_from_bytes_returns_with_its_names() {
+    let mut model = new_empty_user_model();
+    model.new_sheet().unwrap();
+    model
+        .new_defined_name("local", Some(1), "Sheet2!$A$1")
+        .unwrap();
+    let before = model.get_defined_name_list();
+    model.delete_sheet(1).unwrap();
+    let bytes = model.to_bytes_with_history().unwrap();
+    let mut restored = crate::UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+    restored.undo().unwrap();
+    assert_eq!(restored.get_defined_name_list(), before);
+}
+
+// A file can scope a name to a chart sheet, which is not among the worksheets.
+#[test]
+fn a_new_sheet_does_not_take_a_name_whose_sheet_is_not_a_worksheet() {
+    let mut model = new_empty_user_model();
+    let chart_sheet_id = 2;
+    let names = &mut model.model.workbook.defined_names;
+    names.push(crate::types::DefinedName {
+        name: "local".to_string(),
+        formula: "Sheet1!$A$1".to_string(),
+        sheet_id: Some(chart_sheet_id),
+    });
+    model.new_sheet().unwrap();
+    let added = &model.get_model().workbook.worksheets[1];
+    assert_ne!(added.sheet_id, chart_sheet_id);
+}
+
+#[test]
 fn change_scope() {
     let mut model = new_empty_user_model();
     model.set_user_input(0, 1, 1, "Hello").unwrap();
