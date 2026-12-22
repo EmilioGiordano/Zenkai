@@ -1942,7 +1942,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Textsplit => StaticResult::Unknown,
         Function::Concat => not_implemented(args),
         Function::Concatenate => not_implemented(args),
-        Function::Exact => not_implemented(args),
+        Function::Exact => scalar_arguments(args),
         Function::Find => scalar_arguments(args),
         // LEFT/MID/RIGHT broadcast element-wise: an array/range argument yields an array.
         Function::Left => scalar_arguments(args),
@@ -1989,7 +1989,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Rightb => not_implemented(args),
         Function::Searchb => scalar_arguments(args),
         Function::Upper => scalar_arguments(args),
-        Function::Value => not_implemented(args),
+        Function::Value => scalar_arguments(args),
         Function::Valuetotext => not_implemented(args),
         Function::Average => not_implemented(args),
         Function::Averagea => not_implemented(args),

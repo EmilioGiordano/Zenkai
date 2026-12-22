@@ -1085,68 +1085,36 @@ impl<'a> Model<'a> {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let result1 = &self.evaluate_node_in_context(&args[0], cell);
-        let result2 = &self.evaluate_node_in_context(&args[1], cell);
-        // FIXME: Implicit intersection
-        if let (CalcResult::Number(number1), CalcResult::Number(number2)) = (result1, result2) {
-            // In Excel two numbers are the same if they are the same up to 15 digits.
-            CalcResult::Boolean(to_precision(*number1, 15) == to_precision(*number2, 15))
-        } else {
-            let string1 = match self.cast_to_string(result1.clone(), cell) {
-                Ok(s) => s,
-                Err(error) => return error,
+        self.lift(args, cell, |_, elements| {
+            let same = match (elements[0], elements[1]) {
+                // In Excel two numbers are the same if they are the same up to 15 digits.
+                (ArrayNode::Number(left), ArrayNode::Number(right)) => {
+                    to_precision(*left, 15) == to_precision(*right, 15)
+                }
+                (left, right) => element_text(left)? == element_text(right)?,
             };
-            let string2 = match self.cast_to_string(result2.clone(), cell) {
-                Ok(s) => s,
-                Err(error) => return error,
-            };
-            CalcResult::Boolean(string1 == string2)
-        }
+            Ok(ArrayNode::Boolean(same))
+        })
     }
     // VALUE(text)
     pub(crate) fn fn_value(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::String(text) => {
-                let currencies = vec!["$", "€"];
-                if let Ok((value, _)) = parse_formatted_number(
-                    &text,
-                    &currencies,
-                    self.locale,
-                    self.workbook.settings.date_system,
-                ) {
-                    return CalcResult::Number(value);
-                };
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid number".to_string(),
-                }
-            }
-            CalcResult::Number(f) => CalcResult::Number(f),
-            CalcResult::Boolean(_) => CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Invalid number".to_string(),
-            },
-            error @ CalcResult::Error { .. } => error,
-            CalcResult::Range { .. } => {
-                // TODO Implicit Intersection
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid number".to_string(),
-                }
-            }
-            CalcResult::EmptyCell | CalcResult::EmptyArg => CalcResult::Number(0.0),
-            CalcResult::Array(_) | CalcResult::Lambda(_) => CalcResult::Error {
-                error: Error::NIMPL,
-                origin: cell,
-                message: "Arrays not supported yet".to_string(),
-            },
-        }
+        self.lift(args, cell, |model, elements| match elements[0] {
+            ArrayNode::String(text) => parse_formatted_number(
+                text,
+                &["$", "€"],
+                model.locale,
+                model.workbook.settings.date_system,
+            )
+            .map(|(value, _)| ArrayNode::Number(value))
+            .map_err(|_| ElementError::new(Error::VALUE, "Invalid number")),
+            ArrayNode::Number(number) => Ok(ArrayNode::Number(*number)),
+            ArrayNode::Boolean(_) => Err(ElementError::new(Error::VALUE, "Invalid number")),
+            ArrayNode::Empty => Ok(ArrayNode::Number(0.0)),
+            ArrayNode::Error(error) => Err(error.clone().into()),
+        })
     }
 
     pub(crate) fn fn_t(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {

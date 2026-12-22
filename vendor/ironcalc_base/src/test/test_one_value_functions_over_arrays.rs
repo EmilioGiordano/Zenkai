@@ -221,3 +221,18 @@ fn len_trim_and_unicode_read_every_element() {
         ("LEN(C1)", "3"),
     ]);
 }
+
+#[test]
+fn value_and_exact_read_every_element() {
+    check(&[
+        (
+            "VALUE({\"5\",\"$1\",\"x\",7,TRUE})",
+            "{5,1,#VALUE!,7,#VALUE!}",
+        ),
+        ("VALUE(A4:A8)", "{0;#VALUE!;#N/A;#DIV/0!;5}"),
+        ("EXACT(C1:C3,\"box\")", "{TRUE;FALSE;FALSE}"),
+        ("EXACT(B1:B3,{1;\"2\";4})", "{TRUE;TRUE;FALSE}"),
+        ("SUMPRODUCT(--EXACT(C1:C4,\"Xx\"))", "1"),
+        ("VALUE(A8)", "5"),
+    ]);
+}
