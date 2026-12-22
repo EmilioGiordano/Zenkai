@@ -14,8 +14,8 @@ use crate::{
     model::Model,
 };
 
-// Totals are kept only for ranges of one shape: the full read takes the others in the
-// shape of the first, which Excel does not do.
+// Totals are kept only for ranges of one shape, which those of SUMIF have once the range to add
+// takes that of the criteria range.
 fn same_shape<'r>(mut ranges: impl Iterator<Item = &'r Range>) -> bool {
     let shape = |range: &Range| {
         (
@@ -447,11 +447,13 @@ impl<'a> Model<'a> {
         sizes: Sizes,
         cell: CellReferenceIndex,
     ) -> Result<IfsAreas, CalcResult> {
-        let same_shape = same_shape(std::iter::once(sum_range).chain(ranges));
+        let mut same_shape = same_shape(std::iter::once(sum_range).chain(ranges));
         let resized;
         let sum_range = match ranges.first() {
             Some(criteria_range) if sizes == Sizes::Any && !same_shape => {
                 resized = self.in_shape_of(sum_range, criteria_range);
+                // Also when it is cut to the used area: the rest of the criteria is not read.
+                same_shape = true;
                 &resized
             }
             _ => sum_range,
