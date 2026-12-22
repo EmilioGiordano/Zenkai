@@ -145,6 +145,8 @@ fn formula() -> impl Strategy<Value = String> {
         2 => array_argument(),
         2 => range_operands(),
         3 => one_value_functions(),
+        3 => one_value_arguments(),
+        3 => several_positions(),
         3 => criteria_arrays(),
         3 => lookups_and_choices(),
     ]
@@ -198,6 +200,39 @@ fn one_value_functions() -> impl Strategy<Value = String> {
         range().prop_map(|r| format!("=SUM(IFERROR(--ISODD(+{r}),0),N(+{r}))")),
         range().prop_map(|r| format!("=SUM(IFERROR(LEN(IFS(TRUE,{r})),0))")),
         range().prop_map(|r| format!("=CONCAT(IFERROR(T({r}),\"!\"),TYPE({r}*1))")),
+    ]
+}
+
+// Arguments of one value that get a range or an array, among others that are read whole.
+fn one_value_arguments() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUMPRODUCT((MOD(ROW({r}),2)=0)*(LEN({r})>0))")),
+        (range(), cell()).prop_map(|(r, a)| format!("=SUM(IFERROR(ROUND({r}*1.115,{a}),0))")),
+        (range(), cell())
+            .prop_map(|(r, a)| format!("=CONCAT(IFERROR(CONCATENATE({r},{a}),\"!\"))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(RANK({r},$B$1:$B$6),0))")),
+        range().prop_map(|r| format!(
+            "=SUM(IFERROR(MROUND(+{r},2),0))+SUM(IFERROR(QUOTIENT({r},2),7))"
+        )),
+        range().prop_map(|r| format!("=CONCAT(IFERROR(REPT(\"a\",{r}),\"!\"))")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=IFERROR(MOD(ABS({a}),ABS({b})+1),9)")),
+        // Spills, so what it fills moves and hides with the rest.
+        cell().prop_map(|a| format!("=IFERROR(POWER({a},{{1;2}}),0)")),
+    ]
+}
+
+// One value or one area for each position.
+fn several_positions() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUM(IFERROR(INDEX($B$1:$B$6,{r}),0))")),
+        cell().prop_map(|a| format!("=SUM(INDEX($A$1:$D$6,{{1;3}},{{2,4}}))+{a}")),
+        range()
+            .prop_map(|r| format!("=SUMPRODUCT(SUBTOTAL(109,OFFSET($B$1,ROW({r}),0)),ROW({r}))")),
+        cell().prop_map(|a| format!("=SUM(SUMIF(OFFSET({a},{{0;1}},0,2),\">2\"))")),
+        range().prop_map(|r| format!("=SUM(COUNTIF(OFFSET($A$1:$A$6,0,{{0,1}}),{r}))")),
+        range()
+            .prop_map(|r| format!("=MAX(OFFSET($C$1,ROW({r}),0))+SUM(N(OFFSET($A$1,ROW({r}),0)))")),
+        range().prop_map(|r| format!("=COUNT(INDIRECT(\"B\"&ROW({r})))")),
     ]
 }
 
