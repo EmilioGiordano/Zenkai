@@ -521,6 +521,12 @@ fn criteria_static_result<'n>(criteria: impl Iterator<Item = &'n Node>) -> Stati
     }
 }
 
+// The lookup functions give one result for each element of these arguments; the ranges they
+// search are consumed.
+fn lifted_arguments(args: &[Node], positions: &[usize]) -> StaticResult {
+    criteria_static_result(positions.iter().filter_map(|position| args.get(*position)))
+}
+
 fn static_analysis_offset(args: &[Node]) -> StaticResult {
     // If first argument is a single cell reference and there are no4th and 5th argument,
     // or they are 1, then it is a scalar
@@ -889,9 +895,9 @@ fn args_signature_lookup(arg_count: usize) -> Vec<Signature> {
 
 fn args_signature_match(arg_count: usize) -> Vec<Signature> {
     if arg_count == 2 {
-        vec![Signature::Vector, Signature::Vector]
+        vec![Signature::Scalar, Signature::Vector]
     } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Scalar]
+        vec![Signature::Scalar, Signature::Vector, Signature::Scalar]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1955,7 +1961,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Index => static_analysis_index(args),
         Function::Indirect => static_analysis_indirect(args),
         Function::Lookup => not_implemented(args),
-        Function::Match => not_implemented(args),
+        Function::Match => lifted_arguments(args, &[0, 2]),
         Function::Offset => static_analysis_offset(args),
         Function::Row => StaticResult::Scalar,
         Function::Rows => not_implemented(args),

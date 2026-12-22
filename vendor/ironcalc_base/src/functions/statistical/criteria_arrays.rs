@@ -57,16 +57,15 @@ fn criterion(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
 impl Model<'_> {
     /// Calls `compute` with the criteria of COUNTIFS, SUMIFS and the functions like them: once
     /// when each is a single value, and once per element, giving an array, when any is a range
-    /// or an array. `compute` is also told whether to keep its total for the next edit.
+    /// or an array. `compute` is also told whether to keep its total for the next edit. The
+    /// lookup functions call it with the values they look for.
     pub(crate) fn per_criteria(
         &mut self,
         criteria: Vec<CalcResult>,
         cell: CellReferenceIndex,
         mut compute: impl FnMut(&mut Self, &[CalcResult], bool) -> CalcResult,
     ) -> CalcResult {
-        let is_single =
-            |value: &CalcResult| !matches!(value, CalcResult::Range { .. } | CalcResult::Array(_));
-        if criteria.iter().all(is_single) {
+        if !criteria.iter().any(CalcResult::is_range_or_array) {
             return compute(self, &criteria, true);
         }
         // COUNTIF(A:A,A:A) asks the same of every repeated value, and of every blank.

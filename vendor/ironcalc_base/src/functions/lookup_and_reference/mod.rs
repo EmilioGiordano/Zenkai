@@ -232,7 +232,7 @@ impl<'a> Model<'a> {
     /// is not a vector or not a valid source.
     fn as_vector(
         &mut self,
-        value: CalcResult,
+        value: &CalcResult,
         cell: CellReferenceIndex,
     ) -> Result<Vec<CalcResult>, CalcResult> {
         match value {
@@ -248,7 +248,7 @@ impl<'a> Model<'a> {
                         message: "Argument must be a vector".to_string(),
                     });
                 };
-                Ok(self.prepare_array(&left, &right, is_row_vector))
+                Ok(self.prepare_array(left, right, is_row_vector))
             }
             CalcResult::Array(array) => {
                 // An array is a vector if it is a single row or a single column.
@@ -266,12 +266,24 @@ impl<'a> Model<'a> {
                     .map(|node| array_node_to_calc_result(node, cell))
                     .collect())
             }
-            error @ CalcResult::Error { .. } => Err(error),
+            error @ CalcResult::Error { .. } => Err(error.clone()),
             _ => Err(CalcResult::Error {
                 error: Error::NA,
                 origin: cell,
                 message: "Invalid".to_string(),
             }),
+        }
+    }
+
+    // What a lookup function looks for: one value, or a range or an array of them.
+    pub(crate) fn evaluate_lookup_value(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match self.evaluate_node_in_context(node, cell) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            value => value,
         }
     }
 
@@ -423,109 +435,98 @@ impl<'a> Model<'a> {
         if args.len() > 3 || args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let target = self.evaluate_node_in_context(&args[0], cell);
+        let target = self.evaluate_lookup_value(&args[0], cell);
         if target.is_error() {
             return target;
         }
-        if matches!(target, CalcResult::EmptyCell) {
-            return CalcResult::Error {
-                error: Error::NA,
-                origin: cell,
-                message: "Cannot match empty cell".to_string(),
-            };
-        }
-        let match_type = if args.len() == 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(v) => v as i32,
-                Err(s) => return s,
-            }
-        } else {
-            1
+        let match_type = match args.get(2) {
+            Some(node) => self.evaluate_node_in_context(node, cell),
+            None => CalcResult::Number(1.0),
         };
+        if match_type.is_error() {
+            return match_type;
+        }
         let match_range = self.evaluate_node_in_context(&args[1], cell);
-        if let (0, CalcResult::Range { left, right }) = (match_type, &match_range) {
+        let mut vector = None;
+        self.per_criteria(vec![target, match_type], cell, |model, values, _| {
+            let found =
+                model.match_position(&values[0], &values[1], &match_range, &mut vector, cell);
+            match found {
+                Ok(Some(position)) => CalcResult::Number(position as f64 + 1.0),
+                Ok(None) => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
+                Err(error) => error,
+            }
+        })
+    }
+
+    // `vector` keeps the values of `match_range` from the first search that reads them.
+    fn match_position(
+        &mut self,
+        target: &CalcResult,
+        match_type: &CalcResult,
+        match_range: &CalcResult,
+        vector: &mut Option<Vec<CalcResult>>,
+        cell: CellReferenceIndex,
+    ) -> Result<Option<usize>, CalcResult> {
+        if target.is_error() {
+            return Err(target.clone());
+        }
+        if matches!(target, CalcResult::EmptyCell) {
+            return Err(CalcResult::new_error(
+                Error::NA,
+                cell,
+                "Cannot match empty cell".to_string(),
+            ));
+        }
+        let match_type = self.cast_to_number(match_type.clone(), cell)? as i32;
+        if let (0, CalcResult::Range { left, right }) = (match_type, match_range) {
             let indexed = Vector::from_range(*left, *right).and_then(|vector| {
-                self.indexed_position(vector, Wildcards::Apply, &target, SearchFrom::First)
+                self.indexed_position(vector, Wildcards::Apply, target, SearchFrom::First)
             });
-            match indexed {
-                Some(Some(position)) => return CalcResult::Number(position as f64 + 1.0),
-                Some(None) => {
-                    return CalcResult::Error {
-                        error: Error::NA,
-                        origin: cell,
-                        message: "Not found".to_string(),
-                    }
-                }
-                None => {}
+            if let Some(found) = indexed {
+                return Ok(found);
             }
         }
 
         // MATCH operates on a vector (a single row or single column). We
         // materialize the second argument, be it a range reference or an array
         // literal, into a flat list of values and then run the search on it.
-        let values = match self.as_vector(match_range, cell) {
-            Ok(values) => values,
-            Err(error) => return error,
+        let values = match vector {
+            Some(values) => values,
+            None => vector.insert(self.as_vector(match_range, cell)?),
         };
 
-        match match_type {
+        Ok(match match_type {
             -1 => {
                 // We apply binary search leftmost for value in the vector
-                let mut l = 0;
+                let mut l: usize = 0;
                 let mut r = values.len();
                 while l < r {
                     let m = (l + r) / 2;
-                    if compare_values(&values[m], &target) >= 0 {
+                    if compare_values(&values[m], target) >= 0 {
                         l = m + 1;
                     } else {
                         r = m;
                     }
                 }
-                // r is the number of elements less than target in the vector
-                // If target is less than the minimum return #N/A
-                if l == 0 {
-                    return CalcResult::Error {
-                        error: Error::NA,
-                        origin: cell,
-                        message: "Not found".to_string(),
-                    };
-                }
-                // Now l points to the leftmost element
-                CalcResult::Number(l as f64)
+                // l elements are not less than target, so with none there is no match.
+                l.checked_sub(1)
             }
             0 => {
                 // We apply linear search
                 let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
-                    if let CalcResult::String(s) = &target {
+                    if let CalcResult::String(s) = target {
                         wildcard_matcher(s)
                     } else {
-                        exact_matcher(&target)
+                        exact_matcher(target)
                     };
-                for (l, value) in values.iter().enumerate() {
-                    if result_matches(value) {
-                        return CalcResult::Number(l as f64 + 1.0);
-                    }
-                }
-                CalcResult::Error {
-                    error: Error::NA,
-                    origin: cell,
-                    message: "Not found".to_string(),
-                }
+                values.iter().position(result_matches)
             }
-            _ => {
-                // l is the number of elements less than target in the vector
-                let l = binary_search_on_array(&target, &values);
-                if l == -2 {
-                    return CalcResult::Error {
-                        error: Error::NA,
-                        origin: cell,
-                        message: "Not found".to_string(),
-                    };
-                }
-
-                CalcResult::Number(l as f64 + 1.0)
-            }
-        }
+            _ => match binary_search_on_array(target, values) {
+                -2 => None,
+                l => Some(l as usize),
+            },
+        })
     }
 
     /// HLOOKUP(lookup_value, table_array, row_index, [is_sorted])
@@ -687,7 +688,7 @@ impl<'a> Model<'a> {
             // Vector form: search the lookup vector, return from the result
             // vector at the same position.
             let value = self.evaluate_node_in_context(&args[1], cell);
-            let lookup_vector = match self.as_vector(value, cell) {
+            let lookup_vector = match self.as_vector(&value, cell) {
                 Ok(values) => values,
                 Err(error) => return error,
             };
@@ -696,7 +697,7 @@ impl<'a> Model<'a> {
                 None => return not_found,
             };
             let result = self.evaluate_node_in_context(&args[2], cell);
-            let result_vector = match self.as_vector(result, cell) {
+            let result_vector = match self.as_vector(&result, cell) {
                 Ok(values) => values,
                 Err(error) => return error,
             };
