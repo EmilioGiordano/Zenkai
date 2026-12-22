@@ -306,6 +306,17 @@ fn a_cut_of_table_cells_writes_the_moved_range() {
     assert_eq!(model._get_formula("E1"), "=SUM($V$2:$V$4)");
 }
 
+// The table keeps its cells, so its name still reads what a cut wrote on them.
+#[test]
+fn a_cut_onto_the_table_leaves_structured_references_alone() {
+    let mut model = sales_model();
+    model
+        .move_formulas_reading_cut(&area(30, 2, 1, 3), &area(2, 2, 1, 3))
+        .unwrap();
+    assert_eq!(model._get_formula("D1"), "=SUM(Sales[Qty])");
+    assert_eq!(model._get_formula("E1"), "=SUM(#REF!)");
+}
+
 #[test]
 fn a_moved_formula_keeps_its_structured_reference() {
     let mut model = sales_model();
