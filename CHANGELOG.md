@@ -70,6 +70,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - AVERAGE, MEDIAN, MAXA, MINA and the functions like them skip the TRUE and FALSE inside a list, COUNTIFS and SUMIFS refuse ranges of different sizes, and `ISBLANK(IF(TRUE,))` is TRUE, as in Excel.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- ROW and COLUMN number every row or column of a range, as in Excel: `=SUM(LARGE(A1:A9,ROW(1:3)))` adds the three largest values instead of only the largest, also with `ROW(INDIRECT("1:3"))`.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
