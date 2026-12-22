@@ -55,19 +55,6 @@ fn slice_in(sorted: &[i32], rows: RangeInclusive<i32>) -> &[i32] {
     &sorted[start..end]
 }
 
-// The hidden rows, read as IronCalc reads them: the first entry of a row counts.
-fn hidden_rows(model: &Model, sheet: SheetId) -> Result<HashSet<i32>, EngineError> {
-    let worksheet = worksheet(model, sheet)?;
-    let mut seen = HashSet::with_capacity(worksheet.rows.len());
-    let mut hidden = HashSet::new();
-    for row in &worksheet.rows {
-        if seen.insert(row.r) && row.hidden {
-            hidden.insert(row.r);
-        }
-    }
-    Ok(hidden)
-}
-
 // The bytes of the texts a filter list holds at most, each held three times while the list
 // is built: as shown, ignoring case, and in the index by text. Excel's 10,000 items with
 // labels of 255 bytes, longer than any column shows, take 2.5 MB.
@@ -330,20 +317,23 @@ impl Workbook {
         if !filter.has_kept_rules() {
             filter.kept_rows.clear();
         }
-        let model = self.model.get_model();
-        let sheet_data = &worksheet(model, sheet)?.sheet_data;
-        let hidden =
-            tracing::info_span!("filter_hidden_set").in_scope(|| hidden_rows(model, sheet))?;
+        let ws = worksheet(self.model.get_model(), sheet)?;
+        let hidden = ws.hidden_rows();
         let tests = RowCriteria::of(&filter, CriteriaRead::All);
-        let mut tester = tests.tester(model, sheet_data);
+        let mut tester = tests.tester(self.model.get_model(), &ws.sheet_data);
+        let data_rows = filter.data_rows();
+        let mut hidden = slice_in(&hidden, data_rows.clone()).iter().peekable();
+        let mut filtered = slice_in(&filter.filtered_rows, data_rows.clone())
+            .iter()
+            .peekable();
         let mut changes = Vec::new();
         let mut filtered_rows = Vec::new();
-        for row in filter.data_rows() {
+        for row in data_rows {
             if cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
             }
-            let hidden_now = hidden.contains(&row);
-            let by_filter = hidden_now && filter.is_filtered(row);
+            let hidden_now = hidden.next_if_eq(&&row).is_some();
+            let by_filter = filtered.next_if_eq(&&row).is_some();
             let by_hand = hidden_now && !by_filter;
             let fails = !tester.passes(row);
             if fails && !by_hand {
@@ -648,10 +638,10 @@ impl Workbook {
     ) -> Result<(), EngineError> {
         let filter = self.existing_filter(sheet)?.clone();
         Workbook::column_offset(&filter, col)?;
-        let hidden = hidden_rows(self.model.get_model(), sheet)?;
+        let hidden = worksheet(self.model.get_model(), sheet)?.hidden_rows();
         let visible: Vec<RowIdx> = filter
             .data_rows()
-            .filter(|row| !hidden.contains(row))
+            .filter(|row| hidden.binary_search(row).is_err())
             .map(row_index)
             .collect();
         if visible.is_empty() {
