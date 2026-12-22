@@ -207,3 +207,20 @@ fn a_range_a_criteria_function_resizes_is_read_after_the_spills_in_it() {
         assert_eq!(model._get_text("E1"), "7", "{formula}");
     }
 }
+
+// Two ways to a name of one cell, B2, that the spill of A2 fills.
+#[test]
+fn a_name_of_one_cell_is_read_after_the_spill_in_it() {
+    for (formula, value) in [
+        ("=NPV(1,n)*SEQUENCE(1)", "1"),
+        ("=SUM(SUBTOTAL(9,OFFSET(G1,{0;1},0),n))*SEQUENCE(1)", "4"),
+    ] {
+        let mut model = new_empty_model();
+        model.new_defined_name("n", None, "Sheet1!$B$2").unwrap();
+        model._set("E1", formula);
+        model._set("A2", "=SEQUENCE(1,2)");
+        model.evaluate();
+        assert_eq!(model._get_text("B2"), "2");
+        assert_eq!(model._get_text("E1"), value, "{formula}");
+    }
+}

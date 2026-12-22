@@ -24,10 +24,9 @@ impl<'a> Model<'a> {
             } => self.index_reference(args, cell),
             node @ Node::DefinedNameKind((name, scope, _)) => {
                 match self.get_parsed_defined_name(name, *scope) {
-                    Ok(Some(ParsedDefinedName::CellReference(reference))) => CalcResult::Range {
-                        left: reference,
-                        right: reference,
-                    },
+                    Ok(Some(ParsedDefinedName::CellReference(reference))) => {
+                        self.reference_range(reference, reference)
+                    }
                     _ => self.evaluate_node_with_reference(node, cell),
                 }
             }
