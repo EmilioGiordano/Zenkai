@@ -1943,7 +1943,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Concat => not_implemented(args),
         Function::Concatenate => not_implemented(args),
         Function::Exact => not_implemented(args),
-        Function::Find => not_implemented(args),
+        Function::Find => scalar_arguments(args),
         // LEFT/MID/RIGHT broadcast element-wise: an array/range argument yields an array.
         Function::Left => scalar_arguments(args),
         Function::Len => not_implemented(args),
@@ -1952,7 +1952,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Mid => scalar_arguments(args),
         Function::Rept => not_implemented(args),
         Function::Right => scalar_arguments(args),
-        Function::Search => not_implemented(args),
+        Function::Search => scalar_arguments(args),
         Function::Substitute => not_implemented(args),
         Function::Regexextract => {
             if args.len() == 3 {
@@ -1977,7 +1977,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Asc => not_implemented(args),
         Function::Arraytotext => not_implemented(args),
         Function::Dollar => not_implemented(args),
-        Function::Findb => not_implemented(args),
+        Function::Findb => scalar_arguments(args),
         Function::Fixed => not_implemented(args),
         Function::Leftb => not_implemented(args),
         Function::Lenb => not_implemented(args),
@@ -1987,7 +1987,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Replace => not_implemented(args),
         Function::Replaceb => not_implemented(args),
         Function::Rightb => not_implemented(args),
-        Function::Searchb => not_implemented(args),
+        Function::Searchb => scalar_arguments(args),
         Function::Upper => scalar_arguments(args),
         Function::Value => not_implemented(args),
         Function::Valuetotext => not_implemented(args),

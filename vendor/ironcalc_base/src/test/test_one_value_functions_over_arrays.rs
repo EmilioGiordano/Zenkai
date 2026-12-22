@@ -182,3 +182,29 @@ fn not_answers_for_every_element() {
         ("NOT(A4)", "TRUE"),
     ]);
 }
+
+#[test]
+fn find_and_search_look_in_every_element() {
+    check(&[
+        ("SEARCH(\"x\",C1:C5)", "{3;#VALUE!;1;2;#VALUE!}"),
+        ("FIND(\"x\",C1:C5)", "{3;#VALUE!;2;2;#VALUE!}"),
+        ("SEARCH(\"?x\",C1:C4)", "{2;#VALUE!;1;1}"),
+        ("SEARCH({\"b\",\"x\"},C1:C2)", "{1,3;2,#VALUE!}"),
+        ("FIND(\"x\",\"xax\",{1,2,4})", "{1,3,#VALUE!}"),
+        ("SEARCH(\"x\",A6:A7)", "{#N/A;#DIV/0!}"),
+        ("SEARCHB(\"x\",C3:C4)", "{1;2}"),
+        ("SUMPRODUCT(--ISNUMBER(SEARCH(\"x\",C1:C5)))", "3"),
+        ("SUMPRODUCT(--ISNUMBER(FIND({\"b\",\"c\"},C1:C5)))", "3"),
+        ("IFERROR(SEARCH(\"x\",C1:C3),0)", "{3;0;1}"),
+        ("SEARCH(\"x\",C1)", "3"),
+    ]);
+}
+
+// Where the shapes do not fit Excel gives #N/A.
+#[test]
+fn shapes_that_do_not_fit_give_na() {
+    check(&[
+        ("SEARCH({\"b\";\"x\"},C1:C4)", "{1;#VALUE!;#N/A;#N/A}"),
+        ("FIND({\"b\",\"x\"},C1:D1)", "{1,#VALUE!}"),
+    ]);
+}

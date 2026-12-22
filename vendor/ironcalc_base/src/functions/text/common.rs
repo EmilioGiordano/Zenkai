@@ -1,5 +1,10 @@
 use std::borrow::Cow;
 
+#[cfg(not(target_arch = "wasm32"))]
+use regex::Regex;
+#[cfg(target_arch = "wasm32")]
+use regex_lite::Regex;
+
 use crate::{
     arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
     calc_result::CalcResult,
@@ -11,6 +16,7 @@ use crate::{
     },
     formatter::format::{format_number_with_date_system, parse_formatted_number},
     functions::{
+        lift::{ElementError, ElementResult},
         math_and_trigonometry::array_size::check_array_size,
         text::util::{substitute, text_after, text_before, Case},
         util::from_wildcard_to_regex,
@@ -221,6 +227,36 @@ fn broadcast_text(
     CalcResult::Array(result)
 }
 
+// Where FIND and SEARCH start reading, from 1, or the error of a start outside the text.
+fn find_start(
+    model: &Model,
+    start: Option<&&ArrayNode>,
+    text: &str,
+) -> Result<usize, ElementError> {
+    let start = match start {
+        Some(node) => model.element_to_number(node)?.floor(),
+        None => 1.0,
+    };
+    if start < 1.0 {
+        return Err(ElementError::new(Error::VALUE, "Start num must be >= 1"));
+    }
+    let start = start as usize;
+    if start > text.len() {
+        return Err(ElementError::new(
+            Error::VALUE,
+            "Start num greater than length",
+        ));
+    }
+    Ok(start)
+}
+
+fn found_at(position: Option<i32>) -> ElementResult {
+    match position {
+        Some(position) => Ok(ArrayNode::Number(f64::from(position))),
+        None => Err(ElementError::new(Error::VALUE, "Text not found")),
+    }
+}
+
 /// Finds the first instance of 'search_for' in text starting at char index start
 fn find(search_for: &str, text: &str, start: usize) -> Option<i32> {
     let ch = text.chars();
@@ -238,12 +274,7 @@ fn find(search_for: &str, text: &str, start: usize) -> Option<i32> {
 /// * A question mark matches any single character.
 /// * An asterisk matches any sequence of characters.
 /// * If you want to find an actual question mark or asterisk, type a tilde (~) before the character.
-fn search(search_for: &str, text: &str, start: usize) -> Option<i32> {
-    let re = match from_wildcard_to_regex(search_for, false) {
-        Ok(r) => r,
-        Err(_) => return None,
-    };
-
+fn search(re: &Regex, text: &str, start: usize) -> Option<i32> {
     let ch = text.chars();
     let mut byte_index = 0;
     for (char_index, c) in ch.enumerate() {
@@ -430,48 +461,12 @@ impl<'a> Model<'a> {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let find_text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let within_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let start_num = if args.len() == 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(s) => s.floor(),
-                Err(s) => return s,
-            }
-        } else {
-            1.0
-        };
-
-        if start_num < 1.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num must be >= 1".to_string(),
-            };
-        }
-        let start_num = start_num as usize;
-
-        if start_num > within_text.len() {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num greater than length".to_string(),
-            };
-        }
-        if let Some(s) = find(&find_text, &within_text, start_num) {
-            CalcResult::Number(s as f64)
-        } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Text not found".to_string(),
-            }
-        }
+        self.lift(args, cell, |model, elements| {
+            let wanted = element_text(elements[0])?;
+            let text = element_text(elements[1])?;
+            let start = find_start(model, elements.get(2), &text)?;
+            found_at(find(&wanted, &text, start))
+        })
     }
 
     /// Same API as FIND but:
@@ -482,53 +477,23 @@ impl<'a> Model<'a> {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let find_text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let within_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let start_num = if args.len() == 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(s) => s.floor(),
-                Err(s) => return s,
+        // One pattern looked for in a whole column is compiled once.
+        let mut compiled: Option<(String, Option<Regex>)> = None;
+        self.lift(args, cell, |model, elements| {
+            let wanted = element_text(elements[0])?;
+            let text = element_text(elements[1])?;
+            let start = find_start(model, elements.get(2), &text)?;
+            if !matches!(&compiled, Some((last, _)) if *last == *wanted) {
+                // SEARCH is case insensitive
+                let pattern = from_wildcard_to_regex(&wanted.to_lowercase(), false).ok();
+                compiled = Some((wanted.into_owned(), pattern));
             }
-        } else {
-            1.0
-        };
-
-        if start_num < 1.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num must be >= 1".to_string(),
-            };
-        }
-        let start_num = start_num as usize;
-
-        if start_num > within_text.len() {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num greater than length".to_string(),
-            };
-        }
-        // SEARCH is case insensitive
-        if let Some(s) = search(
-            &find_text.to_lowercase(),
-            &within_text.to_lowercase(),
-            start_num,
-        ) {
-            CalcResult::Number(s as f64)
-        } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Text not found".to_string(),
-            }
-        }
+            let position = compiled
+                .as_ref()
+                .and_then(|(_, pattern)| pattern.as_ref())
+                .and_then(|pattern| search(pattern, &text.to_lowercase(), start));
+            found_at(position)
+        })
     }
 
     // LEN, LEFT, RIGHT, MID, LOWER, UPPER, TRIM
