@@ -3350,17 +3350,19 @@ impl<'a> Model<'a> {
         locale: &Locale,
     ) -> Result<String, String> {
         match self.workbook.worksheet(sheet_index)?.cell(row, column) {
-            Some(cell) => {
-                let format = self.get_style_for_cell(sheet_index, row, column)?.num_fmt;
-                let date_system = self.workbook.settings.date_system;
-                let formatted_value =
-                    cell.formatted_value(&self.workbook.shared_strings, self.language, |value| {
-                        format_number_with_date_system(value, &format, locale, date_system).text
-                    });
-                Ok(formatted_value)
-            }
+            Some(cell) => self.formatted_text(cell, locale),
             None => Ok("".to_string()),
         }
+    }
+
+    fn formatted_text(&self, cell: &Cell, locale: &Locale) -> Result<String, String> {
+        let format = self.workbook.styles.get_style_num_fmt(cell.get_style())?;
+        let date_system = self.workbook.settings.date_system;
+        Ok(
+            cell.formatted_value(&self.workbook.shared_strings, self.language, |value| {
+                format_number_with_date_system(value, format, locale, date_system).text
+            }),
+        )
     }
 
     /// Return the typeof a cell

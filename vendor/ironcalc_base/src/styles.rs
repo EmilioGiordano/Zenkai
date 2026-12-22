@@ -488,6 +488,15 @@ impl Styles {
             .is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &self.num_fmts) == "@")
     }
 
+    // The number format of a style, without copying the rest of it.
+    pub(crate) fn get_style_num_fmt(&self, index: i32) -> Result<&str, String> {
+        let cell_xf = self
+            .cell_xfs
+            .get(index as usize)
+            .ok_or("Invalid index provided".to_string())?;
+        Ok(get_num_fmt_str(cell_xf.num_fmt_id, &self.num_fmts))
+    }
+
     pub(crate) fn get_style(&self, index: i32) -> Result<Style, String> {
         let cell_xf = &self
             .cell_xfs
