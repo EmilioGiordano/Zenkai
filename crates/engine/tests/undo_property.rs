@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use proptest::prelude::*;
+use zenkai_engine::find::{Case, Extent, Matcher, Scope, replace_all};
 use zenkai_engine::{
     Consecutive, DateUnit, Delimiter, Engine, FillMode, FilledDown, HeaderRow, HighlightRule,
     Preset, Qualifier, Repeats, RuleAdded, SeriesIn, SeriesRequest, SeriesType, Split,
@@ -32,6 +33,8 @@ enum Op {
     // Ctrl+Enter: what typing writes, in every cell of a range.
     FillTyped(i64, i64, i64, i64, String, Language),
     Block(i64, i64, Vec<Vec<String>>),
+    // Replace All over the sheet: the text to find and the replacement.
+    Replace(&'static str, &'static str, Language),
     Clear(i64, i64, i64, i64),
     Fill(i64, i64, i64, i64, bool),
     FillWith(i64, i64, i64, i64, String),
@@ -173,6 +176,12 @@ fn op() -> impl Strategy<Value = Op> {
             prop::collection::vec(prop::collection::vec(value(), 1..3), 1..3)
         )
             .prop_map(|(r, c, rows)| Op::Block(r, c, rows)),
+        (
+            prop::sample::select(vec!["1", "2", "a", "=A1", "2026", "%", "SUM("]),
+            prop::sample::select(vec!["", "7", "b\nc", "=B2*3", "2025", "+"]),
+            language()
+        )
+            .prop_map(|(find, with, language)| Op::Replace(find, with, language)),
         (at.clone(), at.clone(), at.clone(), at.clone())
             .prop_map(|(a, b, c, d)| Op::Clear(a, b, c, d)),
         // Starting below row 1 and right of column A, so there is always a source line
@@ -250,6 +259,19 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
             book.fill_typed(SHEET, target.start, text, target, typed_in(*language))
         }
         Op::Block(r, c, rows) => book.set_inputs(SHEET, pos(*r, *c), rows),
+        // A replace that changes no cell records no undo step.
+        Op::Replace(find, with, language) => {
+            let depth = book.undo_depth();
+            let (_, result) = replace_all(
+                book,
+                &Matcher::new(find, Case::Ignore, Extent::Part).unwrap(),
+                with,
+                &Scope::Sheets(vec![SHEET]),
+                typed_in(*language),
+                &AtomicBool::new(false),
+            );
+            return result.is_ok() && book.undo_depth() > depth;
+        }
         // A clear over cells without contents records no undo step, as in Excel. Counted by
         // depth: an emptied quote-prefixed cell holds no contents but keeps its style.
         Op::Clear(a, b, c, d) => {
