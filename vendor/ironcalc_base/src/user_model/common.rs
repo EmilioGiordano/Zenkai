@@ -1468,20 +1468,13 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    fn clear_column_formatting(
+    // The column's own style must be off already.
+    fn clear_cell_formatting_in_column(
         &mut self,
         sheet: u32,
         column: i32,
         diff_list: &mut Vec<Diff>,
     ) -> Result<(), String> {
-        let old_value = self.model.get_column_style(sheet, column)?;
-        self.model.delete_column_style(sheet, column)?;
-        diff_list.push(Diff::DeleteColumnStyle {
-            sheet,
-            column,
-            old_value: Box::new(old_value),
-        });
-
         let data_rows: Vec<i32> = self
             .model
             .workbook
@@ -1560,12 +1553,17 @@ impl<'a> UserModel<'a> {
         row: i32,
         diff_list: &mut Vec<Diff>,
     ) -> Result<(), String> {
-        let old_value = self.model.get_row_style(sheet, row)?;
+        let old_value = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .row_entry(row)
+            .cloned();
         self.model.delete_row_style(sheet, row)?;
         diff_list.push(Diff::DeleteRowStyle {
             sheet,
             row,
-            old_value: Box::new(old_value),
+            old_value,
         });
 
         // Delete the formatting in all non empty cells
@@ -1617,8 +1615,10 @@ impl<'a> UserModel<'a> {
         let sheet = range.sheet;
         let mut diff_list = Vec::new();
         if range.row == 1 && range.height == LAST_ROW {
+            let styles = vec![None; range.width.max(0) as usize];
+            diff_list.push(self.set_column_styles(sheet, range.column, styles)?);
             for column in range.column..range.column + range.width {
-                self.clear_column_formatting(sheet, column, &mut diff_list)?;
+                self.clear_cell_formatting_in_column(sheet, column, &mut diff_list)?;
             }
             self.push_diff_list(diff_list);
             return Ok(());
@@ -2311,22 +2311,15 @@ impl<'a> UserModel<'a> {
                 .sheet_data
                 .rows()
                 .collect();
+            // we set the style of the full columns
+            let styles = (range.column..range.column + range.width)
+                .map(|column| {
+                    let old_style = self.model.get_column_style(sheet, column)?;
+                    update_style(&old_style.unwrap_or_default(), style_path, value).map(Some)
+                })
+                .collect::<Result<Vec<Option<Style>>, String>>()?;
+            diff_list.push(self.set_column_styles(sheet, range.column, styles)?);
             for column in range.column..range.column + range.width {
-                // we set the style of the full column
-                let old_style = self.model.get_column_style(sheet, column)?;
-                let style = match old_style.as_ref() {
-                    Some(s) => s,
-                    None => &Style::default(),
-                };
-                let style = update_style(style, style_path, value)?;
-                self.model.set_column_style(sheet, column, &style)?;
-                diff_list.push(Diff::SetColumnStyle {
-                    sheet,
-                    column,
-                    old_value: Box::new(old_style),
-                    new_value: Box::new(style),
-                });
-
                 // We need to update the styles in all cells that have a row style
                 for row_s in styled_rows.iter() {
                     let row = row_s.r;
@@ -2401,17 +2394,19 @@ impl<'a> UserModel<'a> {
                 }
 
                 // Finally update the style of the row
-                let old_style = self.model.get_row_style(sheet, row)?;
-                let style = match old_style.as_ref() {
-                    Some(s) => s,
-                    None => &Style::default(),
-                };
-                let style = update_style(style, style_path, value)?;
+                let old_value = self
+                    .model
+                    .workbook
+                    .worksheet(sheet)?
+                    .row_entry(row)
+                    .cloned();
+                let old_style = self.model.get_row_style(sheet, row)?.unwrap_or_default();
+                let style = update_style(&old_style, style_path, value)?;
                 self.model.set_row_style(sheet, row, &style)?;
                 diff_list.push(Diff::SetRowStyle {
                     sheet,
                     row,
-                    old_value: Box::new(old_style),
+                    old_value,
                     new_value: Box::new(style),
                 });
             }
