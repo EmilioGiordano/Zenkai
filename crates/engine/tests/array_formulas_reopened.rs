@@ -40,7 +40,7 @@ const FORMULAS: &[(&str, &str, &str)] = &[
     ("SUM(MINIFS(B1:B4,A1:A4,C1:C2))", "30", "20"),
 ];
 
-// What Excel gives for it as a plain formula was not checked.
+// As a plain formula MATCH takes one cell, checked against Excel in excel_plain_formulas.rs.
 const TYPED_ONLY: (&str, &str) = ("INDEX(A1:A3,MATCH(1,(A1:A3>1)*1,0))", "2");
 
 fn at(a1: &str) -> CellPos {
