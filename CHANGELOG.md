@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
+- Formulas and names that read a sheet called `R&D`, `100%` or `Item#1` keep the quotes around its name. Before, `='R&D'!A1` was written as `=R&D!A1`, another formula, in the formula bar and in the saved file.
+  ([#699](https://github.com/EmilioGiordano/Zenkai/issues/699))
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.
   ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
 - ROWS and COLUMNS accept the array another function returns, such as `=ROWS(UNIQUE(C2:C41))`, and single values, instead of giving `#VALUE!`.
