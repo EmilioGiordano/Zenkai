@@ -235,13 +235,12 @@ fn book_with_an_array(cells: &str, formula: &str) -> Workbook {
             .write_number(row, 1, f64::from((row + 1) * 10))
             .unwrap();
     }
-    let col = |pos: CellPos| u16::try_from(pos.col.get()).unwrap();
     sheet
         .write_array_formula(
             over.start.row.get(),
-            col(over.start),
+            over.start.col.get(),
             over.end.row.get(),
-            col(over.end),
+            over.end.col.get(),
             formula,
         )
         .unwrap();
