@@ -6,6 +6,7 @@ use crate::criteria_totals::TotalKey;
 use crate::exact_sum::ExactSum;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::util::{build_criteria, Criterion};
+use crate::implicit_intersection::implicit_intersection;
 use crate::{
     calc_result::{CalcResult, Range},
     expressions::parser::Node,
@@ -98,22 +99,9 @@ impl<'a> Model<'a> {
         for case_index in 0..case_count {
             let criterion = self.evaluate_node_in_context(&args[case_index * 2 + 1], cell);
             criteria.push(criterion);
-            let result = self.evaluate_node_in_context(&args[case_index * 2], cell);
-            if result.is_error() {
-                return result;
-            }
-            if let CalcResult::Range { left, right } = result {
-                if left.sheet != right.sheet {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Ranges are in different sheets".to_string(),
-                    );
-                }
-                // TODO test ranges are of the same size as sum_range
-                ranges.push(Range { left, right });
-            } else {
-                return CalcResult::new_error(Error::VALUE, cell, "Expected a range".to_string());
+            match self.criteria_area(&args[case_index * 2], cell) {
+                Ok(range) => ranges.push(range),
+                Err(error) => return error,
             }
         }
         let areas = match self.count_areas(&ranges, cell) {
@@ -270,6 +258,51 @@ impl<'a> Model<'a> {
         total
     }
 
+    // The range an argument gives, one cell as a range of one cell. A value is refused.
+    fn criteria_area(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<Range, CalcResult> {
+        let node = node.without_parentheses();
+        let (node, takes_one_cell) = match node {
+            Node::ImplicitIntersection { child, .. } => (child.as_ref(), true),
+            node => (node, false),
+        };
+        let range = match self.evaluate_reference_operand(node, cell) {
+            CalcResult::Range { left, right } if left.sheet == right.sheet => Range { left, right },
+            CalcResult::Range { .. } => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Ranges are in different sheets".to_string(),
+                ))
+            }
+            error @ CalcResult::Error { .. } => return Err(error),
+            _ => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Expected a range".to_string(),
+                ))
+            }
+        };
+        if !takes_one_cell {
+            return Ok(range);
+        }
+        match implicit_intersection(&cell, &range) {
+            Some(only) => Ok(Range {
+                left: only,
+                right: only,
+            }),
+            None => Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "No cell of the range is in line with the formula".to_string(),
+            )),
+        }
+    }
+
     // The sum range, the criteria ranges and the criteria of SUMIFS and the functions
     // like it.
     fn ifs_arguments(
@@ -281,27 +314,7 @@ impl<'a> Model<'a> {
         if args_count < 3 || args_count.is_multiple_of(2) {
             return Err(CalcResult::new_args_number_error(cell));
         }
-        let arg_0 = self.evaluate_node_in_context(&args[0], cell);
-        if arg_0.is_error() {
-            return Err(arg_0);
-        }
-        let sum_range = if let CalcResult::Range { left, right } = arg_0 {
-            if left.sheet != right.sheet {
-                return Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    "Ranges are in different sheets".to_string(),
-                ));
-            }
-            Range { left, right }
-        } else {
-            return Err(CalcResult::new_error(
-                Error::VALUE,
-                cell,
-                "Expected a range".to_string(),
-            ));
-        };
-
+        let sum_range = self.criteria_area(&args[0], cell)?;
         let case_count = (args_count - 1) / 2;
         let mut criteria = Vec::new();
         let mut ranges = Vec::new();
@@ -309,27 +322,7 @@ impl<'a> Model<'a> {
             let criterion = self.evaluate_node_in_context(&args[case_index * 2], cell);
             // NB: criterion might be an error. That's ok
             criteria.push(criterion);
-            let result = self.evaluate_node_in_context(&args[case_index * 2 - 1], cell);
-            if result.is_error() {
-                return Err(result);
-            }
-            if let CalcResult::Range { left, right } = result {
-                if left.sheet != right.sheet {
-                    return Err(CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Ranges are in different sheets".to_string(),
-                    ));
-                }
-                // TODO test ranges are of the same size as sum_range
-                ranges.push(Range { left, right });
-            } else {
-                return Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    "Expected a range".to_string(),
-                ));
-            }
+            ranges.push(self.criteria_area(&args[case_index * 2 - 1], cell)?);
         }
         Ok((sum_range, ranges, criteria))
     }
