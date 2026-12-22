@@ -778,6 +778,8 @@ impl Model<'_> {
         let unread = unread_cell(kind);
         let counts = matches!(kind, Function::Count | Function::Counta);
         let mut nodes = Vec::with_capacity(args.len());
+        // The function gives them in the order of its arguments, after one that comes before.
+        let mut errors = Vec::new();
         for arg in args {
             if !is_over_areas(kind, arg) {
                 nodes.push(arg.clone());
@@ -787,14 +789,21 @@ impl Model<'_> {
                 self.read_uncounted_cells(arg, cell)
             } else {
                 match (self.read_first_cells(arg, cell), &unread) {
-                    (error @ CalcResult::Error { .. }, _) => return error,
+                    (error @ CalcResult::Error { .. }, _) => {
+                        errors.push(error.clone());
+                        error
+                    }
                     (CalcResult::Array(cells), Some(unread)) => all_as(&cells, unread),
                     (cells, _) => cells,
                 }
             };
             nodes.push(value_node(cells).unwrap_or_else(|| arg.clone()));
         }
-        self.call_function(kind, &nodes, cell)
+        let result = self.call_function(kind, &nodes, cell);
+        match errors.first() {
+            Some(first) if !result.is_error() => first.clone(),
+            _ => with_origin(result, errors, cell),
+        }
     }
 
     // The first cell of the area at each position of an OFFSET or INDIRECT, or the whole area of
