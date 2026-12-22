@@ -776,12 +776,13 @@ impl<'a> Model<'a> {
             ">" | ">=" | "<" | "<=" => {
                 if let Ok((t, _)) = formatted_number {
                     // numeric comparison
-                    if let CalcResult::Number(n) = db_val {
+                    if let CalcResult::Number(_) = db_val {
+                        let c = compare_values(db_val, &CalcResult::Number(t));
                         match op {
-                            ">" => *n > t,
-                            ">=" => *n >= t,
-                            "<" => *n < t,
-                            "<=" => *n <= t,
+                            ">" => c > 0,
+                            ">=" => c >= 0,
+                            "<" => c < 0,
+                            "<=" => c <= 0,
                             _ => false,
                         }
                     } else {
