@@ -678,7 +678,8 @@ mod tests {
         assert_eq!(view.covered, shown);
         assert_eq!(view.cells.len(), 6);
         split.publish_from(&workbook, Duration::MAX);
-        assert_eq!(slot.current().unwrap().covered, [range("A1:A600")]);
+        // A window ends one row past the used area.
+        assert_eq!(slot.current().unwrap().covered, [range("A1:A601")]);
     }
 
     #[test]
