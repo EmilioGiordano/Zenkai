@@ -57,6 +57,15 @@ fn typed() -> Workbook {
     book
 }
 
+// Excel writes the functions newer than the format with a prefix.
+fn in_file(formula: &str) -> String {
+    if formula.starts_with("MAXIFS") {
+        format!("_xlfn.{formula}")
+    } else {
+        formula.to_string()
+    }
+}
+
 fn write_plain_formulas(path: &Path) {
     let mut source = Source::new();
     let sheet = source.add_worksheet();
@@ -66,7 +75,7 @@ fn write_plain_formulas(path: &Path) {
         sheet.write_number(row, 1, number * 10.0).unwrap();
     }
     for (row, (formula, result, _)) in (0..).zip(FORMULAS) {
-        let formula = Formula::new(format!("={formula}")).set_result(result);
+        let formula = Formula::new(format!("={}", in_file(formula))).set_result(result);
         sheet.write_formula(row, 9, formula).unwrap();
     }
     source.save(path).unwrap();
@@ -112,8 +121,10 @@ fn formulas_are_saved_without_an_at_and_open_the_same() {
             check(&book, true, "opened and edited");
             let xml = sheet_xml(&book.to_xlsx().unwrap());
             for (formula, _, _) in FORMULAS {
+                let formula = in_file(formula);
                 assert!(xml.contains(&format!(">{formula}</f>")), "{formula}");
             }
+            assert!(!xml.contains('@'));
             assert!(!xml.contains("SINGLE"));
         }
     }
