@@ -11,6 +11,11 @@ use ironcalc::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use crate::sheet_data::{cell_position, parse_range};
 use crate::stream::CHUNK_BYTES;
 
+mod views;
+
+pub use views::ViewZoom;
+pub(crate) use views::{check_zoom, copy_with_zoom};
+
 const MAIN_NAMESPACE: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 // A tag is held whole to read its name and attributes. Excel's longest are a few
 // kilobytes (a <selection> listing many ranges); past this the part is not copied.
@@ -153,12 +158,12 @@ impl<R: Read> Scanner<R> {
         loop {
             let window = self.input.available(1)?;
             if window.is_empty() {
-                return Err(cannot_splice("the sheet ends inside a formula"));
+                return Err(cannot_splice("the sheet ends inside a text"));
             }
             let found = window.iter().position(|b| *b == b'<');
             let count = found.unwrap_or(window.len());
             if held.len() + count > MAX_FORMULA_BYTES {
-                return Err(cannot_splice("a formula is longer than Excel allows"));
+                return Err(cannot_splice("a text is longer than Excel allows"));
             }
             held.extend_from_slice(&window[..count]);
             self.input.consume(count);
@@ -657,14 +662,17 @@ enum SheetData {
     Empty,
 }
 
-// Copies everything before <sheetData> with the dimension replaced. The rows written in
-// place are unprefixed, so the root must make the main namespace the default one.
+// Copies everything before <sheetData>, whose tag is left in `scan`, with the dimension and
+// the zoom replaced by the ones given. The rows written in place are unprefixed, so the root
+// must make the main namespace the default one.
 fn head<R: Read>(
     scan: &mut Scanner<R>,
     out: &mut dyn Write,
-    dimension: &str,
+    dimension: Option<&str>,
+    zoom: Option<&ViewZoom>,
 ) -> io::Result<SheetData> {
     let mut depth = 0usize;
+    let mut unwritten = zoom;
     loop {
         if !scan.text(Some(&mut *out))? {
             return Err(cannot_splice("the sheet has no sheet data"));
@@ -677,6 +685,8 @@ fn head<R: Read>(
             name == b"dimension",
         );
         let prefixed_data = name.ends_with(b":sheetData");
+        let is_views = name == b"sheetViews" || name.ends_with(b":sheetViews");
+        let before_views = is_dimension || name == b"sheetPr";
         match kind {
             Markup::Other => {
                 if name == b"?xml" {
@@ -705,6 +715,9 @@ fn head<R: Read>(
                         "the sheet data is not where a worksheet keeps it",
                     ));
                 }
+                if let Some(zoom) = unwritten.take() {
+                    out.write_all(&zoom.new_views())?;
+                }
                 return Ok(match kind {
                     Markup::Start => SheetData::Open,
                     _ => SheetData::Empty,
@@ -713,9 +726,25 @@ fn head<R: Read>(
             Markup::Start | Markup::Empty if prefixed_data => {
                 return Err(cannot_splice("prefixed sheet data"));
             }
+            Markup::Start | Markup::Empty if is_views && depth == 1 && zoom.is_some() => {
+                let zoom = unwritten
+                    .take()
+                    .filter(|_| scan.tag.starts_with(b"<sheetViews"))
+                    .ok_or_else(|| cannot_splice("the sheet's views are not where Excel's are"))?;
+                out.write_all(&zoom.on_views(scan, kind)?)?;
+            }
             Markup::Start | Markup::Empty => {
-                match attribute_span(&scan.tag, b"ref").filter(|_| is_dimension && depth == 1) {
-                    Some((start, end)) => {
+                if depth == 1
+                    && !before_views
+                    && let Some(zoom) = unwritten.take()
+                {
+                    out.write_all(&zoom.new_views())?;
+                }
+                let reference = attribute_span(&scan.tag, b"ref")
+                    .filter(|_| is_dimension && depth == 1)
+                    .zip(dimension);
+                match reference {
+                    Some(((start, end), dimension)) => {
                         out.write_all(&scan.tag[..start])?;
                         out.write_all(dimension.as_bytes())?;
                         out.write_all(&scan.tag[end..])?;
@@ -730,12 +759,25 @@ fn head<R: Read>(
     }
 }
 
+fn scanner<R: Read>(part: R) -> Scanner<R> {
+    Scanner {
+        input: Input {
+            inner: part,
+            buf: vec![0; CHUNK_BYTES],
+            start: 0,
+            end: 0,
+        },
+        tag: Vec::new(),
+    }
+}
+
 // `spans` must be sorted and apart. `write_span` writes the rows of each span, once per
 // span and in order, given the formulas of its dropped rows whose range reaches kept rows.
 pub(crate) fn splice_rows<R: Read, W: Write>(
     part: R,
     out: &mut W,
     dimension: &str,
+    zoom: Option<&ViewZoom>,
     spans: &[RowSpan],
     write_span: impl FnMut(&RowSpan, &[ReachingAnchor], &mut W) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -744,16 +786,8 @@ pub(crate) fn splice_rows<R: Read, W: Write>(
     if !sorted {
         return Err(io::Error::other("row spans out of order"));
     }
-    let mut scan = Scanner {
-        input: Input {
-            inner: part,
-            buf: vec![0; CHUNK_BYTES],
-            start: 0,
-            end: 0,
-        },
-        tag: Vec::new(),
-    };
-    let form = head(&mut scan, &mut *out, dimension)?;
+    let mut scan = scanner(part);
+    let form = head(&mut scan, &mut *out, Some(dimension), zoom)?;
     let mut splice = Splice {
         spans,
         next: 0,
@@ -823,6 +857,7 @@ mod tests {
             part,
             &mut out,
             "A1:C12",
+            None,
             spans,
             |span, anchors, out: &mut Vec<u8>| {
                 calls.push((*span, anchors.to_vec()));

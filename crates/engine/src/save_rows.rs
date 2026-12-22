@@ -15,7 +15,9 @@ use ironcalc::base::expressions::types::CellReferenceRC;
 use ironcalc::base::has_parse_error;
 use ironcalc::base::types::{Cell, Row, Worksheet};
 use ironcalc::export::{SharedFormula, ValueMetadata, row_styles, write_rows_xml};
-use zenkai_xlsx_reader::{AnchorKind, BasePackage, ReachingAnchor, RowSpan, cannot_splice};
+use zenkai_xlsx_reader::{
+    AnchorKind, BasePackage, ReachingAnchor, RowSpan, ViewZoom, cannot_splice,
+};
 
 use crate::error::EngineError;
 use crate::fingerprint::{MAX_ROW, ROWS_PER_BLOCK, SheetPrint, UsedBounds};
@@ -60,6 +62,7 @@ pub(crate) fn dirty_blocks(saved: &SheetPrint, now: &SheetPrint) -> Option<BTree
 
 pub(crate) struct RowJob {
     pub(crate) part: String,
+    pub(crate) zoom: Option<ViewZoom>,
     // Only the rows in `spans`, with their formulas renumbered into `formulas`.
     sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
@@ -246,6 +249,7 @@ pub(crate) fn row_job(
     }
     Ok(RowJob {
         part,
+        zoom: None,
         dimension: bounds_reference(bounds),
         sheet: small,
         formulas,
@@ -360,6 +364,7 @@ pub(crate) fn write_rows<W: Write + Seek>(
     base.splice_rows(
         &job.part,
         &job.dimension,
+        job.zoom.as_ref(),
         &job.spans,
         &mut buffered,
         |span, reaching, out| job.write_span(span, reaching, &styles, value_metadata, out),
