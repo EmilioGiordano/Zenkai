@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::{expressions::parser::Node, functions::Function};
+use crate::{
+    constants::{LAST_COLUMN, LAST_ROW},
+    expressions::parser::Node,
+    functions::Function,
+};
 
 // (sheet, row, column), the key `Model::cells` uses.
 pub(crate) type CellKey = (u32, i32, i32);
@@ -75,26 +79,26 @@ impl References {
     }
 
     // SUMIF reads from the first cell of its range to add as many as the criteria range has, so
-    // one cell is a range that widens as the others do. Where that cell is a position of INDEX
-    // only the evaluation tells what is read.
-    fn visit_sum_range(&mut self, node: &Node, cell: CellKey) {
+    // one cell is a range that widens as the others do. INDEX may give the last cell of its
+    // range, which leaves the shape of the criteria range to read past it.
+    fn visit_sum_range(&mut self, node: &Node, shape: (i32, i32), cell: CellKey) {
         let first = self.found.len();
-        self.visit(node, cell);
         match node.without_parentheses() {
-            Node::ReferenceKind { .. } => {
-                for reference in &mut self.found[first..] {
-                    let (sheet, first_row, first_column, last_row, last_column) = bounds(reference);
-                    *reference = Reference::Range {
-                        sheet,
-                        first_row,
-                        first_column,
-                        last_row,
-                        last_column,
-                    };
-                }
+            node @ (Node::ReferenceKind { .. } | Node::RangeKind { .. }) => {
+                self.visit(node, cell);
+                as_ranges(&mut self.found[first..], (0, 0));
             }
-            Node::RangeKind { .. } => {}
-            _ => {
+            Node::FunctionKind {
+                kind: Function::Index,
+                args,
+            } if !args.is_empty() => {
+                self.visit(&args[0], cell);
+                as_ranges(&mut self.found[first..], shape);
+                self.visit_all(&args[1..], cell);
+            }
+            // Only the evaluation tells the first cell of anything else.
+            node => {
+                self.visit(node, cell);
                 self.volatile = true;
                 self.reads_at_run_time = true;
             }
@@ -165,11 +169,11 @@ impl References {
             Node::FunctionKind { kind, args } => {
                 let first = self.found.len();
                 match (kind, args.as_slice()) {
-                    (Function::Sumif | Function::Averageif, [criteria @ .., sum_range])
-                        if criteria.len() == 2 =>
-                    {
-                        self.visit_all(criteria, cell);
-                        self.visit_sum_range(sum_range, cell);
+                    (Function::Sumif | Function::Averageif, [range, criterion, sum_range]) => {
+                        self.visit(range, cell);
+                        let shape = largest_shape(&self.found[first..]);
+                        self.visit(criterion, cell);
+                        self.visit_sum_range(sum_range, shape, cell);
                     }
                     _ => self.visit_all(args, cell),
                 }
@@ -251,10 +255,25 @@ fn reads_ranges_in_sum_range_shape(kind: &Function) -> bool {
     )
 }
 
-fn widen_to_largest_shape(references: &mut [Reference]) {
+// Every reference as a range, `rows` and `columns` larger.
+fn as_ranges(references: &mut [Reference], (rows, columns): (i32, i32)) {
+    for reference in references {
+        let (sheet, first_row, first_column, last_row, last_column) = bounds(reference);
+        *reference = Reference::Range {
+            sheet,
+            first_row,
+            first_column,
+            last_row: last_row.saturating_add(rows).min(LAST_ROW),
+            last_column: last_column.saturating_add(columns).min(LAST_COLUMN),
+        };
+    }
+}
+
+// The rows and columns past the first of the tallest and the widest range.
+fn largest_shape(references: &[Reference]) -> (i32, i32) {
     let mut height = 0;
     let mut width = 0;
-    for reference in references.iter() {
+    for reference in references {
         if let Reference::Range {
             first_row,
             first_column,
@@ -267,6 +286,11 @@ fn widen_to_largest_shape(references: &mut [Reference]) {
             width = width.max(last_column.saturating_sub(*first_column));
         }
     }
+    (height, width)
+}
+
+fn widen_to_largest_shape(references: &mut [Reference]) {
+    let (height, width) = largest_shape(references);
     for reference in references.iter_mut() {
         if let Reference::Range {
             first_row,

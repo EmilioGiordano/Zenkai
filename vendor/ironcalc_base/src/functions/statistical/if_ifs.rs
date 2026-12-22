@@ -430,10 +430,12 @@ impl<'a> Model<'a> {
             column: left.column.saturating_add(columns).min(LAST_COLUMN),
         };
         self.spill_reads.record(left, right);
-        if right.row == LAST_ROW {
-            // Nothing to add past the used area.
+        // Nothing to add past the used area.
+        if right.row == LAST_ROW || right.column == LAST_COLUMN {
             if let Ok(worksheet) = self.workbook.worksheet(left.sheet) {
-                right.row = worksheet.dimension().max_row.max(left.row);
+                let used = worksheet.dimension();
+                right.row = right.row.min(used.max_row).max(left.row);
+                right.column = right.column.min(used.max_column).max(left.column);
             }
         }
         Range { left, right }
