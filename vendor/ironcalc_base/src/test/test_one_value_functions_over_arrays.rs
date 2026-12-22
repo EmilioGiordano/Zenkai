@@ -131,11 +131,17 @@ fn a_plus_makes_an_array_of_a_range() {
 #[test]
 fn isodd_and_iseven_answer_for_every_element() {
     check(&[
-        ("ISODD(B1:B3)", "{TRUE;FALSE;TRUE}"),
-        ("ISEVEN(B1:B3)", "{FALSE;TRUE;FALSE}"),
+        // A range is refused, the array a plus makes of it is not.
+        ("ISODD(B1:B3)", "#VALUE!"),
+        ("ISEVEN(B1:B3)", "#VALUE!"),
+        ("SUMPRODUCT(--ISODD(B1:B3))", "#VALUE!"),
+        ("ISODD(+B1:B3)", "{TRUE;FALSE;TRUE}"),
+        ("ISEVEN(+B1:B3)", "{FALSE;TRUE;FALSE}"),
+        ("SUMPRODUCT(--ISODD(+B1:B3))", "2"),
+        ("ISODD(B1:B3*1)", "{TRUE;FALSE;TRUE}"),
         ("ISODD({-3,2.9,\"5\"})", "{TRUE,FALSE,TRUE}"),
         (
-            "ISEVEN(A1:A8)",
+            "ISEVEN(+A1:A8)",
             "{FALSE;#VALUE!;#VALUE!;TRUE;#VALUE!;#N/A;#DIV/0!;FALSE}",
         ),
         ("ISODD(3)", "TRUE"),

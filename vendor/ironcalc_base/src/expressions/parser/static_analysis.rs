@@ -291,7 +291,7 @@ fn intersects_argument(signature: &Signature, argument: &Node, add: bool) -> boo
         ) => true,
         // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array where one is
         // expected, as in SUMPRODUCT(SIN(A1:A3*1)).
-        (Signature::Scalar | Signature::FirstCell, StaticResult::Array(_, _)) => add,
+        (Signature::Scalar | Signature::WholeRange, StaticResult::Array(_, _)) => add,
         _ => false,
     }
 }
@@ -510,7 +510,7 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
 }
 
 // N and T read the first cell of a range, and every element of an array.
-fn first_cell_or_elements(args: &[Node]) -> StaticResult {
+fn one_value_or_elements(args: &[Node]) -> StaticResult {
     match args.first().map(run_static_analysis_on_node) {
         Some(StaticResult::Array(rows, columns)) => StaticResult::Array(rows, columns),
         Some(StaticResult::Unknown) => StaticResult::Unknown,
@@ -745,9 +745,9 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
 enum Signature {
     Scalar,
     Vector,
-    // Takes a range without an intersection, to read its first cell, and an array as a scalar
-    // argument does.
-    FirstCell,
+    // Takes a range without an intersection, for N and T to read its first cell and ISODD and
+    // ISEVEN to refuse it, and an array as a scalar argument does.
+    WholeRange,
     Error,
 }
 
@@ -771,9 +771,9 @@ fn args_signature_scalars(
     }
 }
 
-fn args_signature_first_cell(arg_count: usize) -> Vec<Signature> {
+fn args_signature_whole_range(arg_count: usize) -> Vec<Signature> {
     if arg_count == 1 {
-        vec![Signature::FirstCell]
+        vec![Signature::WholeRange]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1287,13 +1287,13 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Isblank => args_signature_scalars(arg_count, 1, 0),
         Function::Iserr => args_signature_scalars(arg_count, 1, 0),
         Function::Iserror => args_signature_scalars(arg_count, 1, 0),
-        Function::Iseven => args_signature_scalars(arg_count, 1, 0),
+        Function::Iseven => args_signature_whole_range(arg_count),
         Function::Isformula => args_signature_scalars(arg_count, 1, 0),
         Function::Islogical => args_signature_scalars(arg_count, 1, 0),
         Function::Isna => args_signature_scalars(arg_count, 1, 0),
         Function::Isnontext => args_signature_scalars(arg_count, 1, 0),
         Function::Isnumber => args_signature_scalars(arg_count, 1, 0),
-        Function::Isodd => args_signature_scalars(arg_count, 1, 0),
+        Function::Isodd => args_signature_whole_range(arg_count),
         Function::Isomitted => args_signature_scalars(arg_count, 1, 0),
         Function::Isref => args_signature_one_vector(arg_count),
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
@@ -1361,7 +1361,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Regexextract => args_signature_scalars(arg_count, 2, 1),
         Function::Regexreplace => args_signature_scalars(arg_count, 3, 0),
         Function::Regextest => args_signature_scalars(arg_count, 2, 0),
-        Function::T => args_signature_first_cell(arg_count),
+        Function::T => args_signature_whole_range(arg_count),
         Function::Text => args_signature_scalars(arg_count, 2, 0),
         Function::Textafter => args_signature_textafter(arg_count),
         Function::Textbefore => args_signature_textafter(arg_count),
@@ -1601,7 +1601,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::N => args_signature_first_cell(arg_count),
+        Function::N => args_signature_whole_range(arg_count),
         Function::Sheets => args_signature_row(arg_count),
         Function::Cell => args_signature_scalars(arg_count, 1, 1),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
@@ -1937,13 +1937,13 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Isblank => scalar_arguments(args),
         Function::Iserr => scalar_arguments(args),
         Function::Iserror => scalar_arguments(args),
-        Function::Iseven => scalar_arguments(args),
+        Function::Iseven => one_value_or_elements(args),
         Function::Isformula => not_implemented(args),
         Function::Islogical => scalar_arguments(args),
         Function::Isna => scalar_arguments(args),
         Function::Isnontext => scalar_arguments(args),
         Function::Isnumber => scalar_arguments(args),
-        Function::Isodd => scalar_arguments(args),
+        Function::Isodd => one_value_or_elements(args),
         Function::Isomitted => not_implemented(args),
         Function::Isref => not_implemented(args),
         Function::Istext => scalar_arguments(args),
@@ -2013,7 +2013,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         }
         Function::Regexreplace => not_implemented(args),
         Function::Regextest => not_implemented(args),
-        Function::T => first_cell_or_elements(args),
+        Function::T => one_value_or_elements(args),
         Function::Text => scalar_arguments(args),
         Function::Textafter => not_implemented(args),
         Function::Textbefore => not_implemented(args),
@@ -2237,7 +2237,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Seriessum => StaticResult::Scalar,
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
-        Function::N => first_cell_or_elements(args),
+        Function::N => one_value_or_elements(args),
         Function::Sheets => StaticResult::Scalar,
         // CELL reads only the first cell of a reference, so it gives a single value.
         Function::Cell => StaticResult::Scalar,
