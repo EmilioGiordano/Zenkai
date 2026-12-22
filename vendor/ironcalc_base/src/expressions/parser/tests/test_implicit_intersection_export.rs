@@ -337,3 +337,17 @@ fn functions_nested_in_an_array_argument_stay_whole() {
     let formula = format!("SUMPRODUCT({nested})");
     check(&[(formula.as_str(), formula.as_str(), formula.as_str())]);
 }
+
+// A file can hold any number of arguments, and the import looks at each before it is counted.
+#[test]
+fn functions_with_too_many_arguments_are_left_as_they_are() {
+    for formula in [
+        "FTEST(A1:A3,B1:B3,C1:C3)",
+        "CORREL(A1:A3,B1:B3,C1:C3)",
+        "RANK(A1,B1:B3,1,C1:C3)",
+        "FREQUENCY(A1:A3,B1:B3,C1:C3)",
+        "LARGE(A1:A3,1,C1:C3)",
+    ] {
+        check(&[(formula, formula, formula)]);
+    }
+}

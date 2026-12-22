@@ -65,6 +65,40 @@ fn is_range_reference(s: &str) -> bool {
 ///
 /// Assumes formula return a scalar
 pub fn add_implicit_intersection(node: &mut Node, add: bool) {
+    intersect(node, Context::of_root(add));
+}
+
+/// How Excel reads a node of a plain formula, which depends on the arguments it is in.
+#[derive(Clone, Copy, PartialEq)]
+enum Context {
+    /// One value: a range gives the cell in line with the formula's.
+    Value,
+    /// A range is read whole, alone or as an operand.
+    Vector,
+    /// An array argument, see [`is_array_argument`]: everything is read whole.
+    Array,
+}
+
+impl Context {
+    fn of_root(is_one_value: bool) -> Self {
+        if is_one_value {
+            Context::Value
+        } else {
+            Context::Vector
+        }
+    }
+
+    fn of_argument(self, kind: &Function, index: usize, signature: Option<&Signature>) -> Self {
+        match (self, signature) {
+            _ if is_array_argument(kind, index) => Context::Array,
+            (Context::Array, _) => Context::Array,
+            (_, Some(Signature::Scalar)) => Context::Value,
+            _ => Context::Vector,
+        }
+    }
+}
+
+fn intersect(node: &mut Node, context: Context) {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -82,14 +116,14 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
         Node::ImplicitIntersection { child, .. } => {
             // We need to check wether the II can be automatic or not
             let mut new_node = child.as_ref().clone();
-            add_implicit_intersection(&mut new_node, add);
+            intersect(&mut new_node, context);
             if matches!(&new_node, Node::ImplicitIntersection { .. }) {
                 *node = new_node
             }
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            add_implicit_intersection(child, add);
+            intersect(child, context);
         }
         Node::RangeKind {
             row1,
@@ -104,7 +138,7 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             absolute_column2,
             structured,
         } => {
-            if add {
+            if context == Context::Value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::RangeKind {
@@ -124,7 +158,7 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             }
         }
         Node::OpRangeKind { left, right } => {
-            if add {
+            if context == Context::Value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::OpRangeKind {
@@ -136,18 +170,18 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
         }
 
         // operations
-        Node::UnaryKind { right, .. } => add_implicit_intersection(right, add),
+        Node::UnaryKind { right, .. } => intersect(right, context),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            add_implicit_intersection(left, add);
-            add_implicit_intersection(right, add);
+            intersect(left, context);
+            intersect(right, context);
         }
 
         Node::DefinedNameKind(v) => {
-            if add {
+            if context == Context::Value {
                 // Not all defined names deserve the II operator
                 // For instance =Sheet1!A1 doesn't need to be intersected
                 if is_range_reference(&v.2) {
@@ -159,7 +193,7 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             }
         }
         Node::NamedVariableKind { name, id } => {
-            if add {
+            if context == Context::Value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::NamedVariableKind {
@@ -176,26 +210,21 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                if is_array_argument(kind, index) {
-                    continue;
-                }
-                if matches!(signature[index], Signature::Scalar)
+                let mut argument = context.of_argument(kind, index, signature.get(index));
+                if argument == Context::Value
                     && matches!(
                         run_static_analysis_on_node(&args[index]),
-                        StaticResult::Range(_, _)
-                            | StaticResult::SingleCell
-                            | StaticResult::Unknown
+                        StaticResult::Scalar | StaticResult::Array(_, _)
                     )
                 {
-                    add_implicit_intersection(&mut args[index], true);
-                } else {
-                    add_implicit_intersection(&mut args[index], false);
+                    argument = Context::Vector;
                 }
+                intersect(&mut args[index], argument);
             }
             // There are some function that will never add an automatic II:
             let new_function = matches!(kind, Function::Let | Function::Lambda);
             if !new_function
-                && add
+                && context == Context::Value
                 && matches!(
                     run_static_analysis_on_node(node),
                     StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
@@ -230,6 +259,10 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
 /// `add` mirrors the flag in `add_implicit_intersection` and must start `true`
 /// (a formula is evaluated in a scalar context).
 pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
+    remove_redundant(node, Context::of_root(add));
+}
+
+fn remove_redundant(node: &mut Node, context: Context) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -251,47 +284,46 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
         | Node::LambdaDefKind { .. }
         | Node::LambdaCallKind { .. } => {}
         Node::ImplicitIntersection { child, .. } => {
-            if add {
+            if context == Context::Value {
                 // Would `add_implicit_intersection` re-insert this operator on
                 // import? Probe the child in a scalar context to find out.
                 let mut probe = child.as_ref().clone();
-                add_implicit_intersection(&mut probe, true);
+                intersect(&mut probe, Context::Value);
                 if matches!(probe, Node::ImplicitIntersection { .. }) {
                     // Redundant: drop the operator and keep cleaning the child.
                     // The child is still in the same (scalar) context, so recurse
-                    // with `add` to also remove any nested redundant operators.
+                    // with `context` to also remove any nested redundant operators.
                     let mut inner = child.as_ref().clone();
-                    remove_redundant_implicit_intersection(&mut inner, add);
+                    remove_redundant(&mut inner, context);
                     *node = inner;
                     return;
                 }
             }
             // Meaningful operator: keep it, but still clean any nested ones.
-            remove_redundant_implicit_intersection(child, false);
+            let kept = match context {
+                Context::Array => Context::Array,
+                _ => Context::Vector,
+            };
+            remove_redundant(child, kept);
         }
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            remove_redundant_implicit_intersection(child, add);
+            remove_redundant(child, context);
         }
-        Node::UnaryKind { right, .. } => remove_redundant_implicit_intersection(right, add),
+        Node::UnaryKind { right, .. } => remove_redundant(right, context),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            remove_redundant_implicit_intersection(left, add);
-            remove_redundant_implicit_intersection(right, add);
+            remove_redundant(left, context);
+            remove_redundant(right, context);
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                if is_array_argument(kind, index) {
-                    continue;
-                }
-                // Scalar arguments are an intersecting context; vector arguments
-                // (ranges/arrays) are not.
-                let child_add = matches!(signature[index], Signature::Scalar);
-                remove_redundant_implicit_intersection(&mut args[index], child_add);
+                let argument = context.of_argument(kind, index, signature.get(index));
+                remove_redundant(&mut args[index], argument);
             }
         }
     };
