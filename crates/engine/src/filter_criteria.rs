@@ -12,7 +12,7 @@ use crate::shown_cells::UNREADABLE_CELL;
 // What a pass over a filter's rows keeps by shared string takes at most this many bytes in
 // each thread: one byte a string for each tested column, so eight columns of a workbook with a
 // million strings. A column past it reads each of its cells anew.
-const MAX_STRING_MEMO_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_STRING_MEMO_BYTES: usize = 8 * 1024 * 1024;
 // The numbers a pass keeps the answer for in each thread, split among the tested columns: at
 // about 50 bytes each with the map's headroom, 3 MB. A column of dates has far fewer.
 const MAX_KEPT_NUMBERS: usize = 64 * 1024;

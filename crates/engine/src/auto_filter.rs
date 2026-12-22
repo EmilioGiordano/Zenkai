@@ -16,7 +16,9 @@ use zenkai_types::{
 };
 
 use crate::error::EngineError;
-use crate::filter_criteria::{CriteriaRead, RowCriteria, has_style, shown_text};
+use crate::filter_criteria::{
+    CriteriaRead, MAX_STRING_MEMO_BYTES, RowCriteria, has_style, shown_text,
+};
 use crate::row_split::over_listed_rows;
 use crate::workbook::{Workbook, col_i32, row_i32};
 
@@ -122,6 +124,83 @@ fn shown(model: &Model, sheet: SheetId, row: i32, column: i32, cell: &Cell) -> S
             text: text.to_lowercase(),
         },
         text,
+    }
+}
+
+// The items of a column's list as its rows are read, the first MAX_FILTER_ITEMS in Excel's
+// order that fit the text budget.
+struct ListedItems {
+    // Lowercase; items that do not contain it are left out.
+    search: String,
+    items: BTreeMap<ItemOrder, (String, u32)>,
+    by_text: HashMap<String, ItemOrder>,
+    blanks: u32,
+    text_bytes: usize,
+    truncated: bool,
+}
+
+impl ListedItems {
+    fn searching(search: &str) -> ListedItems {
+        ListedItems {
+            search: search.to_lowercase(),
+            items: BTreeMap::new(),
+            by_text: HashMap::new(),
+            blanks: 0,
+            text_bytes: 0,
+            truncated: false,
+        }
+    }
+
+    fn add_blanks(&mut self, count: u32) {
+        self.blanks = self.blanks.saturating_add(count);
+    }
+
+    fn add(&mut self, Shown { text, order }: Shown) {
+        if text.is_empty() {
+            self.add_blanks(1);
+            return;
+        }
+        if !order.text.contains(&self.search) || self.count_again(&order.text, 1) {
+            return;
+        }
+        self.text_bytes += text.len();
+        self.by_text.insert(order.text.clone(), order.clone());
+        self.items.insert(order, (text, 1));
+        while self.items.len() > MAX_FILTER_ITEMS || self.text_bytes > MAX_FILTER_LIST_TEXT_BYTES {
+            self.truncated = true;
+            let Some((last, (text, _))) = self.items.pop_last() else {
+                break;
+            };
+            self.text_bytes -= text.len();
+            self.by_text.remove(&last.text);
+        }
+    }
+
+    // Whether the lowercase text has an item, which then counts `count` more rows.
+    fn count_again(&mut self, lower: &str, count: u32) -> bool {
+        let Some(known) = self.by_text.get(lower) else {
+            return false;
+        };
+        if let Some((_, rows)) = self.items.get_mut(known) {
+            *rows = rows.saturating_add(count);
+        }
+        true
+    }
+
+    // Counts the rows of each shared string after its first, which `repeats` holds by index.
+    fn add_repeats(&mut self, strings: &[String], repeats: &mut Vec<u32>) {
+        for (text, rows) in strings.iter().zip(repeats.drain(..)) {
+            let more = rows.saturating_sub(1);
+            if more == 0 {
+                continue;
+            }
+            if text.is_empty() {
+                self.add_blanks(more);
+            } else {
+                // Without an item its text does not match the search, or it was cut.
+                self.count_again(&text.to_lowercase(), more);
+            }
+        }
     }
 }
 
@@ -568,50 +647,45 @@ impl Workbook {
         let sheet_data = &worksheet(model, sheet)?.sheet_data;
         let others = RowCriteria::of(filter, CriteriaRead::AllBut(offset));
         let mut others = others.tester(model, sheet_data);
-        let search = search.to_lowercase();
         let column = filter.first_column + offset;
-        let mut items: BTreeMap<ItemOrder, (String, u32)> = BTreeMap::new();
-        let mut by_text: HashMap<String, ItemOrder> = HashMap::new();
-        let mut blanks = 0u32;
-        let mut truncated = false;
-        let mut text_bytes = 0usize;
+        let strings = &model.workbook.shared_strings;
+        let keeps_strings = strings.len() <= MAX_STRING_MEMO_BYTES / size_of::<u32>();
+        // The rows each shared string is in, by index; empty until the column shows one.
+        let mut repeats: Vec<u32> = Vec::new();
+        let mut list = ListedItems::searching(search);
         for row in filter.data_rows() {
             if !others.passes(row) {
                 continue;
             }
             let cell = match sheet_data.get(row, column) {
                 None | Some(Cell::EmptyCell { .. }) => {
-                    blanks = blanks.saturating_add(1);
+                    list.add_blanks(1);
                     continue;
                 }
                 Some(cell) => cell,
             };
-            let Shown { text, order } = shown(model, sheet, row, column, cell);
-            if text.is_empty() {
-                blanks = blanks.saturating_add(1);
-                continue;
-            }
-            if !order.text.contains(&search) {
-                continue;
-            }
-            if let Some(known) = by_text.get(&order.text) {
-                if let Some((_, count)) = items.get_mut(known) {
-                    *count = count.saturating_add(1);
+            // A list that was cut may take a string back, so then every row is read.
+            if let Cell::SharedString { si, s } = cell
+                && keeps_strings
+                && !list.truncated
+                && has_style(model, *s)
+            {
+                if repeats.is_empty() {
+                    repeats.resize(strings.len(), 0);
                 }
-                continue;
+                if let Some(rows) = usize::try_from(*si).ok().and_then(|at| repeats.get_mut(at)) {
+                    *rows = rows.saturating_add(1);
+                    if *rows > 1 {
+                        continue;
+                    }
+                }
             }
-            text_bytes += text.len();
-            by_text.insert(order.text.clone(), order.clone());
-            items.insert(order, (text, 1));
-            while items.len() > MAX_FILTER_ITEMS || text_bytes > MAX_FILTER_LIST_TEXT_BYTES {
-                truncated = true;
-                let Some((last, (text, _))) = items.pop_last() else {
-                    break;
-                };
-                text_bytes -= text.len();
-                by_text.remove(&last.text);
+            list.add(shown(model, sheet, row, column, cell));
+            if list.truncated && !repeats.is_empty() {
+                list.add_repeats(strings, &mut repeats);
             }
         }
+        list.add_repeats(strings, &mut repeats);
         let (shown_values, blank_shown) = match &criteria {
             FilterCriteria::Values { values, blank } => (
                 Some(
@@ -630,7 +704,8 @@ impl Workbook {
                 .is_none_or(|values| values.contains(lower))
         };
         Ok(FilterList {
-            items: items
+            items: list
+                .items
                 .into_iter()
                 .map(|(order, (text, count))| FilterItem {
                     shown: shows(&order.text),
@@ -638,12 +713,12 @@ impl Workbook {
                     count,
                 })
                 .collect(),
-            blanks: (blanks > 0 && search.is_empty()).then_some(FilterItem {
+            blanks: (list.blanks > 0 && list.search.is_empty()).then_some(FilterItem {
                 text: String::new(),
-                count: blanks,
+                count: list.blanks,
                 shown: blank_shown,
             }),
-            truncated,
+            truncated: list.truncated,
             custom: false,
         })
     }
