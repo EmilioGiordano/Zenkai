@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::GridCell;
@@ -39,6 +39,11 @@ pub struct StaleRequest {
 // faster ones never pay the cell reads.
 pub const SLOW_BATCH: Duration = Duration::from_millis(100);
 
+// The edit waits for the copy, so it may take this part of the time the last batch held the
+// lock: a filter of a tenth of a second is not kept waiting several times that by reading the
+// whole budget of cells, and a recalculation of seconds still gets all of it.
+const COPY_SHARE_OF_LAST_BATCH: u32 = 8;
+
 #[derive(Default)]
 pub struct StaleSlot {
     view: Mutex<Option<Arc<StaleView>>>,
@@ -51,8 +56,16 @@ impl StaleSlot {
         self.last_hold_micros.store(micros, Ordering::Relaxed);
     }
 
+    fn last_hold(&self) -> Duration {
+        Duration::from_micros(self.last_hold_micros.load(Ordering::Relaxed))
+    }
+
     pub fn last_batch_was_slow(&self) -> bool {
-        u128::from(self.last_hold_micros.load(Ordering::Relaxed)) >= SLOW_BATCH.as_micros()
+        self.last_hold() >= SLOW_BATCH
+    }
+
+    pub fn copy_time(&self) -> Duration {
+        self.last_hold() / COPY_SHARE_OF_LAST_BATCH
     }
 
     pub fn current(&self) -> Option<Arc<StaleView>> {
@@ -74,9 +87,10 @@ impl StaleSlot {
 impl StaleRequest {
     // Runs on the batch thread under a read lock, before the write lock is taken, so the
     // copy is published by the time any reader finds the workbook busy.
-    pub fn publish_from(&self, workbook: &Workbook) {
+    pub fn publish_from(&self, workbook: &Workbook, time: Duration) {
         let windows = window_around(&self.viewport, workbook.used_end(self.sheet));
-        let (covered, cells) = copy_within_budget(workbook, self.sheet, self.formulas, &windows);
+        let (covered, cells) =
+            copy_within_budget(workbook, self.sheet, self.formulas, &windows, time);
         self.slot.publish(StaleView {
             sheet: self.sheet,
             formulas: self.formulas,
@@ -215,14 +229,16 @@ fn rows_outward(viewport: Range, window: Range) -> impl Iterator<Item = u32> {
 }
 
 // Copies one row at a time, a window after another in turn, and stops before the row that
-// would pass the text budget. Each window's copied rows form one block around the middle of
+// would pass the text budget, or once `time` is over. Each window's copied rows form one block around the middle of
 // its viewport, which is the range reported as covered.
 fn copy_within_budget(
     workbook: &Workbook,
     sheet: SheetId,
     formulas: bool,
     windows: &[(Range, Range)],
+    time: Duration,
 ) -> (Vec<Range>, HashMap<CellPos, GridCell>) {
+    let started = Instant::now();
     let mut rows: Vec<_> = windows
         .iter()
         .map(|(viewport, window)| rows_outward(*viewport, *window))
@@ -247,7 +263,7 @@ fn copy_within_budget(
                 None => (row, row),
             });
         }
-        if !progressed {
+        if !progressed || started.elapsed() >= time {
             break;
         }
     }
@@ -455,7 +471,7 @@ mod tests {
     fn huge_text_shrinks_the_covered_rows_and_keeps_the_copy_under_the_byte_budget() {
         let workbook = workbook_with_column(600, &"x".repeat(20_000));
         let slot = Arc::new(StaleSlot::default());
-        request(&slot, "A290:A310").publish_from(&workbook);
+        request(&slot, "A290:A310").publish_from(&workbook, Duration::MAX);
         let view = slot.current().unwrap();
         let bytes: usize = view.cells.values().map(|cell| cell.text.len()).sum();
         assert!(bytes <= STALE_TEXT_BYTE_BUDGET);
@@ -480,7 +496,7 @@ mod tests {
     fn a_range_outside_the_window_is_unknown_not_blank() {
         let workbook = workbook_with_column(50, "old");
         let slot = Arc::new(StaleSlot::default());
-        request(&slot, "A1:A10").publish_from(&workbook);
+        request(&slot, "A1:A10").publish_from(&workbook, Duration::MAX);
         let view = slot.current().unwrap();
         let (cells, covered) = view
             .cells_in(
@@ -501,7 +517,7 @@ mod tests {
     fn a_copy_made_for_another_sheet_or_view_is_not_served() {
         let workbook = workbook_with_column(5, "old");
         let slot = Arc::new(StaleSlot::default());
-        request(&slot, "A1:A5").publish_from(&workbook);
+        request(&slot, "A1:A5").publish_from(&workbook, Duration::MAX);
         let view = slot.current().unwrap();
         assert!(
             view.cells_in(SheetId(1), false, &[range("A1:A5")])
@@ -533,7 +549,8 @@ mod tests {
         let generation = document.generation();
         let (shared, edits) = document.take_batch().unwrap();
         let slot = document.stale_slot();
-        slot.record_hold(SLOW_BATCH);
+        // Long enough for the copy to cover every row, however slow the machine.
+        slot.record_hold(Duration::from_secs(3600));
         let batch = std::thread::spawn({
             let request = request(&slot, "A1:A40");
             move || run_batch_serving(&shared, edits, Some(request))
@@ -596,6 +613,28 @@ mod tests {
                 assert!(seen.current().is_some());
                 Ok(())
             }),
+        );
+    }
+
+    #[test]
+    fn a_copy_out_of_time_keeps_the_rows_nearest_the_screen() {
+        let workbook = workbook_with_column(600, "old");
+        let slot = Arc::new(StaleSlot::default());
+        request(&slot, "A290:A310").publish_from(&workbook, Duration::ZERO);
+        let view = slot.current().unwrap();
+        assert_eq!(view.covered, [range("A300")]);
+        assert_eq!(view.cells.len(), 1);
+    }
+
+    #[test]
+    fn the_time_for_a_copy_follows_the_last_batch() {
+        let slot = StaleSlot::default();
+        slot.record_hold(SLOW_BATCH);
+        assert_eq!(slot.copy_time(), SLOW_BATCH / COPY_SHARE_OF_LAST_BATCH);
+        slot.record_hold(SLOW_BATCH * 100);
+        assert_eq!(
+            slot.copy_time(),
+            SLOW_BATCH * 100 / COPY_SHARE_OF_LAST_BATCH
         );
     }
 
