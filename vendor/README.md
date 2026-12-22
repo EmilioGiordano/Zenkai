@@ -1561,8 +1561,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `is_reference_argument` and `spans_of` in `src/expressions/parser/static_analysis.rs`): one cell of
   each operand in `SUM(A1:A3*B1:B3)` and `ABS(A1:A3*2)`; one cell to decide in IF, IFS, SWITCH,
   CHOOSE, IFERROR and IFNA even inside SUMPRODUCT, and the whole range they give; one lookup value in
-  VLOOKUP and one criterion in SUMIF; one cell in `SUMPRODUCT(MIN(ABS(A1:A3)))` though
-  `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
+  VLOOKUP, one position in INDEX and one criterion in SUMIF; one cell in
+  `SUMPRODUCT(MIN(ABS(A1:A3)))` though `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
   Tests, with the answers of Excel: those that use `check_shown_by_excel` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - CELL takes its second argument as a reference, so `CELL("address",C1:C3)` is read back without an
