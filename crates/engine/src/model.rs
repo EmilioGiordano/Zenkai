@@ -487,6 +487,10 @@ impl CachedModel {
         }
     }
 
+    pub(crate) fn free_dropped_steps(&mut self) {
+        self.model.free_dropped_steps();
+    }
+
     // `run` gets the model and the undo or redo to take on it, once, so a caller can wrap
     // the step, for instance to time it. The cells it changes are read before it is taken;
     // a step that failed may have applied in part, so it drops every end.

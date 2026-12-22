@@ -18,6 +18,22 @@ impl Workbook {
         self.forget_dropped_steps();
     }
 
+    // Called before each edit the user makes: the steps the one before it dropped are freed
+    // here, so they do not stay in memory while this one builds its own.
+    pub fn start_edit(&mut self) {
+        if self.held_step == Some(self.model.undo_depth()) {
+            return;
+        }
+        self.held_step = None;
+        self.model.free_dropped_steps();
+        self.forget_dropped_steps();
+    }
+
+    // For a command that a later edit may take back: the start of that edit frees nothing.
+    pub fn hold_dropped_steps(&mut self) {
+        self.held_step = Some(self.model.undo_depth());
+    }
+
     pub fn undo_history_bytes(&self) -> usize {
         self.model.history_bytes()
     }

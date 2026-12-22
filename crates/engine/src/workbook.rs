@@ -430,6 +430,8 @@ pub struct Workbook {
     pub(crate) last_sheet_change: SheetChangeCause,
     // Shared with what a hibernated workbook keeps, so resting copies nothing.
     pub(crate) ignored: Arc<IgnoredNumbers>,
+    // The undo depth of a command that a later edit may still take back.
+    pub(crate) held_step: Option<usize>,
     pub(crate) number_separators: Separators,
     pub(crate) display_language: Language,
 }
@@ -1608,6 +1610,7 @@ impl Workbook {
             opened: Vec::new(),
             last_sheet_change: SheetChangeCause::Command,
             ignored: Arc::default(),
+            held_step: None,
             number_separators: ENGLISH,
             display_language: Language::English,
         })
@@ -4483,6 +4486,7 @@ fn warmed(
         opened,
         last_sheet_change: SheetChangeCause::Command,
         ignored,
+        held_step: None,
         number_separators: ENGLISH,
         display_language: Language::English,
     };
