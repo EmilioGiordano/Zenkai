@@ -8,7 +8,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ironcalc::base::cf_types::{CfRuleInput, ValueOperator};
-use ironcalc::base::types::{Cell, Dxf, FormulaValue, Style, Worksheet};
+use ironcalc::base::types::{Cell, Col, Dxf, FormulaValue, Style, Worksheet};
 use ironcalc::base::{Model, UserModel};
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -47,6 +47,7 @@ enum Formula {
     Sum(Block),
     Mixed(CellAt, Block),
     SumColumns(End, End),
+    Rows(Block),
 }
 
 #[derive(Clone, Debug)]
@@ -102,7 +103,8 @@ struct Sheet {
     text_row: i32,
     array_row: Option<i32>,
     spill_row: Option<i32>,
-    rules: Vec<(i32, i32)>,
+    // The first row, the last one and the last column.
+    rules: Vec<(i32, i32, i32)>,
     merges: Vec<((i32, i32), (i32, i32))>,
     // What the defined names point at. The second one is local to the other sheet.
     names: Vec<Block>,
@@ -124,6 +126,40 @@ fn block() -> impl Strategy<Value = Block> {
     (ends(ROWS), ends(READ_COLUMNS)).prop_map(|(rows, columns)| Block { rows, columns })
 }
 
+// Lines up to the last one of the sheet, which inserting among them leaves where it was.
+fn to_the_last(
+    first: std::ops::RangeInclusive<i32>,
+    last: i32,
+) -> impl Strategy<Value = (End, End)> {
+    (first, any::<bool>(), any::<bool>()).prop_map(move |(line, first, end)| {
+        (
+            End {
+                line,
+                absolute: first,
+            },
+            End {
+                line: last,
+                absolute: end,
+            },
+        )
+    })
+}
+
+fn named() -> impl Strategy<Value = Block> {
+    prop_oneof![
+        3 => block(),
+        2 => (to_the_last(2..=ROWS, LAST_ROW), ends(READ_COLUMNS)).prop_map(|(rows, columns)| Block {
+            rows,
+            columns,
+        }),
+        2 => (ends(ROWS), to_the_last(2..=READ_COLUMNS, LAST_COLUMN)).prop_map(|(rows, columns)| Block {
+            rows,
+            columns,
+        }),
+    ]
+    .prop_map(Block::absolute)
+}
+
 fn formula() -> impl Strategy<Value = Formula> {
     prop_oneof![
         3 => cell_at().prop_map(Formula::Plus),
@@ -131,6 +167,9 @@ fn formula() -> impl Strategy<Value = Formula> {
         3 => block().prop_map(Formula::Sum),
         2 => (cell_at(), block()).prop_map(|(cell, block)| Formula::Mixed(cell, block)),
         1 => ends(READ_COLUMNS).prop_map(|(a, b)| Formula::SumColumns(a, b)),
+        // No move takes these rows to the first one, where the range would read as `$A:$B`.
+        1 => (to_the_last(6..=ROWS, LAST_ROW), ends(READ_COLUMNS))
+            .prop_map(|(rows, columns)| Formula::Rows(Block { rows, columns })),
     ]
 }
 
@@ -181,11 +220,27 @@ fn one_per_place(cells: Vec<Placed>) -> Vec<Placed> {
 
 // The rows and the columns of a merged range of two cells or more.
 fn merge() -> impl Strategy<Value = ((i32, i32), (i32, i32))> {
+    prop_oneof![
+        3 => small_merge(),
+        1 => (1..=ROWS, 1..=READ_COLUMNS).prop_map(|(row, column)| ((row, LAST_ROW), (column, column))),
+        1 => (1..=ROWS, 1..=READ_COLUMNS).prop_map(|(row, column)| ((row, row), (column, LAST_COLUMN))),
+    ]
+}
+
+fn small_merge() -> impl Strategy<Value = ((i32, i32), (i32, i32))> {
     (1..=ROWS, 0..3i32, 1..=READ_COLUMNS, 0..3i32)
         .prop_filter("a merge has two cells", |(_, rows, _, columns)| {
             rows + columns > 0
         })
         .prop_map(|(row, rows, column, columns)| ((row, row + rows), (column, column + columns)))
+}
+
+fn rule() -> impl Strategy<Value = (i32, i32, i32)> {
+    prop_oneof![
+        3 => (1..=ROWS, 0..4i32).prop_map(|(row, height)| (row, row + height, 2)),
+        1 => (1..=ROWS).prop_map(|row| (row, LAST_ROW, 2)),
+        1 => (1..=ROWS, 0..4i32).prop_map(|(row, height)| (row, row + height, LAST_COLUMN)),
+    ]
 }
 
 fn sheet() -> impl Strategy<Value = Sheet> {
@@ -196,9 +251,9 @@ fn sheet() -> impl Strategy<Value = Sheet> {
         1..=ROWS,
         prop::option::of(1..ROWS),
         prop::option::weighted(0.3, 1..ROWS),
-        prop::collection::vec((1..=ROWS, 0..4i32), 0..3),
+        prop::collection::vec(rule(), 0..3),
         prop::collection::vec(merge(), 0..3),
-        prop::collection::vec(block().prop_map(Block::absolute), 0..3),
+        prop::collection::vec(named(), 0..3),
     )
         .prop_map(
             |(
@@ -340,37 +395,51 @@ impl Edit {
         }
     }
 
-    // A range that loses an edge shrinks, as in Excel; it is lost with its last line.
-    fn span(self, (first, last): (End, End)) -> Option<(End, End)> {
+    // Where the first and the last line of a range land. One that loses an edge shrinks, as
+    // in Excel, and it is lost with its last line. Nothing goes past the end of the sheet.
+    fn lines(self, (first, last): (i32, i32)) -> Option<(i32, i32)> {
+        let limit = if self.on_rows() {
+            LAST_ROW
+        } else {
+            LAST_COLUMN
+        };
+        if (first, last) == (1, limit) {
+            return Some((first, last));
+        }
         match self {
             Edit::DeleteRows(..) | Edit::DeleteColumns(..) => {
-                let mut left = (first.line..=last.line).filter_map(|line| self.line(line));
+                let mut left = (first..=last).filter_map(|line| self.line(line));
                 let low = left.next()?;
-                let high = left.next_back().unwrap_or(low);
-                Some((End { line: low, ..first }, End { line: high, ..last }))
+                Some((low, left.next_back().unwrap_or(low)))
             }
             _ => {
-                let low = End {
-                    line: self.line(first.line)?,
-                    ..first
-                };
-                let high = End {
-                    line: self.line(last.line)?,
-                    ..last
-                };
-                Some(if low.line <= high.line {
-                    (low, high)
-                } else {
-                    (high, low)
-                })
+                let low = self.line(first)?;
+                (low <= limit).then_some((low, self.line(last)?.min(limit)))
             }
         }
+    }
+
+    fn span(self, (first, last): (End, End)) -> Option<(End, End)> {
+        let (low, high) = self.lines((first.line, last.line))?;
+        let first = End { line: low, ..first };
+        let last = End { line: high, ..last };
+        Some(if low <= high {
+            (first, last)
+        } else {
+            (last, first)
+        })
     }
 }
 
 fn column_text(end: End) -> String {
-    let letter = char::from(b'A' + u8::try_from(end.line - 1).unwrap());
-    format!("{}{letter}", if end.absolute { "$" } else { "" })
+    let mut letters = String::new();
+    let mut left = end.line;
+    while left > 0 {
+        let letter = u8::try_from((left - 1) % 26).unwrap();
+        letters.insert(0, char::from(b'A' + letter));
+        left = (left - 1) / 26;
+    }
+    format!("{}{letters}", if end.absolute { "$" } else { "" })
 }
 
 fn row_text(end: End) -> String {
@@ -458,6 +527,7 @@ impl Formula {
                     None => format!("=SUM({LOST})"),
                 }
             }
+            Formula::Rows(block) => format!("=ROWS({})", block.text(sheet, edit)),
         }
     }
 }
@@ -473,21 +543,14 @@ fn merge_text(rows: (i32, i32), columns: (i32, i32)) -> String {
     format!("{}:{}", cell(rows.0, columns.0), cell(rows.1, columns.1))
 }
 
-// The lines a merge covers after an edit, read off where each of them lands: lines inserted
-// inside it join it.
 fn merge_after(
     edit: Edit,
     (rows, columns): ((i32, i32), (i32, i32)),
 ) -> Option<((i32, i32), (i32, i32))> {
-    let landed = |(first, last): (i32, i32)| {
-        let mut left = (first..=last).filter_map(|line| edit.line(line));
-        let low = left.next()?;
-        Some((low, left.next_back().unwrap_or(low)))
-    };
     let (rows, columns) = if edit.on_rows() {
-        (landed(rows)?, columns)
+        (edit.lines(rows)?, columns)
     } else {
-        (rows, landed(columns)?)
+        (rows, edit.lines(columns)?)
     };
     (rows.0 < rows.1 || columns.0 < columns.1).then_some((rows, columns))
 }
@@ -546,11 +609,23 @@ fn built(sheet: &Sheet) -> UserModel<'static> {
         let scope = (index == 2).then_some(1);
         let target = block.text("Sheet1!", None);
         model.new_defined_name(&name, scope, &target).unwrap();
-        model
-            .set_user_input(1, index, 2, format!("=SUM({name})"))
-            .unwrap();
+        let reaches_the_end = block.rows.1.line == LAST_ROW || block.columns.1.line == LAST_COLUMN;
+        let formula = if reaches_the_end {
+            format!("=ROWS({name})+COLUMNS({name})")
+        } else {
+            format!("=SUM({name})")
+        };
+        model.set_user_input(1, index, 2, formula).unwrap();
     }
     // Typing under a Text column or row stores text, so moved cells must not be typed again.
+    model.workbook.worksheets[0].cols = vec![Col {
+        min: 4,
+        max: LAST_COLUMN,
+        width: 20.0,
+        custom_width: true,
+        hidden: false,
+        style: None,
+    }];
     model
         .set_column_style(0, sheet.text_column, &text_style())
         .unwrap();
@@ -565,10 +640,14 @@ fn built(sheet: &Sheet) -> UserModel<'static> {
         .map(|(rows, columns)| merge_text(*rows, *columns))
         .collect();
     let mut user = UserModel::from_model(model);
-    for (row, height) in &sheet.rules {
+    for (row, last, last_column) in &sheet.rules {
+        let last_column = column_text(End {
+            line: *last_column,
+            absolute: false,
+        });
         user.add_conditional_formatting(
             0,
-            &format!("A{row}:B{}", row + height),
+            &format!("A{row}:{last_column}{last}"),
             CfRuleInput::CellIs {
                 operator: ValueOperator::GreaterThan,
                 formula: format!("=$C{row}"),
@@ -673,6 +752,7 @@ fn whole(model: &UserModel) -> Whole {
 
 fn lines(worksheet: &Worksheet) -> Lines {
     let columns = (1..=20)
+        .chain(LAST_COLUMN - 3..=LAST_COLUMN)
         .map(|column| {
             let entry = worksheet
                 .cols
@@ -725,7 +805,7 @@ fn check_moved(sheet: &Sheet, edit: Edit, before: &Cells, after: &Cells) -> usiz
         if let Some(formula) = formulas.get(&(*row, *column)) {
             assert_eq!(old.formula, Some(formula.text("", None)));
             expected.formula = Some(formula.text("", Some(edit)));
-            if !keeps_reads {
+            if !keeps_reads || matches!(formula, Formula::Rows(_)) {
                 expected.value.clone_from(&new.value);
             }
         }
@@ -778,7 +858,10 @@ proptest! {
         let targets: Vec<String> = sheet
             .names
             .iter()
-            .map(|block| block.text("Sheet1!", Some(edit)))
+            .map(|block| match block.text("Sheet1!", Some(edit)) {
+                text if text == LOST => format!("Sheet1!{LOST}"),
+                text => text,
+            })
             .collect();
         let names = &model.get_model().workbook.defined_names;
         let formulas: Vec<String> = names.iter().map(|name| name.formula.clone()).collect();
@@ -885,6 +968,69 @@ fn undoing_an_insert_gives_back_the_sizes_and_reads_it_pushed_off_the_sheet() {
         model.undo().unwrap();
         assert_eq!(sizes(&model), start);
         assert_eq!(cells(&model), before);
+    }
+}
+
+// An insert leaves a range that reaches the last line as it was, so undoing it must not take
+// lines off its end.
+#[test]
+fn undoing_an_insert_keeps_what_reaches_the_last_line() {
+    let mut model = Model::new_empty("last", "en", "UTC", "en").unwrap();
+    model
+        .new_defined_name("rows", None, "Sheet1!$A$2:$A$1048576")
+        .unwrap();
+    model
+        .new_defined_name("columns", None, "Sheet1!$B$1:$XFD$1")
+        .unwrap();
+    let col = |min: i32, width: f64| Col {
+        min,
+        max: LAST_COLUMN,
+        width,
+        custom_width: true,
+        hidden: false,
+        style: None,
+    };
+    for (range, formula) in [
+        ("A2:A1048576", "=5"),
+        ("B1:XFD1", "=5"),
+        ("C3", "=ROWS($D$2:$D$1048576)"),
+    ] {
+        let mut user = UserModel::from_model(model);
+        user.add_conditional_formatting(
+            0,
+            range,
+            CfRuleInput::CellIs {
+                operator: ValueOperator::GreaterThan,
+                formula: formula.to_string(),
+                formula2: None,
+                format: Dxf::default(),
+                stop_if_true: false,
+            },
+        )
+        .unwrap();
+        model = Model::from_bytes(&user.to_bytes(), "en").unwrap();
+    }
+    for cols in [vec![col(1, 9.0)], vec![col(2, 9.0)]] {
+        model.workbook.worksheets[0].cols = cols;
+        let bytes = model.to_bytes();
+        let mut user = UserModel::from_model(Model::from_bytes(&bytes, "en").unwrap());
+        let start = whole(&user);
+        user.insert_rows(0, 5, 2).unwrap();
+        let rows = whole(&user);
+        assert!(rows.names.contains("Sheet1!$A$2:$A$1048576"), "{rows:?}");
+        user.insert_columns(0, 5, 2).unwrap();
+        let columns = whole(&user);
+        assert!(columns.names.contains("Sheet1!$B$1:$XFD$1"), "{columns:?}");
+        for _ in 0..2 {
+            user.undo().unwrap();
+            assert_eq!(whole(&user), rows);
+            user.undo().unwrap();
+            assert_eq!(whole(&user), start);
+            user.redo().unwrap();
+            assert_eq!(whole(&user), rows);
+            user.redo().unwrap();
+            assert_eq!(whole(&user), columns);
+        }
     }
 }
 

@@ -609,8 +609,13 @@ impl<'a> Model<'a> {
             Axis::Row => losses.rows = worksheet.move_row_entries(edit),
             Axis::Column => {
                 let cols = worksheet.moved_column_entries(edit);
-                if cols != worksheet.cols {
-                    losses.columns = Some(std::mem::replace(&mut worksheet.cols, cols));
+                let before = std::mem::replace(&mut worksheet.cols, cols);
+                // Columns up to the last one stay as they are when some are inserted among
+                // them, and the opposite edit would take as many off their end.
+                if before != worksheet.cols
+                    || worksheet.moved_column_entries(&edit.opposite()) != before
+                {
+                    losses.columns = Some(before);
                 }
             }
         }
@@ -620,9 +625,16 @@ impl<'a> Model<'a> {
         self.parser.set_locale(get_default_locale());
         self.parser.set_language(get_default_language());
         worksheet.displace_rules(edit, &mut self.parser);
+        let mut given_back = rules == worksheet.conditional_formatting;
+        if given_back && !rules.is_empty() {
+            // The opposite edit shrinks a range to the last line, which this one left alone.
+            worksheet.displace_rules(&edit.opposite(), &mut self.parser);
+            let back = std::mem::replace(&mut worksheet.conditional_formatting, rules.clone());
+            given_back = back == rules;
+        }
         self.parser.set_locale(self.locale);
         self.parser.set_language(self.language);
-        if rules != worksheet.conditional_formatting {
+        if !given_back {
             losses.rules = Some(rules);
         }
 

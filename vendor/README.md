@@ -1096,6 +1096,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the opposite edit would not give back, so the bitcode encoding of an undo step changed.
   Needs the patch above that moves cells as they are stored. Tests: in the module,
   `crates/engine/tests/line_names.rs` and `crates/engine/tests/line_edits.rs`.
+- `LineLosses` also keeps the conditional formats and the column entries that reach the last
+  row or column when an insert leaves them as they were, which the opposite edit would shrink.
+  Needs the patch above that moves cells as they are stored. Test:
+  `crates/engine/tests/line_edits.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
