@@ -316,8 +316,11 @@ pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool 
 
 /// `node` with the `@` a plain formula takes, when it has a name of a range that needs one.
 pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
-    let is_range_name = |node: &Node| matches!(node, Node::DefinedNameKind((_, _, formula)) if is_range_reference(formula));
-    if !any_node(node, &is_range_name) {
+    let has_range_name = any_node(node, &|node| match node {
+        Node::DefinedNameKind((_, _, formula)) => is_range_reference(formula),
+        _ => false,
+    });
+    if !has_range_name {
         return None;
     }
     let mut cut = node.clone();
