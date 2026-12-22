@@ -363,8 +363,8 @@ fn a_tip_of_the_title_bar_never_shows_over_a_list(cx: &mut TestAppContext) {
 
         app.move_mouse_to_center("document-name");
         app.advance(wait);
-        app.move_mouse_to_center(control);
-        app.press("ctrl-shift-p");
+        app.click_center(control);
+        assert!(app.update(|workspace, _| workspace.an_overlay_is_open()));
         app.advance(wait);
         assert!(app.drawn_bounds("title-bar-tip").is_none(), "{control}");
         app.press("escape");
