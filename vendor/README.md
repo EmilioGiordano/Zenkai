@@ -1542,6 +1542,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in SUMIF and COUNTIFS, and a name of an anchored range too
   (`src/expressions/parser/static_analysis.rs`). Needs the array argument patch above. Tests:
   `src/test/test_criteria_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
+- A name of one cell counts as one value when a typed formula is stored, so `ABS(rate)` and
+  `COUNTIF(A:A,rate)` are plain formulas, as in Excel, and do not drop the kept criteria values as an
+  array formula does (`src/expressions/parser/static_analysis.rs`). Stands on its own. Test:
+  `a_function_of_a_name_of_one_cell_is_a_plain_formula` in `src/test/test_typed_formula_kind.rs`.
 
 Zenkai-only, not for upstream:
 
