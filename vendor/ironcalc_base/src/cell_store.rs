@@ -240,6 +240,31 @@ impl CellStore {
         }
     }
 
+    /// `insert` for a caller writing `room` cells of the row from this one on. When the row is
+    /// full it grows by those and no more, as a million rows with the usual slack would keep
+    /// hundreds of megabytes empty.
+    pub(crate) fn insert_with_room(
+        &mut self,
+        row: i32,
+        column: i32,
+        cell: Cell,
+        room: usize,
+    ) -> Option<Cell> {
+        let row = self.row_or_insert(row);
+        match row.position(column) {
+            Ok(index) => Some(std::mem::replace(&mut row.cells[index], cell)),
+            Err(index) => {
+                if row.cells.len() == row.cells.capacity() {
+                    row.columns.reserve_exact(room);
+                    row.cells.reserve_exact(room);
+                }
+                row.columns.insert(index, column);
+                row.cells.insert(index, cell);
+                None
+            }
+        }
+    }
+
     /// Removes the cell. A row left without cells is removed too.
     pub fn remove(&mut self, row: i32, column: i32) -> Option<Cell> {
         let cells = self.row_mut(row)?;
@@ -473,6 +498,30 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn a_cell_written_with_room_grows_its_row_by_that_room_once() {
+        let cell = |s| Cell::EmptyCell { s };
+        let mut store = CellStore::new();
+        store.insert_row(1, (1..=6).map(|column| (column, cell(column))));
+        let room_of = |store: &CellStore, row| {
+            let row = store.row(row).unwrap();
+            (row.cells.len(), row.cells.capacity())
+        };
+        assert_eq!(room_of(&store, 1), (6, 6));
+        assert_eq!(store.insert_with_room(1, 7, cell(7), 1), None);
+        assert_eq!(room_of(&store, 1), (7, 7));
+        assert_eq!(store.insert_with_room(1, 7, cell(8), 1), Some(cell(7)));
+        assert_eq!(room_of(&store, 1), (7, 7));
+        for column in 8..=11 {
+            store.insert_with_room(1, column, cell(column), 12 - column as usize);
+            assert_eq!(room_of(&store, 1), (column as usize, 11));
+        }
+        assert_eq!(store.insert_with_room(2, 3, cell(1), 1), None);
+        assert_eq!(room_of(&store, 2), (1, 1));
+        assert_eq!(store.get(1, 7), Some(&cell(8)));
+        assert_eq!(store.get(2, 3), Some(&cell(1)));
+    }
 
     fn cell(s: i32) -> Cell {
         Cell::EmptyCell { s }
