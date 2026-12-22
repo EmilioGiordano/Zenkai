@@ -872,6 +872,22 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                CalcResult::Array(array) => {
+                    for node in array.into_iter().flatten() {
+                        match node {
+                            ArrayNode::Number(value) => values.push(value),
+                            ArrayNode::Error(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                );
+                            }
+                            // Booleans and texts are ignored, as in a range.
+                            _ => {}
+                        }
+                    }
+                }
                 error @ CalcResult::Error { .. } => return error,
                 _ => {
                     // We ignore booleans and strings

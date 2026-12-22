@@ -75,3 +75,15 @@ fn product_multiplies_the_numbers_of_an_array() {
         ("PRODUCT(1+{0.5,1})", "3"),
     ]);
 }
+
+#[test]
+fn npv_discounts_the_numbers_of_an_array() {
+    check(&[
+        ("NPV(1,{2,4,8})", "3"),
+        ("NPV(1,{2;4},8)", "3"),
+        // A boolean or a text takes no period.
+        ("NPV(1,{2,TRUE,\"x\",4,8})", "3"),
+        ("NPV(1,F1:F4*1)", "16.25"),
+        ("NPV(1,{2,#NUM!})", "#NUM!"),
+    ]);
+}
