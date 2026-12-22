@@ -1519,6 +1519,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so `COUNT(A1:A3*1)` no longer gives 0. Booleans, text and errors inside an array do not count
   (`src/functions/statistical/count_and_average.rs`). Stands on its own. Test:
   `test_fn_count_only_counts_the_numbers_of_an_array` in `src/test/test_fn_count.rs`.
+- Functions of one value take a range or an array one element at a time, with the shapes broadcast as
+  the operators do and `#N/A` where they do not fit: the IS functions, ISODD, ISEVEN, ERROR.TYPE, NOT,
+  FIND, SEARCH, LEN, TRIM, UNICODE, VALUE, EXACT, SUBSTITUTE and the B forms. They answered for the
+  whole range as if it were one value, or gave `#N/IMPL!`. One shared walk, `Model::lift` in
+  `src/functions/lift.rs`, holds the byte and size limits. TYPE of an array is 64. N and T read the
+  first cell of a range and every element of an array, as in Excel. SUBSTITUTE with two arguments is
+  an error instead of a panic. Needs the text length patch and the array byte budget above. Tests:
+  `src/test/test_one_value_functions_over_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
+- A plain formula read from a file also intersects the ranges inside an array argument, so
+  `ABS(A1:A3*2)` is `ABS(@A1:A3*2)` and gives one value instead of `#VALUE!`; inside an aggregate the
+  array stays whole (`add_implicit_intersection` in `src/expressions/parser/static_analysis.rs`).
+  Stands on its own. Test: `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- A range with only one end anchored, such as `$A$1:$A3`, never counts as one cell, so a function over
+  it is stored as a formula that may spill (`src/expressions/parser/static_analysis.rs`). Stands on
+  its own. Test: `a_range_with_one_moving_end_spills` in `src/test/test_typed_formula_kind.rs`.
 
 Zenkai-only, not for upstream:
 
