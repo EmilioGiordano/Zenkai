@@ -109,6 +109,8 @@ fn intersect(node: &mut Node, context: Context) {
         | Node::WrongReferenceKind { .. }
         | Node::WrongRangeKind { .. }
         | Node::NamedFunctionKind { .. }
+        // Excel writes a formula where a LET variable may hold a range as an array formula.
+        | Node::NamedVariableKind { .. }
         | Node::ArrayKind(_)
         | Node::ReferenceKind { .. }
         | Node::LambdaDefKind { .. }
@@ -192,17 +194,6 @@ fn intersect(node: &mut Node, context: Context) {
                 }
             }
         }
-        Node::NamedVariableKind { name, id } => {
-            if context == Context::Value {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(Node::NamedVariableKind {
-                        name: name.clone(),
-                        id: *id,
-                    }),
-                }
-            }
-        }
         Node::TableNameKind(_) => {
             // noop for now
         }
@@ -210,15 +201,7 @@ fn intersect(node: &mut Node, context: Context) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                let mut argument = context.of_argument(kind, index, signature.get(index));
-                if argument == Context::Value
-                    && matches!(
-                        run_static_analysis_on_node(&args[index]),
-                        StaticResult::Scalar | StaticResult::Array(_, _)
-                    )
-                {
-                    argument = Context::Vector;
-                }
+                let argument = context.of_argument(kind, index, signature.get(index));
                 intersect(&mut args[index], argument);
             }
             // There are some function that will never add an automatic II:

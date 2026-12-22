@@ -400,3 +400,21 @@ fn array_arguments_are_shown_as_excel_shows_them() {
         ("MMULT(ABS(A1:A3),A1:A1)", "@MMULT(ABS(A1:A3),A1:A1)"),
     ]);
 }
+
+#[test]
+fn an_operation_over_a_range_gives_one_value_where_one_is_expected() {
+    check_shown_by_excel(&[("ABS(-A1:A3)", "ABS(-@A1:A3)")]);
+    check(&[
+        ("ABS(A1:A3*2)", "ABS(@A1:A3*2)", "ABS(A1:A3*2)"),
+        (
+            "ROUND((A1:A3+B1:B3)/2,0)",
+            "ROUND((@A1:A3+@B1:B3)/2,0)",
+            "ROUND((A1:A3+B1:B3)/2,0)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,A1,ABS(_xlpm.x*2))",
+            "LET(x,A1,ABS(x*2))",
+            "_xlfn.LET(_xlpm.x,A1,ABS(_xlpm.x*2))",
+        ),
+    ]);
+}
