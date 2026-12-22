@@ -1543,8 +1543,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the list, so undo only keeps which formula each run of cells had (`SheetLosses` in
   `Diff::DeleteSheet`, so the bitcode encoding of the history changes). Undoing the addition of
   a sheet removes it without touching what names it (`Model::remove_added_sheet`). Needs the
-  names that follow line edits. Tests: `src/test/user_model/test_sheet_references.rs` and
-  `references_to_a_deleted_sheet_become_errors` in `src/line_edit/name_text.rs`.
+  names that follow line edits. Tests: `src/test/user_model/test_sheet_references.rs`,
+  `references_to_a_deleted_sheet_become_errors` in `src/line_edit/name_text.rs` and
+  `any_text_takes_line_edits_renames_and_deletions` in `src/line_edit/names.rs`.
 - Renaming a sheet changes only the cells and names that read it, in the same way, and undo
   gives those back (`SheetLosses` in `Diff::RenameSheet`). Undo used to rename back, which took
   along the formulas that already named a missing sheet by the new name. Needs the patch above.

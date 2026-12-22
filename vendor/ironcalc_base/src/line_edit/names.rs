@@ -238,6 +238,7 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use super::super::name_text::{with_sheet_lost, with_sheet_renamed};
     use super::*;
 
     fn rows(formula: &str, edit: LineEdit) -> String {
@@ -267,6 +268,50 @@ mod tests {
     fn a_reference_without_a_sheet_reads_the_first_one() {
         let edit = LineEdit::insert(1, Axis::Row, 1, 1);
         assert_eq!(edit.name_formula("$A$3", "Data", false), None);
+    }
+
+    const PIECES: &str = concat!(
+        "Data|data|'Data'|Data!|Other!|'It''s'!|Año|'Año 2'!|日本|ß|é|!|!|!|'|\"|[|]|[1]|:|:|$",
+        "|#REF!|A|xfd|B2|$A$1|$A$2:$B$9|$C:$D|1|12|99999999999|(|)|,|+| |SUM|_|."
+    );
+
+    // The texts of a file can hold anything. The numbers are a fixed sequence, so a failure
+    // comes back in every run.
+    #[test]
+    fn any_text_takes_line_edits_renames_and_deletions() {
+        let mut seed: u64 = 1;
+        let mut next = |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        let names_data = |text: &str| {
+            let references = NameText::read(text).map_or(Vec::new(), |read| read.references);
+            let mut sheets = references.iter().filter_map(|r| r.sheet.as_ref());
+            sheets.any(|sheet| sheet.to_uppercase() == "DATA")
+        };
+        let pieces: Vec<&str> = PIECES.split('|').collect();
+        for _ in 0..50_000 {
+            let text: String = (0..=next(12)).map(|_| pieces[next(pieces.len())]).collect();
+            for axis in [Axis::Row, Axis::Column] {
+                for edit in [
+                    LineEdit::insert(0, axis, 1, 3),
+                    LineEdit::delete(0, axis, 1, 2),
+                    LineEdit::block(0, axis, 1, 1, 2),
+                ] {
+                    edit.name_formula(&text, "Data", true);
+                }
+            }
+            for new in ["Sales", "R&D", "Año's"] {
+                if let Some(renamed) = with_sheet_renamed(&text, "Data", new) {
+                    assert!(!names_data(&renamed), "{text} {renamed}");
+                }
+            }
+            if let Some(lost) = with_sheet_lost(&text, "Data") {
+                assert!(!names_data(&lost), "{text} {lost}");
+            }
+        }
     }
 
     #[test]
