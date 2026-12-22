@@ -6,6 +6,7 @@ use crate::{
     auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
     expressions::{parser::structured_reference::TableMoves, types::Area},
+    line_edit::LineLosses,
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
         Worksheet,
@@ -15,6 +16,8 @@ use crate::{
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct RowData {
     pub(crate) row: Option<Row>,
+    // Whether the sheet held the row; it can hold one with no cells.
+    pub(crate) stored: bool,
     pub(crate) data: HashMap<i32, Cell>,
 }
 
@@ -225,12 +228,17 @@ pub(crate) enum Diff {
     NewSheet {
         index: u32,
         name: String,
+        /// The shared formulas the sheet held when undo removed it, for redo to number its
+        /// formulas as the cells the later steps keep do. Empty until then.
+        formulas: Vec<String>,
     },
     DuplicateSheet {
         /// Index of the sheet that was duplicated.
         source_index: u32,
         /// Index of the resulting copy (always `source_index + 1`).
         new_index: u32,
+        /// As in `NewSheet`.
+        formulas: Vec<String>,
     },
     RenameSheet {
         index: u32,
@@ -458,10 +466,20 @@ pub(crate) enum Diff {
         formulas: Vec<KeptFormula>,
         table_moves: Option<TableMoves>,
     },
+    // What undoing the row or column edit this step precedes does not give back. Redo has
+    // nothing to do.
+    RestoreLineLosses {
+        sheet: u32,
+        losses: Box<LineLosses>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
 pub(crate) type DiffList = Vec<Diff>;
+
+/// The shared formulas of each sheet undoing a step removed, with the place in the step of the
+/// diff that made the sheet.
+pub(crate) type RemovedFormulas = Vec<(usize, Vec<String>)>;
 
 impl Diff {
     /// The step from the sheet's filter `old` to `new`.
@@ -653,6 +671,12 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                     .iter()
                     .map(|kept| cell_area(kept.sheet, kept.row, kept.column, 1, 1)),
             ),
+            Diff::RestoreLineLosses { losses, .. } => cells.areas.extend(
+                losses
+                    .formulas
+                    .iter()
+                    .map(|lost| cell_area(lost.sheet, lost.row, lost.column, 1, 1)),
+            ),
             Diff::SetColumnWidth { .. }
             | Diff::SetColumnHidden { .. }
             | Diff::SetRowHeight { .. }
@@ -715,6 +739,20 @@ impl History {
                 Some(diff_list)
             }
             None => None,
+        }
+    }
+
+    /// Keeps in the step just undone the formulas of the sheets that undoing it removed.
+    pub(crate) fn keep_removed_formulas(&mut self, removed: RemovedFormulas) {
+        let Some(step) = self.redo_stack.last_mut() else {
+            return;
+        };
+        for (position, kept) in removed {
+            if let Some(Diff::NewSheet { formulas, .. } | Diff::DuplicateSheet { formulas, .. }) =
+                step.get_mut(position)
+            {
+                *formulas = kept;
+            }
         }
     }
 

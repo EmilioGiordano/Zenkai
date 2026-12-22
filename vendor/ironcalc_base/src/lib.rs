@@ -37,6 +37,7 @@ pub mod colors;
 pub mod expressions;
 pub mod formatter;
 pub mod language;
+mod line_edit;
 mod line_entries;
 pub mod locale;
 pub mod new_empty;

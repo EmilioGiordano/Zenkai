@@ -12,7 +12,7 @@ use crate::{
 };
 
 use crate::user_model::common::selected_sheet_after_move;
-use crate::user_model::history::{Diff, DiffList, RowChange};
+use crate::user_model::history::{Diff, DiffList, RemovedFormulas, RowChange};
 
 // A shorter list looks its formulas up one by one: the index reads every formula of the sheet.
 const DIFFS_WORTH_AN_INDEX: usize = 16;
@@ -32,10 +32,14 @@ fn keeps_shared_formulas(diff: &Diff) -> bool {
 }
 
 impl<'a> UserModel<'a> {
-    pub(super) fn apply_undo_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
+    pub(super) fn apply_undo_diff_list(
+        &mut self,
+        diff_list: &DiffList,
+    ) -> Result<RemovedFormulas, String> {
         self.pending_recalculation.add(diff_list);
         let mut needs_evaluation = false;
-        for diff in diff_list.iter().rev() {
+        let mut removed = RemovedFormulas::new();
+        for (position, diff) in diff_list.iter().enumerate().rev() {
             match diff {
                 Diff::SetCellValue {
                     sheet,
@@ -374,6 +378,9 @@ impl<'a> UserModel<'a> {
                         .insert_rows(*sheet, *row, old_data.len() as i32)?;
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, row_data) in old_data.iter().enumerate() {
+                        if !row_data.stored {
+                            continue;
+                        }
                         let r = *row + i as i32;
                         worksheet.sheet_data.insert_row(
                             r,
@@ -428,7 +435,9 @@ impl<'a> UserModel<'a> {
                     new_value: _,
                     old_value,
                 } => self.model.set_frozen_columns(*sheet, *old_value)?,
-                Diff::NewSheet { index, name: _ } => {
+                Diff::NewSheet { index, .. } => {
+                    let worksheet = self.model.workbook.worksheet(*index)?;
+                    removed.push((position, worksheet.shared_formulas.clone()));
                     self.model.delete_sheet(*index)?;
                     if *index > 0 {
                         self.set_selected_sheet(*index - 1)?;
@@ -437,12 +446,15 @@ impl<'a> UserModel<'a> {
                 Diff::DuplicateSheet {
                     source_index,
                     new_index,
+                    ..
                 } => {
                     needs_evaluation = true;
                     // Remove the defined names that the duplication created
                     // (they are scoped to the copy's sheet_id) before dropping
                     // the worksheet itself.
-                    let new_sheet_id = self.model.workbook.worksheet(*new_index)?.sheet_id;
+                    let worksheet = self.model.workbook.worksheet(*new_index)?;
+                    let new_sheet_id = worksheet.sheet_id;
+                    removed.push((position, worksheet.shared_formulas.clone()));
                     self.model
                         .workbook
                         .defined_names
@@ -696,6 +708,10 @@ impl<'a> UserModel<'a> {
                     needs_evaluation = true;
                     self.restore_formulas(formulas)?;
                 }
+                Diff::RestoreLineLosses { sheet, losses } => {
+                    needs_evaluation = true;
+                    self.model.restore_line_losses(*sheet, losses)?;
+                }
                 Diff::SetLocale {
                     old_value,
                     new_value: _,
@@ -810,7 +826,7 @@ impl<'a> UserModel<'a> {
         if needs_evaluation {
             self.evaluate_if_not_paused();
         }
-        Ok(())
+        Ok(removed)
     }
 
     /// Applies diff list
@@ -1130,18 +1146,26 @@ impl<'a> UserModel<'a> {
                         self.set_selected_sheet(*sheet - 1)?;
                     }
                 }
-                Diff::NewSheet { index, name } => {
+                Diff::NewSheet {
+                    index,
+                    name,
+                    formulas,
+                } => {
                     self.model.insert_sheet(name, *index, None)?;
+                    self.model.number_formulas_as(*index, formulas)?;
                     self.set_selected_sheet(*index)?;
                 }
                 Diff::DuplicateSheet {
                     source_index,
                     new_index,
+                    formulas,
                 } => {
                     needs_evaluation = true;
                     // `duplicate_sheet` is deterministic given the workbook
-                    // state, so re-running it reproduces the same copy.
+                    // state, so re-running it reproduces the same copy, but for
+                    // the numbers of its shared formulas.
                     self.model.duplicate_sheet(*source_index)?;
+                    self.model.number_formulas_as(*new_index, formulas)?;
                     self.set_selected_sheet(*new_index)?;
                 }
                 Diff::RenameSheet {
@@ -1321,6 +1345,7 @@ impl<'a> UserModel<'a> {
                 Diff::RestoreFormulas { table_moves, .. } => {
                     self.model.table_moves = table_moves.clone();
                 }
+                Diff::RestoreLineLosses { .. } => {}
                 Diff::SetLocale {
                     old_value: _,
                     new_value,

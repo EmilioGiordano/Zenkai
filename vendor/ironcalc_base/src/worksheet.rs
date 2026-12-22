@@ -1,5 +1,4 @@
 use crate::constants::{self, LAST_COLUMN, LAST_ROW};
-use crate::expressions::types::CellReferenceIndex;
 use crate::expressions::utils::{is_valid_column_number, is_valid_row};
 use crate::model::CellStructure;
 use crate::{expressions::token::Error, types::*};
@@ -740,28 +739,6 @@ impl Worksheet {
             }
         }
         Ok(None)
-    }
-
-    // Returns non empty cells in a column
-    pub(crate) fn column_cell_references(
-        &self,
-        column: i32,
-    ) -> Result<Vec<CellReferenceIndex>, String> {
-        let mut column_cell_references: Vec<CellReferenceIndex> = Vec::new();
-        if !is_valid_column_number(column) {
-            return Err(format!("Column number '{column}' is not valid."));
-        }
-
-        for row in self.sheet_data.rows() {
-            if self.cell(row, column).is_some() {
-                column_cell_references.push(CellReferenceIndex {
-                    sheet: self.sheet_id,
-                    row,
-                    column,
-                });
-            }
-        }
-        Ok(column_cell_references)
     }
 
     pub(crate) fn remove_cell(&mut self, row: i32, column: i32) -> Result<(), String> {

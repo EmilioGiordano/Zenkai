@@ -11,7 +11,7 @@ use crate::{
     expressions::{
         lexer::LexerMode,
         parser::{
-            static_analysis::run_static_analysis_on_node,
+            static_analysis::{run_static_analysis_on_node, StaticResult},
             stringify::{
                 rename_sheet_in_node, to_english_string, to_localized_string, to_rc_format,
             },
@@ -46,6 +46,22 @@ pub const IRONCALC_USER: &str = "IronCalc User";
 fn is_valid_sheet_name(name: &str) -> bool {
     let invalid = ['\\', '/', '*', '?', ':', '[', ']'];
     !name.is_empty() && name.chars().count() <= 31 && !name.contains(&invalid[..])
+}
+
+// The shared formulas of a sheet as nodes. The parser is set to read the internal form.
+fn parse_shared_formulas(parser: &mut Parser, worksheet: &Worksheet) -> Vec<(Node, StaticResult)> {
+    let cell_reference = CellReferenceRC {
+        sheet: worksheet.get_name(),
+        row: 1,
+        column: 1,
+    };
+    let mut parsed = Vec::with_capacity(worksheet.shared_formulas.len());
+    for formula in &worksheet.shared_formulas {
+        let node = parser.parse(formula, &cell_reference);
+        let static_result = run_static_analysis_on_node(&node);
+        parsed.push((node, static_result));
+    }
+    parsed
 }
 
 impl<'a> Model<'a> {
@@ -107,23 +123,60 @@ impl<'a> Model<'a> {
         self.parser.set_lexer_mode(LexerMode::R1C1);
         let worksheets = &self.workbook.worksheets;
         for worksheet in worksheets {
-            let shared_formulas = &worksheet.shared_formulas;
-            let cell_reference = CellReferenceRC {
-                sheet: worksheet.get_name(),
-                row: 1,
-                column: 1,
-            };
-            let mut parse_formula = Vec::new();
-            for formula in shared_formulas {
-                let t = self.parser.parse(formula, &cell_reference);
-                let static_result = run_static_analysis_on_node(&t);
-                parse_formula.push((t, static_result));
-            }
+            let parse_formula = parse_shared_formulas(&mut self.parser, worksheet);
             self.parsed_formulas.push(Arc::new(parse_formula));
         }
         self.parser.set_lexer_mode(LexerMode::A1);
         self.parser.set_locale(locale);
         self.parser.set_language(language);
+    }
+
+    /// Numbers the shared formulas of a sheet redo made again as `kept`, those it held when
+    /// undo removed it, and points its cells at them. The steps recorded on the sheet keep
+    /// cells by those numbers. A formula `kept` lacks goes after them.
+    pub(crate) fn number_formulas_as(&mut self, sheet: u32, kept: &[String]) -> Result<(), String> {
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        if kept.is_empty() || worksheet.shared_formulas == kept {
+            return Ok(());
+        }
+        let made = std::mem::replace(&mut worksheet.shared_formulas, kept.to_vec());
+        if !made.is_empty() {
+            let mut known = HashMap::with_capacity(kept.len());
+            for (index, text) in kept.iter().enumerate() {
+                known.entry(text.clone()).or_insert(index as i32);
+            }
+            let mut numbers = Vec::with_capacity(made.len());
+            for text in made {
+                let index = match known.get(&text) {
+                    Some(index) => *index,
+                    None => {
+                        let index = worksheet.shared_formulas.len() as i32;
+                        worksheet.shared_formulas.push(text.clone());
+                        known.insert(text, index);
+                        index
+                    }
+                };
+                numbers.push(index);
+            }
+            for (_, _, cell) in worksheet.sheet_data.iter_mut() {
+                let number = cell.get_formula().and_then(|f| numbers.get(f as usize));
+                if let Some(number) = number {
+                    cell.set_formula(*number);
+                }
+            }
+        }
+
+        let locale = self.locale;
+        let language = self.language;
+        self.parser.set_locale(get_default_locale());
+        self.parser.set_language(get_default_language());
+        self.parser.set_lexer_mode(LexerMode::R1C1);
+        let parsed = parse_shared_formulas(&mut self.parser, self.workbook.worksheet(sheet)?);
+        self.parser.set_lexer_mode(LexerMode::A1);
+        self.parser.set_locale(locale);
+        self.parser.set_language(language);
+        self.parsed_formulas[sheet as usize] = Arc::new(parsed);
+        Ok(())
     }
 
     pub(crate) fn parse_defined_names(&mut self) {

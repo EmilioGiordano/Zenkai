@@ -220,6 +220,7 @@ impl PendingRecalculation {
                 | Diff::MoveColumns { .. }
                 | Diff::MoveRows { .. }
                 | Diff::RestoreFormulas { .. }
+                | Diff::RestoreLineLosses { .. }
                 | Diff::NewSheet { .. }
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }
