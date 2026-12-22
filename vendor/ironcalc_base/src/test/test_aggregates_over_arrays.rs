@@ -149,6 +149,8 @@ fn large_and_small_answer_once_per_position() {
 fn subtotal_counts_no_array() {
     check(&[
         ("SUBTOTAL(2,E1:E4)", "4"),
+        // An array of functions is taken, one total for each.
+        ("SUBTOTAL({9,2},E1:E4)", "{15,4}"),
         ("SUBTOTAL(2,E1:E4*1)", "#N/IMPL!"),
         ("SUBTOTAL(102,{1,2})", "#N/IMPL!"),
         ("SUBTOTAL(9,{1,2})", "#N/IMPL!"),

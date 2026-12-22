@@ -195,33 +195,45 @@ impl<'a> Model<'a> {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
+        let function = self.evaluate_node_in_context(&args[0], cell);
+        self.per_criteria(vec![function], cell, |model, functions, _| {
+            model.subtotal(&functions[0], &args[1..], cell)
+        })
+    }
+
+    fn subtotal(
+        &mut self,
+        function: &CalcResult,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let value = match self.cast_to_number(function.clone(), cell) {
             Ok(f) => f.trunc() as i32,
             Err(s) => return s,
         };
         match value {
-            1 => self.subtotal_average(&args[1..], cell, SubTotalMode::Full),
-            2 => self.subtotal_count(&args[1..], cell, SubTotalMode::Full),
-            3 => self.subtotal_counta(&args[1..], cell, SubTotalMode::Full),
-            4 => self.subtotal_max(&args[1..], cell, SubTotalMode::Full),
-            5 => self.subtotal_min(&args[1..], cell, SubTotalMode::Full),
-            6 => self.subtotal_product(&args[1..], cell, SubTotalMode::Full),
-            7 => self.subtotal_stdevs(&args[1..], cell, SubTotalMode::Full),
-            8 => self.subtotal_stdevp(&args[1..], cell, SubTotalMode::Full),
-            9 => self.subtotal_sum(&args[1..], cell, SubTotalMode::Full),
-            10 => self.subtotal_vars(&args[1..], cell, SubTotalMode::Full),
-            11 => self.subtotal_varp(&args[1..], cell, SubTotalMode::Full),
-            101 => self.subtotal_average(&args[1..], cell, SubTotalMode::SkipHidden),
-            102 => self.subtotal_count(&args[1..], cell, SubTotalMode::SkipHidden),
-            103 => self.subtotal_counta(&args[1..], cell, SubTotalMode::SkipHidden),
-            104 => self.subtotal_max(&args[1..], cell, SubTotalMode::SkipHidden),
-            105 => self.subtotal_min(&args[1..], cell, SubTotalMode::SkipHidden),
-            106 => self.subtotal_product(&args[1..], cell, SubTotalMode::SkipHidden),
-            107 => self.subtotal_stdevs(&args[1..], cell, SubTotalMode::SkipHidden),
-            108 => self.subtotal_stdevp(&args[1..], cell, SubTotalMode::SkipHidden),
-            109 => self.subtotal_sum(&args[1..], cell, SubTotalMode::SkipHidden),
-            110 => self.subtotal_vars(&args[1..], cell, SubTotalMode::Full),
-            111 => self.subtotal_varp(&args[1..], cell, SubTotalMode::Full),
+            1 => self.subtotal_average(args, cell, SubTotalMode::Full),
+            2 => self.subtotal_count(args, cell, SubTotalMode::Full),
+            3 => self.subtotal_counta(args, cell, SubTotalMode::Full),
+            4 => self.subtotal_max(args, cell, SubTotalMode::Full),
+            5 => self.subtotal_min(args, cell, SubTotalMode::Full),
+            6 => self.subtotal_product(args, cell, SubTotalMode::Full),
+            7 => self.subtotal_stdevs(args, cell, SubTotalMode::Full),
+            8 => self.subtotal_stdevp(args, cell, SubTotalMode::Full),
+            9 => self.subtotal_sum(args, cell, SubTotalMode::Full),
+            10 => self.subtotal_vars(args, cell, SubTotalMode::Full),
+            11 => self.subtotal_varp(args, cell, SubTotalMode::Full),
+            101 => self.subtotal_average(args, cell, SubTotalMode::SkipHidden),
+            102 => self.subtotal_count(args, cell, SubTotalMode::SkipHidden),
+            103 => self.subtotal_counta(args, cell, SubTotalMode::SkipHidden),
+            104 => self.subtotal_max(args, cell, SubTotalMode::SkipHidden),
+            105 => self.subtotal_min(args, cell, SubTotalMode::SkipHidden),
+            106 => self.subtotal_product(args, cell, SubTotalMode::SkipHidden),
+            107 => self.subtotal_stdevs(args, cell, SubTotalMode::SkipHidden),
+            108 => self.subtotal_stdevp(args, cell, SubTotalMode::SkipHidden),
+            109 => self.subtotal_sum(args, cell, SubTotalMode::SkipHidden),
+            110 => self.subtotal_vars(args, cell, SubTotalMode::Full),
+            111 => self.subtotal_varp(args, cell, SubTotalMode::Full),
             _ => CalcResult::new_error(
                 Error::VALUE,
                 cell,
