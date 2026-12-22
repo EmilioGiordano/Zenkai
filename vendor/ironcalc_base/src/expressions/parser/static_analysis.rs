@@ -131,6 +131,7 @@ impl Context {
             (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
             (_, Some(Signature::Scalar)) => Context::Value,
+            (_, Some(Signature::WholeRange)) => Context::Reference,
             _ if is_reference_argument(kind, index) => Context::Reference,
             _ => Context::Vector,
         }
@@ -523,6 +524,15 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
     StaticResult::Array(n, m)
 }
 
+// N and T read the first cell of a range, and every element of an array.
+fn one_value_or_elements(args: &[Node]) -> StaticResult {
+    match args.first().map(run_static_analysis_on_node) {
+        Some(StaticResult::Array(rows, columns)) => StaticResult::Array(rows, columns),
+        Some(StaticResult::Unknown) => StaticResult::Unknown,
+        _ => StaticResult::Scalar,
+    }
+}
+
 // We only care if the function can return a range or not
 fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
@@ -767,6 +777,9 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
 enum Signature {
     Scalar,
     Vector,
+    // Takes a range without an intersection, for N and T to read its first cell, and an array as
+    // a scalar argument does.
+    WholeRange,
     Error,
 }
 
@@ -785,6 +798,14 @@ fn args_signature_scalars(
 ) -> Vec<Signature> {
     if arg_count >= required_count && arg_count <= required_count + optional_count {
         vec![Signature::Scalar; arg_count]
+    } else {
+        vec![Signature::Error; arg_count]
+    }
+}
+
+fn args_signature_whole_range(arg_count: usize) -> Vec<Signature> {
+    if arg_count == 1 {
+        vec![Signature::WholeRange]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1485,7 +1506,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Regexextract => args_signature_scalars(arg_count, 2, 1),
         Function::Regexreplace => args_signature_scalars(arg_count, 3, 0),
         Function::Regextest => args_signature_scalars(arg_count, 2, 0),
-        Function::T => args_signature_scalars(arg_count, 1, 0),
+        Function::T => args_signature_whole_range(arg_count),
         Function::Text => args_signature_scalars(arg_count, 2, 0),
         Function::Textafter => args_signature_textafter(arg_count),
         Function::Textbefore => args_signature_textafter(arg_count),
@@ -1725,7 +1746,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::N => args_signature_scalars(arg_count, 1, 0),
+        Function::N => args_signature_whole_range(arg_count),
         Function::Sheets => args_signature_row(arg_count),
         Function::Cell => args_signature_scalars(arg_count, 1, 1),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
@@ -2361,7 +2382,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Seriessum => StaticResult::Scalar,
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
-        Function::N => scalar_arguments(args),
+        Function::N => one_value_or_elements(args),
         Function::Sheets => StaticResult::Scalar,
         // CELL reads only the first cell of a reference, so it gives a single value.
         Function::Cell => StaticResult::Scalar,
