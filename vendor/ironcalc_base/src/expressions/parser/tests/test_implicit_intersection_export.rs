@@ -351,3 +351,52 @@ fn functions_with_too_many_arguments_are_left_as_they_are() {
         check(&[(formula, formula, formula)]);
     }
 }
+
+// Pairs of a plain formula and how Excel 2021 shows it, an `@` where it takes one cell. The file
+// keeps the plain formula.
+fn check_shown_by_excel(cases: &[(&str, &str)]) {
+    let new_names = [
+        "COVARIANCE.P(",
+        "T.TEST(",
+        "F.TEST(",
+        "CHISQ.TEST(",
+        "MODE.SNGL(",
+        "IFNA(",
+    ];
+    for (plain, shown) in cases {
+        let in_file = new_names.iter().fold(plain.to_string(), |text, name| {
+            text.replace(name, &format!("_xlfn.{name}"))
+        });
+        check(&[(&in_file, shown, &in_file)]);
+    }
+}
+
+#[test]
+fn array_arguments_are_shown_as_excel_shows_them() {
+    for formula in [
+        "ROWS(ABS(A1:A3))",
+        "SUMXMY2(ABS(A1:A3),A1:A3)",
+        "CORREL(ABS(A1:A3),B1:B3)",
+        "PROB(ABS(A1:A3),C1:C3,1,2)",
+        "IRR(-ABS(A1:A3)+2)",
+        "FORECAST(4,ABS(A1:A3),B1:B3)",
+        "MODE(ABS(A1:A3),2)",
+        "LOOKUP(2,ABS(A1:A3),B1:B3)",
+        "LOOKUP(2,A1:A3,ABS(B1:B3))",
+        "MAX(INDEX(ABS(A1:A3),0))",
+        "SUM(FREQUENCY(ABS(A1:A3),2))",
+        "COVARIANCE.P(ABS(A1:A3),B1:B3)",
+        "T.TEST(ABS(A1:A3),B1:B3,1,1)",
+        "F.TEST(ABS(A1:A3),B1:B3)",
+        "CHISQ.TEST(ABS(A1:A3),B1:B3)",
+        "MODE.SNGL(ABS(A1:A3),2)",
+        "FORECAST.LINEAR(4,ABS(A1:A3),B1:B3)",
+    ] {
+        check_shown_by_excel(&[(formula, formula)]);
+    }
+    check_shown_by_excel(&[
+        ("INDEX(ABS(A1:A3),3)", "@INDEX(ABS(A1:A3),3)"),
+        ("INDEX(ABS(A1:A3),0)", "@INDEX(ABS(A1:A3),0)"),
+        ("MMULT(ABS(A1:A3),A1:A1)", "@MMULT(ABS(A1:A3),A1:A1)"),
+    ]);
+}

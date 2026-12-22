@@ -1183,8 +1183,8 @@ fn args_signature_wrapcols(arg_count: usize) -> Vec<Signature> {
 /// while `SUM(ABS(A1:A3))` reads one.
 ///
 /// These are the arguments of class "array" in the token classes of the Excel file format, plus
-/// those of LOOKUP and INDEX, known to take `LOOKUP(2,1/ABS(A1:A3),B1:B3)` and
-/// `MAX(INDEX(ABS(A1:A3),0))` without Ctrl+Shift+Enter. MATCH and FREQUENCY are not among them.
+/// those of LOOKUP, INDEX, FREQUENCY and the newer names of the statistical functions, as Excel
+/// 2021 reads them. MATCH is not among them.
 fn is_array_argument(kind: &Function, index: usize) -> bool {
     match kind {
         Function::Sumproduct
@@ -1206,10 +1206,14 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         | Function::CovarCompat
         | Function::ChiTestCompat
         | Function::FTestCompat
-        | Function::ModeCompat => true,
-        Function::Index | Function::Irr | Function::Mirr => index == 0,
-        Function::Lookup | Function::Forecast => index > 0,
-        Function::Prob | Function::TTestCompat => index < 2,
+        | Function::ModeCompat
+        | Function::CovarianceP
+        | Function::ChisqTest
+        | Function::FTest
+        | Function::ModeSingl => true,
+        Function::Index | Function::Irr | Function::Mirr | Function::Frequency => index == 0,
+        Function::Lookup | Function::Forecast | Function::ForecastLinear => index > 0,
+        Function::Prob | Function::TTestCompat | Function::TTest => index < 2,
         _ => false,
     }
 }
