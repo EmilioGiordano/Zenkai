@@ -2095,7 +2095,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Mirr => not_implemented(args),
         Function::Nominal => not_implemented(args),
         Function::Nper => not_implemented(args),
-        Function::Npv => not_implemented(args),
+        Function::Npv => scalar_arguments(args.get(..1).unwrap_or_default()),
         Function::Pduration => not_implemented(args),
         Function::Pmt => not_implemented(args),
         Function::Ppmt => not_implemented(args),

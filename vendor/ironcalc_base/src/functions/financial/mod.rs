@@ -810,10 +810,10 @@ impl<'a> Model<'a> {
         if arg_count < 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let rate = match self.get_number(&args[0], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
+        let rate = self.evaluate_node_in_context(&args[0], cell);
+        if rate.is_error() {
+            return rate;
+        }
         let mut values = Vec::new();
         for arg in &args[1..] {
             match self.evaluate_node_in_context(arg, cell) {
@@ -914,10 +914,13 @@ impl<'a> Model<'a> {
                 }
             };
         }
-        match compute_npv(rate, &values) {
-            Ok(f) => CalcResult::Number(f),
-            Err(error) => CalcResult::new_error(error.0, cell, error.1),
-        }
+        self.lift_values(vec![rate], cell, |model, elements| {
+            let rate = model.element_to_number(elements[0])?;
+            match compute_npv(rate, &values) {
+                Ok(value) => Ok(ArrayNode::Number(value)),
+                Err((error, _)) => Err(error.into()),
+            }
+        })
     }
 
     // Returns the internal rate of return for a series of cash flows represented by the numbers
