@@ -34,6 +34,7 @@ use crate::{
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lookup_indexes::LookupIndexes;
+use crate::name_cuts::NameCuts;
 use crate::open_budget::ResultText;
 use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
@@ -828,6 +829,7 @@ impl<'a> Model<'a> {
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
+            name_cuts: NameCuts::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,

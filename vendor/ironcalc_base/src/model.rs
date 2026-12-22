@@ -47,6 +47,7 @@ use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lookup_indexes::LookupIndexes;
+use crate::name_cuts::NameCuts;
 use crate::open_budget::{OpenAllowance, ResultText};
 use crate::spill_reads::SpillReads;
 use crate::{cf_types::CfCellResult, tz::Tz};
@@ -235,6 +236,7 @@ pub struct Model<'a> {
     pub(crate) late_spills: Vec<CellReferenceIndex>,
     /// What the formulas that may spill read, to put each after the spills it reads.
     pub(crate) spill_reads: SpillReads,
+    pub(crate) name_cuts: NameCuts,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
@@ -1672,6 +1674,11 @@ impl<'a> Model<'a> {
                 self.cells.insert(key, CellState::Evaluating);
                 let formulas = Arc::clone(&self.parsed_formulas[cell_reference.sheet as usize]);
                 let (node, _static_result) = &formulas[f as usize];
+                let cut = match original_cell {
+                    Cell::CellFormula { .. } => self.name_cut(cell_reference.sheet, f, node),
+                    _ => None,
+                };
+                let node = cut.as_deref().unwrap_or(node);
                 let result = self.evaluate_node_in_context(node, cell_reference);
 
                 // At this point a range needs to be transformed into an array
@@ -1956,6 +1963,7 @@ impl<'a> Model<'a> {
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
+            name_cuts: NameCuts::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,
@@ -3599,6 +3607,7 @@ impl<'a> Model<'a> {
         self.dependencies = None;
         self.last_recalculation = Recalculation::Full;
         self.full_evaluations += 1;
+        self.start_name_cuts();
         self.collect_spill_cells();
         loop {
             self.late_spills.clear();

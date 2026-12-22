@@ -69,6 +69,7 @@ mod implicit_intersection;
 mod incremental;
 mod lookup_indexes;
 mod model;
+mod name_cuts;
 pub mod open_budget;
 mod range_cells;
 mod spill_reads;
