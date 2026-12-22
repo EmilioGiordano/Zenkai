@@ -286,15 +286,24 @@ fn a_filter_over_thousands_of_rows_hides_what_the_shown_texts_say() {
 // Cutting the list makes it read every row again, so the counts of what is left still hold.
 #[test]
 fn a_cut_list_counts_every_row_of_the_items_it_keeps() {
-    let mut book = Workbook::new_empty().unwrap();
     let values = u32::try_from(zenkai_types::MAX_FILTER_ITEMS).unwrap() + 300;
-    let mut input = vec![vec!["Code".to_string()]];
-    for _ in 0..2 {
-        // From the last down, so the first items come in once the list is full.
-        input.extend((0..values).rev().map(|code| vec![format!("c{code:05}")]));
+    // From the last down, so the first items come in once the list is full.
+    let once = || (0..values).rev();
+    let apart: Vec<u32> = once().chain(once()).collect();
+    // The second row of each value is waiting to be counted when the list is cut.
+    let together: Vec<u32> = once().flat_map(|code| [code, code]).collect();
+    for codes in [apart, together] {
+        assert_cut_list_counts_two_of_each(&codes);
     }
+}
+
+fn assert_cut_list_counts_two_of_each(codes: &[u32]) {
+    let mut book = Workbook::new_empty().unwrap();
+    let mut input = vec![vec!["Code".to_string()]];
+    input.extend(codes.iter().map(|code| vec![format!("c{code:05}")]));
     book.set_inputs(SHEET, CellPos::default(), &input).unwrap();
-    let last = CellPos::new(row(2 * values + 1), ColIdx::clamped(0));
+    let rows = u32::try_from(input.len()).unwrap();
+    let last = CellPos::new(row(rows), ColIdx::clamped(0));
     book.toggle_auto_filter(SHEET, Range::new(CellPos::default(), last))
         .unwrap();
     let FilterList {
