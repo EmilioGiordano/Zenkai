@@ -373,6 +373,15 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                // Only the numbers of an array count: `TRUE` and `"5"` count as arguments of their
+                // own, as in Excel, but not inside an array.
+                CalcResult::Array(array) => {
+                    for node in array.iter().flatten() {
+                        if matches!(node, ArrayNode::Number(_)) {
+                            result += 1.0;
+                        }
+                    }
+                }
                 _ => {
                     // Ignore everything else
                 }

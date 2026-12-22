@@ -1515,6 +1515,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `"1,000"`, dates and spaces around a number work in both, and `inf` and `nan` are never numbers
   (`src/arithmetic.rs`, `src/cast.rs`). Stands on its own. Test:
   `a_text_gives_the_same_number_alone_and_inside_an_array` in `crates/engine/tests/double_minus.rs`.
+- COUNT counts the numbers of an array argument, constant or computed, instead of ignoring the array,
+  so `COUNT(A1:A3*1)` no longer gives 0. Booleans, text and errors inside an array do not count
+  (`src/functions/statistical/count_and_average.rs`). Stands on its own. Test:
+  `test_fn_count_only_counts_the_numbers_of_an_array` in `src/test/test_fn_count.rs`.
 
 Zenkai-only, not for upstream:
 
