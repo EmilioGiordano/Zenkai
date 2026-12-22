@@ -72,7 +72,7 @@ impl PendingRecalculation {
         }
     }
 
-    pub(crate) fn add_area(&mut self, area: &Area) {
+    fn add_area(&mut self, area: &Area) {
         if let Some(cells) = self.cells_mut() {
             for row in area.row..area.row.saturating_add(area.height) {
                 for column in area.column..area.column.saturating_add(area.width) {

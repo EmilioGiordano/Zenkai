@@ -390,11 +390,7 @@ impl<'a> UserModel<'a> {
                 });
             }
         }
-        diff_list.extend(self.cached_array_restores(target_area)?);
-        // clear the whole area (this resets array formulas)
-        self.model.clear_area_contents(target_area)?;
-        // Cells of the area the clipboard has nothing for are cleared without a diff.
-        self.pending_recalculation.add_area(target_area);
+        self.clear_pasted_area(target_area, &mut diff_list)?;
         for (target_row, target_column, formula, cell, old_value) in kept {
             let new_value = self.model.place_cached_cell(
                 sheet,
@@ -652,6 +648,30 @@ impl<'a> UserModel<'a> {
         }))
     }
 
+    // Clears where a paste lands, as a step of its own: redo cannot type over an array formula
+    // that is still there, and the clipboard may have nothing for some of the cells.
+    fn clear_pasted_area(&mut self, area: &Area, diff_list: &mut Vec<Diff>) -> Result<(), String> {
+        diff_list.extend(self.cached_array_restores(area)?);
+        let worksheet = self.model.workbook.worksheet(area.sheet)?;
+        let old_value = (area.row..area.row + area.height)
+            .map(|row| {
+                (area.column..area.column + area.width)
+                    .map(|column| worksheet.cell(row, column).cloned())
+                    .collect()
+            })
+            .collect();
+        self.model.clear_area_contents(area)?;
+        diff_list.push(Diff::RangeClearContents {
+            sheet: area.sheet,
+            row: area.row,
+            column: area.column,
+            width: area.width,
+            height: area.height,
+            old_value,
+        });
+        Ok(())
+    }
+
     // Refuses a cut that takes part of an array formula, and a paste that lands on part of
     // one, unless that one moves with the cut.
     fn check_arrays_stay_whole(&self, cut: Option<&Area>, target: &Area) -> Result<(), String> {
@@ -712,10 +732,8 @@ impl<'a> UserModel<'a> {
             }
         }
 
-        let mut diff_list = self.cached_array_restores(&paste_area)?;
-        self.model.clear_area_contents(&paste_area)?;
-        // Cells of the area a short record has nothing for are cleared without a diff.
-        self.pending_recalculation.add_area(&paste_area);
+        let mut diff_list = Vec::new();
+        self.clear_pasted_area(&paste_area, &mut diff_list)?;
 
         // Second pass: write values and build diff list.
         let mut row = area.row;
