@@ -87,6 +87,10 @@ fn npv_discounts_the_numbers_of_an_array() {
         ("NPV(1,{2,TRUE,\"x\",4,8})", "3"),
         ("NPV(1,F1:F4*1)", "16.25"),
         ("NPV(1,{2,#NUM!})", "#NUM!"),
+        ("NPV(1,\"4\",TRUE)", "2.25"),
+        ("NPV(1,\"x\")", "#VALUE!"),
+        // The cell of a text takes no period either.
+        ("NPV(1,C1,4)", "2"),
     ]);
 }
 

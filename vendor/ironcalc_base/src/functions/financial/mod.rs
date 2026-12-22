@@ -872,6 +872,26 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                // As in SUM, a boolean or a text counts as an argument of its own, not in a cell.
+                CalcResult::Boolean(value)
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+                {
+                    values.push(if value { 1.0 } else { 0.0 })
+                }
+                CalcResult::String(text)
+                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) =>
+                {
+                    match self.cast_number(&text) {
+                        Some(value) => values.push(value),
+                        None => {
+                            return CalcResult::new_error(
+                                Error::VALUE,
+                                cell,
+                                "Argument cannot be cast into number".to_string(),
+                            )
+                        }
+                    }
+                }
                 CalcResult::Array(array) => {
                     for node in array.into_iter().flatten() {
                         match node {
