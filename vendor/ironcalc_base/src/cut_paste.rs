@@ -6,16 +6,14 @@ use crate::{
     cf_types::CfRule,
     expressions::{
         parser::{
-            move_formula::{move_formula, moved_node, ref_is_in_area, MoveContext},
+            move_formula::{moved_node, ref_is_in_area, MoveContext},
             static_analysis::run_static_analysis_on_node,
-            stringify::to_rc_format,
+            stringify::{to_english_string, to_rc_format},
             Node,
         },
         types::{Area, CellReferenceRC},
         utils,
     },
-    language::get_default_language,
-    locale::get_default_locale,
     model::Model,
     utils as common,
 };
@@ -423,19 +421,18 @@ impl<'a> Model<'a> {
 
             // Use the top-left cell of the CF range as the formula parse anchor.
             let anchor = cf_sqref_anchor(&old_range);
-            let new_rule = if let Some((anchor_row, anchor_col)) = anchor {
+            let mut new_rule = old_rule.clone();
+            if let Some((anchor_row, anchor_col)) = anchor {
                 self.cf_rule_move_formulas(
-                    old_rule.clone(),
+                    &mut new_rule,
                     &sheet_name,
                     anchor_row,
                     anchor_col,
                     area,
                     row_delta,
                     column_delta,
-                )
-            } else {
-                old_rule.clone()
-            };
+                );
+            }
 
             if new_range != old_range || new_rule != old_rule {
                 updates.push((sheet, cf_idx, new_range, new_rule));
@@ -445,22 +442,25 @@ impl<'a> Model<'a> {
         Ok(updates)
     }
 
-    /// Updates formula fields inside a `CfRule` using `move_formula`.
+    /// Points the formulas of a rule at where a cut moves the cells they read. One that reads
+    /// none of them keeps its text.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn cf_rule_move_formulas(
         &mut self,
-        rule: CfRule,
+        rule: &mut CfRule,
         sheet_name: &str,
         anchor_row: i32,
         anchor_col: i32,
         area: &Area,
         row_delta: i32,
         col_delta: i32,
-    ) -> CfRule {
-        let mut move_f = |formula: &str| -> String {
+    ) {
+        let mut move_f = |formula: &mut String| {
             let trimmed = formula.trim();
-            let has_eq = trimmed.starts_with('=');
-            let body = if has_eq { &trimmed[1..] } else { trimmed };
+            let (sign, body) = match trimmed.strip_prefix('=') {
+                Some(body) => ("=", body),
+                None => ("", trimmed),
+            };
             let cell_ref = CellReferenceRC {
                 sheet: sheet_name.to_string(),
                 row: anchor_row,
@@ -468,51 +468,31 @@ impl<'a> Model<'a> {
             };
             // CF formulas are stored internally in English.
             let node = self.parse_internal_formula(body, &cell_ref);
-            let new_body = move_formula(
-                &node,
-                &MoveContext {
-                    source_sheet_name: sheet_name,
-                    row: anchor_row,
-                    column: anchor_col,
-                    area,
-                    target_sheet_name: sheet_name,
-                    row_delta,
-                    column_delta: col_delta,
-                },
-                get_default_locale(),
-                get_default_language(),
-            );
-            if has_eq {
-                format!("={new_body}")
-            } else {
-                new_body
+            let context = MoveContext {
+                source_sheet_name: sheet_name,
+                row: anchor_row,
+                column: anchor_col,
+                area,
+                target_sheet_name: sheet_name,
+                row_delta,
+                column_delta: col_delta,
+            };
+            if let Some(moved) = moved_node(&node, &context) {
+                *formula = format!("{sign}{}", to_english_string(&moved, &cell_ref));
             }
         };
 
         match rule {
-            CfRule::Formula {
-                formula,
-                dxf_id,
-                stop_if_true,
-            } => CfRule::Formula {
-                formula: move_f(&formula),
-                dxf_id,
-                stop_if_true,
-            },
+            CfRule::Formula { formula, .. } => move_f(formula),
             CfRule::CellIs {
-                operator,
-                formula,
-                formula2,
-                dxf_id,
-                stop_if_true,
-            } => CfRule::CellIs {
-                operator,
-                formula: move_f(&formula),
-                formula2: formula2.as_deref().map(move_f),
-                dxf_id,
-                stop_if_true,
-            },
-            other => other,
+                formula, formula2, ..
+            } => {
+                move_f(formula);
+                if let Some(formula2) = formula2 {
+                    move_f(formula2);
+                }
+            }
+            _ => {}
         }
     }
 
