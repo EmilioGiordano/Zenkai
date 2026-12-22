@@ -80,16 +80,15 @@ const EXCEL_VALUES: &[(&str, f64)] = &[
     ("=TRUNC(123.456,-400)", 0.0),
 ];
 
-#[test]
-fn rounding_functions_give_the_values_excel_computes() {
+fn assert_excel_values(values: &[(&str, f64)]) {
     let mut model = new_empty_model();
-    for (index, (formula, _)) in EXCEL_VALUES.iter().enumerate() {
+    for (index, (formula, _)) in values.iter().enumerate() {
         model._set(&format!("A{}", index + 1), formula);
     }
     model.evaluate();
 
     let mut mismatches = Vec::new();
-    for (index, (formula, expected)) in EXCEL_VALUES.iter().enumerate() {
+    for (index, (formula, expected)) in values.iter().enumerate() {
         let value = model
             .get_cell_value_by_ref(&format!("Sheet1!A{}", index + 1))
             .unwrap();
@@ -101,9 +100,55 @@ fn rounding_functions_give_the_values_excel_computes() {
 }
 
 #[test]
+fn rounding_functions_give_the_values_excel_computes() {
+    assert_excel_values(EXCEL_VALUES);
+}
+
+#[test]
 fn rounding_up_past_the_largest_number_is_a_num_error() {
     let mut model = new_empty_model();
     model._set("A1", "=ROUNDUP(123.456,-400)");
     model.evaluate();
     assert_eq!(model._get_text("A1"), *"#NUM!");
+}
+
+// Excel reads the binary value here, not its 15 digits.
+const BINARY_VALUES: &[(&str, f64)] = &[
+    ("=EVEN(1.005*1000)", 1006.0),
+    ("=EVEN(0.1*3*10)", 4.0),
+    ("=EVEN((0.1+0.7)*10)", 8.0),
+    ("=EVEN(-(2.3*100))", -230.0),
+    ("=EVEN(-0.5)", -2.0),
+    ("=ODD(2.3*100)", 231.0),
+    ("=ODD(0.1*3*10)", 5.0),
+    ("=ODD(5-1E-15)", 5.0),
+    ("=ODD(5+1E-15)", 7.0),
+    ("=ODD(-5-1E-15)", -7.0),
+    ("=QUOTIENT(2.3*100,1)", 229.0),
+    ("=QUOTIENT(1.005*1000,0.1)", 10049.0),
+    ("=QUOTIENT(5-1E-15,1)", 4.0),
+    ("=QUOTIENT(-(2.3*100),3)", -76.0),
+];
+
+const MATH_VALUES: &[(&str, f64)] = &[
+    ("=CEILING.MATH(0.1*3*10,1)", 3.0),
+    ("=CEILING.MATH(5+1E-15,1)", 5.0),
+    ("=CEILING.MATH(-5+1E-14,1)", -4.0),
+    ("=CEILING.MATH(1-0.9,0.1)", 0.1),
+    ("=FLOOR.MATH(2.3*100,1)", 230.0),
+    ("=FLOOR.MATH(5-1E-15,1)", 5.0),
+    ("=FLOOR.MATH(5-1E-14,1)", 4.0),
+    ("=FLOOR.MATH(4.35*100,0.1)", 435.0),
+    ("=FLOOR.MATH(1-0.9,0.1)", 0.1),
+    ("=FLOOR.MATH(-(1.005*1000),1)", -1005.0),
+];
+
+#[test]
+fn even_odd_and_quotient_give_the_values_excel_computes() {
+    assert_excel_values(BINARY_VALUES);
+}
+
+#[test]
+fn ceiling_math_and_floor_math_give_the_values_excel_computes() {
+    assert_excel_values(MATH_VALUES);
 }

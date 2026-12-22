@@ -167,6 +167,8 @@ fn rounded() -> impl Strategy<Value = String> {
     prop_oneof![
         (cell(), cell()).prop_map(|(a, b)| format!("=ROUND({a}*1.005,{b})")),
         cell().prop_map(|a| format!("=ROUNDUP({a}/8,2)-TRUNC({a}/8,1)")),
+        cell().prop_map(|a| format!("=INT({a}*1.15)+MROUND({a}*1.15,0.1)")),
+        cell().prop_map(|a| format!("=FIXED({a}*1.15,1)")),
     ]
 }
 
