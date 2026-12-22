@@ -715,6 +715,43 @@ impl DependencyIndex {
             .collect();
     }
 
+    #[cfg(test)]
+    pub(crate) fn missing_from(&self, whole: &DependencyIndex) -> Vec<String> {
+        let entries = |index: &DependencyIndex| {
+            let mut entries = HashSet::new();
+            for (key, dependents) in &index.columns {
+                for cell in &dependents.cells {
+                    entries.insert(format!("column {key:?}: {cell:?}"));
+                }
+                for range in &dependents.ranges.intervals {
+                    entries.insert(format!("column {key:?}: {range:?}"));
+                }
+            }
+            for (sheet, ranges) in &index.wide_ranges {
+                for range in &ranges.intervals {
+                    entries.insert(format!("sheet {sheet}: {range:?}"));
+                }
+            }
+            for formula in &index.volatile {
+                entries.insert(format!("volatile {formula:?}"));
+            }
+            for formula in &index.reads_at_run_time {
+                entries.insert(format!("reads at run time {formula:?}"));
+            }
+            for reader in &index.hidden_row_readers {
+                entries.insert(format!("reads hidden rows {reader:?}"));
+            }
+            entries
+        };
+        let kept = entries(self);
+        let mut missing: Vec<String> = entries(whole)
+            .into_iter()
+            .filter(|entry| !kept.contains(entry))
+            .collect();
+        missing.sort();
+        missing
+    }
+
     // Only once built: shrinking after each edit would reallocate a large column twice.
     pub(crate) fn shrink_to_fit(&mut self) {
         for column in self.columns.values_mut() {

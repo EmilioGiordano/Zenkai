@@ -276,6 +276,11 @@ fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
                 full += 1;
             }
             assert_as_evaluated_in_full(&model, &format!("round {round}, step {step}"));
+            assert_eq!(
+                model.get_model().missing_dependencies(),
+                Some(Vec::new()),
+                "round {round}, step {step}"
+            );
         }
     }
     writeln!(

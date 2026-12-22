@@ -247,6 +247,14 @@ impl Model<'_> {
         Some(changed)
     }
 
+    // What an index built now would hold and the one kept lacks: a formula missing there would
+    // keep an old value. None when no index is kept.
+    #[cfg(test)]
+    pub(crate) fn missing_dependencies(&self) -> Option<Vec<String>> {
+        let kept = &self.dependencies.as_ref()?.index;
+        Some(kept.missing_from(&self.build_dependencies().index))
+    }
+
     /// How the last evaluation was done.
     pub fn last_recalculation(&self) -> Recalculation {
         self.last_recalculation
