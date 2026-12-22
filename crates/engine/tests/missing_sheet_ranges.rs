@@ -79,7 +79,7 @@ fn copying_a_sheet_leaves_its_ranges_of_a_deleted_one_alone() {
     let copy = book
         .sheets()
         .into_iter()
-        .find(|sheet| sheets.iter().all(|old| old.id != sheet.id))
+        .find(|sheet| sheets.iter().all(|old| old.name != sheet.name))
         .unwrap();
     for (row, (formula, value)) in (1..).zip(&lost) {
         assert_eq!(book.input(copy.id, at(row)), *formula);
