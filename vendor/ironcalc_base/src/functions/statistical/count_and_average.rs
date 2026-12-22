@@ -309,7 +309,33 @@ impl<'a> Model<'a> {
                 }
                 error @ CalcResult::Error { .. } => return error,
                 CalcResult::EmptyCell | CalcResult::EmptyArg => {}
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
+                CalcResult::Array(array) => {
+                    for node in array.into_iter().flatten() {
+                        match node {
+                            ArrayNode::Number(value) => {
+                                count += 1.0;
+                                sum += value;
+                            }
+                            ArrayNode::Boolean(b) => {
+                                count += 1.0;
+                                if b {
+                                    sum += 1.0;
+                                }
+                            }
+                            // As in Excel, a text inside an array is 0, even that of a number.
+                            ArrayNode::String(_) => count += 1.0,
+                            ArrayNode::Error(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                );
+                            }
+                            ArrayNode::Empty => {}
+                        }
+                    }
+                }
+                CalcResult::Lambda(_) => {
                     return CalcResult::Error {
                         error: Error::NIMPL,
                         origin: cell,

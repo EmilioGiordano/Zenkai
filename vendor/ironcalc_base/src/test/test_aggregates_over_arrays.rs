@@ -51,3 +51,14 @@ fn averages_take_only_the_numbers_of_an_array() {
         ("KURT({1,2,3,4,TRUE})=KURT(1,2,3,4)", "TRUE"),
     ]);
 }
+
+#[test]
+fn averagea_takes_every_value_of_an_array() {
+    check(&[
+        ("AVERAGEA({1,2,3})", "2"),
+        ("AVERAGEA({4,TRUE,\"7\",FALSE,\"\"})", "1"),
+        ("AVERAGEA(E1:E4*2)", "7.5"),
+        ("AVERAGEA(IF(E1:E4>2,E1:E4))", "3"),
+        ("AVERAGEA({1,#DIV/0!,2})", "#DIV/0!"),
+    ]);
+}
