@@ -127,6 +127,23 @@ pub(crate) fn compare_values(left: &CalcResult, right: &CalcResult) -> i32 {
     }
 }
 
+/// Orders values as MATCH, VLOOKUP, HLOOKUP, LOOKUP, XLOOKUP and XMATCH do: as
+/// `compare_values`, but Excel searches the exact number instead of its 15 digits.
+pub(crate) fn compare_lookup_values(left: &CalcResult, right: &CalcResult) -> i32 {
+    match (left, right) {
+        (CalcResult::Number(value1), CalcResult::Number(value2)) => {
+            if value1 == value2 {
+                0
+            } else if value1 < value2 {
+                -1
+            } else {
+                1
+            }
+        }
+        _ => compare_values(left, right),
+    }
+}
+
 /// We convert an Excel wildcard into a Rust (Perl family) regex
 pub(crate) fn from_wildcard_to_regex(
     wildcard: &str,
