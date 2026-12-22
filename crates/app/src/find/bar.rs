@@ -292,8 +292,8 @@ impl FindBar {
         };
     }
 
-    // How many controls Tab visits, in the order they are drawn; disabled ones are skipped and
-    // a busy bar locks every control but Cancel.
+    // How many controls Tab visits; disabled ones are skipped and a busy bar locks every control
+    // but Cancel.
     pub fn tab_stops(&self, has_query: bool, read_only: bool, list: bool) -> usize {
         if self.job.is_busy_shown() {
             return 1;
