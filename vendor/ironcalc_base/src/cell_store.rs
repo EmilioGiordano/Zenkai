@@ -160,14 +160,18 @@ impl CellStore {
             Err(index) => index,
         };
         if index == BLOCK_ROWS {
-            // Rows written in order, up or down, fill the blocks instead of leaving them half
-            // empty.
+            // Rows written in order fill their block and go on in the next one, instead of
+            // splitting it and leaving two half full.
             at += 1;
             index = 0;
             let next = self.blocks.get(at);
             if next.is_none_or(|next| next.numbers.len() >= BLOCK_ROWS) {
                 self.insert_block(at, row, Block::default());
             }
+        } else if index == 0 && self.blocks[at].numbers.len() >= BLOCK_ROWS {
+            // The same for rows written from the last one up. Only the first block takes a row
+            // before its own.
+            self.insert_block(at, row, Block::default());
         } else if self.blocks[at].numbers.len() >= BLOCK_ROWS {
             let middle = self.blocks[at].numbers.len() / 2;
             let tail = Block {
@@ -545,6 +549,18 @@ mod tests {
             assert_eq!(store.blocks.len(), 10);
             assert!((1..10 * size).all(|row| store.get(row, 1) == Some(&cell(row))));
         }
+    }
+
+    #[test]
+    fn rows_written_from_the_last_one_up_fill_their_blocks() {
+        let last = 10 * BLOCK_ROWS as i32;
+        let mut store = CellStore::new();
+        for row in (1..=last).rev() {
+            store.insert(row, 1, cell(row));
+        }
+        assert_eq!(store.blocks.len(), 10);
+        assert_eq!(store.rows_sorted(), (1..=last).collect::<Vec<_>>());
+        assert!((1..=last).all(|row| store.get(row, 1) == Some(&cell(row))));
     }
 
     #[test]
