@@ -1008,8 +1008,11 @@ impl<'a> Model<'a> {
             }
             _ => None,
         };
-        // An array result or an array formula writes, grows, shrinks or clears spill cells.
-        if original_range.is_some() || matches!(result, CalcResult::Array(_)) {
+        // An array result or an array formula of several cells writes, grows, shrinks or clears
+        // spill cells.
+        if original_range.is_some_and(|(_, size)| size != (1, 1))
+            || matches!(result, CalcResult::Array(_))
+        {
             self.criteria_ranges.forget_values();
             self.lookup_indexes.forget();
         }
@@ -1626,7 +1629,9 @@ impl<'a> Model<'a> {
                 // Clear the pre-existing spill area of a dynamic formula before re-evaluating.
                 // This must happen after the CellState check so that a recursive call from a
                 // spill cell does not wipe out spill cells that were just written.
-                if let Some((width, height)) = original_cell.dynamic_range() {
+                if let Some((width, height)) =
+                    original_cell.dynamic_range().filter(|size| *size != (1, 1))
+                {
                     self.criteria_ranges.forget_values();
                     self.lookup_indexes.forget();
                     let ws = match self.workbook.worksheet_mut(cell_reference.sheet) {
