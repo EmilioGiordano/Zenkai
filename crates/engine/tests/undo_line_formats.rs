@@ -122,14 +122,27 @@ fn save(book: &Workbook, path: &Path) {
     save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()).unwrap();
 }
 
-// The column and row entries a save writes.
+// The column and row entries a save writes. A save copies the text of a sheet nobody edited and
+// writes an edited one anew, with its attributes in another order, no `spans` and the size
+// flags spelled out when they are off.
 fn saved_lines(book: &Workbook, dir: &Path) -> Vec<String> {
     let path = dir.join("saved.xlsx");
     save(book, &path);
     sheet_part(&path)
         .split('<')
         .filter(|tag| tag.starts_with("col ") || tag.starts_with("row "))
-        .map(str::to_string)
+        .map(|tag| {
+            let mut words: Vec<&str> = tag
+                .trim_end_matches(['/', '>'])
+                .split_whitespace()
+                .filter(|word| {
+                    !word.starts_with("spans=")
+                        && !["customWidth=\"0\"", "customHeight=\"0\""].contains(word)
+                })
+                .collect();
+            words.sort_unstable();
+            words.join(" ")
+        })
         .collect()
 }
 
@@ -252,6 +265,8 @@ fn undoing_a_format_on_whole_lines_gives_back_every_entry_of_the_file() {
             };
             let before = state(&book);
             assert_eq!(before.1[1..4], [Some(0.0); 3]);
+            let unapplied = r#"customFormat="0" r="5" row s="3""#;
+            assert!(before.0.iter().any(|line| line == unapplied));
 
             edit(&mut book, target).unwrap();
             let after = state(&book);
