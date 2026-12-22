@@ -53,8 +53,7 @@ impl<'a> Model<'a> {
                 Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
                 Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
                 Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
-                Function::Iferror => self.iferror_reading(args, cell, Self::evaluate_argument),
-                Function::Ifna => self.ifna_reading(args, cell, Self::evaluate_argument),
+                // Deliberate Excel quirk: IFERROR and IFNA give the value of a cell, not the cell.
                 Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
                 _ => self.evaluate_node_in_context(node, cell),
             },
