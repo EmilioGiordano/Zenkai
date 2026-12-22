@@ -574,7 +574,8 @@ impl<'a> UserModel<'a> {
     /// * [UserModel::redo]
     pub fn undo(&mut self) -> Result<(), String> {
         if let Some(diff_list) = self.history.undo() {
-            self.apply_undo_diff_list(&diff_list)?;
+            let removed = self.apply_undo_diff_list(&diff_list)?;
+            self.history.keep_removed_formulas(removed);
             self.queue_diff_list(DiffType::Undo, &diff_list);
         };
         Ok(())
@@ -698,7 +699,7 @@ impl<'a> UserModel<'a> {
             return Err("No edit group is open".to_string());
         };
         self.pause_evaluation = true;
-        let undone = self.apply_undo_diff_list(&group.diffs);
+        let undone = self.apply_undo_diff_list(&group.diffs).map(|_| ());
         self.pause_evaluation = group.was_paused;
         // Nothing was evaluated and no cell changed, so every result, those of the rules
         // included, is still the one for the restored model.
@@ -972,7 +973,11 @@ impl<'a> UserModel<'a> {
     pub fn new_sheet(&mut self) -> Result<(), String> {
         let (name, index) = self.model.new_sheet();
         self.set_selected_sheet(index)?;
-        self.push_diff_list(vec![Diff::NewSheet { index, name }]);
+        self.push_diff_list(vec![Diff::NewSheet {
+            index,
+            name,
+            formulas: Vec::new(),
+        }]);
         Ok(())
     }
 
@@ -987,6 +992,7 @@ impl<'a> UserModel<'a> {
         self.push_diff_list(vec![Diff::DuplicateSheet {
             source_index: sheet,
             new_index,
+            formulas: Vec::new(),
         }]);
         Ok(())
     }

@@ -1012,6 +1012,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the cached array moves above, and `carry_tables` and the AutoFilter patch for the
   tables and `LineMove`. Tests: `src/test/test_line_edits.rs`, which compares the edits with
   the former path, and `crates/engine/tests/line_edits.rs` and `line_edits_excel.rs`.
+- Redo makes a new or duplicated sheet again with the shared formulas it held when undo
+  removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
+  `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
+  formula as an index into that list, and the sheet came back with a list numbered anew, so
+  undoing a delete, a clear or an overwrite on it gave a cell another formula or none.
+  Stands on its own. Tests: `crates/engine/tests/sheet_history.rs` and
+  `undo_and_redo_restore_each_sheet_exactly` in `crates/engine/tests/line_edits.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every

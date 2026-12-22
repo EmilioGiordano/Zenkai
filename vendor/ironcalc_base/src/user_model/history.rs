@@ -228,12 +228,17 @@ pub(crate) enum Diff {
     NewSheet {
         index: u32,
         name: String,
+        /// The shared formulas the sheet held when undo removed it, for redo to number its
+        /// formulas as the cells the later steps keep do. Empty until then.
+        formulas: Vec<String>,
     },
     DuplicateSheet {
         /// Index of the sheet that was duplicated.
         source_index: u32,
         /// Index of the resulting copy (always `source_index + 1`).
         new_index: u32,
+        /// As in `NewSheet`.
+        formulas: Vec<String>,
     },
     RenameSheet {
         index: u32,
@@ -471,6 +476,10 @@ pub(crate) enum Diff {
 }
 
 pub(crate) type DiffList = Vec<Diff>;
+
+/// The shared formulas of each sheet undoing a step removed, with the place in the step of the
+/// diff that made the sheet.
+pub(crate) type RemovedFormulas = Vec<(usize, Vec<String>)>;
 
 impl Diff {
     /// The step from the sheet's filter `old` to `new`.
@@ -730,6 +739,20 @@ impl History {
                 Some(diff_list)
             }
             None => None,
+        }
+    }
+
+    /// Keeps in the step just undone the formulas of the sheets that undoing it removed.
+    pub(crate) fn keep_removed_formulas(&mut self, removed: RemovedFormulas) {
+        let Some(step) = self.redo_stack.last_mut() else {
+            return;
+        };
+        for (position, kept) in removed {
+            if let Some(Diff::NewSheet { formulas, .. } | Diff::DuplicateSheet { formulas, .. }) =
+                step.get_mut(position)
+            {
+                *formulas = kept;
+            }
         }
     }
 

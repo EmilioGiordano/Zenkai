@@ -257,8 +257,9 @@ fn moved_line(line: i32, first: i32, count: i32, delta: i32) -> i32 {
     }
 }
 
-/// The formula a cell held, by its index in the shared formulas of its sheet, which are only
-/// ever added to.
+/// The formula a cell held, by its index in the shared formulas of its sheet. Those are only
+/// ever added to, and a sheet that redo makes again gets them back as they were numbered, see
+/// `number_formulas_as`.
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct LostFormula {
     pub(crate) sheet: u32,

@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#653](https://github.com/EmilioGiordano/Zenkai/issues/653))
 - Deleting the first or last row or column of a range shrinks the range, as in Excel: with row 2 deleted, `=SUM(A2:A5)` becomes `=SUM(A2:A4)` instead of an error. Conditional formats shrink the same way, and one that loses all its cells is removed.
   ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
+- After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
+  ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))
 
 ## [0.1.4]
 
