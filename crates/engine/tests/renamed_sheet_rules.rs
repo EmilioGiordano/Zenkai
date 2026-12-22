@@ -152,7 +152,11 @@ struct Written {
 
 impl Written {
     fn in_file(path: &Path) -> Written {
-        let xml = part(path, READER_PART);
+        Written::in_sheet(path, 1)
+    }
+
+    fn in_sheet(path: &Path, number: usize) -> Written {
+        let xml = part(path, &format!("xl/worksheets/sheet{number}.xml"));
         let mut rules = formulas_in(&xml, "conditionalFormatting", &["formula"]);
         rules.sort();
         Written {
@@ -338,6 +342,131 @@ fn validations_excel_keeps_in_the_extension_list_follow_too() {
     assert_eq!(Written::of(&book).validations, validations("Data"));
 }
 
+// What the copy reads of the sheet it was made from is its own, as in Excel, and the rest is
+// what the first sheet reads.
+fn assert_copied(book: &Workbook, part_name: &str, copy: &str, data: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.xlsx");
+    assert_eq!(save(book, &path, SaveTarget::Copy), []);
+    let xml = part(&path, part_name);
+    let mut texts = reading(&OWN, data);
+    texts.push(format!("{copy}!$A$1:$A$3"));
+    assert_eq!(
+        formulas_in(&xml, "dataValidations", &["formula1", "formula2"]),
+        texts
+    );
+}
+
+fn source_naming_itself(dir: &Path) -> PathBuf {
+    source(dir, &EXTENDED.replace("@!", "Reader!"))
+}
+
+#[test]
+fn a_copy_of_a_sheet_takes_its_validations_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_naming_itself(dir.path());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.duplicate_sheet(READER).unwrap();
+    let copy_part = "xl/worksheets/sheet2.xml";
+    for _ in 0..2 {
+        assert_eq!(book.sheets()[1].name, "Reader (1)");
+        assert_copied(&book, copy_part, "'Reader (1)'", "Data");
+        assert_copied(&book, READER_PART, "Reader", "Data");
+        book.undo().unwrap();
+        assert_copied(&book, READER_PART, "Reader", "Data");
+        book.redo().unwrap();
+    }
+    let data = book.sheets()[2].id;
+    book.rename_sheet(data, "Sales").unwrap();
+    assert_copied(&book, copy_part, "'Reader (1)'", "Sales");
+    book.rename_sheet(SheetId(1), "Copy").unwrap();
+    assert_copied(&book, copy_part, "Copy", "Sales");
+    book.delete_sheet(READER).unwrap();
+    assert_copied(&book, READER_PART, "Copy", "Sales");
+    assert_eq!(save(&book, &path, SaveTarget::Document), []);
+    for _ in 0..4 {
+        book.undo().unwrap();
+    }
+    assert_copied(&book, READER_PART, "Reader", "Data");
+    // The next sheet takes the identity the copy had, and none of its validations.
+    let added = book.add_sheet().unwrap();
+    book.move_sheet(added, 1).unwrap();
+    let copy = dir.path().join("added.xlsx");
+    save(&book, &copy, SaveTarget::Copy);
+    assert!(!part(&copy, copy_part).contains("dataValidation"));
+}
+
+#[test]
+fn a_copy_keeps_the_print_settings_of_its_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), "");
+    replace_part(&path, READER_PART, |sheet| {
+        let setup = r#"<pageSetup paperSize="9" orientation="landscape"/></worksheet>"#;
+        sheet.replacen("</worksheet>", setup, 1)
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.duplicate_sheet(READER).unwrap();
+    assert_eq!(save(&book, &path, SaveTarget::Document), []);
+    let copy = part(&path, "xl/worksheets/sheet2.xml");
+    assert!(copy.contains(r#"orientation="landscape""#), "{copy}");
+}
+
+const UNREADABLE: &str = concat!(
+    r#"<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" "#,
+    r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
+    r#"<x14:dataValidations count="1"><x14:dataValidation/></x14:dataValidations></ext></extLst>"#
+);
+
+// The fallback reader leaves no file to copy from, so every save writes all of it.
+#[test]
+fn a_book_with_no_file_to_copy_from_warns_only_about_what_it_loses() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("copy.xlsx");
+    let lost = [Unsupported::DataValidation];
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let path = source(dir.path(), "");
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.rename_sheet(DATA, "Sales").unwrap();
+        assert_eq!(save(&book, &copy, SaveTarget::Copy), []);
+        assert_eq!(Written::in_file(&copy), Written::naming("Sales"));
+        book.insert_rows(DATA, RowIdx::clamped(9), 1).unwrap();
+        assert_eq!(save(&book, &copy, SaveTarget::Copy), lost);
+        book.undo().unwrap();
+        assert_eq!(save(&book, &copy, SaveTarget::Copy), []);
+        assert_eq!(save(&book, &path, SaveTarget::Document), []);
+
+        let path = source(dir.path(), UNREADABLE);
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.rename_sheet(DATA, "Sales").unwrap();
+        assert_eq!(save(&book, &copy, SaveTarget::Copy), lost);
+        book.duplicate_sheet(READER).unwrap();
+        book.delete_sheet(READER).unwrap();
+        assert_eq!(save(&book, &copy, SaveTarget::Copy), lost);
+        book.delete_sheet(READER).unwrap();
+        assert_eq!(save(&book, &copy, SaveTarget::Copy), []);
+    }
+}
+
+// Read as one text, whatever the file cuts it with.
+#[test]
+fn a_formula_cut_by_a_comment_follows_the_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    for cut in ["1<!-- -->+Data!$A$1", "1<![CDATA[+Data!$A$1]]>"] {
+        let path = source(dir.path(), "");
+        replace_part(&path, READER_PART, |sheet| {
+            let list = VALIDATIONS.replace('@', "Data");
+            let only = format!(
+                r#"<dataValidations count="1"><dataValidation sqref="C1"><formula1>{cut}</formula1></dataValidation></dataValidations>"#
+            );
+            assert!(sheet.contains(&list));
+            sheet.replacen(&list, &only, 1)
+        });
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.rename_sheet(DATA, "Sales").unwrap();
+        assert_eq!(Written::of(&book).validations, ["1+Sales!$A$1"], "{cut}");
+    }
+}
+
 // The validations of a deleted sheet go with it, as its cells do, so nothing is lost.
 #[test]
 fn deleting_the_sheet_that_holds_the_validations_warns_about_nothing() {
@@ -359,6 +488,8 @@ const NAMES: [&str; 5] = ["Data", "Data 2", "R&D", "It's", "Sales"];
 enum Op {
     Rename(usize, &'static str),
     Delete(usize),
+    Duplicate(usize),
+    Move(usize, u32),
     Add,
     InsertRow(usize),
     Undo,
@@ -372,6 +503,8 @@ fn op() -> impl Strategy<Value = Op> {
         5 => (sheet.clone(), prop::sample::select(NAMES.to_vec()))
             .prop_map(|(sheet, name)| Op::Rename(sheet, name)),
         2 => sheet.clone().prop_map(Op::Delete),
+        2 => (0usize..4).prop_map(Op::Duplicate),
+        1 => (sheet.clone(), 1u32..4).prop_map(|(sheet, to)| Op::Move(sheet, to)),
         1 => Just(Op::Add),
         1 => sheet.prop_map(Op::InsertRow),
         4 => Just(Op::Undo),
@@ -392,6 +525,14 @@ fn edited(book: &mut Workbook, op: &Op) -> Option<()> {
             let sheet = at(index)?;
             book.delete_sheet(sheet).ok()
         }
+        Op::Duplicate(index) => {
+            let sheet = at(index)?;
+            book.duplicate_sheet(sheet).ok()
+        }
+        Op::Move(index, to) => {
+            let sheet = at(index)?;
+            book.move_sheet(sheet, *to).ok()
+        }
         Op::Add => book.add_sheet().ok().map(|_| ()),
         Op::InsertRow(index) => {
             let sheet = at(index)?;
@@ -401,18 +542,26 @@ fn edited(book: &mut Workbook, op: &Op) -> Option<()> {
     }
 }
 
-fn written(book: &Workbook) -> Written {
+fn written(book: &Workbook) -> Vec<Written> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("copy.xlsx");
     save(book, &path, SaveTarget::Copy);
-    Written::in_file(&path)
+    in_every_sheet(book, &path)
+}
+
+fn in_every_sheet(book: &Workbook, path: &Path) -> Vec<Written> {
+    (1..=book.sheets().len())
+        .map(|number| Written::in_sheet(path, number))
+        .collect()
 }
 
 // Every sheet a formula names outside a text is one the workbook has.
-fn names_only_sheets_there(book: &Workbook, written: &Written) -> bool {
+fn names_only_sheets_there(book: &Workbook, written: &[Written]) -> bool {
     let sheets: Vec<String> = book.sheets().into_iter().map(|sheet| sheet.name).collect();
-    let formulas = written.rules.iter().chain(&written.validations);
-    formulas
+    let formulas = |sheet: &Written| [&sheet.rules[..], &sheet.validations[..]].concat();
+    written
+        .iter()
+        .flat_map(formulas)
         .map(|formula| {
             formula
                 .replace("\"Data!$A$1\"", "")
@@ -448,7 +597,7 @@ proptest! {
                 Op::Redo => book.redo().unwrap(),
                 Op::Save => {
                     save(&book, &path, SaveTarget::Document);
-                    prop_assert_eq!(&Written::in_file(&path), &written(&book));
+                    prop_assert_eq!(&in_every_sheet(&book, &path), &written(&book));
                 }
                 _ => {
                     let depth = book.undo_depth();
