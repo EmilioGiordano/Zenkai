@@ -337,7 +337,8 @@ pub fn replace_one(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use zenkai_types::{CellPos, SheetId};
 
@@ -467,6 +468,88 @@ mod tests {
         assert!(matches!(outcome, Replaced::Cancelled));
         assert_eq!(input(&book, SHEET, "A1"), "North");
         assert_eq!(book.undo_depth(), depth);
+    }
+
+    // Raises the cancel when the recalculation after the write starts.
+    struct CancelAfterWrite(Arc<AtomicBool>);
+
+    impl tracing::Subscriber for CancelAfterWrite {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::Id {
+            if span.metadata().name() == "replace_recalculate" {
+                self.0.store(true, Ordering::Relaxed);
+            }
+            tracing::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {}
+        fn enter(&self, _: &tracing::Id) {}
+        fn exit(&self, _: &tracing::Id) {}
+    }
+
+    #[test]
+    fn a_replace_all_cancelled_after_it_wrote_takes_every_cell_back() {
+        let mut book = book(&["North", "north lead", "=A1"]);
+        let depth = book.undo_depth();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let raised = CancelAfterWrite(cancel.clone());
+        let (outcome, result) = tracing::subscriber::with_default(raised, || {
+            replace_all(
+                &mut book,
+                &matcher("north"),
+                "Upper",
+                &Scope::Sheets(vec![SHEET]),
+                ENGLISH_2026,
+                &cancel,
+            )
+        });
+        assert!(result.is_ok());
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(matches!(outcome, Replaced::Cancelled), "{outcome:?}");
+        assert_eq!(input(&book, SHEET, "A1"), "North");
+        assert_eq!(input(&book, SHEET, "A2"), "north lead");
+        assert_eq!(
+            book.cell(SHEET, CellPos::parse_a1("A3").unwrap()).text,
+            "North"
+        );
+        assert_eq!(book.undo_depth(), depth);
+    }
+
+    #[test]
+    fn a_rewritten_formula_keeps_the_named_style_of_its_cell_through_redo() {
+        let mut book = book(&["=B1"]);
+        book.set_input(SHEET, CellPos::parse_a1("B1").unwrap(), "$5")
+            .unwrap();
+        book.model
+            .edit_keeping_cells(|model| model.on_apply_named_style("Percent"))
+            .unwrap();
+        let named = |book: &Workbook| {
+            let workbook = &book.model.get_model().workbook;
+            let cell = workbook.worksheets[0].sheet_data.get(1, 1).unwrap();
+            workbook.styles.cell_xfs[cell.get_style() as usize].xf_id
+        };
+        let style = named(&book);
+        assert_ne!(style, 0);
+        replace_all(
+            &mut book,
+            &matcher("b1"),
+            "B1*2",
+            &Scope::Sheets(vec![SHEET]),
+            ENGLISH_2026,
+            &AtomicBool::new(false),
+        )
+        .1
+        .unwrap();
+        assert_eq!(input(&book, SHEET, "A1"), "=B1*2");
+        assert_eq!(named(&book), style);
+        book.undo().unwrap();
+        assert_eq!(named(&book), style);
+        book.redo().unwrap();
+        assert_eq!(input(&book, SHEET, "A1"), "=B1*2");
+        assert_eq!(named(&book), style);
     }
 
     #[test]

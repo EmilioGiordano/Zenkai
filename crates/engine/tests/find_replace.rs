@@ -2,7 +2,9 @@
 // is what Excel 16 gave for Range.Replace and Range.Find, except where a test says otherwise.
 #![allow(clippy::unwrap_used)]
 
+use std::io::Read;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use proptest::prelude::*;
 use zenkai_engine::find::{
@@ -168,6 +170,25 @@ fn a_replacement_that_changes_the_time_skips_the_cell() {
 }
 
 // Excel leaves 31/02/2026 as text; Zenkai never turns a date into text.
+// Excel clears the cell and keeps its format, whatever the number was formatted as.
+#[test]
+fn a_date_or_a_time_whose_whole_text_goes_is_cleared() {
+    let cells = [
+        (IN_2026, "dd/mm/yyyy", "1/2/2026"),
+        (46_054.75, "dd/mm/yyyy hh:mm", "1/2/2026  18:00:00"),
+        (0.75, "hh:mm", "18:00:00"),
+    ];
+    for (value, code, text) in cells {
+        let mut book = numbers(&[(value, code)]);
+        let done = replace_as(&mut book, text, "", Extent::Whole, SPANISH);
+        assert_eq!(done, (1, 0), "{text}");
+        assert_eq!(input(&book, "A1"), "", "{text}");
+        assert_eq!(format(&book, "A1"), code);
+        book.undo().unwrap();
+        assert_eq!(number(&book, "A1"), Some(value));
+    }
+}
+
 #[test]
 fn a_date_never_becomes_text() {
     let mut book = numbers(&[(46_053.0, "dd/mm/yyyy"), (46_053.5, "dd/mm/yyyy")]);
@@ -201,6 +222,147 @@ fn a_formula_the_replacement_breaks_stays_as_it_was_and_the_others_change() {
     assert_eq!(replace(&mut book, "+", "+*"), (1, 1));
     assert_eq!(input(&book, "A4"), "=A1+B1");
     assert_eq!(input(&book, "A3"), "x=1+*");
+}
+
+// 1 to 3 in A1:A3, 10 to 30 in B1:B3 and an array formula over `cells`.
+fn book_with_an_array(cells: &str, formula: &str) -> Workbook {
+    let over = range(cells);
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    for row in 0..3u32 {
+        sheet.write_number(row, 0, f64::from(row + 1)).unwrap();
+        sheet
+            .write_number(row, 1, f64::from((row + 1) * 10))
+            .unwrap();
+    }
+    let col = |pos: CellPos| u16::try_from(pos.col.get()).unwrap();
+    sheet
+        .write_array_formula(
+            over.start.row.get(),
+            col(over.start),
+            over.end.row.get(),
+            col(over.end),
+            formula,
+        )
+        .unwrap();
+    Workbook::from_xlsx_bytes(&source.save_to_buffer().unwrap(), "array").unwrap()
+}
+
+// The array formulas a save writes, each with the cells it covers.
+fn saved_arrays(book: &Workbook) -> Vec<String> {
+    let file = std::io::Cursor::new(book.to_xlsx().unwrap());
+    let mut file = zip::ZipArchive::new(file).unwrap();
+    let mut xml = String::new();
+    file.by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml.split("<f ")
+        .skip(1)
+        .filter(|formula| formula.contains("t=\"array\""))
+        .map(|formula| formula.split("</f>").next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn an_array_formula_of_one_cell_stays_an_array_formula() {
+    let mut book = book_with_an_array("D1", "{=SUM(A1:A3*B1:B3)}");
+    book.set_number_format(SHEET, range("D1"), "0.000").unwrap();
+    assert_eq!(saved_arrays(&book).len(), 1);
+    assert_eq!(replace(&mut book, "A3*B1", "A3+B1"), (1, 0));
+    let assert_replaced = |book: &Workbook| {
+        assert_eq!(input(book, "D1"), "=SUM(A1:A3+B1:B3)");
+        assert_eq!(number(book, "D1"), Some(66.0));
+        assert_eq!(format(book, "D1"), "0.000");
+        let saved = saved_arrays(book);
+        assert!(
+            saved.len() == 1 && saved[0].contains("SUM(A1:A3+B1:B3)"),
+            "{saved:?}"
+        );
+    };
+    assert_replaced(&book);
+    book.undo().unwrap();
+    assert_eq!(input(&book, "D1"), "=SUM(A1:A3*B1:B3)");
+    assert_eq!(number(&book, "D1"), Some(140.0));
+    assert_eq!(saved_arrays(&book).len(), 1);
+    book.redo().unwrap();
+    assert_replaced(&book);
+
+    assert_eq!(replace(&mut book, "SUM(", "SUM(("), (0, 1));
+    assert_replaced(&book);
+
+    let whole = replace_as(&mut book, "=SUM(A1:A3+B1:B3)", "7", Extent::Whole, ENGLISH);
+    assert_eq!(whole, (1, 0));
+    assert_eq!(number(&book, "D1"), Some(7.0));
+    assert!(saved_arrays(&book).is_empty());
+    book.undo().unwrap();
+    assert_replaced(&book);
+}
+
+// Excel rewrites the whole array; Zenkai leaves it and says so.
+#[test]
+fn an_array_formula_over_several_cells_is_skipped_and_counted() {
+    let mut book = book_with_an_array("D1:D3", "{=A1:A3*2}");
+    book.set_input(SHEET, pos("E1"), "=A1*2").unwrap();
+    let before = saved_arrays(&book);
+    assert_eq!(replace(&mut book, "*2", "*5"), (1, 1));
+    assert_eq!(input(&book, "E1"), "=A1*5");
+    assert_eq!(input(&book, "D1"), "=A1:A3*2");
+    assert_eq!(
+        ["D1", "D2", "D3"].map(|cell| number(&book, cell)),
+        [Some(2.0), Some(4.0), Some(6.0)]
+    );
+    assert_eq!(saved_arrays(&book), before);
+}
+
+#[test]
+fn a_cell_whose_formula_is_refused_keeps_its_ignored_error() {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_string(0, 0, "5").unwrap();
+    sheet.write_string(1, 0, "56").unwrap();
+    let bytes = source.save_to_buffer().unwrap();
+    let mut book = Workbook::from_xlsx_bytes(&bytes, "texts").unwrap();
+    let cells = ["A1", "A2"].map(pos);
+    book.ignore_number_text(SHEET, &cells, true).unwrap();
+    let ignored = |book: &Workbook| cells.map(|at| book.number_text_ignored(SHEET, at));
+    assert_eq!(ignored(&book), [true, true]);
+
+    assert_eq!(replace(&mut book, "5", "=1+"), (1, 1));
+    assert_eq!(input(&book, "A1"), "5");
+    assert_eq!(input(&book, "A2"), "=1+6");
+    assert_eq!(ignored(&book), [true, false]);
+    book.undo().unwrap();
+    assert_eq!(input(&book, "A2"), "56");
+    assert_eq!(ignored(&book), [true, true]);
+    book.redo().unwrap();
+    assert_eq!(input(&book, "A2"), "=1+6");
+    assert_eq!(ignored(&book), [true, false]);
+}
+
+// A redo that looked every formula up in the list of the sheet would take many times what
+// the replace does, and more the more formulas there are.
+#[test]
+#[ignore = "timing, meaningful alone and in release"]
+fn redoing_many_distinct_formulas_costs_about_what_replacing_them_does() {
+    let timed = [20_000u32, 40_000].map(|count| {
+        let rows: Vec<Vec<String>> = (0..count).map(|n| vec![format!("=B1+{n}")]).collect();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        let started = Instant::now();
+        assert_eq!(replace(&mut book, "=B", "=C"), (count as usize, 0));
+        let replaced = started.elapsed();
+        book.undo().unwrap();
+        let started = Instant::now();
+        book.redo().unwrap();
+        (count, replaced, started.elapsed())
+    });
+    assert!(
+        timed
+            .iter()
+            .all(|(_, replaced, redone)| *redone < *replaced * 3),
+        "formulas, replace, redo: {timed:?}"
+    );
 }
 
 #[test]
