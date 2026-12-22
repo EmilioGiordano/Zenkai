@@ -54,6 +54,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - Numbers very close to zero are no longer taken as zero: `=1E-20=0` gives FALSE and COUNTIF, SUMIF and sorting tell small numbers apart, comparing the first 15 digits as Excel does. `=0.1+0.2=0.3` is still TRUE, and with `=0.1+0.2` in A1 `=COUNTIF(A1,"<=0.3")` gives 1 instead of 0.
   ([#712](https://github.com/EmilioGiordano/Zenkai/issues/712))
+- MATCH, VLOOKUP, HLOOKUP, LOOKUP, XLOOKUP and XMATCH compare the exact number, as Excel does: with `=0.1+0.2` in A1, `=MATCH(0.3,A1:A1,0)` gives `#N/A` even though `=A1=0.3` is TRUE.
+  ([#724](https://github.com/EmilioGiordano/Zenkai/issues/724))
 
 ### Window and appearance
 
