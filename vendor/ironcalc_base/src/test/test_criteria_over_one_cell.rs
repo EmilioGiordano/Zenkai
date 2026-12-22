@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::dependency_index::CellKey;
+use crate::dependency_index::{precedent_rects, CellKey};
 use crate::test::util::new_empty_model;
 use crate::{Model, Recalculation};
 
@@ -133,4 +133,25 @@ fn an_edit_of_a_cell_that_is_read_reaches_the_formula() {
         assert_eq!(model.last_recalculation(), Recalculation::Incremental);
         assert_eq!(model._get_text(formula), expected, "{formula} after {cell}");
     }
+}
+
+// A volatile formula is evaluated after every edit, so a column of these would be slow.
+#[test]
+fn a_range_to_add_that_index_gives_is_read_without_being_volatile() {
+    let node = |formula: &str| {
+        let mut model = model();
+        model._set("H1", formula);
+        let cell = model._parse_reference("H1");
+        let formula = model._get_cell("H1").get_formula().unwrap();
+        model.parsed_formulas[cell.sheet as usize][formula as usize]
+            .0
+            .clone()
+    };
+    let reads = |formula: &str| {
+        let cell = (0, 1, 8);
+        precedent_rects(&node(formula), cell, cell)
+    };
+    let sums = reads("=SUMIF($A$1:$A$3,\">0\",INDEX($B$1:$C$2,0,MATCH(5,$E$1:$F$1,0)))").unwrap();
+    assert!(sums.contains(&(0, 1, 2, 4, 3)), "{sums:?}");
+    assert!(reads("=SUMIF($A$1:$A$3,\">0\",OFFSET($B$1,1,0))").is_none());
 }
