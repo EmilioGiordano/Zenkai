@@ -3762,6 +3762,22 @@ impl<'a> Model<'a> {
 
     // Every array of more than one cell with a cached value anchored in `area`, as its range.
     pub(crate) fn cached_arrays_in(&self, area: &Area) -> Result<Vec<Area>, String> {
+        self.arrays_in(area, |array| array.v.is_cached())
+    }
+
+    // Those, and every array formula of more than one cell anchored in `area`: the ones a cut
+    // moves and clears whole.
+    pub(crate) fn whole_arrays_in(&self, area: &Area) -> Result<Vec<Area>, String> {
+        self.arrays_in(area, |array| {
+            array.kind == ArrayKind::Cse || array.v.is_cached()
+        })
+    }
+
+    fn arrays_in(
+        &self,
+        area: &Area,
+        is_wanted: impl Fn(&ArrayFormulaCell) -> bool,
+    ) -> Result<Vec<Area>, String> {
         let data = &self.workbook.worksheet(area.sheet)?.sheet_data;
         let mut arrays = Vec::new();
         for row in area.row..area.row + area.height {
@@ -3774,7 +3790,7 @@ impl<'a> Model<'a> {
                 };
                 let (width, height) = array.r;
                 let anchored_inside = column >= area.column && column < area.column + area.width;
-                if anchored_inside && (width, height) != (1, 1) && array.v.is_cached() {
+                if anchored_inside && (width, height) != (1, 1) && is_wanted(array) {
                     arrays.push(Area {
                         sheet: area.sheet,
                         row,

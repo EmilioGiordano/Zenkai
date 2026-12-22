@@ -14,7 +14,7 @@ use crate::{
     cut_paste::map_cf_sqref_to_target,
     expressions::types::{Area, CellReferenceIndex},
     model::CellStructure,
-    types::{Cell, Style},
+    types::{ArrayKind, Cell, Style},
     UserModel,
 };
 
@@ -250,13 +250,12 @@ impl<'a> UserModel<'a> {
                 let target_column = selected_column + delta_column;
                 max_column = max_column.max(target_column);
 
-                // A cell that keeps a cached value moves as it is, as no input gives it back.
                 let source_cell = source_cells
                     .get(&(*source_row, *source_column))
                     .cloned()
                     .flatten();
                 match source_cell {
-                    Some(mut cell) if self.keeps_cached_value(source_sheet, &cell)? => {
+                    Some(mut cell) if self.moves_as_it_is(source_sheet, &cell)? => {
                         let formula = match &mut cell {
                             Cell::SpillCell(spill) => {
                                 spill.a = (
@@ -369,6 +368,27 @@ impl<'a> UserModel<'a> {
                 seen_cells.insert((target_row, target_column));
             }
         }
+        // An array that moves is cleared whole and first, as it may land on its own cells.
+        if is_cut {
+            for array in self.model.whole_arrays_in(&source_area)? {
+                let old_value = (array.row..array.row + array.height)
+                    .map(|row| {
+                        (array.column..array.column + array.width)
+                            .map(|column| source_cells.remove(&(row, column)).flatten())
+                            .collect()
+                    })
+                    .collect();
+                self.model.clear_area_contents(&array)?;
+                diff_list.push(Diff::RangeClearContents {
+                    sheet: array.sheet,
+                    row: array.row,
+                    column: array.column,
+                    width: array.width,
+                    height: array.height,
+                    old_value,
+                });
+            }
+        }
         diff_list.extend(self.cached_array_restores(target_area)?);
         // clear the whole area (this resets array formulas)
         self.model.range_clear_contents(target_area)?;
@@ -447,26 +467,6 @@ impl<'a> UserModel<'a> {
             }
         }
         if is_cut {
-            // A cached array is cleared whole in one step, so that redoing it clears no part
-            // of it alone; its cells are then empty for the loop below.
-            for array in self.model.cached_arrays_in(&source_area)? {
-                let old_value = (array.row..array.row + array.height)
-                    .map(|row| {
-                        (array.column..array.column + array.width)
-                            .map(|column| source_cells.remove(&(row, column)).flatten())
-                            .collect()
-                    })
-                    .collect();
-                diff_list.push(Diff::RangeClearContents {
-                    sheet: array.sheet,
-                    row: array.row,
-                    column: array.column,
-                    width: array.width,
-                    height: array.height,
-                    old_value,
-                });
-                self.model.range_clear_contents(&array)?;
-            }
             for row in source_first_row..=source_last_row {
                 for column in source_first_column..=source_last_column {
                     if (source_sheet == sheet) && seen_cells.contains(&(row, column)) {
@@ -638,11 +638,17 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    fn keeps_cached_value(&self, sheet: u32, cell: &Cell) -> Result<bool, String> {
-        match cell.spill_anchor() {
-            Some((row, column)) => self.model.is_cached_anchor(sheet, row, column),
-            None => Ok(cell.is_cached_value()),
-        }
+    // Typing would lose a cached value, and the kind and the size of an array formula.
+    fn moves_as_it_is(&self, sheet: u32, cell: &Cell) -> Result<bool, String> {
+        let worksheet = self.model.workbook.worksheet(sheet)?;
+        let holder = match cell.spill_anchor() {
+            Some((row, column)) => worksheet.cell(row, column),
+            None => Some(cell),
+        };
+        Ok(holder.is_some_and(|cell| {
+            cell.is_cached_value()
+                || matches!(cell, Cell::ArrayFormula(array) if array.kind == ArrayKind::Cse)
+        }))
     }
 
     // A cut moves a cached array whole, and onto cells it does not cover itself, since its
