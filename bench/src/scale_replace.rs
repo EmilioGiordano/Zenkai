@@ -23,12 +23,14 @@ const DATES: YearlessDates = YearlessDates {
 struct Before<'a> {
     session: bool,
     filter: Option<Criterion<'a>>,
+    rest: Option<&'a Path>,
 }
 
-fn before<'a>(args: &[&'a str]) -> Result<Before<'a>> {
+fn before<'a>(args: &'a [&'a str]) -> Result<Before<'a>> {
     let mut asked = Before {
         session: false,
         filter: None,
+        rest: None,
     };
     let mut rest = args;
     loop {
@@ -42,7 +44,11 @@ fn before<'a>(args: &[&'a str]) -> Result<Before<'a>> {
                 asked.filter = Some(Criterion::parse(column, value)?);
                 rest
             }
-            _ => bail!("expected --session or --filter <col> <value>"),
+            ["--rest", dump, rest @ ..] => {
+                asked.rest = Some(Path::new(dump));
+                rest
+            }
+            _ => bail!("expected --session, --filter <col> <value> or --rest <dump>"),
         };
     }
 }
@@ -134,10 +140,33 @@ pub fn run(path: &Path, within: &str, find: &str, with: &str, args: &[&str]) -> 
     if digest(&workbook) != written {
         bail!("redo did not give back every cell");
     }
+    if let Some(dump) = asked.rest {
+        rest(&recorder, workbook, dump, written)?;
+    }
     println!(
         "process peak_commit_mb={:.0}",
         mem::to_mb(mem::peak_commit_bytes()?)
     );
+    Ok(())
+}
+
+// The workbook put to rest on disk with the step in its history, and woken again.
+fn rest(recorder: &Recorder, workbook: Workbook, dump: &Path, written: u64) -> Result<()> {
+    let stage = recorder.begin("hibernate");
+    let kept = workbook.hibernate(dump)?;
+    let dump_mb = mem::to_mb(std::fs::metadata(dump)?.len());
+    stage.end(&format!("dump_mb={dump_mb:.0}"));
+    drop(workbook);
+    let stage = recorder.begin("wake");
+    let woken = Workbook::wake(dump, &kept);
+    std::fs::remove_file(dump)?;
+    let mut woken = woken?;
+    stage.end("");
+    woken.undo()?;
+    woken.redo()?;
+    if digest(&woken) != written {
+        bail!("the woken workbook did not undo and redo the replace");
+    }
     Ok(())
 }
 
@@ -244,6 +273,7 @@ mod tests {
         assert!(before(&["--session", "--filter", "C", "P-1"]).is_ok());
         assert!(before(&["--filter", "C"]).is_err());
         assert!(before(&["--sesion"]).is_err());
+        assert!(before(&["--rest"]).is_err());
     }
 
     // Stages read committed memory, which the bench measures on Windows and Linux only.
@@ -281,5 +311,15 @@ mod tests {
         )
         .unwrap();
         assert!(run(&path, "B", "Village", "x", &[]).is_err());
+        let dump = dir.path().join("table.zkh");
+        run(
+            &path,
+            "B",
+            "City",
+            "Town",
+            &["--rest", dump.to_str().unwrap()],
+        )
+        .unwrap();
+        assert!(!dump.exists());
     }
 }
