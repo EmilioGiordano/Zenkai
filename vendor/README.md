@@ -1385,8 +1385,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   instead of its scaled binary value, so `ROUND(1.005,2)` is 1.01, and any count of digits works
   (`src/functions/math_and_trigonometry/decimal_rounding.rs`). ROUNDUP adds its step in binary
   as Excel does, so `ROUNDUP(0.25,1)` is the f64 of 0.2+0.1. A result past the largest number is
-  `#NUM!`. Stands on its own. Tests: `src/test/test_rounding_excel.rs`, with values computed by
-  Excel.
+  `#NUM!`. The digits come from the shortest decimal of the number, without allocating, and from
+  the exact one only when that is a tie. Stands on its own. Tests: in the module and
+  `src/test/test_rounding_excel.rs`, with values computed by Excel.
 - ROWS and COLUMNS measure an array or a scalar as well as a reference, so `ROWS(UNIQUE(A1:A9))`
   is a count instead of `#VALUE!`; a reference is still measured without evaluating its cells
   (`src/functions/lookup_and_reference/mod.rs`). Stands on its own. Tests:

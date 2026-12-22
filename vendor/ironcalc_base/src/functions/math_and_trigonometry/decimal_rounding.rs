@@ -1,4 +1,5 @@
 const SIGNIFICANT_DIGITS: i64 = 15;
+const MANTISSA_LIMIT: u64 = 10_u64.pow(SIGNIFICANT_DIGITS as u32);
 
 const EXACT_POWERS_OF_TEN: [f64; 23] = [
     1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
@@ -50,11 +51,58 @@ pub(super) fn round_decimal(value: f64, decimal_places: i32, rounding: Rounding)
     }
 }
 
-// The mantissa, below 10^15, and the power of ten that scales it.
+// The mantissa, up to 10^15, and the power of ten that scales it.
 fn significant_digits(magnitude: f64) -> Option<(u64, i64)> {
     if magnitude < 1e15 && magnitude.fract() == 0.0 {
         return Some((magnitude as u64, 0));
     }
+    match shortest_digits_rounded(magnitude) {
+        Some(digits) => Some(digits),
+        None => exact_digits_rounded(magnitude),
+    }
+}
+
+// The shortest decimal that reads back as `magnitude`, rounded to 15 digits without allocating.
+// It rounds as the exact value does unless it is itself a tie, where the exact value may be on
+// either side, or the number is subnormal and has fewer digits than 15: both give `None`.
+fn shortest_digits_rounded(magnitude: f64) -> Option<(u64, i64)> {
+    if magnitude < f64::MIN_POSITIVE {
+        return None;
+    }
+    let mut buffer = ryu::Buffer::new();
+    let text = buffer.format_finite(magnitude);
+    let (digits, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    let mut mantissa = 0_u64;
+    let mut exponent = exponent.parse::<i64>().ok()?;
+    let mut in_decimals = false;
+    for byte in digits.bytes() {
+        if byte == b'.' {
+            in_decimals = true;
+        } else {
+            mantissa = mantissa * 10 + u64::from(byte - b'0');
+            exponent -= i64::from(in_decimals);
+        }
+    }
+    while mantissa >= MANTISSA_LIMIT && mantissa.is_multiple_of(10) {
+        mantissa /= 10;
+        exponent += 1;
+    }
+    let mut unit = 1;
+    while mantissa / unit >= MANTISSA_LIMIT {
+        unit *= 10;
+        exponent += 1;
+    }
+    let doubled_remainder = mantissa % unit * 2;
+    if doubled_remainder == unit {
+        return None;
+    }
+    Some((
+        mantissa / unit + u64::from(doubled_remainder > unit),
+        exponent,
+    ))
+}
+
+fn exact_digits_rounded(magnitude: f64) -> Option<(u64, i64)> {
     let decimals = SIGNIFICANT_DIGITS - 1;
     let text = format!("{magnitude:.*e}", decimals as usize);
     let (digits, exponent) = text.split_once('e')?;
@@ -77,5 +125,63 @@ fn scaled(mantissa: u64, exponent: i64) -> f64 {
         None => format!("{mantissa}e{exponent}")
             .parse()
             .unwrap_or(f64::INFINITY),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{exact_digits_rounded, shortest_digits_rounded};
+
+    fn without_trailing_zeros((mut mantissa, mut exponent): (u64, i64)) -> (u64, i64) {
+        while mantissa.is_multiple_of(10) {
+            mantissa /= 10;
+            exponent += 1;
+        }
+        (mantissa, exponent)
+    }
+
+    fn assert_same_digits(magnitude: f64) {
+        if let Some(digits) = shortest_digits_rounded(magnitude) {
+            assert_eq!(
+                without_trailing_zeros(digits),
+                without_trailing_zeros(exact_digits_rounded(magnitude).unwrap()),
+                "{magnitude:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_shortest_decimal_rounds_to_the_digits_of_the_exact_value() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..200_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            // Any exponent, then amounts with two decimals and their products.
+            let any = f64::from_bits(state >> 1);
+            if any.is_normal() {
+                assert_same_digits(any);
+            }
+            let amount = (state % 100_000_000 + 1) as f64 / 100.0;
+            assert_same_digits(amount);
+            assert_same_digits(amount * 1.005);
+            assert_same_digits(amount / 3.0);
+            // A sixteenth digit of 5 is a tie.
+            assert_same_digits(
+                ((state % 900_000_000_000_000 + 100_000_000_000_000) * 10 + 5) as f64,
+            );
+        }
+    }
+
+    #[test]
+    fn ties_and_subnormal_numbers_are_left_to_the_exact_digits() {
+        assert_eq!(shortest_digits_rounded(1000000000000005.0), None);
+        assert_eq!(shortest_digits_rounded(5e-324), None);
+        assert!(shortest_digits_rounded(0.1 + 0.2).is_some());
+        assert_same_digits(f64::MAX);
+        assert_same_digits(f64::MIN_POSITIVE);
+        assert_same_digits(999999999999999.9);
     }
 }
