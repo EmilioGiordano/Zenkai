@@ -302,9 +302,8 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
                 changed |= intersect(&mut args[index], argument, names);
-                if is_index_position(kind, index) {
-                    changed |= cut_constant(&mut args[index]);
-                }
+                changed |=
+                    visit_cut_constants(kind, index, argument, &mut args[index], cut_constant);
             }
             // ROW and COLUMN give an array out of a reference, which only an array argument reads
             // whole: SUM(ROW(A1:A3)) is 1 in a plain formula, SUMPRODUCT(ROW(A1:A3)) is 6.
@@ -443,9 +442,7 @@ fn remove_redundant(node: &mut Node, context: Context, names: Names) {
             let names = names.inside(kind);
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
-                if is_index_position(kind, index) {
-                    remove_constant_cut(&mut args[index]);
-                }
+                visit_cut_constants(kind, index, argument, &mut args[index], remove_constant_cut);
                 remove_redundant(&mut args[index], argument, names);
             }
         }
@@ -1584,40 +1581,88 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
     }
 }
 
-fn is_index_position(kind: &Function, index: usize) -> bool {
-    matches!(kind, Function::Index) && index > 0
-}
-
-fn is_array_constant(node: &Node) -> bool {
-    matches!(node, Node::ArrayKind(rows) if rows.iter().map(Vec::len).sum::<usize>() > 1)
-}
+type VisitConstant = fn(&mut Node) -> bool;
 
 // Deliberate Excel quirk: a plain formula reads one element of an array constant only as a
-// position of INDEX, `SUM(INDEX(A1:B5,@{1,2},0))`.
-fn cut_constant(node: &mut Node) -> bool {
+// position of INDEX, `SUM(INDEX(A1:B5,@{1,2}+0,0))`, or of an OFFSET whose cells a total reads,
+// `SUM(OFFSET(B1,@{1,2},0))`. Inside `SUMIF(OFFSET(B1,{1,2},0),">0")` it reads them all.
+fn visit_cut_constants(
+    kind: &Function,
+    index: usize,
+    context: Context,
+    argument: &mut Node,
+    visit: VisitConstant,
+) -> bool {
+    if matches!(kind, Function::Index) && index > 0 {
+        visit_operands(argument, visit)
+    } else if context == Context::Reference && is_reference_argument(kind, index) {
+        visit_area_positions(argument, visit)
+    } else {
+        false
+    }
+}
+
+fn visit_area_positions(node: &mut Node, visit: VisitConstant) -> bool {
     match node {
-        Node::ParenthesesKind { child } => cut_constant(child),
-        node if is_array_constant(node) => {
-            let constant = std::mem::replace(node, Node::EmptyArgKind);
-            *node = Node::ImplicitIntersection {
-                automatic: true,
-                child: Box::new(constant),
-            };
-            true
+        Node::ParenthesesKind { child } => visit_area_positions(child, visit),
+        Node::FunctionKind { kind, args } => {
+            let count = args.len();
+            let mut changed = false;
+            for (index, arg) in args.iter_mut().enumerate() {
+                changed |= match kind {
+                    Function::Offset if index > 0 => visit_operands(arg, visit),
+                    Function::Indirect => visit_operands(arg, visit),
+                    kind if gives_an_argument(kind)
+                        && !is_deciding_argument(kind, index, count) =>
+                    {
+                        visit_area_positions(arg, visit)
+                    }
+                    _ => false,
+                };
+            }
+            changed
         }
         _ => false,
     }
 }
 
-fn remove_constant_cut(node: &mut Node) {
+fn visit_operands(node: &mut Node, visit: VisitConstant) -> bool {
     match node {
-        Node::ParenthesesKind { child } => remove_constant_cut(child),
-        Node::ImplicitIntersection { child, .. } if is_array_constant(child) => {
-            let constant = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
-            *node = constant;
+        Node::ParenthesesKind { child } => visit_operands(child, visit),
+        Node::UnaryKind { right, .. } => visit_operands(right, visit),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            let left_changed = visit_operands(left, visit);
+            visit_operands(right, visit) || left_changed
         }
-        _ => {}
+        node => visit(node),
     }
+}
+
+fn cut_constant(node: &mut Node) -> bool {
+    if !matches!(node, Node::ArrayKind(_)) {
+        return false;
+    }
+    let constant = std::mem::replace(node, Node::EmptyArgKind);
+    *node = Node::ImplicitIntersection {
+        automatic: true,
+        child: Box::new(constant),
+    };
+    true
+}
+
+fn remove_constant_cut(node: &mut Node) -> bool {
+    let constant = match node {
+        Node::ImplicitIntersection { child, .. } if matches!(**child, Node::ArrayKind(_)) => {
+            std::mem::replace(child.as_mut(), Node::EmptyArgKind)
+        }
+        _ => return false,
+    };
+    *node = constant;
+    true
 }
 
 fn refuses_a_range(kind: &Function, index: usize) -> bool {
