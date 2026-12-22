@@ -1539,11 +1539,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `a_cut_is_followed_by_a_name_this_engine_would_not_accept` in the same file.
 - What a cut makes of each reference is decided in one place, `after_cut`, as Excel 2021 does: one
   whose cells all move follows them, one whose cells are all overwritten becomes `#REF!`, a range the
-  target covers past one edge loses those cells, and a range with a whole edge cut follows that edge
+  target covers past one edge loses those cells, and a range with a whole edge cut goes around
+  what is left and where the edge landed, or keeps what is left when it went to another sheet
   (`src/expressions/parser/cut_range.rs`, `move_formula.rs`, `src/cut_paste.rs`). Names of one cell or
   range use it too. Structured references and conditional format formulas change only when all they
   read moves. Needs the cut patches above. Tests: `src/test/user_model/test_cut_over_cells.rs` and
-  those in `cut_range.rs`.
+  those in `cut_range.rs`, and Excel's answers to 35 cuts in
+  `src/expressions/parser/tests/test_cut_range.rs`.
 - An error in a formula, such as `#REF!`, is written in the language of the model, as the lexer reads
   it. In English the text did not parse again in a Spanish model, so a formula that held one broke
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
