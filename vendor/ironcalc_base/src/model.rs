@@ -586,7 +586,7 @@ impl<'a> Model<'a> {
         Some(self.evaluate_node_in_context(&node, context_index))
     }
 
-    fn reference_range(
+    pub(crate) fn reference_range(
         &mut self,
         left: CellReferenceIndex,
         right: CellReferenceIndex,
