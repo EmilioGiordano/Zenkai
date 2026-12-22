@@ -203,6 +203,33 @@ impl<'a> UserModel<'a> {
         is_cut: bool,
     ) -> Result<(), String> {
         let mut diff_list = Vec::new();
+        let pasted = self.write_paste(
+            source_sheet,
+            source_range,
+            clipboard,
+            conditional_formats,
+            is_cut,
+            &mut diff_list,
+        );
+        if let Err(error) = pasted {
+            self.apply_undo_diff_list(&diff_list)?;
+            return Err(error);
+        }
+        self.push_diff_list(diff_list);
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
+    // On an error `diff_list` holds what was written, for the caller to undo.
+    fn write_paste(
+        &mut self,
+        source_sheet: u32,
+        source_range: ClipboardTuple,
+        clipboard: &ClipboardData,
+        conditional_formats: &[(String, CfRule)],
+        is_cut: bool,
+        diff_list: &mut Vec<Diff>,
+    ) -> Result<(), String> {
         let view = self.get_selected_view();
         let (source_first_row, source_first_column, source_last_row, source_last_column) =
             source_range;
@@ -243,10 +270,16 @@ impl<'a> UserModel<'a> {
         // Compute all changes
         let mut changes = Vec::new();
         for (source_row, data_row) in clipboard {
+            if !(source_first_row..=source_last_row).contains(source_row) {
+                return Err("The clipboard holds a cell outside its range".to_string());
+            }
             let delta_row = source_row - source_first_row;
             let target_row = selected_row + delta_row;
             max_row = max_row.max(target_row);
             for (source_column, value) in data_row {
+                if !(source_first_column..=source_last_column).contains(source_column) {
+                    return Err("The clipboard holds a cell outside its range".to_string());
+                }
                 let delta_column = source_column - source_first_column;
                 let target_column = selected_column + delta_column;
                 max_column = max_column.max(target_column);
@@ -369,6 +402,8 @@ impl<'a> UserModel<'a> {
                 seen_cells.insert((target_row, target_column));
             }
         }
+        // select the pasted area
+        self.set_selected_range(selected_row, selected_column, max_row, max_column)?;
         // An array that moves is cleared whole and first, as it may land on its own cells.
         if is_cut {
             for array in self.model.whole_arrays_in(&source_area)? {
@@ -390,7 +425,7 @@ impl<'a> UserModel<'a> {
                 });
             }
         }
-        self.clear_pasted_area(target_area, &mut diff_list)?;
+        self.clear_pasted_area(target_area, diff_list)?;
         for (target_row, target_column, formula, cell, old_value) in kept {
             let new_value = self.model.place_cached_cell(
                 sheet,
@@ -537,14 +572,6 @@ impl<'a> UserModel<'a> {
                 .model
                 .get_defined_name_updates_for_cut(&source_area, target_area)?;
             for (dn_name, dn_scope, old_formula, new_formula) in dn_updates {
-                diff_list.push(Diff::UpdateDefinedName {
-                    name: dn_name.clone(),
-                    scope: dn_scope,
-                    old_formula: old_formula.clone(),
-                    new_name: dn_name.clone(),
-                    new_scope: dn_scope,
-                    new_formula: new_formula.clone(),
-                });
                 self.model.update_defined_name(
                     &dn_name,
                     dn_scope,
@@ -552,6 +579,14 @@ impl<'a> UserModel<'a> {
                     dn_scope,
                     &new_formula,
                 )?;
+                diff_list.push(Diff::UpdateDefinedName {
+                    name: dn_name.clone(),
+                    scope: dn_scope,
+                    old_formula,
+                    new_name: dn_name,
+                    new_scope: dn_scope,
+                    new_formula,
+                });
             }
             // Update conditional formatting ranges and formula references.
             let cf_updates = self.model.get_conditional_formatting_updates_for_cut(
@@ -628,10 +663,6 @@ impl<'a> UserModel<'a> {
                 });
             }
         }
-        self.push_diff_list(diff_list);
-        // select the pasted area
-        self.set_selected_range(selected_row, selected_column, max_row, max_column)?;
-        self.evaluate_if_not_paused();
         Ok(())
     }
 
@@ -732,12 +763,18 @@ impl<'a> UserModel<'a> {
             }
         }
 
+        // select the pasted area
+        self.set_selected_range(
+            area.row,
+            area.column,
+            area.row + paste_area.height - 1,
+            area.column + paste_area.width - 1,
+        )?;
         let mut diff_list = Vec::new();
         self.clear_pasted_area(&paste_area, &mut diff_list)?;
 
         // Second pass: write values and build diff list.
         let mut row = area.row;
-        let mut last_column = area.column;
         for row_data in &records {
             let mut column = area.column;
             for value in row_data {
@@ -753,12 +790,9 @@ impl<'a> UserModel<'a> {
                 });
                 column += 1;
             }
-            last_column = last_column.max(column - 1);
             row += 1;
         }
         self.push_diff_list(diff_list);
-        // select the pasted area
-        self.set_selected_range(area.row, area.column, row - 1, last_column)?;
         self.evaluate_if_not_paused();
         Ok(())
     }
