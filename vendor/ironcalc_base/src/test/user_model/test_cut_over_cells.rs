@@ -214,6 +214,25 @@ fn a_formula_that_is_cut_loses_the_cell_it_lands_on() {
 }
 
 #[test]
+fn a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model() {
+    let mut model = UserModel::new_empty("model", "es", "UTC", "es").unwrap();
+    model.set_user_input(0, 1, 1, "3").unwrap();
+    model.set_user_input(0, 1, 2, "=A1*2").unwrap();
+    model.set_user_input(0, 1, 3, "=A1+1").unwrap();
+    cut(&mut model, ((1, 2), (1, 2)), (0, 1, 1));
+    let check = |model: &UserModel, column: i32, typed: &str| {
+        assert_eq!(content(model, 0, 1, column), typed);
+        let shown = model.get_formatted_cell_value(0, 1, column).unwrap();
+        assert_eq!(shown, "#¡REF!");
+    };
+    check(&model, 1, "=#¡REF!*2");
+    check(&model, 3, "=#¡REF!+1");
+    // The formula reads back as it was written.
+    cut(&mut model, ((1, 1), (1, 1)), (0, 5, 5));
+    assert_eq!(content(&model, 0, 5, 5), "=#¡REF!*2");
+}
+
+#[test]
 fn a_cut_to_another_sheet_overwrites_the_cells_of_that_sheet_alone() {
     let mut model = model_with_readers();
     model.new_sheet().unwrap();
