@@ -168,6 +168,10 @@ impl Element {
     pub(crate) fn bytes(&self) -> usize {
         self.xml.len()
     }
+
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        weight.texts(std::iter::once(&self.xml));
+    }
 }
 
 // Every save and open hashes a sheet's elements into its print; the text, up to the byte

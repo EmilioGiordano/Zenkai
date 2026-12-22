@@ -195,6 +195,42 @@ pub(crate) mod tests {
         assert!(book.undo_history_bytes().abs_diff(one) < 1000);
     }
 
+    #[test]
+    fn the_validations_a_renamed_sheet_changed_count_and_go_with_their_step() {
+        use rust_xlsxwriter::{DataValidation, Formula};
+        let mut book = opened(|sheet| {
+            for row in 10..310 {
+                let list = Formula::new("=Sheet1!$A$1:$A$3");
+                let rule = DataValidation::new().allow_list_formula(list);
+                sheet.add_data_validation(row, 1, row, 1, &rule).unwrap();
+            }
+        });
+        let texts = 300 * 60;
+        book.rename_sheet(SHEET, "First").unwrap();
+        let one = book.undo_history_bytes();
+        assert!(one > texts, "{one}");
+        book.rename_sheet(SHEET, "Again").unwrap();
+        let two = book.undo_history_bytes();
+        assert!(two > one + texts, "{one} {two}");
+        book.undo().unwrap();
+        assert!(book.undo_history_bytes().abs_diff(two) < 1000);
+        book.redo().unwrap();
+        assert!(book.undo_history_bytes().abs_diff(two) < 1000);
+
+        book.limit_undo_history(one + 1000);
+        assert_eq!(book.dropped_undo_steps(), 1);
+        book.undo().unwrap();
+        assert!(!book.can_undo());
+        book.undo().unwrap();
+        let settings = book.carried.get(book.model.sheet_key(0).unwrap()).unwrap();
+        let mut out = Vec::new();
+        let place = crate::sheet_elements::Place::BeforePrint;
+        settings.elements.write_at(&mut out, place).unwrap();
+        let written = String::from_utf8(out).unwrap();
+        assert!(written.contains("First!$A$1:$A$3"), "{written}");
+        assert!(!written.contains("Again!") && !written.contains("Sheet1!"));
+    }
+
     // The table is written anew by every move, so each step holds a text of its own.
     #[test]
     fn line_edits_on_a_sheet_with_a_large_table_stay_inside_the_limit() {

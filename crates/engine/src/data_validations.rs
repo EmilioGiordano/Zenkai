@@ -6,6 +6,7 @@ use ironcalc::base::{with_sheet_lost, with_sheet_renamed};
 use roxmltree::{Document, Node};
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
+use crate::carried_moves::drop_before;
 use crate::model::HistoryStep;
 use crate::sheet_elements::{
     Element, MAIN, MAX_WORKBOOK_ELEMENT_BYTES, RELATIONSHIPS, Unbuildable, attribute_entity,
@@ -244,6 +245,25 @@ impl ValidationHistory {
 
     pub(crate) fn redo_emptied(&mut self) {
         self.undone.clear();
+    }
+
+    // The model dropped the steps before `bottom`.
+    pub(crate) fn steps_dropped(&mut self, bottom: usize) {
+        drop_before(&mut self.done, bottom, |changed| changed.from);
+    }
+
+    // What the next undo or redo exchanges, for the step the model takes from depth `from`.
+    pub(crate) fn of_step(
+        &self,
+        step: HistoryStep,
+        from: usize,
+    ) -> impl Iterator<Item = &ChangedValidations> {
+        let changes = match step {
+            HistoryStep::Undo => &self.done,
+            HistoryStep::Redo => &self.undone,
+        };
+        let newest = changes.iter().rev();
+        newest.take_while(move |changed| changed.from == from)
     }
 
     // The next change of the step the model replayed, now at `model_depth`.

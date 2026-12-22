@@ -1021,6 +1021,15 @@ impl Carried {
                 held.weigh(weight);
             }
         }
+        for changed in self.validations.of_step(step, from) {
+            weight.list(&changed.sheets);
+            for (id, validations) in &changed.sheets {
+                if let Some(validations) = validations {
+                    self.texts_still_held(*id, weight);
+                    validations.weigh(weight);
+                }
+            }
+        }
         for entry in tables.iter().rev().take_while(|entry| entry.from == from) {
             if let Some(held) = &entry.tables {
                 self.texts_still_held(entry.id, weight);
@@ -1068,6 +1077,7 @@ impl Carried {
     // The model dropped the steps before `bottom`, so no undo asks for what they took.
     pub(crate) fn steps_dropped(&mut self, bottom: usize) {
         self.taken.drop_before(bottom);
+        self.validations.steps_dropped(bottom);
         drop_before(&mut self.deleted, bottom, |sheet| sheet.from);
         drop_before(&mut self.deleted_tables_done, bottom, |entry| entry.from);
     }

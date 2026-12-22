@@ -3952,6 +3952,7 @@ impl Engine for Workbook {
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.sync_parser_tables(DroppedTables::Unresolved);
+        self.settle_step();
         Ok(())
     }
 
@@ -3967,6 +3968,7 @@ impl Engine for Workbook {
             self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
             self.sync_parser_tables(DroppedTables::Unresolved);
+            self.settle_step();
         }
         Ok(())
     }
