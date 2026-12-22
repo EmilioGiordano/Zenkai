@@ -52,6 +52,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- Numbers very close to zero are no longer taken as zero: `=1E-20=0` gives FALSE and COUNTIF, SUMIF and sorting tell small numbers apart, comparing the first 15 digits as Excel does. `=0.1+0.2=0.3` is still TRUE.
+  ([#712](https://github.com/EmilioGiordano/Zenkai/issues/712))
 
 ### Window and appearance
 
