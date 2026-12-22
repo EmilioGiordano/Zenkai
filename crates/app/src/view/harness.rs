@@ -252,8 +252,12 @@ impl<'a> Harness<'a> {
             .drawn_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is not drawn"))
             .center();
+        self.move_mouse_to(center);
+    }
+
+    pub(super) fn move_mouse_to(&mut self, position: Point<Pixels>) {
         VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(
-            center,
+            position,
             None,
             Modifiers::default(),
         );
