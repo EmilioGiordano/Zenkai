@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use gpui_kit::{BorrowAppContext, Focusable, TestAppContext, px};
 use zenkai_agent::preferences::{
     AppearanceSettings, ColorMode, DarkTheme, InterfaceScale, LightTheme, ThemeChoice,
@@ -16,7 +14,6 @@ use crate::theme::{self, ThemeRow};
 
 const LIGHT: ThemeChoice = ThemeChoice::Light(LightTheme::ZenkaiLight);
 const NORD: ThemeChoice = ThemeChoice::Dark(DarkTheme::Nord);
-const PAST_THE_DELAY: Duration = Duration::from_millis(120);
 
 fn on_screen(app: &mut Harness<'_>) -> ThemeChoice {
     app.update_app(|cx| theme::shown(cx))
@@ -55,7 +52,6 @@ fn it_opens_under_its_button_on_the_theme_in_use_and_nothing_is_moved(cx: &mut T
     assert_eq!(panel.right(), button.right());
     assert_eq!(panel.origin.y, px(38.0));
     assert_eq!(panel.size.width, px(336.0));
-    app.advance(PAST_THE_DELAY);
     assert_eq!(on_screen(&mut app), NORD);
 }
 
@@ -98,19 +94,16 @@ fn a_narrow_window_puts_the_picker_8_px_from_its_edge(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_theme_is_tried_on_after_a_moment_on_its_row_and_escape_puts_the_kept_one_back(
-    cx: &mut TestAppContext,
-) {
+fn each_arrow_press_shows_its_theme_and_escape_puts_the_kept_one_back(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     open_with(&mut app, NORD);
-    app.press("up");
-    assert_ne!(highlighted(&mut app), Some(ThemeRow::Fixed(NORD)));
-    assert!(app.drawn_bounds("theme-footer-Trying").is_some());
-    assert_eq!(on_screen(&mut app), NORD);
-    app.advance(Duration::from_millis(60));
-    assert_eq!(on_screen(&mut app), NORD);
-    app.advance(Duration::from_millis(60));
-    assert_eq!(on_screen(&mut app), ThemeChoice::Dark(DarkTheme::Dracula));
+    for steps in 1..=3 {
+        app.press("up");
+        let theme = ThemeChoice::ALL[position(NORD) - steps];
+        assert_eq!(highlighted(&mut app), Some(ThemeRow::Fixed(theme)));
+        assert_eq!(on_screen(&mut app), theme);
+        assert!(app.drawn_bounds("theme-footer-Trying").is_some());
+    }
     app.press("escape");
     assert!(!picker_is_open(&mut app));
     assert_eq!(on_screen(&mut app), NORD);
@@ -118,27 +111,38 @@ fn a_theme_is_tried_on_after_a_moment_on_its_row_and_escape_puts_the_kept_one_ba
 }
 
 #[gpui_kit::test]
-fn crossing_the_list_shows_only_the_row_it_stops_on(cx: &mut TestAppContext) {
+fn the_window_takes_the_theme_of_each_row_the_pointer_crosses(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     open_with(&mut app, NORD);
-    for _ in 0..3 {
-        app.press("up");
-        app.advance(Duration::from_millis(50));
-        assert_eq!(on_screen(&mut app), NORD);
+    let footer = app
+        .drawn_bounds("theme-footer-OnKept")
+        .expect("the footer is drawn");
+    // The light themes end the list: rows of 30 px, with 4 px between the last and the footer.
+    let last_row = footer.origin.y - px(4.0 + 15.0);
+    let from_the_last = ThemeChoice::ALL
+        .into_iter()
+        .rev()
+        .filter(|choice| !choice.is_dark());
+    for (above, theme) in from_the_last.enumerate() {
+        let row = last_row - px(30.0 * above as f32);
+        app.move_mouse_to(gpui_kit::point(footer.center().x, row));
+        assert_eq!(highlighted(&mut app), Some(ThemeRow::Fixed(theme)));
+        assert_eq!(on_screen(&mut app), theme);
     }
-    app.advance(Duration::from_millis(60));
-    assert_eq!(on_screen(&mut app), ThemeChoice::Dark(DarkTheme::OneDark));
+    let outside = gpui_kit::point(px(300.0), px(400.0));
+    app.mouse_press_at(outside, 1);
+    app.mouse_release_at(outside, 1);
+    assert!(!picker_is_open(&mut app));
+    assert_eq!(on_screen(&mut app), NORD);
 }
 
 #[gpui_kit::test]
-fn enter_keeps_the_highlighted_theme_without_waiting(cx: &mut TestAppContext) {
+fn enter_keeps_the_highlighted_theme(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     open_with(&mut app, NORD);
     app.press("up");
     app.press("enter");
     assert!(!picker_is_open(&mut app));
-    assert_eq!(on_screen(&mut app), ThemeChoice::Dark(DarkTheme::Dracula));
-    app.advance(PAST_THE_DELAY);
     assert_eq!(on_screen(&mut app), ThemeChoice::Dark(DarkTheme::Dracula));
     assert_eq!(pane(&mut app), Some(Pane::Grid));
 }
@@ -150,7 +154,6 @@ fn a_search_highlights_its_first_match_and_one_escape_leaves_with_the_kept_theme
     let mut app = Harness::open(cx, numbers());
     open_with(&mut app, NORD);
     app.type_text("latte");
-    app.advance(PAST_THE_DELAY);
     let latte = ThemeChoice::Light(LightTheme::CatppuccinLatte);
     assert_eq!(on_screen(&mut app), latte);
     app.press("escape");
@@ -176,10 +179,8 @@ fn a_search_without_a_match_puts_the_kept_theme_back(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     open_with(&mut app, NORD);
     app.type_text("l");
-    app.advance(PAST_THE_DELAY);
     assert_ne!(on_screen(&mut app), NORD);
     app.type_text("zz");
-    app.advance(PAST_THE_DELAY);
     assert_eq!(highlighted(&mut app), None);
     assert!(app.drawn_bounds("theme-footer-NothingFound").is_some());
     assert_eq!(on_screen(&mut app), NORD);
@@ -193,7 +194,6 @@ fn the_shortcut_again_or_another_overlay_ends_the_trial(cx: &mut TestAppContext)
     for leave in ["ctrl-alt-t", "ctrl-shift-p"] {
         open_with(&mut app, NORD);
         app.press("up");
-        app.advance(PAST_THE_DELAY);
         assert_ne!(on_screen(&mut app), NORD);
         app.press(leave);
         assert!(!picker_is_open(&mut app), "{leave}");
@@ -289,7 +289,8 @@ fn a_trial_and_enter_on_the_kept_theme_write_nothing(cx: &mut TestAppContext) {
     std::fs::remove_file(paths.settings()).expect("the settings were written");
     app.dispatch(actions::SelectTheme);
     app.press("up");
-    app.advance(PAST_THE_DELAY);
+    assert_ne!(on_screen(&mut app), NORD);
+    assert!(!paths.settings().exists());
     app.press("escape");
     app.dispatch(actions::SelectTheme);
     app.press("enter");
@@ -307,7 +308,6 @@ fn a_theme_that_changes_elsewhere_during_a_trial_is_the_one_escape_goes_back_to(
     let (mut app, paths) = open_saved(cx, &folder, larger_nord());
     app.dispatch(actions::SelectTheme);
     app.press("up");
-    app.advance(PAST_THE_DELAY);
     let light = AppearanceSettings {
         mode: ColorMode::Light,
         ..larger_nord()
@@ -332,7 +332,6 @@ fn the_next_theme_follows_the_kept_one_even_during_a_trial(cx: &mut TestAppConte
     for _ in 0..3 {
         app.press("up");
     }
-    app.advance(PAST_THE_DELAY);
     app.dispatch(actions::ToggleTheme);
     let next = on_screen(&mut app);
     assert_eq!(next, ThemeChoice::ALL[1 + position(NORD)]);
@@ -355,7 +354,6 @@ fn a_row_that_appears_under_a_still_pointer_is_not_tried_on(cx: &mut TestAppCont
     app.mouse_release_at(over_a_row, 1);
     app.dispatch(actions::SelectTheme);
     app.settle();
-    app.advance(PAST_THE_DELAY);
     assert_eq!(highlighted(&mut app), Some(ThemeRow::Fixed(NORD)));
     assert_eq!(on_screen(&mut app), NORD);
 }

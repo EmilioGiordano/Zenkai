@@ -40,8 +40,10 @@ theme picker. The mockups are static HTML, with windows drawn at real size.
    on the theme in use; today it opens on the first row.
 8. **"Follow the system" is the first row.** The current rule stays: picking a theme fixes it.
    Now the check visibly moves, and this row undoes it.
-9. **The preview waits 100 ms on a row.** Hovering already previews, so crossing the list
-   would flash the whole window through many themes. Enter and click never wait.
+9. **The window takes the theme of the highlighted row at once**, with the pointer and with the
+   arrow keys, as Zed's theme selector does. The first build waited 100 ms on a row so that
+   crossing the list would not flash through many themes; the maintainer tried it, found it slow
+   and chose Zed's behaviour.
 10. **The cycle command stays in the palette, renamed "Next theme".** No button runs it. Custom
     shortcuts keep working. "Select theme…" gains keywords such as "dark mode".
 11. **The window dims behind the palette, not behind the theme picker.** Black at 40% over
