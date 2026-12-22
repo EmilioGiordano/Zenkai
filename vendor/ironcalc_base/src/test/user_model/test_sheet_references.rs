@@ -62,14 +62,18 @@ fn deleting_a_sheet_loses_the_references_to_it() {
     for (read, (formula, value)) in lost.iter().zip(expected) {
         assert_eq!((read.0.as_str(), read.1.as_str()), (formula, value));
     }
+    // The new sheet takes the free name Sheet2, then loses it and gets it back.
     model.new_sheet().unwrap();
-    model.rename_sheet(2, "Sheet2").unwrap();
     assert_eq!(contents(&model), lost);
-    for _ in 0..3 {
+    for name in ["Other", "Sheet2"] {
+        model.rename_sheet(2, name).unwrap();
+        assert_eq!(contents(&model), lost);
+    }
+    for _ in 0..4 {
         model.undo().unwrap();
     }
     assert_eq!(contents(&model), before);
-    for _ in 0..3 {
+    for _ in 0..4 {
         model.redo().unwrap();
     }
     assert_eq!(contents(&model), lost);
