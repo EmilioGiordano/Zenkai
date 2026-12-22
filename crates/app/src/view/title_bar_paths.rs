@@ -54,7 +54,23 @@ fn the_list_of_the_palette_stays_inside_a_short_window() {
     let list = |height| PalettePlace::in_window(size(1280.0, height)).list_height;
     assert_eq!(list(800.0), 420.0);
     assert_eq!(list(300.0), 300.0 - 72.0 - 38.0 - 8.0);
-    assert_eq!(list(60.0), 96.0);
+    assert_eq!(list(182.0), 64.0);
+    assert_eq!(list(60.0), 64.0);
+}
+
+#[gpui_kit::test]
+fn every_list_ends_inside_a_window_190_high(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.resize(800.0, 190.0);
+    for open in [
+        actions::TogglePalette.boxed_clone(),
+        actions::SearchFiles.boxed_clone(),
+        actions::SelectTheme.boxed_clone(),
+    ] {
+        app.dispatch_boxed(open);
+        let panel = drawn(&mut app, "command-overlay");
+        assert!(panel.bottom() <= px(190.0), "{panel:?}");
+    }
 }
 
 #[gpui_kit::test]
