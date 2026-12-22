@@ -1641,18 +1641,6 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
   and by `src/expressions/parser/static_analysis.rs`. The functions of the old Analysis ToolPak
-  refuse a range, as in Excel. INDEX gives one value per position, and OFFSET and INDIRECT with
-  several positions give one area each inside SUBTOTAL, N, T and the criteria functions, one cell
-  each inside SUM, MAX and the totals like them, and `#VALUE!` anywhere else. A single value costs
-  one look at the arguments. `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for
-  every element. Needs the patches above on functions over arrays, criteria and ROW. Tests:
-  `src/test/test_arrays_in_one_value_arguments.rs`.
-- COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX or a
-  name gives, as a range of one cell instead of refusing its value (`criteria_area` in
-  `src/functions/statistical/if_ifs.rs`, through `src/reference_operand.rs`). SUMIF and AVERAGEIF
-  add as many cells as the criteria range has, whatever the size of the range to add, and
-  `src/dependency_index.rs` knows those cells. The dependencies need the incremental recalculation
-  patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
   refuse a range, as in Excel, and take no `@` before one in a plain formula. INDEX gives one value
   per position, the first cell of a whole row or column. OFFSET and INDIRECT with several positions
   give one area each inside SUBTOTAL, N, T, COUNTBLANK and the criteria functions, and the first
@@ -1673,6 +1661,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
   `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
   formula patches above. Test: `src/test/test_names_redefined.rs`.
+- COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX or a
+  name gives, as a range of one cell instead of refusing its value (`criteria_area` in
+  `src/functions/statistical/if_ifs.rs`, through `src/reference_operand.rs`). SUMIF and AVERAGEIF
+  add as many cells as the criteria range has, whatever the size of the range to add, and
+  `src/dependency_index.rs` knows those cells. The dependencies need the incremental recalculation
+  patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
 
 Zenkai-only, not for upstream:
 
