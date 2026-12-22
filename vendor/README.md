@@ -224,10 +224,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
-  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
-  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
-  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
-  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
+  `ref` turned into about 17 billion inserts (`src/import/worksheets.rs`). The first cap
+  duplicates `crates/xlsx-reader/src/limits.rs`; the two must change together. The second is
+  counted by `ArrayCells` in `ironcalc_base`'s `src/open_budget.rs` for both readers. Stands
+  on its own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
   `test_array_formula_of_exactly_one_million_cells_is_accepted`,
   `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
   `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
@@ -553,7 +554,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::fill_formula` writes the formula of one cell over an area by storing the
   same formula index in each cell, instead of printing, parsing and storing a text per
   cell. It leaves the cells alone and returns false when a reference would leave the sheet
-  or invert a range, or the area holds an array or a spill, so the caller fills as text.
+  or invert a range, or the area holds an array or a spill, so the caller fills as text. A
+  dynamic formula that gives one value is filled, and filled over, as a plain one.
   Undo restores the old cells and removes the ones that did not exist; redo reads the
   source cell again (new `Diff::FillFormula`).
   `UserModel::begin_edit_group` and `end_edit_group` join the edits between them into one
