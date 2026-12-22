@@ -309,7 +309,13 @@ fn choose(
         let written = written_whole(data, carried);
         let left_out = match &source {
             Some(file) => file.contents.left_out_whole(data, carried, &written),
-            None => opened.iter().copied().collect(),
+            None => {
+                let lost = sheet_ids(data.book)
+                    .into_iter()
+                    .any(|id| carried.validations_lost(id));
+                let validations = lost.then_some(Unsupported::DataValidation);
+                opened.iter().copied().chain(validations).collect()
+            }
         };
         let lost = lost
             .union(&unwritable_restored(data, carried))

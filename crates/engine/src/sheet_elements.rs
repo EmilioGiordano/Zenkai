@@ -260,11 +260,22 @@ pub struct Elements {
     // The notes the relationships point at, which a move takes to their new cells. Only
     // while `linked` is kept and holds nothing else but the tables beside them.
     notes: Option<Notes>,
+    // The sheet had validations that are not among the elements above any more, or never were.
+    validations_lost: bool,
 }
 
 impl Elements {
     // `sheet` is the root of the sheet part as `sheet_settings::read` parsed it.
     pub fn read(sheet: Node, budget: &mut ElementBudget) -> Elements {
+        let mut read = Elements::read_kept(sheet, budget);
+        // By name alone, as the scan that reports what a file holds.
+        let mut names = sheet.descendants().filter(Node::is_element);
+        read.validations_lost =
+            !read.holds_validations() && names.any(|n| n.tag_name().name() == VALIDATIONS);
+        read
+    }
+
+    fn read_kept(sheet: Node, budget: &mut ElementBudget) -> Elements {
         if sheet.tag_name().namespace() != Some(MAIN) {
             return Elements::default();
         }
@@ -349,6 +360,7 @@ impl Elements {
             }),
             standalone,
             notes: None,
+            validations_lost: false,
         }
     }
 
@@ -504,6 +516,20 @@ impl Elements {
         });
     }
 
+    pub(crate) fn holds_validations(&self) -> bool {
+        self.standalone.iter().any(|e| e.name == VALIDATIONS)
+    }
+
+    pub(crate) fn validations_lost(&self) -> bool {
+        self.validations_lost
+    }
+
+    fn keep_standalone(&mut self, stays: impl Fn(&Element) -> bool) {
+        let held = self.holds_validations();
+        self.standalone.retain(stays);
+        self.validations_lost |= held && !self.holds_validations();
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         self.all().map(|element| element.xml.len()).sum()
     }
@@ -531,12 +557,15 @@ impl Elements {
             }
             Err(_) => {
                 tracing::warn!("validations too large with the new sheet name are not kept");
+                self.validations_lost = true;
                 Some(self.standalone.remove(at))
             }
         }
     }
 
+    // Only for a sheet that has validations: `None` stands for lost ones.
     pub(crate) fn exchange_validations(&mut self, held: Option<Element>) -> Option<Element> {
+        self.validations_lost = held.is_none();
         let at = self.standalone.iter().position(|e| e.name == VALIDATIONS);
         let now = at.map(|at| self.standalone.remove(at));
         if let Some(held) = held {
@@ -567,11 +596,13 @@ impl Elements {
                 },
                 standalone: self.standalone.clone(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
             // Zenkai keeps these in step with the model, so a whole save writes them too.
             Remains::Nothing => Elements {
@@ -583,6 +614,7 @@ impl Elements {
                     .cloned()
                     .collect(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
         }
     }
@@ -609,6 +641,7 @@ impl Elements {
                 linked,
                 standalone: self.standalone.clone(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
             true,
         )
@@ -696,7 +729,7 @@ impl Elements {
                 self.notes = None;
             }
         }
-        self.standalone.retain(|e| e.reach.survives(axis, from));
+        self.keep_standalone(|e| e.reach.survives(axis, from));
         before
     }
 
@@ -734,7 +767,7 @@ impl Elements {
         let before = changed.then(|| self.clone());
         self.linked = next_linked;
         self.notes = None;
-        self.standalone.retain(|e| e.reach.survives(axis, from));
+        self.keep_standalone(|e| e.reach.survives(axis, from));
         before
     }
 
@@ -749,7 +782,7 @@ impl Elements {
             self.linked = Linked::Dropped;
             self.notes = None;
         }
-        self.standalone.retain(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| e.reach != Reach::Workbook);
         before
     }
 
@@ -789,7 +822,7 @@ impl Elements {
             self.linked = next_linked;
             self.notes = None;
         }
-        self.standalone.retain(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| e.reach != Reach::Workbook);
         before
     }
 }
@@ -1289,8 +1322,32 @@ mod tests {
         let mut full = read.clone();
         let before = full.sheet_changed(renamed, 0);
         assert!(!full.kinds().contains(&Unsupported::DataValidation));
+        assert!(full.validations_lost());
         assert_eq!(full.exchange_validations(before), None);
         assert_eq!(full, read);
+    }
+
+    #[test]
+    fn a_sheet_knows_the_validations_it_lost() {
+        let list = |formula: &str| {
+            elements(&format!(
+                r#"<dataValidations count="1"><dataValidation sqref="A1"><formula1>{formula}</formula1></dataValidation></dataValidations>"#
+            ))
+        };
+        assert!(!elements("<sheetCalcPr/>").validations_lost());
+        assert!(extended(OWN_LIST, "<x14:other/>").validations_lost());
+        assert!(!list("Other!A1").validations_lost());
+        let mut moved = list("Other!A1");
+        let before = moved.moved_elsewhere().unwrap();
+        assert!(moved.validations_lost());
+        assert!(!before.validations_lost());
+        let mut moved = list("$A$1");
+        moved.moved(rows_from(100));
+        assert!(moved.validations_lost());
+        let tied = elements(
+            r#"<dataValidations count="1" r:id="rId1"><dataValidation sqref="A1"/></dataValidations>"#,
+        );
+        assert!(tied.kinds().is_empty() && tied.validations_lost());
     }
 
     #[test]

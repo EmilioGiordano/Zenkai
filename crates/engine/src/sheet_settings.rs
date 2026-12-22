@@ -590,6 +590,18 @@ impl Carried {
             .unwrap_or_default()
     }
 
+    pub(crate) fn validations_lost(&self, sheet_id: u32) -> bool {
+        self.get(sheet_id)
+            .is_some_and(|settings| settings.elements.validations_lost())
+    }
+
+    // Whether some sheet accounts for the validations its file held, kept or not.
+    pub(crate) fn knows_validations(&self) -> bool {
+        self.sheets.values().any(|settings| {
+            settings.elements.holds_validations() || settings.elements.validations_lost()
+        })
+    }
+
     // The elements a move drops are reported by the save that writes the sheet without
     // them, against what the file it copies from holds (`Held`).
     pub(crate) fn lines_moved(&mut self, sheet_id: u32, op: LineOp, book: &Workbook) {

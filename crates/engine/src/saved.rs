@@ -179,7 +179,8 @@ impl Contents {
         held
     }
 
-    // Those of a deleted sheet go with it.
+    // Those of a deleted sheet go with it. What the file holds of a sheet tells what it still
+    // can lose; a sheet added since, as a copy of another, tells it itself.
     fn loses_validations(
         &self,
         data: ModelData<'_>,
@@ -187,18 +188,20 @@ impl Contents {
         written: &[BTreeSet<Unsupported>],
     ) -> bool {
         let kind = Unsupported::DataValidation;
-        let written_for: HashMap<u32, bool> = sheet_ids(data.book)
-            .into_iter()
-            .zip(written.iter().map(|kinds| kinds.contains(&kind)))
+        let in_file: HashMap<u32, bool> = (0..)
+            .zip(&self.sheet_ids)
+            .filter(|(_, id)| !carried.deleted_since(**id, self.deletion))
+            .map(|(index, id)| (*id, self.held.has_element(index, kind)))
             .collect();
         self.held.in_other_parts(kind)
-            || self
-                .sheet_ids
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| self.held.has_element(*index, kind))
-                .filter(|(_, id)| !carried.deleted_since(**id, self.deletion))
-                .any(|(_, id)| written_for.get(id) == Some(&false))
+            || sheet_ids(data.book)
+                .into_iter()
+                .zip(written)
+                .filter(|(_, kinds)| !kinds.contains(&kind))
+                .any(|(id, _)| match in_file.get(&id) {
+                    Some(held) => *held,
+                    None => carried.validations_lost(id),
+                })
     }
 }
 

@@ -1769,7 +1769,12 @@ impl Workbook {
                     .in_scope(|| crate::saved::opened(file, ModelData::of(&model), &carried)),
             );
         }
-        evaluated(model, carried, saved, opened.to_vec())
+        // The sheets tell which validations a save would lose, while they know of any.
+        let told = |kind: &Unsupported| {
+            *kind == Unsupported::DataValidation && carried.knows_validations()
+        };
+        let opened = opened.iter().copied().filter(|kind| !told(kind)).collect();
+        evaluated(model, carried, saved, opened)
     }
 
     pub fn last_sheet_change(&self) -> SheetChangeCause {
