@@ -181,9 +181,51 @@ fn an_edit_reaches_a_range_whose_size_the_formula_does_not_say() {
     }
     let edited = set(&mut model, "B3", "999");
     model.evaluate_incremental(&[edited], &[]);
-    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     for (row, formula) in (1..).zip(formulas) {
         assert_eq!(model._get_text(&format!("H{row}")), "1119", "{formula}");
+    }
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+}
+
+// Two sums fill two cells, so an edit that reaches them evaluates the workbook in full; one
+// that does not must leave them alone.
+#[test]
+fn an_edit_elsewhere_does_not_reach_sums_over_a_variable() {
+    let mut model = model();
+    model._set("H1", "=LET(r,A1:A5,SUMIF(r,{1;3},B1))");
+    model._set("J1", "=LAMBDA(r,SUMIF(r,{1;3},B1))(A1:A5)");
+    model.evaluate_indexed();
+    let edited = set(&mut model, "F9", "1");
+    model.evaluate_incremental(&[edited], &[]);
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    let edited = set(&mut model, "B3", "999");
+    model.evaluate_incremental(&[edited], &[]);
+    for (cell, expected) in [("H1", "10"), ("H2", "999"), ("J1", "10"), ("J2", "999")] {
+        assert_eq!(model._get_text(cell), expected, "{cell}");
+    }
+}
+
+// The variables of these hold what the formula does not say, so every edit evaluates them. They
+// give one value, which takes no full evaluation.
+#[test]
+fn a_volatile_sum_over_a_variable_does_not_evaluate_the_workbook() {
+    let mut model = model();
+    model._set("D1", "=SEQUENCE(5)");
+    model._set("H1", "=LET(r,D1#,SUMIF(r,\">0\",B1))");
+    model._set("H2", "=IFERROR(LAMBDA(r,SUMIF(r,\">0\",B1))(D1#),0)");
+    model._set("H3", "=LET(r,OFFSET(A1,0,0,5),SUM(r)+COUNTIF(r,\">0\"))");
+    model.evaluate_indexed();
+    for (cell, value) in [("F9", "1"), ("B3", "999")] {
+        let edited = set(&mut model, cell, value);
+        model.evaluate_incremental(&[edited], &[]);
+        assert_eq!(
+            model.last_recalculation(),
+            Recalculation::Incremental,
+            "{cell}"
+        );
+    }
+    for (cell, expected) in [("H1", "1119"), ("H2", "1119"), ("H3", "20")] {
+        assert_eq!(model._get_text(cell), expected, "{cell}");
     }
 }
 
@@ -210,6 +252,12 @@ fn a_range_to_add_that_a_function_picks_is_read_without_being_volatile() {
         "=SUMIF($A$1:$A$3,\">0\",IF($E$1,$B$1:$B$2,$C$1))",
         "=SUMIF($A$1:$A$3,\">0\",XLOOKUP($E$1,$A$1:$C$1,$B$1:$D$1))",
         "=SUMIF(IF($E$1,$A$1:$A$3),\">0\",$B$1)",
+        "=LET(r,$A$1:$A$3,SUMIF(r,\">0\",$B$1))",
+        "=LET(r,$A$1:$A$3,s,r,SUMIF(s,\">0\",$B$1))",
+        "=LET(s,$B$1:$B$2,SUMIF($A$1:$A$3,\">0\",INDEX(s,1)))",
+        "=LAMBDA(r,SUMIF(r,\">0\",$B$1))($A$1:$A$3)",
+        "=LET(r,$A$1,LET(r,$A$1:$A$3,SUMIF(r,\">0\",$B$1)))",
+        "=LET(r,$A$1,LAMBDA(r,SUMIF(r,\">0\",$B$1))($A$1:$A$3))",
     ] {
         let sums = reads(formula).unwrap();
         let reads_b3 = |&(_, row1, column1, row2, column2)| {
@@ -220,6 +268,9 @@ fn a_range_to_add_that_a_function_picks_is_read_without_being_volatile() {
     for formula in [
         "=SUMIF($A$1:$A$3,\">0\",OFFSET($B$1,1,0))",
         "=SUMIF(D1#,\">0\",$B$1)",
+        "=LET(r,D1#,SUMIF(r,\">0\",$B$1))",
+        // The parameter hides the variable, and MAP does not say what it holds.
+        "=LET(r,$A$1,MAP($A$1:$A$3,LAMBDA(r,SUMIF(r,\">0\",$B$1))))",
     ] {
         assert!(reads(formula).is_none(), "{formula}");
     }
