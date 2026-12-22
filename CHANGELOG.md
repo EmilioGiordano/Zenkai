@@ -52,6 +52,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - A range can end where INDEX or a name points, as in `=SUM(C1:INDEX(C:C,4))`, a minus sign or `%` works on a whole range, as in `=SUM(-C1:C4)`, and ROWS and COLUMNS measure a name or an INDEX whose cell holds an error.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- Two minus signs in a row work as in Excel: `=SUMPRODUCT(--(A1:A3>0))` counts the matches instead of giving 0, and saving no longer drops them from the formula. Text such as `5%` or `1,000` counts as a number inside an array too.
+  ([#693](https://github.com/EmilioGiordano/Zenkai/issues/693))
 - A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 
