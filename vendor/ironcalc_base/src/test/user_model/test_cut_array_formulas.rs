@@ -332,3 +332,36 @@ fn a_paste_that_fails_half_way_leaves_the_workbook_as_it_was() {
     model.undo().unwrap();
     assert_eq!(content(&model, 0, 1, 8), "");
 }
+
+#[test]
+fn a_paste_that_cannot_be_selected_or_holds_other_cells_writes_nothing() {
+    let mut model = model_with_array();
+    let before = cells(&model);
+    model.set_selected_cell(1, 1).unwrap();
+    model.set_selected_range(1, 1, 3, 1).unwrap();
+    let copied = model.copy_to_clipboard().unwrap();
+
+    // Cells the range does not name.
+    model.set_selected_cell(1, 5).unwrap();
+    for range in [(1, 1, 2, 1), (1, 2, 3, 2)] {
+        assert!(model
+            .paste_from_clipboard(0, range, &copied.data, false)
+            .is_err());
+        assert_eq!(cells(&model), before);
+    }
+    // The active cell is no corner of the area that would be selected.
+    model.set_selected_cell(5, 5).unwrap();
+    model.set_selected_range(1, 5, 5, 5).unwrap();
+    assert!(model
+        .paste_from_clipboard(0, (1, 1, 3, 1), &copied.data, false)
+        .is_err());
+    let e1 = Area {
+        sheet: 0,
+        row: 1,
+        column: 5,
+        width: 1,
+        height: 1,
+    };
+    assert!(model.paste_csv_string(&e1, "7\n8").is_err());
+    assert_eq!(cells(&model), before);
+}
