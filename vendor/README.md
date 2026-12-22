@@ -1481,11 +1481,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   shows, before it is split into parts, and HOUR, MINUTE and SECOND round the same way, so
   `44730.9923611111` is 23:49 and never 23:48 or `:60`. A time that rounds to midnight belongs
   to the next day in every date format and in DAY, MONTH, YEAR and WEEKDAY, and one that rounds
-  past 31 December 9999 is an error; WEEKNUM, EDATE and the other date functions still cut
-  (`split_serial` in `src/formatter/dates.rs`, `src/formatter/format.rs`,
-  `src/functions/date_and_time.rs`). Needs the fractions of a second and the 1904 date system
-  patches above. Tests: `src/formatter/test/test_time.rs` and `src/test/test_fn_time.rs`, with
-  values computed by Excel.
+  past 31 December 9999 is an error, except in the elapsed minutes and seconds (`[m]`, `[s]`;
+  Excel was measured for `[m]`). WEEKNUM, ISOWEEKNUM, EDATE, EOMONTH, NETWORKDAYS, WORKDAY,
+  DATEDIF and DAYS cut the time, as Excel does (`split_serial` in `src/formatter/dates.rs`,
+  `src/formatter/format.rs`, `src/functions/date_and_time.rs`). Needs the fractions of a second
+  and the 1904 date system patches above. Tests: `src/formatter/test/test_time.rs` and
+  `src/test/test_fn_time.rs`, with values computed by Excel.
 
 Zenkai-only, not for upstream:
 

@@ -48,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
-- A time is rounded to the nearest second before it is shown, as Excel does, so one that falls just short of a full minute no longer shows a minute early: `44730.9923611111` as `h:mm` is 23:49 instead of 23:48. HOUR, MINUTE and SECOND round the same way, and a time that rounds to midnight belongs to the next day in date formats and in DAY, MONTH, YEAR and WEEKDAY.
+- A time is rounded to the nearest second before it is shown, as Excel does, so one that falls just short of a full minute no longer shows a minute early: `44730.9923611111` as `h:mm` is 23:49 instead of 23:48. HOUR, MINUTE and SECOND round the same way, and a time that rounds to midnight belongs to the next day in date formats, in DAY, MONTH, YEAR and WEEKDAY, and in a date series filled from it.
   ([#670](https://github.com/EmilioGiordano/Zenkai/issues/670), [#681](https://github.com/EmilioGiordano/Zenkai/issues/681))
 
 ### Window and appearance
