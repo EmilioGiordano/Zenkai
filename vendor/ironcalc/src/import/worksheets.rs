@@ -13,12 +13,12 @@ use ironcalc_base::{
         types::CellReferenceRC,
         utils::{column_to_number, is_valid_row, parse_reference_a1},
     },
+    open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
         ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
         SheetState, SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
     },
     LAST_COLUMN, MAX_ROW_HEIGHT,
-    open_budget::ARRAY_CAP_REFUSAL_PREFIX,
 };
 use roxmltree::Node;
 use thiserror::Error;
@@ -34,10 +34,9 @@ use super::{
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
 
-// Caps duplicated from the streaming reader's crates/xlsx-reader/src/limits.rs;
-// the two copies must change together.
+// Duplicated from the streaming reader's crates/xlsx-reader/src/limits.rs; the two copies must
+// change together.
 const MAX_FORMULA_AREA: u64 = 1_000_000;
-const MAX_ARRAY_CELLS_PER_SHEET: u64 = 4_000_000;
 
 pub(crate) struct Sheet {
     pub(crate) name: String,
@@ -871,7 +870,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
     // Cells part of an array formula
     let mut array_cell = HashMap::new();
-    let mut array_cells_claimed: u64 = 0;
+    let mut array_cells = ArrayCells::default();
 
     for row in sheet_data_nodes.children().filter(|n| n.is_element()) {
         // This is the row number 1-indexed
@@ -1164,15 +1163,14 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                                 "an array formula range runs backwards".to_string(),
                             ));
                         }
-                        let area = (row2 as u64 - row1 as u64 + 1)
-                            * (column2 as u64 - column1 as u64 + 1);
+                        let area =
+                            (row2 as u64 - row1 as u64 + 1) * (column2 as u64 - column1 as u64 + 1);
                         if area > MAX_FORMULA_AREA {
                             return Err(XlsxError::Workbook(format!(
                                 "{ARRAY_CAP_REFUSAL_PREFIX}: an array formula covers {area} cells, more than the {MAX_FORMULA_AREA} supported"
                             )));
                         }
-                        array_cells_claimed = array_cells_claimed.saturating_add(area);
-                        if array_cells_claimed > MAX_ARRAY_CELLS_PER_SHEET {
+                        if !array_cells.claim(area) {
                             return Err(XlsxError::Workbook(format!(
                                 "{ARRAY_CAP_REFUSAL_PREFIX}: the array formulas of sheet {sheet_name} claim more than {MAX_ARRAY_CELLS_PER_SHEET} cells"
                             )));
