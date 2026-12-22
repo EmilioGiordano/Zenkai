@@ -28,6 +28,9 @@ pub enum Message {
         cells: usize,
         skipped: usize,
     },
+    TooLarge {
+        count: usize,
+    },
     SearchCancelled,
     ReplaceCancelled,
     ReplaceFailed,
@@ -56,6 +59,7 @@ impl Message {
                     t!("find.skipped", count = skipped)
                 ),
             ),
+            Message::TooLarge { count } => (Tone::Warning, t!("find.too_large", count = count)),
             Message::SearchCancelled => (Tone::Info, t!("find.search_cancelled").into()),
             Message::ReplaceCancelled => (Tone::Info, t!("find.replace_cancelled").into()),
             Message::ReplaceFailed => (Tone::Warning, t!("find.replace_failed").into()),
@@ -317,6 +321,15 @@ mod tests {
         );
         assert_eq!(expanded.1, "We couldn't find what you were looking for.");
         assert_eq!(Message::None.text(OptionsRow::Collapsed), None);
+    }
+
+    #[test]
+    fn a_replace_too_large_for_memory_says_how_many_cells_match() {
+        let (tone, text) = Message::TooLarge { count: 12_345_678 }
+            .text(OptionsRow::Collapsed)
+            .unwrap();
+        assert_eq!(tone, Tone::Warning);
+        assert!(text.starts_with("12,345,678 "), "{text}");
     }
 
     #[test]
