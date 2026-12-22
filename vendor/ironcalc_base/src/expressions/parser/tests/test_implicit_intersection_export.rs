@@ -155,7 +155,8 @@ fn same_range_depends_on_context() {
 fn sumif_unique() {
     let test_str = r#"LARGE(SUMIF(E2:E7,UNIQUE(FILTER(E2:E7,E2:E7<>""))),B27)"#;
     let test_excel = r#"LARGE(SUMIF(E2:E7,_xlfn.UNIQUE(_xlfn._xlws.FILTER(E2:E7,E2:E7<>""))),B27)"#;
-    check(&[(test_excel, test_str, test_excel)]);
+    let shown = test_str.replace("UNIQUE", "@UNIQUE");
+    check(&[(test_excel, &shown, test_excel)]);
 }
 
 // Nested redundant operators must collapse completely. After dropping the outer
@@ -675,4 +676,16 @@ fn the_holidays_of_workday_and_networkdays_are_whole() {
 #[test]
 fn type_takes_one_cell() {
     check_shown_by_excel(&[("TYPE(A1:A3)", "TYPE(@A1:A3)")]);
+}
+
+#[test]
+fn a_criterion_takes_one_cell() {
+    check_shown_by_excel(&[
+        ("COUNTIF(A1:A3,A1:A3)", "COUNTIF(A1:A3,@A1:A3)"),
+        ("SUM(COUNTIF(A1:A3,A1:A3))", "SUM(COUNTIF(A1:A3,@A1:A3))"),
+        (
+            "SUM(SUMIF(A1:A3,A1:A3,B1:B3))",
+            "SUM(SUMIF(A1:A3,@A1:A3,B1:B3))",
+        ),
+    ]);
 }
