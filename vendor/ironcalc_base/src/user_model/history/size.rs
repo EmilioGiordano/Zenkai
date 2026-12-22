@@ -13,6 +13,7 @@ use crate::{
     cf_types::{CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, Icon, IconThreshold},
     expressions::parser::structured_reference::TableMoves,
     line_edit::{LineLosses, LostFormula, LostName},
+    sheet_references::{FormulaRun, LostRuleFormula, SheetLosses},
     types::{
         Alignment, ArrayFormulaCell, AutoFilter, Border, BorderItem, CachedValue, Cell, Col, Color,
         Comment, DefinedName, ErrorValue, Fill, FilterColumn, FilterCriteria, Font, FormulaValue,
@@ -57,6 +58,7 @@ holds_nothing!(
     Alignment,
     CellStyleChange,
     Col,
+    FormulaRun,
     Icon,
     LostFormula,
     Row,
@@ -616,6 +618,29 @@ impl HeapBytes for LineLosses {
     }
 }
 
+impl HeapBytes for SheetLosses {
+    fn heap_bytes(&self) -> usize {
+        let SheetLosses {
+            formulas,
+            names,
+            rules,
+        } = self;
+        formulas.heap_bytes() + names.heap_bytes() + rules.heap_bytes()
+    }
+}
+
+impl HeapBytes for LostRuleFormula {
+    fn heap_bytes(&self) -> usize {
+        let LostRuleFormula {
+            sheet: _,
+            rule: _,
+            place: _,
+            formula,
+        } = self;
+        formula.heap_bytes()
+    }
+}
+
 impl HeapBytes for LostName {
     fn heap_bytes(&self) -> usize {
         let LostName {
@@ -788,7 +813,8 @@ impl HeapBytes for Diff {
                 sheet: _,
                 old_data,
                 names,
-            } => old_data.heap_bytes() + names.heap_bytes(),
+                losses,
+            } => old_data.heap_bytes() + names.heap_bytes() + losses.heap_bytes(),
             Diff::NewSheet {
                 index: _,
                 name,
@@ -803,8 +829,9 @@ impl HeapBytes for Diff {
                 index: _,
                 old_value,
                 new_value,
-            }
-            | Diff::SetLocale {
+                losses,
+            } => old_value.heap_bytes() + new_value.heap_bytes() + losses.heap_bytes(),
+            Diff::SetLocale {
                 old_value,
                 new_value,
             }
