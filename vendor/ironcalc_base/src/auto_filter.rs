@@ -406,18 +406,15 @@ impl Worksheet {
     /// Counts every hidden data row of an AutoFilter that has criteria as hidden by it, as
     /// a file stores them; with no criteria the filter hides nothing.
     pub fn mark_filtered_rows(&mut self) {
+        // An importer calls this with the entries as the file lists them.
+        self.sort_row_entries();
         let Some(filter) = &self.auto_filter else {
             return;
         };
         let filtered_rows = if filter.has_criteria() {
             let data_rows = filter.data_rows();
-            let mut rows: Vec<i32> = self
-                .hidden_by_row()
-                .into_iter()
-                .filter(|(row, hidden)| *hidden && data_rows.contains(row))
-                .map(|(row, _)| row)
-                .collect();
-            rows.sort_unstable();
+            let mut rows = self.hidden_rows();
+            rows.retain(|row| data_rows.contains(row));
             rows
         } else {
             Vec::new()
@@ -431,6 +428,17 @@ impl Worksheet {
             }
             filter.filtered_rows = filtered_rows;
         }
+    }
+
+    /// The hidden rows in order, as `is_row_hidden` reads them: the first entry of a row
+    /// counts.
+    pub fn hidden_rows(&self) -> Vec<i32> {
+        let mut previous = None;
+        self.rows
+            .iter()
+            .filter(|entry| previous.replace(entry.r) != Some(entry.r) && entry.hidden)
+            .map(|entry| entry.r)
+            .collect()
     }
 
     /// The hidden flag of each row with an entry, as `is_row_hidden` reads it: the first
