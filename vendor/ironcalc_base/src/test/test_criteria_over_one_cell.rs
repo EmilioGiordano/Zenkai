@@ -66,6 +66,26 @@ fn a_reference_that_a_function_a_name_or_an_at_gives_is_one_cell_too() {
     ]);
 }
 
+// The answers of Excel. IFERROR gives the value of a cell, which Excel does not even let in.
+#[test]
+fn a_choice_a_lookup_or_a_variable_gives_the_cell_it_stands_for() {
+    check(&[
+        ("COUNTIF(CHOOSE(1,A1),1)", "1"),
+        ("COUNTIF(IF(TRUE,A1),1)", "1"),
+        ("COUNTIF(XLOOKUP(1,A1:A5,A1:A5),1)", "1"),
+        ("LET(c,A1,COUNTIF(c,1))", "1"),
+        ("LET(c,A1,d,c,COUNTIF(d,1)+d)", "2"),
+        ("LET(c,One,COUNTIF(c,2))", "1"),
+        ("LAMBDA(c,COUNTIF(c,1))(A1)", "1"),
+        ("LET(r,A1:A5,SUMIF(r,\">0\",B1))", "150"),
+        ("LET(s,B1:B5,SUMIF(A1:A5,\">0\",INDEX(s,1)))", "150"),
+        ("SUMIF(A1:A5,\">0\",CHOOSE(1,B1,C1))", "150"),
+        ("SUMIF(A1:A5,1,IF(TRUE,B1:B5))", "10"),
+        ("COUNTIF(IFERROR(A1,0),1)", "#VALUE!"),
+        ("LET(c,A1+0,COUNTIF(c,1))", "#VALUE!"),
+    ]);
+}
+
 #[test]
 fn an_at_leaves_the_cell_in_the_row_of_the_formula() {
     let mut model = model();
@@ -135,9 +155,41 @@ fn an_edit_of_a_cell_that_is_read_reaches_the_formula() {
     }
 }
 
+// B3 is in none of these but the last, and Excel gives 1119 for each after the edit.
+#[test]
+fn an_edit_reaches_a_range_whose_size_the_formula_does_not_say() {
+    let formulas = [
+        "=LET(r,A1:A5,SUMIF(r,\">0\",B1))",
+        "=SUMIF(D1#,\">0\",B1)",
+        "=LAMBDA(r,SUMIF(r,\">0\",B1))(A1:A5)",
+        "=SUMIF(A1:A5,\">0\",CHOOSE(1,B1,C1))",
+        "=SUMIF(IF(TRUE,A1:A5),\">0\",IF(TRUE,B1))",
+        "=SUMIF(A1:A5,\">0\",XLOOKUP(1,A1:A2,B1:B2))",
+        "=SUMIF(LET(r,A1:A5,r),\">0\",B1)",
+        "=5*AVERAGEIF(LET(r,A1:A5,r),\">0\",B1)",
+        "=5*LET(r,A1:A5,AVERAGEIF(r,\">0\",B1))",
+        "=LET(s,B1:B5,SUMIF(A1:A5,\">0\",INDEX(s,1)))",
+    ];
+    let mut model = model();
+    model._set("D1", "=SEQUENCE(5)");
+    for (row, formula) in (1..).zip(formulas) {
+        model._set(&format!("H{row}"), formula);
+    }
+    model.evaluate_indexed();
+    for (row, formula) in (1..).zip(formulas) {
+        assert_eq!(model._get_text(&format!("H{row}")), "150", "{formula}");
+    }
+    let edited = set(&mut model, "B3", "999");
+    model.evaluate_incremental(&[edited], &[]);
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    for (row, formula) in (1..).zip(formulas) {
+        assert_eq!(model._get_text(&format!("H{row}")), "1119", "{formula}");
+    }
+}
+
 // A volatile formula is evaluated after every edit, so a column of these would be slow.
 #[test]
-fn a_range_to_add_that_index_gives_is_read_without_being_volatile() {
+fn a_range_to_add_that_a_function_picks_is_read_without_being_volatile() {
     let node = |formula: &str| {
         let mut model = model();
         model._set("H1", formula);
@@ -153,5 +205,22 @@ fn a_range_to_add_that_index_gives_is_read_without_being_volatile() {
     };
     let sums = reads("=SUMIF($A$1:$A$3,\">0\",INDEX($B$1:$C$2,0,MATCH(5,$E$1:$F$1,0)))").unwrap();
     assert!(sums.contains(&(0, 1, 2, 4, 3)), "{sums:?}");
-    assert!(reads("=SUMIF($A$1:$A$3,\">0\",OFFSET($B$1,1,0))").is_none());
+    for formula in [
+        "=SUMIF($A$1:$A$3,\">0\",CHOOSE($E$1,$B$1,$C$1))",
+        "=SUMIF($A$1:$A$3,\">0\",IF($E$1,$B$1:$B$2,$C$1))",
+        "=SUMIF($A$1:$A$3,\">0\",XLOOKUP($E$1,$A$1:$C$1,$B$1:$D$1))",
+        "=SUMIF(IF($E$1,$A$1:$A$3),\">0\",$B$1)",
+    ] {
+        let sums = reads(formula).unwrap();
+        let reads_b3 = |&(_, row1, column1, row2, column2)| {
+            row1 <= 3 && row2 >= 3 && column1 <= 2 && column2 >= 2
+        };
+        assert!(sums.iter().any(reads_b3), "{formula}: {sums:?}");
+    }
+    for formula in [
+        "=SUMIF($A$1:$A$3,\">0\",OFFSET($B$1,1,0))",
+        "=SUMIF(D1#,\">0\",$B$1)",
+    ] {
+        assert!(reads(formula).is_none(), "{formula}");
+    }
 }
