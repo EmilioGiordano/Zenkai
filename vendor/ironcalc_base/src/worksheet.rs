@@ -456,6 +456,10 @@ impl Worksheet {
             return;
         }
         entries.sort_by_key(|r| r.r);
+        if self.rows.is_empty() {
+            self.rows = entries;
+            return;
+        }
         let rows = std::mem::take(&mut self.rows);
         let mut merged = Vec::with_capacity(rows.len() + entries.len());
         let mut pending = entries.into_iter().peekable();
