@@ -784,3 +784,154 @@ fn undoing_an_insert_gives_back_the_sizes_and_reads_it_pushed_off_the_sheet() {
         assert_eq!(cells(&model), before);
     }
 }
+
+fn fully_evaluated(model: &UserModel) -> UserModel<'static> {
+    let mut fresh = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+    fresh.evaluate();
+    UserModel::from_model(fresh)
+}
+
+// The rows are kept in blocks of 1,024, which edits at, before and after their ends split,
+// fill and empty.
+#[test]
+fn edits_where_the_blocks_of_rows_meet_move_every_row() {
+    const BLOCK: i32 = 1024;
+    const FILLED: i32 = 3 * BLOCK + 5;
+    let mut model = Model::new_empty("blocks", "en", "UTC", "en").unwrap();
+    for row in 1..=FILLED {
+        model
+            .update_cell_with_number(0, row, 1, f64::from(row))
+            .unwrap();
+        model
+            .set_user_input(0, row, 2, format!("=A{row}*2"))
+            .unwrap();
+    }
+    model
+        .set_user_input(0, 1, 4, format!("=SUM(A1:A{FILLED})"))
+        .unwrap();
+    let mut model = UserModel::from_model(model);
+    model.evaluate();
+
+    let mut numbers: Vec<Option<i32>> = (1..=FILLED).map(Some).collect();
+    let mut states = vec![(numbers.clone(), cells(&model))];
+    let check = |model: &UserModel, numbers: &[Option<i32>], context: &str| {
+        let model = model.get_model();
+        for (row, number) in (1..).zip(numbers) {
+            let shown = |column| model.get_formatted_cell_value(0, row, column).unwrap();
+            let text = |number: Option<i32>| number.map(|n| n.to_string()).unwrap_or_default();
+            assert_eq!(shown(1), text(*number), "{context}: row {row}");
+            assert_eq!(
+                shown(2),
+                text(number.map(|n| n * 2)),
+                "{context}: row {row}"
+            );
+            assert_eq!(
+                model.get_cell_formula(0, row, 2).unwrap(),
+                number.map(|_| format!("=A{row}*2")),
+                "{context}: row {row}"
+            );
+        }
+        let used = model.workbook.worksheets[0].dimension();
+        assert_eq!(
+            used.max_row,
+            i32::try_from(numbers.len()).unwrap(),
+            "{context}"
+        );
+    };
+    let edits = [
+        Edit::InsertRows(BLOCK, 1),
+        Edit::InsertRows(BLOCK + 1, 1),
+        Edit::InsertRows(BLOCK + 2, BLOCK),
+        Edit::DeleteRows(BLOCK, 1),
+        Edit::DeleteRows(2 * BLOCK, 2),
+        Edit::InsertRows(2, BLOCK - 1),
+        Edit::DeleteRows(BLOCK + 1, BLOCK),
+        Edit::InsertRows(2 * BLOCK + 1, 2 * BLOCK + 1),
+        Edit::DeleteRows(BLOCK - 1, 2 * BLOCK + 3),
+    ];
+    for edit in edits {
+        let context = format!("{edit:?}");
+        edit.apply(&mut model).unwrap();
+        match edit {
+            Edit::InsertRows(at, count) => {
+                let at = usize::try_from(at - 1).unwrap();
+                numbers.splice(at..at, (0..count).map(|_| None));
+            }
+            Edit::DeleteRows(at, count) => {
+                let at = usize::try_from(at - 1).unwrap();
+                numbers.drain(at..at + usize::try_from(count).unwrap());
+            }
+            _ => unreachable!("only rows are edited"),
+        }
+        check(&model, &numbers, &context);
+        let held = cells(&model);
+        assert!(held == cells(&fully_evaluated(&model)), "{context}");
+        states.push((numbers.clone(), held));
+    }
+    for (numbers, held) in states.iter().rev().skip(1) {
+        model.undo().unwrap();
+        check(&model, numbers, "undo");
+        assert!(cells(&model) == *held, "undo");
+    }
+    for (numbers, held) in states.iter().skip(1) {
+        model.redo().unwrap();
+        check(&model, numbers, "redo");
+        assert!(cells(&model) == *held, "redo");
+    }
+}
+
+#[test]
+fn edits_by_the_last_row_and_column_leave_what_a_full_evaluation_gives() {
+    let mut model = UserModel::new_empty("edge", "en", "UTC", "en").unwrap();
+    model.pause_evaluation();
+    let inputs = [
+        (1, 1, "=SUM(A1048570:A1048576)"),
+        (2, 1, "=A1048573*2"),
+        (3, 1, "=SUM(XFA1:XFD1)"),
+        (4, 1, "=XFC1+1"),
+        (5, 1, "=COUNTA(B:B)+COUNTA(6:6)"),
+        (6, 1, "=$A$1048575"),
+        (LAST_ROW - 6, 1, "1"),
+        (LAST_ROW - 5, 1, "=A1048570*3"),
+        (LAST_ROW - 4, 1, "4"),
+        (LAST_ROW - 3, 1, "8"),
+        (1, LAST_COLUMN - 3, "16"),
+        (1, LAST_COLUMN - 2, "=XFA1*3"),
+        (6, LAST_COLUMN - 2, "32"),
+    ];
+    for (row, column, input) in inputs {
+        model.set_user_input(0, row, column, input).unwrap();
+    }
+    model.resume_evaluation();
+    model.evaluate();
+    let mut done = 0;
+    for edit in [
+        Edit::InsertRows(LAST_ROW - 4, 1),
+        Edit::InsertRows(LAST_ROW - 5, 4),
+        Edit::InsertRows(LAST_ROW, 1),
+        Edit::DeleteRows(LAST_ROW, 1),
+        Edit::DeleteRows(LAST_ROW - 5, 2),
+        Edit::DeleteRows(LAST_ROW - 1, 2),
+        Edit::InsertRows(1, 2),
+        Edit::InsertColumns(LAST_COLUMN - 2, 1),
+        Edit::InsertColumns(LAST_COLUMN - 2, 3),
+        Edit::InsertColumns(LAST_COLUMN, 1),
+        Edit::DeleteColumns(LAST_COLUMN, 1),
+        Edit::DeleteColumns(LAST_COLUMN - 3, 2),
+    ] {
+        let before = cells(&model);
+        if edit.apply(&mut model).is_err() {
+            assert_eq!(cells(&model), before, "{edit:?}");
+            continue;
+        }
+        done += 1;
+        let after = cells(&model);
+        assert_eq!(after, cells(&fully_evaluated(&model)), "{edit:?}");
+        model.undo().unwrap();
+        assert_eq!(cells(&model), before, "undo {edit:?}");
+        model.redo().unwrap();
+        assert_eq!(cells(&model), after, "redo {edit:?}");
+    }
+    // The two inserts that would push a filled cell off are refused.
+    assert_eq!(done, 10);
+}

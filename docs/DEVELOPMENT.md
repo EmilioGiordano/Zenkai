@@ -259,6 +259,25 @@ the workbook was recalculated in full:
 .\target\release\zenkai-bench.exe scale-stage replace big.xlsx B City CityX --filter C P-00012
 ```
 
+Where the time and heap of inserting and deleting one row go on a large file: it opens the
+file, inserts a row at row 2 of the first sheet, undoes, redoes and undoes it, then deletes
+row 2 and undoes that. `--formulas` first fills the column after the last used one with
+`=D2*2`, `=D3*2`... down to the last row, at most 1,000,000 formulas. Each step prints its
+time, its heap growth and `warm_used_areas_ms`. Undo and redo print `edit_ms` and `recalc_ms`
+apart; the engine does not time the recalculation of the insert and the delete themselves, so
+those print `edit_and_recalc_ms`, and `insert_redo` is the insert with both parts told apart.
+The last line is the peak memory of the whole run. Every cell is compared with the opened file
+after each step, outside its time, and the stage fails if one differs; use a sheet without
+tables, whose calculated columns fill the inserted row:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage rows big.xlsx
+.\target\release\zenkai-bench.exe scale-stage rows big.xlsx --formulas
+```
+
+`scale-stage reads <file>` times 2,000,000 cells of the first sheet read at random, then as many
+in order, which is what the layout of the cells costs apart from any edit.
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:
