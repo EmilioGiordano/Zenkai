@@ -17,6 +17,7 @@ use zenkai_types::{
 
 use crate::error::EngineError;
 use crate::filter_criteria::{CriteriaRead, RowCriteria};
+use crate::row_split::over_listed_rows;
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::workbook::{Workbook, col_i32, row_i32};
 
@@ -359,17 +360,21 @@ impl Workbook {
             return Ok(Vec::new());
         }
         let model = self.model.get_model();
-        let mut tester = criteria.tester(model, &ws.sheet_data);
-        let mut failing = Vec::new();
-        for row in filter.data_rows() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(EngineError::Cancelled);
+        let rows: Vec<i32> = filter.data_rows().collect();
+        let shares = over_listed_rows(&rows, |rows| {
+            let mut tester = criteria.tester(model, &ws.sheet_data);
+            let mut failing = Vec::new();
+            for &row in rows {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(EngineError::Cancelled);
+                }
+                if !tester.passes(row) {
+                    failing.push(row);
+                }
             }
-            if !tester.passes(row) {
-                failing.push(row);
-            }
-        }
-        Ok(failing)
+            Ok(failing)
+        });
+        Ok(shares.into_iter().collect::<Result<Vec<_>, _>>()?.concat())
     }
 
     fn skipped_span(
