@@ -13,7 +13,9 @@ use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
 
-use crate::carried_moves::{DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken};
+use crate::carried_moves::{
+    DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
+};
 use crate::column_units;
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
@@ -579,7 +581,13 @@ impl Carried {
 
     // The elements a move drops are reported by the save that writes the sheet without
     // them, against what the file it copies from holds (`Held`).
-    pub(crate) fn lines_moved(&mut self, sheet_id: u32, op: LineOp, book: &Workbook) {
+    pub(crate) fn lines_moved(
+        &mut self,
+        sheet_id: u32,
+        op: LineOp,
+        book: &Workbook,
+        model_depth: usize,
+    ) {
         self.count_move(sheet_id);
         self.deleted_tables_undone.clear();
         // 1-based, the first row or column that moved.
@@ -694,6 +702,7 @@ impl Carried {
             })
             .collect();
         self.taken.push(MoveTaken {
+            from: model_depth,
             sheets: taken,
             tables: taken_tables,
             kinds,
@@ -816,6 +825,7 @@ impl Carried {
         self.taken.push_inverse(
             step,
             MoveTaken {
+                from: replayed.from,
                 sheets,
                 tables,
                 kinds: now,
@@ -864,6 +874,13 @@ impl Carried {
         self.taken.redo_emptied();
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
+    }
+
+    // The model dropped the steps before `bottom`, so no undo asks for what they took.
+    pub(crate) fn steps_dropped(&mut self, bottom: usize) {
+        self.taken.drop_before(bottom);
+        drop_before(&mut self.deleted, bottom, |sheet| sheet.from);
+        drop_before(&mut self.deleted_tables_done, bottom, |entry| entry.from);
     }
 
     // The step after `model_depth` deleted the sheet `id`.
@@ -1572,11 +1589,11 @@ mod tests {
         let mut carried = Carried::new(HashMap::from([(1, settings)]));
         let dropped =
             |carried: &Carried, through| carried.dropped_after(through).collect::<Vec<_>>();
-        carried.lines_moved(1, inserted(LineAxis::Row, 6), book);
+        carried.lines_moved(1, inserted(LineAxis::Row, 6), book, 0);
         assert!(dropped(&carried, 0).is_empty());
-        carried.lines_moved(1, inserted(LineAxis::Column, 1), book);
+        carried.lines_moved(1, inserted(LineAxis::Column, 1), book, 0);
         assert!(dropped(&carried, 0).is_empty());
-        carried.lines_moved(1, inserted(LineAxis::Row, 5), book);
+        carried.lines_moved(1, inserted(LineAxis::Row, 5), book, 0);
         assert_eq!(dropped(&carried, 0), [Unsupported::Outline]);
         assert!(dropped(&carried, carried.losses()).is_empty());
         assert!(carried.get(1).is_some_and(|s| s.rows.outline.is_empty()));
@@ -1587,8 +1604,8 @@ mod tests {
         let model = ironcalc::base::Model::new_empty("moves", "en", "UTC", "en").unwrap();
         let book = &model.workbook;
         let mut carried = Carried::default();
-        carried.lines_moved(1, inserted(LineAxis::Row, 3), book);
-        carried.lines_moved(1, inserted(LineAxis::Column, 2), book);
+        carried.lines_moved(1, inserted(LineAxis::Row, 3), book, 0);
+        carried.lines_moved(1, inserted(LineAxis::Column, 2), book, 0);
         assert_eq!((carried.moves(1), carried.moves(2)), (2, 0));
         carried.history_replayed([1, 2]);
         assert_eq!((carried.moves(1), carried.moves(2)), (3, 1));

@@ -84,6 +84,7 @@ mod text_write;
 mod theme_slots;
 mod trace;
 mod typed_entry;
+mod undo_limit;
 #[cfg(test)]
 mod used_end_property;
 mod watch;

@@ -11,6 +11,7 @@ use zenkai_types::{
 };
 
 use crate::error::EngineError;
+use crate::undo_limit::UNDO_HISTORY_BYTES;
 use crate::workbook::{col_i32, row_i32};
 
 // IronCalc computes a sheet's dimension by walking every cell, which on a large sheet
@@ -220,6 +221,7 @@ impl CachedModel {
         // No other model is kept in sync with this one, and the queue would hold every undo
         // step a second time for the life of the workbook.
         model.disable_send_queue();
+        model.limit_history(UNDO_HISTORY_BYTES);
         CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),

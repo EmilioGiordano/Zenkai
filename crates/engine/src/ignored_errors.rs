@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use zenkai_types::{CellPos, ColIdx, LineOp, Range, RowIdx, SheetId};
 
+use crate::carried_moves::drop_before;
 use crate::error::EngineError;
 use crate::model::HistoryStep;
 use crate::range_set::{MoveLeft, RangeSet, cut_out, reversed, shifted};
@@ -237,6 +238,21 @@ impl IgnoredNumbers {
         Some(op)
     }
 
+    pub fn can_undo(&self, model_depth: usize) -> bool {
+        self.undo
+            .last()
+            .is_some_and(|op| op.model_depth >= model_depth)
+    }
+
+    // A depth that moved without an undo or redo means the redo side is stale, as in `sync`.
+    pub fn can_redo(&self, model_depth: usize) -> bool {
+        self.model_depth == model_depth
+            && self
+                .redo
+                .last()
+                .is_some_and(|op| op.model_depth <= model_depth)
+    }
+
     // Whether the sheet holds an ignore that writing a cell could forget.
     pub fn holds_any(&self, id: u32) -> bool {
         self.sheets
@@ -354,6 +370,17 @@ impl IgnoredNumbers {
         }
         rewritten.dedup();
         rewritten
+    }
+
+    // Whether an ignore or a change belongs to a step below `bottom`, which the model dropped.
+    pub fn holds_steps_before(&self, bottom: usize) -> bool {
+        self.undo.first().is_some_and(|op| op.model_depth < bottom)
+            || self.done.first().is_some_and(|change| change.from < bottom)
+    }
+
+    pub fn drop_before(&mut self, bottom: usize) {
+        drop_before(&mut self.undo, bottom, |op| op.model_depth);
+        drop_before(&mut self.done, bottom, |change| change.from);
     }
 
     fn next_change(&mut self, step: HistoryStep, model_depth: usize) -> Option<Change> {

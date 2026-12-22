@@ -347,12 +347,76 @@ fn rests_without_changing(ops: &[Op]) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+// Steps one workbook dropped are the only difference its limit makes: the undos it still has
+// go through the states of one that keeps them all, and so do its redos, its rests and its
+// saves.
+fn a_limit_only_shortens_the_history(ops: &[Op], limit: usize) -> Result<(), TestCaseError> {
+    let dir = tempfile::tempdir().unwrap();
+    let (free_file, limited_file) = (
+        dir.path().join("steady.xlsx"),
+        dir.path().join("rested.xlsx"),
+    );
+    source_file(&free_file);
+    std::fs::copy(&free_file, &limited_file).unwrap();
+    let dump = dir.path().join("rested.zkh");
+    let mut free = open_xlsx(&free_file).unwrap().workbook;
+    let mut limited = open_xlsx(&limited_file).unwrap().workbook;
+    limited.limit_undo_history(limit);
+
+    let rest = |limited: &mut Workbook| {
+        hibernate_and_wake(limited, &dump);
+        limited.limit_undo_history(limit);
+    };
+    for op in ops {
+        if matches!(op, Op::Hibernate) {
+            rest(&mut limited);
+        }
+        if matches!(op, Op::Undo) && !limited.can_undo() {
+            let before = snapshot(&limited);
+            prop_assert!(limited.undo().is_ok());
+            prop_assert_eq!(snapshot(&limited), before);
+            continue;
+        }
+        let first = apply(&mut free, op);
+        let second = apply(&mut limited, op);
+        prop_assert_eq!(describe(&first), describe(&second));
+        prop_assert_eq!(snapshot(&free), snapshot(&limited), "after {:?}", op);
+        prop_assert_eq!(free.undo_depth(), limited.undo_depth());
+        prop_assert_eq!(free.can_redo(), limited.can_redo());
+    }
+
+    while limited.can_undo() {
+        prop_assert_eq!(describe(&free.undo()), describe(&limited.undo()));
+        prop_assert_eq!(snapshot(&free), snapshot(&limited));
+    }
+    rest(&mut limited);
+    let (a, b) = save_both(&free, &limited, dir.path(), SaveTarget::Copy);
+    prop_assert_eq!(parts(&a), parts(&b));
+    while limited.can_redo() {
+        prop_assert_eq!(describe(&free.redo()), describe(&limited.redo()));
+        prop_assert_eq!(snapshot(&free), snapshot(&limited));
+    }
+    prop_assert!(!free.can_redo());
+    let (a, b) = save_both(&free, &limited, dir.path(), SaveTarget::Document);
+    prop_assert_eq!(parts(&a), parts(&b));
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
 
     #[test]
     fn a_hibernated_workbook_is_the_workbook_it_was(ops in prop::collection::vec(op(), 1..24)) {
         rests_without_changing(&ops)?;
+    }
+
+    // From only the newest step to more than most runs make.
+    #[test]
+    fn a_history_with_a_limit_goes_through_the_same_states(
+        ops in prop::collection::vec(op(), 1..24),
+        limit in prop_oneof![Just(1usize), 500usize..20_000],
+    ) {
+        a_limit_only_shortens_the_history(&ops, limit)?;
     }
 }
 

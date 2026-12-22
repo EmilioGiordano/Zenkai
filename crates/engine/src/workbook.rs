@@ -892,6 +892,7 @@ impl Workbook {
         for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
             self.write_ignored_xml(id);
         }
+        self.forget_dropped_steps();
     }
 
     // Ignores are forgotten before their cells are written, so every command that forgets
@@ -1886,8 +1887,14 @@ impl Workbook {
 
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
+            // Outside an edit group the move is already the last step of the model.
+            let group_open = self.model.is_edit_group_open();
+            let depth = self
+                .model
+                .undo_depth()
+                .saturating_sub(usize::from(!group_open));
             self.carried
-                .lines_moved(id, op, &self.model.get_model().workbook);
+                .lines_moved(id, op, &self.model.get_model().workbook, depth);
             self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
