@@ -73,6 +73,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
 - A formula that reads a spilled range through another formula shows the new values at once when the spill appears or grows, instead of the old ones until the next full recalculation.
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- When a name that pointed at one cell is changed to a range, the formulas already using it take the cell of their own row or column, or give `#VALUE!` outside of them, as in Excel. The value stays the same when the file is opened again.
+  ([#730](https://github.com/EmilioGiordano/Zenkai/issues/730))
 
 ### Window and appearance
 
