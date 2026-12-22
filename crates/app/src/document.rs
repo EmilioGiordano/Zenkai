@@ -12,7 +12,8 @@ use zenkai_engine::{
 };
 use zenkai_grid::{GridCell, ViewState};
 use zenkai_types::{
-    CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, WorkbookId,
+    CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, SheetZoom,
+    WorkbookId,
 };
 
 use crate::agent_review::Review;
@@ -22,6 +23,7 @@ use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
+use crate::sheet_zooms::SheetZooms;
 use crate::spaces::SpaceId;
 use crate::stale_view::{StaleRequest, StaleSlot};
 
@@ -68,6 +70,7 @@ pub struct Document {
     pub dirty: bool,
     pub sheet: SheetId,
     pub sheets: Vec<SheetInfo>,
+    zooms: SheetZooms,
     // What the last Unhide commands did, so undoing one goes back to the sheet it left.
     unhidden: Vec<UnhideOrigin>,
     // The tabs the strip draws and their ids, rebuilt only when the sheets change.
@@ -196,6 +199,7 @@ impl Document {
         workbook.set_number_separators(Separators::of(language));
         workbook.set_display_language(language);
         let sheets = workbook.sheets();
+        let zooms = SheetZooms::read(&workbook);
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
         let strip_ids = strip.iter().map(|tab| tab.id).collect();
@@ -220,6 +224,7 @@ impl Document {
             dirty: false,
             sheet,
             sheets,
+            zooms,
             unhidden: Vec::new(),
             strip,
             strip_ids,
@@ -441,6 +446,7 @@ impl Document {
         }
         let shared = self.begin_read()?;
         self.select_in_engine();
+        self.settle_zooms();
         self.file_job = job;
         if job == FileJob::Autosaving {
             self.autosave_cancel = Arc::new(AtomicBool::new(false));
@@ -657,14 +663,19 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some((sheets, last_change)) = self
-            .workbook()
-            .map(|workbook| (workbook.sheets(), workbook.last_sheet_change()))
-        else {
+        let Some((sheets, last_change, zooms)) = self.workbook().map(|workbook| {
+            (
+                workbook.sheets(),
+                workbook.last_sheet_change(),
+                self.zooms.reread(&workbook),
+            )
+        }) else {
             self.sheets_stale = true;
             return;
         };
         self.sheets_stale = false;
+        self.zooms = zooms;
+        self.settle_zooms();
         let last = u32::try_from(sheets.len().saturating_sub(1)).unwrap_or(0);
         let before = self.sheet;
         self.sheet = sheet_tabs::settled_active(
@@ -696,6 +707,35 @@ impl Document {
     pub fn select_in_engine(&self) {
         if let Some(mut workbook) = self.workbook_mut() {
             workbook.select_sheet(self.sheet);
+        }
+    }
+
+    // The zoom of the sheet on screen.
+    pub fn zoom(&self) -> SheetZoom {
+        self.zooms.of(self.sheet)
+    }
+
+    pub fn zooms(&self) -> &SheetZooms {
+        &self.zooms
+    }
+
+    // A zoom alone does not mark the document as modified, so closing never asks because of it;
+    // the next save for any other reason writes it. Setting `dirty` here would change that.
+    pub fn set_zoom(&mut self, zoom: SheetZoom) {
+        self.zooms.set(self.sheet, zoom);
+        self.settle_zooms();
+    }
+
+    fn settle_zooms(&mut self) {
+        if !self.zooms.has_waiting() {
+            return;
+        }
+        let written = self
+            .workbook_mut()
+            .map(|mut workbook| self.zooms.write_to(&mut workbook))
+            .is_some();
+        if written {
+            self.zooms.written();
         }
     }
 

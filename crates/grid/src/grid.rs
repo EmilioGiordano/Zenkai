@@ -8,7 +8,7 @@ use gpui_kit::assets::{IconName, IconNamed};
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_types::{CellPos, CellStyle, ColIdx, LineAxis, Range, RowIdx, ValueKind};
+use zenkai_types::{CellPos, CellStyle, ColIdx, LineAxis, Range, RowIdx, SheetZoom, ValueKind};
 
 use crate::actions::*;
 use crate::autocomplete;
@@ -93,8 +93,14 @@ fn pane_extent(bounds: (f32, f32), zoom: f32, headers: Headers, frozen: (f32, f3
     (width, height)
 }
 
+// A file may hold 10 %, but its cells would be some 25 times those of 50 %, all read on the UI
+// thread. The sheet is drawn at this floor and its file keeps the zoom it has.
 const MIN_ZOOM: f32 = 0.5;
-const MAX_ZOOM: f32 = 3.0;
+const MAX_ZOOM: f32 = 4.0;
+
+fn drawn_zoom(zoom: SheetZoom) -> f32 {
+    zoom.factor().clamp(MIN_ZOOM, MAX_ZOOM)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GridCell {
@@ -181,6 +187,7 @@ pub struct ViewState {
 pub enum GridEvent {
     SelectionChanged,
     ViewportChanged,
+    ZoomChanged,
     EditRequested(CellPos),
     EditChanged,
     Commit {
@@ -354,6 +361,7 @@ pub struct SheetView {
     pub hidden: Hidden,
     pub merges: Vec<Range>,
     pub filter: Option<Arc<FilterBar>>,
+    pub zoom: SheetZoom,
 }
 
 impl EventEmitter<GridEvent> for Grid {}
@@ -535,6 +543,7 @@ impl Grid {
         self.hidden = view.hidden;
         self.merges = Rc::new(view.merges);
         self.used_end = view.used_end;
+        self.zoom = drawn_zoom(view.zoom);
         if self
             .filter_open
             .is_some_and(|col| !view.filter.as_ref().is_some_and(|bar| bar.has_button(col)))
@@ -738,9 +747,13 @@ impl Grid {
     }
 
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        self.recompute_viewport(cx);
-        cx.notify();
+        let zoom = drawn_zoom(SheetZoom::from_factor(zoom));
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.viewport_changed(cx);
+        cx.emit(GridEvent::ZoomChanged);
     }
 
     pub fn show_range(&mut self, range: Range, cx: &mut Context<Self>) {
@@ -2774,6 +2787,8 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
 
 #[cfg(test)]
 mod scroll_tests;
+#[cfg(test)]
+mod zoom_tests;
 
 #[cfg(test)]
 mod header_tests;
