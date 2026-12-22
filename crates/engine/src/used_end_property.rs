@@ -8,6 +8,7 @@ use std::io::{Cursor, Read, Write};
 use proptest::prelude::*;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
+use crate::fill::FillMode;
 use crate::workbook::{Engine, Workbook, select};
 
 const ROWS: i64 = 8;
@@ -27,6 +28,8 @@ enum Op {
     InsertRow(u32, i64),
     DeleteRow(u32, i64),
     HideRow(u32, i64),
+    Fill(u32, i64, i64, i64, i64, bool),
+    Extend(u32, i64, i64, i64),
     DeleteSheet(u32),
     MoveSheet(u32, u32),
     Undo,
@@ -76,6 +79,10 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (sheet.clone(), row.clone()).prop_map(|(s, r)| Op::InsertRow(s, r)),
         1 => (sheet.clone(), row.clone()).prop_map(|(s, r)| Op::DeleteRow(s, r)),
         1 => (sheet.clone(), row).prop_map(|(s, r)| Op::HideRow(s, r)),
+        2 => (sheet.clone(), 0..ROWS + 3, 0..COLS + 2, 0..ROWS + 3, 0..COLS + 2, any::<bool>())
+            .prop_map(|(s, a, b, c, d, down)| Op::Fill(s, a, b, c, d, down)),
+        1 => (sheet.clone(), 0..ROWS, 0..COLS, 1..5i64)
+            .prop_map(|(s, r, c, more)| Op::Extend(s, r, c, more)),
         1 => sheet.clone().prop_map(Op::DeleteSheet),
         1 => (sheet.clone(), sheet).prop_map(|(s, to)| Op::MoveSheet(s, to)),
         3 => Just(Op::Undo),
@@ -178,6 +185,13 @@ fn apply(book: &mut Workbook, op: &Op) {
         Op::InsertRow(s, r) => book.insert_rows(SheetId(*s), RowIdx::clamped(*r), 1),
         Op::DeleteRow(s, r) => book.delete_rows(SheetId(*s), RowIdx::clamped(*r), 1),
         Op::HideRow(s, r) => book.set_rows_hidden(SheetId(*s), span(*r, 0, *r, 0), true),
+        Op::Fill(s, a, b, c, d, down) => book.fill(SheetId(*s), span(*a, *b, *c, *d), *down),
+        Op::Extend(s, r, c, more) => book.extend(
+            SheetId(*s),
+            span(*r, *c, *r, *c),
+            span(*r, *c, *r + *more, *c),
+            FillMode::Auto,
+        ),
         Op::DeleteSheet(s) => book.delete_sheet(SheetId(*s)),
         Op::MoveSheet(s, to) => book.move_sheet(SheetId(*s), *to),
         Op::Undo => book.undo(),
