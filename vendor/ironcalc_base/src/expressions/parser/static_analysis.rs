@@ -80,9 +80,10 @@ enum Context {
     Vector,
     /// An array argument, see [`is_array_argument`]: everything is read whole.
     Array,
-    /// A part of an array argument that is computed on: SUM and the functions like it take a
-    /// reference again there, though `SUMPRODUCT(MAX((A1:A3=1)*B1:B3))` reads everything whole.
-    ArrayOperand,
+    /// A reference argument inside an array argument: what an operator computes on is read whole,
+    /// `SUMPRODUCT(MAX((A1:A3=1)*B1:B3))`, but a function takes one cell,
+    /// `SUMPRODUCT(MAX(ABS(@A1:A3)))`.
+    ArrayReference,
 }
 
 impl Context {
@@ -94,21 +95,22 @@ impl Context {
         }
     }
 
-    fn of_argument(self, kind: &Function, index: usize, signature: Option<&Signature>) -> Self {
-        match (self, signature) {
+    fn of_argument(self, kind: &Function, index: usize, signatures: &[Signature]) -> Self {
+        match (self, signatures.get(index)) {
             _ if is_array_argument(kind, index) => Context::Array,
-            // Deliberate Excel quirk: these take one cell of a range even inside SUMPRODUCT, except
-            // for the value IF and CHOOSE pick, which is a reference there.
-            _ if matches!(kind, Function::Iferror | Function::Ifna) => Context::Value,
-            _ if matches!(kind, Function::If | Function::Choose) => match self {
-                _ if index == 0 => Context::Value,
-                Context::Array | Context::ArrayOperand => Context::Reference,
+            // Deliberate Excel quirk: these take one cell of a range to decide even inside
+            // SUMPRODUCT, and what they give is a reference there.
+            _ if gives_an_argument(kind) => match self {
+                _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
+                Context::Array => Context::ArrayReference,
                 context => context,
             },
-            (Context::Array, Some(Signature::Scalar)) => Context::ArrayOperand,
+            // Another one, `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`, though MATCH takes every value there.
+            _ if matches!(kind, Function::Vlookup | Function::Hlookup) && index == 0 => {
+                Context::Value
+            }
+            (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
-            (Context::ArrayOperand, _) if is_reference_argument(kind, index) => Context::Reference,
-            (Context::ArrayOperand, _) => Context::ArrayOperand,
             (_, Some(Signature::Scalar)) => Context::Value,
             _ if is_reference_argument(kind, index) => Context::Reference,
             _ => Context::Vector,
@@ -118,7 +120,7 @@ impl Context {
     fn of_operand(self) -> Self {
         match self {
             Context::Reference => Context::Value,
-            Context::Array => Context::ArrayOperand,
+            Context::ArrayReference => Context::Array,
             context => context,
         }
     }
@@ -126,7 +128,7 @@ impl Context {
     // Under an `@` that is written out, which already gives one value.
     fn of_kept_intersection(self) -> Self {
         match self {
-            Context::Array | Context::ArrayOperand => self,
+            Context::Array | Context::ArrayReference => self,
             _ => Context::Vector,
         }
     }
@@ -244,7 +246,7 @@ fn intersect(node: &mut Node, context: Context) -> bool {
             let signature = get_function_args_signature(kind, arg_count);
             let mut changed = false;
             for index in 0..arg_count {
-                let argument = context.of_argument(kind, index, signature.get(index));
+                let argument = context.of_argument(kind, index, &signature);
                 changed |= intersect(&mut args[index], argument);
             }
             // There are some function that will never add an automatic II:
@@ -354,7 +356,7 @@ fn remove_redundant(node: &mut Node, context: Context) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                let argument = context.of_argument(kind, index, signature.get(index));
+                let argument = context.of_argument(kind, index, &signature);
                 remove_redundant(&mut args[index], argument);
             }
         }
@@ -666,7 +668,12 @@ fn spans_of(node: &Node) -> Option<(Span, Span)> {
             [condition, value, other]
                 if run_static_analysis_on_node(condition) == StaticResult::Scalar =>
             {
-                range_spans(value).filter(|spans| range_spans(other).as_ref() == Some(spans))
+                match (range_spans(value), range_spans(other)) {
+                    (Some(spans), Some(others)) => (spans == others).then_some(spans),
+                    (Some(spans), None) if is_one_cell_or_constant(other) => Some(spans),
+                    (None, Some(spans)) if is_one_cell_or_constant(value) => Some(spans),
+                    _ => None,
+                }
             }
             _ => None,
         },
@@ -686,7 +693,7 @@ fn is_position(node: &Node) -> bool {
 
 /// INDEX gives the value of one cell unless an index picks a whole row or column of more than
 /// one cell. With only one index, a reference or array of one row takes it as the column. An IF
-/// between two ranges of one shape has that shape.
+/// between two ranges of one shape, or a range and a single value, has that shape.
 /// Anything whose shape the parser cannot know is Unknown.
 fn static_analysis_index(args: &[Node]) -> StaticResult {
     let Some((rows, columns)) = args.first().and_then(spans_of) else {
@@ -822,20 +829,6 @@ fn args_signature_sumif(arg_count: usize) -> Vec<Signature> {
         vec![Signature::Vector, Signature::Scalar]
     } else if arg_count == 3 {
         vec![Signature::Vector, Signature::Scalar, Signature::Vector]
-    } else {
-        vec![Signature::Error; arg_count]
-    }
-}
-
-/// SUMIF signature with the criteria argument as a `Vector` instead of a
-/// `Scalar`. This stops a range/array criteria from being collapsed by implicit
-/// intersection, so SUMIF can spill one sum per criterion. (COUNTIF/AVERAGEIF
-/// keep the classic [`args_signature_sumif`], intersecting range criteria.)
-fn args_signature_sumif_spill(arg_count: usize) -> Vec<Signature> {
-    if arg_count == 2 {
-        vec![Signature::Vector, Signature::Vector]
-    } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Vector]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1262,11 +1255,39 @@ fn is_array_argument(kind: &Function, index: usize) -> bool {
         | Function::CovarianceP
         | Function::ChisqTest
         | Function::FTest
-        | Function::ModeSingl => true,
-        Function::Index | Function::Irr | Function::Mirr | Function::Frequency => index == 0,
+        | Function::ModeSingl
+        | Function::ModeMult
+        | Function::CovarianceS
+        | Function::Frequency => true,
+        Function::Index | Function::Irr | Function::Mirr => index == 0,
         Function::Lookup | Function::Forecast | Function::ForecastLinear => index > 0,
-        Function::Prob | Function::TTestCompat | Function::TTest => index < 2,
+        Function::Prob | Function::TTestCompat | Function::TTest | Function::Filter => index < 2,
+        Function::Xlookup => index == 1 || index == 2,
+        Function::Xmatch => index == 1,
+        Function::Sort | Function::Unique => index == 0,
         _ => false,
+    }
+}
+
+fn gives_an_argument(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::If
+            | Function::Choose
+            | Function::Iferror
+            | Function::Ifna
+            | Function::Ifs
+            | Function::Switch
+    )
+}
+
+// Whether a function that gives one of its arguments reads this one to choose.
+fn is_deciding_argument(kind: &Function, index: usize, arg_count: usize) -> bool {
+    match kind {
+        Function::Ifs => index.is_multiple_of(2),
+        // A last argument without a pair is what SWITCH gives when nothing matches.
+        Function::Switch => index == 0 || (!index.is_multiple_of(2) && index + 1 < arg_count),
+        _ => index == 0,
     }
 }
 
@@ -1293,6 +1314,7 @@ fn is_reference_argument(kind: &Function, index: usize) -> bool {
         | Function::Median
         | Function::Kurt
         | Function::Skew
+        | Function::SkewP
         | Function::Stdev
         | Function::Stdeva
         | Function::Stdevpa
@@ -1305,8 +1327,10 @@ fn is_reference_argument(kind: &Function, index: usize) -> bool {
         | Function::VarS
         | Function::VarCompat
         | Function::VarPCompat
+        | Function::Concat
         | Function::And
-        | Function::Or => true,
+        | Function::Or
+        | Function::Xor => true,
         Function::Large
         | Function::Small
         | Function::Trimmean
@@ -1321,6 +1345,7 @@ fn is_reference_argument(kind: &Function, index: usize) -> bool {
         | Function::QuartileInc => index == 0,
         Function::Match => index == 1,
         Function::Npv => index > 0,
+        Function::Textjoin => index > 1,
         _ => false,
     }
 }
@@ -1374,7 +1399,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Sqrt => args_signature_scalars(arg_count, 1, 0),
         Function::Sqrtpi => args_signature_scalars(arg_count, 1, 0),
         Function::Sum => vec![Signature::Vector; arg_count],
-        Function::Sumif => args_signature_sumif_spill(arg_count),
+        Function::Sumif => args_signature_sumif(arg_count),
         Function::Sumifs => vec![Signature::Vector; arg_count],
         Function::Tan => args_signature_scalars(arg_count, 1, 0),
         Function::Tanh => args_signature_scalars(arg_count, 1, 0),
@@ -1394,7 +1419,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
         Function::Na => args_signature_no_args(arg_count),
         Function::Sheet => args_signature_row(arg_count),
-        Function::Type => args_signature_one_vector(arg_count),
+        Function::Type => args_signature_scalars(arg_count, 1, 0),
         Function::Address => args_signature_address(arg_count),
         Function::Areas => args_signature_one_vector(arg_count),
         Function::Choosecols => args_signature_choosecols(arg_count),
@@ -1496,8 +1521,8 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Days360 => args_signature_scalars(arg_count, 2, 1),
         Function::Weekday => args_signature_scalars(arg_count, 1, 1),
         Function::Weeknum => args_signature_scalars(arg_count, 1, 1),
-        Function::Workday => args_signature_scalars(arg_count, 2, 1),
-        Function::WorkdayIntl => args_signature_scalars(arg_count, 2, 2),
+        Function::Workday => args_signature_networkdays(arg_count),
+        Function::WorkdayIntl => args_signature_networkdays_intl(arg_count),
         Function::Yearfrac => args_signature_scalars(arg_count, 2, 1),
         Function::Isoweeknum => args_signature_scalars(arg_count, 1, 0),
         Function::Accrint => args_signature_scalars(arg_count, 6, 2),

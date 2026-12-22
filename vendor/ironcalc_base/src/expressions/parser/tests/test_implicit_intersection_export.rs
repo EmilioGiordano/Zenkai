@@ -155,7 +155,8 @@ fn same_range_depends_on_context() {
 fn sumif_unique() {
     let test_str = r#"LARGE(SUMIF(E2:E7,UNIQUE(FILTER(E2:E7,E2:E7<>""))),B27)"#;
     let test_excel = r#"LARGE(SUMIF(E2:E7,_xlfn.UNIQUE(_xlfn._xlws.FILTER(E2:E7,E2:E7<>""))),B27)"#;
-    check(&[(test_excel, test_str, test_excel)]);
+    let shown = test_str.replace("UNIQUE", "@UNIQUE");
+    check(&[(test_excel, &shown, test_excel)]);
 }
 
 // Nested redundant operators must collapse completely. After dropping the outer
@@ -346,7 +347,7 @@ fn functions_with_too_many_arguments_are_left_as_they_are() {
         "FTEST(A1:A3,B1:B3,C1:C3)",
         "CORREL(A1:A3,B1:B3,C1:C3)",
         "RANK(A1,B1:B3,1,C1:C3)",
-        "FREQUENCY(A1:A3,B1:B3,C1:C3)",
+        "SUM(FREQUENCY(A1:A3,B1:B3,C1:C3))",
         "LARGE(A1:A3,1,C1:C3)",
     ] {
         check(&[(formula, formula, formula)]);
@@ -363,11 +364,23 @@ fn check_shown_by_excel(cases: &[(&str, &str)]) {
         "CHISQ.TEST(",
         "MODE.SNGL(",
         "IFNA(",
+        "XOR(",
+        "SKEW.P(",
+        "CONCAT(",
+        "TEXTJOIN(",
+        "COVARIANCE.S(",
+        "MODE.MULT(",
+        "IFS(",
+        "SWITCH(",
+        "XLOOKUP(",
     ];
     for (plain, shown) in cases {
-        let in_file = new_names.iter().fold(plain.to_string(), |text, name| {
-            text.replace(name, &format!("_xlfn.{name}"))
-        });
+        let in_file = new_names
+            .iter()
+            .fold(plain.to_string(), |text, name| {
+                text.replace(name, &format!("_xlfn.{name}"))
+            })
+            .replace("FILTER(", "_xlfn._xlws.FILTER(");
         check(&[(&in_file, shown, &in_file)]);
     }
 }
@@ -517,6 +530,187 @@ fn a_position_in_the_range_if_picks_gives_one_value() {
             "INDEX(IF($A$1=1,A1:A3,B1:B3),0)",
         ),
     ]);
+}
+
+#[test]
+fn a_function_takes_one_cell_in_a_reference_argument_inside_an_array_argument() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(MIN(ABS(A1:A3)))",
+            "SUMPRODUCT(MIN(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(AVERAGE(ABS(A1:A3)))",
+            "SUMPRODUCT(AVERAGE(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(SUM(ABS(A1:A3)))",
+            "SUMPRODUCT(SUM(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(COUNT(ABS(A1:A3)))",
+            "SUMPRODUCT(COUNT(ABS(@A1:A3)))",
+        ),
+        (
+            "SUMPRODUCT(MAX((A1:A3>0)*B1:B3))",
+            "SUMPRODUCT(MAX((A1:A3>0)*B1:B3))",
+        ),
+        (
+            "SUMPRODUCT(LARGE((A1:A3>0)*B1:B3,1))",
+            "SUMPRODUCT(LARGE((A1:A3>0)*B1:B3,1))",
+        ),
+        ("SUMPRODUCT(1*AND(A1:A3>0))", "SUMPRODUCT(1*AND(A1:A3>0))"),
+        (
+            "SUMPRODUCT(1*ISNUMBER(MATCH(A1:A3,C1:C3,0)))",
+            "SUMPRODUCT(1*ISNUMBER(MATCH(A1:A3,C1:C3,0)))",
+        ),
+        (
+            "SUMPRODUCT(ROUND(A1:A3/2,0))",
+            "SUMPRODUCT(ROUND(A1:A3/2,0))",
+        ),
+        (
+            "SUMPRODUCT(TEXT(A1:A3,\"0\")*1)",
+            "SUMPRODUCT(TEXT(A1:A3,\"0\")*1)",
+        ),
+        (
+            "SUMPRODUCT(MONTH(B1:B3+46000))",
+            "SUMPRODUCT(MONTH(B1:B3+46000))",
+        ),
+        (
+            "MATCH(1,INDEX((A1:A3>0)*1,0),0)",
+            "MATCH(1,INDEX((A1:A3>0)*1,0),0)",
+        ),
+        ("LOOKUP(2,1/(A1:A3>0),B1:B3)", "LOOKUP(2,1/(A1:A3>0),B1:B3)"),
+    ]);
+}
+
+#[test]
+fn a_computed_argument_of_the_functions_like_sum_takes_one_cell() {
+    check_shown_by_excel(&[
+        ("AND(ABS(A1:A3)>0)", "AND(ABS(@A1:A3)>0)"),
+        ("OR(A1:A3>1)", "OR(@A1:A3>1)"),
+        ("XOR(A1:A3>0)", "XOR(@A1:A3>0)"),
+        ("COUNT(ABS(A1:A3))", "COUNT(ABS(@A1:A3))"),
+        ("SMALL(ABS(A1:A3),1)", "SMALL(ABS(@A1:A3),1)"),
+        ("PERCENTILE(ABS(A1:A3),0.5)", "PERCENTILE(ABS(@A1:A3),0.5)"),
+        ("MEDIAN(ABS(A1:A3))", "MEDIAN(ABS(@A1:A3))"),
+        ("STDEV(ABS(A1:A3))", "STDEV(ABS(@A1:A3))"),
+        ("PRODUCT(ABS(A1:A3))", "PRODUCT(ABS(@A1:A3))"),
+        ("SKEW(ABS(A1:A3))", "SKEW(ABS(@A1:A3))"),
+        ("SKEW.P(ABS(A1:A3))", "SKEW.P(ABS(@A1:A3))"),
+        ("CONCAT(ABS(A1:A3))", "CONCAT(ABS(@A1:A3))"),
+        (
+            "TEXTJOIN(\",\",TRUE,ABS(A1:A3))",
+            "TEXTJOIN(\",\",TRUE,ABS(@A1:A3))",
+        ),
+        ("NPV(0.1,ABS(A1:A3))", "NPV(0.1,ABS(@A1:A3))"),
+    ]);
+}
+
+#[test]
+fn frequency_and_the_newer_statistical_names_take_whole_arrays() {
+    check_shown_by_excel(&[
+        (
+            "COVARIANCE.S(ABS(A1:A3),C1:C3)",
+            "COVARIANCE.S(ABS(A1:A3),C1:C3)",
+        ),
+        (
+            "COVARIANCE.P(ABS(A1:A3),C1:C3)",
+            "COVARIANCE.P(ABS(A1:A3),C1:C3)",
+        ),
+        ("SUM(MODE.MULT(ABS(C1:C3)))", "SUM(MODE.MULT(ABS(C1:C3)))"),
+        (
+            "SUM(FREQUENCY(A1:A3,ABS(C1:C3)))",
+            "SUM(FREQUENCY(A1:A3,ABS(C1:C3)))",
+        ),
+    ]);
+}
+
+#[test]
+fn iferror_and_ifna_give_a_whole_range_instead_of_an_error() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(IFERROR(A1:A3,B1:B3))",
+            "SUMPRODUCT(IFERROR(@A1:A3,B1:B3))",
+        ),
+        (
+            "SUMPRODUCT(IFERROR(1/0,ABS(A1:A3)))",
+            "SUMPRODUCT(IFERROR(1/0,ABS(@A1:A3)))",
+        ),
+    ]);
+}
+
+#[test]
+fn ifs_and_switch_take_one_cell_to_decide_and_give_a_whole_range() {
+    check_shown_by_excel(&[
+        (
+            "SUMPRODUCT(IFS(A1:A3>0,B1:B3,TRUE,0))",
+            "SUMPRODUCT(IFS(@A1:A3>0,B1:B3,TRUE,0))",
+        ),
+        ("SUM(IFS($A$1=-1,B1:B3))", "SUM(IFS($A$1=-1,B1:B3))"),
+        (
+            "SUMPRODUCT(SWITCH(C1:C3,1,B1:B3,0))",
+            "SUMPRODUCT(SWITCH(@C1:C3,1,B1:B3,0))",
+        ),
+        ("SUM(SWITCH(1,1,B1:B3))", "SUM(SWITCH(1,1,B1:B3))"),
+        ("SUM(IF(A1:A3>0,B1:B3))", "SUM(IF(@A1:A3>0,B1:B3))"),
+        ("SUM(IF(A1:A3>0,B1:B3,0))", "SUM(IF(@A1:A3>0,B1:B3,0))"),
+    ]);
+}
+
+#[test]
+fn a_table_lookup_looks_for_one_value_inside_an_array_argument() {
+    check_shown_by_excel(&[(
+        "SUMPRODUCT(VLOOKUP(A1:A3,A1:B3,2,FALSE))",
+        "SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))",
+    )]);
+}
+
+#[test]
+fn the_holidays_of_workday_and_networkdays_are_whole() {
+    check_shown_by_excel(&[
+        ("WORKDAY(46000,5,C1:C3)", "WORKDAY(46000,5,C1:C3)"),
+        (
+            "NETWORKDAYS(46000,46010,C1:C3)",
+            "NETWORKDAYS(46000,46010,C1:C3)",
+        ),
+    ]);
+}
+
+#[test]
+fn type_takes_one_cell() {
+    check_shown_by_excel(&[("TYPE(A1:A3)", "TYPE(@A1:A3)")]);
+}
+
+#[test]
+fn a_criterion_takes_one_cell() {
+    check_shown_by_excel(&[
+        ("COUNTIF(A1:A3,A1:A3)", "COUNTIF(A1:A3,@A1:A3)"),
+        ("SUM(COUNTIF(A1:A3,A1:A3))", "SUM(COUNTIF(A1:A3,@A1:A3))"),
+        (
+            "SUM(SUMIF(A1:A3,A1:A3,B1:B3))",
+            "SUM(SUMIF(A1:A3,@A1:A3,B1:B3))",
+        ),
+    ]);
+}
+
+#[test]
+fn the_arrays_of_xlookup_and_filter_are_whole() {
+    check_shown_by_excel(&[
+        (
+            "XLOOKUP(2,ABS(A1:A3),B1:B3)",
+            "@XLOOKUP(2,ABS(A1:A3),B1:B3)",
+        ),
+        ("FILTER(B1:B3,A1:A3>0)", "@FILTER(B1:B3,A1:A3>0)"),
+    ]);
+}
+
+#[test]
+fn a_position_in_the_range_if_picks_over_a_constant_gives_one_value() {
+    check_shown_by_excel(&[(
+        "INDEX(IF(A1:A3>0,B1:B3,0),2)",
+        "INDEX(IF(@A1:A3>0,B1:B3,0),2)",
+    )]);
 }
 
 #[test]
