@@ -4322,7 +4322,8 @@ impl<'a> Model<'a> {
         new_scope: Option<u32>,
         new_formula: &str,
     ) -> Result<(), String> {
-        if !is_valid_identifier(new_name) {
+        // A file can hold names this check refuses, and they have to follow their cells.
+        if new_name != name && !is_valid_identifier(new_name) {
             return Err("Name: Invalid defined name".to_string());
         };
         let name_upper = name.to_uppercase();
