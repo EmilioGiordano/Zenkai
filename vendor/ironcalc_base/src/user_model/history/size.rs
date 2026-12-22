@@ -127,12 +127,12 @@ impl HeapBytes for CellStore {
 impl HeapBytes for Cell {
     fn heap_bytes(&self) -> usize {
         match self {
-            Cell::EmptyCell { .. }
-            | Cell::BooleanCell { .. }
-            | Cell::NumberCell { .. }
-            | Cell::ErrorCell { .. }
-            | Cell::SharedString { .. } => 0,
-            Cell::CellFormula { v, .. } => v.heap_bytes(),
+            Cell::EmptyCell { s: _ }
+            | Cell::BooleanCell { v: _, s: _ }
+            | Cell::NumberCell { v: _, s: _ }
+            | Cell::ErrorCell { ei: _, s: _ }
+            | Cell::SharedString { si: _, s: _ } => 0,
+            Cell::CellFormula { f: _, s: _, v } => v.heap_bytes(),
             Cell::ArrayFormula(array) => array.heap_bytes(),
             Cell::SpillCell(spill) => spill.heap_bytes(),
         }
@@ -467,36 +467,96 @@ impl HeapBytes for CfRule {
         match self {
             CfRule::ColorScale { thresholds } => thresholds.heap_bytes(),
             CfRule::CellIs {
-                formula, formula2, ..
+                operator: _,
+                formula,
+                formula2,
+                dxf_id: _,
+                stop_if_true: _,
             } => formula.heap_bytes() + formula2.heap_bytes(),
-            CfRule::Formula { formula, .. } => formula.heap_bytes(),
-            CfRule::Text { value, .. } => value.heap_bytes(),
-            CfRule::TimePeriod { date1, date2, .. } => date1.heap_bytes() + date2.heap_bytes(),
-            CfRule::DuplicateValues { .. }
-            | CfRule::UniqueValues { .. }
-            | CfRule::Blanks { .. }
-            | CfRule::NotBlanks { .. }
-            | CfRule::Errors { .. }
-            | CfRule::NoErrors { .. }
-            | CfRule::AboveAverage { .. }
-            | CfRule::BelowAverage { .. }
-            | CfRule::Top10 { .. }
-            | CfRule::Bottom10 { .. } => 0,
+            CfRule::Formula {
+                formula,
+                dxf_id: _,
+                stop_if_true: _,
+            } => formula.heap_bytes(),
+            CfRule::Text {
+                operator: _,
+                value,
+                dxf_id: _,
+                stop_if_true: _,
+            } => value.heap_bytes(),
+            CfRule::TimePeriod {
+                time_period: _,
+                date1,
+                date2,
+                dxf_id: _,
+                stop_if_true: _,
+            } => date1.heap_bytes() + date2.heap_bytes(),
+            CfRule::DuplicateValues {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::UniqueValues {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::Blanks {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::NotBlanks {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::Errors {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::NoErrors {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::AboveAverage {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::BelowAverage {
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::Top10 {
+                rank: _,
+                percent: _,
+                dxf_id: _,
+                stop_if_true: _,
+            }
+            | CfRule::Bottom10 {
+                rank: _,
+                percent: _,
+                dxf_id: _,
+                stop_if_true: _,
+            } => 0,
             CfRule::DataBar {
                 min,
                 max,
                 positive_color,
                 negative_color,
-                ..
+                is_gradient: _,
+                show_value: _,
             } => {
                 min.heap_bytes()
                     + max.heap_bytes()
                     + positive_color.heap_bytes()
                     + negative_color.heap_bytes()
             }
-            CfRule::IconSet { thresholds, .. } => thresholds.heap_bytes(),
+            CfRule::IconSet {
+                thresholds,
+                show_value: _,
+            } => thresholds.heap_bytes(),
             CfRule::IconRating {
-                color, thresholds, ..
+                icon: _,
+                color,
+                thresholds,
+                show_value: _,
             } => color.heap_bytes() + thresholds.heap_bytes(),
         }
     }
@@ -613,56 +673,122 @@ impl HeapBytes for Diff {
     fn heap_bytes(&self) -> usize {
         match self {
             Diff::SetCellValue {
+                sheet: _,
+                row: _,
+                column: _,
                 new_value,
                 old_value,
-                ..
             } => new_value.heap_bytes() + old_value.heap_bytes(),
-            Diff::SetCellValues { cells, .. } => cells.heap_bytes(),
-            Diff::FillFormula { old_values, .. } => old_values.heap_bytes(),
+            Diff::SetCellValues { sheet: _, cells } => cells.heap_bytes(),
+            Diff::FillFormula {
+                sheet: _,
+                source_row: _,
+                source_column: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
+                old_values,
+            } => old_values.heap_bytes(),
             Diff::SetArrayValue {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
                 new_value,
                 old_values,
-                ..
             } => new_value.heap_bytes() + old_values.heap_bytes(),
-            Diff::RangeClearContents { old_value, .. } => old_value.heap_bytes(),
+            Diff::RangeClearContents {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
+                old_value,
+            } => old_value.heap_bytes(),
             Diff::RangeClearAll {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
                 old_value,
                 old_style,
-                ..
             } => old_value.heap_bytes() + old_style.heap_bytes(),
-            Diff::CellClearFormatting { old_style, .. } => old_style.heap_bytes(),
+            Diff::CellClearFormatting {
+                sheet: _,
+                row: _,
+                column: _,
+                old_style,
+            } => old_style.heap_bytes(),
             Diff::SetCellStyle {
+                sheet: _,
+                row: _,
+                column: _,
                 old_value,
                 new_value,
-                ..
             }
             | Diff::SetColumnStyle {
+                sheet: _,
+                column: _,
                 old_value,
                 new_value,
-                ..
             }
             | Diff::SetRowStyle {
+                sheet: _,
+                row: _,
                 old_value,
                 new_value,
-                ..
             } => old_value.heap_bytes() + new_value.heap_bytes(),
             Diff::ApplyNamedStyle {
-                old_value, name, ..
+                sheet: _,
+                row: _,
+                column: _,
+                old_value,
+                name,
             } => old_value.heap_bytes() + name.heap_bytes(),
-            Diff::DeleteColumnStyle { old_value, .. } | Diff::DeleteRowStyle { old_value, .. } => {
-                old_value.heap_bytes()
+            Diff::DeleteColumnStyle {
+                sheet: _,
+                column: _,
+                old_value,
             }
-            Diff::DeleteRows { old_data, .. } => old_data.heap_bytes(),
-            Diff::DeleteColumns { old_data, .. } => old_data.heap_bytes(),
+            | Diff::DeleteRowStyle {
+                sheet: _,
+                row: _,
+                old_value,
+            } => old_value.heap_bytes(),
+            Diff::DeleteRows {
+                sheet: _,
+                row: _,
+                count: _,
+                old_data,
+            } => old_data.heap_bytes(),
+            Diff::DeleteColumns {
+                sheet: _,
+                column: _,
+                count: _,
+                old_data,
+            } => old_data.heap_bytes(),
             Diff::DeleteSheet {
-                old_data, names, ..
+                sheet: _,
+                old_data,
+                names,
             } => old_data.heap_bytes() + names.heap_bytes(),
-            Diff::NewSheet { name, formulas, .. } => name.heap_bytes() + formulas.heap_bytes(),
-            Diff::DuplicateSheet { formulas, .. } => formulas.heap_bytes(),
+            Diff::NewSheet {
+                index: _,
+                name,
+                formulas,
+            } => name.heap_bytes() + formulas.heap_bytes(),
+            Diff::DuplicateSheet {
+                source_index: _,
+                new_index: _,
+                formulas,
+            } => formulas.heap_bytes(),
             Diff::RenameSheet {
+                index: _,
                 old_value,
                 new_value,
-                ..
             }
             | Diff::SetLocale {
                 old_value,
@@ -677,82 +803,115 @@ impl HeapBytes for Diff {
                 new_value,
             } => old_value.heap_bytes() + new_value.heap_bytes(),
             Diff::SetSheetColor {
+                index: _,
                 old_value,
                 new_value,
-                ..
             } => old_value.heap_bytes() + new_value.heap_bytes(),
-            Diff::SetRowEntries { changes, .. } => changes.heap_bytes(),
-            Diff::SetColumnEntries { old, new, .. } => old.heap_bytes() + new.heap_bytes(),
+            Diff::SetRowEntries { sheet: _, changes } => changes.heap_bytes(),
+            Diff::SetColumnEntries { sheet: _, old, new } => old.heap_bytes() + new.heap_bytes(),
             Diff::SetAutoFilter {
-                frames, flipped, ..
+                sheet: _,
+                frames,
+                flipped,
             } => frames.heap_bytes() + flipped.heap_bytes(),
             Diff::FlipRowsHidden {
+                sheet: _,
                 rows,
                 created,
                 dropped,
-                ..
             } => rows.heap_bytes() + created.heap_bytes() + dropped.heap_bytes(),
             Diff::SetTheme {
                 old_value,
                 new_value,
             } => old_value.heap_bytes() + new_value.heap_bytes(),
-            Diff::CreateDefinedName { name, value, .. } => name.heap_bytes() + value.heap_bytes(),
+            Diff::CreateDefinedName {
+                name,
+                scope: _,
+                value,
+            } => name.heap_bytes() + value.heap_bytes(),
             Diff::DeleteDefinedName {
-                name, old_value, ..
+                name,
+                scope: _,
+                old_value,
             } => name.heap_bytes() + old_value.heap_bytes(),
             Diff::UpdateDefinedName {
                 name,
+                scope: _,
                 old_formula,
                 new_name,
+                new_scope: _,
                 new_formula,
-                ..
             } => {
                 name.heap_bytes()
                     + old_formula.heap_bytes()
                     + new_name.heap_bytes()
                     + new_formula.heap_bytes()
             }
-            Diff::CreateNamedStyle { name, style, .. } => name.heap_bytes() + style.heap_bytes(),
-            Diff::DeleteNamedStyle { name, .. } => name.heap_bytes(),
+            Diff::CreateNamedStyle {
+                name,
+                style,
+                includes: _,
+            } => name.heap_bytes() + style.heap_bytes(),
+            Diff::DeleteNamedStyle { name, old_xf_id: _ } => name.heap_bytes(),
             Diff::UpdateNamedStyle {
                 name,
                 new_name,
                 old_style,
                 new_style,
-                ..
+                old_includes: _,
+                new_includes: _,
             } => {
                 name.heap_bytes()
                     + new_name.heap_bytes()
                     + old_style.heap_bytes()
                     + new_style.heap_bytes()
             }
-            Diff::AddConditionalFormatting { range, rule, .. } => {
-                range.heap_bytes() + rule.heap_bytes()
-            }
+            Diff::AddConditionalFormatting {
+                sheet: _,
+                range,
+                rule,
+                priority: _,
+            } => range.heap_bytes() + rule.heap_bytes(),
             Diff::DeleteConditionalFormatting {
+                sheet: _,
+                index: _,
                 old_range,
                 old_rule,
-                ..
+                old_priority: _,
             } => old_range.heap_bytes() + old_rule.heap_bytes(),
             Diff::UpdateConditionalFormatting {
+                sheet: _,
+                index: _,
                 old_range,
                 old_rule,
+                old_priority: _,
                 new_range,
                 new_rule,
-                ..
             } => {
                 old_range.heap_bytes()
                     + old_rule.heap_bytes()
                     + new_range.heap_bytes()
                     + new_rule.heap_bytes()
             }
-            Diff::FillStyle { old_styles, .. } => old_styles.heap_bytes(),
+            Diff::FillStyle {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
+                style_index: _,
+                old_styles,
+            } => old_styles.heap_bytes(),
             Diff::PaintFormat {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
                 old_cols,
                 new_cols,
                 row_changes,
                 cell_changes,
-                ..
             } => {
                 old_cols.heap_bytes()
                     + new_cols.heap_bytes()
@@ -760,43 +919,124 @@ impl HeapBytes for Diff {
                     + cell_changes.heap_bytes()
             }
             Diff::SetCell {
+                sheet: _,
+                row: _,
+                column: _,
                 new_value,
                 old_value,
-                ..
             } => new_value.heap_bytes() + old_value.heap_bytes(),
             Diff::RemoveDuplicateRows {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
                 removed_rows,
                 old_cells,
                 empty_rows,
-                ..
             } => removed_rows.heap_bytes() + old_cells.heap_bytes() + empty_rows.heap_bytes(),
             Diff::ReorderRows {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
                 moves,
                 old_cells,
                 empty_rows,
-                ..
             } => moves.heap_bytes() + old_cells.heap_bytes() + empty_rows.heap_bytes(),
             Diff::RestoreFormulas {
                 formulas,
                 table_moves,
             } => formulas.heap_bytes() + table_moves.heap_bytes(),
-            Diff::RestoreLineLosses { losses, .. } => losses.heap_bytes(),
-            Diff::SetColumnWidth { .. }
-            | Diff::SetColumnHidden { .. }
-            | Diff::SetRowHeight { .. }
-            | Diff::SetRowHidden { .. }
-            | Diff::InsertRows { .. }
-            | Diff::InsertColumns { .. }
-            | Diff::SetFrozenRowsCount { .. }
-            | Diff::SetFrozenColumnsCount { .. }
-            | Diff::MoveSheet { .. }
-            | Diff::SetSheetState { .. }
-            | Diff::SetShowGridLines { .. }
-            | Diff::SetDefaultSizes { .. }
-            | Diff::SetShowRowColHeaders { .. }
-            | Diff::MoveColumns { .. }
-            | Diff::MoveRows { .. }
-            | Diff::SwapConditionalFormattingPriority { .. } => 0,
+            Diff::RestoreLineLosses { sheet: _, losses } => losses.heap_bytes(),
+            Diff::SetColumnWidth {
+                sheet: _,
+                column: _,
+                new_value: _,
+                old_value: _,
+            }
+            | Diff::SetColumnHidden {
+                sheet: _,
+                column: _,
+                new_value: _,
+                old_value: _,
+            }
+            | Diff::SetRowHeight {
+                sheet: _,
+                row: _,
+                new_value: _,
+                old_value: _,
+            }
+            | Diff::SetRowHidden {
+                sheet: _,
+                row: _,
+                new_value: _,
+                old_value: _,
+            }
+            | Diff::InsertRows {
+                sheet: _,
+                row: _,
+                count: _,
+            }
+            | Diff::InsertColumns {
+                sheet: _,
+                column: _,
+                count: _,
+            }
+            | Diff::SetFrozenRowsCount {
+                sheet: _,
+                new_value: _,
+                old_value: _,
+            }
+            | Diff::SetFrozenColumnsCount {
+                sheet: _,
+                new_value: _,
+                old_value: _,
+            }
+            | Diff::MoveSheet {
+                sheet_index: _,
+                new_index: _,
+            }
+            | Diff::SetSheetState {
+                index: _,
+                old_value: _,
+                new_value: _,
+            }
+            | Diff::SetShowGridLines {
+                sheet: _,
+                old_value: _,
+                new_value: _,
+            }
+            | Diff::SetDefaultSizes {
+                sheet: _,
+                old_value: _,
+                new_value: _,
+            }
+            | Diff::SetShowRowColHeaders {
+                sheet: _,
+                old_value: _,
+                new_value: _,
+            }
+            | Diff::MoveColumns {
+                sheet: _,
+                column: _,
+                column_count: _,
+                delta: _,
+            }
+            | Diff::MoveRows {
+                sheet: _,
+                row: _,
+                row_count: _,
+                delta: _,
+            }
+            | Diff::SwapConditionalFormattingPriority {
+                sheet: _,
+                index_a: _,
+                index_b: _,
+                priority_a: _,
+                priority_b: _,
+            } => 0,
         }
     }
 }
