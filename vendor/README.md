@@ -1564,6 +1564,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the array argument patch above. Tests: `a_plus_over_a_range_is_written_back` in
   `src/expressions/parser/tests/test_double_minus.rs` and
   `src/test/test_one_value_functions_over_arrays.rs`.
+- MATCH, XMATCH, XLOOKUP, VLOOKUP, HLOOKUP and LOOKUP give one answer per value to look for of a range or
+  an array, and per match type, mode or index; with several values VLOOKUP and HLOOKUP read only the
+  first index and XLOOKUP gives only the first cell of each row, as in Excel. XLOOKUP searches
+  computed arrays. The searched values are read once per call and a single value keeps its index
+  (`src/functions/lookup_and_reference` and `src/functions/xlookup.rs`). Needs the criteria patch
+  above. Test: `src/test/test_lookup_arrays.rs`.
+- PRODUCT, NPV, CONCAT, TEXTJOIN and AVERAGEA read arrays, LARGE and SMALL an array of positions, SWITCH
+  and IFS one element at a time, SUBTOTAL an array of functions and ISFORMULA every cell of a range;
+  SUBTOTAL 2 and 102 and COUNTBLANK refuse a computed array. The averages and MAXA and MINA skip the
+  booleans inside an array, AVERAGEA with them (`src/functions/statistical`, `src/functions/logical`
+  and `src/functions/subtotal.rs`). Needs the array argument patch above. Tests:
+  `src/test/test_aggregates_over_arrays.rs` and `src/test/test_choices_over_arrays.rs`.
+- COUNTIFS, SUMIFS, AVERAGEIFS, MAXIFS and MINIFS are `#VALUE!` over ranges of different sizes, and a
+  criterion whose shape does not fit matches nothing (`src/functions/statistical/if_ifs.rs`). Needs
+  the criteria patch above. Test: `src/test/test_criteria_arrays.rs`.
 
 Zenkai-only, not for upstream:
 
