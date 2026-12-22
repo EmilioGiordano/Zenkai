@@ -508,6 +508,14 @@ impl<'a> Model<'a> {
                         }
                         // This hasn't been tested
                         CalcResult::Number(_) => count += 1,
+                        // Excel takes no array here; the other totals refuse it the same way.
+                        CalcResult::Array(_) | CalcResult::Lambda(_) => {
+                            return CalcResult::Error {
+                                error: Error::NIMPL,
+                                origin: cell,
+                                message: "Arrays not supported yet".to_string(),
+                            }
+                        }
                         _ => {}
                     }
                 }

@@ -133,3 +133,14 @@ fn large_and_small_answer_once_per_position() {
         ("LARGE({1,#DIV/0!},1)", "#DIV/0!"),
     ]);
 }
+
+// Excel does not accept these formulas, so an array is an error and never a silent count.
+#[test]
+fn subtotal_counts_no_array() {
+    check(&[
+        ("SUBTOTAL(2,E1:E4)", "4"),
+        ("SUBTOTAL(2,E1:E4*1)", "#N/IMPL!"),
+        ("SUBTOTAL(102,{1,2})", "#N/IMPL!"),
+        ("SUBTOTAL(9,{1,2})", "#N/IMPL!"),
+    ]);
+}
