@@ -349,6 +349,32 @@ fn nested_calls_over_an_array_read_it_once() {
 }
 
 #[test]
+fn a_call_that_gives_several_values_is_lifted_whatever_is_around_it() {
+    check(&[
+        ("ROUND(VLOOKUP(A1,A1:B9,2,FALSE)/3,1)", "3.3"),
+        ("ROUND(VLOOKUP(A1:A3,A1:B9,2,FALSE)/3,1)", "{3.3;6.7;10}"),
+        ("ROUND(VLOOKUP(A1,A1:B9,{1,2},FALSE)/3,1)", "{0.3,3.3}"),
+        ("ROUND(HLOOKUP(A1,A1:B9,{1;2},FALSE)/3,1)", "{0.3;0.7}"),
+        ("MOD(MATCH(A1:A3,A1:A9,0),2)", "{1;0;1}"),
+        (
+            "MOD(IFERROR(VLOOKUP(\"no\",A1:B9,2,FALSE),A1:A3),2)",
+            "{1;0;1}",
+        ),
+        ("MOD(IF(A1=1,A1:A3,0),2)", "{1;0;1}"),
+        ("MOD(IF(A1=1,A2,A1:A3),2)", "0"),
+        ("MOD(ABS(INT(A1:A3)),2)", "{1;0;1}"),
+        ("MOD(ROUND(ABS(INT(ROUND(A1:A3,0))),0),2)", "{1;0;1}"),
+        ("MOD(SUMIF(C1:C9,{\"x\",\"y\"},A1:A9),7)", "{4,6}"),
+        ("MOD(SUMIF(C1:C9,\"x\",A1:A9),7)", "4"),
+        ("MOD(N(+A1:A3),2)", "{1;0;1}"),
+        ("MOD(PERCENTILE(A1:A9,{0,1}),2)", "{1,1}"),
+        ("ROUND(ROUND(F2,0),0)", "#N/A"),
+        ("REPT(LEFT(C1:C2,1),2)", "{\"xx\";\"yy\"}"),
+        ("REPT(LEFT(F1,3),2)", "\"saysay\""),
+    ]);
+}
+
+#[test]
 fn a_total_gives_the_first_error_of_its_arguments() {
     check(&[
         ("SUM(1/0,OFFSET(B1,MATCH(\"zz\",C1:C3,0),0))", "#DIV/0!"),
