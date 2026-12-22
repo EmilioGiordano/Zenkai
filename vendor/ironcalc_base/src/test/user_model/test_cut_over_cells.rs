@@ -245,8 +245,8 @@ fn a_cut_to_another_sheet_overwrites_the_cells_of_that_sheet_alone() {
     assert_eq!(content(&model, 1, 1, 8), "=SUM(B5:B9)+#REF!");
     let read: Vec<String> = (1..=3).map(|row| content(&model, 0, row, 8)).collect();
     assert_eq!(read, ["=#REF!", "=SUM(Sheet2!B5:B9)", "=B2"]);
-    // Part of a range on another sheet is not followed.
-    assert_eq!(content(&model, 0, 25, READER_COLUMN), "=SUM(A1:A5)");
+    // The edge that left for the other sheet is lost to the range.
+    assert_eq!(content(&model, 0, 25, READER_COLUMN), "=SUM(A4:A5)");
     model.undo().unwrap();
     let read: Vec<String> = (1..=3).map(|row| content(&model, 0, row, 8)).collect();
     assert_eq!(read, ["=Sheet2!B2", "=SUM(Sheet2!B3:B9)", "=B2"]);

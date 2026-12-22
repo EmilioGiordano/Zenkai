@@ -216,9 +216,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_that_lands_past_the_other_edge_and_on_it_moves_both() {
+        for (read, cut, target, expected) in [
+            ("C3:C9", "C3:C4", "C9:C10", "C5:C10"),
+            ("C3:C9", "C8:C9", "C2:C3", "C2:C7"),
+            ("C3:F4", "C3:D4", "F3:G4", "E3:G4"),
+        ] {
+            assert_eq!(
+                after(read, cut, target),
+                AfterCut::Becomes(area(expected)),
+                "{read}"
+            );
+        }
+    }
+
+    #[test]
     fn a_range_stays_when_its_edge_leaves_past_the_other_or_sideways() {
         for (read, cut, target) in [
-            ("C3:C9", "C3:C4", "C9:C10"),
             ("C3:C9", "C3:C4", "C20:C21"),
             ("C3:C9", "C3:C4", "D3:D4"),
             ("C3:C9", "C3:C4", "D4:D5"),
@@ -275,14 +289,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_whole_cut_is_followed_to_another_sheet() {
+    fn a_cut_to_another_sheet_takes_an_edge_with_it() {
         let target = Area {
             sheet: 1,
             ..area("B2:B3")
         };
         let cut = area("A1:A2");
         assert_eq!(after_cut(&area("A1"), &cut, &target), AfterCut::Moves);
-        assert_eq!(after_cut(&area("A1:A5"), &cut, &target), AfterCut::Stays);
+        assert_eq!(
+            after_cut(&area("A1:A5"), &cut, &target),
+            AfterCut::Becomes(area("A3:A5"))
+        );
+        assert_eq!(after_cut(&area("A1:B5"), &cut, &target), AfterCut::Stays);
         assert_eq!(after_cut(&area("B2"), &cut, &target), AfterCut::Stays);
         let read = Area {
             sheet: 1,
