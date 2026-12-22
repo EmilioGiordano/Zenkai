@@ -6,6 +6,16 @@ use crate::{
 
 use crate::expressions::utils::number_to_column;
 
+// Excel gives `[Book1]Sheet1` without quotes, but a formula needs them to be read back.
+fn quoted_sheet_text(text: &str) -> String {
+    let book_and_sheet = text.strip_prefix('[').and_then(|rest| rest.split_once(']'));
+    let is_plain = |name: &str| !name.is_empty() && quote_name(name) == name;
+    match book_and_sheet {
+        Some((book, sheet)) if is_plain(book) && is_plain(sheet) => text.to_string(),
+        _ => quote_name(text),
+    }
+}
+
 impl<'a> Model<'a> {
     // ── ADDRESS ───────────────────────────────────────────────────────────────
 
@@ -67,7 +77,7 @@ impl<'a> Model<'a> {
         // `sheet_text` that is omitted entirely produces no prefix.
         let sheet_prefix = if args.len() == 5 {
             match self.get_string(&args[4], cell) {
-                Ok(s) => format!("{}!", quote_name(&s)),
+                Ok(s) => format!("{}!", quoted_sheet_text(&s)),
                 Err(e) => return e,
             }
         } else {

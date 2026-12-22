@@ -109,3 +109,35 @@ fn test_areas_range() {
     model.evaluate();
     assert_eq!(model._get_text("A1"), "1");
 }
+
+// As Excel 2021 gives them.
+#[test]
+fn fn_address_quotes_the_sheet_as_excel_does() {
+    let mut model = new_empty_model();
+    let cases = [
+        ("[Book1]Sheet1", "[Book1]Sheet1!$C$2"),
+        ("[My Book.xlsx]Sheet1", "'[My Book.xlsx]Sheet1'!$C$2"),
+        ("[1]Sheet1", "[1]Sheet1!$C$2"),
+        ("R&D", "'R&D'!$C$2"),
+        ("R", "'R'!$C$2"),
+        ("RC", "'RC'!$C$2"),
+        ("R1C", "'R1C'!$C$2"),
+        ("C5", "'C5'!$C$2"),
+        ("a1", "'a1'!$C$2"),
+        ("1Data", "'1Data'!$C$2"),
+        ("Jan.2026", "Jan.2026!$C$2"),
+        ("_x", "_x!$C$2"),
+        ("XFE1", "XFE1!$C$2"),
+        ("x-y", "'x-y'!$C$2"),
+    ];
+    for (row, (sheet, _)) in (1..).zip(cases) {
+        model._set(
+            &format!("A{row}"),
+            &format!("=ADDRESS(2,3,1,TRUE,\"{sheet}\")"),
+        );
+    }
+    model.evaluate();
+    for (row, (sheet, address)) in (1..).zip(cases) {
+        assert_eq!(model._get_text(&format!("A{row}")), address, "{sheet}");
+    }
+}
