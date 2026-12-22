@@ -392,6 +392,29 @@ fn a_save_after_a_sheet_was_replaced_copies_nothing_that_names_the_old_one() {
 }
 
 #[test]
+fn a_save_once_the_history_dropped_the_deletion_names_no_old_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    let reader = source.add_worksheet().set_name("Reader").unwrap();
+    let list = DataValidation::new().allow_list_formula(Formula::new("=Sales!$A$1:$A$2"));
+    reader.add_data_validation(0, 2, 0, 2, &list).unwrap();
+    source.add_worksheet().set_name("Sales").unwrap();
+    let mut book = opened(source, &path);
+    book.delete_sheet(SheetId(1)).unwrap();
+    let added = book.add_sheet().unwrap();
+    book.rename_sheet(added, "Sales").unwrap();
+    book.limit_undo_history(1);
+    assert_eq!(book.dropped_undo_steps(), 2);
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
+    save_xlsx(snapshot).unwrap();
+    let xml = part(&path, "xl/worksheets/sheet1.xml");
+    assert!(!xml.contains("Sales!"), "{xml}");
+    assert!(xml.contains("<formula1>#REF!</formula1>"), "{xml}");
+}
+
+#[test]
 fn the_cells_excel_writes_after_a_lost_sheet_are_read_with_the_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");

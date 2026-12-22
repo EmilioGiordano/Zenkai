@@ -490,6 +490,8 @@ pub struct Carried {
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
+    // The last deletion of each sheet id whose step the history dropped.
+    dropped_deletions: HashMap<u32, u64>,
     validations: ValidationHistory,
     taken: Moves,
     deleted_tables_done: Vec<DeletedSheetTables>,
@@ -518,6 +520,7 @@ impl Carried {
             deleted: Vec::new(),
             undeleted: Vec::new(),
             deletions: 0,
+            dropped_deletions: HashMap::new(),
             validations: ValidationHistory::default(),
             taken: Moves::default(),
             deleted_tables_done: Vec::new(),
@@ -1078,6 +1081,9 @@ impl Carried {
     pub(crate) fn steps_dropped(&mut self, bottom: usize) {
         self.taken.drop_before(bottom);
         self.validations.steps_dropped(bottom);
+        let dropped = self.deleted.iter().take_while(|sheet| sheet.from < bottom);
+        self.dropped_deletions
+            .extend(dropped.filter_map(|sheet| Some((sheet.id, sheet.deletion?))));
         drop_before(&mut self.deleted, bottom, |sheet| sheet.from);
         drop_before(&mut self.deleted_tables_done, bottom, |entry| entry.from);
     }
@@ -1100,13 +1106,15 @@ impl Carried {
         self.deleted
             .iter()
             .any(|sheet| sheet.id == id && sheet.deletion > Some(deletion))
+            || self.dropped_deletions.get(&id) > Some(&deletion)
     }
 
     // Tells apart the workbooks before and after a sheet is deleted, also once another one
     // took its name, its place and its identity. Undoing the deletion gives the number back.
     pub(crate) fn deletion(&self) -> u64 {
         let last = self.deleted.iter().rev().find_map(|sheet| sheet.deletion);
-        last.unwrap_or(0)
+        last.or_else(|| self.dropped_deletions.values().copied().max())
+            .unwrap_or(0)
     }
 
     // The model replayed a step, or failed to, and is now at `model_depth`. A failed
@@ -1709,6 +1717,25 @@ mod tests {
         assert_eq!(carried.get(5), None);
         carried.deletes_replayed(HistoryStep::Redo, 1, true);
         assert!(carried.validations_lost(5));
+    }
+
+    #[test]
+    fn a_deletion_whose_step_was_dropped_is_still_told() {
+        let mut carried = Carried::new(HashMap::from([(1, validated(0)), (2, validated(0))]));
+        carried.sheet_deleted(2, 0);
+        carried.sheet_deleted(1, 1);
+        assert_eq!(carried.deletion(), 2);
+        for bottom in [1, 2] {
+            carried.steps_dropped(bottom);
+            assert_eq!(carried.deletion(), 2);
+            assert!(carried.deleted_since(2, 0) && !carried.deleted_since(2, 1));
+            assert!(carried.deleted_since(1, 1) && !carried.deleted_since(1, 2));
+        }
+        assert!(!carried.deleted_since(3, 0));
+        carried.sheet_deleted(3, 2);
+        assert_eq!(carried.deletion(), 3);
+        carried.deletes_replayed(HistoryStep::Undo, 2, true);
+        assert_eq!(carried.deletion(), 2);
     }
 
     #[test]
