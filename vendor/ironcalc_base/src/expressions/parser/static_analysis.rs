@@ -183,6 +183,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                             | StaticResult::SingleCell
                             | StaticResult::Unknown,
                         ) => true,
+                        (Signature::Criterion, result) => {
+                            add && !matches!(result, StaticResult::Scalar)
+                        }
                         // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array
                         // where one is expected, as in SUMPRODUCT(SIN(A1:A3*1)).
                         (Signature::Scalar | Signature::FirstCell, StaticResult::Array(_, _)) => {
@@ -286,7 +289,11 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
             for index in 0..arg_count {
                 // Scalar arguments are an intersecting context; vector arguments
                 // (ranges/arrays) are not.
-                let child_add = matches!(signature[index], Signature::Scalar);
+                let child_add = match signature[index] {
+                    Signature::Scalar => true,
+                    Signature::Criterion => add,
+                    _ => false,
+                };
                 remove_redundant_implicit_intersection(&mut args[index], child_add);
             }
         }
@@ -704,6 +711,8 @@ enum Signature {
     // Takes a range without an intersection, to read its first cell, and an array as a scalar
     // argument does.
     FirstCell,
+    // Takes an intersection in a plain cell, and keeps its range inside an aggregate.
+    Criterion,
     Error,
 }
 
@@ -806,15 +815,11 @@ fn args_signature_ifs(arg_count: usize, first_criterion: usize) -> Vec<Signature
         .collect()
 }
 
-/// SUMIF signature with the criteria argument as a `Vector` instead of a
-/// `Scalar`. This stops a range/array criteria from being collapsed by implicit
-/// intersection, so SUMIF can spill one sum per criterion. (COUNTIF/AVERAGEIF
-/// keep the classic [`args_signature_sumif`], intersecting range criteria.)
 fn args_signature_sumif_spill(arg_count: usize) -> Vec<Signature> {
     if arg_count == 2 {
-        vec![Signature::Vector, Signature::Vector]
+        vec![Signature::Vector, Signature::Criterion]
     } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Vector]
+        vec![Signature::Vector, Signature::Criterion, Signature::Vector]
     } else {
         vec![Signature::Error; arg_count]
     }
