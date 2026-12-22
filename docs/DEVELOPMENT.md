@@ -274,6 +274,9 @@ tables, whose calculated columns fill the inserted row:
 .\target\release\zenkai-bench.exe scale-stage rows big.xlsx --formulas
 ```
 
+`scale-stage reads <file>` times 2,000,000 cells of the first sheet read at random, then as many
+in order, which is what the layout of the cells costs apart from any edit.
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:
