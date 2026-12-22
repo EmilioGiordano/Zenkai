@@ -575,6 +575,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The answers are the ones the scan gave, as styles are only appended while a fill runs.
   Depends on the `fill_formula` patch above (`src/model.rs` `UnitsStyles`,
   `apply_formula_units`). Tests: `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::fill_formula_and_style` fills a formula and the whole cell format of its source
+  as one edit and one diff, instead of writing every cell with `fill_formula`, working out a
+  number format for each, and writing all of them again with `fill_style`. A fill of either
+  kind looks each cell up once to write it, keeps nothing per cell for undo when the area was
+  empty (`HeldCells::Nothing`), grows the vectors of a row by the cells it adds and no more
+  (`CellStore::insert_with_room`), and works out the format a formula takes from the cells it
+  reads once for each combination of their styles (`src/formula_styles.rs`, `src/units.rs`
+  `FormattedCell`). Depends on the `fill_formula`, `fill_style` and `UnitsStyles` patches above
+  and on the cell store kept in blocks of rows (`src/user_model/fill_formula.rs`,
+  `src/cell_store.rs`). Tests: `src/test/user_model/test_fill_formula_random.rs`,
+  `src/test/user_model/test_fill_formula.rs` and in the modules.
 - `UserModel::can_fill_formula` says, changing nothing, whether `fill_formula` would fill an
   area by sharing, so a caller can build the texts of an area it has to fill as text before
   it starts writing (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch

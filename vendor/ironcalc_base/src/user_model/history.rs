@@ -27,6 +27,23 @@ pub(crate) struct ColumnData {
     pub(crate) data: HashMap<i32, Cell>,
 }
 
+/// The style the cells of a filled formula get.
+#[derive(Clone, Copy, Encode, Decode)]
+pub(crate) enum FilledStyle {
+    // Each its own, with the number format the formula inherits.
+    OfEachCell,
+    // All of them this one.
+    Whole(i32),
+}
+
+/// What the cells of an area held, row by row.
+#[derive(Clone, Encode, Decode)]
+pub(crate) enum HeldCells {
+    // No cell anywhere, as when a formula is filled over a new column of a large sheet.
+    Nothing,
+    Cells(Vec<Option<Cell>>),
+}
+
 // The formula a cell held, in the internal form its sheet stores it in.
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct KeptFormula {
@@ -154,7 +171,8 @@ pub(crate) enum Diff {
         column: i32,
         width: i32,
         height: i32,
-        old_values: Vec<Option<Cell>>,
+        style: FilledStyle,
+        old_cells: HeldCells,
     },
     SetArrayValue {
         sheet: u32,

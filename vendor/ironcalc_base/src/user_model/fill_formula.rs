@@ -1,9 +1,10 @@
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{parser::Node, types::Area},
-    model::{Model, UnitsStyles},
+    formula_styles::FormulaStyles,
+    model::Model,
     types::Cell,
-    user_model::history::Diff,
+    user_model::history::{Diff, FilledStyle, HeldCells},
     UserModel,
 };
 
@@ -114,13 +115,78 @@ impl Model<'_> {
     }
 }
 
+// The cells of an area as each is taken away, row by row; no memory while all are missing.
+struct Holding {
+    places: usize,
+    missing: usize,
+    cells: Vec<Option<Cell>>,
+}
+
+impl Holding {
+    fn new(area: &Area) -> Holding {
+        Holding {
+            places: area.width as usize * area.height as usize,
+            missing: 0,
+            cells: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, cell: Option<Cell>) {
+        if self.cells.is_empty() {
+            if cell.is_none() {
+                self.missing += 1;
+                return;
+            }
+            self.cells.reserve_exact(self.places);
+            self.cells.resize(self.missing, None);
+        }
+        self.cells.push(cell);
+    }
+
+    fn held(self) -> HeldCells {
+        if self.cells.is_empty() {
+            HeldCells::Nothing
+        } else {
+            HeldCells::Cells(self.cells)
+        }
+    }
+}
+
+fn places(area: &Area) -> impl Iterator<Item = (i32, i32)> {
+    let columns = area.column..area.column + area.width;
+    (area.row..area.row + area.height)
+        .flat_map(move |row| columns.clone().map(move |column| (row, column)))
+}
+
 impl UserModel<'_> {
     /// Fills `target` with the formula of the cell at `source`, references shifted as when
     /// the formula is copied, as one undo step. Returns false, changing nothing, when the
     /// cells have to be filled as text: the source is not a plain formula, a reference would
     /// leave the sheet or invert a range, or the target holds an array or a spill.
     pub fn fill_formula(&mut self, source: (i32, i32), target: &Area) -> Result<bool, String> {
-        let Some(old_values) = self.write_filled_formula(source, target)? else {
+        self.fill_formula_with(source, target, FilledStyle::OfEachCell)
+    }
+
+    /// [UserModel::fill_formula] and [UserModel::fill_style] from the same source as one
+    /// edit: the cells get the formula and the whole cell format of the source.
+    pub fn fill_formula_and_style(
+        &mut self,
+        source: (i32, i32),
+        target: &Area,
+    ) -> Result<bool, String> {
+        let style = self
+            .model
+            .get_cell_style_index(target.sheet, source.0, source.1)?;
+        self.fill_formula_with(source, target, FilledStyle::Whole(style))
+    }
+
+    fn fill_formula_with(
+        &mut self,
+        source: (i32, i32),
+        target: &Area,
+        style: FilledStyle,
+    ) -> Result<bool, String> {
+        let Some(old_cells) = self.write_filled_formula(source, target, style)? else {
             return Ok(false);
         };
         self.push_diff_list(vec![Diff::FillFormula {
@@ -131,7 +197,8 @@ impl UserModel<'_> {
             column: target.column,
             width: target.width,
             height: target.height,
-            old_values,
+            style,
+            old_cells,
         }]);
         self.evaluate_if_not_paused();
         Ok(true)
@@ -144,12 +211,12 @@ impl UserModel<'_> {
         if self.shareable_index(source, target).is_none() {
             return Ok(false);
         }
-        let worksheet = self.model.workbook.worksheet(target.sheet)?;
-        let blocked = (target.row..target.row + target.height).any(|row| {
-            (target.column..target.column + target.width)
-                .any(|column| blocks_sharing(worksheet.cell(row, column)))
-        });
-        Ok(!blocked)
+        Ok(!self.has_array_or_spill(target)?)
+    }
+
+    fn has_array_or_spill(&self, area: &Area) -> Result<bool, String> {
+        let worksheet = self.model.workbook.worksheet(area.sheet)?;
+        Ok(places(area).any(|(row, column)| blocks_sharing(worksheet.cell(row, column))))
     }
 
     // The formula index every cell of `target` would get, before its cells are looked at.
@@ -176,54 +243,120 @@ impl UserModel<'_> {
         &mut self,
         source: (i32, i32),
         target: &Area,
-    ) -> Result<Option<Vec<Option<Cell>>>, String> {
+        style: FilledStyle,
+    ) -> Result<Option<HeldCells>, String> {
         let sheet = target.sheet;
         let Some(formula_index) = self.shareable_index(source, target) else {
             return Ok(None);
         };
-        let worksheet = self.model.workbook.worksheet(sheet)?;
-        let mut old_values = Vec::with_capacity(target.width as usize * target.height as usize);
-        for row in target.row..target.row + target.height {
-            for column in target.column..target.column + target.width {
-                let old = worksheet.cell(row, column);
-                if blocks_sharing(old) {
-                    return Ok(None);
-                }
-                old_values.push(old.cloned());
-            }
+        if self.has_array_or_spill(target)? {
+            return Ok(None);
         }
-        let cells = (target.row..target.row + target.height).flat_map(|row| {
-            (target.column..target.column + target.width).map(move |column| (row, column))
-        });
-        let mut styles = UnitsStyles::new();
-        for (row, column) in cells {
-            if let Err(error) =
-                self.model
-                    .set_user_formula_index(sheet, row, column, formula_index, &mut styles)
-            {
-                self.restore_cells(target, &old_values)?;
-                return Err(error);
-            }
+        let mut styles = FormulaStyles::new(&self.model, sheet, formula_index);
+        let last_column = target.column + target.width - 1;
+        let mut holding = Holding::new(target);
+        for (row, column) in places(target) {
+            let style = match style {
+                FilledStyle::Whole(style) => style,
+                FilledStyle::OfEachCell => match styles.style_at(&mut self.model, row, column) {
+                    Ok(style) => style,
+                    Err(error) => {
+                        self.take_back_fill(target, (row, column), holding)?;
+                        return Err(error);
+                    }
+                },
+            };
+            let old = self
+                .model
+                .workbook
+                .worksheet_mut(sheet)?
+                .sheet_data
+                .insert_with_room(
+                    row,
+                    column,
+                    Cell::new_formula(formula_index, style),
+                    (last_column - column) as usize + 1,
+                );
+            holding.push(old);
         }
-        Ok(Some(old_values))
+        Ok(Some(holding.held()))
     }
 
-    // Puts back the cells of `area`, given row by row.
-    pub(super) fn restore_cells(
+    // `holding` has what the places of `target` before `reached` held; the rest still hold it.
+    fn take_back_fill(
+        &mut self,
+        target: &Area,
+        reached: (i32, i32),
+        mut holding: Holding,
+    ) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet(target.sheet)?;
+        for (row, column) in places(target).skip_while(|place| *place != reached) {
+            holding.push(worksheet.cell(row, column).cloned());
+        }
+        self.restore_cells(target, &holding.held())
+    }
+
+    // Puts back the cells of `area`.
+    fn restore(
         &mut self,
         area: &Area,
-        old_values: &[Option<Cell>],
+        old_cells: impl Iterator<Item = Option<Cell>>,
     ) -> Result<(), String> {
         let worksheet = self.model.workbook.worksheet_mut(area.sheet)?;
-        let cells = (area.row..area.row + area.height).flat_map(|row| {
-            (area.column..area.column + area.width).map(move |column| (row, column))
-        });
-        for ((row, column), old) in cells.zip(old_values) {
+        for ((row, column), old) in places(area).zip(old_cells) {
             match old {
-                Some(cell) => worksheet.update_cell(row, column, cell.clone())?,
+                Some(cell) => worksheet.update_cell(row, column, cell)?,
                 None => worksheet.remove_cell(row, column)?,
             }
         }
         Ok(())
+    }
+
+    pub(super) fn restore_cells(
+        &mut self,
+        area: &Area,
+        old_cells: &HeldCells,
+    ) -> Result<(), String> {
+        match old_cells {
+            HeldCells::Nothing => self.restore(area, std::iter::repeat(None)),
+            HeldCells::Cells(cells) => self.restore(area, cells.iter().cloned()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_fill_over_empty_cells_keeps_nothing_per_cell() {
+        let held = |row| {
+            let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+            model.set_user_input(0, 1, 2, "=A1").unwrap();
+            model.set_user_input(0, 8, 2, "8").unwrap();
+            let target = Area {
+                sheet: 0,
+                row,
+                column: 2,
+                width: 1,
+                height: 3,
+            };
+            model
+                .write_filled_formula((1, 2), &target, FilledStyle::Whole(0))
+                .unwrap()
+                .unwrap()
+        };
+        assert!(matches!(held(9), HeldCells::Nothing));
+        for (first, row) in [(8, 0), (7, 1), (6, 2)] {
+            let HeldCells::Cells(cells) = held(first) else {
+                panic!("B8 was there");
+            };
+            assert_eq!(cells.len(), 3);
+            for (at, cell) in cells.iter().enumerate() {
+                assert_eq!(cell.is_some(), at == row);
+            }
+        }
     }
 }
