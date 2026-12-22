@@ -869,6 +869,12 @@ impl Workbook {
 
     // Outside an edit group each cell is written by its own step.
     pub(crate) fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
+        if !self
+            .sheet_key(sheet)
+            .is_some_and(|id| self.ignored.holds_any(id))
+        {
+            return;
+        }
         if self.model.is_edit_group_open() {
             let cells = RangeSet::of(cells.iter().copied().map(Range::single));
             self.forget_ignores(sheet, &cells);
@@ -2132,10 +2138,7 @@ impl Workbook {
         match self.model.sheets_moved_by_undo() {
             None => true,
             Some(sheets) if !sheets.is_empty() => true,
-            Some(_) => self
-                .model
-                .undo_cells()
-                .is_some_and(|cells| !cells.sheets.is_empty()),
+            Some(_) => self.model.undo_moves_lines(),
         }
     }
 
@@ -2143,10 +2146,7 @@ impl Workbook {
         match self.model.sheets_moved_by_redo() {
             None => true,
             Some(sheets) if !sheets.is_empty() => true,
-            Some(_) => self
-                .model
-                .redo_cells()
-                .is_some_and(|cells| !cells.sheets.is_empty()),
+            Some(_) => self.model.redo_moves_lines(),
         }
     }
 

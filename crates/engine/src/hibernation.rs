@@ -21,8 +21,9 @@ use crate::sheet_settings::Carried;
 use crate::workbook::{DroppedTables, LANGUAGE, Workbook, evaluated_user_model};
 
 // The largest workbook the app opens is charged about 2.7 GB of memory (38 million cells at
-// 70 bytes), and the undo history of styled cells is capped near 1.5 GB (`workbook.rs`);
-// a dump is no bigger than the memory it frees. The sum rounded up leaves a margin.
+// 70 bytes), and one step of the undo history can take about 3 GB more (a Replace All at its
+// budget, `find/replace.rs`). The history as a whole has no cap: a dump past this is refused
+// and the workbook stays in memory.
 pub const MAX_DUMP_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
 const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x02";
