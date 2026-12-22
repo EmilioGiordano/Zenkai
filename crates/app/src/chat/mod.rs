@@ -385,6 +385,16 @@ impl ChatPanel {
         tab_wrap::step_within(&self.focus, step, window, cx);
     }
 
+    // Where the keyboard goes when nothing else holds it: the composer, or the search
+    // of the sessions list that stands in its place.
+    pub fn resting_focus(&self, cx: &App) -> FocusHandle {
+        if self.composer_shown() {
+            self.composer.focus_handle(cx)
+        } else {
+            self.sessions_query.focus_handle(cx)
+        }
+    }
+
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.clone();
         composer.update(cx, |state, cx| state.focus(window, cx));

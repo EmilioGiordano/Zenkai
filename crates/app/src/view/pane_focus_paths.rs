@@ -55,7 +55,7 @@ fn active_sheet(app: &mut Harness<'_>) -> Option<SheetId> {
 }
 
 pub(super) fn press_f6_until(app: &mut Harness<'_>, target: Pane) {
-    for _ in 0..6 {
+    for _ in 0..7 {
         if pane(app) == Some(target) {
             return;
         }
@@ -83,6 +83,7 @@ fn f6_walks_the_panes_in_order_and_wraps_to_the_grid(cx: &mut TestAppContext) {
         Pane::Toolbar,
         Pane::FormulaBar,
         Pane::SheetTabs,
+        Pane::TitleBar,
         Pane::Grid,
         Pane::Toolbar,
     ] {
@@ -96,11 +97,12 @@ fn shift_f6_walks_the_same_panes_backwards(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     in_grid(&mut app);
     for expected in [
+        Pane::TitleBar,
         Pane::SheetTabs,
         Pane::FormulaBar,
         Pane::Toolbar,
         Pane::Grid,
-        Pane::SheetTabs,
+        Pane::TitleBar,
     ] {
         app.press("shift-f6");
         assert_eq!(pane(&mut app), Some(expected));
@@ -115,7 +117,7 @@ fn an_open_sidebar_is_a_stop_after_the_sheet_tabs_and_a_closed_one_is_never_open
     in_grid(&mut app);
     press_f6_until(&mut app, Pane::SheetTabs);
     app.press("f6");
-    assert_eq!(pane(&mut app), Some(Pane::Grid));
+    assert_eq!(pane(&mut app), Some(Pane::TitleBar));
     assert!(!app.update(|workspace, _| workspace.sidebar.visible));
 
     app.dispatch(actions::ToggleSidebar);
@@ -124,7 +126,7 @@ fn an_open_sidebar_is_a_stop_after_the_sheet_tabs_and_a_closed_one_is_never_open
     app.press("f6");
     assert_eq!(pane(&mut app), Some(Pane::Sidebar));
     app.press("f6");
-    assert_eq!(pane(&mut app), Some(Pane::Grid));
+    assert_eq!(pane(&mut app), Some(Pane::TitleBar));
     app.press("shift-f6");
     assert_eq!(pane(&mut app), Some(Pane::Sidebar));
 }
@@ -134,11 +136,11 @@ fn a_hidden_formula_bar_is_skipped_in_both_directions(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     hide_the_formula_bar(&mut app);
     in_grid(&mut app);
-    for expected in [Pane::Toolbar, Pane::SheetTabs, Pane::Grid] {
+    for expected in [Pane::Toolbar, Pane::SheetTabs, Pane::TitleBar, Pane::Grid] {
         app.press("f6");
         assert_eq!(pane(&mut app), Some(expected));
     }
-    for expected in [Pane::SheetTabs, Pane::Toolbar, Pane::Grid] {
+    for expected in [Pane::TitleBar, Pane::SheetTabs, Pane::Toolbar, Pane::Grid] {
         app.press("shift-f6");
         assert_eq!(pane(&mut app), Some(expected));
     }
@@ -153,6 +155,7 @@ fn escape_returns_to_the_grid_from_every_stop(cx: &mut TestAppContext) {
         Pane::FormulaBar,
         Pane::SheetTabs,
         Pane::Sidebar,
+        Pane::TitleBar,
     ] {
         in_grid(&mut app);
         press_f6_until(&mut app, stop);

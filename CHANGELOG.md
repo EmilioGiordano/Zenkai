@@ -20,6 +20,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+### Window and appearance
+
+- The title bar has a "Type a command" field, with its shortcut, that opens the command palette. The palette opens where the file search does while the rest of the window dims, fits narrow windows instead of being cut off, and the field becomes a search button under 720 px. The workbook name moves to the left of the title bar, and F6 reaches the title bar after the other panes (Shift+F6 from the sheet goes straight to it).
+  ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
+- The theme button is now in the title bar and opens a theme picker under it: a swatch of every theme, dark and light headings, a search, and a footer that says what Enter and Esc do. A theme is tried on the whole window after a moment on its row and Esc puts yours back. "Follow the system" is the first row, so picking a theme can be undone. "Select theme" in the palette is also found by "dark mode", and the command that steps through the themes is called "Next theme".
+  ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
 
 ## [0.1.4]
 

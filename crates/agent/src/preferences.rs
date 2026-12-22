@@ -379,11 +379,13 @@ pub struct InterfaceScale(u32);
 
 impl Default for InterfaceScale {
     fn default() -> InterfaceScale {
-        InterfaceScale(DEFAULT_INTERFACE_PERCENT)
+        InterfaceScale::DEFAULT
     }
 }
 
 impl InterfaceScale {
+    pub const DEFAULT: InterfaceScale = InterfaceScale(DEFAULT_INTERFACE_PERCENT);
+
     pub fn from_percent(percent: i64) -> InterfaceScale {
         let clamped = percent.clamp(
             i64::from(MIN_INTERFACE_PERCENT),
