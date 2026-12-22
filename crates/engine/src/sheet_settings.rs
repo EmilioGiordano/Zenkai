@@ -18,6 +18,7 @@ use crate::carried_moves::{
 };
 use crate::column_units;
 use crate::file::Unsupported;
+use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
 use crate::sheet_elements::{ElementBudget, Elements, Place};
@@ -182,6 +183,12 @@ pub struct Indexed {
 }
 
 impl Indexed {
+    fn weigh(&self, weight: &mut Weight) {
+        // The nodes of a tree are at least half full.
+        weight.allocation(2 * self.outline.len() * size_of::<(u32, Outline)>());
+        weight.string(&self.breaks);
+    }
+
     fn add_break(&mut self, element: String, index: u32) {
         self.breaks.push_str(&element);
         self.break_count += 1;
@@ -246,6 +253,21 @@ pub struct SheetSettings {
 }
 
 impl SheetSettings {
+    fn weigh(&self, weight: &mut Weight) {
+        let texts = [
+            &self.properties,
+            &self.tab_color_read,
+            &self.view,
+            &self.print,
+        ];
+        for text in texts.into_iter().chain(&self.format) {
+            weight.string(text);
+        }
+        self.rows.weigh(weight);
+        self.columns.weigh(weight);
+        self.elements.weigh(weight);
+    }
+
     pub fn is_empty(&self) -> bool {
         let written = SheetSettings {
             tab_color_read: String::new(),
@@ -874,6 +896,65 @@ impl Carried {
         self.taken.redo_emptied();
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
+    }
+
+    // What the step after the depth `from` left here, for its undo or for its redo.
+    pub(crate) fn weigh_step(&self, step: HistoryStep, from: usize, weight: &mut Weight) {
+        if let Some(moved) = self.taken.of_step(step, from) {
+            self.weigh_move(moved, weight);
+        }
+        let (sheets, tables) = match step {
+            HistoryStep::Undo => (&self.deleted, &self.deleted_tables_done),
+            HistoryStep::Redo => (&self.undeleted, &self.deleted_tables_undone),
+        };
+        for sheet in sheets.iter().rev().take_while(|sheet| sheet.from == from) {
+            if let Some(held) = &sheet.held {
+                self.texts_still_held(sheet.id, weight);
+                held.weigh(weight);
+            }
+        }
+        for entry in tables.iter().rev().take_while(|entry| entry.from == from) {
+            if let Some(held) = &entry.tables {
+                self.texts_still_held(entry.id, weight);
+                held.weigh(weight);
+            }
+        }
+    }
+
+    fn weigh_move(&self, moved: &MoveTaken, weight: &mut Weight) {
+        let MoveTaken {
+            from: _,
+            sheets,
+            tables,
+            kinds,
+        } = moved;
+        let ids = sheets.iter().map(|(id, _)| id);
+        for id in ids.chain(tables.iter().map(|(id, _)| id)) {
+            self.texts_still_held(*id, weight);
+        }
+        weight.list(sheets);
+        for (_, taken) in sheets {
+            for lines in taken.rows.iter().chain(&taken.columns) {
+                lines.weigh(weight);
+            }
+            if let Some(elements) = &taken.elements {
+                elements.weigh(weight);
+            }
+        }
+        weight.list(tables);
+        for held in tables.iter().filter_map(|(_, tables)| tables.as_ref()) {
+            held.weigh(weight);
+        }
+        weight.list(kinds);
+    }
+
+    fn texts_still_held(&self, sheet_id: u32, weight: &mut Weight) {
+        if let Some(settings) = self.sheets.get(&sheet_id) {
+            weight.still_held(settings.elements.texts());
+        }
+        if let Some(tables) = self.tables.get(&sheet_id) {
+            weight.still_held(tables.texts());
+        }
     }
 
     // The model dropped the steps before `bottom`, so no undo asks for what they took.

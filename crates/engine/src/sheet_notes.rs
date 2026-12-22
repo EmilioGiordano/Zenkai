@@ -19,6 +19,7 @@ use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, RowIdx};
 use zenkai_xlsx_reader::{NotePart, NoteParts};
 
 use crate::error::EngineError;
+use crate::kept_beside::Weight;
 use crate::note_drawing::{Shape, Shown, drawing, is, note_shapes, only_child};
 use crate::save::rejected;
 
@@ -71,6 +72,18 @@ impl Hash for Notes {
 }
 
 impl Notes {
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
+        let parts = std::iter::once(&self.comments).chain(&self.threaded);
+        parts
+            .flat_map(|part| [&part.name, &part.text])
+            .chain([&self.drawing, &self.idmap])
+    }
+
+    // Beside its texts.
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        weight.list(&self.notes);
+    }
+
     // None when the parts hold anything a rewrite could get wrong: a comment whose cell is
     // not certain, VML that is not well-formed or holds other shapes, shapes and comments
     // that do not pair one to one, or a threaded comment with no legacy note on its cell.

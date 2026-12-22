@@ -25,6 +25,7 @@ mod held;
 mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
+mod kept_beside;
 mod model;
 mod note_drawing;
 mod number_text;

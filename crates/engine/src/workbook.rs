@@ -885,20 +885,21 @@ impl Workbook {
         }
     }
 
-    fn settle_ignores(&mut self) {
+    fn settle_step(&mut self) {
         if self.model.is_edit_group_open() {
             return;
         }
         for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
             self.write_ignored_xml(id);
         }
+        self.weigh_step(HistoryStep::Undo);
         self.forget_dropped_steps();
     }
 
     // Ignores are forgotten before their cells are written, so every command that forgets
     // them ends here: a write that failed or made no step gets them back.
     pub(crate) fn settled<T>(&mut self, written: Result<T, EngineError>) -> Result<T, EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         written
     }
 
@@ -1882,6 +1883,7 @@ impl Workbook {
         self.log_lines(sheet, op);
         self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
+        self.settle_step();
         Ok(())
     }
 
@@ -2126,7 +2128,7 @@ impl Workbook {
             .edit_keeping_cells(|model| model.end_edit_group())
             .map_err(rejected);
         self.carried.close_move_step();
-        self.settle_ignores();
+        self.settle_step();
         let value = edited?;
         ended?;
         Ok(value)
@@ -2171,6 +2173,11 @@ impl Workbook {
         let result = self.model.step(step, run).map_err(rejected);
         Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
+        // The step is on the other side now, and what it holds changed places with the sheets.
+        self.weigh_step(match step {
+            HistoryStep::Undo => HistoryStep::Redo,
+            HistoryStep::Redo => HistoryStep::Undo,
+        });
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
                 HistoryStep::Undo => SheetChangeCause::Undo,
@@ -3216,7 +3223,7 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).clear_transient_step();
         if let Some(op) = Arc::make_mut(&mut self.ignored).pop_undo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -3226,7 +3233,7 @@ impl Engine for Workbook {
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).clear_transient_step();
         if let Some(op) = Arc::make_mut(&mut self.ignored).pop_redo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -3813,7 +3820,7 @@ impl Engine for Workbook {
         if flagged.is_empty() {
             return Ok(0);
         }
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).add(
             sheet,
             id,
@@ -3954,6 +3961,7 @@ impl Engine for Workbook {
         self.last_sheet_change = SheetChangeCause::Command;
         self.keep_selection_visible();
         self.sync_parser_tables(DroppedTables::Unresolved);
+        self.settle_step();
         Ok(())
     }
 

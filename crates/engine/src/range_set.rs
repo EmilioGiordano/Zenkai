@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, Range, RowIdx};
 
+use crate::kept_beside::Weight;
+
 // Splitting ranges that overlap takes steps too: past this many per range kept, the rest is
 // left out, so a file of overlapping ranges cannot make an open slow.
 const STEPS_PER_RANGE: usize = 4;
@@ -17,6 +19,11 @@ pub struct RangeSet {
 }
 
 impl RangeSet {
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        weight.list(&self.ranges);
+        weight.list(&self.hulls);
+    }
+
     pub fn of(ranges: impl IntoIterator<Item = Range>) -> RangeSet {
         RangeSet::indexed(merged(ranges.into_iter().collect()))
     }
@@ -157,6 +164,13 @@ impl RangeSet {
 pub struct MoveLeft {
     missing: RangeSet,
     extra: RangeSet,
+}
+
+impl MoveLeft {
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        self.missing.weigh(weight);
+        self.extra.weigh(weight);
+    }
 }
 
 pub fn reversed(op: LineOp) -> LineOp {

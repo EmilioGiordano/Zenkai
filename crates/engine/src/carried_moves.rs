@@ -171,6 +171,15 @@ impl Moves {
         }
     }
 
+    // The entry the step after the depth `from` left, for its undo or for its redo.
+    pub(crate) fn of_step(&self, step: HistoryStep, from: usize) -> Option<&MoveTaken> {
+        let entries = match step {
+            HistoryStep::Undo => &self.undone,
+            HistoryStep::Redo => &self.redone,
+        };
+        entries.last().filter(|taken| taken.from == from)
+    }
+
     // The model dropped the steps before `bottom`. Called with no step open, whose entry is
     // found by its place.
     pub(crate) fn drop_before(&mut self, bottom: usize) {

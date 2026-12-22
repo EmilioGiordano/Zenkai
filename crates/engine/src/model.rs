@@ -479,6 +479,14 @@ impl CachedModel {
         result
     }
 
+    // What is kept outside the model for its next undo or redo; no cell depends on it.
+    pub(crate) fn weigh_step(&mut self, step: HistoryStep, bytes: usize) {
+        match step {
+            HistoryStep::Undo => self.model.weigh_undo_step(bytes),
+            HistoryStep::Redo => self.model.weigh_redo_step(bytes),
+        }
+    }
+
     // `run` gets the model and the undo or redo to take on it, once, so a caller can wrap
     // the step, for instance to time it. The cells it changes are read before it is taken;
     // a step that failed may have applied in part, so it drops every end.
