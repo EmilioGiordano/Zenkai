@@ -297,6 +297,57 @@ fn a_cut_in_an_opened_file_is_saved_with_its_formulas_whole() {
 }
 
 #[test]
+fn a_cut_array_formula_is_saved_whole_and_part_of_it_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("arrays.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for row in 0..3u32 {
+        sheet.write_number(row, 0, f64::from(row + 1)).unwrap();
+    }
+    sheet.write_array_formula(0, 3, 2, 3, "=A1:A3*2").unwrap();
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let (before, shown) = (inputs(&book), values(&book));
+    for (range, target) in [(("D1", "D2"), "F1"), (("A3", "A3"), "D2")] {
+        let copied = book
+            .copy(SHEET, Range::new(at(range.0), at(range.1)))
+            .unwrap();
+        let refused = book.paste(SHEET, at(target), &copied, true).unwrap_err();
+        assert!(
+            refused.to_string().contains("part of an array formula"),
+            "{refused}"
+        );
+        assert_eq!(inputs(&book), before);
+        assert_eq!(values(&book), shown);
+        assert_eq!(book.undo_depth(), 0);
+    }
+
+    let check = |book: &Workbook| {
+        assert_eq!(book.input(SHEET, at("F2")), "=A1:A3*2");
+        for (cell, text) in [("F2", "2"), ("F3", "4"), ("F4", "6"), ("D1", "")] {
+            assert_eq!(book.cell(SHEET, at(cell)).text, text, "{cell}");
+        }
+    };
+    paste_cut(&mut book, Range::new(at("D1"), at("D3")), SHEET, at("F2"));
+    check(&book);
+    book.undo().unwrap();
+    assert_eq!(inputs(&book), before);
+    assert_eq!(values(&book), shown);
+    book.redo().unwrap();
+    check(&book);
+
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let xml = sheet_xml(&path);
+    assert!(xml.contains("t=\"array\""), "{xml}");
+    assert!(xml.contains("ref=\"F2:F4\""), "{xml}");
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        check(&open_xlsx_with(&path, reader).unwrap().workbook);
+    }
+}
+
+#[test]
 fn a_cut_to_another_sheet_keeps_every_formula_on_the_cells_it_read() {
     let mut book = Workbook::new_empty().unwrap();
     let other = book.add_sheet().unwrap();
