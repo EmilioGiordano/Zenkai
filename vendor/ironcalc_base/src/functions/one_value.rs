@@ -1,4 +1,5 @@
 use crate::{
+    arithmetic::MAX_TEXT_WALKED,
     calc_result::CalcResult,
     cast::calc_result_to_array_node,
     constants::LAST_ROW,
@@ -573,11 +574,56 @@ fn dims(value: &CalcResult) -> (usize, usize) {
     }
 }
 
+// What a function reads again, for every element, of an argument that is the same for all.
+#[derive(Default)]
+struct RereadSize {
+    cells: usize,
+    text: usize,
+}
+
+impl RereadSize {
+    fn add(&mut self, value: &CalcResult) {
+        let (rows, columns) = match value {
+            CalcResult::String(text) => {
+                self.text = self.text.saturating_add(text.len());
+                return;
+            }
+            CalcResult::Range { .. } | CalcResult::Array(_) => dims(value),
+            _ => return,
+        };
+        self.cells = self.cells.saturating_add(rows.saturating_mul(columns));
+        if let CalcResult::Array(array) = value {
+            for node in array.iter().flatten() {
+                if let ArrayNode::String(text) = node {
+                    self.text = self.text.saturating_add(text.len());
+                }
+            }
+        }
+    }
+
+    fn cells_for(&self, elements: usize) -> usize {
+        self.cells.saturating_mul(elements)
+    }
+
+    fn is_too_large_for(&self, elements: usize) -> bool {
+        self.cells_for(elements) > MAX_CELLS_READ
+            || self.text.saturating_mul(elements) > MAX_TEXT_WALKED
+    }
+}
+
+// How many elements the values give together.
+fn element_count(values: &[CalcResult]) -> usize {
+    let (rows, columns) = values.iter().map(dims).fold((1, 1), |total, dims| {
+        (total.0.max(dims.0), total.1.max(dims.1))
+    });
+    rows.saturating_mul(columns)
+}
+
 fn too_many_cells(cell: CellReferenceIndex) -> CalcResult {
     CalcResult::new_error(
         Error::VALUE,
         cell,
-        format!("More than {MAX_CELLS_READ} cells to read"),
+        format!("More than {MAX_CELLS_READ} cells or {MAX_TEXT_WALKED} bytes of text to read"),
     )
 }
 
@@ -686,14 +732,8 @@ impl Model<'_> {
         }
 
         // Read once here, and not again for each element.
-        let mut cells = 0;
+        let mut reread = RereadSize::default();
         for &index in &fixed {
-            if matches!(
-                args[index].without_parentheses(),
-                Node::ReferenceKind { .. }
-            ) {
-                continue;
-            }
             let value = self.evaluate_node_in_context(&args[index], cell);
             let value = match value {
                 // With a second range its cells may be paired, so both are kept whole.
@@ -702,20 +742,20 @@ impl Model<'_> {
                 }
                 value => value,
             };
-            if value.is_range_or_array() {
-                let (rows, columns) = dims(&value);
-                cells += rows * columns;
-            } else if matches!(args[index], Node::DefinedNameKind(_)) {
+            reread.add(&value);
+            // The function may need the cell itself and not its value.
+            if matches!(
+                args[index].without_parentheses(),
+                Node::ReferenceKind { .. }
+            ) || (matches!(args[index], Node::DefinedNameKind(_)) && !value.is_range_or_array())
+            {
                 continue;
             }
             if let Some(node) = value_node(value) {
                 nodes[index] = node;
             }
         }
-        let (rows, columns) = values.iter().map(dims).fold((1, 1), |total, dims| {
-            (total.0.max(dims.0), total.1.max(dims.1))
-        });
-        if cells.saturating_mul(rows).saturating_mul(columns) > MAX_CELLS_READ {
+        if reread.is_too_large_for(element_count(&values)) {
             return too_many_cells(cell);
         }
         let varying = take_single_values(&mut nodes, &slots, &values);
@@ -817,6 +857,7 @@ impl Model<'_> {
         }
 
         let mut areas = Vec::new();
+        let mut reread = RereadSize::default();
         for (index, arg) in args.iter().enumerate() {
             if is_criterion(kind, index) {
                 continue;
@@ -834,11 +875,17 @@ impl Model<'_> {
                 }
             } else {
                 self.read_reference_once(&mut nodes[index], cell);
+                let value = self.evaluate_node_with_reference(&nodes[index], cell);
+                reread.add(&value);
             }
+        }
+        let elements = element_count(&values);
+        if reread.is_too_large_for(elements) {
+            return too_many_cells(cell);
         }
         let varying = take_single_values(&mut nodes, &slots, &values);
         let reads_whole_areas = one_value_rule(kind) == Some(OneValue::Areas);
-        let mut cells: usize = 0;
+        let mut cells = reread.cells_for(elements);
         let result = self.lift_values(values, cell, |model, elements| {
             if cells > MAX_CELLS_READ {
                 return Err(Error::VALUE.into());
