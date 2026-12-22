@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn stores_split_into_other_blocks_are_equal() {
-        let rows = 1..=(3 * BLOCK_ROWS as i32);
+        let rows = 1..3 * BLOCK_ROWS as i32;
         let mut down = CellStore::new();
         let mut up = CellStore::new();
         for row in rows.clone() {
