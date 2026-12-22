@@ -31,7 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
 - Merged cells move, grow and shrink with the rows and columns you insert or delete, as in Excel, and the saved file agrees. Before, the merge stayed in place while its value moved away. A merge left with one cell stops being merged, and undo gives every merge back.
   ([#642](https://github.com/EmilioGiordano/Zenkai/issues/642))
-- Defined names, print areas and print titles follow the rows and columns you insert or delete, as in Excel, so a formula such as `=SUM(Sales)` keeps reading the same data. Before, a name stayed on the old cells and gave a wrong value with no error. A name whose cells are all deleted becomes `#REF!`, and undo gives it back. Saving after a name moved keeps the charts and everything else the file holds.
+- Defined names, print areas and print titles follow the rows and columns you insert or delete, as in Excel, so a formula such as `=SUM(Sales)` keeps reading the same data. Before, a name stayed on the old cells and gave a wrong value with no error. A name whose cells are all deleted gives `#REF!`, and undo gives it back.
   ([#655](https://github.com/EmilioGiordano/Zenkai/issues/655))
 - After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
   ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))

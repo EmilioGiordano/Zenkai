@@ -5,9 +5,8 @@
 
 use bitcode::{Decode, Encode};
 
+use super::name_text::NameText;
 use super::{Axis, LineEdit};
-use crate::expressions::lexer::util::get_tokens;
-use crate::expressions::token::TokenType;
 use crate::expressions::utils;
 use crate::model::Model;
 
@@ -76,29 +75,6 @@ impl<'a> End<'a> {
     }
 }
 
-// The areas of a name are separated by commas, and one that does not read must not keep the
-// others from moving. A comma inside quotes or brackets separates nothing.
-fn areas(formula: &str) -> Vec<&str> {
-    let mut areas = Vec::new();
-    let (mut start, mut quote, mut brackets) = (0, None, 0u32);
-    for (at, c) in formula.char_indices() {
-        match (quote, c) {
-            (Some(open), _) if open == c => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(c),
-            (None, '[') => brackets += 1,
-            (None, ']') => brackets = brackets.saturating_sub(1),
-            (None, ',') if brackets == 0 => {
-                areas.push(&formula[start..at]);
-                start = at + 1;
-            }
-            _ => {}
-        }
-    }
-    areas.push(&formula[start..]);
-    areas
-}
-
 impl LineEdit {
     // Where a reference such as `$A$1` or `$A:$C` lands. A relative one reads another cell
     // from each formula that uses the name, so it is left alone.
@@ -107,7 +83,8 @@ impl LineEdit {
             Some((first, last)) => (first, Some(last)),
             None => (text, None),
         };
-        let Some(first) = End::read(first, self.axis).filter(|end| end.absolute) else {
+        let on_sheet = |end: &End| end.absolute && (1..=self.limit()).contains(&end.line);
+        let Some(first) = End::read(first, self.axis).filter(on_sheet) else {
             return Landed::Same;
         };
         let Some(last) = last else {
@@ -119,7 +96,7 @@ impl LineEdit {
                     .map_or(Landed::Lost, Landed::Moved),
             };
         };
-        let Some(last) = End::read(last, self.axis).filter(|end| end.absolute) else {
+        let Some(last) = End::read(last, self.axis).filter(on_sheet) else {
             return Landed::Same;
         };
         let inverted = first.line > last.line;
@@ -138,86 +115,41 @@ impl LineEdit {
         }
     }
 
-    // One area or formula of a name, `None` when it stays as it is. `sheet` is the name of the
-    // edited sheet, and `unnamed` whether a reference without a sheet reads it.
-    fn area(&self, area: &str, sheet: &str, unnamed: bool) -> Option<String> {
-        let chars: Vec<char> = area.chars().collect();
-        let tokens = get_tokens(area);
-        let mut displaced = String::new();
-        let mut copied = 0;
-        for (index, marked) in tokens.iter().enumerate() {
-            let (TokenType::Reference { sheet: on, .. } | TokenType::Range { sheet: on, .. }) =
-                &marked.token
-            else {
-                continue;
-            };
-            let edited = match on {
-                Some(on) => on.to_uppercase() == sheet.to_uppercase(),
-                None => unnamed,
-            };
-            let before = |back: usize| index.checked_sub(back).map(|index| &tokens[index].token);
-            // `[1]Sheet1!$A$1` reads another workbook and `Sheet1:Sheet3!$A$1` several sheets.
-            let elsewhere = match before(1) {
-                Some(TokenType::RightBracket) => true,
-                Some(TokenType::Colon) => {
-                    // A sheet can be called as a cell is, as `Q1:Q4!$A$1` shows.
-                    let sheet = before(2);
-                    matches!(
-                        sheet,
-                        Some(TokenType::Ident(_) | TokenType::Reference { sheet: None, .. })
-                    )
-                }
-                _ => false,
-            };
-            if !edited || elsewhere {
-                continue;
-            }
-            let (Ok(start), Ok(end)) = (usize::try_from(marked.start), usize::try_from(marked.end))
-            else {
-                continue;
-            };
-            let text = chars.get(start..end)?;
-            let blanks = text.iter().take_while(|c| c.is_whitespace()).count();
-            let cells = text
-                .iter()
-                .rposition(|c| *c == '!')
-                .map_or(blanks, |bang| bang + 1);
-            let landed = self.reference(&text[cells..].iter().collect::<String>());
-            let (kept, landed) = match landed {
-                Landed::Same => continue,
-                Landed::Moved(landed) => (cells, landed),
-                Landed::Lost => (blanks, "#REF!".to_string()),
-            };
-            displaced.extend(&chars[copied..start + kept]);
-            displaced.push_str(&landed);
-            copied = end;
-        }
-        if copied == 0 {
-            return None;
-        }
-        displaced.extend(&chars[copied..]);
-        Some(displaced)
-    }
-
-    // The formula of a name after the edit, `None` when it stays as it is.
+    // The formula of a name after the edit, `None` when it stays as it is. `sheet` is the name
+    // of the edited sheet, and `unnamed` whether a reference without a sheet reads it. It
+    // moves whole or not at all, or it would read cells that do not go together.
     fn name_formula(&self, formula: &str, sheet: &str, unnamed: bool) -> Option<String> {
         if !formula.contains('$') {
             return None;
         }
-        let areas = areas(formula);
-        let displaced: Vec<Option<String>> = areas
-            .iter()
-            .map(|area| self.area(area, sheet, unnamed))
-            .collect();
-        if displaced.iter().all(Option::is_none) {
+        let name = NameText::read(formula)?;
+        let mut displaced = String::new();
+        let mut copied = 0;
+        for reference in &name.references {
+            let edited = match &reference.sheet {
+                Some(on) => on.to_uppercase() == sheet.to_uppercase(),
+                None => unnamed,
+            };
+            if !edited {
+                continue;
+            }
+            let (kept, landed) = match self.reference(&formula[reference.cells..reference.end]) {
+                Landed::Same => continue,
+                Landed::Moved(landed) => (reference.cells, landed),
+                // Excel keeps the sheet. The parser does not take that, and a name with
+                // functions has to parse to be written with the prefixes Excel gives them.
+                Landed::Lost if name.calls => (reference.start, "#REF!".to_string()),
+                Landed::Lost => (reference.cells, "#REF!".to_string()),
+            };
+            displaced.push_str(&formula[copied..kept]);
+            displaced.push_str(&landed);
+            copied = reference.end;
+        }
+        if copied == 0 {
             return None;
         }
-        let areas: Vec<String> = areas
-            .into_iter()
-            .zip(displaced)
-            .map(|(area, displaced)| displaced.unwrap_or_else(|| area.to_string()))
-            .collect();
-        Some(areas.join(","))
+        displaced.push_str(&formula[copied..]);
+        Some(displaced)
     }
 }
 
@@ -305,13 +237,15 @@ mod tests {
     fn deleted_references_are_lost_and_ranges_shrink() {
         let edit = LineEdit::delete(0, Axis::Column, 2, 2);
         for (before, after) in [
-            ("Data!$B$1", "#REF!"),
-            ("Data!$A$1,Data!$C$1", "Data!$A$1,#REF!"),
-            ("Data!$B$1:$C$9", "#REF!"),
+            ("Data!$B$1", "Data!#REF!"),
+            ("Data!$A$1,Data!$C$1", "Data!$A$1,Data!#REF!"),
+            ("Data!$B$1:$C$9", "Data!#REF!"),
             ("Data!$A$1:$C$9", "Data!$A$1:$A$9"),
+            ("Data!$E$1:$A$2", "Data!$C$1:$A$2"),
             ("Data!$C:$E", "Data!$B:$C"),
             ("Data!$1:$2", "Data!$1:$2"),
             ("SUM(Data!$D$1, Data!$B$1)", "SUM(Data!$B$1, #REF!)"),
+            ("Data!$B$1:INDEX(Data!$D:$D,2)", "#REF!:INDEX(Data!$B:$B,2)"),
         ] {
             assert_eq!(rows(before, edit), after, "{before}");
         }

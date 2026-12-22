@@ -26,8 +26,10 @@ use crate::model::Model;
 use crate::types::{ArrayKind, Cell, Col, Row, Worksheet};
 
 mod merges;
+mod name_text;
 mod names;
 
+pub(crate) use name_text::{reads_lost_cells, with_sheet_renamed};
 use names::LostName;
 
 #[derive(Clone, Copy, PartialEq)]

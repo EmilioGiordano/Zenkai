@@ -33,6 +33,7 @@ use crate::{
 
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
+use crate::line_edit::{reads_lost_cells, with_sheet_renamed};
 use crate::lookup_indexes::LookupIndexes;
 use crate::open_budget::ResultText;
 use crate::tz::Tz;
@@ -236,6 +237,8 @@ impl<'a> Model<'a> {
                     Node::WrongReferenceKind { .. }
                     | Node::WrongRangeKind { .. }
                     | Node::ErrorKind(Error::REF) => ParsedDefinedName::MissingReference,
+                    // Such as `Sheet1!#REF!`, as Excel writes it, or a list with one.
+                    _ if reads_lost_cells(formula_body) => ParsedDefinedName::MissingReference,
                     _ => ParsedDefinedName::InvalidDefinedNameFormula,
                 }
             };
@@ -624,7 +627,13 @@ impl<'a> Model<'a> {
         for defined_name in &mut self.workbook.defined_names {
             let mut t = self.parser.parse(&defined_name.formula, cell_reference);
             rename_sheet_in_node(&mut t, sheet_index, new_name);
-            let formula = to_localized_string(&t, cell_reference, self.locale, self.language);
+            let formula = match t {
+                Node::ParseErrorKind { .. } => {
+                    with_sheet_renamed(&defined_name.formula, &old_name, new_name)
+                        .unwrap_or_else(|| defined_name.formula.clone())
+                }
+                _ => to_localized_string(&t, cell_reference, self.locale, self.language),
+            };
             defined_names.push(DefinedName {
                 name: defined_name.name.clone(),
                 formula,

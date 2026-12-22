@@ -1087,12 +1087,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `crates/engine/tests/line_merges.rs` and `crates/engine/tests/line_edits.rs`.
 - Defined names follow the rows and columns inserted, deleted and moved
   (`Model::displace_names` in `src/line_edit/names.rs`), where IronCalc left them pointing at
-  the old cells. Only the lines of absolute references change in the text of a name, so a
-  list of areas and a formula follow too, and one that loses every cell becomes `#REF!`. A
-  relative reference is left as it is. `LineLosses` keeps the formulas the opposite edit
-  would not give back, so the bitcode encoding of an undo step changed. Needs the patch above
-  that moves cells as they are stored. Tests: in the module, `crates/engine/tests/line_names.rs`
-  and `crates/engine/tests/line_edits.rs`.
+  the old cells. Only the lines of absolute references change in the text of a name
+  (`src/line_edit/name_text.rs`), so a list of areas and `$A$1:INDEX($A:$A,3)`, which do not
+  parse, follow too, and one over several sheets stays whole. A lost area becomes
+  `Sheet1!#REF!`, as Excel writes it, or `#REF!` in a name with functions, and a name that
+  holds one and calls no function gives `#REF!`. A relative reference is left as it is.
+  Renaming a sheet renames it in the names that do not parse. `LineLosses` keeps the formulas
+  the opposite edit would not give back, so the bitcode encoding of an undo step changed.
+  Needs the patch above that moves cells as they are stored. Tests: in the module,
+  `crates/engine/tests/line_names.rs` and `crates/engine/tests/line_edits.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:

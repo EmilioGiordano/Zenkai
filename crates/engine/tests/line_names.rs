@@ -3,12 +3,15 @@
 // names, and a saved file holds the ones shown without losing what only the file holds.
 #![allow(clippy::unwrap_used)]
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
-use rust_xlsxwriter::{Chart, ChartType, Formula, Workbook as Source};
+use rust_xlsxwriter::{Formula, Image, Note, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, DefinedName, RowIdx, SheetId};
+
+mod support;
+use support::pixel_png::PIXEL_PNG;
 
 const DATA: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
@@ -160,14 +163,14 @@ fn names_follow_rows_as_in_excel() {
         &CELLS,
         &READS,
         Edit::DeleteRows(2, 2),
-        &[("nm", "#REF!"), ("rg", "Sheet1!$A$2:$A$3")],
+        &[("nm", "Sheet1!#REF!"), ("rg", "Sheet1!$A$2:$A$3")],
         ["#REF!", "9", "2"],
     );
     assert_edit(
         &CELLS,
         &READS,
         Edit::DeleteRows(2, 4),
-        &[("nm", "#REF!"), ("rg", "#REF!")],
+        &[("nm", "Sheet1!#REF!"), ("rg", "Sheet1!#REF!")],
         ["#REF!", "#REF!", "#REF!"],
     );
 }
@@ -201,7 +204,7 @@ fn names_follow_columns_as_they_follow_rows() {
         &names,
         &reads,
         Edit::DeleteColumns(2, 2),
-        &[("nm", "#REF!"), ("rg", "Sheet1!$B$2:$C$2")],
+        &[("nm", "Sheet1!#REF!"), ("rg", "Sheet1!$B$2:$C$2")],
         ["#REF!", "22000", "2"],
     );
 }
@@ -261,7 +264,8 @@ fn only_the_lines_of_absolute_references_change_in_the_text_of_a_name() {
         ("Sheet1!$A$3", "Sheet1!$A$5"),
         ("Sheet1!$A$2", "Sheet1!$A$2"),
         ("sheet1!$A$2:$B$4", "sheet1!$A$2:$B$6"),
-        ("Sheet1!$A$4:$B$2", "Sheet1!$A$6:$B$2"),
+        // Opening the file writes the corners in order, before any edit.
+        ("Sheet1!$A$4:$B$2", "Sheet1!$A$2:$B$6"),
         ("Sheet1!$A3", "Sheet1!$A3"),
         ("Sheet1!$A$3:$A9", "Sheet1!$A$3:$A9"),
         ("Other!$A$3", "Other!$A$3"),
@@ -273,6 +277,21 @@ fn only_the_lines_of_absolute_references_change_in_the_text_of_a_name() {
         ("[1]Sheet1!$A$3", "[1]Sheet1!$A$3"),
         ("'[1]Sheet1'!$A$3", "'[1]Sheet1'!$A$3"),
         ("Sheet2:Sheet1!$A$3", "Sheet2:Sheet1!$A$3"),
+        ("Q1:Q4!$A$1", "Q1:Q4!$A$1"),
+        ("SUM(Sheet1!$A$3,Q1:Q4!$A$3)", "SUM(Sheet1!$A$3,Q1:Q4!$A$3)"),
+        (
+            "Sheet1!$A$1:INDEX(Sheet1!$A:$A,COUNTA(Sheet1!$A:$A))",
+            "Sheet1!$A$1:INDEX(Sheet1!$A:$A,COUNTA(Sheet1!$A:$A))",
+        ),
+        (
+            "Sheet1!$A$3:INDEX(Sheet1!$A$3:$A$9,COUNTA(Sheet1!$A$3:$A$9))",
+            "Sheet1!$A$5:INDEX(Sheet1!$A$5:$A$11,COUNTA(Sheet1!$A$5:$A$11))",
+        ),
+        ("Sheet1!$A$1:Sheet1!$B$4", "Sheet1!$A$1:Sheet1!$B$6"),
+        (
+            "OFFSET(Sheet1!$A$3,0,0,COUNTA('Sheet1'!$A:$A),1)",
+            "OFFSET(Sheet1!$A$5,0,0,COUNTA(Sheet1!$A:$A),1)",
+        ),
     ];
     let mut source = source(&[], &[]);
     for (index, (formula, _)) in cases.iter().enumerate() {
@@ -316,7 +335,7 @@ fn only_the_names_that_point_at_the_edited_sheet_move() {
     assert_eq!(book.defined_names(), start);
     Edit::DeleteRows(1, 4).apply(&mut book, OTHER);
     assert_eq!(refers_to(&book, "local", Some(DATA)), "Sheet1!$A$4");
-    assert_eq!(refers_to(&book, "local", Some(OTHER)), "#REF!");
+    assert_eq!(refers_to(&book, "local", Some(OTHER)), "Sheet2!#REF!");
     book.undo().unwrap();
     assert_eq!(book.defined_names(), start);
 }
@@ -336,6 +355,55 @@ fn a_cell_a_name_moved_to_recalculates_what_reads_the_name() {
     assert_eq!(shown(&book), ["3", "14", "4"]);
     book.set_input(DATA, pos("A3"), "50").unwrap();
     assert_eq!(shown(&book), ["50", "61", "4"]);
+}
+
+// Excel keeps the sheet of an area that is gone, and what reads the name gives #REF!.
+#[test]
+fn a_lost_area_keeps_its_sheet_and_gives_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.xlsx");
+    let names = [
+        ("areas", "=Sheet1!$A$2:$B$3,Sheet1!$D$6"),
+        ("calc", "=SUM(Sheet1!$A$2,Sheet1!$A$6)"),
+        ("nm", "=Sheet1!$A$3"),
+    ];
+    let reads = [("=SUM(areas)", "0"), ("=nm", "3"), ("=nm+1", "4")];
+    let mut book = opened(source(&names, &reads), &path);
+    let start = book.defined_names();
+    Edit::DeleteRows(2, 2).apply(&mut book, DATA);
+    let assert_lost = |book: &Workbook| {
+        assert_eq!(refers_to(book, "areas", None), "Sheet1!#REF!,Sheet1!$D$4");
+        assert_eq!(refers_to(book, "calc", None), "SUM(#REF!,Sheet1!$A$4)");
+        assert_eq!(refers_to(book, "nm", None), "Sheet1!#REF!");
+        assert_eq!(shown(book), ["#REF!", "#REF!", "#REF!"]);
+    };
+    assert_lost(&book);
+    assert_lost(&reopened(&book, &path, SaveTarget::Document));
+    let copy = dir.path().join("copy.xlsx");
+    assert_lost(&reopened(&book, &copy, SaveTarget::Copy));
+    book.undo().unwrap();
+    assert_eq!(book.defined_names(), start);
+}
+
+#[test]
+fn a_renamed_sheet_is_renamed_in_names_that_do_not_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = [
+        ("areas", "=Sheet1!$A$2,Sheet2!$A$2,Sheet1!$B$2"),
+        ("nm", "=Sheet1!$A$3"),
+    ];
+    let mut book = opened(source(&names, &[]), &dir.path().join("names.xlsx"));
+    Edit::DeleteRows(3, 1).apply(&mut book, DATA);
+    book.rename_sheet(DATA, "My data").unwrap();
+    assert_eq!(
+        refers_to(&book, "areas", None),
+        "'My data'!$A$2,Sheet2!$A$2,'My data'!$B$2"
+    );
+    assert_eq!(refers_to(&book, "nm", None), "'My data'!#REF!");
+    book.undo().unwrap();
+    assert_eq!(refers_to(&book, "nm", None), "Sheet1!#REF!");
+    book.undo().unwrap();
+    assert_eq!(refers_to(&book, "nm", None), "Sheet1!$A$3");
 }
 
 #[test]
@@ -358,15 +426,72 @@ fn undoing_an_insert_does_not_shrink_a_name_that_reaches_the_last_line() {
     assert_eq!(saved.defined_names(), start);
 }
 
+fn with_workbook_part(path: &Path, change: impl Fn(&str) -> String) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        entries.push((entry.name().to_string(), body));
+    }
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, body) in entries {
+        writer
+            .start_file(name.as_str(), zip::write::FileOptions::default())
+            .unwrap();
+        if name == "xl/workbook.xml" {
+            let text = change(&String::from_utf8(body).unwrap());
+            writer.write_all(text.as_bytes()).unwrap();
+        } else {
+            writer.write_all(&body).unwrap();
+        }
+    }
+    writer.finish().unwrap();
+}
+
+// A save cannot tell which names count there, so it writes the whole file, as for any other
+// change of the names.
+#[test]
+fn a_moved_name_the_file_holds_in_alternate_content_is_saved_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.xlsx");
+    source(&CELLS, &[]).save(&path).unwrap();
+    with_workbook_part(&path, |text| {
+        let markup = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        text.replace(
+            "<definedNames>",
+            &format!(
+                r#"<mc:AlternateContent xmlns:mc="{markup}"><mc:Choice Requires="x15"><definedNames>"#
+            ),
+        )
+        .replace(
+            "</definedNames>",
+            "</definedNames></mc:Choice></mc:AlternateContent>",
+        )
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(refers_to(&book, "nm", None), "Sheet1!$A$3");
+    Edit::InsertRows(1, 1).apply(&mut book, DATA);
+    let saved = reopened(&book, &path, SaveTarget::Document);
+    assert_eq!(refers_to(&saved, "nm", None), "Sheet1!$A$4");
+}
+
 fn names_of(book: &Workbook) -> Vec<DefinedName> {
     let mut names = book.defined_names();
     names.sort_by_key(|name| (name.name.clone(), name.scope.map(|sheet| sheet.0)));
     names
 }
 
-// A chart is only in the file: a save that wrote the whole workbook again would lose it.
+// The last sheet's note, picture and link are only in the file: a save that wrote the whole
+// workbook again would lose them. A chart goes after any row edit on a sheet it may read, see
+// `move_keeps_other_sheets.rs`.
 #[test]
 fn a_save_after_a_print_area_moved_keeps_what_only_the_file_holds() {
+    const HELD: [&str; 2] = [
+        "xl/worksheets/sheet3.xml",
+        "xl/worksheets/_rels/sheet3.xml.rels",
+    ];
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("report.xlsx");
     let mut source = source(&CELLS, &READS);
@@ -374,13 +499,15 @@ fn a_save_after_a_print_area_moved_keeps_what_only_the_file_holds() {
     data.set_print_area(1, 0, 4, 3).unwrap();
     data.set_repeat_rows(1, 1).unwrap();
     data.autofilter(1, 0, 6, 3).unwrap();
-    let mut chart = Chart::new(ChartType::Line);
-    chart.add_series().set_values("Sheet1!$A$2:$A$5");
     let other = source.worksheet_from_index(1).unwrap();
-    other.insert_chart(8, 4, &chart).unwrap();
     other.set_print_area(0, 0, 4, 3).unwrap();
+    let held = source.add_worksheet();
+    held.insert_note(0, 0, &Note::new("checked")).unwrap();
+    let picture = Image::new_from_buffer(&PIXEL_PNG).unwrap();
+    held.insert_image(2, 1, &picture).unwrap();
+    held.write_url(6, 0, "https://example.com").unwrap();
     let mut book = opened(source, &path);
-    assert!(part(&path, "xl/charts/chart1.xml").is_some());
+    let original = HELD.map(|name| part(&path, name).unwrap());
 
     Edit::InsertRows(1, 1).apply(&mut book, DATA);
     let area = refers_to(&book, "_xlnm.Print_Area", Some(DATA));
@@ -391,7 +518,7 @@ fn a_save_after_a_print_area_moved_keeps_what_only_the_file_holds() {
     assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
     save_xlsx(snapshot).unwrap();
 
-    assert!(part(&path, "xl/charts/chart1.xml").is_some());
+    assert_eq!(HELD.map(|name| part(&path, name).unwrap()), original);
     let xml = part(&path, "xl/workbook.xml").unwrap();
     assert_eq!(xml.matches("_xlnm._FilterDatabase").count(), 1, "{xml}");
     for written in [
@@ -412,7 +539,7 @@ fn a_save_after_a_print_area_moved_keeps_what_only_the_file_holds() {
     // The file now holds the moved names, so an undo is written into it again.
     book.undo().unwrap();
     save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
-    assert!(part(&path, "xl/charts/chart1.xml").is_some());
+    assert_eq!(HELD.map(|name| part(&path, name).unwrap()), original);
     let undone = open_xlsx(&path).unwrap().workbook;
     assert_eq!(names_of(&undone), names_of(&book));
     assert_eq!(refers_to(&undone, "nm", None), "Sheet1!$A$3");
