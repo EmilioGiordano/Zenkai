@@ -188,6 +188,48 @@ fn spills_fall_back_to_a_full_evaluation() {
 }
 
 #[test]
+fn dynamic_formulas_that_give_one_value_are_incremental() {
+    let mut model = new_empty_model();
+    model._set("A1", "1");
+    model._set("A2", "-2");
+    model._set("B1", "=SUM(ABS(A1:A2))");
+    model._set("C1", "=B1*10");
+    model.evaluate_indexed();
+    assert_eq!(model._get_cell("B1").dynamic_range(), Some((1, 1)));
+    assert_eq!(model._get_text("C1"), "30");
+    let edited = set(&mut model, "A2", "-5");
+    model.evaluate_incremental(&[edited], &[]);
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    assert_eq!(model._get_text("B1"), "6");
+    assert_eq!(model._get_text("C1"), "60");
+    let edited = set(&mut model, "D1", "=MAX(ABS(A1:A2))");
+    model.evaluate_incremental(&[edited], &[]);
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    assert_eq!(model._get_text("D1"), "5");
+}
+
+#[test]
+fn a_choice_that_starts_to_spill_is_evaluated_in_full() {
+    let mut model = new_empty_model();
+    model._set("A1", "=F3");
+    model._set("C1", "7");
+    model._set("C2", "8");
+    model._set("E1", "0");
+    model._set("F2", "=SWITCH(E1,1,C1:C2,5)");
+    model.evaluate_indexed();
+    assert_eq!(model._get_text("F2"), "5");
+    let edited = set(&mut model, "E1", "1");
+    model.evaluate_incremental(&[edited], &[]);
+    assert_eq!(model.last_recalculation(), Recalculation::Full);
+    assert_eq!(model._get_text("F2"), "7");
+    assert_eq!(model._get_text("A1"), "8");
+    let edited = set(&mut model, "E1", "0");
+    model.evaluate_incremental(&[edited], &[]);
+    assert_eq!(model._get_text("F2"), "5");
+    assert_eq!(model._get_text("A1"), "0");
+}
+
+#[test]
 fn user_model_edits_undo_and_redo_are_incremental() {
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     model.set_user_input(0, 1, 1, "1").unwrap();

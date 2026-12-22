@@ -6,7 +6,7 @@
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{ArrayKind, Cell};
 use zenkai_types::{CellPos, GoToTarget, MAX_COLS, MAX_ROWS, Range, SheetId, parse_go_to};
 
 use crate::auto_filter::worksheet;
@@ -327,12 +327,19 @@ impl Workbook {
         areas: &[Range],
         cancel: &AtomicBool,
     ) -> Result<Option<Range>, EngineError> {
-        let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
+        let model = self.model.get_model();
+        let sheet_data = &worksheet(model, sheet)?.sheet_data;
         let mut found = None;
         for area in areas {
             unless_cancelled(cancel)?;
             for_each_within(sheet_data, *area, |row, col, cell| {
                 let anchor = match cell {
+                    // `=SUM(ABS(A1:A3))` is stored as a dynamic array too but never spills.
+                    Cell::ArrayFormula(array)
+                        if array.kind == ArrayKind::Dynamic && !model.may_spill(sheet.0, cell) =>
+                    {
+                        None
+                    }
                     Cell::ArrayFormula(_) => Some((row, col)),
                     Cell::SpillCell(spill) => Some(spill.a),
                     _ => None,

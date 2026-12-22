@@ -825,6 +825,7 @@ impl<'a> Model<'a> {
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             spill_cells: Vec::new(),
+            late_spills: Vec::new(),
             support: HashMap::new(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),

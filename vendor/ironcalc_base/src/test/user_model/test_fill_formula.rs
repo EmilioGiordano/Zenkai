@@ -291,7 +291,25 @@ fn a_fill_that_leaves_the_sheet_is_left_to_the_text_path() {
 }
 
 #[test]
-fn only_a_plain_formula_is_filled_by_sharing() {
+fn a_dynamic_formula_that_gives_one_value_is_filled_by_sharing() {
+    for formula in [
+        "=SUM(ABS(A5:B7))",
+        "=MAX(ABS($A$1:$A5))",
+        "=SUM(A5:A7*B5:B7)",
+    ] {
+        assert_same_fill(formula, (5, 6), &area(6, 6, 1, 4));
+        let mut model = model_with(formula);
+        assert!(model.fill_formula((5, 6), &area(6, 6, 1, 4)).unwrap());
+        for row in 5..10 {
+            let cell = model.model.workbook.worksheet(0).unwrap().cell(row, 6);
+            let size = cell.and_then(Cell::dynamic_range);
+            assert_eq!(size, Some((1, 1)), "{formula} in row {row}");
+        }
+    }
+}
+
+#[test]
+fn a_formula_that_gives_several_values_is_not_filled_by_sharing() {
     let mut model = model_with("text");
     assert!(!model.fill_formula((5, 6), &area(6, 6, 1, 2)).unwrap());
     model.set_user_input(0, 5, 6, "=SEQUENCE(2)").unwrap();
