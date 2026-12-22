@@ -39,6 +39,7 @@ mod paste_operation_tests;
 mod paste_special;
 #[cfg(test)]
 mod paste_special_tests;
+mod per_string;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;

@@ -7,6 +7,7 @@ use ironcalc::base::Model;
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{AutoFilter, Cell, FilterCriteria};
 
+use crate::per_string::PerString;
 use crate::shown_cells::UNREADABLE_CELL;
 
 // What a pass over a filter's rows keeps by shared string takes at most this many bytes in
@@ -101,12 +102,14 @@ impl<'a> RowCriteria<'a> {
         self.non_blank.is_empty() && self.allowing_blank.is_empty() && self.kept_rows.is_empty()
     }
 
+    // For a pass over `rows` rows.
     pub(crate) fn tester<'m>(
         &'a self,
         model: &'a Model<'m>,
         sheet_data: &'a CellStore,
+        rows: usize,
     ) -> RowTester<'a, 'm> {
-        self.tester_within(MEMO_LIMITS, model, sheet_data)
+        self.tester_within(MEMO_LIMITS, model, sheet_data, rows)
     }
 
     fn tester_within<'m>(
@@ -114,6 +117,7 @@ impl<'a> RowCriteria<'a> {
         limits: MemoLimits,
         model: &'a Model<'m>,
         sheet_data: &'a CellStore,
+        rows: usize,
     ) -> RowTester<'a, 'm> {
         let columns = self.non_blank.len() + self.allowing_blank.len();
         let strings = model.workbook.shared_strings.len();
@@ -126,7 +130,7 @@ impl<'a> RowCriteria<'a> {
                 column: tested.column,
                 values: &tested.values,
                 keeps_strings,
-                by_string: Vec::new(),
+                by_string: PerString::new(strings, rows),
                 max_numbers,
                 by_number: HashMap::new(),
             }
@@ -162,8 +166,7 @@ struct ColumnTest<'a> {
     column: i32,
     values: &'a HashSet<String>,
     keeps_strings: bool,
-    // By index in the workbook's shared strings; empty until the column shows one.
-    by_string: Vec<Option<Answer>>,
+    by_string: PerString<Option<Answer>>,
     max_numbers: usize,
     // By bits and style, which decide the text a number shows.
     by_number: HashMap<(u64, i32), Answer>,
@@ -182,9 +185,6 @@ impl ColumnTest<'_> {
                 else {
                     return Answer::Blank;
                 };
-                if self.by_string.is_empty() {
-                    self.by_string.resize(strings.len(), None);
-                }
                 match self.by_string.get_mut(at) {
                     Some(kept) => *kept.get_or_insert_with(|| answer(self.values, text)),
                     None => answer(self.values, text),
@@ -329,7 +329,7 @@ mod tests {
                 string_bytes,
                 numbers,
             };
-            let mut tester = criteria.tester_within(limits, &model, sheet_data);
+            let mut tester = criteria.tester_within(limits, &model, sheet_data, ROWS as usize);
             let passed: Vec<bool> = (2..=ROWS).map(|row| tester.passes(row)).collect();
             assert_eq!(passed, expected);
             assert_eq!(
@@ -340,5 +340,28 @@ mod tests {
                 kept
             );
         }
+    }
+
+    #[test]
+    fn a_few_rows_of_a_workbook_with_many_strings_keep_only_the_strings_they_hold() {
+        let mut model = model();
+        for row in 1..=4000 {
+            model
+                .set_user_input(0, row, 5, format!("other {row}"))
+                .unwrap();
+        }
+        let sheet_data = &model.workbook.worksheets[0].sheet_data;
+        let filter = filter();
+        let criteria = RowCriteria::of(&filter, CriteriaRead::All);
+        let mut few = criteria.tester(&model, sheet_data, ROWS as usize);
+        let mut every = criteria.tester(&model, sheet_data, usize::MAX);
+        for row in 2..=ROWS {
+            assert_eq!(few.passes(row), every.passes(row));
+        }
+        assert!((1..=4).contains(&few.allowing_blank[0].by_string.len()));
+        assert_eq!(
+            every.allowing_blank[0].by_string.len(),
+            model.workbook.shared_strings.len()
+        );
     }
 }

@@ -19,6 +19,7 @@ use crate::error::EngineError;
 use crate::filter_criteria::{
     CriteriaRead, MAX_STRING_MEMO_BYTES, RowCriteria, has_style, shown_text,
 };
+use crate::per_string::PerString;
 use crate::row_split::over_listed_rows;
 use crate::workbook::{Workbook, col_i32, row_i32};
 
@@ -187,13 +188,13 @@ impl ListedItems {
         true
     }
 
-    // Counts the rows of each shared string after its first, which `repeats` holds by index.
-    fn add_repeats(&mut self, strings: &[String], repeats: &mut Vec<u32>) {
-        for (text, rows) in strings.iter().zip(repeats.drain(..)) {
+    // Counts the rows of each shared string after its first.
+    fn add_repeats(&mut self, strings: &[String], repeats: &mut PerString<u32>) {
+        for (string, rows) in repeats.drain() {
             let more = rows.saturating_sub(1);
-            if more == 0 {
+            let Some(text) = strings.get(string).filter(|_| more > 0) else {
                 continue;
-            }
+            };
             if text.is_empty() {
                 self.add_blanks(more);
             } else {
@@ -237,7 +238,7 @@ pub(crate) fn narrow_kept_rows(model: &mut Model, cancel: &AtomicBool) -> Result
         }
         let sheet_data = &model.workbook.worksheets[index].sheet_data;
         let values = RowCriteria::of(filter, CriteriaRead::Values);
-        let mut tester = values.tester(model, sheet_data);
+        let mut tester = values.tester(model, sheet_data, filter.kept_rows.len());
         let mut kept = Vec::new();
         for &row in &filter.kept_rows {
             if cancel.load(Ordering::Relaxed) {
@@ -431,7 +432,7 @@ impl Workbook {
         let model = self.model.get_model();
         let rows: Vec<i32> = filter.data_rows().collect();
         let shares = over_listed_rows(&rows, |rows| {
-            let mut tester = criteria.tester(model, &ws.sheet_data);
+            let mut tester = criteria.tester(model, &ws.sheet_data, rows.len());
             let mut failing = Vec::new();
             for &row in rows {
                 if cancel.load(Ordering::Relaxed) {
@@ -646,12 +647,13 @@ impl Workbook {
         let model = self.model.get_model();
         let sheet_data = &worksheet(model, sheet)?.sheet_data;
         let others = RowCriteria::of(filter, CriteriaRead::AllBut(offset));
-        let mut others = others.tester(model, sheet_data);
+        let data_rows = filter.data_rows().count();
+        let mut others = others.tester(model, sheet_data, data_rows);
         let column = filter.first_column + offset;
         let strings = &model.workbook.shared_strings;
         let keeps_strings = strings.len() <= MAX_STRING_MEMO_BYTES / size_of::<u32>();
-        // The rows each shared string is in, by index; empty until the column shows one.
-        let mut repeats: Vec<u32> = Vec::new();
+        // The rows each shared string is in.
+        let mut repeats: PerString<u32> = PerString::new(strings.len(), data_rows);
         let mut list = ListedItems::searching(search);
         for row in filter.data_rows() {
             if !others.passes(row) {
@@ -669,19 +671,16 @@ impl Workbook {
                 && keeps_strings
                 && !list.truncated
                 && has_style(model, *s)
+                && let Some(rows) = usize::try_from(*si).ok().and_then(|at| repeats.get_mut(at))
             {
-                if repeats.is_empty() {
-                    repeats.resize(strings.len(), 0);
-                }
-                if let Some(rows) = usize::try_from(*si).ok().and_then(|at| repeats.get_mut(at)) {
-                    *rows = rows.saturating_add(1);
-                    if *rows > 1 {
-                        continue;
-                    }
+                *rows = rows.saturating_add(1);
+                if *rows > 1 {
+                    continue;
                 }
             }
+            let was_cut = list.truncated;
             list.add(shown(model, sheet, row, column, cell));
-            if list.truncated && !repeats.is_empty() {
+            if list.truncated && !was_cut {
                 list.add_repeats(strings, &mut repeats);
             }
         }
