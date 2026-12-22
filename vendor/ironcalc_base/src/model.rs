@@ -400,7 +400,10 @@ impl<'a> Model<'a> {
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
-            } => self.evaluate_node_with_reference(child, cell),
+            } => match self.first_row_or_column(child, cell) {
+                Some(first) => first,
+                None => self.evaluate_node_with_reference(child, cell),
+            },
             Node::ParenthesesKind { child } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
         }
