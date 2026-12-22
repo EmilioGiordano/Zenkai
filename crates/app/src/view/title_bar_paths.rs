@@ -263,6 +263,23 @@ fn over_format_cells_escape_returns_to_the_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn tab_never_leaves_an_open_list_so_escape_still_closes_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    for keys in ["ctrl-shift-p", "ctrl-alt-t", "ctrl-e"] {
+        app.press(keys);
+        let search = focused(&mut app).expect("the search holds the focus");
+        for tab in ["tab", "shift-tab"] {
+            app.press(tab);
+            assert!(app.is_focused(&search), "{keys} {tab}");
+        }
+        app.press("escape");
+        assert!(!app.update(|workspace, _| workspace.an_overlay_is_open()));
+        assert_eq!(pane(&mut app), Some(Pane::Grid), "{keys}");
+    }
+}
+
+#[gpui_kit::test]
 fn a_command_that_is_clicked_returns_the_focus_to_the_sheet(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     app.click_center("command-field");

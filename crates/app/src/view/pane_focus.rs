@@ -273,10 +273,14 @@ impl Workspace {
         window.focus(&self.resting_focus(cx), cx);
     }
 
+    pub(super) fn an_overlay_is_open(&self) -> bool {
+        self.palette.is_some() || self.search.is_some() || self.theme_picker.is_some()
+    }
+
     // One overlay opened from another keeps what the first one covered: the focus it would
     // see belongs to an element that is about to go.
     pub(super) fn remember_focus_under_overlay(&mut self, window: &Window, cx: &App) {
-        if self.palette.is_none() && self.search.is_none() && self.theme_picker.is_none() {
+        if !self.an_overlay_is_open() {
             self.focus_under_overlay = window.focused(cx).filter(|_| self.a_modal_is_open());
         }
     }
