@@ -510,10 +510,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::CompareKind { left, right, .. } => static_analysis_op_nodes(left, right),
 
         // defined names
-        Node::DefinedNameKind(_) => {
-            // TODO: We could do better if we tracked the defined names
-            StaticResult::Unknown
-        }
+        Node::DefinedNameKind((_, _, formula)) => shape_of_name(formula),
         Node::NamedVariableKind { .. } => StaticResult::Scalar,
         Node::TableNameKind(_) => StaticResult::Unknown,
         Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args),
@@ -560,6 +557,44 @@ fn one_value_or_elements(args: &[Node]) -> StaticResult {
 // We only care if the function can return a range or not
 fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
+}
+
+// What a name points at, from its formula. A usual one points at one cell: it must not make a
+// formula one that may spill, which drops every value the criteria functions keep.
+fn shape_of_name(formula: &str) -> StaticResult {
+    let formula = formula.strip_prefix('=').unwrap_or(formula);
+    if is_one_cell(formula) {
+        StaticResult::SingleCell
+    } else if is_range_reference(formula) {
+        // Its size is not needed: it counts as more than one cell.
+        StaticResult::Range(1, 1)
+    } else if is_constant(formula) {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Unknown
+    }
+}
+
+fn is_one_cell(formula: &str) -> bool {
+    let (sheet, cell) = formula.rsplit_once('!').unwrap_or(("", formula));
+    let is_one_sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(quoted) => !quoted.contains('\''),
+        None => sheet
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.'),
+    };
+    is_one_sheet && parse_reference_a1(cell).is_some()
+}
+
+fn is_constant(formula: &str) -> bool {
+    let is_text = formula
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .is_some_and(|text| !text.replace("\"\"", "").contains('"'));
+    is_text
+        || formula.parse::<f64>().is_ok_and(f64::is_finite)
+        || formula.eq_ignore_ascii_case("TRUE")
+        || formula.eq_ignore_ascii_case("FALSE")
 }
 
 /// SUMIF spills according to the shape of its criteria argument (`args[1]`); the
