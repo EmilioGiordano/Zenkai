@@ -2729,6 +2729,12 @@ impl<'a> Model<'a> {
         {
             return true;
         }
+        self.entered_number(value).is_some()
+    }
+
+    /// The number `value` is stored as when it is entered in a cell that is not formatted as
+    /// text, with the number format it brings, or `None` when it is stored as something else.
+    pub fn entered_number(&self, value: &str) -> Option<(f64, Option<String>)> {
         let (currencies, len) = self.currencies();
         parse_formatted_number(
             value,
@@ -2736,7 +2742,7 @@ impl<'a> Model<'a> {
             self.locale,
             self.workbook.settings.date_system,
         )
-        .is_ok()
+        .ok()
     }
 
     // The number format a formula inherits from the cells it reads.

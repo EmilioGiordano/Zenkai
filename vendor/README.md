@@ -371,6 +371,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
+- `Model::entered_number` gives the number and format an input would be stored as
+  (`src/model.rs`). Stands on its own.
 - A workbook with circular references keeps its dependency index, and an edit is
   recalculated incrementally unless a cell it changes is, or reads, a cell a cycle was
   found at, or the workbook has a formula that reads cells found at run time
