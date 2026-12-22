@@ -153,6 +153,10 @@ fn array_argument() -> impl Strategy<Value = String> {
         range().prop_map(|r| format!("=SUMPRODUCT(ABS(@{r}))")),
         range().prop_map(|r| format!("=MAX(INDEX(ABS({r}),0))")),
         range().prop_map(|r| format!("=SUMPRODUCT(IF({r}>2,ABS({r}),0))")),
+        // Stored as dynamic arrays, though they give one value.
+        range().prop_map(|r| format!("=SUM(ABS({r}))")),
+        range().prop_map(|r| format!("=SUM({r}*2)")),
+        (range(), cell()).prop_map(|(r, a)| format!("=MAX(ABS({r}))+{a}")),
     ]
 }
 
