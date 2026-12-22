@@ -235,6 +235,8 @@ pub struct Model<'a> {
     pub(crate) last_lambda_id: usize,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
+    /// The cells left out of `spill_cells` that spilled all the same.
+    pub(crate) late_spills: Vec<CellReferenceIndex>,
     /// A dictionary to keep track of which cells or ranges support a given cell.
     pub(crate) support: HashMap<CellReferenceIndex, Vec<CellOrRange>>,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
@@ -1036,6 +1038,9 @@ impl<'a> Model<'a> {
 
             match original_range {
                 Some((true, _)) => {
+                    if (array_width, array_height) != (1, 1) && !self.may_spill(sheet, cell) {
+                        self.late_spills.push(cell_reference);
+                    }
                     if row + array_height - 1 > LAST_ROW || column + array_width - 1 > LAST_COLUMN {
                         return self.set_cells_with_result(
                             cell_reference,
@@ -1935,6 +1940,7 @@ impl<'a> Model<'a> {
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             spill_cells: Vec::new(),
+            late_spills: Vec::new(),
             support: HashMap::new(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
@@ -3505,8 +3511,27 @@ impl<'a> Model<'a> {
         cells
     }
 
-    /// Collects all dynamic-formula anchor cells in natural (sheet, row, column) order
-    /// and stores them in `self.spill_cells`.
+    /// Whether `cell` is a dynamic formula that spills or may do so. One known to give a single
+    /// value, such as `SUM(ABS(A1:A3))`, needs no ordering before the cells that read it: a
+    /// column of them costs what a column of plain formulas does.
+    pub(crate) fn may_spill(&self, sheet: u32, cell: &Cell) -> bool {
+        let Cell::ArrayFormula(array) = cell else {
+            return false;
+        };
+        let gives_one_value = || {
+            self.parsed_formulas
+                .get(sheet as usize)
+                .and_then(|formulas| formulas.get(usize::try_from(array.f).ok()?))
+                .is_some_and(|(_, result)| !result.may_spill())
+        };
+        let is_blocked =
+            || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
+        array.kind == ArrayKind::Dynamic
+            && (array.r != (1, 1) || is_blocked() || !gives_one_value())
+    }
+
+    /// Collects all dynamic-formula anchor cells that may spill in natural (sheet, row, column)
+    /// order and stores them in `self.spill_cells`.
     fn collect_spill_cells(&mut self) {
         let mut spill_cells = Vec::new();
         for (sheet_index, worksheet) in self.workbook.worksheets.iter().enumerate() {
@@ -3516,7 +3541,7 @@ impl<'a> Model<'a> {
             }
             for row in worksheet.sheet_data.rows_sorted() {
                 for (col, cell) in worksheet.sheet_data.row_cells(row) {
-                    if cell.dynamic_range().is_some() && !cell.is_cached_value() {
+                    if self.may_spill(sheet_index as u32, cell) && !cell.is_cached_value() {
                         spill_cells.push(CellReferenceIndex {
                             sheet: sheet_index as u32,
                             row,
@@ -3602,12 +3627,36 @@ impl<'a> Model<'a> {
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
         self.dependencies = None;
-        self.circular_hits = 0;
-        self.circular_cells.clear();
         self.last_recalculation = Recalculation::Full;
         self.full_evaluations += 1;
         self.collect_spill_cells();
+        loop {
+            self.late_spills.clear();
+            self.evaluate_cells();
+            if self.result_text.is_spent() {
+                return;
+            }
+            if self.late_spills.is_empty() {
+                break;
+            }
+            // Cells evaluated before a late spill may have read what was there. Each round
+            // orders at least one more spill, so this ends.
+            let mut known: HashSet<CellReferenceIndex> = self.spill_cells.iter().copied().collect();
+            let ordered = known.len();
+            known.extend(self.late_spills.drain(..));
+            if known.len() == ordered {
+                break;
+            }
+            self.spill_cells = known.into_iter().collect();
+            self.spill_cells
+                .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
+        }
+        self.evaluate_conditional_formatting();
+    }
 
+    fn evaluate_cells(&mut self) {
+        self.circular_hits = 0;
+        self.circular_cells.clear();
         let n = self.spill_cells.len();
         // Each restart fixes at least one pair; O(N*N) restarts suffice.
         let max_restarts = n * n + 1;
@@ -3671,10 +3720,6 @@ impl<'a> Model<'a> {
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
-        if self.result_text.is_spent() {
-            return;
-        }
-        self.evaluate_conditional_formatting();
     }
 
     /// Removes the content of every cell in the range but leaves the style.
