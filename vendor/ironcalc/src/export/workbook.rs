@@ -104,8 +104,11 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         let name = &defined_name.name;
         let name = escape_xml(name);
         let local_sheet_id = if let Some(sheet_id) = defined_name.sheet_id {
-            // In Excel the localSheetId is actually the index of the sheet.
-            let excel_local_sheet_id = sheet_id_to_sheet_index.get(&sheet_id).unwrap();
+            // In Excel the localSheetId is actually the index of the sheet. A name of a sheet
+            // that is not written, as the chart sheets of a file, has none and is left out.
+            let Some(excel_local_sheet_id) = sheet_id_to_sheet_index.get(&sheet_id) else {
+                continue;
+            };
             format!(" localSheetId=\"{excel_local_sheet_id}\"")
         } else {
             "".to_string()
