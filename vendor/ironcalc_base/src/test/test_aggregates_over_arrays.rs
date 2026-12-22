@@ -1,0 +1,53 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::model::Model;
+use crate::test::util::new_empty_model;
+
+fn model() -> Model<'static> {
+    let mut model = new_empty_model();
+    for (row, (key, amount, name)) in (1..).zip([
+        ("1", "10", "box"),
+        ("2", "20", "abc"),
+        ("4", "30", "Xx"),
+        ("8", "40", "1x"),
+    ]) {
+        model._set(&format!("E{row}"), key);
+        model._set(&format!("F{row}"), amount);
+        model._set(&format!("C{row}"), name);
+    }
+    model
+}
+
+// Every expression is read whole, as ARRAYTOTEXT writes it: shape, types and errors.
+fn check(cases: &[(&str, &str)]) {
+    let mut model = model();
+    for (row, (expression, _)) in (1..).zip(cases) {
+        model._set(&format!("H{row}"), &format!("=ARRAYTOTEXT({expression},1)"));
+    }
+    model.evaluate();
+    for (row, (expression, expected)) in (1..).zip(cases) {
+        assert_eq!(
+            model._get_text(&format!("H{row}")),
+            *expected,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn averages_take_only_the_numbers_of_an_array() {
+    check(&[
+        ("AVERAGE({1,TRUE,3,\"9\"})", "2"),
+        ("AVERAGE(IF({1,5,9}>4,{1,5,9}))", "7"),
+        ("AVERAGE(IF(E1:E4>2,E1:E4))", "6"),
+        ("AVERAGE({TRUE,FALSE})", "#DIV/0!"),
+        // On its own a boolean does count.
+        ("AVERAGE(TRUE,3)", "2"),
+        ("MEDIAN({1,TRUE,5,\"x\"})", "3"),
+        ("HARMEAN({2,TRUE,2})", "2"),
+        ("GEOMEAN({4,TRUE,4})=GEOMEAN(4,4)", "TRUE"),
+        ("SKEW({1,2,3,TRUE})", "0"),
+        ("SKEW.P({1,2,3,TRUE})", "0"),
+        ("KURT({1,2,3,4,TRUE})=KURT(1,2,3,4)", "TRUE"),
+    ]);
+}

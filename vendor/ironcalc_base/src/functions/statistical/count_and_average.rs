@@ -47,9 +47,6 @@ impl<'a> Model<'a> {
                                 ArrayNode::Number(value) => {
                                     f(value);
                                 }
-                                ArrayNode::Boolean(b) => {
-                                    f(if b { 1.0 } else { 0.0 });
-                                }
                                 ArrayNode::Error(error) => {
                                     return Err(CalcResult::Error {
                                         error,
@@ -57,9 +54,8 @@ impl<'a> Model<'a> {
                                         message: "Error in array".to_string(),
                                     });
                                 }
-                                _ => {
-                                    // ignore non-numeric
-                                }
+                                // As in Excel, a boolean counts only as an argument of its own.
+                                _ => {}
                             }
                         }
                     }
