@@ -224,10 +224,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
-  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
-  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
-  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
-  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
+  `ref` turned into about 17 billion inserts (`src/import/worksheets.rs`). The first cap
+  duplicates `crates/xlsx-reader/src/limits.rs`; the two must change together. The second is
+  counted by `ArrayCells` in `ironcalc_base`'s `src/open_budget.rs` for both readers. Stands
+  on its own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
   `test_array_formula_of_exactly_one_million_cells_is_accepted`,
   `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
   `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
@@ -430,8 +431,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   sheet with no formulas (`src/model.rs`, `get_formula_cells`, `collect_spill_cells`,
   `src/incremental.rs`, `build_dependencies`). Stands on its own. Tests:
   `src/test/test_full_evaluation_cells.rs`.
-- `Model::support` recorded only when the workbook has spills (`src/model.rs`,
-  `record_support`).
+- A full evaluation orders a spill before the formulas that read its cells through others,
+  names, OFFSET or INDIRECT too, not only before the spills that read them directly; it
+  starts again only for a spill that reached cells it did not cover, and records reads only
+  while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
+  `order_grown_spills`). Upstream has the fault. Tests:
+  `src/test/dynamic_evaluation/test_evaluation_order.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is
@@ -549,7 +554,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::fill_formula` writes the formula of one cell over an area by storing the
   same formula index in each cell, instead of printing, parsing and storing a text per
   cell. It leaves the cells alone and returns false when a reference would leave the sheet
-  or invert a range, or the area holds an array or a spill, so the caller fills as text.
+  or invert a range, or the area holds an array or a spill, so the caller fills as text. A
+  dynamic formula that gives one value is filled, and filled over, as a plain one.
   Undo restores the old cells and removes the ones that did not exist; redo reads the
   source cell again (new `Diff::FillFormula`).
   `UserModel::begin_edit_group` and `end_edit_group` join the edits between them into one
@@ -1603,6 +1609,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   CHOOSE, IFERROR and IFNA even inside SUMPRODUCT, and the whole range they give; one lookup value in
   VLOOKUP, one position in INDEX and one criterion in SUMIF; one cell in
   `SUMPRODUCT(MIN(ABS(A1:A3)))` though `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
+  A name of a range is read as the range, anchored or not, and `A1#` as one too, so the parser reads
+  back `@A1#` (`src/expressions/parser/mod.rs`). N and T take a range without an `@` and read its
+  first cell (`src/functions/information/mod.rs`).
   Tests, with the answers of Excel: those that use `check_shown_by_excel` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - CELL takes its second argument as a reference, so `CELL("address",C1:C3)` is read back without an
