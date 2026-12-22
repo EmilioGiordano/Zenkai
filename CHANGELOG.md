@@ -55,6 +55,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#697](https://github.com/EmilioGiordano/Zenkai/issues/697))
 - Typing a formula that works on a whole range, such as `=SUM(ABS(A1:A3))` or `=SUM(A1:A3*B1:B3)`, saves it as the dynamic array Excel saves, so it gives the same value when the file is opened again. Before, it came back with an `@` and read one cell. A formula an earlier version already saved that way has to be typed again.
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- A formula that reads a spilled range through another formula shows the new values at once when the spill appears or grows, instead of the old ones until the next full recalculation.
+  ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
 
 ### Window and appearance
 
