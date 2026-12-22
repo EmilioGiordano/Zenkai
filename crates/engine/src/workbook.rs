@@ -610,6 +610,12 @@ fn visible_pixels(pixels: f32) -> Result<f64, EngineError> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailedStep {
+    KeepsWritten,
+    TakenBack,
+}
+
 impl Workbook {
     // `rows` into `range` but for the rows a filter hides, as one undo step.
     pub(crate) fn fill_rows(
@@ -856,15 +862,6 @@ impl Workbook {
             }))
         };
         self.forget_ignores(sheet, &shown);
-    }
-
-    // For cells a command forgot and then stopped before writing.
-    pub(crate) fn give_back_ignores(&mut self, sheet: SheetId, cells: &RangeSet, since: usize) {
-        if let Some(id) = self.sheet_key(sheet)
-            && Arc::make_mut(&mut self.ignored).give_back(id, cells, since)
-        {
-            self.write_ignored_xml(id);
-        }
     }
 
     // Outside an edit group each cell is written by its own step.
@@ -2100,6 +2097,23 @@ impl Workbook {
         &mut self,
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
+        self.in_one_step(FailedStep::KeepsWritten, edit)
+    }
+
+    // As `as_one_undo_step`, but an edit that fails is taken back and leaves no step. Inside a
+    // step that is open, that step decides. `edit` must not move rows or columns.
+    pub fn as_one_undo_step_or_nothing<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        self.in_one_step(FailedStep::TakenBack, edit)
+    }
+
+    fn in_one_step<T>(
+        &mut self,
+        failed: FailedStep,
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
         if self.model.is_edit_group_open() {
             return edit(self);
         }
@@ -2114,12 +2128,20 @@ impl Workbook {
             .map_err(rejected)?;
         self.carried.open_move_step();
         let edited = edit(self);
-        let ended = self
-            .model
-            .edit_keeping_cells(|model| model.end_edit_group())
-            .map_err(rejected);
+        let taken_back = edited.is_err() && failed == FailedStep::TakenBack;
+        let ended = if taken_back {
+            self.model.abandon_edit_group()
+        } else {
+            self.model
+                .edit_keeping_cells(|model| model.end_edit_group())
+        }
+        .map_err(rejected);
         self.carried.close_move_step();
         self.settle_ignores();
+        if taken_back {
+            ended?;
+            return edited;
+        }
         let value = edited?;
         ended?;
         Ok(value)
