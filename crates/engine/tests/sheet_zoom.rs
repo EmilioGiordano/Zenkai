@@ -536,6 +536,10 @@ fn a_copy_of_a_sheet_starts_at_its_zoom_and_then_has_its_own() {
     assert_eq!(zooms(&book), [100, 85, 85, 100]);
     set(&mut book, SheetId(2), 30);
     assert_eq!(zooms(&book), [100, 85, 30, 100]);
+    book.undo().unwrap();
+    assert_eq!(zooms(&book), [100, 85, 100]);
+    book.redo().unwrap();
+    assert_eq!(zooms(&book), [100, 85, 30, 100]);
     save(&book, &path);
     assert_eq!(
         zooms(&open_xlsx(&path).unwrap().workbook),
