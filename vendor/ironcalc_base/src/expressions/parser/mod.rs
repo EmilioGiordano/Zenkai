@@ -640,10 +640,12 @@ impl<'a> Parser<'a> {
     fn parse_power(&mut self) -> Node {
         let mut next_token = self.lexer.peek_token();
         let mut minuses: usize = 0;
+        let mut has_plus = false;
         while let TokenType::Addition(op) = next_token {
             self.lexer.advance_token();
-            if op == token::OpSum::Minus {
-                minuses += 1;
+            match op {
+                token::OpSum::Minus => minuses += 1,
+                token::OpSum::Add => has_plus = true,
             }
             next_token = self.lexer.peek_token();
         }
@@ -672,6 +674,14 @@ impl<'a> Parser<'a> {
                 right: Box::new(t),
             };
             next_token = self.lexer.peek_token();
+        }
+        // A plus makes an array of a range, which ISODD, N and T tell apart; it does nothing to
+        // one value.
+        if has_plus && minuses == 0 && static_analysis::may_be_a_range(&t) {
+            t = Node::UnaryKind {
+                kind: token::OpUnary::Plus,
+                right: Box::new(t),
+            };
         }
         t
     }

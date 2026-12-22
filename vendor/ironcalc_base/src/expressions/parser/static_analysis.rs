@@ -174,26 +174,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
-            for index in 0..arg_count {
-                let add_to_argument =
-                    match (&signature[index], run_static_analysis_on_node(&args[index])) {
-                        (
-                            Signature::Scalar,
-                            StaticResult::Range(_, _)
-                            | StaticResult::SingleCell
-                            | StaticResult::Unknown,
-                        ) => true,
-                        (Signature::Criterion, result) => {
-                            add && !matches!(result, StaticResult::Scalar)
-                        }
-                        // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array
-                        // where one is expected, as in SUMPRODUCT(SIN(A1:A3*1)).
-                        (Signature::Scalar | Signature::FirstCell, StaticResult::Array(_, _)) => {
-                            add
-                        }
-                        _ => false,
-                    };
-                add_implicit_intersection(&mut args[index], add_to_argument);
+            for (argument, signature) in args.iter_mut().zip(&signature) {
+                let add_to_argument = intersects_argument(signature, argument, add);
+                add_implicit_intersection(argument, add_to_argument);
             }
             // There are some function that will never add an automatic II:
             let new_function = matches!(kind, Function::Let | Function::Lambda);
@@ -286,18 +269,59 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
-            for index in 0..arg_count {
-                // Scalar arguments are an intersecting context; vector arguments
-                // (ranges/arrays) are not.
-                let child_add = match signature[index] {
-                    Signature::Scalar => true,
-                    Signature::Criterion => add,
-                    _ => false,
-                };
-                remove_redundant_implicit_intersection(&mut args[index], child_add);
+            for (argument, signature) in args.iter_mut().zip(&signature) {
+                // What the import decides, once these operators are gone.
+                let mut imported = argument.clone();
+                if remove_every_implicit_intersection(&mut imported) {
+                    let child_add = intersects_argument(signature, &imported, add);
+                    remove_redundant_implicit_intersection(argument, child_add);
+                }
             }
         }
     };
+}
+
+// Whether the import adds `@` to an argument with this signature. The export asks the same, to
+// leave out the operators the import adds again.
+fn intersects_argument(signature: &Signature, argument: &Node, add: bool) -> bool {
+    match (signature, run_static_analysis_on_node(argument)) {
+        (
+            Signature::Scalar,
+            StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown,
+        ) => true,
+        (Signature::Criterion, result) => add && !matches!(result, StaticResult::Scalar),
+        // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array where one is
+        // expected, as in SUMPRODUCT(SIN(A1:A3*1)).
+        (Signature::Scalar | Signature::WholeRange, StaticResult::Array(_, _)) => add,
+        _ => false,
+    }
+}
+
+// Whether there was any to remove.
+fn remove_every_implicit_intersection(node: &mut Node) -> bool {
+    match node {
+        Node::ImplicitIntersection { child, .. } => {
+            let mut inner = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
+            remove_every_implicit_intersection(&mut inner);
+            *node = inner;
+            true
+        }
+        Node::SpillRangeOperator { child }
+        | Node::ParenthesesKind { child }
+        | Node::UnaryKind { right: child, .. } => remove_every_implicit_intersection(child),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            let in_left = remove_every_implicit_intersection(left);
+            remove_every_implicit_intersection(right) || in_left
+        }
+        Node::FunctionKind { args, .. } => args.iter_mut().fold(false, |found, argument| {
+            remove_every_implicit_intersection(argument) || found
+        }),
+        _ => false,
+    }
 }
 
 /// The result of the static analysis of a node
@@ -323,6 +347,22 @@ impl StaticResult {
     /// Any other formula is stored, and saved to xlsx, as a plain cell formula.
     pub fn may_spill(&self) -> bool {
         !matches!(self, StaticResult::Scalar | StaticResult::SingleCell)
+    }
+}
+
+// Whether the node may be a reference to several cells once evaluated. An operator never is.
+pub(super) fn may_be_a_range(node: &Node) -> bool {
+    match node.without_parentheses() {
+        Node::RangeKind { .. }
+        | Node::OpRangeKind { .. }
+        | Node::DefinedNameKind(_)
+        | Node::TableNameKind(_)
+        | Node::NamedVariableKind { .. }
+        | Node::NamedFunctionKind { .. }
+        | Node::LambdaCallKind { .. }
+        | Node::SpillRangeOperator { .. } => true,
+        Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args).may_spill(),
+        _ => false,
     }
 }
 
@@ -365,7 +405,11 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::StringKind(_)
         | Node::ErrorKind(_)
         | Node::EmptyArgKind => StaticResult::Scalar,
-        Node::UnaryKind { right, .. } => run_static_analysis_on_node(right),
+        // A sign or a `%` over a range computes an array from it.
+        Node::UnaryKind { right, .. } => match run_static_analysis_on_node(right) {
+            StaticResult::Range(rows, columns) => StaticResult::Array(rows, columns),
+            result => result,
+        },
         Node::ParseErrorKind { .. } => {
             // StaticResult::Unknown is also valid
             StaticResult::Scalar
@@ -467,7 +511,7 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
 }
 
 // N and T read the first cell of a range, and every element of an array.
-fn first_cell_or_elements(args: &[Node]) -> StaticResult {
+fn one_value_or_elements(args: &[Node]) -> StaticResult {
     match args.first().map(run_static_analysis_on_node) {
         Some(StaticResult::Array(rows, columns)) => StaticResult::Array(rows, columns),
         Some(StaticResult::Unknown) => StaticResult::Unknown,
@@ -624,8 +668,8 @@ fn range_spans(node: &Node) -> Option<(Span, Span)> {
     }
 }
 
-// A function can return a range its own analysis calls a scalar (SWITCH, IFS), so only a
-// constant or one cell is sure to be one.
+// A function can return a range its own analysis calls a scalar, so only a constant or one
+// cell is sure to be one.
 fn is_one_cell_or_constant(node: &Node) -> bool {
     matches!(
         node.without_parentheses(),
@@ -724,9 +768,9 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
 enum Signature {
     Scalar,
     Vector,
-    // Takes a range without an intersection, to read its first cell, and an array as a scalar
-    // argument does.
-    FirstCell,
+    // Takes a range without an intersection, for N and T to read its first cell and ISODD and
+    // ISEVEN to refuse it, and an array as a scalar argument does.
+    WholeRange,
     // Takes an intersection in a plain cell, and keeps its range inside an aggregate.
     Criterion,
     Error,
@@ -752,9 +796,9 @@ fn args_signature_scalars(
     }
 }
 
-fn args_signature_first_cell(arg_count: usize) -> Vec<Signature> {
+fn args_signature_whole_range(arg_count: usize) -> Vec<Signature> {
     if arg_count == 1 {
-        vec![Signature::FirstCell]
+        vec![Signature::WholeRange]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1278,13 +1322,13 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Isblank => args_signature_scalars(arg_count, 1, 0),
         Function::Iserr => args_signature_scalars(arg_count, 1, 0),
         Function::Iserror => args_signature_scalars(arg_count, 1, 0),
-        Function::Iseven => args_signature_scalars(arg_count, 1, 0),
+        Function::Iseven => args_signature_whole_range(arg_count),
         Function::Isformula => args_signature_scalars(arg_count, 1, 0),
         Function::Islogical => args_signature_scalars(arg_count, 1, 0),
         Function::Isna => args_signature_scalars(arg_count, 1, 0),
         Function::Isnontext => args_signature_scalars(arg_count, 1, 0),
         Function::Isnumber => args_signature_scalars(arg_count, 1, 0),
-        Function::Isodd => args_signature_scalars(arg_count, 1, 0),
+        Function::Isodd => args_signature_whole_range(arg_count),
         Function::Isomitted => args_signature_scalars(arg_count, 1, 0),
         Function::Isref => args_signature_one_vector(arg_count),
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
@@ -1352,7 +1396,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Regexextract => args_signature_scalars(arg_count, 2, 1),
         Function::Regexreplace => args_signature_scalars(arg_count, 3, 0),
         Function::Regextest => args_signature_scalars(arg_count, 2, 0),
-        Function::T => args_signature_first_cell(arg_count),
+        Function::T => args_signature_whole_range(arg_count),
         Function::Text => args_signature_scalars(arg_count, 2, 0),
         Function::Textafter => args_signature_textafter(arg_count),
         Function::Textbefore => args_signature_textafter(arg_count),
@@ -1592,7 +1636,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::N => args_signature_first_cell(arg_count),
+        Function::N => args_signature_whole_range(arg_count),
         Function::Sheets => args_signature_row(arg_count),
         Function::Cell => args_signature_scalars(arg_count, 1, 1),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
@@ -1883,12 +1927,12 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::If => scalar_arguments(args),
         Function::Iferror => scalar_arguments(args),
         Function::Ifna => scalar_arguments(args),
-        Function::Ifs => not_implemented(args),
+        Function::Ifs => scalar_arguments(args),
         Function::Lambda => StaticResult::Unknown,
         Function::Let => StaticResult::Unknown,
         Function::Not => scalar_arguments(args),
         Function::Or => StaticResult::Scalar,
-        Function::Switch => not_implemented(args),
+        Function::Switch => scalar_arguments(args),
         Function::True => StaticResult::Scalar,
         Function::Xor => StaticResult::Scalar,
         Function::Abs => scalar_arguments(args),
@@ -1928,13 +1972,13 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Isblank => scalar_arguments(args),
         Function::Iserr => scalar_arguments(args),
         Function::Iserror => scalar_arguments(args),
-        Function::Iseven => scalar_arguments(args),
+        Function::Iseven => one_value_or_elements(args),
         Function::Isformula => not_implemented(args),
         Function::Islogical => scalar_arguments(args),
         Function::Isna => scalar_arguments(args),
         Function::Isnontext => scalar_arguments(args),
         Function::Isnumber => scalar_arguments(args),
-        Function::Isodd => scalar_arguments(args),
+        Function::Isodd => one_value_or_elements(args),
         Function::Isomitted => not_implemented(args),
         Function::Isref => not_implemented(args),
         Function::Istext => scalar_arguments(args),
@@ -2004,7 +2048,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         }
         Function::Regexreplace => not_implemented(args),
         Function::Regextest => not_implemented(args),
-        Function::T => first_cell_or_elements(args),
+        Function::T => one_value_or_elements(args),
         Function::Text => scalar_arguments(args),
         Function::Textafter => not_implemented(args),
         Function::Textbefore => not_implemented(args),
@@ -2228,7 +2272,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Seriessum => StaticResult::Scalar,
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
-        Function::N => first_cell_or_elements(args),
+        Function::N => one_value_or_elements(args),
         Function::Sheets => StaticResult::Scalar,
         // CELL reads only the first cell of a reference, so it gives a single value.
         Function::Cell => StaticResult::Scalar,

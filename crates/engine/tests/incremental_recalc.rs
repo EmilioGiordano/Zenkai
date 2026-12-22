@@ -174,6 +174,8 @@ fn one_value_functions() -> impl Strategy<Value = String> {
         range().prop_map(|r| format!("=SUM(--NOT(ISTEXT({r})))")),
         range().prop_map(|r| format!("=SUM(IFERROR(VALUE({r}),0))+N({r})")),
         (range(), cell()).prop_map(|(r, a)| format!("=SUMPRODUCT(--ISNUMBER(FIND({a},{r})))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(--ISODD(+{r}),0),N(+{r}))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(LEN(IFS(TRUE,{r})),0))")),
         range().prop_map(|r| format!("=CONCAT(IFERROR(T({r}),\"!\"),TYPE({r}*1))")),
     ]
 }
