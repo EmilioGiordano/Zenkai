@@ -142,6 +142,7 @@ fn formula() -> impl Strategy<Value = String> {
         2 => one_cell_reference(),
         2 => array_dimensions(),
         2 => rounded(),
+        2 => array_argument(),
         2 => range_operands(),
         3 => one_value_functions(),
         3 => criteria_arrays(),
@@ -212,6 +213,20 @@ fn range_operands() -> impl Strategy<Value = String> {
         range().prop_map(|r| format!("=COUNT({r}*1)")),
         cell().prop_map(|a| format!("=--{a}")),
         range().prop_map(|r| format!("=ROWS(-{r})+COLUMNS(INDEX({r},1,1))+ROWS(total)")),
+    ]
+}
+
+// Arguments evaluated as arrays, over every cell of a range or the one `@` picks.
+fn array_argument() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUMPRODUCT(ABS({r}))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(ABS(@{r}))")),
+        range().prop_map(|r| format!("=MAX(INDEX(ABS({r}),0))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(IF({r}>2,ABS({r}),0))")),
+        // Stored as dynamic arrays, though they give one value.
+        range().prop_map(|r| format!("=SUM(ABS({r}))")),
+        range().prop_map(|r| format!("=SUM({r}*2)")),
+        (range(), cell()).prop_map(|(r, a)| format!("=MAX(ABS({r}))+{a}")),
     ]
 }
 

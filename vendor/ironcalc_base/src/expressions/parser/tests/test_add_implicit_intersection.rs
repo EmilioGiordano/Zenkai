@@ -89,7 +89,7 @@ fn simple_test() {
         ),
         (
             "SUM(SUMIF(A1:A10,B1:B10,C1:C10))",
-            "SUM(SUMIF(A1:A10,B1:B10,C1:C10))",
+            "SUM(SUMIF(A1:A10,@B1:B10,C1:C10))",
         ),
         // So are the values to look for
         ("MATCH(A1:A10,B1:B10,0)", "MATCH(@A1:A10,B1:B10,0)"),
@@ -160,6 +160,8 @@ fn names_of_ranges() {
         ("Rates".to_string(), None, "Sheet1!$A$1:$A$10".to_string()),
         ("Whole".to_string(), None, "Sheet1!$A:$A".to_string()),
         ("Rate".to_string(), None, "Sheet1!$A$1".to_string()),
+        ("Limit".to_string(), None, "0.5".to_string()),
+        ("Label".to_string(), None, "\"a:B1\"".to_string()),
     ];
     let worksheets = vec!["Sheet1".to_string()];
     let mut parser = new_parser(worksheets, names, HashMap::new());
@@ -173,6 +175,16 @@ fn names_of_ranges() {
         ("Rates*2", "@Rates*2"),
         ("LEN(Whole)", "LEN(@Whole)"),
         ("COUNTIF(Rates,Rates)", "COUNTIF(Rates,@Rates)"),
+        ("COUNTIFS(Whole,\">=\"&Rate)", "COUNTIFS(Whole,\">=\"&Rate)"),
+        ("COUNTIFS(Whole,-Rate)", "COUNTIFS(Whole,-Rate)"),
+        (
+            "COUNTIFS(Whole,\">=\"&Limit,Whole,Label)",
+            "COUNTIFS(Whole,\">=\"&Limit,Whole,Label)",
+        ),
+        (
+            "COUNTIFS(Whole,\">=\"&Rates)",
+            "COUNTIFS(Whole,\">=\"&@Rates)",
+        ),
         ("SUM(Rates)", "SUM(Rates)"),
         ("ABS(Rate)", "ABS(Rate)"),
     ] {

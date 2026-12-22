@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::test::util::new_empty_model;
+use crate::Model;
 
 // Excel saves each of these as a plain formula: it gives a single value.
 #[test]
@@ -133,4 +134,183 @@ fn a_function_of_a_name_of_one_cell_is_a_plain_formula() {
         assert!(model._get_cell(cell).dynamic_range().is_none(), "{cell}");
     }
     assert!(model._get_cell("E1").dynamic_range().is_some());
+}
+
+fn model_with_two_columns() -> Model<'static> {
+    let mut model = new_empty_model();
+    for (cell, value) in [
+        ("C1", "1"),
+        ("C2", "-2"),
+        ("C3", "3"),
+        ("D1", "10"),
+        ("D2", "20"),
+        ("D3", "30"),
+    ] {
+        model._set(cell, value);
+    }
+    model
+}
+
+// Excel saves each of these as a dynamic array: read as a plain formula it would take one cell
+// of each range.
+#[test]
+fn formulas_a_plain_one_would_not_read_back_are_dynamic_arrays() {
+    let mut model = model_with_two_columns();
+    let cases = [
+        ("A1", "=SUM(ABS(C1:C3))", "6"),
+        ("A2", "=MAX(ABS(C1:C3))", "3"),
+        ("A3", "=SUM((C1:C3>1)*1)", "1"),
+        ("A4", "=SUM(C1:C3*D1:D3)", "60"),
+        ("A5", "=INDEX(D1:D3,MATCH(1,(C1:C3<0)*1,0))", "20"),
+        ("A6", "=SUM(IFERROR(D1:D3,0))", "60"),
+        ("A7", "=1+SUM(ABS(C1:C3))", "7"),
+        ("A8", "=SUM(ABS(@C1:C3))+SUM(ABS(C1:C3))", "#VALUE!"),
+    ];
+    for (cell, formula, _) in cases {
+        model._set(cell, formula);
+    }
+    model.evaluate();
+    for (cell, formula, value) in cases {
+        assert_eq!(
+            model._get_cell(cell).dynamic_range(),
+            Some((1, 1)),
+            "{cell}: {formula}"
+        );
+        assert_eq!(model._get_text(cell), value, "{cell}: {formula}");
+        assert_eq!(model._get_formula(cell), formula);
+    }
+}
+
+#[test]
+fn formulas_read_back_as_they_are_stay_plain() {
+    let mut model = model_with_two_columns();
+    let formulas = [
+        "=SUM(C1:C3)",
+        "=SUM(C1:C3)*2",
+        "=VLOOKUP(C1,C:D,2,0)",
+        "=INDEX(C1:C3,2)",
+        "=INDEX(D1:D3,MATCH(C1,C1:C3,0))",
+        "=IF(C1>0,C1,D1)",
+        "=IFERROR(VLOOKUP(C1,C:D,2,0),0)",
+        "=SUMIF(C:C,C1,D:D)",
+        "=COUNTIF(C1:C3,\">1\")",
+        "=SUMPRODUCT(ABS(C1:C3))",
+        "=SUMPRODUCT((C1:C3>1)*D1:D3)",
+        "=SUM(ABS(@C1:C3))",
+        "=SUM(IF($C$1=1,C1:C3,D1:D3))",
+    ];
+    for formula in formulas {
+        model._set("A1", formula);
+        assert_eq!(
+            model._get_cell("A1").dynamic_range(),
+            None,
+            "{formula} is not a dynamic array"
+        );
+        assert_eq!(model._get_formula("A1"), formula);
+    }
+}
+
+#[test]
+fn cells_above_a_choice_that_spills_read_its_spill() {
+    let mut model = model_with_two_columns();
+    model._set("A1", "=F4");
+    model._set("F2", "=SWITCH(1,1,C1:C3)");
+    model.evaluate();
+    assert_eq!(model._get_cell("F2").dynamic_range(), Some((1, 3)));
+    assert_eq!(model._get_text("F4"), "3");
+    assert_eq!(model._get_text("A1"), "3");
+}
+
+fn model_with_names() -> Model<'static> {
+    let mut model = model_with_two_columns();
+    for (name, formula) in [
+        ("Start", "Sheet1!$C$1"),
+        ("Rates", "Sheet1!$C$1:$C$3"),
+        ("Whole", "Sheet1!$D:$D"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    model
+}
+
+// What a name points at counts wherever the name is, under a sign, an operator or a function.
+#[test]
+fn a_formula_over_a_name_of_one_cell_is_plain() {
+    let mut model = model_with_names();
+    for formula in [
+        "=Start",
+        "=-Start",
+        "=Start*2",
+        "=LEN(\"x\"&Start)",
+        "=IF(Start>0,Start,0)",
+        "=COUNTIF(D1:D3,Start)",
+        "=COUNTIFS(D:D,\">=\"&Start)",
+        "=SUMIFS(D:D,C:C,\">=\"&Start,C:C,\"<=\"&-Start)",
+        "=COUNTIFS(D:D,\">=\"&D1)",
+        "=COUNTIFS(D:D,\">=\"&INDEX(D1:D9,2))",
+        "=SUM(Rates)",
+        "=N(Rates)",
+    ] {
+        model._set("A1", formula);
+        assert_eq!(model._get_cell("A1").dynamic_range(), None, "{formula}");
+        assert_eq!(model._get_formula("A1"), formula);
+    }
+}
+
+// Excel saves these as dynamic arrays, as INDEX may give a range, but they are evaluated with the
+// plain ones until they do.
+#[test]
+fn a_criterion_an_index_gives_is_taken_for_one_value() {
+    let mut model = model_with_names();
+    model._set("B1", "2");
+    for formula in [
+        "=COUNTIF(D1:D3,INDEX(D1:D3,B1))",
+        "=COUNTIFS(D:D,\">=\"&INDEX(D1:D9,B1))",
+        "=SUMIFS(D:D,C:C,\">=\"&OFFSET(C1,1,0,B1-1))",
+        "=AVERAGEIF(C:C,INDIRECT(\"C\"&B1),D:D)",
+    ] {
+        model._set("A1", formula);
+        model.evaluate();
+        let cell = model._get_cell("A1");
+        assert_eq!(cell.dynamic_range(), Some((1, 1)), "{formula}");
+        assert!(!model.may_spill(0, cell), "{formula}");
+    }
+    model._set("A1", "=INDEX(D1:D9,B1)");
+    assert!(model.may_spill(0, model._get_cell("A1")));
+}
+
+#[test]
+fn a_criterion_an_index_gives_as_a_range_spills() {
+    let mut model = model_with_names();
+    model._set("B1", "2");
+    model._set("A1", "=F3");
+    model._set("F1", "=COUNTIF(D1:D3,\"<=\"&INDEX(D1:D3,B1))");
+    model.evaluate();
+    assert_eq!(model._get_text("F1"), "2");
+    assert_eq!(model._get_text("A1"), "0");
+    model._set("B1", "0");
+    model.evaluate();
+    let shown = ["F1", "F2", "F3", "A1"].map(|cell| model._get_text(cell));
+    assert_eq!(shown, ["1", "2", "3", "3"]);
+}
+
+#[test]
+fn a_formula_over_a_name_of_a_range_spills() {
+    let mut model = model_with_names();
+    model._set("F1", "=Rates*2");
+    model._set("G1", "=COUNTIF(Rates,\">=\"&Rates)");
+    model._set("H1", "=COUNTIFS(C1:C3,--Rates)");
+    model.evaluate();
+    for cell in ["F1", "G1", "H1"] {
+        assert_eq!(
+            model._get_cell(cell).dynamic_range(),
+            Some((1, 3)),
+            "{cell}"
+        );
+    }
+    let column =
+        |column: &str| ["1", "2", "3"].map(|row| model._get_text(&format!("{column}{row}")));
+    assert_eq!(column("F"), ["2", "-4", "6"]);
+    assert_eq!(column("G"), ["2", "3", "1"]);
+    assert_eq!(column("H"), ["1", "1", "1"]);
 }

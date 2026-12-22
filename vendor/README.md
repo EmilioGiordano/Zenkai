@@ -1527,10 +1527,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   first cell of a range and every element of an array, as in Excel. SUBSTITUTE with two arguments is
   an error instead of a panic. Needs the text length patch and the array byte budget above. Tests:
   `src/test/test_one_value_functions_over_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
-- A plain formula read from a file also intersects the ranges inside an array argument, so
-  `ABS(A1:A3*2)` is `ABS(@A1:A3*2)` and gives one value instead of `#VALUE!`; inside an aggregate the
-  array stays whole (`add_implicit_intersection` in `src/expressions/parser/static_analysis.rs`).
-  Stands on its own. Test: `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- N, T, ISODD and ISEVEN take a range alone without an `@`, but one cell of a range they compute on,
+  so `N(A1:A3*1)` is `N(@A1:A3*1)` in a plain formula (`Signature::WholeRange` in
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches. Test: `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
 - A range with only one end anchored, such as `$A$1:$A3`, never counts as one cell, so a function over
   it is stored as a formula that may spill (`src/expressions/parser/static_analysis.rs`). Stands on
   its own. Test: `a_range_with_one_moving_end_spills` in `src/test/test_typed_formula_kind.rs`.
@@ -1542,10 +1541,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in SUMIF and COUNTIFS, and a name of an anchored range too
   (`src/expressions/parser/static_analysis.rs`). Needs the array argument patch above. Tests:
   `src/test/test_criteria_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
-- A name of one cell counts as one value when a typed formula is stored, so `ABS(rate)` and
-  `COUNTIF(A:A,rate)` are plain formulas, as in Excel, and do not drop the kept criteria values as an
-  array formula does (`src/expressions/parser/static_analysis.rs`). Stands on its own. Test:
-  `a_function_of_a_name_of_one_cell_is_a_plain_formula` in `src/test/test_typed_formula_kind.rs`.
+- What a name points at, one cell, a range or a constant, counts wherever the name is, so `ABS(rate)`
+  and `COUNTIFS(A:A,">="&rate)` are plain formulas, as in Excel, and do not drop the kept criteria
+  values as a formula that may spill does (`shape_of_name` in
+  `src/expressions/parser/static_analysis.rs`). Stands on its own. Tests:
+  `a_formula_over_a_name_of_one_cell_is_plain` in `src/test/test_typed_formula_kind.rs` and
+  `names_of_ranges` in `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- A criterion that comes from INDEX, OFFSET or INDIRECT is taken for one value until it gives a range,
+  so a column of them keeps its totals (`StaticResult::OneCellOrMore` in
+  `src/expressions/parser/static_analysis.rs` and `single_criterion` in
+  `src/functions/statistical/criteria_arrays.rs`). Needs the patch for late spills. Tests:
+  `src/test/test_typed_formula_kind.rs` and
+  `a_column_of_criteria_from_names_and_references_keeps_its_totals` in
+  `src/test/test_criteria_totals.rs`.
+- The cells a formula reads through a name count when the spills are put in order, as the ones it
+  names itself do (`record_support` in `src/model.rs`). Stands on its own. Test:
+  `a_spill_into_an_area_being_counted_is_seen_by_every_criterion` in
+  `src/test/test_criteria_arrays.rs`.
 - The export leaves out the `@` of a plain formula by the rule the import adds it with, one function
   for both, so `N(A1:A3*1)` is not saved with a `_xlfn.SINGLE`; a function with more arguments than
   its signature no longer panics (`intersects_argument` in
@@ -1579,6 +1591,40 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - COUNTIFS, SUMIFS, AVERAGEIFS, MAXIFS and MINIFS are `#VALUE!` over ranges of different sizes, and a
   criterion whose shape does not fit matches nothing (`src/functions/statistical/if_ifs.rs`). Needs
   the criteria patch above. Test: `src/test/test_criteria_arrays.rs`.
+- An implicit intersection over an array takes its top left value, as Excel does, instead of giving
+  the whole array, which a plain cell shows as `#VALUE!` (`src/model.rs`). Stands on its own. Test:
+  `an_array_gives_its_top_left_value` in `src/test/test_implicit_intersection.rs`.
+- The xlsx import adds no `@` inside an argument Excel evaluates as an array in a plain formula too,
+  at any depth, so `SUMPRODUCT(ABS(A1:A3))` reads the three cells, and the export keeps an `@` typed
+  there (`is_array_argument` in `src/expressions/parser/static_analysis.rs`). Needs the patch above
+  for `INDEX(ABS(A1:A3),0)` in a plain cell. Tests: `array_arguments_are_never_intersected`,
+  `arguments_beside_an_array_argument_are_intersected`,
+  `an_explicit_intersection_in_an_array_argument_is_kept` and
+  `functions_nested_in_an_array_argument_stay_whole` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- The xlsx import and export follow how Excel 2021 reads each argument of a plain formula (`Context`,
+  `is_reference_argument` and `spans_of` in `src/expressions/parser/static_analysis.rs`): one cell of
+  each operand in `SUM(A1:A3*B1:B3)` and `ABS(A1:A3*2)`; one cell to decide in IF, IFS, SWITCH,
+  CHOOSE, IFERROR and IFNA even inside SUMPRODUCT, and the whole range they give; one lookup value in
+  VLOOKUP and one criterion in SUMIF; one cell in `SUMPRODUCT(MIN(ABS(A1:A3)))` though
+  `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
+  Tests, with the answers of Excel: those that use `check_shown_by_excel` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- CELL takes its second argument as a reference, so `CELL("address",C1:C3)` is read back without an
+  `@` (`args_signature_cell` in `src/expressions/parser/static_analysis.rs`). Stands on its own.
+  Test: `cell_takes_a_reference` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- A typed formula that the xlsx import would change by adding an `@` is stored and saved as a
+  dynamic array, as Excel saves `SUM(ABS(A1:A3))`; any other that gives one value stays plain
+  (`is_dynamic_when_typed` in `src/expressions/parser/static_analysis.rs`). Needs the patches above
+  on the arguments of plain formulas. Tests: `src/test/test_typed_formula_kind.rs`.
+- A dynamic formula that gives one value costs what a plain one does: it is evaluated with the plain
+  formulas, recalculated incrementally, filled by sharing and keeps the lookup indexes
+  (`Model::may_spill` in `src/model.rs`, `src/incremental.rs`, `src/user_model/fill_formula.rs`). One
+  that spills unannounced makes the evaluation run again with its spill first (`late_spills`).
+  Needs the patches above on incremental recalculation, lookup indexes and filling by sharing.
+  Tests: `src/test/test_incremental.rs`, `src/test/test_typed_formula_kind.rs` and
+  `src/test/user_model/test_fill_formula.rs`.
 
 Zenkai-only, not for upstream:
 

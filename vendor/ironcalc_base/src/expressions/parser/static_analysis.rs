@@ -61,9 +61,100 @@ fn is_range_reference(s: &str) -> bool {
 /// expect a scalar but get a range.
 ///  * A:A => @A:A
 ///  * SIN(A1:D1) => SIN(@A1:D1)
+///  * SUMPRODUCT(SIN(A1:D1)) stays as it is, see [`is_array_argument`]
 ///
 /// Assumes formula return a scalar
 pub fn add_implicit_intersection(node: &mut Node, add: bool) {
+    intersect(node, Context::of_root(add), Names::Unknown);
+}
+
+/// What a name that no defined name has stands for. One a file does not define may turn out to be
+/// a range, and Excel writes a formula where a LET variable may hold one as an array formula.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    Unknown,
+    MaybeVariables,
+}
+
+impl Names {
+    fn inside(self, kind: &Function) -> Self {
+        match kind {
+            Function::Let | Function::Lambda => Names::MaybeVariables,
+            _ => self,
+        }
+    }
+}
+
+/// How Excel reads a node of a plain formula, which depends on the arguments it is in.
+#[derive(Clone, Copy, PartialEq)]
+enum Context {
+    /// One value: a range gives the cell in line with the formula's.
+    Value,
+    /// A reference argument, see [`is_reference_argument`]: a range alone is read whole, but one
+    /// an operator computes on gives one value.
+    Reference,
+    /// A range is read whole, alone or as an operand.
+    Vector,
+    /// An array argument, see [`is_array_argument`]: everything is read whole.
+    Array,
+    /// A reference argument inside an array argument: what an operator computes on is read whole,
+    /// `SUMPRODUCT(MAX((A1:A3=1)*B1:B3))`, but a function takes one cell,
+    /// `SUMPRODUCT(MAX(ABS(@A1:A3)))`.
+    ArrayReference,
+}
+
+impl Context {
+    fn of_root(is_one_value: bool) -> Self {
+        if is_one_value {
+            Context::Value
+        } else {
+            Context::Vector
+        }
+    }
+
+    fn of_argument(self, kind: &Function, index: usize, signatures: &[Signature]) -> Self {
+        match (self, signatures.get(index)) {
+            _ if is_array_argument(kind, index) => Context::Array,
+            // Deliberate Excel quirk: these take one cell of a range to decide even inside
+            // SUMPRODUCT, and what they give is a reference there.
+            _ if gives_an_argument(kind) => match self {
+                _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
+                Context::Array => Context::ArrayReference,
+                context => context,
+            },
+            // Another one: `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`. MATCH takes all there.
+            _ if matches!(kind, Function::Vlookup | Function::Hlookup) && index == 0 => {
+                Context::Value
+            }
+            (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
+            (Context::Array, _) => Context::Array,
+            (_, Some(Signature::Scalar)) => Context::Value,
+            (_, Some(Signature::WholeRange)) => Context::Reference,
+            _ if is_reference_argument(kind, index) => Context::Reference,
+            _ => Context::Vector,
+        }
+    }
+
+    fn of_operand(self) -> Self {
+        match self {
+            Context::Reference => Context::Value,
+            Context::ArrayReference => Context::Array,
+            context => context,
+        }
+    }
+
+    // Under an `@` that is written out, which already gives one value.
+    fn of_kept_intersection(self) -> Self {
+        match self {
+            Context::Array | Context::ArrayReference => self,
+            _ => Context::Vector,
+        }
+    }
+}
+
+// Returns whether an `@` was added where more than one cell could be read, so that the formula
+// means something else without it. INDIRECT("A1") takes one that changes nothing.
+fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -77,18 +168,19 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
         | Node::ArrayKind(_)
         | Node::ReferenceKind { .. }
         | Node::LambdaDefKind { .. }
-        | Node::LambdaCallKind { .. } => {}
+        | Node::LambdaCallKind { .. } => false,
         Node::ImplicitIntersection { child, .. } => {
-            // We need to check wether the II can be automatic or not
-            let mut new_node = child.as_ref().clone();
-            add_implicit_intersection(&mut new_node, add);
-            if matches!(&new_node, Node::ImplicitIntersection { .. }) {
-                *node = new_node
+            if matches!(child.as_ref(), Node::ImplicitIntersection { .. }) {
+                let mut inner = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
+                let changed = intersect(&mut inner, context, names);
+                *node = inner;
+                return changed;
             }
+            intersect(child, context.of_kept_intersection(), names)
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            add_implicit_intersection(child, add);
+            intersect(child, context, names)
         }
         Node::RangeKind {
             row1,
@@ -103,7 +195,8 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             absolute_column2,
             structured,
         } => {
-            if add {
+            let is_one_value = context == Context::Value;
+            if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::RangeKind {
@@ -121,9 +214,11 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                     }),
                 };
             }
+            is_one_value
         }
         Node::OpRangeKind { left, right } => {
-            if add {
+            let is_one_value = context == Context::Value;
+            if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::OpRangeKind {
@@ -132,68 +227,84 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                     }),
                 }
             }
+            is_one_value
         }
 
         // operations
-        Node::UnaryKind { right, .. } => add_implicit_intersection(right, add),
+        Node::UnaryKind { right, .. } => intersect(right, context.of_operand(), names),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            add_implicit_intersection(left, add);
-            add_implicit_intersection(right, add);
+            let left_changed = intersect(left, context.of_operand(), names);
+            intersect(right, context.of_operand(), names) || left_changed
         }
 
         Node::DefinedNameKind(v) => {
-            if add {
-                // Not all defined names deserve the II operator
-                // For instance =Sheet1!A1 doesn't need to be intersected
-                if is_range_reference(&v.2) {
-                    *node = Node::ImplicitIntersection {
-                        automatic: true,
-                        child: Box::new(Node::DefinedNameKind(v.to_owned())),
-                    }
-                }
-            }
-        }
-        Node::NamedVariableKind { name, id } => {
-            if add {
+            // Not all defined names deserve the II operator
+            // For instance =Sheet1!A1 doesn't need to be intersected
+            let is_intersected = context == Context::Value && is_range_reference(&v.2);
+            if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::NamedVariableKind {
-                        name: name.clone(),
-                        id: *id,
-                    }),
+                    child: Box::new(Node::DefinedNameKind(v.to_owned())),
                 }
             }
+            is_intersected
         }
-        Node::TableNameKind(_) => {
-            // noop for now
-        }
-        Node::FunctionKind { kind, args } => {
-            let arg_count = args.len();
-            let signature = get_function_args_signature(kind, arg_count);
-            for (argument, signature) in args.iter_mut().zip(&signature) {
-                let add_to_argument = intersects_argument(signature, argument, add);
-                add_implicit_intersection(argument, add_to_argument);
-            }
-            // There are some function that will never add an automatic II:
-            let new_function = matches!(kind, Function::Let | Function::Lambda);
-            if !new_function
-                && add
-                && matches!(
-                    run_static_analysis_on_node(node),
-                    StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
-                )
-            {
+        Node::NamedVariableKind { .. } => {
+            let is_intersected = context == Context::Value && names == Names::Unknown;
+            if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(node.clone()),
                 }
             }
+            is_intersected
         }
-    };
+        Node::TableNameKind(_) => {
+            // noop for now
+            false
+        }
+        Node::FunctionKind { kind, args } => {
+            let arg_count = args.len();
+            let signature = get_function_args_signature(kind, arg_count);
+            let names = names.inside(kind);
+            let mut changed = false;
+            for index in 0..arg_count {
+                let argument = context.of_argument(kind, index, &signature);
+                changed |= intersect(&mut args[index], argument, names);
+            }
+            // There are some function that will never add an automatic II:
+            let new_function = matches!(kind, Function::Let | Function::Lambda);
+            if new_function || context != Context::Value {
+                return changed;
+            }
+            let result = run_static_analysis_on_node(node);
+            if matches!(
+                result,
+                StaticResult::Range(_, _)
+                    | StaticResult::SingleCell
+                    | StaticResult::OneCellOrMore
+                    | StaticResult::Unknown
+            ) {
+                *node = Node::ImplicitIntersection {
+                    automatic: true,
+                    child: Box::new(node.clone()),
+                };
+                changed |= result != StaticResult::SingleCell;
+            }
+            changed
+        }
+    }
+}
+
+/// Whether a typed formula, with this static result, is stored and saved as a dynamic array: it
+/// may spill, or it would be read back with an `@` that changes it, as `SUM(ABS(A1:A3))` would.
+/// Any other is a plain cell formula.
+pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
+    result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Unknown)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
@@ -210,11 +321,16 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
 /// automatic intersection is added there, so dropping it would change the result
 /// (e.g. `SUM(A1,B1,@J:J)` would become `SUM(A1,B1,J:J)`, scanning the whole
 /// column). This pass removes only the redundant operators, leaving the rest to
-/// be stringified as `_xlfn.SINGLE`.
+/// be stringified as `_xlfn.SINGLE`. Nothing inside an array argument is redundant either
+/// (see [`is_array_argument`]).
 ///
 /// `add` mirrors the flag in `add_implicit_intersection` and must start `true`
 /// (a formula is evaluated in a scalar context).
 pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
+    remove_redundant(node, Context::of_root(add), Names::Unknown);
+}
+
+fn remove_redundant(node: &mut Node, context: Context, names: Names) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -236,92 +352,46 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
         | Node::LambdaDefKind { .. }
         | Node::LambdaCallKind { .. } => {}
         Node::ImplicitIntersection { child, .. } => {
-            if add {
+            if context == Context::Value {
                 // Would `add_implicit_intersection` re-insert this operator on
                 // import? Probe the child in a scalar context to find out.
                 let mut probe = child.as_ref().clone();
-                add_implicit_intersection(&mut probe, true);
+                intersect(&mut probe, Context::Value, names);
                 if matches!(probe, Node::ImplicitIntersection { .. }) {
                     // Redundant: drop the operator and keep cleaning the child.
                     // The child is still in the same (scalar) context, so recurse
-                    // with `add` to also remove any nested redundant operators.
+                    // with `context` to also remove any nested redundant operators.
                     let mut inner = child.as_ref().clone();
-                    remove_redundant_implicit_intersection(&mut inner, add);
+                    remove_redundant(&mut inner, context, names);
                     *node = inner;
                     return;
                 }
             }
             // Meaningful operator: keep it, but still clean any nested ones.
-            remove_redundant_implicit_intersection(child, false);
+            remove_redundant(child, context.of_kept_intersection(), names);
         }
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            remove_redundant_implicit_intersection(child, add);
+            remove_redundant(child, context, names);
         }
-        Node::UnaryKind { right, .. } => remove_redundant_implicit_intersection(right, add),
+        Node::UnaryKind { right, .. } => remove_redundant(right, context.of_operand(), names),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            remove_redundant_implicit_intersection(left, add);
-            remove_redundant_implicit_intersection(right, add);
+            remove_redundant(left, context.of_operand(), names);
+            remove_redundant(right, context.of_operand(), names);
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
-            for (argument, signature) in args.iter_mut().zip(&signature) {
-                // What the import decides, once these operators are gone.
-                let mut imported = argument.clone();
-                if remove_every_implicit_intersection(&mut imported) {
-                    let child_add = intersects_argument(signature, &imported, add);
-                    remove_redundant_implicit_intersection(argument, child_add);
-                }
+            let names = names.inside(kind);
+            for index in 0..arg_count {
+                let argument = context.of_argument(kind, index, &signature);
+                remove_redundant(&mut args[index], argument, names);
             }
         }
     };
-}
-
-// Whether the import adds `@` to an argument with this signature. The export asks the same, to
-// leave out the operators the import adds again.
-fn intersects_argument(signature: &Signature, argument: &Node, add: bool) -> bool {
-    match (signature, run_static_analysis_on_node(argument)) {
-        (
-            Signature::Scalar,
-            StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown,
-        ) => true,
-        (Signature::Criterion, result) => add && !matches!(result, StaticResult::Scalar),
-        // SIN(A1:A3*1) is one value in a plain cell, SIN(@A1:A3*1), but an array where one is
-        // expected, as in SUMPRODUCT(SIN(A1:A3*1)).
-        (Signature::Scalar | Signature::WholeRange, StaticResult::Array(_, _)) => add,
-        _ => false,
-    }
-}
-
-// Whether there was any to remove.
-fn remove_every_implicit_intersection(node: &mut Node) -> bool {
-    match node {
-        Node::ImplicitIntersection { child, .. } => {
-            let mut inner = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
-            remove_every_implicit_intersection(&mut inner);
-            *node = inner;
-            true
-        }
-        Node::SpillRangeOperator { child }
-        | Node::ParenthesesKind { child }
-        | Node::UnaryKind { right: child, .. } => remove_every_implicit_intersection(child),
-        Node::OpConcatenateKind { left, right }
-        | Node::OpSumKind { left, right, .. }
-        | Node::OpProductKind { left, right, .. }
-        | Node::OpPowerKind { left, right, .. }
-        | Node::CompareKind { left, right, .. } => {
-            let in_left = remove_every_implicit_intersection(left);
-            remove_every_implicit_intersection(right) || in_left
-        }
-        Node::FunctionKind { args, .. } => args.iter_mut().fold(false, |found, argument| {
-            remove_every_implicit_intersection(argument) || found
-        }),
-        _ => false,
-    }
 }
 
 /// The result of the static analysis of a node
@@ -336,6 +406,9 @@ pub enum StaticResult {
     // The result of the evaluation is a reference to a single cell. It never spills, but an
     // argument that expects a scalar still takes it through an implicit intersection.
     SingleCell,
+    // The result comes from a reference INDEX, OFFSET or INDIRECT gives when evaluated: one cell
+    // as a rule, but it may be a range.
+    OneCellOrMore,
     // The result of the evaluation is unknown, we cannot guaranty it is a scalar, an array or a range
     Unknown,
     // TODO: What if one of the dimensions is known?
@@ -343,8 +416,7 @@ pub enum StaticResult {
 }
 
 impl StaticResult {
-    /// Whether a typed formula with this result is stored as a dynamic array, which may spill.
-    /// Any other formula is stored, and saved to xlsx, as a plain cell formula.
+    /// Whether a formula with this result may fill other cells.
     pub fn may_spill(&self) -> bool {
         !matches!(self, StaticResult::Scalar | StaticResult::SingleCell)
     }
@@ -388,8 +460,16 @@ fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
             StaticResult::Array(a2, b2) | StaticResult::Range(a2, b2),
         ) => StaticResult::Array(a1.max(a2), b1.max(b2)),
 
-        (_, StaticResult::Unknown) => StaticResult::Unknown,
-        (StaticResult::Unknown, _) => StaticResult::Unknown,
+        (
+            StaticResult::OneCellOrMore,
+            StaticResult::Scalar | StaticResult::SingleCell | StaticResult::OneCellOrMore,
+        )
+        | (StaticResult::Scalar | StaticResult::SingleCell, StaticResult::OneCellOrMore) => {
+            StaticResult::OneCellOrMore
+        }
+
+        (_, StaticResult::Unknown | StaticResult::OneCellOrMore) => StaticResult::Unknown,
+        (StaticResult::Unknown | StaticResult::OneCellOrMore, _) => StaticResult::Unknown,
     }
 }
 
@@ -472,10 +552,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::CompareKind { left, right, .. } => static_analysis_op_nodes(left, right),
 
         // defined names
-        Node::DefinedNameKind(_) => {
-            // TODO: We could do better if we tracked the defined names
-            StaticResult::Unknown
-        }
+        Node::DefinedNameKind((_, _, formula)) => shape_of_name(formula),
         Node::NamedVariableKind { .. } => StaticResult::Scalar,
         Node::TableNameKind(_) => StaticResult::Unknown,
         Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args),
@@ -492,7 +569,8 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
 fn scalar_arguments(args: &[Node]) -> StaticResult {
     let mut n = 0;
     let mut m = 0;
-    for arg in args.iter().filter(|arg| !is_name_of_one_cell(arg)) {
+    let mut one_cell_or_more = false;
+    for arg in args {
         match run_static_analysis_on_node(arg) {
             StaticResult::Scalar | StaticResult::SingleCell => {
                 // noop
@@ -501,20 +579,23 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
                 n = n.max(a);
                 m = m.max(b);
             }
+            StaticResult::OneCellOrMore => one_cell_or_more = true,
             StaticResult::Unknown => return StaticResult::Unknown,
         }
     }
-    if n == 0 && m == 0 {
-        return StaticResult::Scalar;
+    match (n == 0 && m == 0, one_cell_or_more) {
+        (true, false) => StaticResult::Scalar,
+        (true, true) => StaticResult::OneCellOrMore,
+        (false, true) => StaticResult::Unknown,
+        (false, false) => StaticResult::Array(n, m),
     }
-    StaticResult::Array(n, m)
 }
 
 // N and T read the first cell of a range, and every element of an array.
 fn one_value_or_elements(args: &[Node]) -> StaticResult {
     match args.first().map(run_static_analysis_on_node) {
         Some(StaticResult::Array(rows, columns)) => StaticResult::Array(rows, columns),
-        Some(StaticResult::Unknown) => StaticResult::Unknown,
+        Some(result @ (StaticResult::OneCellOrMore | StaticResult::Unknown)) => result,
         _ => StaticResult::Scalar,
     }
 }
@@ -524,10 +605,23 @@ fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
 }
 
-fn is_name_of_one_cell(node: &Node) -> bool {
-    let Node::DefinedNameKind((_, _, formula)) = node.without_parentheses() else {
-        return false;
-    };
+// What a name points at, from its formula. A usual one points at one cell: it must not make a
+// formula one that may spill, which drops every value the criteria functions keep.
+fn shape_of_name(formula: &str) -> StaticResult {
+    let formula = formula.strip_prefix('=').unwrap_or(formula);
+    if is_one_cell(formula) {
+        StaticResult::SingleCell
+    } else if is_range_reference(formula) {
+        // Its size is not needed: it counts as more than one cell.
+        StaticResult::Range(1, 1)
+    } else if is_constant(formula) {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Unknown
+    }
+}
+
+fn is_one_cell(formula: &str) -> bool {
     let (sheet, cell) = formula.rsplit_once('!').unwrap_or(("", formula));
     let is_one_sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
         Some(quoted) => !quoted.contains('\''),
@@ -538,19 +632,30 @@ fn is_name_of_one_cell(node: &Node) -> bool {
     is_one_sheet && parse_reference_a1(cell).is_some()
 }
 
+fn is_constant(formula: &str) -> bool {
+    let is_text = formula
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .is_some_and(|text| !text.replace("\"\"", "").contains('"'));
+    is_text
+        || formula.parse::<f64>().is_ok_and(f64::is_finite)
+        || formula.eq_ignore_ascii_case("TRUE")
+        || formula.eq_ignore_ascii_case("FALSE")
+}
+
 /// SUMIF, COUNTIFS and the functions like them spill according to the shape of their criteria;
 /// the ranges they read are consumed, not broadcast.
 fn criteria_static_result<'n>(criteria: impl Iterator<Item = &'n Node>) -> StaticResult {
     let (mut rows, mut columns) = (0, 0);
-    // A formula that may spill drops every value the criteria functions keep, so a name of one
-    // cell, a usual criterion, must not count as one.
-    for criterion in criteria.filter(|criterion| !is_name_of_one_cell(criterion)) {
+    for criterion in criteria {
         match run_static_analysis_on_node(criterion) {
             StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
                 rows = rows.max(a);
                 columns = columns.max(b);
             }
-            StaticResult::Scalar | StaticResult::SingleCell => {}
+            // Taken for one cell, the usual criterion, or a column of them would drop the kept
+            // totals at every edit. A range it turns out to give still spills, a pass later.
+            StaticResult::Scalar | StaticResult::SingleCell | StaticResult::OneCellOrMore => {}
             StaticResult::Unknown => return StaticResult::Unknown,
         }
     }
@@ -584,7 +689,7 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
         return StaticResult::Scalar;
     }
     if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-        return StaticResult::Unknown;
+        return StaticResult::OneCellOrMore;
     }
     if arg_count == 3 {
         return StaticResult::Scalar;
@@ -592,10 +697,10 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
     match args[3] {
         Node::NumberKind(f) => {
             if f != 1.0 {
-                return StaticResult::Unknown;
+                return StaticResult::OneCellOrMore;
             }
         }
-        _ => return StaticResult::Unknown,
+        _ => return StaticResult::OneCellOrMore,
     };
     if arg_count == 4 {
         return StaticResult::Scalar;
@@ -603,10 +708,10 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
     match args[4] {
         Node::NumberKind(f) => {
             if f != 1.0 {
-                return StaticResult::Unknown;
+                return StaticResult::OneCellOrMore;
             }
         }
-        _ => return StaticResult::Unknown,
+        _ => return StaticResult::OneCellOrMore,
     };
     // Both height and width are explicitly 1, so OFFSET will return a single cell
     StaticResult::Scalar
@@ -618,7 +723,7 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
 // }
 
 // A bare A1 address such as "B2" gives that cell, or #REF! past the sheet. Any other text,
-// a sheet-qualified one included, is left Unknown, as it may name a range.
+// a sheet-qualified one included, may name a range.
 fn static_analysis_indirect(args: &[Node]) -> StaticResult {
     let a1_style = matches!(
         args.get(1).map(Node::without_parentheses),
@@ -630,7 +735,7 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
         {
             StaticResult::SingleCell
         }
-        _ => StaticResult::Unknown,
+        _ => StaticResult::OneCellOrMore,
     }
 }
 
@@ -706,6 +811,22 @@ fn spans_of(node: &Node) -> Option<(Span, Span)> {
             ))
         }
         node if is_one_cell_or_constant(node) => Some((Span::One, Span::One)),
+        Node::FunctionKind {
+            kind: Function::If,
+            args,
+        } => match args.as_slice() {
+            [condition, value, other]
+                if run_static_analysis_on_node(condition) == StaticResult::Scalar =>
+            {
+                match (range_spans(value), range_spans(other)) {
+                    (Some(spans), Some(others)) => (spans == others).then_some(spans),
+                    (Some(spans), None) if is_one_cell_or_constant(other) => Some(spans),
+                    (None, Some(spans)) if is_one_cell_or_constant(value) => Some(spans),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
         node => range_spans(node),
     }
 }
@@ -721,11 +842,12 @@ fn is_position(node: &Node) -> bool {
 }
 
 /// INDEX gives the value of one cell unless an index picks a whole row or column of more than
-/// one cell. With only one index, a reference or array of one row takes it as the column.
-/// Anything whose shape the parser cannot know is Unknown.
+/// one cell. With only one index, a reference or array of one row takes it as the column. An IF
+/// between two ranges of one shape, or a range and a single value, has that shape.
+/// Anything whose shape the parser cannot know may be more than one cell.
 fn static_analysis_index(args: &[Node]) -> StaticResult {
     let Some((rows, columns)) = args.first().and_then(spans_of) else {
-        return StaticResult::Unknown;
+        return StaticResult::OneCellOrMore;
     };
     let one_cell = match args {
         [_, position] => {
@@ -740,7 +862,7 @@ fn static_analysis_index(args: &[Node]) -> StaticResult {
     if one_cell {
         StaticResult::Scalar
     } else {
-        StaticResult::Unknown
+        StaticResult::OneCellOrMore
     }
 }
 
@@ -790,8 +912,6 @@ enum Signature {
     // Takes a range without an intersection, for N and T to read its first cell and ISODD and
     // ISEVEN to refuse it, and an array as a scalar argument does.
     WholeRange,
-    // Takes an intersection in a plain cell, and keeps its range inside an aggregate.
-    Criterion,
     Error,
 }
 
@@ -894,16 +1014,6 @@ fn args_signature_ifs(arg_count: usize, first_criterion: usize) -> Vec<Signature
         .collect()
 }
 
-fn args_signature_sumif_spill(arg_count: usize) -> Vec<Signature> {
-    if arg_count == 2 {
-        vec![Signature::Vector, Signature::Criterion]
-    } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Criterion, Signature::Vector]
-    } else {
-        vec![Signature::Error; arg_count]
-    }
-}
-
 fn args_signature_hlookup(arg_count: usize) -> Vec<Signature> {
     if arg_count == 3 {
         vec![Signature::Scalar, Signature::Vector, Signature::Scalar]
@@ -976,6 +1086,15 @@ fn args_signature_offset(arg_count: usize) -> Vec<Signature> {
         ]
     } else {
         vec![Signature::Error; arg_count]
+    }
+}
+
+// CELL describes the top left cell of the reference in its second argument.
+fn args_signature_cell(arg_count: usize) -> Vec<Signature> {
+    match arg_count {
+        1 => vec![Signature::Scalar],
+        2 => vec![Signature::Scalar, Signature::Vector],
+        _ => vec![Signature::Error; arg_count],
     }
 }
 
@@ -1283,6 +1402,133 @@ fn args_signature_wrapcols(arg_count: usize) -> Vec<Signature> {
     result
 }
 
+/// Whether Excel evaluates the argument at `index` as an array even in a plain formula, so that
+/// nothing inside it is intersected, at any depth: `SUMPRODUCT(ABS(A1:A3))` reads three cells
+/// while `SUM(ABS(A1:A3))` reads one.
+///
+/// These are the arguments of class "array" in the token classes of the Excel file format, plus
+/// those of LOOKUP, INDEX, FREQUENCY and the newer names of the statistical functions, as Excel
+/// 2021 reads them. MATCH is not among them.
+fn is_array_argument(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Sumproduct
+        | Function::Mmult
+        | Function::Mdeterm
+        | Function::Minverse
+        | Function::Transpose
+        | Function::Rows
+        | Function::Columns
+        | Function::Sumx2my2
+        | Function::Sumx2py2
+        | Function::Sumxmy2
+        | Function::Correl
+        | Function::Pearson
+        | Function::Rsq
+        | Function::Slope
+        | Function::Intercept
+        | Function::Steyx
+        | Function::CovarCompat
+        | Function::ChiTestCompat
+        | Function::FTestCompat
+        | Function::ModeCompat
+        | Function::CovarianceP
+        | Function::ChisqTest
+        | Function::FTest
+        | Function::ModeSingl
+        | Function::ModeMult
+        | Function::CovarianceS
+        | Function::Frequency => true,
+        Function::Index | Function::Irr | Function::Mirr => index == 0,
+        Function::Lookup | Function::Forecast | Function::ForecastLinear => index > 0,
+        Function::Prob | Function::TTestCompat | Function::TTest | Function::Filter => index < 2,
+        Function::Xlookup => index == 1 || index == 2,
+        Function::Xmatch => index == 1,
+        Function::Sort | Function::Unique => index == 0,
+        _ => false,
+    }
+}
+
+fn gives_an_argument(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::If
+            | Function::Choose
+            | Function::Iferror
+            | Function::Ifna
+            | Function::Ifs
+            | Function::Switch
+    )
+}
+
+// Whether a function that gives one of its arguments reads this one to choose.
+fn is_deciding_argument(kind: &Function, index: usize, arg_count: usize) -> bool {
+    match kind {
+        Function::Ifs => index.is_multiple_of(2),
+        // A last argument without a pair is what SWITCH gives when nothing matches.
+        Function::Switch => index == 0 || (!index.is_multiple_of(2) && index + 1 < arg_count),
+        _ => index == 0,
+    }
+}
+
+/// Whether the argument at `index` is of class "reference" in the token classes of the Excel file
+/// format: `SUM(A1:A3)` reads three cells but `SUM(A1:A3*B1:B3)`, in a plain formula, one of each.
+/// The newer names of a function are taken as the old ones are.
+fn is_reference_argument(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Sum
+        | Function::Product
+        | Function::Sumsq
+        | Function::Max
+        | Function::MaxA
+        | Function::Min
+        | Function::MinA
+        | Function::Count
+        | Function::Counta
+        | Function::Average
+        | Function::Averagea
+        | Function::Avedev
+        | Function::Devsq
+        | Function::Geomean
+        | Function::Harmean
+        | Function::Median
+        | Function::Kurt
+        | Function::Skew
+        | Function::SkewP
+        | Function::Stdev
+        | Function::Stdeva
+        | Function::Stdevpa
+        | Function::StDevP
+        | Function::StDevS
+        | Function::StDevPCompat
+        | Function::VarA
+        | Function::VarpA
+        | Function::VarP
+        | Function::VarS
+        | Function::VarCompat
+        | Function::VarPCompat
+        | Function::Concat
+        | Function::And
+        | Function::Or
+        | Function::Xor => true,
+        Function::Large
+        | Function::Small
+        | Function::Trimmean
+        | Function::PercentileCompat
+        | Function::PercentileExc
+        | Function::PercentileInc
+        | Function::PercentrankCompat
+        | Function::PercentrankExc
+        | Function::PercentrankInc
+        | Function::QuartileCompat
+        | Function::QuartileExc
+        | Function::QuartileInc => index == 0,
+        Function::Match => index == 1,
+        Function::Npv => index > 0,
+        Function::Textjoin => index > 1,
+        _ => false,
+    }
+}
+
 // The signature of the functions should be defined only once
 
 // Given a function and a number of arguments this returns the arguments at each position
@@ -1332,7 +1578,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Sqrt => args_signature_scalars(arg_count, 1, 0),
         Function::Sqrtpi => args_signature_scalars(arg_count, 1, 0),
         Function::Sum => vec![Signature::Vector; arg_count],
-        Function::Sumif => args_signature_sumif_spill(arg_count),
+        Function::Sumif => args_signature_sumif(arg_count),
         Function::Sumifs => args_signature_ifs(arg_count, 2),
         Function::Tan => args_signature_scalars(arg_count, 1, 0),
         Function::Tanh => args_signature_scalars(arg_count, 1, 0),
@@ -1352,7 +1598,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
         Function::Na => args_signature_no_args(arg_count),
         Function::Sheet => args_signature_row(arg_count),
-        Function::Type => args_signature_one_vector(arg_count),
+        Function::Type => args_signature_scalars(arg_count, 1, 0),
         Function::Address => args_signature_address(arg_count),
         Function::Areas => args_signature_one_vector(arg_count),
         Function::Choosecols => args_signature_choosecols(arg_count),
@@ -1454,8 +1700,8 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Days360 => args_signature_scalars(arg_count, 2, 1),
         Function::Weekday => args_signature_scalars(arg_count, 1, 1),
         Function::Weeknum => args_signature_scalars(arg_count, 1, 1),
-        Function::Workday => args_signature_scalars(arg_count, 2, 1),
-        Function::WorkdayIntl => args_signature_scalars(arg_count, 2, 2),
+        Function::Workday => args_signature_networkdays(arg_count),
+        Function::WorkdayIntl => args_signature_networkdays_intl(arg_count),
         Function::Yearfrac => args_signature_scalars(arg_count, 2, 1),
         Function::Isoweeknum => args_signature_scalars(arg_count, 1, 0),
         Function::Accrint => args_signature_scalars(arg_count, 6, 2),
@@ -1656,7 +1902,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         }
         Function::N => args_signature_whole_range(arg_count),
         Function::Sheets => args_signature_row(arg_count),
-        Function::Cell => args_signature_scalars(arg_count, 1, 1),
+        Function::Cell => args_signature_cell(arg_count),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
         Function::Daverage => vec![Signature::Vector, Signature::Scalar, Signature::Vector],
         Function::Dcount => vec![Signature::Vector, Signature::Scalar, Signature::Vector],

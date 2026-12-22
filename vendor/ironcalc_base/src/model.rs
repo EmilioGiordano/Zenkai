@@ -6,7 +6,9 @@ use std::vec::Vec;
 
 use crate::cell_hash::CellHashMap;
 
-use crate::expressions::parser::static_analysis::run_static_analysis_on_node;
+use crate::expressions::parser::static_analysis::{
+    is_dynamic_when_typed, run_static_analysis_on_node,
+};
 use crate::{
     calc_result::{CalcResult, Range},
     cell::CellValue,
@@ -235,6 +237,8 @@ pub struct Model<'a> {
     pub(crate) last_lambda_id: usize,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
+    /// The cells left out of `spill_cells` that spilled all the same.
+    pub(crate) late_spills: Vec<CellReferenceIndex>,
     /// A dictionary to keep track of which cells or ranges support a given cell.
     pub(crate) support: HashMap<CellReferenceIndex, Vec<CellOrRange>>,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
@@ -289,12 +293,19 @@ pub struct CellIndex {
 /// given once stays the answer.
 pub(crate) type UnitsStyles = HashMap<(i32, String), i32>;
 
+/// A shared formula of a sheet, and whether a cell holding it is a dynamic array.
+#[derive(Clone, Copy)]
+pub(crate) struct StoredFormula {
+    pub(crate) index: i32,
+    pub(crate) is_dynamic: bool,
+}
+
 /// Where a sheet has each of its shared formulas, for a caller storing many in it, which
 /// keeps one while nothing else changes the shared formulas. `last` is the one stored last
 /// and `by_text`, all of them by their text, is built when a formula is another one.
 #[derive(Default)]
 pub(crate) struct KnownFormulas {
-    last: i32,
+    last: Option<StoredFormula>,
     by_text: Option<HashMap<String, i32>>,
 }
 
@@ -753,12 +764,29 @@ impl<'a> Model<'a> {
                 if let Ok(Some(parsed_defined_name)) = self.get_parsed_defined_name(name, *scope) {
                     match parsed_defined_name {
                         ParsedDefinedName::CellReference(reference) => {
+                            self.record_support(
+                                cell,
+                                CellOrRange::Cell((
+                                    reference.sheet,
+                                    reference.row,
+                                    reference.column,
+                                )),
+                            );
                             self.evaluate_cell(reference)
                         }
-                        ParsedDefinedName::RangeReference(range) => CalcResult::Range {
-                            left: range.left,
-                            right: range.right,
-                        },
+                        ParsedDefinedName::RangeReference(Range { left, right }) => {
+                            self.record_support(
+                                cell,
+                                CellOrRange::Range((
+                                    left.sheet,
+                                    left.row,
+                                    left.column,
+                                    right.row,
+                                    right.column,
+                                )),
+                            );
+                            CalcResult::Range { left, right }
+                        }
                         ParsedDefinedName::LambdaDefinition(param_names, body) => {
                             let lambda_id = self.get_next_lambda_id();
                             self.lambdas.insert(lambda_id, (param_names, body));
@@ -898,6 +926,15 @@ impl<'a> Model<'a> {
                         ),
                     }
                 }
+                // Excel takes the top left value of an array, whatever the cell's position.
+                CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
+                    Some(value) => self.array_node_value(value, cell),
+                    None => CalcResult::new_error(
+                        Error::CALC,
+                        cell,
+                        "Implicit intersection of an empty array".to_string(),
+                    ),
+                },
                 _ => self.evaluate_node_in_context(child, cell),
             },
             LambdaDefKind { parameters, body } => {
@@ -923,6 +960,19 @@ impl<'a> Model<'a> {
             return Err("Invalid row".to_string());
         }
         Ok(format!("{}!{}{}", sheet.name, column, cell_reference.row))
+    }
+
+    fn array_node_value(&self, node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
+        match node {
+            ArrayNode::Number(n) => CalcResult::Number(*n),
+            ArrayNode::Boolean(b) => CalcResult::Boolean(*b),
+            ArrayNode::String(s) => CalcResult::String(s.clone()),
+            ArrayNode::Error(error) => {
+                let message = error.to_localized_error_string(self.language);
+                CalcResult::new_error(error.clone(), cell, message)
+            }
+            ArrayNode::Empty => CalcResult::EmptyCell,
+        }
     }
 
     fn get_value_from_array(
@@ -960,8 +1010,11 @@ impl<'a> Model<'a> {
             }
             _ => None,
         };
-        // An array result or an array formula writes, grows, shrinks or clears spill cells.
-        if original_range.is_some() || matches!(result, CalcResult::Array(_)) {
+        // An array result or an array formula of several cells writes, grows, shrinks or clears
+        // spill cells.
+        if original_range.is_some_and(|(_, size)| size != (1, 1))
+            || matches!(result, CalcResult::Array(_))
+        {
             self.criteria_ranges.forget_values();
             self.lookup_indexes.forget();
         }
@@ -990,6 +1043,9 @@ impl<'a> Model<'a> {
 
             match original_range {
                 Some((true, _)) => {
+                    if (array_width, array_height) != (1, 1) && !self.may_spill(sheet, cell) {
+                        self.late_spills.push(cell_reference);
+                    }
                     if row + array_height - 1 > LAST_ROW || column + array_width - 1 > LAST_COLUMN {
                         return self.set_cells_with_result(
                             cell_reference,
@@ -1548,7 +1604,9 @@ impl<'a> Model<'a> {
                 // Clear the pre-existing spill area of a dynamic formula before re-evaluating.
                 // This must happen after the CellState check so that a recursive call from a
                 // spill cell does not wipe out spill cells that were just written.
-                if let Some((width, height)) = original_cell.dynamic_range() {
+                if let Some((width, height)) =
+                    original_cell.dynamic_range().filter(|size| *size != (1, 1))
+                {
                     self.criteria_ranges.forget_values();
                     self.lookup_indexes.forget();
                     let ws = match self.workbook.worksheet_mut(cell_reference.sheet) {
@@ -1662,15 +1720,9 @@ impl<'a> Model<'a> {
                             };
                         }
                         match a.first().and_then(|row| row.first()) {
-                            Some(ArrayNode::Number(n)) => CalcResult::Number(*n),
-                            Some(ArrayNode::Boolean(b)) => CalcResult::Boolean(*b),
-                            Some(ArrayNode::String(s)) => CalcResult::String(s.clone()),
-                            Some(ArrayNode::Error(error)) => {
-                                let message = error.to_localized_error_string(self.language);
-                                CalcResult::new_error(error.clone(), cell_reference, message)
-                            }
                             // Stored as 0, as below.
                             Some(ArrayNode::Empty) => CalcResult::Number(0.0),
+                            Some(node) => self.array_node_value(node, cell_reference),
                             None => CalcResult::new_error(
                                 Error::VALUE,
                                 cell_reference,
@@ -1852,6 +1904,7 @@ impl<'a> Model<'a> {
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             spill_cells: Vec::new(),
+            late_spills: Vec::new(),
             support: HashMap::new(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
@@ -2744,13 +2797,14 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    // `set_user_input` for a scalar formula that is already stored, so no text is parsed.
+    // `set_user_input` for a formula that gives one value and is already stored, so no text is
+    // parsed.
     pub(crate) fn set_user_formula_index(
         &mut self,
         sheet: u32,
         row: i32,
         column: i32,
-        formula_index: i32,
+        formula: StoredFormula,
         styles: &mut UnitsStyles,
     ) -> Result<(), String> {
         self.prepare_cell_for_user_input(sheet, row, column)?;
@@ -2761,13 +2815,14 @@ impl<'a> Model<'a> {
                 .styles
                 .get_style_without_quote_prefix(style_index)?;
         }
-        self.workbook.worksheet_mut(sheet)?.set_cell_with_formula(
-            row,
-            column,
-            formula_index,
-            style_index,
-        )?;
-        self.apply_formula_units(sheet, row, column, formula_index, style_index, styles)
+        let StoredFormula { index, is_dynamic } = formula;
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        if is_dynamic {
+            worksheet.set_cell_with_dynamic_formula(row, column, index, style_index, 1, 1)?;
+        } else {
+            worksheet.set_cell_with_formula(row, column, index, style_index)?;
+        }
+        self.apply_formula_units(sheet, row, column, index, style_index, styles)
     }
 
     /// Sets an array formula in an area (CSE formula)
@@ -2906,7 +2961,8 @@ impl<'a> Model<'a> {
     }
 
     /// Parses `formula` as written in (`sheet`, `row`, `column`) and adds it to the sheet's
-    /// shared formulas unless it is there already. Returns its index and whether it may spill.
+    /// shared formulas unless it is there already. Returns its index and whether a cell where it
+    /// is typed holds it as a dynamic array.
     pub(crate) fn store_formula(
         &mut self,
         sheet: u32,
@@ -2916,7 +2972,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = static_result.may_spill();
+        let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
         let found = self
             .workbook
             .worksheet(sheet)?
@@ -2943,12 +2999,12 @@ impl<'a> Model<'a> {
             return self.store_formula(sheet, row, column, formula);
         };
         let stored = self.store_formula_known(sheet, row, column, formula, *last, by_text)?;
-        *last = stored.0;
-        Ok(stored)
+        *last = Some(stored);
+        Ok((stored.index, stored.is_dynamic))
     }
 
-    /// As [Model::store_formula], for a caller storing many formulas: the shared formula at
-    /// `hint` is checked first, then `known`, the sheet's shared formulas by text, which is
+    /// As [Model::store_formula], for a caller storing many formulas: `hint`, one it got here
+    /// before, is checked first, then `known`, the sheet's shared formulas by text, which is
     /// built on first use and kept by the caller, instead of scanning them all each time.
     pub(crate) fn store_formula_known(
         &mut self,
@@ -2956,43 +3012,35 @@ impl<'a> Model<'a> {
         row: i32,
         column: i32,
         formula: &str,
-        hint: i32,
+        hint: Option<StoredFormula>,
         known: &mut Option<HashMap<String, i32>>,
-    ) -> Result<(i32, bool), String> {
+    ) -> Result<StoredFormula, String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = static_result.may_spill();
-        let found = {
-            let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
-            if usize::try_from(hint)
-                .ok()
-                .and_then(|at| shared_formulas.get(at))
-                == Some(&s)
-            {
-                Some(hint)
-            } else {
-                let known = known.get_or_insert_with(|| {
-                    let mut known = HashMap::with_capacity(shared_formulas.len());
-                    for (index, text) in shared_formulas.iter().enumerate() {
-                        known.entry(text.clone()).or_insert(index as i32);
-                    }
-                    known
-                });
-                known.get(&s).copied()
+        let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
+        let at_hint = hint.and_then(|hint| shared_formulas.get(usize::try_from(hint.index).ok()?))
+            == Some(&s);
+        if let Some(hint) = hint.filter(|_| at_hint) {
+            return Ok(hint);
+        }
+        let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
+        let known = known.get_or_insert_with(|| {
+            let mut known = HashMap::with_capacity(shared_formulas.len());
+            for (index, text) in (0..).zip(shared_formulas) {
+                known.entry(text.clone()).or_insert(index);
             }
-        };
-        let formula_index = match found {
-            Some(index) => index,
+            known
+        });
+        let index = match known.get(&s) {
+            Some(index) => *index,
             None => {
                 let index =
                     self.push_shared_formula(sheet, s.clone(), parsed_formula, static_result)?;
-                if let Some(known) = known {
-                    known.insert(s, index);
-                }
+                known.insert(s, index);
                 index
             }
         };
-        Ok((formula_index, is_dynamic))
+        Ok(StoredFormula { index, is_dynamic })
     }
 
     // `formula` parsed as written in (`sheet`, `row`, `column`), its static analysis and its
@@ -3422,8 +3470,27 @@ impl<'a> Model<'a> {
         cells
     }
 
-    /// Collects all dynamic-formula anchor cells in natural (sheet, row, column) order
-    /// and stores them in `self.spill_cells`.
+    /// Whether `cell` is a dynamic formula that spills or may do so. One known to give a single
+    /// value, such as `SUM(ABS(A1:A3))`, needs no ordering before the cells that read it: a
+    /// column of them costs what a column of plain formulas does.
+    pub fn may_spill(&self, sheet: u32, cell: &Cell) -> bool {
+        let Cell::ArrayFormula(array) = cell else {
+            return false;
+        };
+        let gives_one_value = || {
+            self.parsed_formulas
+                .get(sheet as usize)
+                .and_then(|formulas| formulas.get(usize::try_from(array.f).ok()?))
+                .is_some_and(|(_, result)| !result.may_spill())
+        };
+        let is_blocked =
+            || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
+        array.kind == ArrayKind::Dynamic
+            && (array.r != (1, 1) || is_blocked() || !gives_one_value())
+    }
+
+    /// Collects all dynamic-formula anchor cells that may spill in natural (sheet, row, column)
+    /// order and stores them in `self.spill_cells`.
     fn collect_spill_cells(&mut self) {
         let mut spill_cells = Vec::new();
         for (sheet_index, worksheet) in self.workbook.worksheets.iter().enumerate() {
@@ -3433,7 +3500,7 @@ impl<'a> Model<'a> {
             }
             for row in worksheet.sheet_data.rows_sorted() {
                 for (col, cell) in worksheet.sheet_data.row_cells(row) {
-                    if cell.dynamic_range().is_some() && !cell.is_cached_value() {
+                    if self.may_spill(sheet_index as u32, cell) && !cell.is_cached_value() {
                         spill_cells.push(CellReferenceIndex {
                             sheet: sheet_index as u32,
                             row,
@@ -3519,12 +3586,36 @@ impl<'a> Model<'a> {
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
         self.dependencies = None;
-        self.circular_hits = 0;
-        self.circular_cells.clear();
         self.last_recalculation = Recalculation::Full;
         self.full_evaluations += 1;
         self.collect_spill_cells();
+        loop {
+            self.late_spills.clear();
+            self.evaluate_cells();
+            if self.result_text.is_spent() {
+                return;
+            }
+            if self.late_spills.is_empty() {
+                break;
+            }
+            // Cells evaluated before a late spill may have read what was there. Each round
+            // orders at least one more spill, so this ends.
+            let mut known: HashSet<CellReferenceIndex> = self.spill_cells.iter().copied().collect();
+            let ordered = known.len();
+            known.extend(self.late_spills.drain(..));
+            if known.len() == ordered {
+                break;
+            }
+            self.spill_cells = known.into_iter().collect();
+            self.spill_cells
+                .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
+        }
+        self.evaluate_conditional_formatting();
+    }
 
+    fn evaluate_cells(&mut self) {
+        self.circular_hits = 0;
+        self.circular_cells.clear();
         let n = self.spill_cells.len();
         // Each restart fixes at least one pair; O(N*N) restarts suffice.
         let max_restarts = n * n + 1;
@@ -3588,10 +3679,6 @@ impl<'a> Model<'a> {
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
-        if self.result_text.is_spent() {
-            return;
-        }
-        self.evaluate_conditional_formatting();
     }
 
     /// Removes the content of every cell in the range but leaves the style.
