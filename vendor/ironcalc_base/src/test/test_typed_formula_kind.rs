@@ -120,11 +120,17 @@ fn a_function_of_a_name_of_one_cell_is_a_plain_formula() {
     model._set("C1", "=ABS(Rate)");
     model._set("D1", "=ISNUMBER(Rate)");
     model._set("E1", "=ISNUMBER(Rates)");
+    model._set("F1", "=ISNUMBER(SEARCH(Rate,A1))");
+    model._set("F2", "=ISNUMBER(SEARCH(Rate,A2))");
     model.evaluate();
     assert_eq!(model._get_text("C1"), "5");
     assert_eq!(model._get_text("D1"), "TRUE");
     assert_eq!(model._get_text("E2"), "FALSE");
     assert!(model._get_cell("C1").dynamic_range().is_none());
     assert!(model._get_cell("D1").dynamic_range().is_none());
+    for (cell, value) in [("F1", "TRUE"), ("F2", "FALSE")] {
+        assert_eq!(model._get_text(cell), value, "{cell}");
+        assert!(model._get_cell(cell).dynamic_range().is_none(), "{cell}");
+    }
     assert!(model._get_cell("E1").dynamic_range().is_some());
 }
