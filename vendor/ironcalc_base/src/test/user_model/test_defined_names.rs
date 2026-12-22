@@ -657,6 +657,8 @@ fn cut_paste_defined_name_undo_restores_formula() {
 fn cut_paste_scoped_defined_name_updates() {
     let mut model = new_empty_user_model();
     model.new_sheet().unwrap();
+    // A new sheet is selected, and a paste goes to the selected one.
+    model.set_selected_sheet(0).unwrap();
 
     // Sheet1!A1 = 10; scoped defined name on Sheet1: "Local" = Sheet1!$A$1
     model.set_user_input(0, 1, 1, "10").unwrap();
