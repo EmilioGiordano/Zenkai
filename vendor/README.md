@@ -1509,6 +1509,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
   `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
   `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
+- Two numbers are equal when their 15 significant digits are, as Excel compares them, at any size:
+  `1E-20=0` is FALSE and `0.1+0.2=0.3` is TRUE. Upstream took any two numbers closer than
+  `f64::EPSILON` as equal. The comparison operators, SWITCH, SORT, sorted searches, number criteria
+  and database criteria share the rule (`same_number` in `src/functions/util.rs`,
+  `src/calc_result.rs`, `src/functions/database.rs`), and only numbers close enough to be equal are
+  rounded. The keys of the criteria index follow it, so numbers below 2 are indexed too; that part
+  needs the criteria index and the exact match patches above. Tests: `src/test/test_small_numbers.rs`,
+  `src/test/test_criteria_index.rs`, `src/test/test_criteria_totals.rs`, `src/functions/util.rs`.
 
 Zenkai-only, not for upstream:
 
