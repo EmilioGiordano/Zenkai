@@ -143,6 +143,20 @@ fn formula() -> impl Strategy<Value = String> {
         2 => array_dimensions(),
         2 => rounded(),
         2 => range_operands(),
+        3 => one_value_functions(),
+    ]
+}
+
+// Functions of one value over every cell of a range, or over an array computed from it.
+fn one_value_functions() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUMPRODUCT(--ISNUMBER(SEARCH(\"a\",{r})))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(--ISBLANK({r}))+SUMPRODUCT(--ISERROR({r}))")),
+        range().prop_map(|r| format!("=SUM(LEN(IFERROR({r},\"\")))")),
+        range().prop_map(|r| format!("=SUM(--NOT(ISTEXT({r})))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(VALUE({r}),0))+N({r})")),
+        (range(), cell()).prop_map(|(r, a)| format!("=SUMPRODUCT(--ISNUMBER(FIND({a},{r})))")),
+        range().prop_map(|r| format!("=CONCAT(IFERROR(T({r}),\"!\"),TYPE({r}*1))")),
     ]
 }
 
