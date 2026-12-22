@@ -277,10 +277,10 @@ impl UserModel<'_> {
         batch: &mut Batch,
     ) -> Result<(), String> {
         let known = Some(&mut batch.formulas);
-        let (index, may_spill) = self
+        let (index, is_dynamic) = self
             .model
             .store_formula_in(sheet, row, column, formula, known)?;
-        if may_spill {
+        if is_dynamic {
             let known = Some(&mut batch.formulas);
             return self
                 .model
