@@ -406,15 +406,11 @@ impl<'a> UserModel<'a> {
                     needs_evaluation = true;
                     let count = old_data.len() as i32;
                     self.shift_lines(&LineEdit::insert(*sheet, Axis::Row, *row, count))?;
-                    self.pending_recalculation.add_cells(
-                        (*row..)
-                            .zip(old_data)
-                            .flat_map(|(row, row_data)| {
-                                let columns = row_data.data.iter().map(|(column, _)| *column);
-                                columns.map(move |column| (*sheet, row, column))
-                            })
-                            .collect(),
-                    );
+                    self.pending_recalculation
+                        .add_cells((*row..).zip(old_data).flat_map(|(row, row_data)| {
+                            let columns = row_data.data.iter().map(|(column, _)| *column);
+                            columns.map(move |column| (*sheet, row, column))
+                        }));
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, row_data) in old_data.iter().enumerate() {
                         if !row_data.stored {
@@ -450,15 +446,11 @@ impl<'a> UserModel<'a> {
                     needs_evaluation = true;
                     let count = old_data.len() as i32;
                     self.shift_lines(&LineEdit::insert(*sheet, Axis::Column, *column, count))?;
-                    self.pending_recalculation.add_cells(
-                        (*column..)
-                            .zip(old_data)
-                            .flat_map(|(column, column_data)| {
-                                let rows = column_data.data.keys();
-                                rows.map(move |row| (*sheet, *row, column))
-                            })
-                            .collect(),
-                    );
+                    self.pending_recalculation
+                        .add_cells((*column..).zip(old_data).flat_map(|(column, column_data)| {
+                            let rows = column_data.data.keys();
+                            rows.map(move |row| (*sheet, *row, column))
+                        }));
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, col_data) in old_data.iter().enumerate() {
                         let c = *column + i as i32;
@@ -749,8 +741,7 @@ impl<'a> UserModel<'a> {
                     self.pending_recalculation.add_cells(
                         formulas
                             .iter()
-                            .map(|kept| (kept.sheet, kept.row, kept.column))
-                            .collect(),
+                            .map(|kept| (kept.sheet, kept.row, kept.column)),
                     );
                 }
                 Diff::RestoreLineLosses { sheet, losses } => {
@@ -760,8 +751,7 @@ impl<'a> UserModel<'a> {
                         losses
                             .formulas
                             .iter()
-                            .map(|lost| (lost.sheet, lost.row, lost.column))
-                            .collect(),
+                            .map(|lost| (lost.sheet, lost.row, lost.column)),
                     );
                 }
                 Diff::SetLocale {

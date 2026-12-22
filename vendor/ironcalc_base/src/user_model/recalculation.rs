@@ -8,6 +8,10 @@ use crate::{
     },
 };
 
+// The most cells kept to evaluate, 24 MB at 12 bytes each and up to twice that while the list
+// grows. They only add up while evaluation is paused; past this the workbook is evaluated.
+const MAX_PENDING_CELLS: usize = 2_000_000;
+
 #[derive(Clone, Default)]
 pub(crate) struct Edits {
     pub(crate) cells: Vec<(u32, i32, i32)>,
@@ -67,32 +71,34 @@ impl PendingRecalculation {
         }
     }
 
-    pub(crate) fn add_cells(&mut self, edited: Vec<(u32, i32, i32)>) {
-        if let Some(cells) = self.cells_mut() {
-            cells.extend(edited);
+    pub(crate) fn add_cells(&mut self, edited: impl IntoIterator<Item = (u32, i32, i32)>) {
+        let Some(cells) = self.cells_mut() else {
+            return;
+        };
+        for cell in edited {
+            if cells.len() >= MAX_PENDING_CELLS {
+                *self = PendingRecalculation::Workbook;
+                return;
+            }
+            cells.push(cell);
         }
     }
 
     pub(crate) fn add_area(&mut self, area: &Area) {
-        if let Some(cells) = self.cells_mut() {
-            for row in area.row..area.row.saturating_add(area.height) {
-                for column in area.column..area.column.saturating_add(area.width) {
-                    cells.push((area.sheet, row, column));
-                }
-            }
-        }
+        let columns = area.column..area.column.saturating_add(area.width);
+        self.add_cells(
+            (area.row..area.row.saturating_add(area.height))
+                .flat_map(|row| columns.clone().map(move |column| (area.sheet, row, column))),
+        );
     }
 
     fn add_cleared(&mut self, sheet: u32, row: i32, column: i32, old: &[Vec<Option<Cell>>]) {
-        if let Some(cells) = self.cells_mut() {
-            for (row, old_row) in (row..).zip(old) {
-                for (column, old_cell) in (column..).zip(old_row) {
-                    if old_cell.is_some() {
-                        cells.push((sheet, row, column));
-                    }
-                }
-            }
-        }
+        self.add_cells((row..).zip(old).flat_map(|(row, old_row)| {
+            (column..)
+                .zip(old_row)
+                .filter(|(_, old_cell)| old_cell.is_some())
+                .map(move |(column, _)| (sheet, row, column))
+        }));
     }
 
     fn add_rows_shown_or_hidden(&mut self, sheet: u32) {
@@ -123,8 +129,8 @@ impl PendingRecalculation {
                     None => false,
                 }
             });
-            cells.extend(stale);
         }
+        self.add_cells(stale);
         self.add_rules();
     }
 
@@ -139,23 +145,15 @@ impl PendingRecalculation {
                 }
                 | Diff::SetCell {
                     sheet, row, column, ..
-                } => {
-                    if let Some(cells) = self.cells_mut() {
-                        cells.push((*sheet, *row, *column));
-                    }
-                }
+                } => self.add_cells([(*sheet, *row, *column)]),
                 Diff::SetCellValues {
                     sheet,
                     cells: entered,
-                } => {
-                    if let Some(cells) = self.cells_mut() {
-                        cells.extend(
-                            entered
-                                .positions()
-                                .map(|(row, column)| (*sheet, row, column)),
-                        );
-                    }
-                }
+                } => self.add_cells(
+                    entered
+                        .positions()
+                        .map(|(row, column)| (*sheet, row, column)),
+                ),
                 Diff::FillFormula {
                     sheet,
                     row,
@@ -189,21 +187,13 @@ impl PendingRecalculation {
                     removed_rows,
                     old_cells,
                     ..
-                } => {
-                    if let Some(cells) = self.cells_mut() {
-                        cells.extend(changed_cells(*sheet, removed_rows, old_cells));
-                    }
-                }
+                } => self.add_cells(changed_cells(*sheet, removed_rows, old_cells)),
                 Diff::ReorderRows {
                     sheet,
                     moves,
                     old_cells,
                     ..
-                } => {
-                    if let Some(cells) = self.cells_mut() {
-                        cells.extend(reordered_changed_cells(*sheet, moves, old_cells));
-                    }
-                }
+                } => self.add_cells(reordered_changed_cells(*sheet, moves, old_cells)),
                 Diff::SetRowHidden {
                     sheet,
                     new_value,
@@ -281,5 +271,52 @@ impl PendingRecalculation {
                 | Diff::SwapConditionalFormattingPriority { .. } => self.add_rules(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PendingRecalculation, MAX_PENDING_CELLS};
+    use crate::expressions::types::Area;
+    use crate::line_edit::{Axis, LineEdit};
+
+    fn is_workbook(pending: &PendingRecalculation) -> bool {
+        matches!(pending, PendingRecalculation::Workbook)
+    }
+
+    fn full() -> PendingRecalculation {
+        let mut pending = PendingRecalculation::nothing();
+        pending.add_cells((0..MAX_PENDING_CELLS as i32).map(|cell| (0, cell % 1000 + 1, 1)));
+        pending
+    }
+
+    #[test]
+    fn more_cells_than_are_kept_evaluate_the_workbook() {
+        let mut pending = full();
+        assert!(!is_workbook(&pending));
+        pending.add_cells([]);
+        assert!(!is_workbook(&pending));
+        pending.add_cells([(0, 1, 1)]);
+        assert!(is_workbook(&pending));
+
+        let insert = LineEdit::insert(0, Axis::Row, 1, 1);
+        let mut pending = full();
+        pending.lines_moved(&insert, Some(Vec::new()));
+        assert!(!is_workbook(&pending));
+        pending.lines_moved(&insert, Some(vec![(0, 1, 1)]));
+        assert!(is_workbook(&pending));
+    }
+
+    #[test]
+    fn a_whole_sheet_filled_evaluates_the_workbook() {
+        let mut pending = PendingRecalculation::nothing();
+        pending.add_area(&Area {
+            sheet: 0,
+            row: 1,
+            column: 1,
+            width: 16_384,
+            height: 1_048_576,
+        });
+        assert!(is_workbook(&pending));
     }
 }

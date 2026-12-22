@@ -1107,8 +1107,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   evaluated. An array, a spill, a circular reference or a block that moves still evaluates
   everything. The map of evaluated cells is dropped after a full evaluation
   (`Model::settled`), as its keys would have to move too. Needs the two patches above and the
-  incremental recalculation. Tests: `src/test/test_line_recalculation.rs`, which compares
-  any history of edits with a full evaluation, `src/test/test_recalculation_fallbacks.rs`
+  incremental recalculation. Past `MAX_PENDING_CELLS` pending cells the workbook is
+  evaluated instead. Tests: `src/test/test_line_recalculation.rs`, which compares
+  any history of edits with a full evaluation, `src/user_model/recalculation.rs`, `src/test/test_recalculation_fallbacks.rs`
   and `crates/engine/tests/incremental_recalc.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
