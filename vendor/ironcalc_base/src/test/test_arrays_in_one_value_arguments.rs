@@ -127,6 +127,7 @@ fn a_total_reads_the_cells_of_all_the_positions() {
         ("COUNT(OFFSET(B1,ROW(1:3),{0,1}))", "3"),
         // Areas of several cells are not read, and give no wrong total.
         ("SUM(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
+        ("COUNT(OFFSET(B1,ROW(1:3),0,2))", "#VALUE!"),
         ("SUM(OFFSET(B1,{1},0,2))", "50"),
         ("SUM(OFFSET(B1,A2-1,0,2))", "50"),
     ]);

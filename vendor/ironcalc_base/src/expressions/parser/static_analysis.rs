@@ -131,6 +131,12 @@ impl Context {
             }
             // And so do the positions of INDEX, `SUMPRODUCT(INDEX(A1:A9,ABS(@C1:C3)))`.
             _ if matches!(kind, Function::Index) => Context::Value,
+            // `SUMPRODUCT(MAX(OFFSET(B1,ROW(B1:B3),0)))` reads the three rows.
+            (Context::ArrayReference, _)
+                if matches!(kind, Function::Offset | Function::Indirect) =>
+            {
+                Context::Array
+            }
             (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
             (Context::Array, _) => Context::Array,
             (_, Some(Signature::Scalar)) => Context::Value,

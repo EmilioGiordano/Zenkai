@@ -32,6 +32,8 @@ pub(crate) enum OneValue {
     /// Reads references. An OFFSET or INDIRECT with several positions is one area for each,
     /// which every other function refuses with `#VALUE!`.
     Areas,
+    /// Reads together the cells such an OFFSET or INDIRECT gives, when each area is one cell.
+    CellsOfAreas,
 }
 
 impl OneValue {
@@ -40,6 +42,7 @@ impl OneValue {
             OneValue::Every | OneValue::EveryAfterFirst | OneValue::EveryComputed => true,
             OneValue::At(positions) | OneValue::ComputedAt(positions) => positions.contains(&index),
             OneValue::Areas => is_criterion(kind, index),
+            OneValue::CellsOfAreas => false,
         }
     }
 
@@ -315,6 +318,16 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
         | Function::Sumif
         | Function::Sumifs
         | Function::T => OneValue::Areas,
+
+        Function::Average
+        | Function::Count
+        | Function::Counta
+        | Function::Max
+        | Function::Median
+        | Function::Min
+        | Function::Product
+        | Function::Sum
+        | Function::Sumsq => OneValue::CellsOfAreas,
         _ => return None,
     };
     Some(rule)
@@ -347,6 +360,10 @@ pub(crate) fn area_positions(node: &Node) -> Option<(usize, &[Node])> {
         } => Some((0, args)),
         _ => None,
     }
+}
+
+fn may_be_several_areas(node: &Node) -> bool {
+    area_positions(node).is_some_and(|(_, positions)| !positions.iter().all(gives_one_value))
 }
 
 // Whether the node is sure to give one value, told without evaluating it. The calls inside it
@@ -518,7 +535,15 @@ impl Model<'_> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         match one_value_rule(kind) {
-            Some(OneValue::Areas) => self.answer_per_area(kind, args, cell),
+            Some(OneValue::Areas | OneValue::CellsOfAreas)
+                if !args.iter().any(may_be_several_areas) =>
+            {
+                self.call_function(kind, args, cell)
+            }
+            Some(OneValue::Areas) => self.per_area(kind, args, cell, |model, nodes| {
+                model.call_function(kind, nodes, cell)
+            }),
+            Some(OneValue::CellsOfAreas) => self.answer_over_areas(kind, args, cell),
             Some(rule) => {
                 let checked = usize::from(rule == OneValue::EveryAfterFirst);
                 let is_single =
@@ -578,7 +603,9 @@ impl Model<'_> {
             .skip(checked)
             .any(CalcResult::is_range_or_array)
         {
-            return self.call_with_values(kind, nodes, &slots, values, cell);
+            return self.with_values(nodes, &slots, values, cell, |model, nodes| {
+                model.call_function(kind, nodes, cell)
+            });
         }
 
         // Read once here, and not again for each element.
@@ -601,13 +628,11 @@ impl Model<'_> {
             if value.is_range_or_array() {
                 let (rows, columns) = dims(&value);
                 cells += rows * columns;
-                if let Some(node) = value_node(value) {
-                    nodes[index] = node;
-                }
-            } else if !matches!(args[index], Node::DefinedNameKind(_)) {
-                if let Some(node) = value_node(value) {
-                    nodes[index] = node;
-                }
+            } else if matches!(args[index], Node::DefinedNameKind(_)) {
+                continue;
+            }
+            if let Some(node) = value_node(value) {
+                nodes[index] = node;
             }
         }
         let (rows, columns) = values.iter().map(dims).fold((1, 1), |total, dims| {
@@ -627,18 +652,49 @@ impl Model<'_> {
         })
     }
 
-    fn answer_per_area(
+    fn answer_over_areas(
         &mut self,
         kind: &Function,
         args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let may_be_several = |arg: &Node| {
-            area_positions(arg).is_some_and(|(_, positions)| !positions.iter().all(gives_one_value))
-        };
-        if !args.iter().any(may_be_several) {
-            return self.call_function(kind, args, cell);
+        let mut nodes = Vec::with_capacity(args.len());
+        for arg in args {
+            nodes.push(if may_be_several_areas(arg) {
+                let mut wide = false;
+                let cells = self.per_area(kind, std::slice::from_ref(arg), cell, |model, nodes| {
+                    let area = model.evaluate_node_with_reference(&nodes[0], cell);
+                    wide |= matches!(&area, CalcResult::Range { left, right } if left != right);
+                    area
+                });
+                if cells.is_error() {
+                    return cells;
+                }
+                // COUNT would leave out the areas that are not one cell instead of failing.
+                if wide && matches!(cells, CalcResult::Array(_)) {
+                    return CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        "Several areas of more than one cell".to_string(),
+                    );
+                }
+                value_node(cells).unwrap_or_else(|| arg.clone())
+            } else {
+                arg.clone()
+            });
         }
+        self.call_function(kind, &nodes, cell)
+    }
+
+    // Calls `compute` with the arguments of `kind`, once for each area where an OFFSET or
+    // INDIRECT has several positions.
+    fn per_area(
+        &mut self,
+        kind: &Function,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        mut compute: impl FnMut(&mut Self, &[Node]) -> CalcResult,
+    ) -> CalcResult {
         let mut slots = Vec::new();
         for (argument, arg) in args.iter().enumerate() {
             if is_criterion(kind, argument) {
@@ -647,7 +703,7 @@ impl Model<'_> {
                     position: None,
                 });
             } else if let Some((first, positions)) =
-                area_positions(arg).filter(|_| may_be_several(arg))
+                area_positions(arg).filter(|_| may_be_several_areas(arg))
             {
                 slots.extend((first..first + positions.len()).map(|position| Slot {
                     argument,
@@ -664,7 +720,7 @@ impl Model<'_> {
             slot.position.is_some() && value.is_range_or_array()
         };
         if !slots.iter().zip(&values).any(is_several) {
-            return self.call_with_values(kind, nodes, &slots, values, cell);
+            return self.with_values(nodes, &slots, values, cell, compute);
         }
 
         let mut areas = Vec::new();
@@ -672,7 +728,7 @@ impl Model<'_> {
             if is_criterion(kind, index) {
                 continue;
             }
-            if may_be_several(arg) {
+            if may_be_several_areas(arg) {
                 areas.push(index);
                 if let Node::FunctionKind {
                     kind: Function::Offset,
@@ -706,9 +762,11 @@ impl Model<'_> {
             if cells > MAX_CELLS_READ {
                 return Err(Error::VALUE.into());
             }
-            Ok(calc_result_to_array_node(
-                model.call_function(kind, &nodes, cell),
-            ))
+            let result = match compute(model, &nodes) {
+                CalcResult::Range { left, right } if left == right => model.evaluate_cell(left),
+                result => result,
+            };
+            Ok(calc_result_to_array_node(result))
         });
         if cells > MAX_CELLS_READ {
             return too_many_cells(cell);
@@ -741,14 +799,14 @@ impl Model<'_> {
             .collect()
     }
 
-    // Calls the function once, with the values its slots were evaluated to.
-    fn call_with_values(
+    // Calls `compute` once, with the values the slots were evaluated to.
+    fn with_values(
         &mut self,
-        kind: &Function,
         mut nodes: Vec<Node>,
         slots: &[Slot],
         values: Vec<CalcResult>,
         cell: CellReferenceIndex,
+        compute: impl FnOnce(&mut Self, &[Node]) -> CalcResult,
     ) -> CalcResult {
         let mut errors = Vec::new();
         for (slot, value) in slots.iter().zip(values) {
@@ -759,7 +817,7 @@ impl Model<'_> {
                 slot.set(&mut nodes, node);
             }
         }
-        let result = self.call_function(kind, &nodes, cell);
+        let result = compute(self, &nodes);
         with_origin(result, errors, cell)
     }
 
