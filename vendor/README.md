@@ -1509,6 +1509,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
   `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
   `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
+- A formula a cut moves is printed by `stringify`, not by a second printer that wrote `{1,2}` as
+  `{{1;2}}`, `2*50%` as `2*(50%)`, commas between arguments in every locale, booleans in English and
+  optional LAMBDA parameters without their brackets. `moved_node` changes the references in the
+  parsed formula and says whether it changed any
+  (`src/expressions/parser/move_formula.rs`, `stringify.rs`). Needs the structured references and
+  the row and column edits above, for `change_leaves` and `any_node`. Tests:
+  `src/expressions/parser/tests/test_moved_formula_text.rs`.
+- A cut points the formulas that read the cells it moves at their new place without typing them
+  again: `Model::move_formulas_reading_cut` changes only the shared formula of their cells, which
+  keep their value, style and kind, and `Diff::SetFormulas` undoes it. The other formulas and
+  conditional format rules are left alone, and so are the cells just pasted, whose references had
+  moved already (`src/cut_paste.rs`, `src/user_model/clipboard.rs`, `history.rs`, `undo_redo.rs`,
+  `recalculation.rs`). Needs the patch above. Tests: `src/test/user_model/test_cut_formulas.rs`.
+- A cut to another sheet is followed by the formulas and names that read its cells, and the formulas
+  it moves keep reading the other cells of the sheet they left (`src/cut_paste.rs`,
+  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Conditional formats still
+  stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
+  `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
+  `src/test/user_model/test_cut_formulas.rs`.
 
 Zenkai-only, not for upstream:
 
