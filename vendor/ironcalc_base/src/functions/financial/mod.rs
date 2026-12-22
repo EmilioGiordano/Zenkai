@@ -9,6 +9,7 @@ use crate::{
         types::CellReferenceIndex,
     },
     formatter::dates::from_excel_date,
+    functions::Function,
     model::Model,
 };
 
