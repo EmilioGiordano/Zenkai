@@ -8,7 +8,7 @@ use crate::expressions::types::CellReferenceIndex;
 use crate::functions::util::{build_criteria, Criterion};
 use crate::{
     calc_result::{CalcResult, Range},
-    expressions::parser::{ArrayNode, Node},
+    expressions::parser::Node,
     expressions::token::Error,
     model::Model,
 };
@@ -38,20 +38,11 @@ struct CountAreas {
     cells_past_used_area: f64,
 }
 
-/// Converts a single array element into the equivalent scalar `CalcResult`,
-/// used to feed `build_criteria` from an inline-array criteria argument.
-fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
-    match node {
-        ArrayNode::Number(n) => CalcResult::Number(*n),
-        ArrayNode::Boolean(b) => CalcResult::Boolean(*b),
-        ArrayNode::String(s) => CalcResult::String(s.clone()),
-        ArrayNode::Error(e) => CalcResult::Error {
-            error: e.clone(),
-            origin: cell,
-            message: "".to_string(),
-        },
-        ArrayNode::Empty => CalcResult::EmptyCell,
-    }
+// What SUMIFS and the functions like it read, the same for every one of their criteria.
+struct IfsAreas {
+    sums: AreaValues,
+    values: Vec<AreaValues>,
+    same_shape: bool,
 }
 
 impl<'a> Model<'a> {
@@ -334,47 +325,56 @@ impl<'a> Model<'a> {
         F: FnMut(f64),
     {
         let (sum_range, ranges, criteria) = self.ifs_arguments(args, cell)?;
-        let fn_criteria: Vec<Criterion<'_>> = criteria
-            .iter()
-            .map(|criterion| {
-                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
-            })
-            .collect();
-        self.run_ifs(&sum_range, &ranges, &criteria, &fn_criteria, cell, apply)
+        let areas = self.ifs_areas(&sum_range, &ranges, cell)?;
+        self.scan_matching(&areas, &criteria, apply)
     }
 
-    /// SUMIFS, from the kept total when there is one.
-    pub(crate) fn sum_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+    // One result of `total` per criterion, over areas that are found once.
+    fn ifs_per_criteria(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        total: fn(&mut Self, &IfsAreas, &[CalcResult], bool, CellReferenceIndex) -> CalcResult,
+    ) -> CalcResult {
         let (sum_range, ranges, criteria) = match self.ifs_arguments(args, cell) {
             Ok(arguments) => arguments,
             Err(error) => return error,
         };
-        let fn_criteria: Vec<Criterion<'_>> = criteria
-            .iter()
-            .map(|criterion| {
-                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
-            })
-            .collect();
-        let (sums, values) = match self.ifs_areas(&sum_range, &ranges, cell) {
+        let areas = match self.ifs_areas(&sum_range, &ranges, cell) {
             Ok(areas) => areas,
             Err(error) => return error,
         };
-        let key = if same_shape(std::iter::once(&sum_range).chain(&ranges)) {
-            TotalKey::new(&values, &criteria, Some(&sums))
+        self.per_criteria(criteria, cell, |model, criteria, keep| {
+            total(model, &areas, criteria, keep, cell)
+        })
+    }
+
+    pub(crate) fn sum_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::sum_matching)
+    }
+
+    // From the kept total when there is one.
+    fn sum_matching(
+        &mut self,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        keep: bool,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let key = if keep && areas.same_shape {
+            TotalKey::new(&areas.values, criteria, Some(&areas.sums))
         } else {
             None
         };
         if let Some(total) = key
             .as_ref()
-            .and_then(|key| self.kept_total(key, &values, Some(&sums), cell))
+            .and_then(|key| self.kept_total(key, &areas.values, Some(&areas.sums), cell))
         {
             return CalcResult::Number(total);
         }
         let misses = self.criteria_ranges.misses;
         let mut total = ExactSum::default();
-        if let Err(error) = self.scan_ifs(&sums, &values, &criteria, &fn_criteria, |value| {
-            total.add(value)
-        }) {
+        if let Err(error) = self.scan_matching(areas, criteria, |value| total.add(value)) {
             return error;
         }
         let value = total.value();
@@ -384,25 +384,21 @@ impl<'a> Model<'a> {
         CalcResult::Number(value)
     }
 
-    /// Walks `sum_range` and applies `apply` to every numeric cell whose parallel
-    /// cell in each criteria range satisfies the matching criterion. `ranges` and
-    /// `fn_criteria` are parallel (one criteria range and one predicate per case).
-    ///
-    /// Shared by [`Model::apply_ifs`] and the array-criteria path of SUMIF.
-    pub(crate) fn run_ifs<F>(
+    // Applies `apply` to every numeric cell of the sum area whose parallel cell in each
+    // criteria area meets its criterion.
+    fn scan_matching(
         &mut self,
-        sum_range: &Range,
-        ranges: &[Range],
+        areas: &IfsAreas,
         criteria: &[CalcResult],
-        fn_criteria: &[Criterion<'_>],
-        cell: CellReferenceIndex,
-        apply: F,
-    ) -> Result<(), CalcResult>
-    where
-        F: FnMut(f64),
-    {
-        let (sums, values) = self.ifs_areas(sum_range, ranges, cell)?;
-        self.scan_ifs(&sums, &values, criteria, fn_criteria, apply)
+        apply: impl FnMut(f64),
+    ) -> Result<(), CalcResult> {
+        let fn_criteria: Vec<Criterion<'_>> = criteria
+            .iter()
+            .map(|criterion| {
+                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
+            })
+            .collect();
+        self.scan_ifs(&areas.sums, &areas.values, criteria, &fn_criteria, apply)
     }
 
     // The sum area and the criteria areas, all in the shape of the sum range.
@@ -411,7 +407,7 @@ impl<'a> Model<'a> {
         sum_range: &Range,
         ranges: &[Range],
         cell: CellReferenceIndex,
-    ) -> Result<(AreaValues, Vec<AreaValues>), CalcResult> {
+    ) -> Result<IfsAreas, CalcResult> {
         let left_row = sum_range.left.row;
         let left_column = sum_range.left.column;
         let mut right_row = sum_range.right.row;
@@ -457,7 +453,11 @@ impl<'a> Model<'a> {
                 )
             })
             .collect();
-        Ok((sums, values))
+        Ok(IfsAreas {
+            sums,
+            values,
+            same_shape: same_shape(std::iter::once(sum_range).chain(ranges)),
+        })
     }
 
     // Whether the cells at an offset of the criteria areas meet their criteria, read in
@@ -533,126 +533,6 @@ impl<'a> Model<'a> {
             }
         }
         Ok(())
-    }
-
-    /// Evaluates `node` and requires it to be a single-sheet range.
-    fn node_to_range(
-        &mut self,
-        node: &Node,
-        cell: CellReferenceIndex,
-    ) -> Result<Range, CalcResult> {
-        let value = self.evaluate_node_in_context(node, cell);
-        if value.is_error() {
-            return Err(value);
-        }
-        if let CalcResult::Range { left, right } = value {
-            if left.sheet != right.sheet {
-                return Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    "Ranges are in different sheets".to_string(),
-                ));
-            }
-            Ok(Range { left, right })
-        } else {
-            Err(CalcResult::new_error(
-                Error::VALUE,
-                cell,
-                "Expected a range".to_string(),
-            ))
-        }
-    }
-
-    /// SUMIF where the `criteria` argument may be a single value, a range or an
-    /// array. A scalar criterion yields a single sum; a range or array criterion
-    /// spills one sum per criterion element, preserving the criteria's shape.
-    pub(crate) fn sumif(
-        &mut self,
-        criteria_range: &Node,
-        criteria: &Node,
-        sum_range: &Node,
-        cell: CellReferenceIndex,
-    ) -> CalcResult {
-        // Collect the criteria into a 2-D grid of scalar values. A scalar
-        // criterion takes the ordinary (non-spilling) SUMIFS path.
-        let criteria_grid: Vec<Vec<CalcResult>> = match self
-            .evaluate_node_in_context(criteria, cell)
-        {
-            CalcResult::Range { left, right } => {
-                if left.sheet != right.sheet {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Ranges are in different sheets".to_string(),
-                    );
-                }
-                let mut grid = Vec::new();
-                for r in left.row..=right.row {
-                    let mut row = Vec::new();
-                    for c in left.column..=right.column {
-                        row.push(self.evaluate_cell(CellReferenceIndex {
-                            sheet: left.sheet,
-                            row: r,
-                            column: c,
-                        }));
-                    }
-                    grid.push(row);
-                }
-                grid
-            }
-            CalcResult::Array(array) => array
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|node| array_node_to_calc_result(node, cell))
-                        .collect()
-                })
-                .collect(),
-            _ => {
-                // Single criterion: delegate to SUMIFS, which returns a scalar.
-                let arguments = vec![sum_range.clone(), criteria_range.clone(), criteria.clone()];
-                return self.fn_sumifs(&arguments, cell);
-            }
-        };
-
-        // Range/array criteria: resolve the ranges once, then compute one sum
-        // per criterion and spill the results.
-        let sum_range = match self.node_to_range(sum_range, cell) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        let criteria_range = match self.node_to_range(criteria_range, cell) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-
-        let mut output: Vec<Vec<ArrayNode>> = Vec::with_capacity(criteria_grid.len());
-        for criteria_row in &criteria_grid {
-            let mut out_row: Vec<ArrayNode> = Vec::with_capacity(criteria_row.len());
-            for criterion in criteria_row {
-                let fn_criteria = [build_criteria(
-                    criterion,
-                    self.locale,
-                    self.workbook.settings.date_system,
-                )];
-                let mut total = ExactSum::default();
-                let node = match self.run_ifs(
-                    &sum_range,
-                    std::slice::from_ref(&criteria_range),
-                    std::slice::from_ref(criterion),
-                    &fn_criteria,
-                    cell,
-                    |v| total.add(v),
-                ) {
-                    Ok(()) => ArrayNode::Number(total.value()),
-                    Err(CalcResult::Error { error, .. }) => ArrayNode::Error(error),
-                    Err(_) => ArrayNode::Error(Error::ERROR),
-                };
-                out_row.push(node);
-            }
-            output.push(out_row);
-        }
-        CalcResult::Array(output)
     }
 
     pub(crate) fn fn_averageifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {

@@ -94,3 +94,30 @@ fn typed_criteria_spill_only_over_several_cells() {
     assert!(model._get_cell("J1").dynamic_range().is_some());
     assert!(model._get_cell("I1").dynamic_range().is_none());
 }
+
+#[test]
+fn sumifs_sums_once_per_criterion() {
+    check(&[
+        ("SUMIFS(F1:F4,E1:E4,{1,2,9})", "{10,50,0}"),
+        ("SUMIFS(F1:F4,E1:E4,E1:E2)", "{10;50}"),
+        (
+            "SUMIFS(F1:F4,E1:E4,{1,2},F1:F4,{\">15\";\"<25\"})",
+            "{0,50;10,20}",
+        ),
+        ("SUM(SUMIFS(F1:F4,E1:E4,{1,2}))", "60"),
+        ("SUMIF(E1:E4,{1,2},F1:F4)", "{10,50}"),
+        ("SUMIF(E1:E4,E2:E2,F1:F4)", "50"),
+        ("SUMIFS(F1:F4,E1:E4,2)", "50"),
+    ]);
+}
+
+// Only the total of the criterion that meets the error is one.
+#[test]
+fn an_error_in_the_sum_range_stays_in_its_criterion() {
+    let mut model = model();
+    model._set("F1", "=1/0");
+    model._set("H1", "=SUMIFS(F1:F4,E1:E4,{1,2})");
+    model.evaluate();
+    assert_eq!(model._get_text("H1"), "#DIV/0!");
+    assert_eq!(model._get_text("I1"), "50");
+}

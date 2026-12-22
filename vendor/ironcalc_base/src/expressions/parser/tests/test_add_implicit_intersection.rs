@@ -79,6 +79,7 @@ fn simple_test() {
             "COUNTIFS(A1:A10,B1:B10,C1:C10,D1:D10)",
             "COUNTIFS(A1:A10,@B1:B10,C1:C10,@D1:D10)",
         ),
+        ("SUMIFS(A1:A10,B1:B10,C1:C10)", "SUMIFS(A1:A10,B1:B10,@C1:C10)"),
         // N and T read the first cell of a range
         ("N(A1:A10)", "N(A1:A10)"),
         ("T(A1:A10)", "T(A1:A10)"),
