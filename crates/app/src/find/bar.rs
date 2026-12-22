@@ -179,7 +179,8 @@ pub struct FindFocus {
 
 impl FindFocus {
     pub fn new(cx: &mut App) -> FindFocus {
-        let stop = || cx.focus_handle().tab_stop(true);
+        // Index 1 puts every control after the two fields: Options is drawn between them.
+        let stop = || cx.focus_handle().tab_stop(true).tab_index(1);
         FindFocus {
             options: stop(),
             within: stop(),
@@ -291,8 +292,8 @@ impl FindBar {
         };
     }
 
-    // How many controls Tab visits, in the order they are drawn; disabled ones are skipped and
-    // a busy bar locks every control but Cancel.
+    // How many controls Tab visits; disabled ones are skipped and a busy bar locks every control
+    // but Cancel.
     pub fn tab_stops(&self, has_query: bool, read_only: bool, list: bool) -> usize {
         if self.job.is_busy_shown() {
             return 1;

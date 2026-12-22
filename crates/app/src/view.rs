@@ -96,6 +96,8 @@ mod find_paths;
 mod find_render;
 mod find_replace;
 #[cfg(test)]
+mod find_tab_paths;
+#[cfg(test)]
 mod focus_ring_paths;
 mod format_alignment_tab;
 mod format_cells;
