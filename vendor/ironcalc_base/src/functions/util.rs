@@ -1039,11 +1039,12 @@ break",
     }
 
     #[test]
-    fn an_exact_match_rounds_numbers_and_folds_case() {
+    fn an_exact_match_compares_exact_numbers_and_folds_case() {
         let number = |value: f64| CalcResult::Number(value);
         let text = |value: &str| CalcResult::String(value.to_string());
-        assert!(exact_matcher(&number(0.1 + 0.2))(&number(0.3)));
-        assert!(exact_matcher(&number(1234567890.123451))(&number(
+        assert!(exact_matcher(&number(0.3))(&number(0.3)));
+        assert!(!exact_matcher(&number(0.1 + 0.2))(&number(0.3)));
+        assert!(!exact_matcher(&number(1234567890.123451))(&number(
             1234567890.12345
         )));
         assert!(exact_matcher(&number(-0.0))(&number(0.0)));
