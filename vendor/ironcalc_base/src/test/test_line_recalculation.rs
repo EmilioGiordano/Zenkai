@@ -157,6 +157,22 @@ impl Random {
         model
     }
 
+    // Values and formulas entered together, as Replace All writes them.
+    fn enter_batch(&mut self, model: &mut UserModel) -> Result<(), String> {
+        let inputs: Vec<(i32, i32, String)> = (0..self.up_to(5))
+            .map(|_| {
+                let column = self.up_to(READ_COLUMNS + 3);
+                let input = if column > READ_COLUMNS {
+                    self.formula("", READ_COLUMNS)
+                } else {
+                    self.content()
+                };
+                (self.up_to(ROWS), column, input)
+            })
+            .collect();
+        model.set_user_inputs(0, inputs).map(|_| ())
+    }
+
     fn edit_lines(&mut self, model: &mut UserModel) -> Result<(), String> {
         let sheet = if self.chance(85) { 0 } else { 1 };
         let (at, count) = (self.up_to(ROWS), self.up_to(3));
@@ -169,8 +185,9 @@ impl Random {
     }
 
     fn step(&mut self, model: &mut UserModel) -> Result<(), String> {
-        match self.up_to(11) {
+        match self.up_to(12) {
             1..=5 => self.edit_lines(model),
+            12 => self.enter_batch(model),
             6 => {
                 let content = self.content();
                 model.set_user_input(0, self.up_to(ROWS), self.up_to(READ_COLUMNS), &content)
@@ -234,8 +251,9 @@ fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
                 // Evaluated once, with places written before and after the lines moved.
                 model.begin_edit_group().unwrap();
                 for _ in 0..random.up_to(4) {
-                    let done = match random.up_to(2) {
+                    let done = match random.up_to(3) {
                         1 => random.edit_lines(&mut model),
+                        2 => random.enter_batch(&mut model),
                         _ => {
                             let content = random.content();
                             model.set_user_input(0, random.up_to(ROWS), 1, &content)
