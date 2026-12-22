@@ -519,6 +519,8 @@ fn field_face(field: Stateful<Div>, ring: bool, calm: Calm) -> Stateful<Div> {
             .shadow(calm.flush_focus());
     }
     field
+        // Its icon and label tell what the field is, so its line may be fainter than that of a
+        // form control.
         .border_color(calm.hairline)
         .text_color(calm.title_field_text)
         .hover(|style| {
