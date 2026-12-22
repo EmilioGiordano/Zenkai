@@ -247,6 +247,38 @@ pub(crate) mod tests {
         assert_eq!(book.carried.moves_taken(), 0);
     }
 
+    #[test]
+    fn the_start_of_an_edit_frees_the_dropped_steps_unless_they_are_held() {
+        for held in [true, false] {
+            let mut book = Workbook::new_empty().unwrap();
+            fill_history(&mut book);
+            let depth = book.undo_depth();
+            book.set_input(SHEET, CellPos::default(), "preview")
+                .unwrap();
+            if held {
+                book.hold_dropped_steps();
+            }
+            book.start_edit();
+            assert_eq!(book.model.forgotten_steps() == 0, held);
+            book.take_back_past(depth).unwrap();
+            assert_eq!(book.dropped_undo_steps() == 0, held);
+        }
+    }
+
+    #[test]
+    fn a_held_step_that_was_kept_is_held_no_longer_after_the_next_edit() {
+        let mut book = Workbook::new_empty().unwrap();
+        fill_history(&mut book);
+        book.set_input(SHEET, CellPos::default(), "kept").unwrap();
+        book.hold_dropped_steps();
+        for text in ["next", "last"] {
+            book.start_edit();
+            book.set_input(SHEET, CellPos::default(), text).unwrap();
+        }
+        book.start_edit();
+        assert_eq!(book.model.forgotten_steps(), book.dropped_undo_steps());
+    }
+
     // The limit is exact: the byte that passes it drops a step, and none before it.
     #[test]
     fn a_history_at_its_limit_keeps_every_step() {
