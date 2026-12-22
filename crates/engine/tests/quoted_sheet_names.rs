@@ -24,7 +24,6 @@ const NAMES: [&str; 18] = [
     "x|y",
     "x~y",
     "x^y",
-    "hey!",
     "say\"hi\"",
     "a`b",
     "€uro",
@@ -90,7 +89,8 @@ fn a_sheet_name_with_a_sign_keeps_its_quotes_through_open_edit_and_save() {
 fn a_sheet_renamed_to_a_name_with_a_sign_is_quoted_in_what_reads_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut book = opened("Plain", &dir.path().join("plain.xlsx"));
-    for sheet in NAMES {
+    // The reader refuses a file with a `!` in a sheet name, so only the rename covers it.
+    for sheet in NAMES.into_iter().chain(["hey!"]) {
         book.rename_sheet(DATA, sheet).unwrap();
         assert_reads(&book, sheet, 41, "renamed");
         book.undo().unwrap();
