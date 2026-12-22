@@ -215,7 +215,7 @@ fn write(workbook: &mut Workbook, sheet: SheetId, writes: Writes) -> Result<usiz
 fn write_all(
     workbook: &mut Workbook,
     sheets: Vec<(SheetId, Writes)>,
-    cancel: &AtomicBool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<usize, EngineError> {
     if sheets.iter().all(|(_, writes)| writes.is_empty()) {
         return Ok(0);
@@ -227,7 +227,7 @@ fn write_all(
         let mut refused = 0;
         let written = tracing::info_span!("replace_write").in_scope(|| {
             for (sheet, writes) in sheets {
-                if cancel.load(Ordering::Relaxed) {
+                if cancelled() {
                     break;
                 }
                 refused += write(workbook, sheet, writes)?;
@@ -255,16 +255,24 @@ pub fn replace_all(
     dates: YearlessDates,
     cancel: &AtomicBool,
 ) -> (Replaced, Result<(), EngineError>) {
-    let planned = tracing::info_span!("replace_scan")
+    let plan = tracing::info_span!("replace_scan")
         .in_scope(|| plan(workbook, matcher, with, scope, dates, cancel));
-    let Ok(Plan {
+    match plan {
+        Ok(plan) => write_plan(workbook, plan, &|| cancel.load(Ordering::Relaxed)),
+        Err(Cancelled) => (Replaced::Cancelled, Ok(())),
+    }
+}
+
+fn write_plan(
+    workbook: &mut Workbook,
+    plan: Plan,
+    cancelled: &dyn Fn() -> bool,
+) -> (Replaced, Result<(), EngineError>) {
+    let Plan {
         sheets,
         count,
         skipped,
-    }) = planned
-    else {
-        return (Replaced::Cancelled, Ok(()));
-    };
+    } = plan;
     if count == 0 {
         return (Replaced::NothingToReplace, Ok(()));
     }
@@ -272,8 +280,8 @@ pub fn replace_all(
         return (Replaced::TooMany { count }, Ok(()));
     }
     let depth = workbook.undo_depth();
-    let written = write_all(workbook, sheets, cancel);
-    let stopped = cancel.load(Ordering::Relaxed);
+    let written = write_all(workbook, sheets, cancelled);
+    let stopped = cancelled();
     if (stopped || written.is_err())
         && let Err(error) = workbook.take_back_past(depth)
     {
@@ -335,13 +343,11 @@ pub fn replace_one(
     cancel: &AtomicBool,
 ) -> Replaced {
     let refused = match plan_one(workbook, at, with, search, dates) {
-        Some(plan) if plan.skipped == 0 => {
-            match write_all(workbook, plan.sheets, &AtomicBool::new(false)) {
-                Ok(0) => None,
-                Ok(_) => Some(EngineError::NotReplaced),
-                Err(error) => Some(error),
-            }
-        }
+        Some(plan) if plan.skipped == 0 => match write_all(workbook, plan.sheets, &|| false) {
+            Ok(0) => None,
+            Ok(_) => Some(EngineError::NotReplaced),
+            Err(error) => Some(error),
+        },
         _ => Some(EngineError::NotReplaced),
     };
     Replaced::One {
@@ -352,12 +358,12 @@ pub fn replace_one(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicBool;
 
     use zenkai_types::{CellPos, SheetId};
 
-    use super::{MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
+    use super::{MAX_REPLACE_CELLS, Replaced, plan, replace_all, replace_one, write_plan};
     use crate::find::{Case, Extent, Found, LookIn, Matcher, Scope, Search, SearchOrder};
     use crate::workbook::{Engine, Workbook};
     use crate::yearless_date::ENGLISH_2026;
@@ -485,51 +491,35 @@ mod tests {
         assert_eq!(book.undo_depth(), depth);
     }
 
-    // Raises the cancel when the recalculation after the write starts.
-    struct CancelAfterWrite(Arc<AtomicBool>);
-
-    impl tracing::Subscriber for CancelAfterWrite {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::Id {
-            if span.metadata().name() == "replace_recalculate" {
-                self.0.store(true, Ordering::Relaxed);
-            }
-            tracing::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
-        fn event(&self, _: &tracing::Event<'_>) {}
-        fn enter(&self, _: &tracing::Id) {}
-        fn exit(&self, _: &tracing::Id) {}
-    }
-
     #[test]
-    fn a_replace_all_cancelled_after_it_wrote_takes_every_cell_back() {
-        let mut book = book(&["North", "north lead", "=A1"]);
+    fn a_replace_all_cancelled_between_two_sheets_takes_the_first_back() {
+        let mut book = book(&["North", "=A1"]);
+        let second = book.add_sheet().unwrap();
+        book.set_input(second, CellPos::default(), "north lead")
+            .unwrap();
         let depth = book.undo_depth();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let raised = CancelAfterWrite(cancel.clone());
-        let (outcome, result) = tracing::subscriber::with_default(raised, || {
-            replace_all(
-                &mut book,
-                &matcher("north"),
-                "Upper",
-                &Scope::Sheets(vec![SHEET]),
-                ENGLISH_2026,
-                &cancel,
-            )
-        });
+        let scope = Scope::Sheets(vec![SHEET, second]);
+        let never = AtomicBool::new(false);
+        let plan = plan(
+            &book,
+            &matcher("north"),
+            "Upper",
+            &scope,
+            ENGLISH_2026,
+            &never,
+        )
+        .unwrap();
+        let asked = Cell::new(0);
+        let (outcome, result) = write_plan(&mut book, plan, &|| asked.replace(asked.get() + 1) > 0);
         assert!(result.is_ok());
-        assert!(cancel.load(Ordering::Relaxed));
+        assert_eq!(asked.get(), 3);
         assert!(matches!(outcome, Replaced::Cancelled), "{outcome:?}");
         assert_eq!(input(&book, SHEET, "A1"), "North");
-        assert_eq!(input(&book, SHEET, "A2"), "north lead");
         assert_eq!(
-            book.cell(SHEET, CellPos::parse_a1("A3").unwrap()).text,
+            book.cell(SHEET, CellPos::parse_a1("A2").unwrap()).text,
             "North"
         );
+        assert_eq!(input(&book, second, "A1"), "north lead");
         assert_eq!(book.undo_depth(), depth);
     }
 
