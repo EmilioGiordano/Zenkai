@@ -55,6 +55,17 @@ impl Operand {
     }
 }
 
+// What `compute` gets where the shapes of the arguments do not fit together.
+#[derive(PartialEq)]
+enum Unfit {
+    // Nothing: the element is `#N/A`.
+    Skip,
+    // `#N/A` as the argument that is missing, which it may never read.
+    PassError,
+}
+
+static NOT_AVAILABLE: ArrayNode = ArrayNode::Error(Error::NA);
+
 fn text_bytes(node: &ArrayNode) -> usize {
     match node {
         ArrayNode::String(text) => text.len(),
@@ -85,6 +96,47 @@ impl<'a> Model<'a> {
         &mut self,
         values: Vec<CalcResult>,
         cell: CellReferenceIndex,
+        compute: impl FnMut(&mut Self, &[&ArrayNode]) -> ElementResult,
+    ) -> CalcResult {
+        self.lift_operands(values, cell, Unfit::Skip, compute)
+    }
+
+    /// As [`Model::lift_values`], for SWITCH and IFS, which read only some of their arguments:
+    /// one whose shape does not fit matters only where it is the one chosen.
+    pub(crate) fn lift_choices(
+        &mut self,
+        values: Vec<CalcResult>,
+        cell: CellReferenceIndex,
+        compute: impl FnMut(&mut Self, &[&ArrayNode]) -> ElementResult,
+    ) -> CalcResult {
+        self.lift_operands(values, cell, Unfit::PassError, compute)
+    }
+
+    /// The value of each of `args`, taking from `read` the ones already evaluated, which come
+    /// with their positions in order: evaluating them again would double at every nested call.
+    pub(crate) fn evaluate_rest(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: Vec<(usize, CalcResult)>,
+    ) -> Vec<CalcResult> {
+        let mut read = read.into_iter().peekable();
+        args.iter()
+            .enumerate()
+            .map(
+                |(index, arg)| match read.next_if(|(position, _)| *position == index) {
+                    Some((_, value)) => value,
+                    None => self.evaluate_node_in_context(arg, cell),
+                },
+            )
+            .collect()
+    }
+
+    fn lift_operands(
+        &mut self,
+        values: Vec<CalcResult>,
+        cell: CellReferenceIndex,
+        unfit: Unfit,
         mut compute: impl FnMut(&mut Self, &[&ArrayNode]) -> ElementResult,
     ) -> CalcResult {
         let mut operands = Vec::with_capacity(values.len());
@@ -169,12 +221,14 @@ impl<'a> Model<'a> {
         for row in 0..rows {
             let mut data_row = Vec::with_capacity(columns);
             for column in 0..columns {
+                let mut fits = true;
                 elements.clear();
-                elements.extend(
-                    operands
-                        .iter()
-                        .filter_map(|operand| operand.element(row, column)),
-                );
+                elements.extend(operands.iter().map(|operand| {
+                    operand.element(row, column).unwrap_or_else(|| {
+                        fits = false;
+                        &NOT_AVAILABLE
+                    })
+                }));
                 bytes += BYTES_PER_ELEMENT;
                 bytes += elements.iter().map(|node| text_bytes(node)).sum::<usize>();
                 if bytes > MAX_TEXT_ARRAY_BYTES {
@@ -184,7 +238,7 @@ impl<'a> Model<'a> {
                         format!("Array of values larger than {MAX_TEXT_ARRAY_BYTES} bytes"),
                     );
                 }
-                let node = if elements.len() < operands.len() {
+                let node = if !fits && unfit == Unfit::Skip {
                     ArrayNode::Error(Error::NA)
                 } else {
                     compute(self, &elements).unwrap_or_else(|failed| ArrayNode::Error(failed.error))

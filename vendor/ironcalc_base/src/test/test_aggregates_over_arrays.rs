@@ -19,7 +19,7 @@ fn model() -> Model<'static> {
 }
 
 // Every expression is read whole, as ARRAYTOTEXT writes it: shape, types and errors.
-fn check(cases: &[(&str, &str)]) {
+pub(super) fn check(cases: &[(&str, &str)]) {
     let mut model = model();
     for (row, (expression, _)) in (1..).zip(cases) {
         model._set(&format!("H{row}"), &format!("=ARRAYTOTEXT({expression},1)"));

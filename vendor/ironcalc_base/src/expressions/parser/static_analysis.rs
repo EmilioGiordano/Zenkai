@@ -1888,7 +1888,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Let => StaticResult::Unknown,
         Function::Not => scalar_arguments(args),
         Function::Or => StaticResult::Scalar,
-        Function::Switch => not_implemented(args),
+        Function::Switch => scalar_arguments(args),
         Function::True => StaticResult::Scalar,
         Function::Xor => StaticResult::Scalar,
         Function::Abs => scalar_arguments(args),
