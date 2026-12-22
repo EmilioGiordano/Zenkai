@@ -136,6 +136,10 @@ pub(crate) fn patch_plan(
         tracing::info!("the sheet list or the names changed; the save writes everything");
         return Ok(None);
     }
+    if saved.deletion != carried.deletion() {
+        tracing::info!("a sheet was deleted; the save writes everything");
+        return Ok(None);
+    }
     if !saved.styles.unchanged(&data.book.styles)? {
         tracing::info!("a style the file holds changed; the save writes everything");
         return Ok(None);
@@ -399,6 +403,7 @@ pub(crate) fn patch_plan(
         table_digests,
         kept_table_rels,
         losses_through: carried.losses(),
+        deletion: saved.deletion,
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -700,6 +705,7 @@ mod tests {
                 table_digests: std::collections::HashMap::new(),
                 kept_table_rels: vec![None],
                 losses_through: 0,
+                deletion: 0,
             },
             unspliceable: Vec::new(),
         };
