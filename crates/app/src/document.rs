@@ -101,6 +101,8 @@ pub struct Document {
     edit_count: u64,
     // The edit count the recovery copy on disk was written at.
     autosaved_at: Option<u64>,
+    // A zoom is no edit, so the count above does not tell that the copy misses one.
+    recovery_misses_zoom: bool,
     pub pending_sheet: Option<SheetId>,
     pub view: ViewState,
     pub find: Option<FindBar>,
@@ -242,6 +244,7 @@ impl Document {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             edit_count: 0,
             autosaved_at: None,
+            recovery_misses_zoom: false,
             pending_sheet: None,
             view: ViewState::default(),
             find: None,
@@ -497,11 +500,12 @@ impl Document {
     }
 
     pub fn recovery_is_current(&self) -> bool {
-        self.autosaved_at == Some(self.edit_count)
+        self.autosaved_at == Some(self.edit_count) && !self.recovery_misses_zoom
     }
 
     pub fn set_autosaved_at(&mut self, edits: Option<u64>) {
         self.autosaved_at = edits;
+        self.recovery_misses_zoom = false;
         self.recovery_on_disk = edits.is_some();
     }
 
@@ -723,6 +727,7 @@ impl Document {
     // the next save for any other reason writes it. Setting `dirty` here would change that.
     pub fn set_zoom(&mut self, zoom: SheetZoom) {
         self.zooms.set(self.sheet, zoom);
+        self.recovery_misses_zoom = true;
         self.settle_zooms();
     }
 
