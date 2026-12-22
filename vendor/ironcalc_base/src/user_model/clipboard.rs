@@ -404,9 +404,9 @@ impl<'a> UserModel<'a> {
         }
         // select the pasted area
         self.set_selected_range(selected_row, selected_column, max_row, max_column)?;
-        // An array that moves is cleared whole and first, as it may land on its own cells.
+        // An array that moves is cleared first, as it may land on its own cells.
         if is_cut {
-            for array in self.model.whole_arrays_in(&source_area)? {
+            for array in self.model.array_clears_in(&source_area)? {
                 let old_value = (array.row..array.row + array.height)
                     .map(|row| {
                         (array.column..array.column + array.width)
@@ -504,7 +504,7 @@ impl<'a> UserModel<'a> {
                     if (source_sheet == sheet) && seen_cells.contains(&(row, column)) {
                         continue;
                     }
-                    // As it was before the paste: clearing an anchor clears its spill first.
+                    // As it was before the paste, which has cleared the arrays.
                     let old_value = source_cells.remove(&(row, column)).flatten();
 
                     diff_list.push(Diff::RangeClearContents {
@@ -513,38 +513,15 @@ impl<'a> UserModel<'a> {
                         column,
                         width: 1,
                         height: 1,
-                        old_value: vec![vec![old_value.clone()]],
+                        old_value: vec![vec![old_value]],
                     });
-
-                    // If the source is a dynamic formula anchor, range_clear_contents
-                    // would erase its entire spill — including cells that were just
-                    // written to by this paste.  Clear the anchor and its spill cells
-                    // individually instead, skipping any paste-target cells.
-                    let spill_dims = old_value.as_ref().and_then(Cell::dynamic_range);
-                    if let Some((spill_w, spill_h)) = spill_dims {
-                        let ws = self.model.workbook.worksheet_mut(source_sheet)?;
-                        for sr in row..row + spill_h {
-                            for sc in column..column + spill_w {
-                                if (source_sheet == sheet) && seen_cells.contains(&(sr, sc)) {
-                                    continue;
-                                }
-                                if sr == row && sc == column {
-                                    let _ = ws.cell_clear_contents(sr, sc);
-                                } else {
-                                    let _ = ws.cell_clear_spill(sr, sc);
-                                }
-                            }
-                        }
-                    } else {
-                        let area = Area {
-                            sheet: source_sheet,
-                            row,
-                            column,
-                            width: 1,
-                            height: 1,
-                        };
-                        self.model.range_clear_contents(&area)?;
-                    }
+                    self.model.clear_area_contents(&Area {
+                        sheet: source_sheet,
+                        row,
+                        column,
+                        width: 1,
+                        height: 1,
+                    })?;
                     let old_style = self
                         .model
                         .get_cell_style_or_none(source_sheet, row, column)?;

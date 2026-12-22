@@ -3762,21 +3762,22 @@ impl<'a> Model<'a> {
 
     // Every array of more than one cell with a cached value anchored in `area`, as its range.
     pub(crate) fn cached_arrays_in(&self, area: &Area) -> Result<Vec<Area>, String> {
-        self.arrays_in(area, |array| array.v.is_cached())
+        self.arrays_in(area, |array| array.v.is_cached().then_some(array.r))
     }
 
-    // Those, and every array formula of more than one cell anchored in `area`: the ones a cut
-    // moves and clears whole.
-    pub(crate) fn whole_arrays_in(&self, area: &Area) -> Result<Vec<Area>, String> {
+    // What to clear so that no array of more than one cell anchored in `area` is left: all of
+    // it, or only the anchor of one that spills again when undo gives it back.
+    pub(crate) fn array_clears_in(&self, area: &Area) -> Result<Vec<Area>, String> {
         self.arrays_in(area, |array| {
-            array.kind == ArrayKind::Cse || array.v.is_cached()
+            let spills_again = array.kind == ArrayKind::Dynamic && !array.v.is_cached();
+            Some(if spills_again { (1, 1) } else { array.r })
         })
     }
 
     fn arrays_in(
         &self,
         area: &Area,
-        is_wanted: impl Fn(&ArrayFormulaCell) -> bool,
+        size: impl Fn(&ArrayFormulaCell) -> Option<(i32, i32)>,
     ) -> Result<Vec<Area>, String> {
         let data = &self.workbook.worksheet(area.sheet)?.sheet_data;
         let mut arrays = Vec::new();
@@ -3788,9 +3789,11 @@ impl<'a> Model<'a> {
                 let Cell::ArrayFormula(array) = cell else {
                     continue;
                 };
-                let (width, height) = array.r;
                 let anchored_inside = column >= area.column && column < area.column + area.width;
-                if anchored_inside && (width, height) != (1, 1) && is_wanted(array) {
+                if !anchored_inside || array.r == (1, 1) {
+                    continue;
+                }
+                if let Some((width, height)) = size(array) {
                     arrays.push(Area {
                         sheet: area.sheet,
                         row,
