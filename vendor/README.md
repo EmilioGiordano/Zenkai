@@ -1073,6 +1073,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/worksheet.rs`). The bitcode encoding of a `CellStore` changed again. Needs the patch
   above that moves cells as they are stored. Tests: `src/cell_store.rs` (random operations
   against a map).
+- Inserting or deleting rows or columns works out a formula many cells share once per
+  stretch of cells it changes alike in, and looks for arrays in the same scan
+  (`src/line_plan.rs`). Needs the patch above that moves cells as they are stored. Test:
+  `every_cell_of_a_stretch_changes_alike` in the module, which compares each stretch with
+  its cells one by one, also at the limits of the sheet.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every

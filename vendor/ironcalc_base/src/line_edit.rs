@@ -4,7 +4,6 @@
 //! round its number and read it under the style of the place it lands on. Everything that can
 //! fail is worked out before the first cell is written.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use bitcode::{Decode, Encode};
@@ -14,16 +13,15 @@ use crate::cf_types::{CfRule, Cfvo, ConditionalFormatting};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::cut_paste::cf_sqref_anchor;
 use crate::expressions::parser::displace::{displace, CellMove, Displaced};
-use crate::expressions::parser::static_analysis::{run_static_analysis_on_node, StaticResult};
-use crate::expressions::parser::stringify::{to_english_string, to_rc_format};
+use crate::expressions::parser::stringify::to_english_string;
 use crate::expressions::parser::structured_reference::TableMoves;
-use crate::expressions::parser::{Node, Parser};
+use crate::expressions::parser::Parser;
 use crate::expressions::types::CellReferenceRC;
 use crate::expressions::utils;
 use crate::language::get_default_language;
 use crate::locale::get_default_locale;
 use crate::model::Model;
-use crate::types::{ArrayKind, Cell, Col, Row, Worksheet};
+use crate::types::{ArrayFormulaCell, ArrayKind, Cell, Col, Row, Worksheet};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {
@@ -179,6 +177,44 @@ impl LineEdit {
         }
     }
 
+    /// Whether the edit would tear the array anchored at (`row`, `column`). A dynamic array
+    /// computes its spill again where its anchor lands, unless its value is kept from the file.
+    pub(crate) fn tears(&self, row: i32, column: i32, array: &ArrayFormulaCell) -> bool {
+        if array.kind == ArrayKind::Dynamic && !array.v.is_cached() {
+            return false;
+        }
+        let (width, height) = array.r;
+        let (first, length) = match self.axis {
+            Axis::Row => (row, height),
+            Axis::Column => (column, width),
+        };
+        self.splits(first, first + length - 1)
+    }
+
+    /// The first line of each run of lines that the edit, and `span` and `one` in
+    /// `displace.rs`, treat alike; a start too many does no harm. `None` for a block that moves.
+    pub(crate) fn stretch_starts(&self) -> Option<Vec<i64>> {
+        let (at, count) = match self.change {
+            LineChange::Shift(LineMove::Insert { at, count } | LineMove::Delete { at, count }) => {
+                (i64::from(at), i64::from(count))
+            }
+            LineChange::Block { .. } => return None,
+        };
+        let limit = i64::from(self.limit());
+        Some(vec![
+            1,
+            2,
+            at,
+            at + 1,
+            at + count,
+            at + count + 1,
+            limit - count,
+            limit - count + 1,
+            limit,
+            limit + 1,
+        ])
+    }
+
     fn check_lines(&self) -> Result<(), String> {
         let last = self.limit();
         let on_sheet = |line: i32| (1..=last).contains(&line);
@@ -224,7 +260,7 @@ impl LineEdit {
         }
     }
 
-    fn array_error(&self) -> String {
+    pub(crate) fn array_error(&self) -> String {
         let lines = match self.axis {
             Axis::Row => "rows",
             Axis::Column => "columns",
@@ -285,14 +321,6 @@ impl LineLosses {
             && self.columns.is_none()
             && self.rows.is_empty()
     }
-}
-
-// The formulas an edit changes in one sheet, worked out before anything is written.
-#[derive(Default)]
-struct FormulaPlan {
-    added: Vec<(String, Node, StaticResult)>,
-    // By the cell's place before the edit.
-    changed: Vec<(i32, i32, i32)>,
 }
 
 // `anchor` and `landed` are the first cell of the rule's range before and after the edit.
@@ -378,26 +406,7 @@ fn displace_area(area: &str, edit: &LineEdit) -> Option<String> {
 }
 
 impl Worksheet {
-    // The first array the edit would tear. A dynamic array computes its spill again where its
-    // anchor lands, unless its value is kept from the file.
-    fn has_array_split_by(&self, edit: &LineEdit) -> bool {
-        self.sheet_data.iter().any(|(row, column, cell)| {
-            let Cell::ArrayFormula(array) = cell else {
-                return false;
-            };
-            if array.kind == ArrayKind::Dynamic && !array.v.is_cached() {
-                return false;
-            }
-            let (width, height) = array.r;
-            let (first, length) = match edit.axis {
-                Axis::Row => (row, height),
-                Axis::Column => (column, width),
-            };
-            edit.splits(first, first + length - 1)
-        })
-    }
-
-    fn move_cells(&mut self, edit: &LineEdit) {
+    fn move_cells(&mut self, edit: &LineEdit, has_arrays: bool) {
         match (edit.axis, edit.change) {
             (Axis::Row, LineChange::Shift(LineMove::Insert { at, count })) => {
                 self.sheet_data.open_rows(at, count, LAST_ROW);
@@ -409,6 +418,9 @@ impl Worksheet {
                 self.sheet_data.move_rows(|row| edit.line(row));
             }
             (Axis::Column, _) => self.sheet_data.move_columns(|column| edit.line(column)),
+        }
+        if !has_arrays {
+            return;
         }
         for (_, _, cell) in self.sheet_data.iter_mut() {
             if let Cell::SpillCell(spill) = cell {
@@ -525,10 +537,10 @@ impl<'a> Model<'a> {
     pub(crate) fn edit_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
         let table_moves = self.table_moves.take();
         edit.check_lines()?;
+        // A sheet that does not exist is refused before a formula is read.
+        self.workbook.worksheet(edit.sheet)?;
+        let plan = self.plan_line_edit(edit, table_moves.as_ref())?;
         let worksheet = self.workbook.worksheet(edit.sheet)?;
-        if worksheet.has_array_split_by(edit) {
-            return Err(edit.array_error());
-        }
         if let LineChange::Shift(LineMove::Insert { count, .. }) = edit.change {
             let used = worksheet.dimension();
             let (last, message) = match edit.axis {
@@ -545,15 +557,19 @@ impl<'a> Model<'a> {
                 return Err(message.to_string());
             }
         }
-        let (plans, formulas) = self.plan_formulas(edit, table_moves.as_ref())?;
-
-        self.reset_dynamic_array_spills(edit.sheet)?;
+        let has_arrays = plan
+            .sheets
+            .get(edit.sheet as usize)
+            .is_some_and(|plan| plan.has_arrays);
+        if has_arrays {
+            self.reset_dynamic_array_spills(edit.sheet)?;
+        }
         for ((worksheet, parsed), plan) in self
             .workbook
             .worksheets
             .iter_mut()
             .zip(&mut self.parsed_formulas)
-            .zip(plans)
+            .zip(plan.sheets)
         {
             for (row, column, formula) in plan.changed {
                 if let Some(cell) = worksheet.sheet_data.get_mut(row, column) {
@@ -571,11 +587,11 @@ impl<'a> Model<'a> {
         }
 
         let mut losses = LineLosses {
-            formulas,
+            formulas: plan.lost,
             ..LineLosses::default()
         };
         let worksheet = self.workbook.worksheet_mut(edit.sheet)?;
-        worksheet.move_cells(edit);
+        worksheet.move_cells(edit, has_arrays);
         match edit.axis {
             Axis::Row => losses.rows = worksheet.move_row_entries(edit),
             Axis::Column => {
@@ -601,85 +617,6 @@ impl<'a> Model<'a> {
             self.move_parser_tables(table_moves);
         }
         Ok(losses)
-    }
-
-    // The formulas to add to each sheet and the cells to point at them, and the formulas the
-    // opposite edit would not give back.
-    fn plan_formulas(
-        &self,
-        edit: &LineEdit,
-        tables: Option<&TableMoves>,
-    ) -> Result<(Vec<FormulaPlan>, Vec<LostFormula>), String> {
-        let mut plans = Vec::with_capacity(self.workbook.worksheets.len());
-        let mut lost = Vec::new();
-        for (sheet, (worksheet, parsed)) in
-            (0u32..).zip(self.workbook.worksheets.iter().zip(&self.parsed_formulas))
-        {
-            let mut plan = FormulaPlan::default();
-            let mut known: Option<HashMap<String, i32>> = None;
-            let cells = worksheet
-                .sheet_data
-                .iter()
-                .filter(|_| !worksheet.shared_formulas.is_empty());
-            for (row, column, cell) in cells {
-                let Some(formula) = cell.get_formula() else {
-                    continue;
-                };
-                let Some((node, _)) = usize::try_from(formula).ok().and_then(|f| parsed.get(f))
-                else {
-                    continue;
-                };
-                let from = (row, column);
-                let to = if sheet == edit.sheet {
-                    match edit.cell(row, column) {
-                        Some(to) => to,
-                        None => continue,
-                    }
-                } else {
-                    from
-                };
-                let cell = CellMove {
-                    edit,
-                    tables,
-                    from,
-                    to,
-                };
-                let Displaced::Changed { node, lossy } = displace(node, &cell) else {
-                    continue;
-                };
-                let text = to_rc_format(&node);
-                let known = known.get_or_insert_with(|| {
-                    let mut known = HashMap::with_capacity(worksheet.shared_formulas.len());
-                    for (index, text) in (0..).zip(&worksheet.shared_formulas) {
-                        known.entry(text.clone()).or_insert(index);
-                    }
-                    known
-                });
-                let index = match known.get(&text) {
-                    Some(index) => *index,
-                    None => {
-                        let index = worksheet.shared_formulas.len() + plan.added.len();
-                        let index = i32::try_from(index)
-                            .map_err(|_| "Too many formulas in the sheet".to_string())?;
-                        known.insert(text.clone(), index);
-                        let static_result = run_static_analysis_on_node(&node);
-                        plan.added.push((text, node, static_result));
-                        index
-                    }
-                };
-                plan.changed.push((row, column, index));
-                if lossy {
-                    lost.push(LostFormula {
-                        sheet,
-                        row,
-                        column,
-                        formula,
-                    });
-                }
-            }
-            plans.push(plan);
-        }
-        Ok((plans, lost))
     }
 
     // Points the parser at the ranges the edit carried the tables to, parsing again the

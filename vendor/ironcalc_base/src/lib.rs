@@ -39,6 +39,7 @@ pub mod formatter;
 pub mod language;
 mod line_edit;
 mod line_entries;
+mod line_plan;
 pub mod locale;
 pub mod new_empty;
 pub mod number_format;
