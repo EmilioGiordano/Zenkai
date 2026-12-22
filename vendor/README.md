@@ -1532,6 +1532,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Renaming or duplicating a sheet leaves alone the ranges of a sheet that is not there, instead of
   pointing them at the renamed one (`src/expressions/parser/stringify.rs`). Stands on its own.
   Test: `crates/engine/tests/missing_sheet_ranges.rs` in Zenkai.
+- `#REF!` takes the cells written after it, as in `#REF!A1`, which Excel shows for a cell of a
+  deleted sheet (`src/expressions/lexer/mod.rs`, `src/expressions/lexer/ranges.rs`). Stands on
+  its own. Tests: `cells_of_a_lost_sheet_are_read_with_the_error` and
+  `what_follows_an_error_and_is_no_cell_is_read_on_its_own` in
+  `src/expressions/lexer/test/test_ranges.rs`.
+- Deleting a sheet turns the references to it into `#REF!` in formulas, names and conditional
+  formats, as Excel does, instead of leaving them to read any sheet that takes the name later
+  (`src/sheet_references.rs`). The cells are pointed at new formulas and the old ones stay in
+  the list, so undo only keeps which formula each run of cells had (`SheetLosses` in
+  `Diff::DeleteSheet`, so the bitcode encoding of the history changes). Undoing the addition of
+  a sheet removes it without touching what names it (`Model::remove_added_sheet`). Needs the
+  names that follow line edits. Tests: `src/test/user_model/test_sheet_references.rs` and
+  `references_to_a_deleted_sheet_become_errors` in `src/line_edit/name_text.rs`.
+- Renaming a sheet changes only the cells and names that read it, in the same way, and undo
+  gives those back (`SheetLosses` in `Diff::RenameSheet`). Undo used to rename back, which took
+  along the formulas that already named a missing sheet by the new name. Needs the patch above.
+  Tests: `a_rename_takes_no_formula_of_a_missing_sheet_along_when_undone` and
+  `a_history_read_from_bytes_gives_the_references_back` in
+  `src/test/user_model/test_sheet_references.rs`.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
