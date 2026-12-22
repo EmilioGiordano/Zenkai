@@ -367,6 +367,22 @@ impl Worksheet {
         self.cols_with_slots(first, last, &slots)
     }
 
+    /// The entries after the `count` columns from `first` move by `delta`.
+    pub(crate) fn cols_with_block_moved(&self, first: i32, count: i32, delta: i32) -> Vec<Col> {
+        let start = first.min(first + delta);
+        let end = (first + count - 1).max(first + count - 1 + delta);
+        let mut slots = self.column_slots(start, end);
+        // The block and the columns it crosses trade places.
+        let crossed = delta.unsigned_abs() as usize;
+        if delta > 0 {
+            slots.rotate_right(crossed);
+        } else {
+            slots.rotate_left(crossed);
+        }
+        self.cols_with_slots(start, end, &slots)
+            .unwrap_or_else(|| self.cols.clone())
+    }
+
     /// Index 0 is column `first`.
     pub fn column_styles(&self, first: i32, last: i32) -> Result<Vec<i32>, String> {
         if first < 1 || last > LAST_COLUMN || first > last {

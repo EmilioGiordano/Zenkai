@@ -91,16 +91,49 @@ impl CellStore {
         Some(removed)
     }
 
-    /// Removes the cells from `column` on and returns them by column. The row is kept even
-    /// when it ends up empty.
-    pub fn take_from_column(&mut self, row: i32, column: i32) -> Vec<(i32, Cell)> {
-        let Some(cells) = self.rows.get_mut(&row) else {
-            return Vec::new();
-        };
-        let at = cells.columns.partition_point(|existing| *existing < column);
-        let columns = cells.columns.split_off(at);
-        let taken = cells.cells.split_off(at);
-        columns.into_iter().zip(taken).collect()
+    /// Moves each row to where `landing` puts it, or drops it for `None`. No two rows can
+    /// land on the same one.
+    pub(crate) fn move_rows(&mut self, landing: impl Fn(i32) -> Option<i32>) {
+        let moving: Vec<i32> = self
+            .rows()
+            .filter(|row| landing(*row) != Some(*row))
+            .collect();
+        // All are lifted first, so none lands on one still to move.
+        let lifted: Vec<(i32, Row)> = moving
+            .into_iter()
+            .filter_map(|row| Some((row, self.rows.remove(&row)?)))
+            .collect();
+        for (row, cells) in lifted {
+            if let Some(landed) = landing(row) {
+                self.rows.insert(landed, cells);
+            }
+        }
+    }
+
+    /// Moves the cells of each column to where `landing` puts it, or drops them for `None`.
+    /// No two columns can land on the same one. A row left without cells is removed.
+    pub(crate) fn move_columns(&mut self, landing: impl Fn(i32) -> Option<i32>) {
+        self.rows.retain(|_, row| {
+            if row.columns.iter().all(|c| landing(*c) == Some(*c)) {
+                return true;
+            }
+            if row.columns.iter().any(|c| landing(*c).is_none()) {
+                let mut columns = row.columns.iter();
+                row.cells
+                    .retain(|_| columns.next().is_some_and(|c| landing(*c).is_some()));
+                row.columns.retain(|c| landing(*c).is_some());
+            }
+            for column in &mut row.columns {
+                if let Some(landed) = landing(*column) {
+                    *column = landed;
+                }
+            }
+            if !row.columns.is_sorted() {
+                let Row { columns, cells } = std::mem::take(row);
+                *row = Row::from_unsorted(columns.into_iter().zip(cells));
+            }
+            !row.columns.is_empty()
+        });
     }
 
     /// Replaces the whole row, keeping it even when `cells` is empty.
@@ -256,18 +289,37 @@ mod tests {
     }
 
     #[test]
-    fn take_from_column_keeps_the_row_and_the_earlier_cells() {
+    fn move_rows_lands_each_row_whole_and_drops_the_deleted_ones() {
         let mut store = CellStore::new();
-        for column in [1, 3, 5, 7] {
-            store.insert(2, column, cell(column));
+        for row in 1..=4 {
+            store.insert(row, 1, cell(row));
         }
-        let taken = store.take_from_column(2, 4);
-        assert_eq!(taken, vec![(5, cell(5)), (7, cell(7))]);
-        assert_eq!(store.row_columns_sorted(2), vec![1, 3]);
-        assert_eq!(store.take_from_column(2, 1).len(), 2);
-        assert!(store.has_row(2));
-        assert_eq!(store.row_len(2), 0);
-        assert!(store.take_from_column(9, 1).is_empty());
+        store.insert_row(5, []);
+        store.move_rows(|row| (row != 2).then_some(if row > 2 { row - 1 } else { row }));
+        assert_eq!(store.rows_sorted(), vec![1, 2, 3, 4]);
+        assert_eq!(store.get(2, 1), Some(&cell(3)));
+        assert_eq!(store.get(3, 1), Some(&cell(4)));
+        assert_eq!(store.row_len(4), 0);
+    }
+
+    #[test]
+    fn move_columns_keeps_each_row_sorted_and_drops_the_emptied_ones() {
+        let mut store = CellStore::new();
+        for column in [1, 3, 5] {
+            store.insert(1, column, cell(column));
+        }
+        store.insert(2, 3, cell(23));
+        store.insert_row(3, []);
+        store.move_columns(|column| match column {
+            1 => Some(7),
+            3 => None,
+            other => Some(other),
+        });
+        assert_eq!(store.row_columns_sorted(1), vec![5, 7]);
+        assert_eq!(store.get(1, 7), Some(&cell(1)));
+        assert_eq!(store.get(1, 5), Some(&cell(5)));
+        assert!(!store.has_row(2));
+        assert!(store.has_row(3));
     }
 
     #[test]

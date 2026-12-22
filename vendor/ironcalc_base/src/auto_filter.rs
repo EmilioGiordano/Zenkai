@@ -30,7 +30,7 @@ impl LineMove {
     /// What a range from `first` to `last` becomes, as a reference in a formula would:
     /// rows inserted inside it widen it, deleted ones narrow it. `None` once nothing of it
     /// is left in the sheet, whose last line is `limit`.
-    fn span(self, first: i32, last: i32, limit: i32) -> Option<(i32, i32)> {
+    pub(crate) fn span(self, first: i32, last: i32, limit: i32) -> Option<(i32, i32)> {
         let (first, last) = match self {
             LineMove::Insert { at, count } if at <= first => (first + count, last + count),
             LineMove::Insert { at, count } if at <= last => (first, last + count),
