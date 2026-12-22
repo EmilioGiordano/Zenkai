@@ -237,27 +237,26 @@ pub(crate) enum Diff {
         new_value: bool,
         old_value: bool,
     },
-    SetColumnStyle {
+    // The style each column from `first` on takes, `None` for the default one, and the
+    // column entries of the whole sheet before it.
+    SetColumnStyles {
         sheet: u32,
-        column: i32,
-        old_value: Box<Option<Style>>,
-        new_value: Box<Style>,
+        first: i32,
+        styles: Vec<Option<Style>>,
+        old: Vec<Col>,
     },
     SetRowStyle {
         sheet: u32,
         row: i32,
-        old_value: Box<Option<Style>>,
+        // The row entry the row had, if any; undo restores only its style.
+        old_value: Option<Row>,
         new_value: Box<Style>,
-    },
-    DeleteColumnStyle {
-        sheet: u32,
-        column: i32,
-        old_value: Box<Option<Style>>,
     },
     DeleteRowStyle {
         sheet: u32,
         row: i32,
-        old_value: Box<Option<Style>>,
+        // The row entry the row had, if any; undo restores only its style.
+        old_value: Option<Row>,
     },
     InsertRows {
         sheet: u32,
@@ -767,9 +766,8 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::SetColumnHidden { .. }
             | Diff::SetRowHeight { .. }
             | Diff::SetRowHidden { .. }
-            | Diff::SetColumnStyle { .. }
+            | Diff::SetColumnStyles { .. }
             | Diff::SetRowStyle { .. }
-            | Diff::DeleteColumnStyle { .. }
             | Diff::DeleteRowStyle { .. }
             | Diff::SetFrozenRowsCount { .. }
             | Diff::SetFrozenColumnsCount { .. }

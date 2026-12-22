@@ -207,9 +207,8 @@ impl PendingRecalculation {
                 | Diff::SetColumnWidth { .. }
                 | Diff::SetColumnHidden { .. }
                 | Diff::SetRowHeight { .. }
-                | Diff::SetColumnStyle { .. }
+                | Diff::SetColumnStyles { .. }
                 | Diff::SetRowStyle { .. }
-                | Diff::DeleteColumnStyle { .. }
                 | Diff::DeleteRowStyle { .. }
                 | Diff::SetFrozenRowsCount { .. }
                 | Diff::SetFrozenColumnsCount { .. }

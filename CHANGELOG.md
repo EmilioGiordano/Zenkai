@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
   ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
+- Undoing a format on a whole hidden column, or clearing its formats, no longer shows the column. Its width and the columns grouped with it stay as they were.
+  ([#665](https://github.com/EmilioGiordano/Zenkai/issues/665))
 - Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
   ([#652](https://github.com/EmilioGiordano/Zenkai/issues/652))
 - Undoing the deletion of rows or columns gives back every formula, range and conditional format that lost a cell, instead of leaving `#REF!`.

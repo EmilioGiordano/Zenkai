@@ -285,18 +285,55 @@ fn a_change_whose_entry_names_another_row_keeps_the_entries_in_order() {
     assert_eq!(worksheet.row_entry(6), None);
 }
 
-#[test]
-fn undoing_a_row_style_or_border_takes_back_the_entry_it_made() {
-    let row = Area {
+fn whole_rows(first: i32, last: i32) -> Area {
+    Area {
         sheet: 0,
-        row: 5,
+        row: first,
         column: 1,
         width: LAST_COLUMN,
-        height: 1,
+        height: last - first + 1,
+    }
+}
+
+fn thin_border() -> BorderArea {
+    serde_json::from_str(r##"{"item": {"style": "thin", "color": "#000000"}, "type": "All"}"##)
+        .unwrap()
+}
+
+#[test]
+fn undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied() {
+    let (_, styles) = styled_model();
+    let entry = Row {
+        r: 5,
+        height: 20.0,
+        has_height: true,
+        custom_format: false,
+        custom_height: true,
+        s: styles[2],
+        hidden: true,
     };
-    let border: BorderArea =
-        serde_json::from_str(r##"{"item": {"style": "thin", "color": "#000000"}, "type": "All"}"##)
-            .unwrap();
+    let area = whole_rows(5, 5);
+    let edits: [&dyn Fn(&mut UserModel) -> Result<(), String>; 3] = [
+        &|model| model.update_range_style(&area, "font.b", "true"),
+        &|model| model.set_area_with_border(&area, &thin_border()),
+        &|model| model.range_clear_formatting(&area),
+    ];
+    for edit in edits {
+        let mut model = loaded(vec![entry.clone()]);
+        edit(&mut model).unwrap();
+        let after = rows_of(&model).to_vec();
+        assert_ne!(after, [entry.clone()]);
+        model.undo().unwrap();
+        assert_eq!(rows_of(&model), [entry.clone()]);
+        model.redo().unwrap();
+        assert_eq!(rows_of(&model), after);
+    }
+}
+
+#[test]
+fn undoing_a_row_style_or_border_takes_back_the_entry_it_made() {
+    let row = whole_rows(5, 5);
+    let border = thin_border();
     let style_row = |model: &mut UserModel| model.update_range_style(&row, "font.b", "true");
     let border_row = |model: &mut UserModel| model.set_area_with_border(&row, &border);
     let edits: [&dyn Fn(&mut UserModel) -> Result<(), String>; 2] = [&style_row, &border_row];
@@ -320,11 +357,12 @@ fn undoing_a_row_style_or_border_takes_back_the_entry_it_made() {
 
 // Undoing is checked exactly for the edits that restore their entries exactly on a sheet
 // without repeated entries, and that made a step; IronCalc's per-row hiding leaves an entry
-// behind, and a row style's undo sets `custom_format` from the style.
+// behind.
 #[test]
 fn every_edit_keeps_entries_in_order_and_found_as_a_scan_finds_them() {
     let mut random = Random(0xD1B5_4A32_D192_ED03);
     let (_, styles) = styled_model();
+    let border = thin_border();
     for run in 0..40 {
         let mut model = loaded(random_entries(&mut random, &styles));
         for step in 0..150 {
@@ -332,7 +370,7 @@ fn every_edit_keeps_entries_in_order_and_found_as_a_scan_finds_them() {
             let depth = model.undo_depth();
             let (a, b) = (random.row(), random.row());
             let (first, last) = (a.min(b), a.max(b));
-            let kind = random.below(12);
+            let kind = random.below(14);
             let exact_undo = match kind {
                 0 => {
                     let height = [20.0, 40.0][random.below(2) as usize];
@@ -376,25 +414,28 @@ fn every_edit_keeps_entries_in_order_and_found_as_a_scan_finds_them() {
                     true
                 }
                 8 => {
-                    let area = Area {
-                        sheet: 0,
-                        row: first,
-                        column: 1,
-                        width: LAST_COLUMN,
-                        height: last - first + 1,
-                    };
+                    let area = whole_rows(first, last);
                     let path = ["font.b", "font.i"][random.below(2) as usize];
                     model.update_range_style(&area, path, "true").unwrap();
-                    before
-                        .iter()
-                        .filter(|entry| (first..=last).contains(&entry.r))
-                        .all(|entry| entry.custom_format == (entry.s != 0))
+                    true
                 }
                 9 => {
                     model.clear_row_styles(0, &[a, b]).unwrap();
                     true
                 }
                 10 => {
+                    model
+                        .range_clear_formatting(&whole_rows(first, last))
+                        .unwrap();
+                    true
+                }
+                11 => {
+                    model
+                        .set_area_with_border(&whole_rows(first, last), &border)
+                        .unwrap();
+                    true
+                }
+                12 => {
                     model.undo().unwrap();
                     false
                 }
