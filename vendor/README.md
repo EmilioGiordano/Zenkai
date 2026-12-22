@@ -1639,6 +1639,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - NPV leaves out the text or boolean of a cell INDEX or a name of one cell gives, as that of a cell
   named by its address (`fn_npv` in `src/functions/financial/mod.rs`, through
   `src/reference_operand.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
+- The functions that take one value answer once per element of a range or an array, so
+  `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
+  arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
+  and by `src/expressions/parser/static_analysis.rs`. The functions of the old Analysis ToolPak
+  refuse a range, as in Excel. INDEX gives one value per position, and OFFSET and INDIRECT with
+  several positions give one area each inside SUBTOTAL, N, T and the criteria functions, one cell
+  each inside SUM, MAX and the totals like them, and `#VALUE!` anywhere else. A single value costs
+  one look at the arguments. `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for
+  every element. Needs the patches above on functions over arrays, criteria and ROW. Tests:
+  `src/test/test_arrays_in_one_value_arguments.rs`.
 
 Zenkai-only, not for upstream:
 
