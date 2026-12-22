@@ -1544,7 +1544,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/expressions/parser/cut_range.rs`, `move_formula.rs`, `src/cut_paste.rs`). Names of one cell or
   range use it too. Structured references and conditional format formulas change only when all they
   read moves. Needs the cut patches above. Tests: `src/test/user_model/test_cut_over_cells.rs` and
-  those in `cut_range.rs`, and Excel's answers to 35 cuts in
+  those in `cut_range.rs`, and Excel's answers to 59 cuts in
   `src/expressions/parser/tests/test_cut_range.rs`.
 - An error in a formula, such as `#REF!`, is written in the language of the model, as the lexer reads
   it. In English the text did not parse again in a Spanish model, so a formula that held one broke
