@@ -28,6 +28,22 @@ fn same_shape<'r>(mut ranges: impl Iterator<Item = &'r Range>) -> bool {
     }
 }
 
+// SUMIF and AVERAGEIF read as many cells as they need; the functions with several criteria
+// refuse ranges of different sizes.
+#[derive(Clone, Copy, PartialEq)]
+enum Sizes {
+    Any,
+    MustMatch,
+}
+
+fn ranges_do_not_fit(cell: CellReferenceIndex) -> CalcResult {
+    CalcResult::new_error(
+        Error::VALUE,
+        cell,
+        "Ranges are of different sizes".to_string(),
+    )
+}
+
 // What COUNTIFS reads, the same for every one of its criteria.
 struct CountAreas {
     values: Vec<AreaValues>,
@@ -60,10 +76,10 @@ impl<'a> Model<'a> {
     pub(crate) fn fn_averageif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
             let arguments = vec![args[0].clone(), args[0].clone(), args[1].clone()];
-            self.fn_averageifs(&arguments, cell)
+            self.ifs_with_sizes(&arguments, cell, Sizes::Any, Self::average_matching)
         } else if args.len() == 3 {
             let arguments = vec![args[2].clone(), args[0].clone(), args[1].clone()];
-            self.fn_averageifs(&arguments, cell)
+            self.ifs_with_sizes(&arguments, cell, Sizes::Any, Self::average_matching)
         } else {
             CalcResult::new_args_number_error(cell)
         }
@@ -105,6 +121,9 @@ impl<'a> Model<'a> {
             Err(error) => return error,
         };
         self.per_criteria(criteria, cell, |model, criteria, keep| {
+            if !areas.same_shape {
+                return ranges_do_not_fit(cell);
+            }
             CalcResult::Number(model.count_matching(&areas, criteria, keep, cell))
         })
     }
@@ -322,6 +341,16 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
         total: fn(&mut Self, &IfsAreas, &[CalcResult], bool, CellReferenceIndex) -> CalcResult,
     ) -> CalcResult {
+        self.ifs_with_sizes(args, cell, Sizes::MustMatch, total)
+    }
+
+    fn ifs_with_sizes(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        sizes: Sizes,
+        total: fn(&mut Self, &IfsAreas, &[CalcResult], bool, CellReferenceIndex) -> CalcResult,
+    ) -> CalcResult {
         let (sum_range, ranges, criteria) = match self.ifs_arguments(args, cell) {
             Ok(arguments) => arguments,
             Err(error) => return error,
@@ -331,8 +360,15 @@ impl<'a> Model<'a> {
             Err(error) => return error,
         };
         self.per_criteria(criteria, cell, |model, criteria, keep| {
+            if sizes == Sizes::MustMatch && !areas.same_shape {
+                return ranges_do_not_fit(cell);
+            }
             total(model, &areas, criteria, keep, cell)
         })
+    }
+
+    pub(crate) fn sum_if(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_with_sizes(args, cell, Sizes::Any, Self::sum_matching)
     }
 
     pub(crate) fn sum_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {

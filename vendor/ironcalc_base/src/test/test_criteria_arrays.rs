@@ -173,3 +173,15 @@ fn a_name_of_one_cell_is_one_criterion() {
     assert!(model._get_cell("H2").dynamic_range().is_none());
     assert!(model._get_cell("I1").dynamic_range().is_some());
 }
+
+#[test]
+fn criteria_ranges_of_different_sizes_are_an_error() {
+    check(&[
+        ("COUNTIFS(E1:E4,1,F1:F3,10)", "#VALUE!"),
+        ("SUMIFS(F1:F4,E1:E3,{1,2})", "{#VALUE!,#VALUE!}"),
+        ("AVERAGEIFS(F1:F4,E1:E3,1)", "#VALUE!"),
+        ("MAXIFS(F1:F4,E1:E3,1)", "#VALUE!"),
+        // SUMIF takes any size.
+        ("SUMIF(E1:E4,1,F1:F4)", "10"),
+    ]);
+}

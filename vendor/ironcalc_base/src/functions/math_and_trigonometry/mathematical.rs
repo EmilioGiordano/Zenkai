@@ -639,7 +639,7 @@ impl<'a> Model<'a> {
             _ => return CalcResult::new_args_number_error(cell),
         };
         let arguments = [sum_range.clone(), criteria_range.clone(), criteria.clone()];
-        self.fn_sumifs(&arguments, cell)
+        self.sum_if(&arguments, cell)
     }
 
     /// SUMIFS(sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...)
