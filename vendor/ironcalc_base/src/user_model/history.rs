@@ -13,6 +13,7 @@ use crate::{
     cf_types::CfRule,
     expressions::{parser::structured_reference::TableMoves, types::Area},
     line_edit::LineLosses,
+    sheet_references::SheetLosses,
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
         Worksheet,
@@ -284,6 +285,7 @@ pub(crate) enum Diff {
         sheet: u32,
         old_data: Box<Worksheet>,
         names: crate::new_empty::SheetNames,
+        losses: Box<SheetLosses>,
     },
     SetFrozenRowsCount {
         sheet: u32,
@@ -314,6 +316,7 @@ pub(crate) enum Diff {
         index: u32,
         old_value: String,
         new_value: String,
+        losses: Box<SheetLosses>,
     },
     MoveSheet {
         /// Index of the worksheet before the move.

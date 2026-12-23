@@ -1096,13 +1096,7 @@ impl<'a> UserModel<'a> {
             },
             None,
         );
-        let mut diff_list: DiffList = restored.into_iter().collect();
-        diff_list.push(Diff::DeleteSheet {
-            sheet,
-            old_data: Box::new(worksheet.clone()),
-            names: self.model.names_of_sheet(worksheet.sheet_id),
-        });
-        self.push_diff_list(diff_list);
+        let names = self.model.names_of_sheet(worksheet.sheet_id);
 
         let sheet_count = self.model.workbook.worksheets.len() as u32;
         // If we are deleting the last sheet we need to change the selected sheet
@@ -1112,7 +1106,15 @@ impl<'a> UserModel<'a> {
             };
         }
 
-        self.model.delete_sheet(sheet)?;
+        let (deleted, losses) = self.model.delete_sheet_and_references(sheet)?;
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteSheet {
+            sheet,
+            old_data: Box::new(deleted),
+            names,
+            losses: Box::new(losses),
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1125,11 +1127,12 @@ impl<'a> UserModel<'a> {
         if old_value == new_name {
             return Ok(());
         }
-        self.model.rename_sheet_by_index(sheet, new_name)?;
+        let losses = self.model.rename_sheet_and_references(sheet, new_name)?;
         self.push_diff_list(vec![Diff::RenameSheet {
             index: sheet,
             old_value,
             new_value: new_name.to_string(),
+            losses: Box::new(losses),
         }]);
         Ok(())
     }

@@ -71,6 +71,7 @@ mod lookup_indexes;
 mod model;
 pub mod open_budget;
 mod range_cells;
+mod sheet_references;
 mod styles;
 mod text_limit;
 mod trace;
@@ -89,6 +90,7 @@ pub mod mock_time;
 
 pub use functions::implemented_function_names;
 pub use incremental::Recalculation;
+pub use line_edit::{with_sheet_lost, with_sheet_renamed};
 pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;
 pub use model::FmtSettings;

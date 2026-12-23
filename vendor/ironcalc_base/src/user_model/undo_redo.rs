@@ -467,7 +467,7 @@ impl<'a> UserModel<'a> {
                 Diff::NewSheet { index, .. } => {
                     let worksheet = self.model.workbook.worksheet(*index)?;
                     removed.push((position, worksheet.shared_formulas.clone()));
-                    self.model.delete_sheet(*index)?;
+                    self.model.remove_added_sheet(*index)?;
                     if *index > 0 {
                         self.set_selected_sheet(*index - 1)?;
                     }
@@ -488,15 +488,16 @@ impl<'a> UserModel<'a> {
                         .workbook
                         .defined_names
                         .retain(|dn| dn.sheet_id != Some(new_sheet_id));
-                    self.model.delete_sheet(*new_index)?;
+                    self.model.remove_added_sheet(*new_index)?;
                     self.set_selected_sheet(*source_index)?;
                 }
                 Diff::RenameSheet {
                     index,
                     old_value,
                     new_value: _,
+                    losses,
                 } => {
-                    self.model.rename_sheet_by_index(*index, old_value)?;
+                    self.model.restore_sheet_name(*index, old_value, losses)?;
                 }
                 Diff::MoveSheet {
                     sheet_index,
@@ -635,8 +636,11 @@ impl<'a> UserModel<'a> {
                     sheet,
                     old_data,
                     names,
+                    losses,
                 } => {
                     needs_evaluation = true;
+                    // The step numbers the sheets left without this one.
+                    self.model.put_references_back(losses)?;
                     // Put back whole, so no field of the sheet can be left behind.
                     let mut worksheet = old_data.as_ref().clone();
                     // A step read from bytes may list them in any order.
@@ -1175,6 +1179,7 @@ impl<'a> UserModel<'a> {
                     index,
                     old_value: _,
                     new_value,
+                    losses: _,
                 } => {
                     self.model.rename_sheet_by_index(*index, new_value)?;
                 }

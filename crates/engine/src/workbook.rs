@@ -18,6 +18,7 @@ use ironcalc::base::{
 use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::column_units;
+use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
 use crate::edit_profile::{EditProfile, RecalcMode};
@@ -1773,7 +1774,12 @@ impl Workbook {
                     .in_scope(|| crate::saved::opened(file, ModelData::of(&model), &carried)),
             );
         }
-        evaluated(model, carried, saved, opened.to_vec())
+        // The sheets tell which validations a save would lose, while they know of any.
+        let told = |kind: &Unsupported| {
+            *kind == Unsupported::DataValidation && carried.knows_validations()
+        };
+        let opened = opened.iter().copied().filter(|kind| !told(kind)).collect();
+        evaluated(model, carried, saved, opened)
     }
 
     pub fn last_sheet_change(&self) -> SheetChangeCause {
@@ -1857,6 +1863,11 @@ impl Workbook {
     // The identity of a sheet that its place in the workbook does not change.
     pub fn sheet_key(&self, sheet: SheetId) -> Option<u32> {
         self.model.sheet_key(sheet.0)
+    }
+
+    fn sheet_name(&self, sheet: SheetId) -> Option<String> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        Some(worksheet.name.clone())
     }
 
     // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
@@ -1994,6 +2005,7 @@ impl Workbook {
         let depth = self.model.undo_depth();
         // Before the ignored errors, which write into the settings a delete's undo restores.
         self.carried.deletes_replayed(step, depth, replayed);
+        self.carried.sheet_changes_replayed(step, depth, replayed);
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
             if replayed {
                 self.carried.move_replayed(step);
@@ -3922,7 +3934,21 @@ impl Engine for Workbook {
     // The copy lands right after the source, with formulas that pointed at the source
     // now pointing at the copy, as in Excel.
     fn duplicate_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+        let source = self.sheet_key(sheet).zip(self.sheet_name(sheet));
+        let before = self.sheet_states();
+        let depth = self.model.undo_depth();
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
+        let copy = self
+            .sheet_states()
+            .into_iter()
+            .find(|now| before.iter().all(|sheet| sheet.id != now.id));
+        if let (Some((source, old)), Some(copy)) = (source, copy) {
+            let edit = SheetEdit::Renamed {
+                old: &old,
+                new: &copy.name,
+            };
+            self.carried.sheet_copied(source, copy.id, edit, depth);
+        }
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.sync_parser_tables(DroppedTables::Unresolved);
@@ -3930,13 +3956,15 @@ impl Engine for Workbook {
     }
 
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError> {
-        let changed = self
-            .model
-            .get_worksheets_properties()
-            .get(sheet.0 as usize)
-            .is_some_and(|props| props.name != name);
+        let old = self.sheet_name(sheet).filter(|old| old != name);
+        let depth = self.model.undo_depth();
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
-        if changed {
+        if let Some(old) = old {
+            let change = SheetEdit::Renamed {
+                old: &old,
+                new: name,
+            };
+            self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
             self.sync_parser_tables(DroppedTables::Unresolved);
         }
@@ -3951,6 +3979,7 @@ impl Engine for Workbook {
             ));
         }
         let id = self.sheet_key(sheet);
+        let name = self.sheet_name(sheet);
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
         if let Some(id) = id {
@@ -3959,6 +3988,10 @@ impl Engine for Workbook {
                 self.write_ignored_xml(id);
             }
             self.carried.sheet_deleted(id, depth);
+        }
+        if let Some(name) = name {
+            let change = SheetEdit::Deleted { name: &name };
+            self.carried.sheet_changed(change, depth);
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
