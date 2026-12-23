@@ -1,7 +1,7 @@
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::types::Area,
-    types::{Cell, Style},
+    types::Cell,
     user_model::history::Diff,
     UserModel,
 };
@@ -67,7 +67,7 @@ impl UserModel<'_> {
     }
 
     // Puts back the own style of each cell of `area`, given row by row. A cell that had none
-    // is removed unless something was written in it since, which then keeps no style.
+    // is removed unless something was written in it since, which then shows that of its line.
     pub(super) fn restore_styles(
         &mut self,
         area: &Area,
@@ -76,11 +76,6 @@ impl UserModel<'_> {
         if old_styles.len() as i64 != i64::from(area.width) * i64::from(area.height) {
             return Err("The saved styles do not match the area".to_string());
         }
-        let default_style = self
-            .model
-            .workbook
-            .styles
-            .get_style_index_or_create(&Style::default());
         let worksheet = self.model.workbook.worksheet_mut(area.sheet)?;
         let cells = (area.row..area.row + area.height).flat_map(|row| {
             (area.column..area.column + area.width).map(move |column| (row, column))
@@ -90,7 +85,10 @@ impl UserModel<'_> {
                 Some(style_index) => worksheet.set_cell_style(row, column, *style_index)?,
                 None => match worksheet.cell(row, column) {
                     Some(Cell::EmptyCell { .. }) => worksheet.remove_cell(row, column)?,
-                    Some(_) => worksheet.set_cell_style(row, column, default_style)?,
+                    Some(_) => {
+                        let line_style = worksheet.get_row_column_style(row, column);
+                        worksheet.set_cell_style(row, column, line_style)?;
+                    }
                     None => {}
                 },
             }

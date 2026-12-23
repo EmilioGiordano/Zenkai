@@ -9,7 +9,7 @@ use crate::{
     expressions::types::Area,
     line_edit::{Axis, LineEdit},
     model::KnownFormulas,
-    types::{Cell, Style},
+    types::Cell,
     UserModel,
 };
 
@@ -411,9 +411,9 @@ impl<'a> UserModel<'a> {
                             .set_cell_style(*sheet, *row, *column, old_style)?;
                     } else {
                         // The cell had no explicit style before this operation.
-                        // If it still holds formula/value content, only reset the style
-                        // index — never touch content, and never call range_clear_all
-                        // (which would expand across a dynamic spill range).
+                        // If it still holds formula/value content, only give it back the
+                        // style of its row or column — never touch content, and never call
+                        // range_clear_all (which would expand across a dynamic spill range).
                         // If it is truly empty, remove it from sheet_data so that
                         // row/column styles are inherited again.
                         let has_content = self
@@ -425,8 +425,9 @@ impl<'a> UserModel<'a> {
                             .map(|c| !matches!(c, Cell::EmptyCell { .. }))
                             .unwrap_or(false);
                         if has_content {
-                            self.model
-                                .set_cell_style(*sheet, *row, *column, &Style::default())?;
+                            let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                            let line_style = worksheet.get_row_column_style(*row, *column);
+                            worksheet.set_cell_style(*row, *column, line_style)?;
                         } else {
                             let area = Area {
                                 sheet: *sheet,
