@@ -417,13 +417,11 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                     Steps::OneOpen => writes.len(),
                 };
                 for writes in writes.chunks(writes_in_a_step) {
-                    let mut all_shared = true;
                     let (before, depth) = (shown(&once), once.undo_depth());
                     prop_assert_eq!(&before, &shown(&each));
                     let result =
                         write_in_step(&mut once, writes, steps, |book, written, target| {
                             let is_shared = shares(book, written, target);
-                            all_shared &= is_shared;
                             shared.set(shared.get() + u32::from(is_shared));
                             if steps == Steps::OneOpen {
                                 shared_in_open_step
@@ -457,11 +455,8 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                     each.undo().unwrap();
                     let undone = shown(&once);
                     prop_assert_eq!(&undone, &shown(&each));
-                    // Undoing does not take back what the copy and the step selected, nor, where
-                    // each cell is pasted, what one spilled over the next.
-                    if all_shared {
-                        prop_assert_eq!(&undone[1..], &before[1..]);
-                    }
+                    // Undoing does not take back what the copy and the step selected.
+                    prop_assert_eq!(&undone[1..], &before[1..]);
                     once.redo().unwrap();
                     each.redo().unwrap();
                     prop_assert_eq!(&shown(&once), &shown(&each));
