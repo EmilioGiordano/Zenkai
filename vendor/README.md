@@ -743,7 +743,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
   `range_clear_formatting` reads the style of every row entry and data row once per column;
-  a column keeps its width and whether it is hidden, which `delete_column_style` drops.
+  a column keeps its width and whether it is hidden.
   `Worksheet::column_styles` gives the style each column of a range takes from its first
   entry, in one pass. Needs the bulk row and column entry edits (`src/line_entries.rs`,
   `src/user_model/common.rs`). Tests: `clearing_column_styles_*` and `clearing_row_styles_*`
@@ -782,6 +782,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   after undoing a hide (`src/worksheet.rs`, `src/user_model/undo_redo.rs`). Needs the sorted
   row entries patch below. Test: `undoing_a_row_style_or_border_takes_back_the_entry_it_made`
   in `src/test/test_row_entries.rs`.
+- A format or a border on whole columns, and taking it off, is one `Diff::SetColumnStyles`
+  that keeps the column entries the sheet had, instead of one diff with the old style for each
+  column, so undo gives back whether each column is hidden, its width and its group
+  (`src/user_model/column_styles.rs`). `Worksheet::set_column_style` and `delete_column_style`
+  change only the style: the first ignored it inside a group and dropped a width not marked as
+  custom, the second showed a hidden column. The diffs of whole rows keep the old row entry,
+  so undo gives back a style with `customFormat="0"` (`Worksheet::restore_row_style`). The
+  bitcode encoding of the history changes. Needs the bulk row and column entry edits above and
+  the sorted row entries patch below (`src/worksheet.rs`,
+  `src/user_model/{common,border,history,undo_redo,recalculation}.rs`). Tests:
+  `src/test/user_model/test_whole_column_formats.rs`,
+  `undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied` in
+  `src/test/test_row_entries.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
@@ -1085,6 +1098,32 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the cached array moves above, and `carry_tables` and the AutoFilter patch for the
   tables and `LineMove`. Tests: `src/test/test_line_edits.rs`, which compares the edits with
   the former path, and `crates/engine/tests/line_edits.rs` and `line_edits_excel.rs`.
+- Merged ranges follow the rows and columns inserted, deleted and moved
+  (`Worksheet::move_merges` in `src/line_edit/merges.rs`), where IronCalc left them in place.
+  They move and widen as a range in a formula does, one left with a single cell stops being
+  merged, and moving lines that would split one is refused. `LineLosses` keeps the list when
+  the opposite edit would not give it back, so the bitcode encoding of an undo step changed.
+  Needs the patch above that moves cells as they are stored. Tests:
+  `crates/engine/tests/line_merges.rs` and `crates/engine/tests/line_edits.rs`.
+- Defined names follow the rows and columns inserted, deleted and moved
+  (`Model::displace_names` in `src/line_edit/names.rs`), where IronCalc left them pointing at
+  the old cells. Only the lines of absolute references change in the text of a name
+  (`src/line_edit/name_text.rs`), so a list of areas and `$A$1:INDEX($A:$A,3)`, which do not
+  parse, follow too, and one over several sheets stays whole. A lost area becomes
+  `Sheet1!#REF!`, as Excel writes it, or `#REF!` in a name with functions, and a name that
+  holds one and calls no function gives `#REF!`. A relative reference is left as it is.
+  Renaming a sheet renames it in the names that do not parse. `LineLosses` keeps the formulas
+  the opposite edit would not give back, so the bitcode encoding of an undo step changed.
+  Needs the patch above that moves cells as they are stored. Tests: in the module,
+  `crates/engine/tests/line_names.rs` and `crates/engine/tests/line_edits.rs`.
+- `LineLosses` also keeps the conditional formats and the column entries that reach the last
+  row or column when an insert leaves them as they were, which the opposite edit would shrink.
+  Needs the patch above that moves cells as they are stored. Test:
+  `crates/engine/tests/line_edits.rs`.
+- `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
+  split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
+  workbook part can write the names that moved. Stands on its own. Test:
+  `crates/engine/tests/line_names.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
@@ -1290,6 +1329,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
   `a_cell_is_conditionally_formatted_where_a_rule_gave_something` in `src/cf_runs.rs`.
+- `UserModel::limit_history` holds the undo and redo steps to a number of bytes: an edit that
+  passes it drops the oldest steps whole, never the one the next undo takes; an undo or a
+  redo drops none. Each step is counted once, when it is made, by walking what it holds (`src/user_model/history/size.rs`),
+  so an edit pays for its own step and not for the history. `UserModel::history_bytes` tells
+  the count, `UserModel::dropped_steps` how many went, and `UserModel::undo_depth` counts them
+  too, so what a caller keeps beside the history stays in its place.
+  `UserModel::weigh_undo_step` and `UserModel::weigh_redo_step` add the bytes a caller keeps
+  there to those of its step. The steps an edit drops are freed by the next one, and until
+  then `UserModel::restore_dropped_steps` gives them back for an edit that is taken back
+  (`UserModel::forgotten_steps` counts the freed ones). `UserModel::free_dropped_steps` frees
+  them sooner, before an edit builds its step. The dump of
+  `UserModel::write_with_history` keeps their number. A new model has no limit
+  (`src/user_model/history.rs`, `src/user_model/common.rs`). Needs the history dump and the
+  `undo_depth` patches. Tests: `src/test/user_model/test_history_limit.rs`.
 - `UserModel::undo_depth` returns how many steps undo can take and `UserModel::clear_redo`
   forgets those redo could take, so a caller that keeps a change outside the history can
   order it among the steps and end the redo side as an edit would
@@ -1494,6 +1547,40 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   not 229; a whole number is returned as it is (`src/functions/math_and_trigonometry/mathematical.rs`).
   Needs the ROUND patch above. Test: `int_gives_the_values_excel_computes` in
   `src/test/test_rounding_excel.rs`.
+- A sheet name goes without quotes only when the lexer can read it that way, so `'R&D'!A1` and
+  `'100%'!A1` keep theirs (`src/expressions/utils/mod.rs`). Stands on its own. Test:
+  `test_quote_name` in the same file.
+- Renaming or duplicating a sheet leaves alone the ranges of a sheet that is not there, instead of
+  pointing them at the renamed one (`src/expressions/parser/stringify.rs`). Stands on its own.
+  Test: `crates/engine/tests/missing_sheet_ranges.rs` in Zenkai.
+- `#REF!` takes the cells written after it, as in `#REF!A1`, which Excel shows for a cell of a
+  deleted sheet (`src/expressions/lexer/mod.rs`, `src/expressions/lexer/ranges.rs`). Stands on
+  its own. Tests: `cells_of_a_lost_sheet_are_read_with_the_error` and
+  `what_follows_an_error_and_is_no_cell_is_read_on_its_own` in
+  `src/expressions/lexer/test/test_ranges.rs`.
+- Deleting a sheet turns the references to it into `#REF!` in formulas, names and conditional
+  formats, as Excel does, instead of leaving them to read any sheet that takes the name later
+  (`src/sheet_references.rs`). The cells are pointed at new formulas and the old ones stay in
+  the list, so undo only keeps which formula each run of cells had (`SheetLosses` in
+  `Diff::DeleteSheet`, so the bitcode encoding of the history changes). Undoing the addition of
+  a sheet removes it without touching what names it (`Model::remove_added_sheet`). Needs the
+  names that follow line edits. Tests: `src/test/user_model/test_sheet_references.rs`,
+  `references_to_a_deleted_sheet_become_errors` in `src/line_edit/name_text.rs` and
+  `any_text_takes_line_edits_renames_and_deletions` in `src/line_edit/names.rs`.
+- Renaming a sheet changes only the cells and names that read it, in the same way, and undo
+  gives those back (`SheetLosses` in `Diff::RenameSheet`). Undo used to rename back, which took
+  along the formulas that already named a missing sheet by the new name. Needs the patch above.
+  Tests: `a_rename_takes_no_formula_of_a_missing_sheet_along_when_undone` and
+  `a_history_read_from_bytes_gives_the_references_back` in
+  `src/test/user_model/test_sheet_references.rs`.
+- Renaming a sheet gives the conditional formats that read it the new name, as Excel does, and undo
+  gives back the text they had (`src/sheet_references.rs`, `src/new_empty.rs`). They kept the old
+  name, on screen and in the file. Needs the patch above. Test:
+  `rules_follow_a_renamed_sheet_and_come_back` in `src/test/user_model/test_sheet_references.rs`.
+- `with_sheet_renamed` and `with_sheet_lost` are public, so a program that keeps formulas the model
+  does not hold, as Zenkai keeps data validations, rewrites them in the same way
+  (`src/line_edit.rs`, `src/lib.rs`). Needs the two sheet patches above. Test:
+  `crates/engine/src/data_validations.rs` in Zenkai.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
@@ -1680,6 +1767,48 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula that may spill (`gives_one_value` in `src/expressions/parser/static_analysis.rs`, used by
   `Model::may_spill`); it is still saved as a dynamic array. Needs the incremental recalculation
   patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
+- A formula a cut moves is printed by `stringify`, not by a second printer that wrote `{1,2}` as
+  `{{1;2}}`, `2*50%` as `2*(50%)`, commas between arguments in every locale, booleans in English and
+  optional LAMBDA parameters without their brackets. `moved_node` changes the references in the
+  parsed formula and says whether it changed any
+  (`src/expressions/parser/move_formula.rs`, `stringify.rs`). Needs the structured references and
+  the row and column edits above, for `change_leaves` and `any_node`. Tests:
+  `src/expressions/parser/tests/test_moved_formula_text.rs`.
+- A cut points the formulas that read the cells it moves at their new place without typing them
+  again: `Model::move_formulas_reading_cut` changes only the shared formula of their cells, which
+  keep their value, style and kind, and `Diff::SetFormulas` undoes it. The other formulas and
+  conditional format rules are left alone, and so are the cells just pasted, whose references had
+  moved already (`src/cut_paste.rs`, `src/user_model/clipboard.rs`, `history.rs`, `undo_redo.rs`,
+  `recalculation.rs`). Needs the patch above. Tests: `src/test/user_model/test_cut_formulas.rs`.
+- A cut to another sheet is followed by the formulas and names that read its cells, and the formulas
+  it moves keep reading the other cells of the sheet they left (`src/cut_paste.rs`,
+  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Conditional formats still
+  stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
+  `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
+  `src/test/user_model/test_cut_formulas.rs`.
+- A cut moves an array formula whole, with its kind and size, also onto itself, with the cells it
+  reads and to another sheet. `UserModel::check_arrays_stay_whole` refuses a cut of part of one, and
+  a paste over part of one, before anything is written. The arrays a cut moves are cleared first and
+  the clearing of the pasted area is a step of its own, so redo works over a whole array too. A paste
+  that fails later is undone (`src/user_model/clipboard.rs`, `src/model.rs`). Needs the cached arrays
+  and the cut patches above. Tests: `src/test/user_model/test_cut_array_formulas.rs`.
+- `Model::update_defined_name` checks a name only when it changes, so one a file brought, such as
+  `Área`, can follow its cells (`src/model.rs`). Stands on its own. Test:
+  `a_cut_is_followed_by_a_name_this_engine_would_not_accept` in the same file.
+- What a cut makes of each reference is decided in one place, `after_cut`, as Excel 2021 does: one
+  whose cells all move follows them, one whose cells are all overwritten becomes `#REF!`, a range the
+  target covers past one edge loses those cells, and a range with a whole edge cut goes around
+  what is left and where the edge landed, or keeps what is left when it went to another sheet
+  (`src/expressions/parser/cut_range.rs`, `move_formula.rs`, `src/cut_paste.rs`). Names of one cell or
+  range use it too. Structured references and conditional format formulas change only when all they
+  read moves. Needs the cut patches above. Tests: `src/test/user_model/test_cut_over_cells.rs` and
+  those in `cut_range.rs`, and Excel's answers to 59 cuts in
+  `src/expressions/parser/tests/test_cut_range.rs`.
+- An error in a formula, such as `#REF!`, is written in the language of the model, as the lexer reads
+  it. In English the text did not parse again in a Spanish model, so a formula that held one broke
+  when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
+  `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
+  `src/test/user_model/test_cut_over_cells.rs`.
 
 Zenkai-only, not for upstream:
 

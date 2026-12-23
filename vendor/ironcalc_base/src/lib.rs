@@ -73,6 +73,7 @@ mod name_cuts;
 pub mod open_budget;
 mod range_cells;
 mod reference_operand;
+mod sheet_references;
 mod spill_reads;
 mod styles;
 mod text_limit;
@@ -92,6 +93,7 @@ pub mod mock_time;
 
 pub use functions::implemented_function_names;
 pub use incremental::Recalculation;
+pub use line_edit::{with_sheet_lost, with_sheet_renamed};
 pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;
 pub use model::FmtSettings;

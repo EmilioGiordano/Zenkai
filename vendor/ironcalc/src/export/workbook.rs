@@ -36,11 +36,51 @@ use ironcalc_base::expressions::parser::{
     structured_reference::forget_structured_references,
 };
 use ironcalc_base::expressions::types::CellReferenceRC;
-use ironcalc_base::types::{DateSystem, SheetState, Workbook};
+use ironcalc_base::types::{DateSystem, DefinedName, SheetState, Workbook};
 
 use super::auto_filter::{get_filter_database_xml, is_filter_database};
 use super::escape::escape_xml;
 use super::xml_constants::XML_DECLARATION;
+
+/// The text of the `<definedName>` element of each of `names`, escaped. Formulas are stored in
+/// IronCalc's internal English form (`LAMBDA(x,x+1)`); Excel expects future-function and
+/// lambda-parameter prefixes (`_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)`), so they are parsed and
+/// re-stringified. A structured reference to a table `keeps_table` refuses is written as the
+/// range it reads.
+pub fn get_defined_name_formulas(
+    workbook: &Workbook,
+    names: &[&DefinedName],
+    keeps_table: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let worksheet_names: Vec<String> = workbook.worksheets.iter().map(|s| s.name.clone()).collect();
+    let mut parser = new_parser_english(
+        worksheet_names,
+        workbook.get_defined_names_with_scope(),
+        workbook.tables.clone(),
+    );
+    let parse_context = CellReferenceRC {
+        sheet: workbook
+            .worksheets
+            .first()
+            .map(|ws| ws.name.clone())
+            .unwrap_or_else(|| "Sheet1".to_string()),
+        row: 1,
+        column: 1,
+    };
+    names
+        .iter()
+        .map(|name| {
+            // A formula that fails to parse stringifies back to itself unchanged.
+            let formula_body = name.formula.strip_prefix('=').unwrap_or(&name.formula);
+            let mut node = parser.parse(formula_body, &parse_context);
+            forget_structured_references(&mut node, keeps_table);
+            escape_xml(&to_excel_string(&node, &parse_context)).to_string()
+        })
+        .collect()
+}
 
 pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> String {
     // sheets
@@ -67,25 +107,8 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
     // defined names
     // <definedName localSheetId="4" name="answer">shared!$G$5</definedName>
     // <definedName name="numbers">Sheet1!$A$16:$A$18</definedName>
-    // Formulas are stored in IronCalc's internal English form (`LAMBDA(x,x+1)`);
-    // Excel expects future-function and lambda-parameter prefixes
-    // (`_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)`), so they are parsed and re-stringified.
-    let worksheet_names: Vec<String> = workbook.worksheets.iter().map(|s| s.name.clone()).collect();
-    let mut parser = new_parser_english(
-        worksheet_names,
-        workbook.get_defined_names_with_scope(),
-        workbook.tables.clone(),
-    );
-    let parse_context = CellReferenceRC {
-        sheet: workbook
-            .worksheets
-            .first()
-            .map(|ws| ws.name.clone())
-            .unwrap_or_else(|| "Sheet1".to_string()),
-        row: 1,
-        column: 1,
-    };
-    let mut defined_names_str: Vec<String> = vec![];
+    let mut written_names: Vec<&DefinedName> = vec![];
+    let mut name_attributes: Vec<String> = vec![];
     let filtered_sheets: Vec<u32> = workbook
         .worksheets
         .iter()
@@ -113,20 +136,16 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         } else {
             "".to_string()
         };
-        // A formula that fails to parse stringifies back to itself unchanged.
-        let formula_body = defined_name
-            .formula
-            .strip_prefix('=')
-            .unwrap_or(&defined_name.formula);
-        let mut node = parser.parse(formula_body, &parse_context);
-        // This part goes with no table parts, so a name reads the range a table gave it.
-        forget_structured_references(&mut node, &|_| false);
-        let formula = to_excel_string(&node, &parse_context);
-        let formula = escape_xml(&formula);
-        defined_names_str.push(format!(
-            "<definedName name=\"{name}\"{local_sheet_id}>{formula}</definedName>"
-        ))
+        name_attributes.push(format!("name=\"{name}\"{local_sheet_id}"));
+        written_names.push(defined_name);
     }
+    // This part goes with no table parts, so a name reads the range a table gave it.
+    let formulas = get_defined_name_formulas(workbook, &written_names, &|_| false);
+    let mut defined_names_str: Vec<String> = name_attributes
+        .iter()
+        .zip(formulas)
+        .map(|(attributes, formula)| format!("<definedName {attributes}>{formula}</definedName>"))
+        .collect();
 
     defined_names_str.push(get_filter_database_xml(&workbook.worksheets));
     let sheets = sheets_str.join("");

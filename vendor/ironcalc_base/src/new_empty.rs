@@ -33,9 +33,11 @@ use crate::{
 
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
+use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::open_budget::ResultText;
+use crate::sheet_references::SheetLosses;
 use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
 
@@ -238,6 +240,8 @@ impl<'a> Model<'a> {
                     Node::WrongReferenceKind { .. }
                     | Node::WrongRangeKind { .. }
                     | Node::ErrorKind(Error::REF) => ParsedDefinedName::MissingReference,
+                    // Such as `Sheet1!#REF!`, as Excel writes it, or a list with one.
+                    _ if reads_lost_cells(formula_body) => ParsedDefinedName::MissingReference,
                     _ => ParsedDefinedName::InvalidDefinedNameFormula,
                 }
             };
@@ -581,6 +585,16 @@ impl<'a> Model<'a> {
         sheet_index: u32,
         new_name: &str,
     ) -> Result<(), String> {
+        self.rename_sheet_and_references(sheet_index, new_name)
+            .map(|_| ())
+    }
+
+    /// As [Model::rename_sheet_by_index], and returns the references it wrote over.
+    pub(crate) fn rename_sheet_and_references(
+        &mut self,
+        sheet_index: u32,
+        new_name: &str,
+    ) -> Result<SheetLosses, String> {
         if !is_valid_sheet_name(new_name) {
             return Err(format!("Invalid name for a sheet: '{new_name}'."));
         }
@@ -592,41 +606,30 @@ impl<'a> Model<'a> {
         // Gets the new name and checks that a sheet with that index exists
         let old_name = self.workbook.worksheet(sheet_index)?.get_name();
 
-        // Parse all formulas with the old name
-        // All internal formulas are R1C1
-        self.parser.set_lexer_mode(LexerMode::R1C1);
-
-        for worksheet in &mut self.workbook.worksheets {
-            // R1C1 formulas are not tied to a cell (but are tied to a cell)
-            let cell_reference = &CellReferenceRC {
-                sheet: worksheet.get_name(),
-                row: 1,
-                column: 1,
-            };
-            let mut formulas = Vec::new();
-            for formula in &worksheet.shared_formulas {
-                let mut t = self.parser.parse(formula, cell_reference);
-                rename_sheet_in_node(&mut t, sheet_index, new_name);
-                formulas.push(to_rc_format(&t));
-            }
-            worksheet.shared_formulas = formulas;
-        }
-
-        // Set the mode back to A1
-        self.parser.set_lexer_mode(LexerMode::A1);
+        let formulas = self.rename_sheet_in_formulas(sheet_index, new_name);
 
         // We reparse all the defined names formulas
         let mut defined_names = Vec::new();
+        let mut names = Vec::new();
         // Defined names do not have a context, we can use anything
         let cell_reference = &CellReferenceRC {
             sheet: old_name.clone(),
             row: 1,
             column: 1,
         };
-        for defined_name in &mut self.workbook.defined_names {
+        for (place, defined_name) in (0u32..).zip(&self.workbook.defined_names) {
             let mut t = self.parser.parse(&defined_name.formula, cell_reference);
             rename_sheet_in_node(&mut t, sheet_index, new_name);
-            let formula = to_localized_string(&t, cell_reference, self.locale, self.language);
+            let formula = match t {
+                Node::ParseErrorKind { .. } => {
+                    with_sheet_renamed(&defined_name.formula, &old_name, new_name)
+                        .unwrap_or_else(|| defined_name.formula.clone())
+                }
+                _ => to_localized_string(&t, cell_reference, self.locale, self.language),
+            };
+            if formula != defined_name.formula {
+                names.push(LostName::new(place, defined_name));
+            }
             defined_names.push(DefinedName {
                 name: defined_name.name.clone(),
                 formula,
@@ -635,44 +638,23 @@ impl<'a> Model<'a> {
         }
         self.workbook.defined_names = defined_names;
 
-        // Update the name of the worksheet
-        self.workbook.worksheet_mut(sheet_index)?.set_name(new_name);
-        // Formulas reach a table by its name, and the table names its sheet. The parser may
-        // hold other tables than the workbook (`set_parser_tables`), so each is renamed in place.
-        for table in self.workbook.tables.values_mut() {
-            if table.sheet_name == old_name {
-                table.sheet_name = new_name.to_string();
-            }
-        }
-        let mut parser_tables = self.parser.tables().clone();
-        for table in parser_tables.values_mut() {
-            if table.sheet_name == old_name {
-                table.sheet_name = new_name.to_string();
-            }
-        }
-        self.parser.set_tables(parser_tables);
+        let rules = self.rename_sheet_in_rules(&old_name, new_name);
+
+        self.set_sheet_name(sheet_index, new_name)?;
         self.reset_parsed_structures();
-        Ok(())
+        Ok(SheetLosses {
+            formulas,
+            names,
+            rules,
+        })
     }
 
-    /// Deletes a sheet by index, with the names local to it. Fails if:
+    /// Deletes a sheet by index, with the names local to it, and turns the references to it
+    /// into `#REF!`. Fails if:
     ///   * The sheet does not exists
     ///   * It is the last sheet
     pub fn delete_sheet(&mut self, sheet_index: u32) -> Result<(), String> {
-        let worksheets = &self.workbook.worksheets;
-        let sheet_count = worksheets.len() as u32;
-        if sheet_count == 1 {
-            return Err("Cannot delete only sheet".to_string());
-        };
-        if sheet_index >= sheet_count {
-            return Err("Sheet index too large".to_string());
-        };
-        let deleted = self.workbook.worksheets.remove(sheet_index as usize);
-        self.workbook
-            .defined_names
-            .retain(|name| name.sheet_id != Some(deleted.sheet_id));
-        self.reset_parsed_structures();
-        Ok(())
+        self.delete_sheet_and_references(sheet_index).map(|_| ())
     }
 
     /// Moves the worksheet at `sheet_index` to `new_index`, shifting the other

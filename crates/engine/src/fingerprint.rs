@@ -471,6 +471,18 @@ pub(crate) fn filter_areas(book: &Workbook) -> Vec<Option<FilterArea>> {
         .collect()
 }
 
+// The formula of each defined name, by its place in the workbook's list.
+pub(crate) fn name_formulas(book: &Workbook) -> Vec<u64> {
+    book.defined_names
+        .iter()
+        .map(|name| {
+            let mut hasher = DefaultHasher::new();
+            name.formula.hash(&mut hasher);
+            hasher.finish()
+        })
+        .collect()
+}
+
 // What the parts shared by every sheet depend on: the sheet list, the names and the rest
 // of the workbook a save writes outside the sheets. The styles are compared apart
 // (`style_growth`): a patch save appends to them. The shared strings are
@@ -491,13 +503,18 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
     } = book;
     let mut hasher = DefaultHasher::new();
     // The filter ranges workbook.xml names are compared apart (`filter_areas`): a patch
-    // save writes those names into the part it copies.
+    // save writes those names into the part it copies. So are the formulas of the names
+    // (`name_formulas`), which follow the rows and columns.
     let sheets: Vec<_> = worksheets
         .iter()
         .map(|sheet| (&sheet.name, sheet.sheet_id, &sheet.state))
         .collect();
+    let names: Vec<_> = defined_names
+        .iter()
+        .map(|defined| (&defined.name, defined.sheet_id))
+        .collect();
     let tables: BTreeMap<_, _> = tables.iter().collect();
-    hash_debug(&mut hasher, &(&sheets, defined_names, &tables, name))?;
+    hash_debug(&mut hasher, &(&sheets, &names, &tables, name))?;
     hash_debug(&mut hasher, &(settings, metadata, theme))?;
     Ok(hasher.finish())
 }

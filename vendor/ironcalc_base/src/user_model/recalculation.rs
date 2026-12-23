@@ -72,7 +72,7 @@ impl PendingRecalculation {
         }
     }
 
-    pub(crate) fn add_area(&mut self, area: &Area) {
+    fn add_area(&mut self, area: &Area) {
         if let Some(cells) = self.cells_mut() {
             for row in area.row..area.row.saturating_add(area.height) {
                 for column in area.column..area.column.saturating_add(area.width) {
@@ -125,6 +125,15 @@ impl PendingRecalculation {
                             entered
                                 .positions()
                                 .map(|(row, column)| (*sheet, row, column)),
+                        );
+                    }
+                }
+                Diff::SetFormulas { sheet, changes } => {
+                    if let Some(cells) = self.cells_mut() {
+                        cells.extend(
+                            changes
+                                .iter()
+                                .map(|change| (*sheet, change.row, change.column)),
                         );
                     }
                 }
@@ -207,9 +216,8 @@ impl PendingRecalculation {
                 | Diff::SetColumnWidth { .. }
                 | Diff::SetColumnHidden { .. }
                 | Diff::SetRowHeight { .. }
-                | Diff::SetColumnStyle { .. }
+                | Diff::SetColumnStyles { .. }
                 | Diff::SetRowStyle { .. }
-                | Diff::DeleteColumnStyle { .. }
                 | Diff::DeleteRowStyle { .. }
                 | Diff::SetFrozenRowsCount { .. }
                 | Diff::SetFrozenColumnsCount { .. }

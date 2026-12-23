@@ -153,7 +153,7 @@ impl InternalClip {
         };
         match self.blocks.as_slice() {
             [only] => paste_block(workbook, only),
-            blocks => workbook.as_one_undo_step(|workbook| {
+            blocks => workbook.as_one_undo_step_or_nothing(|workbook| {
                 blocks
                     .iter()
                     .try_for_each(|block| paste_block(workbook, block))

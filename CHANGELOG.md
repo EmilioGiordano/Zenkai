@@ -19,16 +19,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format, and an array formula of one cell stays an array formula.
   ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
 
+### Undo and redo
+
+- The undo history of a workbook holds up to about 1 GB, and past that the oldest steps are dropped, so repeating very large edits no longer uses up the memory. The last edit can always be undone, whatever its size.
+  ([#679](https://github.com/EmilioGiordano/Zenkai/issues/679))
+- Undo and Redo show as disabled when there is nothing to undo or redo, and pressing Ctrl+Z then no longer marks a saved workbook as changed.
+  ([#679](https://github.com/EmilioGiordano/Zenkai/issues/679))
+
 ### Rows, columns and sheets
 
+- Deleting a sheet turns every reference to it into `#REF!`, as in Excel, in formulas, names and conditional formats and in the saved file. Before, a sheet later added or renamed with the old name was read in its place, with no error. Undo gives everything back.
+  ([#673](https://github.com/EmilioGiordano/Zenkai/issues/673))
+- `#REF!A1` and `#REF!$A$1`, in a formula or a name of a file, read as `#REF!` instead of a formula that cannot be read or `#NAME?`.
+  ([#673](https://github.com/EmilioGiordano/Zenkai/issues/673))
+- Renaming a sheet renames it in the conditional formats and data validations that read it, as in Excel, and deleting it turns them into `#REF!`. Before, conditional formats kept the old name and stopped working. Undo gives them back.
+  ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
+- Saving after adding, deleting, moving or renaming a sheet keeps data validations, which were dropped with a warning. Editing a sheet no longer drops the validations that Excel stores apart because they read another sheet.
+  ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
+- Duplicating a sheet copies its data validations, as in Excel, and its page setup, zoom and outline. A validation that reads its own sheet by name reads the copy.
+  ([#736](https://github.com/EmilioGiordano/Zenkai/issues/736))
+- Undoing the rename of a sheet no longer changes formulas that already named a missing sheet by the new name.
+  ([#714](https://github.com/EmilioGiordano/Zenkai/issues/714))
+- Renaming or copying a sheet no longer changes formulas that read a range of a deleted sheet. Before, `=SUM(Sales!A1:A2)` started to read the renamed sheet, with no error.
+  ([#707](https://github.com/EmilioGiordano/Zenkai/issues/707))
 - Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
   ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
+- Undoing a format on a whole hidden column, or clearing its formats, no longer shows the column. Its width and the columns grouped with it stay as they were.
+  ([#665](https://github.com/EmilioGiordano/Zenkai/issues/665))
 - Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
   ([#652](https://github.com/EmilioGiordano/Zenkai/issues/652))
 - Undoing the deletion of rows or columns gives back every formula, range and conditional format that lost a cell, instead of leaving `#REF!`.
   ([#653](https://github.com/EmilioGiordano/Zenkai/issues/653))
 - Deleting the first or last row or column of a range shrinks the range, as in Excel: with row 2 deleted, `=SUM(A2:A5)` becomes `=SUM(A2:A4)` instead of an error. Conditional formats shrink the same way, and one that loses all its cells is removed.
   ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
+- Merged cells move, grow and shrink with the rows and columns you insert or delete, as in Excel, and the saved file agrees. Before, the merge stayed in place while its value moved away. A merge left with one cell stops being merged, and undo gives every merge back.
+  ([#642](https://github.com/EmilioGiordano/Zenkai/issues/642))
+- Defined names, print areas and print titles follow the rows and columns you insert or delete, as in Excel, so a formula such as `=SUM(Sales)` keeps reading the same data. Before, a name stayed on the old cells and gave a wrong value with no error. A name whose cells are all deleted gives `#REF!`, and undo gives it back.
+  ([#655](https://github.com/EmilioGiordano/Zenkai/issues/655))
+- Undoing the insertion of rows or columns no longer takes the end off a conditional format, or off the widths and formats of columns, that reaches the last row or column of the sheet.
+  ([#690](https://github.com/EmilioGiordano/Zenkai/pull/690))
 - After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
   ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))
 - Undoing the deletion of a sheet gives back its conditional formats, and saving afterwards keeps them in the file.
@@ -38,6 +67,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
+- Formulas and names that read a sheet called `R&D`, `100%` or `Item#1` keep the quotes around its name. Before, `='R&D'!A1` was written as `=R&D!A1`, another formula, in the formula bar and in the saved file.
+  ([#699](https://github.com/EmilioGiordano/Zenkai/issues/699))
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.
   ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
 - ROWS and COLUMNS accept the array another function returns, such as `=ROWS(UNIQUE(C2:C41))`, and single values, instead of giving `#VALUE!`.
@@ -93,6 +124,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
 - When a name that pointed at one cell is changed to a range, the formulas already using it take the cell of their own row or column, or give `#VALUE!` outside of them, as in Excel. The value stays the same when the file is opened again.
   ([#730](https://github.com/EmilioGiordano/Zenkai/issues/730))
+- Cutting and pasting any cell no longer rewrites the formulas that do not read it. A formula with an array constant such as `{1,2}` was broken, `=2*50%` gained parentheses, a formula in a cell formatted as Text became text, and an array formula that read the cut cells could leave the cut half done and without undo.
+  ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
+- Cells cut to another sheet are followed by the formulas and names that read them, and the formulas cut with them keep reading the sheet they came from, as in Excel. A cut that lands on part of itself no longer makes a formula read itself.
+  ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
+- An array formula that is cut moves whole, with its size, also onto part of itself, with the cells it reads or to another sheet, as in Excel. Before, the paste failed with the cut left half done. Cutting part of an array formula, or pasting over part of one, is refused before anything changes, and redoing a paste over a whole one works.
+  ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
+- A paste that repeats a block, skips blanks or comes from cells with hidden rows between them changes nothing when part of it is refused, for example over part of an array formula or over rows a filter hides. Before, what came first stayed pasted.
+  ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
+- Formulas and names that read only cells a cut is pasted over show `#REF!`, as in Excel, instead of reading the pasted cells. A range that loses cells past one of its edges gets shorter, and one whose whole first or last rows or columns are cut follows them: after cutting A3:A5 onto A7, `=SUM(A1:A5)` is `=SUM(A1:A9)`. When they are cut to another sheet the range keeps the rest.
+  ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
 
 ### Window and appearance
 

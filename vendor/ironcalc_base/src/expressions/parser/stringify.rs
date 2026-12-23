@@ -1,7 +1,6 @@
 use super::structured_reference::StructuredReference;
-use super::{super::utils::quote_name, unknown_function_name, Node, Reference};
+use super::{super::utils::quote_name, unknown_function_name, ArrayNode, Node, Reference};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
-use crate::expressions::parser::move_formula::to_string_array_node;
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
 use crate::expressions::token::{OpSum, OpUnary, TableSpecifier};
 use crate::functions::Function;
@@ -499,6 +498,32 @@ fn format_function(
         }
     }
     format!("{name}({arguments})")
+}
+
+fn format_number_locale(number: f64, locale: &Locale) -> String {
+    let s = to_excel_precision_str(number);
+    let decimal = &locale.numbers.symbols.decimal;
+    if decimal == "." {
+        s
+    } else {
+        s.replace('.', decimal)
+    }
+}
+
+fn to_string_array_node(node: &ArrayNode, locale: &Locale, language: &Language) -> String {
+    match node {
+        ArrayNode::Boolean(value) => {
+            if *value {
+                language.booleans.r#true.to_uppercase()
+            } else {
+                language.booleans.r#false.to_uppercase()
+            }
+        }
+        ArrayNode::Number(number) => format_number_locale(*number, locale),
+        ArrayNode::String(value) => format!("\"{value}\""),
+        ArrayNode::Error(kind) => format!("{kind}"),
+        ArrayNode::Empty => "0".to_string(),
+    }
 }
 
 // There is just one representation in the AST (Abstract Syntax Tree) of a formula.
@@ -1104,7 +1129,7 @@ fn stringify(
                 )
             }
         },
-        ErrorKind(kind) => format!("{kind}"),
+        ErrorKind(kind) => kind.to_localized_error_string(language),
         ParseErrorKind { formula, .. } => formula.to_string(),
         EmptyArgKind => "".to_string(),
         ParenthesesKind { child } => format!(
@@ -1263,18 +1288,8 @@ pub(crate) fn rename_sheet_in_node(node: &mut Node, sheet_index: u32, new_name: 
                 *sheet_name = Some(new_name.to_owned());
             }
         }
-        Node::WrongReferenceKind { sheet_name, .. } => {
-            if let Some(name) = sheet_name {
-                if name.to_uppercase() == new_name.to_uppercase() {
-                    *sheet_name = Some(name.to_owned())
-                }
-            }
-        }
-        Node::WrongRangeKind { sheet_name, .. } => {
-            if sheet_name.is_some() {
-                *sheet_name = Some(new_name.to_owned());
-            }
-        }
+        // It reads a sheet that is not there, so not the renamed one.
+        Node::WrongReferenceKind { .. } | Node::WrongRangeKind { .. } => {}
 
         // Go next level
         Node::OpRangeKind { left, right } => {

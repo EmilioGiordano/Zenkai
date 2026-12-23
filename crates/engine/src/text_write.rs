@@ -15,7 +15,7 @@ use crate::rectangles::covering_rectangles;
 use crate::text_convert::{CellFormatting, CellInput, TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
-use crate::workbook::{Engine, Workbook, area, col_i32, paste_run, rejected, row_i32};
+use crate::workbook::{Workbook, area, col_i32, paste_run, rejected, row_i32};
 use crate::yearless_date::DAY_MONTH_FORMAT;
 
 pub(crate) struct BlockWrite {
@@ -132,10 +132,8 @@ impl Workbook {
                 Ok(())
             })
         });
-        if result.is_err() && self.model.undo_depth() > depth {
-            self.undo()?;
-            // Any edit empties the redo side, so this only drops the step just taken back.
-            self.model.clear_redo();
+        if result.is_err() {
+            self.take_back_past(depth)?;
         }
         result
     }
@@ -209,7 +207,8 @@ mod tests {
     use crate::saved::SavedSlot;
     use crate::sheet_settings::Carried;
     use crate::text_convert::{ColumnFormat, ImportDateOrder};
-    use crate::workbook::evaluated_user_model;
+    use crate::undo_limit::tests::{assert_history_whole, fill_history};
+    use crate::workbook::{Engine, evaluated_user_model};
     use crate::yearless_date::ENGLISH_2026;
 
     const SHEET: SheetId = SheetId(0);
@@ -337,6 +336,20 @@ mod tests {
         assert_eq!(book.input(SHEET, pos("A1")), "a	b");
         book.redo().unwrap();
         unchanged(&book);
+    }
+
+    #[test]
+    fn a_cancelled_write_keeps_every_older_step() {
+        let mut book = two_rectangles();
+        fill_history(&mut book);
+        let (block, writes) = planned(&book, "A1:A3");
+        let mut polls = 0;
+        let cancelled = book.write_blocks(SHEET, block, &writes, || {
+            polls += 1;
+            polls == 2
+        });
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert_history_whole(&mut book);
     }
 
     #[test]
