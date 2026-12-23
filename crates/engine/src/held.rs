@@ -1,6 +1,6 @@
 // A patch save can lose only what a rewritten worksheet owns: its own elements and what
 // its relationships point at, when it is written without them. A full save loses
-// everything here.
+// everything here but the elements it writes too (`Elements::left_in`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -124,12 +124,28 @@ impl Held {
             .collect()
     }
 
-    // A file a full save wrote holds nothing unsupported, in any of its `sheets`.
-    pub(crate) fn written_whole(sheets: usize) -> Held {
+    // A file a full save wrote holds only the elements it wrote, by sheet.
+    pub(crate) fn written_whole(elements: Vec<BTreeSet<Unsupported>>) -> Held {
         Held {
             book: BTreeSet::new(),
-            sheets: vec![Owned::default(); sheets],
+            sheets: elements
+                .into_iter()
+                .map(|elements| Owned {
+                    elements,
+                    linked: BTreeSet::new(),
+                })
+                .collect(),
         }
+    }
+
+    pub(crate) fn in_other_parts(&self, kind: Unsupported) -> bool {
+        self.book.contains(&kind)
+    }
+
+    pub(crate) fn has_element(&self, index: usize, kind: Unsupported) -> bool {
+        self.sheets
+            .get(index)
+            .is_some_and(|owned| owned.elements.contains(&kind))
     }
 
     pub(crate) fn links_to(&self, index: usize, kind: Unsupported) -> bool {
@@ -178,7 +194,7 @@ impl Held {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_xlsx_reader::{PartNames, SharedStrings, StyleCounts, StylesShape};
+    use zenkai_xlsx_reader::{NamesPlace, PartNames, SharedStrings, StyleCounts, StylesShape};
 
     use super::*;
 
@@ -200,6 +216,7 @@ mod tests {
                 shape: StylesShape::Appendable,
             },
             part_names: PartNames::Unique,
+            names_place: NamesPlace::Found,
             sheet_links,
         }
     }
@@ -334,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_file_written_whole_loses_nothing_when_a_sheet_is_rewritten() {
-        let mut held = Held::written_whole(2);
+        let mut held = Held::written_whole(vec![BTreeSet::new(); 2]);
         assert!(
             held.rewrite(1, BTreeSet::new(), Relationships::Dropped)
                 .unwrap()
@@ -345,6 +362,18 @@ mod tests {
             held.rewrite(2, BTreeSet::new(), Relationships::Dropped)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_file_written_whole_still_holds_the_validations_written() {
+        let validations = set(&[Unsupported::DataValidation]);
+        let mut held = Held::written_whole(vec![validations.clone(), BTreeSet::new()]);
+        assert_eq!(held.all(), validations);
+        assert!(held.has_element(0, Unsupported::DataValidation));
+        assert!(!held.has_element(1, Unsupported::DataValidation));
+        assert!(!held.in_other_parts(Unsupported::DataValidation));
+        let lost = held.rewrite(0, BTreeSet::new(), Relationships::Dropped);
+        assert_eq!(lost.unwrap(), validations);
     }
 
     #[test]

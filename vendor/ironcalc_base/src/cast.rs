@@ -57,6 +57,14 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 
 impl<'a> Model<'a> {
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
+        // `inf` and `nan`, which Rust reads as numbers, are text.
+        if !s.bytes().any(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        self.read_number(s).filter(|number| number.is_finite())
+    }
+
+    fn read_number(&self, s: &str) -> Option<f64> {
         match s.trim().parse::<f64>() {
             Ok(f) => Some(f),
             _ => {

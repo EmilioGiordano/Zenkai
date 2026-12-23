@@ -13,6 +13,7 @@ use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use crate::actions::*;
 use crate::condfmt::menus::condfmt_menu;
+use crate::document::StepsLeft;
 use crate::focus_ring::{inset_focus_ring, keyboard_in_use};
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
@@ -409,6 +410,7 @@ fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement 
 
 pub struct BarState<'a> {
     pub style: &'a CellStyle,
+    pub steps_left: StepsLeft,
     pub filtered: bool,
     pub painter: FormatPainterButton,
     pub side_panels_px: f32,
@@ -449,6 +451,7 @@ pub fn render(
 ) -> impl IntoElement {
     let BarState {
         style,
+        steps_left,
         filtered,
         painter: painter_state,
         side_panels_px,
@@ -491,11 +494,15 @@ pub fn render(
         Control::gap("sep0", separator(cx).into_any_element()),
         Control::button(
             "undo",
-            tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo).into_any_element(),
+            tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo)
+                .disabled(!steps_left.undo)
+                .into_any_element(),
         ),
         Control::button(
             "redo",
-            tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo).into_any_element(),
+            tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo)
+                .disabled(!steps_left.redo)
+                .into_any_element(),
         ),
         Control::gap("sep1", separator(cx).into_any_element()),
         Control::button("painter", painter.into_any_element()),
@@ -775,6 +782,7 @@ pub fn render(
         let kept = moved.clone();
         let more_state = MoreState {
             style: style.clone(),
+            steps_left,
             filtered,
             painter: painter_state,
         };

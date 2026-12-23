@@ -39,9 +39,10 @@ const FRAME_BORDER: Pixels = px(1.0);
 
 // The palette and the file search open at the same place, clear of the field.
 pub(super) const PALETTE_TOP: f32 = 72.0;
-pub(super) const PALETTE_WIDTH: f32 = 560.0;
-pub(super) const PALETTE_LIST_HEIGHT: f32 = 420.0;
-const PALETTE_MIN_LIST_HEIGHT: f32 = 96.0;
+const PALETTE_WIDTH: f32 = 560.0;
+const PALETTE_LIST_HEIGHT: f32 = 420.0;
+// Two rows.
+const PALETTE_MIN_LIST_HEIGHT: f32 = 64.0;
 const PALETTE_SEARCH_HEIGHT: f32 = 38.0;
 pub(super) const WINDOW_MARGIN: f32 = 8.0;
 
@@ -518,6 +519,8 @@ fn field_face(field: Stateful<Div>, ring: bool, calm: Calm) -> Stateful<Div> {
             .shadow(calm.flush_focus());
     }
     field
+        // Its icon and label tell what the field is, so its line may be fainter than that of a
+        // form control.
         .border_color(calm.hairline)
         .text_color(calm.title_field_text)
         .hover(|style| {

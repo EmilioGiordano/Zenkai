@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use bitcode::{Decode, Encode};
@@ -326,6 +326,34 @@ fn in_one_of(a: &[i32], b: &[i32]) -> Vec<i32> {
     rows
 }
 
+/// A list of rows asked about in ascending order, in one walk over it.
+pub(crate) struct ListedRows<'a> {
+    rows: Cow<'a, [i32]>,
+    at: usize,
+}
+
+impl<'a> ListedRows<'a> {
+    pub(crate) fn of(rows: &'a [i32]) -> ListedRows<'a> {
+        // A step decoded from bytes can list its rows in any order.
+        let rows = if rows.is_sorted() {
+            Cow::Borrowed(rows)
+        } else {
+            let mut sorted = rows.to_vec();
+            sorted.sort_unstable();
+            Cow::Owned(sorted)
+        };
+        ListedRows { rows, at: 0 }
+    }
+
+    /// Whether `row` is listed, `row` being no less than any asked about before.
+    pub(crate) fn contains(&mut self, row: i32) -> bool {
+        while self.rows.get(self.at).is_some_and(|listed| *listed < row) {
+            self.at += 1;
+        }
+        self.rows.get(self.at) == Some(&row)
+    }
+}
+
 fn is_area(first_row: i32, first_column: i32, last_row: i32, last_column: i32) -> bool {
     is_valid_row(first_row)
         && is_valid_row(last_row)
@@ -406,18 +434,15 @@ impl Worksheet {
     /// Counts every hidden data row of an AutoFilter that has criteria as hidden by it, as
     /// a file stores them; with no criteria the filter hides nothing.
     pub fn mark_filtered_rows(&mut self) {
+        // An importer calls this with the entries as the file lists them.
+        self.sort_row_entries();
         let Some(filter) = &self.auto_filter else {
             return;
         };
         let filtered_rows = if filter.has_criteria() {
             let data_rows = filter.data_rows();
-            let mut rows: Vec<i32> = self
-                .hidden_by_row()
-                .into_iter()
-                .filter(|(row, hidden)| *hidden && data_rows.contains(row))
-                .map(|(row, _)| row)
-                .collect();
-            rows.sort_unstable();
+            let mut rows = self.hidden_rows();
+            rows.retain(|row| data_rows.contains(row));
             rows
         } else {
             Vec::new()
@@ -433,14 +458,15 @@ impl Worksheet {
         }
     }
 
-    /// The hidden flag of each row with an entry, as `is_row_hidden` reads it: the first
-    /// entry of a row counts.
-    pub(crate) fn hidden_by_row(&self) -> HashMap<i32, bool> {
-        let mut hidden = HashMap::with_capacity(self.rows.len());
-        for row in &self.rows {
-            hidden.entry(row.r).or_insert(row.hidden);
-        }
-        hidden
+    /// The hidden rows in order, as `is_row_hidden` reads them: the first entry of a row
+    /// counts.
+    pub fn hidden_rows(&self) -> Vec<i32> {
+        let mut previous = None;
+        self.rows
+            .iter()
+            .filter(|entry| previous.replace(entry.r) != Some(entry.r) && entry.hidden)
+            .map(|entry| entry.r)
+            .collect()
     }
 
     /// Gives each of `rows`, which have no entry, the entry hiding a row would give it.
@@ -461,16 +487,20 @@ impl Worksheet {
     }
 
     pub(crate) fn remove_row_entries(&mut self, rows: &[i32]) {
-        let removed: HashSet<i32> = rows.iter().copied().collect();
-        self.rows.retain(|row| !removed.contains(&row.r));
+        let mut removed = ListedRows::of(rows);
+        self.rows.retain(|row| !removed.contains(row.r));
+        // Showing the rows of a large filter would leave the room their entries took.
+        if self.rows.len() < self.rows.capacity() / 2 {
+            self.rows.shrink_to_fit();
+        }
     }
 
     /// Flips the hidden flag of every entry of `rows`, in time proportional to the rows of
     /// the sheet and those listed.
     pub(crate) fn flip_rows_hidden(&mut self, rows: &[i32]) {
-        let flipped: HashSet<i32> = rows.iter().copied().collect();
+        let mut flipped = ListedRows::of(rows);
         for row in &mut self.rows {
-            if flipped.contains(&row.r) {
+            if flipped.contains(row.r) {
                 row.hidden = !row.hidden;
             }
         }

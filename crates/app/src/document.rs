@@ -12,7 +12,8 @@ use zenkai_engine::{
 };
 use zenkai_grid::{GridCell, ViewState};
 use zenkai_types::{
-    CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, WorkbookId,
+    CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, SheetZoom,
+    WorkbookId,
 };
 
 use crate::agent_review::Review;
@@ -22,6 +23,7 @@ use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
+use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
 use crate::stale_view::{StaleRequest, StaleSlot};
 
@@ -54,6 +56,22 @@ pub struct EditMark {
     recovery_stale_since: Option<Instant>,
 }
 
+// Whether there is a step to undo and one to redo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepsLeft {
+    pub undo: bool,
+    pub redo: bool,
+}
+
+impl StepsLeft {
+    fn of(workbook: &Workbook) -> StepsLeft {
+        StepsLeft {
+            undo: workbook.can_undo(),
+            redo: workbook.can_redo(),
+        }
+    }
+}
+
 pub struct Document {
     pub id: WorkbookId,
     pub space: SpaceId,
@@ -62,12 +80,14 @@ pub struct Document {
     stale: Arc<StaleSlot>,
     batch_running: bool,
     sheets_stale: bool,
+    steps_left: StepsLeft,
     file_job: FileJob,
     pending_save: PendingSave,
     pub path: Option<PathBuf>,
     pub dirty: bool,
     pub sheet: SheetId,
     pub sheets: Vec<SheetInfo>,
+    zooms: SheetZooms,
     // What the last Unhide commands did, so undoing one goes back to the sheet it left.
     unhidden: Vec<UnhideOrigin>,
     // The tabs the strip draws and their ids, rebuilt only when the sheets change.
@@ -98,6 +118,8 @@ pub struct Document {
     edit_count: u64,
     // The edit count the recovery copy on disk was written at.
     autosaved_at: Option<u64>,
+    // A zoom is no edit, so the count above does not tell that the copy misses one.
+    recovery_misses_zoom: bool,
     pub pending_sheet: Option<SheetId>,
     pub view: ViewState,
     pub find: Option<FindBar>,
@@ -195,7 +217,9 @@ impl Document {
         let language = zenkai_i18n::active().language();
         workbook.set_number_separators(Separators::of(language));
         workbook.set_display_language(language);
+        let steps_left = StepsLeft::of(&workbook);
         let sheets = workbook.sheets();
+        let zooms = SheetZooms::read(&workbook);
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
         let strip_ids = strip.iter().map(|tab| tab.id).collect();
@@ -214,12 +238,14 @@ impl Document {
             stale: Arc::default(),
             batch_running: false,
             sheets_stale: false,
+            steps_left,
             file_job: FileJob::Idle,
             pending_save: PendingSave::None,
             path,
             dirty: false,
             sheet,
             sheets,
+            zooms,
             unhidden: Vec::new(),
             strip,
             strip_ids,
@@ -237,6 +263,7 @@ impl Document {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             edit_count: 0,
             autosaved_at: None,
+            recovery_misses_zoom: false,
             pending_sheet: None,
             view: ViewState::default(),
             find: None,
@@ -441,6 +468,7 @@ impl Document {
         }
         let shared = self.begin_read()?;
         self.select_in_engine();
+        self.settle_zooms();
         self.file_job = job;
         if job == FileJob::Autosaving {
             self.autosave_cancel = Arc::new(AtomicBool::new(false));
@@ -491,11 +519,12 @@ impl Document {
     }
 
     pub fn recovery_is_current(&self) -> bool {
-        self.autosaved_at == Some(self.edit_count)
+        self.autosaved_at == Some(self.edit_count) && !self.recovery_misses_zoom
     }
 
     pub fn set_autosaved_at(&mut self, edits: Option<u64>) {
         self.autosaved_at = edits;
+        self.recovery_misses_zoom = false;
         self.recovery_on_disk = edits.is_some();
     }
 
@@ -510,6 +539,11 @@ impl Document {
     pub fn recovery_written(&mut self, edits: u64) {
         self.set_autosaved_at(Some(edits));
         self.recovery_stale_since = (edits != self.edit_count).then(Instant::now);
+    }
+
+    // `copied` are the zooms at the start of the job that wrote the copy.
+    pub fn compare_recovery_zooms(&mut self, copied: &[SheetZoom]) {
+        self.recovery_misses_zoom = self.zooms.all() != copied;
     }
 
     pub fn recovery_stale_for(&self) -> Option<Duration> {
@@ -538,6 +572,24 @@ impl Document {
 
     pub fn has_pending(&self) -> bool {
         self.batch_running || !self.pending.is_empty()
+    }
+
+    // What the Undo and Redo buttons show. An edit still queued or running is a step to undo.
+    pub fn steps_left(&self) -> StepsLeft {
+        StepsLeft {
+            undo: self.steps_left.undo || self.has_pending(),
+            ..self.steps_left
+        }
+    }
+
+    // Whether an undo, or a redo, would change nothing. Asks the workbook, which a queued or
+    // running edit is about to give a step.
+    pub fn has_no_step(&self, redo: bool) -> bool {
+        !self.has_pending()
+            && self
+                .workbook()
+                .map(|workbook| StepsLeft::of(&workbook))
+                .is_some_and(|left| if redo { !left.redo } else { !left.undo })
     }
 
     // A copy that lacks some of the file's content keeps it listed, so a restored session
@@ -657,14 +709,21 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some((sheets, last_change)) = self
-            .workbook()
-            .map(|workbook| (workbook.sheets(), workbook.last_sheet_change()))
-        else {
+        let Some((sheets, last_change, steps_left, zooms)) = self.workbook().map(|workbook| {
+            (
+                workbook.sheets(),
+                workbook.last_sheet_change(),
+                StepsLeft::of(&workbook),
+                self.zooms.reread(&workbook),
+            )
+        }) else {
             self.sheets_stale = true;
             return;
         };
+        self.steps_left = steps_left;
         self.sheets_stale = false;
+        self.zooms = zooms;
+        self.settle_zooms();
         let last = u32::try_from(sheets.len().saturating_sub(1)).unwrap_or(0);
         let before = self.sheet;
         self.sheet = sheet_tabs::settled_active(
@@ -696,6 +755,37 @@ impl Document {
     pub fn select_in_engine(&self) {
         if let Some(mut workbook) = self.workbook_mut() {
             workbook.select_sheet(self.sheet);
+        }
+    }
+
+    // The zoom of the sheet on screen.
+    pub fn zoom(&self) -> SheetZoom {
+        self.zooms.of(self.sheet)
+    }
+
+    pub fn zooms(&self) -> &SheetZooms {
+        &self.zooms
+    }
+
+    // A zoom alone does not mark the document as modified, so closing never asks because of it;
+    // the next save for any other reason writes it. Setting `dirty` here would change that.
+    pub fn set_zoom(&mut self, zoom: SheetZoom) {
+        self.zooms.set(self.sheet, zoom);
+        self.recovery_misses_zoom = true;
+        self.settle_zooms();
+    }
+
+    // For a job that writes the workbook, which may start while another one is reading it.
+    pub fn waiting_zooms(&self) -> WaitingZooms {
+        self.zooms.waiting().clone()
+    }
+
+    fn settle_zooms(&self) {
+        let waiting = self.zooms.waiting();
+        if !waiting.is_empty()
+            && let Some(mut workbook) = self.workbook_mut()
+        {
+            waiting.give_to(&mut workbook);
         }
     }
 
@@ -1153,7 +1243,7 @@ pub fn run_batch_serving(
     if let Some(request) = &stale
         && request.slot.last_batch_was_slow()
     {
-        request.publish_from(&read_shared(shared));
+        request.publish_from(&read_shared(shared), request.slot.copy_time());
     }
     let waited = Instant::now();
     let mut guard = shared.write().unwrap_or_else(PoisonError::into_inner);
@@ -1163,7 +1253,10 @@ pub fn run_batch_serving(
     let run = zenkai_engine::run_with_engine_stack(|| {
         let errors = edits
             .into_iter()
-            .filter_map(|edit| edit(workbook).err())
+            .filter_map(|edit| {
+                workbook.start_edit();
+                edit(workbook).err()
+            })
             .collect::<Vec<_>>();
         workbook.warm_used_areas();
         Ok(errors)
@@ -1464,6 +1557,28 @@ mod tests {
         drop(guard);
         assert!(run_batch_serving(&shared, edits, None).is_empty());
         assert!(document.workbook().is_some());
+    }
+
+    #[test]
+    fn an_edit_starts_with_the_steps_the_last_one_dropped_freed() {
+        use zenkai_engine::Engine;
+        let mut book = Workbook::new_empty().unwrap();
+        crate::whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, book, None, Vec::new());
+        document.queue(Box::new(|book| {
+            book.set_input(SheetId(0), CellPos::default(), "past the limit")
+        }));
+        document.queue(Box::new(move |book| {
+            book.take_back_past(depth)?;
+            assert!(
+                book.dropped_undo_steps() > 0,
+                "nothing is left to give back"
+            );
+            Ok(())
+        }));
+        let (shared, edits) = document.take_batch().unwrap();
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
     }
 
     #[test]
