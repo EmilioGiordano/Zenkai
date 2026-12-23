@@ -149,6 +149,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
 - The theme button is now in the title bar and opens a theme picker under it: a swatch of every theme, dark and light headings, a search, and a footer that says what Enter and Esc do. The whole window takes the theme of the highlighted row at once, with the pointer or the arrow keys, and Esc puts yours back. "Follow the system" is the first row, so picking a theme can be undone. "Select theme" in the palette is also found by "dark mode", and the command that steps through the themes is called "Next theme".
   ([#643](https://github.com/EmilioGiordano/Zenkai/issues/643))
+- The file search (Ctrl+E) fits narrow and short windows instead of being cut off, as the command palette does.
+  ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
+- In the command palette, a name too long for its row ends in an ellipsis before its shortcut instead of pushing it out of sight.
+  ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
 
 ## [0.1.4]
 

@@ -206,7 +206,11 @@ fn group(label: &'static str, entries: impl IntoIterator<Item = Entry>) -> Group
     }
 }
 
-pub fn groups(recent: &[std::path::PathBuf], toggles: Toggles) -> Vec<CommandGroup> {
+pub fn groups(
+    recent: &[std::path::PathBuf],
+    toggles: Toggles,
+    mut cut: impl FnMut(&str, &dyn Action) -> Option<SharedString>,
+) -> Vec<CommandGroup> {
     let open_recent: [Box<dyn Action>; crate::recent::MAX_RECENT] = [
         Box::new(OpenRecent1),
         Box::new(OpenRecent2),
@@ -215,28 +219,35 @@ pub fn groups(recent: &[std::path::PathBuf], toggles: Toggles) -> Vec<CommandGro
         Box::new(OpenRecent5),
     ];
     let recent_items = recent.iter().zip(open_recent).map(|(path, action)| {
-        CommandItem::new()
-            .label(t!("palette.open_recent", name = crate::recent::label(path)))
-            .action(action)
+        let name = t!("palette.open_recent", name = crate::recent::label(path));
+        let shortened = cut(&name, action.as_ref());
+        named(name, shortened).action(action)
     });
-    std::iter::once(
-        CommandGroup::new()
-            .label(t!("palette.group.recent"))
-            .items(recent_items),
-    )
-    .chain(table().into_iter().map(|group| {
-        CommandGroup::new().label(group.label).items(
-            group
-                .entries
-                .into_iter()
-                .map(|entry| command_item(entry, toggles)),
-        )
-    }))
-    .collect()
+    let recent_group = CommandGroup::new()
+        .label(t!("palette.group.recent"))
+        .items(recent_items);
+    let mut groups = vec![recent_group];
+    for group in table() {
+        let items = group.entries.into_iter().map(|entry| {
+            let shortened = cut(entry.label, entry.action.as_ref());
+            command_item(entry, shortened, toggles)
+        });
+        groups.push(CommandGroup::new().label(group.label).items(items));
+    }
+    groups
 }
 
-fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
-    let command = CommandItem::new().label(entry.label);
+// The whole name is still searched when only its start is shown.
+fn named(name: impl Into<SharedString>, shortened: Option<SharedString>) -> CommandItem {
+    let name = name.into();
+    match shortened {
+        Some(shortened) => CommandItem::new().label(shortened).keywords([name]),
+        None => CommandItem::new().label(name),
+    }
+}
+
+fn command_item(entry: Entry, shortened: Option<SharedString>, toggles: Toggles) -> CommandItem {
+    let command = named(entry.label, shortened);
     let command = match entry.keywords {
         Some(keywords) => command.keywords(keywords.split(',').map(str::trim)),
         None => command,
