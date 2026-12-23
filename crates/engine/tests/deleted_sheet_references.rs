@@ -7,10 +7,10 @@ use std::io::Read;
 use std::path::Path;
 
 use rust_xlsxwriter::{
-    ConditionalFormatFormula, DataValidation, Format, Formula, Workbook as Source,
+    Chart, ChartType, ConditionalFormatFormula, DataValidation, Format, Formula, Workbook as Source,
 };
 use zenkai_engine::{
-    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, DefinedName, RowIdx, SheetId};
 
@@ -412,6 +412,40 @@ fn a_save_once_the_history_dropped_the_deletion_names_no_old_sheet() {
     let xml = part(&path, "xl/worksheets/sheet1.xml");
     assert!(!xml.contains("Sales!"), "{xml}");
     assert!(xml.contains("<formula1>#REF!</formula1>"), "{xml}");
+}
+
+// A chart is copied without being read, so one that shows the deleted sheet would show the new
+// one with its name.
+#[test]
+fn a_chart_of_a_replaced_sheet_is_left_out_also_once_the_history_dropped_the_deletion() {
+    for dropped_steps in [0, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut source = Source::new();
+        let reader = source.add_worksheet().set_name("Reader").unwrap();
+        let mut chart = Chart::new(ChartType::Column);
+        chart.add_series().set_values("=Sales!$A$1:$A$2");
+        reader.insert_chart(0, 3, &chart).unwrap();
+        source.add_worksheet().set_name("Sales").unwrap();
+        let mut book = opened(source, &path);
+        assert!(part(&path, "xl/charts/chart1.xml").contains("Sales!"));
+        book.delete_sheet(SheetId(1)).unwrap();
+        let added = book.add_sheet().unwrap();
+        book.rename_sheet(added, "Sales").unwrap();
+        if dropped_steps > 0 {
+            book.limit_undo_history(1);
+        }
+        assert_eq!(book.dropped_undo_steps(), dropped_steps);
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        assert!(
+            snapshot.dropped().contains(&Unsupported::Charts),
+            "{dropped_steps}: {:?}",
+            snapshot.dropped()
+        );
+        save_xlsx(snapshot).unwrap();
+        let archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        assert!(!archive.file_names().any(|name| name.contains("chart")));
+    }
 }
 
 #[test]
