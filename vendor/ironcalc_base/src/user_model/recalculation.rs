@@ -1,4 +1,5 @@
 use crate::{
+    cell_areas::{CellArea, MAX_AREAS, MIN_AREA_CELLS},
     expressions::types::Area,
     line_edit::LineEdit,
     types::Cell,
@@ -15,9 +16,21 @@ const MAX_PENDING_CELLS: usize = 2_000_000;
 #[derive(Clone, Default)]
 pub(crate) struct Edits {
     pub(crate) cells: Vec<(u32, i32, i32)>,
+    // Filled with one formula, or emptied of it. At most `MAX_AREAS`.
+    pub(crate) areas: Vec<CellArea>,
     // Hiding or showing a row changes no cell, only what SUBTOTAL gives over its sheet, so
     // the sheet is kept instead of every cell of the row.
     pub(crate) sheets_with_rows_shown_or_hidden: Vec<u32>,
+}
+
+impl Edits {
+    pub(crate) fn has_no_cell(&self) -> bool {
+        self.cells.is_empty() && self.areas.is_empty()
+    }
+
+    fn count(&self) -> usize {
+        self.cells.len() + self.areas.iter().map(CellArea::count).sum::<usize>()
+    }
 }
 
 #[derive(Clone)]
@@ -38,7 +51,7 @@ impl PendingRecalculation {
         matches!(
             self,
             PendingRecalculation::Cells(edits)
-                if edits.cells.is_empty() && edits.sheets_with_rows_shown_or_hidden.is_empty()
+                if edits.has_no_cell() && edits.sheets_with_rows_shown_or_hidden.is_empty()
         )
     }
 
@@ -46,7 +59,7 @@ impl PendingRecalculation {
     pub(crate) fn changes_no_cell(&self) -> bool {
         match self {
             PendingRecalculation::Cells(edits) | PendingRecalculation::CellsAndRules(edits) => {
-                edits.cells.is_empty() && edits.sheets_with_rows_shown_or_hidden.is_empty()
+                edits.has_no_cell() && edits.sheets_with_rows_shown_or_hidden.is_empty()
             }
             PendingRecalculation::Workbook => false,
         }
@@ -61,10 +74,6 @@ impl PendingRecalculation {
         }
     }
 
-    fn cells_mut(&mut self) -> Option<&mut Vec<(u32, i32, i32)>> {
-        self.edits_mut().map(|edits| &mut edits.cells)
-    }
-
     fn add_rules(&mut self) {
         if let PendingRecalculation::Cells(edits) = self {
             *self = PendingRecalculation::CellsAndRules(std::mem::take(edits));
@@ -72,15 +81,34 @@ impl PendingRecalculation {
     }
 
     pub(crate) fn add_cells(&mut self, edited: impl IntoIterator<Item = (u32, i32, i32)>) {
-        let Some(cells) = self.cells_mut() else {
+        let Some(edits) = self.edits_mut() else {
             return;
         };
+        let mut room = MAX_PENDING_CELLS.saturating_sub(edits.count());
         for cell in edited {
-            if cells.len() >= MAX_PENDING_CELLS {
+            if room == 0 {
                 *self = PendingRecalculation::Workbook;
                 return;
             }
-            cells.push(cell);
+            room -= 1;
+            edits.cells.push(cell);
+        }
+    }
+
+    // The cells of a fill, before or after it.
+    fn add_filled(&mut self, area: &Area) {
+        let Some(edits) = self.edits_mut() else {
+            return;
+        };
+        match CellArea::of(area) {
+            Some(filled)
+                if filled.count() >= MIN_AREA_CELLS
+                    && edits.areas.len() < MAX_AREAS
+                    && filled.count() <= MAX_PENDING_CELLS.saturating_sub(edits.count()) =>
+            {
+                edits.areas.push(filled);
+            }
+            _ => self.add_area(area),
         }
     }
 
@@ -116,8 +144,12 @@ impl PendingRecalculation {
             *self = PendingRecalculation::Workbook;
             return;
         };
-        if let Some(cells) = self.cells_mut() {
-            cells.retain_mut(|(sheet, row, column)| {
+        if let Some(edits) = self.edits_mut() {
+            // Part of an area can be gone, or no longer beside the rest.
+            for area in std::mem::take(&mut edits.areas) {
+                edits.cells.extend(area.cells());
+            }
+            edits.cells.retain_mut(|(sheet, row, column)| {
                 if *sheet != edit.sheet {
                     return true;
                 }
@@ -161,7 +193,7 @@ impl PendingRecalculation {
                     width,
                     height,
                     ..
-                } => self.add_area(&Area {
+                } => self.add_filled(&Area {
                     sheet: *sheet,
                     row: *row,
                     column: *column,

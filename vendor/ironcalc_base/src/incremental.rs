@@ -1,7 +1,6 @@
-use std::collections::HashSet;
-
 use crate::{
     cell::CellValue,
+    cell_areas::{CellArea, CellSet},
     cell_hash::CellHashMap,
     criteria_ranges::CriteriaRanges,
     dependency_index::{CellKey, DependencyIndex},
@@ -9,6 +8,7 @@ use crate::{
     line_edit::LineEdit,
     model::{CellState, Model},
     types::Cell,
+    user_model::recalculation::Edits,
 };
 
 /// How the last recalculation of a [`Model`] was done.
@@ -34,6 +34,20 @@ impl Spill {
             && (anchor_row..anchor_row.saturating_add(height)).contains(&row)
             && (anchor_column..anchor_column.saturating_add(width)).contains(&column)
     }
+
+    fn meets(&self, area: &CellArea) -> bool {
+        let (sheet, row, column) = self.anchor;
+        let (width, height) = self.size;
+        let spilled = CellArea {
+            sheet,
+            first: (row, column),
+            last: (
+                row.saturating_add(height - 1),
+                column.saturating_add(width - 1),
+            ),
+        };
+        spilled.common(area).is_some()
+    }
 }
 
 // The most cells kept as reached again while being evaluated. A cell takes about 12 bytes
@@ -53,7 +67,7 @@ pub(crate) const MAX_TAINTED_CELLS: usize = 250_000;
 enum Taint {
     Unknown,
     TooMany,
-    Cells(HashSet<CellKey>),
+    Cells(CellSet),
 }
 
 pub(crate) struct Dependencies {
@@ -94,7 +108,7 @@ impl Model<'_> {
     // cycle was found at, and if it cannot read one through a reference found at run time.
     fn edits_reach_cycles(
         dependencies: &mut Dependencies,
-        edited: &[CellKey],
+        edited: &Edits,
         dirty: &[CellKey],
         max_tainted: usize,
     ) -> bool {
@@ -117,9 +131,11 @@ impl Model<'_> {
             return true;
         };
         edited
+            .cells
             .iter()
             .chain(dirty)
-            .any(|cell| tainted.contains(cell))
+            .any(|cell| tainted.contains(*cell))
+            || edited.areas.iter().any(|area| tainted.has_any_in(area))
     }
 
     /// Whether the values of the workbook are the last evaluation's and an edit that shifts
@@ -138,29 +154,20 @@ impl Model<'_> {
         }
     }
 
-    // Only valid when nothing but the content of the `edited` cells, and which rows of
-    // `sheets_with_rows_shown_or_hidden` are hidden, changed since the last evaluation;
-    // `UserModel` tracks that.
-    pub(crate) fn evaluate_incremental(
-        &mut self,
-        edited: &[CellKey],
-        sheets_with_rows_shown_or_hidden: &[u32],
-    ) {
-        if let Some(changed) = self.evaluate_changed(edited, sheets_with_rows_shown_or_hidden) {
-            self.reevaluate_conditional_formatting(&changed, sheets_with_rows_shown_or_hidden);
+    // Only valid when nothing but the content of the `edited` cells, and which rows of its
+    // sheets are hidden, changed since the last evaluation; `UserModel` tracks that.
+    pub(crate) fn evaluate_incremental(&mut self, edited: &Edits) {
+        if let Some(changed) = self.evaluate_changed(edited) {
+            self.reevaluate_conditional_formatting(
+                &changed,
+                &edited.sheets_with_rows_shown_or_hidden,
+            );
         }
     }
 
     // As `evaluate_incremental`, when the conditional formatting rules changed too.
-    pub(crate) fn evaluate_incremental_with_every_rule(
-        &mut self,
-        edited: &[CellKey],
-        sheets_with_rows_shown_or_hidden: &[u32],
-    ) {
-        if self
-            .evaluate_changed(edited, sheets_with_rows_shown_or_hidden)
-            .is_some()
-        {
+    pub(crate) fn evaluate_incremental_with_every_rule(&mut self, edited: &Edits) {
+        if self.evaluate_changed(edited).is_some() {
             self.evaluate_conditional_formatting();
         }
     }
@@ -169,11 +176,7 @@ impl Model<'_> {
     // rules to the caller. Falls back to `evaluate_indexed`, which applies every rule, and
     // returns None when there is no index, or an array, a spill or a circular reference is
     // involved.
-    fn evaluate_changed(
-        &mut self,
-        edited: &[CellKey],
-        sheets_with_rows_shown_or_hidden: &[u32],
-    ) -> Option<HashSet<CellKey>> {
+    fn evaluate_changed(&mut self, edited: &Edits) -> Option<CellSet> {
         self.evaluation_milliseconds = crate::model::get_milliseconds_since_epoch();
         let Some(mut dependencies) = self.dependencies.take() else {
             self.evaluate_indexed();
@@ -183,7 +186,7 @@ impl Model<'_> {
             self.evaluate_indexed();
             return None;
         }
-        for &cell in edited {
+        for &cell in &edited.cells {
             dependencies.index.forget_flags(cell);
             if let Some(node) = self.formula_node(cell) {
                 dependencies.index.add(cell, node);
@@ -192,39 +195,63 @@ impl Model<'_> {
                 }
             }
         }
+        for area in &edited.areas {
+            dependencies.index.forget_area(area);
+            if matches!(dependencies.tainted, Taint::Cells(_)) {
+                dependencies.tainted = Taint::Unknown;
+            }
+            let shared = self.formula_shared_over(area);
+            if shared.is_some_and(|node| dependencies.index.add_run(*area, node)) {
+                continue;
+            }
+            for cell in self.formulas_in(area) {
+                if let Some(node) = self.formula_node(cell) {
+                    dependencies.index.add(cell, node);
+                }
+            }
+        }
         dependencies.index.sort();
 
         // After the formulas edited were indexed again, so those calling SUBTOTAL now are in.
-        let Some(affected) = dependencies
-            .index
-            .affected_by(edited, sheets_with_rows_shown_or_hidden)
-        else {
+        let Some(affected) = dependencies.index.affected_by(
+            &edited.cells,
+            &edited.areas,
+            &edited.sheets_with_rows_shown_or_hidden,
+        ) else {
             self.evaluate_indexed();
             return None;
         };
         let mut dirty: Vec<CellKey> = affected
-            .into_iter()
+            .single_cells()
+            .iter()
+            .copied()
             .filter(|cell| self.formula_node(*cell).is_some())
             .collect();
+        for area in affected.areas() {
+            dirty.extend(self.formulas_in(area));
+        }
         // The order of a full evaluation, so recursion stays as shallow as there.
         dirty.sort_unstable();
-        if dirty.iter().any(|cell| self.is_array_formula(*cell))
+        if self.computes_array_in(&affected)
             || Self::edits_reach_cycles(&mut dependencies, edited, &dirty, MAX_TAINTED_CELLS)
         {
             self.evaluate_indexed();
             return None;
         }
 
-        for cell in &dirty {
-            self.cells.insert(*cell, CellState::Pending);
-            self.support.remove(&reference(*cell));
+        self.cells.reserve(dirty.len());
+        self.cells
+            .extend(dirty.iter().map(|cell| (*cell, CellState::Pending)));
+        if !self.support.is_empty() {
+            for cell in &dirty {
+                self.support.remove(&reference(*cell));
+            }
         }
         self.clear_variable_stack();
         self.clear_lambdas();
         let circular_hits = self.circular_hits;
-        let changed: HashSet<CellKey> = edited.iter().chain(&dirty).copied().collect();
         self.criteria_ranges.start_incremental(
-            &changed,
+            &affected,
             self.locale,
             self.workbook.settings.date_system,
         );
@@ -235,16 +262,14 @@ impl Model<'_> {
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
         // A formula that now spills writes into cells nothing was watching.
-        if self.circular_hits != circular_hits
-            || dirty.iter().any(|cell| self.is_array_formula(*cell))
-        {
+        if self.circular_hits != circular_hits || self.computes_array_in(&affected) {
             self.evaluate_indexed();
             return None;
         }
         self.cells = CellHashMap::default();
         self.dependencies = Some(dependencies);
         self.last_recalculation = Recalculation::Incremental;
-        Some(changed)
+        Some(affected)
     }
 
     // What an index built now would hold and the one kept lacks: a formula missing there would
@@ -325,6 +350,64 @@ impl Model<'_> {
             .map(|(node, _)| node)
     }
 
+    fn is_formula(&self, sheet: u32, cell: &Cell) -> bool {
+        !cell.is_cached_value()
+            && cell.get_formula().is_some_and(|formula| {
+                let formulas = self.parsed_formulas.get(sheet as usize);
+                formulas.is_some_and(|formulas| (formula as usize) < formulas.len())
+            })
+    }
+
+    fn formulas_in(&self, area: &CellArea) -> impl Iterator<Item = CellKey> + '_ {
+        let sheet = area.sheet;
+        self.cells_between(area)
+            .filter(move |(_, _, cell)| self.is_formula(sheet, cell))
+            .map(move |(row, column, _)| (sheet, row, column))
+    }
+
+    fn cells_between(&self, area: &CellArea) -> impl Iterator<Item = (i32, i32, &Cell)> + '_ {
+        let (first, last) = (area.first, area.last);
+        self.workbook
+            .worksheets
+            .get(area.sheet as usize)
+            .into_iter()
+            .flat_map(move |worksheet| worksheet.sheet_data.iter_between(first, last))
+    }
+
+    fn computes_array_in(&self, cells: &CellSet) -> bool {
+        cells
+            .single_cells()
+            .iter()
+            .any(|cell| self.formula_node(*cell).is_some() && self.is_array_formula(*cell))
+            || cells.areas().iter().any(|area| {
+                self.cells_between(area).any(|(_, _, cell)| {
+                    matches!(cell, Cell::ArrayFormula(_)) && !cell.is_cached_value()
+                })
+            })
+    }
+
+    // The formula when every cell of `area` holds the same one, and none is an array.
+    fn formula_shared_over(&self, area: &CellArea) -> Option<&Node> {
+        let mut shared = None;
+        let mut count = 0;
+        for (_, _, cell) in self.cells_between(area) {
+            let Cell::CellFormula { f, .. } = cell else {
+                return None;
+            };
+            if cell.is_cached_value() || *shared.get_or_insert(*f) != *f {
+                return None;
+            }
+            count += 1;
+        }
+        if count != area.count() {
+            return None;
+        }
+        let formulas = self.parsed_formulas.get(area.sheet as usize)?;
+        formulas
+            .get(usize::try_from(shared?).ok()?)
+            .map(|(node, _)| node)
+    }
+
     // Includes a dynamic formula whose result fits in its own cell: a full evaluation
     // visits dynamic formulas first, so cells reading one that just became blocked get
     // `#SPILL!` there and its first value here.
@@ -351,7 +434,7 @@ impl Model<'_> {
     }
 
     // Whether the edits may grow, shrink, block or unblock a spill.
-    fn edits_touch_spills(&self, spills: &[Spill], edited: &[CellKey]) -> bool {
+    fn edits_touch_spills(&self, spills: &[Spill], edited: &Edits) -> bool {
         let blocked = |anchor: CellKey| {
             matches!(
                 self.get_cell_value_by_index(anchor.0, anchor.1, anchor.2),
@@ -361,8 +444,13 @@ impl Model<'_> {
         spills.iter().any(|spill| {
             blocked(spill.anchor)
                 || self.spill_size(spill.anchor) != Some(spill.size)
-                || edited.iter().any(|cell| spill.covers(*cell))
-        }) || edited.iter().any(|cell| self.is_array_formula(*cell))
+                || edited.cells.iter().any(|cell| spill.covers(*cell))
+                || edited.areas.iter().any(|area| spill.meets(area))
+        }) || edited.cells.iter().any(|cell| self.is_array_formula(*cell))
+            || edited.areas.iter().any(|area| {
+                self.cells_between(area)
+                    .any(|(_, _, cell)| matches!(cell, Cell::ArrayFormula(_) | Cell::SpillCell(_)))
+            })
     }
 }
 
@@ -370,7 +458,7 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{CellValue, Model, Recalculation, Taint};
+    use super::{CellValue, Edits, Model, Recalculation, Taint};
     use crate::UserModel;
 
     #[test]
@@ -383,7 +471,10 @@ mod tests {
         let model = user_model.get_model();
         let mut dependencies = model.build_dependencies();
         assert!(!dependencies.circular.is_empty());
-        let away_from_the_cycle = [(0, 1, 1)];
+        let away_from_the_cycle = Edits {
+            cells: vec![(0, 1, 1)],
+            ..Edits::default()
+        };
 
         // The cycle and D1 are 3 cells or more, so a cap of 1 overflows.
         assert!(Model::edits_reach_cycles(
@@ -444,7 +535,7 @@ mod tests {
             Ok(CellValue::Number(34.0))
         );
         match &model.dependencies.as_ref().unwrap().tainted {
-            Taint::Cells(cells) => assert!(cells.contains(&marker)),
+            Taint::Cells(cells) => assert!(cells.contains(marker)),
             _ => panic!("what the cycle reaches was forgotten"),
         }
     }

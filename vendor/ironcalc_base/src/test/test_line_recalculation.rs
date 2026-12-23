@@ -6,7 +6,9 @@
 
 use std::io::Write;
 
+use crate::cell_areas::MIN_AREA_CELLS;
 use crate::cf_types::{CfRuleInput, ValueOperator};
+use crate::expressions::types::Area;
 use crate::expressions::utils::number_to_column;
 use crate::functions::Function;
 use crate::language::get_default_language;
@@ -118,7 +120,7 @@ impl Random {
                     model.set_user_input(0, 1, column, &formula).unwrap();
                     model
                         .auto_fill_rows(
-                            &crate::expressions::types::Area {
+                            &Area {
                                 sheet: 0,
                                 row: 1,
                                 column,
@@ -173,6 +175,26 @@ impl Random {
         model.set_user_inputs(0, inputs).map(|_| ())
     }
 
+    // A formula filled over enough cells to be kept once for all of them.
+    fn fill(&mut self, model: &mut UserModel) -> Result<(), String> {
+        let formula = self.formula("", READ_COLUMNS + self.up_to(3));
+        let (row, column) = (self.up_to(4), READ_COLUMNS + self.up_to(3));
+        let (height, width) = (MIN_AREA_CELLS as i32 + self.up_to(6), self.up_to(2));
+        let (source, first) = match self.up_to(4) {
+            1 => ((row + height, column), row),
+            _ => ((row, column), row + 1),
+        };
+        model.set_user_input(0, source.0, source.1, &formula)?;
+        let target = Area {
+            sheet: 0,
+            row: first,
+            column,
+            width,
+            height,
+        };
+        model.fill_formula(source, &target).map(|_| ())
+    }
+
     fn edit_lines(&mut self, model: &mut UserModel) -> Result<(), String> {
         let sheet = if self.chance(85) { 0 } else { 1 };
         let (at, count) = (self.up_to(ROWS), self.up_to(3));
@@ -185,8 +207,9 @@ impl Random {
     }
 
     fn step(&mut self, model: &mut UserModel) -> Result<(), String> {
-        match self.up_to(12) {
+        match self.up_to(15) {
             1..=5 => self.edit_lines(model),
+            13.. => self.fill(model),
             12 => self.enter_batch(model),
             6 => {
                 let content = self.content();
