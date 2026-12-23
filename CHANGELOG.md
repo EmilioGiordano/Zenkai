@@ -42,7 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
-- Filling a formula down or right with Ctrl+D, Ctrl+R or the fill handle is faster on large sheets and uses less memory: each cell is written once, and undo keeps nothing for cells that were empty.
+- Filling a formula down or right with Ctrl+D, Ctrl+R or the fill handle is faster on large sheets and uses less memory: each cell is written once, and undo keeps nothing for cells that were empty. Entering a formula in a whole selection with Ctrl+Enter and pasting one copied formula over a range take the same path.
   ([#744](https://github.com/EmilioGiordano/Zenkai/issues/744))
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.
   ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
