@@ -60,6 +60,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
 - A paste that repeats a block, skips blanks or comes from cells with hidden rows between them changes nothing when part of it is refused, for example over part of an array formula or over rows a filter hides. Before, what came first stayed pasted.
   ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
+- Undoing the paste of a formula that spills, such as `=SEQUENCE(1,3)`, over several cells at once no longer leaves numbers behind in cells that were empty.
+  ([#750](https://github.com/EmilioGiordano/Zenkai/issues/750))
 
 ### Window and appearance
 
