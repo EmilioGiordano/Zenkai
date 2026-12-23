@@ -7,6 +7,7 @@ use zenkai_types::{CellPos, SheetId};
 
 use super::{FullPlan, Plan, SaveTarget, verify, write_temp};
 use crate::error::EngineError;
+use crate::save_patch::Refused;
 use crate::workbook::{Engine, Workbook};
 
 const SHEET: &str = "xl/worksheets/sheet1.xml";
@@ -34,7 +35,7 @@ fn written_then_verified(
     let dir = tempfile::tempdir().unwrap();
     let temp = dir.path().join("book.xlsx");
     let file = BufWriter::new(File::create(&temp).unwrap());
-    let written = write_temp(Plan::Full(plan), file, &temp, &mut None)?;
+    let written = write_temp(Plan::Full(plan), file, &temp, &mut Refused::default())?;
     let mut bytes = fs::read(&temp).unwrap();
     corrupt(&mut bytes);
     fs::write(&temp, &bytes).unwrap();

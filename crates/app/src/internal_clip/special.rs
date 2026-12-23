@@ -319,8 +319,7 @@ impl InternalClip {
         if found != approved {
             return Ok(Written::Changed(found));
         }
-        let mut wrote_any = false;
-        let written = workbook.as_one_undo_step(|workbook| {
+        workbook.as_one_undo_step_or_nothing(|workbook| {
             let (mut text_left, mut wrote) = (0, false);
             for (index, target) in targets.iter().enumerate() {
                 let own = losses(workbook, &[*target])?;
@@ -337,19 +336,11 @@ impl InternalClip {
                 {
                     text_left += left;
                     wrote |= written;
-                    wrote_any |= written;
                 }
                 after_run(index + 1);
             }
             Ok(Written::Done { text_left, wrote })
-        });
-        match written {
-            Err(EngineError::Cancelled) if wrote_any => {
-                workbook.undo()?;
-                Err(EngineError::Cancelled)
-            }
-            other => other,
-        }
+        })
     }
 
     fn write_area(
@@ -387,7 +378,7 @@ impl InternalClip {
             Ok(pasted)
         };
         let pasted = if formats {
-            workbook.as_one_undo_step(write)?
+            workbook.as_one_undo_step_or_nothing(write)?
         } else {
             write(workbook)?
         };
@@ -400,8 +391,6 @@ impl InternalClip {
         })
     }
 
-    // Callers check `special_target` first: the engine writes nothing for a block it
-    // refuses, but a paste of several blocks would stop half way.
     pub fn paste_special(
         &self,
         workbook: &mut Workbook,
@@ -457,7 +446,7 @@ impl InternalClip {
         };
         match self.blocks.as_slice() {
             [only] => paste_block(workbook, only, target.start, target),
-            blocks => workbook.as_one_undo_step(|workbook| {
+            blocks => workbook.as_one_undo_step_or_nothing(|workbook| {
                 tile_origins(target, self.pasted_size(orientation))
                     .into_iter()
                     .try_for_each(|at| {

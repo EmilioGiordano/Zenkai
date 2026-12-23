@@ -29,3 +29,22 @@ fn test_fn_average_minimal() {
     assert_eq!(model._get_text("A1"), *"2");
     assert_eq!(model._get_text("A2"), *"1.4");
 }
+
+#[test]
+fn test_fn_average_reads_text_as_a_formula_does() {
+    let mut model = new_empty_model();
+    for (row, (arguments, average)) in (1..).zip([
+        ("\"inf\"", "#VALUE!"),
+        ("\"nan\"", "#VALUE!"),
+        ("\"5%\"", "0.05"),
+        ("\"$5\",7", "6"),
+    ]) {
+        for (column, function) in [("A", "AVERAGE"), ("B", "AVERAGEA")] {
+            let cell = format!("{column}{row}");
+            let formula = format!("={function}({arguments})");
+            model._set(&cell, &formula);
+            model.evaluate();
+            assert_eq!(model._get_text(&cell), average, "{formula}");
+        }
+    }
+}

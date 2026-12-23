@@ -346,6 +346,15 @@ impl Model<'_> {
         height: i32,
         width: i32,
     ) -> AreaValues {
+        // The size may be that of another argument: SUMIF(A1:A5,">0",C1:C2) reads C1:C5.
+        self.spill_reads.record(
+            CellReferenceIndex { sheet, row, column },
+            CellReferenceIndex {
+                sheet,
+                row: row + height - 1,
+                column: column + width - 1,
+            },
+        );
         let area = (sheet, row, column, height, width);
         let kept = self.kept_values(area);
         AreaValues { area, kept }
@@ -438,7 +447,7 @@ impl Model<'_> {
             _ if cell.is_cached_value() => true,
             Cell::SpillCell { .. } | Cell::ArrayFormula { .. } => false,
             Cell::CellFormula { .. } => matches!(
-                self.cells.get(&(sheet, row, column)),
+                self.cell_state((sheet, row, column), cell),
                 Some(CellState::Evaluated)
             ),
             _ => true,

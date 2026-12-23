@@ -1,3 +1,4 @@
+use ironcalc::base::formatter::dates::split_serial;
 use zenkai_types::{CellPos, Range};
 
 use crate::date_system::DateSystem;
@@ -74,20 +75,20 @@ impl Progression {
     pub(crate) fn at(&self, index: u32) -> Option<f64> {
         let whole_steps = || (self.step.trunc() as i64).saturating_mul(i64::from(index));
         let value = match self.kind {
-            SeriesType::Linear | SeriesType::Date(DateUnit::Day) | SeriesType::AutoFill => {
-                self.seed + self.step * f64::from(index)
-            }
+            SeriesType::Linear | SeriesType::AutoFill => self.seed + self.step * f64::from(index),
             SeriesType::Growth => {
                 self.seed * self.step.powi(i32::try_from(index).unwrap_or(i32::MAX))
             }
+            SeriesType::Date(_) if index == 0 => self.seed,
+            SeriesType::Date(DateUnit::Day) => date_start(self.seed) + self.step * f64::from(index),
             SeriesType::Date(DateUnit::Weekday) => {
-                add_weekdays(self.seed, whole_steps(), self.date_system)
+                add_weekdays(date_start(self.seed), whole_steps(), self.date_system)
             }
             SeriesType::Date(DateUnit::Month) => {
-                add_months(self.seed, whole_steps(), self.date_system)?
+                add_months(date_start(self.seed), whole_steps(), self.date_system)?
             }
             SeriesType::Date(DateUnit::Year) => add_months(
-                self.seed,
+                date_start(self.seed),
                 whole_steps().saturating_mul(12),
                 self.date_system,
             )?,
@@ -118,6 +119,13 @@ pub(crate) fn within(value: f64, seed: f64, stop: f64) -> bool {
     } else {
         (stop..=seed).contains(&value)
     }
+}
+
+// Excel counts a date series from the day the seed shows, which is the next one for a time that
+// rounds up to midnight. Any other seed keeps its time of day.
+fn date_start(seed: f64) -> f64 {
+    let day = split_serial(seed, 1).0 as f64;
+    if seed >= 0.0 && day > seed { day } else { seed }
 }
 
 // Excel names a weekday by the serial alone (0 is Sunday), fictitious 29 February 1900
@@ -293,6 +301,35 @@ mod tests {
     fn serial_60_is_the_fictitious_29_february_1900() {
         assert_eq!(serial_to_ymd(60, SYSTEM), Some((1900, 2, 29)));
         assert_eq!(ymd_to_serial(1900, 2, 29, SYSTEM), Some(60));
+    }
+
+    // Filled by Excel 2021; the seed keeps its value.
+    #[test]
+    fn a_seed_just_before_midnight_starts_from_the_next_day() {
+        let (friday, month_end) = (44_729.999_996, 44_620.999_996);
+        for (seed, unit, filled) in [
+            (friday, DateUnit::Weekday, [44_732.0, 44_733.0, 44_734.0]),
+            (month_end, DateUnit::Day, [44_622.0, 44_623.0, 44_624.0]),
+            (month_end, DateUnit::Month, [44_652.0, 44_682.0, 44_713.0]),
+            (month_end, DateUnit::Year, [44_986.0, 45_352.0, 45_717.0]),
+        ] {
+            let series = values(progression(seed, SeriesType::Date(unit), 1.0), 4);
+            assert_eq!(series[0], seed, "{unit:?}");
+            assert_eq!(series[1..], filled, "{unit:?}");
+        }
+    }
+
+    #[test]
+    fn a_seed_with_a_time_of_day_keeps_it() {
+        for (unit, second) in [
+            (DateUnit::Day, 44_621.5),
+            (DateUnit::Weekday, 44_621.5),
+            (DateUnit::Month, 44_648.5),
+            (DateUnit::Year, 44_985.5),
+        ] {
+            let series = values(progression(44_620.5, SeriesType::Date(unit), 1.0), 2);
+            assert_eq!(series, [44_620.5, second], "{unit:?}");
+        }
     }
 
     #[test]

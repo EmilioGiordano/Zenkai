@@ -43,6 +43,24 @@ pub const BUDGET_REFUSAL_PREFIX: &str = "this file needs about ";
 // Start of the importer's two array-formula cap refusals, so the engine maps them as refusals.
 pub const ARRAY_CAP_REFUSAL_PREFIX: &str = "too many array formula cells";
 
+// Together the array formulas of one sheet may reach this many cells beyond their own: each
+// costs a map entry while reading (about 40 bytes), so 4 million is roughly 160 MB. The cell of
+// the formula costs none, and a column of formulas that give one value has a million of them.
+pub const MAX_ARRAY_CELLS_PER_SHEET: u64 = 4_000_000;
+
+/// The cells the array formulas of a sheet reach beyond their own, as they are read.
+#[derive(Default)]
+pub struct ArrayCells(u64);
+
+impl ArrayCells {
+    /// Counts an array formula that covers `area` cells, its own among them. Returns whether the
+    /// sheet stays within [`MAX_ARRAY_CELLS_PER_SHEET`].
+    pub fn claim(&mut self, area: u64) -> bool {
+        self.0 = self.0.saturating_add(area.saturating_sub(1));
+        self.0 <= MAX_ARRAY_CELLS_PER_SHEET
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpenCost {
     pub cells: u64,
@@ -825,6 +843,22 @@ mod tests {
             result_text: 0,
         };
         assert!(importer_needed_bytes(cost) > needed_bytes(cost));
+    }
+
+    #[test]
+    fn array_formulas_are_counted_by_the_cells_they_reach() {
+        let mut cells = ArrayCells::default();
+        for _ in 0..5_000_000 {
+            assert!(cells.claim(1));
+        }
+        for _ in 0..4 {
+            assert!(cells.claim(1_000_000));
+        }
+        assert!(cells.claim(5));
+        assert!(cells.claim(1));
+        assert!(!cells.claim(2));
+        assert!(!cells.claim(1));
+        assert!(!cells.claim(u64::MAX));
     }
 
     #[test]

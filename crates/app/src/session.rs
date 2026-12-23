@@ -384,6 +384,7 @@ pub fn link_of(
                     at: modified,
                 },
                 hibernation: None,
+                zooms: Vec::new(),
             })
         }),
     }
