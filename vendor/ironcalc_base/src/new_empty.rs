@@ -636,12 +636,14 @@ impl<'a> Model<'a> {
         }
         self.workbook.defined_names = defined_names;
 
+        let rules = self.rename_sheet_in_rules(&old_name, new_name);
+
         self.set_sheet_name(sheet_index, new_name)?;
         self.reset_parsed_structures();
         Ok(SheetLosses {
             formulas,
             names,
-            rules: Vec::new(),
+            rules,
         })
     }
 

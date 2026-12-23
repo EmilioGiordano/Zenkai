@@ -196,9 +196,9 @@ fn names_sheet(reference: &Written, sheet: &str) -> bool {
     named.is_some_and(|named| named.to_uppercase() == sheet.to_uppercase())
 }
 
-/// The formula of a name that does not parse once a sheet is called `new`, `None` when it
-/// stays as it is.
-pub(crate) fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
+/// The formula of a rule or a validation, or of a name that does not parse, once a sheet is
+/// called `new`, `None` when it stays as it is.
+pub fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
     let mut renamed = String::new();
     let mut copied = 0;
     for reference in NameText::read(formula)?.references {
@@ -217,8 +217,9 @@ pub(crate) fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<
     Some(renamed)
 }
 
-/// The formula of a name or a rule once `sheet` is deleted, `None` when it does not name it.
-pub(crate) fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
+/// The formula of a name, a rule or a validation once `sheet` is deleted, `None` when it does
+/// not name it.
+pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
     let mut left = String::new();
     let mut copied = 0;
     for reference in NameText::read(formula)?.references {

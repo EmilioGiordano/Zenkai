@@ -15,10 +15,11 @@ use zenkai_types::{LineAxis, LineOp};
 
 use crate::carried_moves::{DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken};
 use crate::column_units;
+use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{ElementBudget, Elements, Place};
+use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place};
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
 
 const MAX_ROW: u32 = 1_048_576;
@@ -446,11 +447,12 @@ fn properties_with_tab_color(properties: &str, color: &Color) -> String {
 
 // A deleted sheet's settings, set aside because IronCalc gives its id to the next sheet
 // added. `from` is the model's undo depth before the delete, so undoing down to it brings
-// them back; each undo or redo exchanges `held` with what the id holds then.
+// them back; each undo or redo exchanges `held` with what the id holds then. A copy of a
+// sheet is undone and redone in the same way, and is no `deletion`.
 #[derive(Clone, Debug)]
 struct DeletedSheet {
     id: u32,
-    deletion: u64,
+    deletion: Option<u64>,
     from: usize,
     held: Option<SheetSettings>,
 }
@@ -464,6 +466,7 @@ pub struct Carried {
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
+    validations: ValidationHistory,
     taken: Moves,
     deleted_tables_done: Vec<DeletedSheetTables>,
     deleted_tables_undone: Vec<DeletedSheetTables>,
@@ -491,6 +494,7 @@ impl Carried {
             deleted: Vec::new(),
             undeleted: Vec::new(),
             deletions: 0,
+            validations: ValidationHistory::default(),
             taken: Moves::default(),
             deleted_tables_done: Vec::new(),
             deleted_tables_undone: Vec::new(),
@@ -578,6 +582,25 @@ impl Carried {
             ),
         };
         (!settings.is_empty()).then_some(settings)
+    }
+
+    // The kinds a save that writes every part writes for the sheet.
+    pub(crate) fn kinds_written_whole(&self, sheet_id: u32) -> BTreeSet<Unsupported> {
+        self.get(sheet_id)
+            .map(|settings| settings.elements.left_in(Remains::Nothing).kinds())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn validations_lost(&self, sheet_id: u32) -> bool {
+        self.get(sheet_id)
+            .is_some_and(|settings| settings.elements.validations_lost())
+    }
+
+    // Whether some sheet accounts for the validations its file held, kept or not.
+    pub(crate) fn knows_validations(&self) -> bool {
+        self.sheets.values().any(|settings| {
+            settings.elements.holds_validations() || settings.elements.validations_lost()
+        })
     }
 
     // The elements a move drops are reported by the save that writes the sheet without
@@ -867,6 +890,88 @@ impl Carried {
         self.taken.redo_emptied();
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
+        self.validations.redo_emptied();
+    }
+
+    fn element_bytes_left(&self) -> usize {
+        let held: usize = self.sheets.values().map(|held| held.elements.bytes()).sum();
+        MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held)
+    }
+
+    // The step after `model_depth` renamed or deleted a sheet, which the validations of the
+    // sheets that are left follow.
+    pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, model_depth: usize) {
+        let mut left = self.element_bytes_left();
+        let mut ids: Vec<u32> = self.sheets.keys().copied().collect();
+        ids.sort_unstable();
+        let mut sheets = Vec::new();
+        for id in ids {
+            let Some(settings) = self.sheets.get_mut(&id) else {
+                continue;
+            };
+            let before = settings.elements.bytes();
+            if let Some(validations) = settings.elements.sheet_changed(change, left) {
+                left = (left + before).saturating_sub(settings.elements.bytes());
+                sheets.push((id, Some(validations)));
+            }
+        }
+        self.validations.push(ChangedValidations {
+            from: model_depth,
+            sheets,
+        });
+    }
+
+    // After `deletes_replayed`, which gives a deleted sheet its settings back.
+    pub(crate) fn sheet_changes_replayed(
+        &mut self,
+        step: HistoryStep,
+        model_depth: usize,
+        replayed: bool,
+    ) {
+        while let Some(mut changed) = self.validations.pop(step, model_depth) {
+            if !replayed {
+                continue;
+            }
+            for (id, validations) in &mut changed.sheets {
+                match self.sheets.get_mut(id) {
+                    Some(settings) => {
+                        *validations = settings.elements.exchange_validations(validations.take());
+                    }
+                    None => {
+                        tracing::warn!(sheet_id = *id, "validations of a missing sheet changed");
+                    }
+                }
+            }
+            self.validations.push_inverse(step, changed);
+        }
+    }
+
+    // The step after `model_depth` added the sheet `id` as a copy of `source`, which `edit`
+    // renames to it. The elements a save writes only into the file they were read from stay
+    // with the source, and so do the ignored errors.
+    pub(crate) fn sheet_copied(
+        &mut self,
+        source: u32,
+        id: u32,
+        edit: SheetEdit<'_>,
+        model_depth: usize,
+    ) {
+        self.undeleted.clear();
+        let left = self.element_bytes_left();
+        let copy = self.sheets.get(&source).map(|settings| SheetSettings {
+            elements: settings.elements.copied(edit, left),
+            ..settings.clone()
+        });
+        let held = match copy {
+            Some(copy) => self.sheets.insert(id, copy),
+            None => self.sheets.remove(&id),
+        };
+        self.deleted.push(DeletedSheet {
+            id,
+            deletion: None,
+            from: model_depth,
+            held,
+        });
     }
 
     // The step after `model_depth` deleted the sheet `id`.
@@ -875,16 +980,25 @@ impl Carried {
         self.deletions += 1;
         self.deleted.push(DeletedSheet {
             id,
-            deletion: self.deletions,
+            deletion: Some(self.deletions),
             from: model_depth,
             held: self.sheets.remove(&id),
         });
     }
 
+    // Whether the sheet a file held when `deletion` was the last one is gone, also once a new
+    // sheet took its id.
+    pub(crate) fn deleted_since(&self, id: u32, deletion: u64) -> bool {
+        self.deleted
+            .iter()
+            .any(|sheet| sheet.id == id && sheet.deletion > Some(deletion))
+    }
+
     // Tells apart the workbooks before and after a sheet is deleted, also once another one
     // took its name, its place and its identity. Undoing the deletion gives the number back.
     pub(crate) fn deletion(&self) -> u64 {
-        self.deleted.last().map_or(0, |sheet| sheet.deletion)
+        let last = self.deleted.iter().rev().find_map(|sheet| sheet.deletion);
+        last.unwrap_or(0)
     }
 
     // The model replayed a step, or failed to, and is now at `model_depth`. A failed
@@ -1438,6 +1552,55 @@ mod tests {
             width(Some(r#" baseColWidth="10" defaultColWidth="12.5""#)),
             "12.5"
         );
+    }
+
+    fn validated(padding: usize) -> SheetSettings {
+        let rule = format!(
+            r#"<dataValidation prompt="{}" sqref="A1"><formula1>A!A1</formula1></dataValidation>"#,
+            "x".repeat(padding)
+        );
+        let part = sheet(&format!(
+            r#"<sheetData/><dataValidations count="1">{rule}</dataValidations>"#
+        ));
+        read(&part, &mut ElementBudget::workbook())
+    }
+
+    #[test]
+    fn a_rename_past_the_cap_of_a_sheet_is_told_and_undone() {
+        let frame = validated(0).elements.bytes();
+        let full = validated(crate::sheet_elements::MAX_ELEMENT_BYTES - frame);
+        let mut carried = Carried::new(HashMap::from([(1, full.clone()), (2, validated(0))]));
+        let edit = SheetEdit::Renamed {
+            old: "A",
+            new: "Longer",
+        };
+        carried.sheet_changed(edit, 0);
+        assert!(carried.validations_lost(1) && !carried.validations_lost(2));
+        assert!(carried.kinds_written_whole(1).is_empty());
+        assert_eq!(carried.kinds_written_whole(2).len(), 1);
+        carried.sheet_changes_replayed(HistoryStep::Undo, 0, true);
+        assert_eq!(carried.get(1), Some(&full));
+        carried.sheet_changes_replayed(HistoryStep::Redo, 1, true);
+        assert!(carried.validations_lost(1) && !carried.validations_lost(2));
+    }
+
+    #[test]
+    fn a_copy_past_the_cap_of_the_workbook_is_told_and_undone() {
+        let frame = validated(0).elements.bytes();
+        let full = validated(crate::sheet_elements::MAX_ELEMENT_BYTES - frame);
+        let sheets = (1..=4).map(|id| (id, full.clone()));
+        let mut carried = Carried::new(sheets.collect());
+        let edit = SheetEdit::Renamed {
+            old: "Data",
+            new: "Data (1)",
+        };
+        carried.sheet_copied(1, 5, edit, 0);
+        assert!(carried.validations_lost(5) && !carried.validations_lost(1));
+        assert_eq!(carried.deletion(), 0);
+        carried.deletes_replayed(HistoryStep::Undo, 0, true);
+        assert_eq!(carried.get(5), None);
+        carried.deletes_replayed(HistoryStep::Redo, 1, true);
+        assert!(carried.validations_lost(5));
     }
 
     #[test]

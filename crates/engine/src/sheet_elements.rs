@@ -4,7 +4,7 @@
 // them back, and keeps the relationships part beside it. Each element is rebuilt from
 // the parsed original, never copied as text: the file is hostile input, and IronCalc's
 // root declares only the main and relationship namespaces, so attributes of any other
-// namespace (such as xr:uid) and extension lists are left out.
+// namespace (such as xr:uid) and extension lists, but for validations, are left out.
 
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -15,13 +15,15 @@ use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
 use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
 
+use crate::data_validations::{self, SheetEdit, VALIDATIONS};
 use crate::file::Unsupported;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
 use crate::sheet_notes::Notes;
 
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(crate) const RELATIONSHIPS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 // Bound to the xml prefix in every document, so xml:space needs no declaration.
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const MAX_ROW: u32 = 1_048_576;
@@ -52,7 +54,7 @@ const CARRIED: [(&str, Place); 15] = [
     ("sheetProtection", Place::AfterCellData),
     ("protectedRanges", Place::AfterCellData),
     ("sortState", Place::AfterFilter),
-    ("dataValidations", Place::BeforePrint),
+    (VALIDATIONS, Place::BeforePrint),
     ("hyperlinks", Place::BeforePrint),
     ("ignoredErrors", Place::AfterBreaks),
     ("drawing", Place::AfterBreaks),
@@ -64,6 +66,9 @@ const CARRIED: [(&str, Place); 15] = [
     ("controls", Place::AfterBreaks),
     ("tableParts", Place::AfterBreaks),
 ];
+
+// What a save that writes every part writes of these: they need no other part of the file.
+const WRITTEN_WHOLE: [&str; 2] = [VALIDATIONS, "ignoredErrors"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Axis {
@@ -146,7 +151,7 @@ impl Reach {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Element {
+pub(crate) struct Element {
     // Position in CARRIED, which is the schema order.
     order: usize,
     name: &'static str,
@@ -156,6 +161,12 @@ struct Element {
     // Of `xml`, taken once when read.
     digest: u64,
     reach: Reach,
+}
+
+impl Element {
+    pub(crate) fn bytes(&self) -> usize {
+        self.xml.len()
+    }
 }
 
 // Every save and open hashes a sheet's elements into its print; the text, up to the byte
@@ -255,11 +266,22 @@ pub struct Elements {
     // The notes the relationships point at, which a move takes to their new cells. Only
     // while `linked` is kept and holds nothing else but the tables beside them.
     notes: Option<Notes>,
+    // The sheet had validations that are not among the elements above any more, or never were.
+    validations_lost: bool,
 }
 
 impl Elements {
     // `sheet` is the root of the sheet part as `sheet_settings::read` parsed it.
     pub fn read(sheet: Node, budget: &mut ElementBudget) -> Elements {
+        let mut read = Elements::read_kept(sheet, budget);
+        // By name alone, as the scan that reports what a file holds.
+        let mut names = sheet.descendants().filter(Node::is_element);
+        read.validations_lost =
+            !read.holds_validations() && names.any(|n| n.tag_name().name() == VALIDATIONS);
+        read
+    }
+
+    fn read_kept(sheet: Node, budget: &mut ElementBudget) -> Elements {
         if sheet.tag_name().namespace() != Some(MAIN) {
             return Elements::default();
         }
@@ -268,35 +290,42 @@ impl Elements {
         let mut standalone = Vec::new();
         let mut bytes = 0;
         let extended = extended_names(sheet);
+        let extended_validations = data_validations::extension_lists(sheet);
         for (order, (name, place)) in CARRIED.into_iter().enumerate() {
-            let Some(node) = sheet
+            let own = sheet
                 .children()
-                .find(|n| n.is_element() && n.tag_name().name() == name && in_main(*n))
-            else {
+                .find(|n| n.is_element() && n.tag_name().name() == name && in_main(*n));
+            let lists = match name {
+                VALIDATIONS => extended_validations.as_slice(),
+                _ => &[],
+            };
+            let Some(node) = own.or(lists.first().copied()) else {
                 continue;
             };
             // The rebuilt text is never built for an element whose text in the file is
             // already past the cap.
-            if bytes + node.range().len() > cap {
+            let in_file = own.iter().chain(lists).map(|n| n.range().len());
+            if bytes + in_file.sum::<usize>() > cap {
                 return Elements::over(budget);
             }
             let points = points_into_relationships(node);
-            // No schema gives ignoredErrors a relationship. Zenkai writes the element on its
-            // own, so one tied to the relationships part would be written beside it.
-            if points && name == "ignoredErrors" {
-                tracing::warn!("ignored errors with a relationship are not kept");
+            // No schema gives these a relationship. Zenkai writes them on their own, so one tied
+            // to the relationships part would be written beside it.
+            if points && WRITTEN_WHOLE.contains(&name) {
+                tracing::warn!(element = name, "an element with a relationship is not kept");
                 continue;
             }
-            // Excel writes part of some elements, such as list validations naming another
-            // sheet, into the sheet's extension list, which is not kept: keeping the rest
-            // would hide the loss.
-            let rebuilt = match extended.contains(&name) {
-                true => None,
-                false => match rebuild(node, cap - bytes) {
-                    Ok(xml) => Some(xml),
-                    Err(Unbuildable::Foreign) => None,
-                    Err(Unbuildable::TooLarge) => return Elements::over(budget),
-                },
+            // Excel writes part of some elements into the sheet's extension list, which is not
+            // kept but for the validations: keeping the rest would hide the loss.
+            let rebuilt = match extended.iter().filter(|held| **held == name).count() {
+                0 => rebuild(node, cap - bytes),
+                held if held == lists.len() => data_validations::merged(own, lists, cap - bytes),
+                _ => Err(Unbuildable::Foreign),
+            };
+            let rebuilt = match rebuilt {
+                Ok(xml) => Some(xml),
+                Err(Unbuildable::Foreign) => None,
+                Err(Unbuildable::TooLarge) => return Elements::over(budget),
             };
             let Some(xml) = rebuilt else {
                 tracing::debug!(
@@ -317,6 +346,8 @@ impl Elements {
                 digest: digest(&xml),
                 reach: match name {
                     "ignoredErrors" => ignored_errors_reach(&xml),
+                    // A formula the file cuts with a comment is whole only once rebuilt.
+                    VALIDATIONS => written_reach(&xml),
                     _ => reach(node),
                 },
                 xml: xml.into(),
@@ -335,6 +366,7 @@ impl Elements {
             }),
             standalone,
             notes: None,
+            validations_lost: false,
         }
     }
 
@@ -490,6 +522,87 @@ impl Elements {
         });
     }
 
+    pub(crate) fn holds_validations(&self) -> bool {
+        self.standalone.iter().any(|e| e.name == VALIDATIONS)
+    }
+
+    pub(crate) fn validations_lost(&self) -> bool {
+        self.validations_lost
+    }
+
+    fn keep_standalone(&mut self, stays: impl Fn(&Element) -> bool) {
+        let held = self.holds_validations();
+        self.standalone.retain(stays);
+        self.validations_lost |= held && !self.holds_validations();
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.all().map(Element::bytes).sum()
+    }
+
+    // A sheet the validations may read was renamed or deleted. Returns them as they were when
+    // they change. Longer names can take them past the caps, whose rest for the workbook is
+    // `left`; they go then, and the next save says so.
+    pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, left: usize) -> Option<Element> {
+        let at = self
+            .standalone
+            .iter()
+            .position(|e| e.name == VALIDATIONS && e.reach == Reach::Workbook)?;
+        let own = self.standalone[at].xml.clone();
+        let room = left.min(MAX_ELEMENT_BYTES.saturating_sub(self.bytes()));
+        match data_validations::following(&own, change, own.len() + room) {
+            Ok(None) => None,
+            Ok(Some(xml)) => {
+                let element = &mut self.standalone[at];
+                let changed = Element {
+                    digest: digest(&xml),
+                    xml: xml.into(),
+                    ..element.clone()
+                };
+                Some(std::mem::replace(element, changed))
+            }
+            Err(_) => {
+                tracing::warn!("validations too large with the new sheet name are not kept");
+                self.validations_lost = true;
+                Some(self.standalone.remove(at))
+            }
+        }
+    }
+
+    // What a copy of the sheet starts with, where `edit` renames the sheet to the copy: a
+    // reference to the sheet itself reads the copy. `left` is as in `sheet_changed`.
+    pub(crate) fn copied(&self, edit: SheetEdit<'_>, left: usize) -> Elements {
+        let mut copy = Elements {
+            standalone: self.standalone.clone(),
+            validations_lost: self.validations_lost,
+            ..Elements::default()
+        };
+        copy.standalone.retain(|e| e.name == VALIDATIONS);
+        match left.checked_sub(copy.bytes()) {
+            Some(left) => {
+                copy.sheet_changed(edit, left);
+            }
+            None => {
+                tracing::warn!("validations too large for a second sheet are not copied");
+                copy.keep_standalone(|_| false);
+            }
+        }
+        copy
+    }
+
+    // Only for a sheet that has validations: `None` stands for lost ones.
+    pub(crate) fn exchange_validations(&mut self, held: Option<Element>) -> Option<Element> {
+        self.validations_lost = held.is_none();
+        let at = self.standalone.iter().position(|e| e.name == VALIDATIONS);
+        let now = at.map(|at| self.standalone.remove(at));
+        if let Some(held) = held {
+            let after = self.standalone.iter().position(|e| e.order > held.order);
+            let at = after.unwrap_or(self.standalone.len());
+            self.standalone.insert(at, held);
+        }
+        now
+    }
+
     // What a save may write into a file that holds `remains` of the sheet.
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
         match remains {
@@ -510,22 +623,25 @@ impl Elements {
                 },
                 standalone: self.standalone.clone(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
-            // Zenkai keeps ignoredErrors in step with the model, so a whole save writes it too.
+            // Zenkai keeps these in step with the model, so a whole save writes them too.
             Remains::Nothing => Elements {
                 linked: Linked::Dropped,
                 standalone: self
                     .standalone
                     .iter()
-                    .filter(|element| element.name == "ignoredErrors")
+                    .filter(|element| WRITTEN_WHOLE.contains(&element.name))
                     .cloned()
                     .collect(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
         }
     }
@@ -552,6 +668,7 @@ impl Elements {
                 linked,
                 standalone: self.standalone.clone(),
                 notes: None,
+                validations_lost: self.validations_lost,
             },
             true,
         )
@@ -639,7 +756,7 @@ impl Elements {
                 self.notes = None;
             }
         }
-        self.standalone.retain(|e| e.reach.survives(axis, from));
+        self.keep_standalone(|e| e.reach.survives(axis, from));
         before
     }
 
@@ -677,7 +794,7 @@ impl Elements {
         let before = changed.then(|| self.clone());
         self.linked = next_linked;
         self.notes = None;
-        self.standalone.retain(|e| e.reach.survives(axis, from));
+        self.keep_standalone(|e| e.reach.survives(axis, from));
         before
     }
 
@@ -692,7 +809,7 @@ impl Elements {
             self.linked = Linked::Dropped;
             self.notes = None;
         }
-        self.standalone.retain(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| e.reach != Reach::Workbook);
         before
     }
 
@@ -732,7 +849,7 @@ impl Elements {
             self.linked = next_linked;
             self.notes = None;
         }
-        self.standalone.retain(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| e.reach != Reach::Workbook);
         before
     }
 }
@@ -763,7 +880,7 @@ fn table_parts_element(rel_ids: &[String]) -> Option<Element> {
     })
 }
 
-fn in_main(node: Node) -> bool {
+pub(crate) fn in_main(node: Node) -> bool {
     node.tag_name().namespace() == Some(MAIN)
 }
 
@@ -812,13 +929,22 @@ fn extended_names<'a>(sheet: Node<'a, '_>) -> Vec<&'a str> {
         .collect()
 }
 
-fn points_into_relationships(node: Node) -> bool {
+pub(crate) fn points_into_relationships(node: Node) -> bool {
     node.descendants().any(|n| {
         n.attributes().any(|a| {
             a.namespace()
                 .is_some_and(|ns| ns.ends_with("/relationships"))
         })
     })
+}
+
+fn written_reach(xml: &str) -> Reach {
+    let declared =
+        format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{xml}</worksheet>"#);
+    match roxmltree::Document::parse(&declared) {
+        Ok(document) => reach(document.root_element()),
+        Err(_) => Reach::Workbook,
+    }
 }
 
 fn reach(node: Node) -> Reach {
@@ -883,7 +1009,7 @@ pub(crate) fn cell_position(reference: &str) -> Option<(u32, u32)> {
     ((1..=MAX_ROW).contains(&row) && (1..=MAX_COLUMN).contains(&column)).then_some((row, column))
 }
 
-fn text_entity(c: char) -> Option<&'static str> {
+pub(crate) fn text_entity(c: char) -> Option<&'static str> {
     match c {
         '&' => Some("&amp;"),
         '<' => Some("&lt;"),
@@ -893,7 +1019,7 @@ fn text_entity(c: char) -> Option<&'static str> {
     }
 }
 
-fn attribute_entity(c: char) -> Option<&'static str> {
+pub(crate) fn attribute_entity(c: char) -> Option<&'static str> {
     match c {
         '"' => Some("&quot;"),
         '\t' => Some("&#9;"),
@@ -902,7 +1028,7 @@ fn attribute_entity(c: char) -> Option<&'static str> {
     }
 }
 
-enum Unbuildable {
+pub(crate) enum Unbuildable {
     // An element of another namespace outside an extension list, or a relationship
     // attribute of another namespace: written back, it would not mean the same.
     Foreign,
@@ -912,7 +1038,7 @@ enum Unbuildable {
 
 // Checked per character: one character escapes to up to six bytes, so a check after the
 // whole text could build six times the limit.
-fn push_escaped(
+pub(crate) fn push_escaped(
     out: &mut String,
     text: &str,
     entity: fn(char) -> Option<&'static str>,
@@ -969,7 +1095,7 @@ fn without_number_flag(node: Node) -> Option<String> {
 
 // Walks the tree with its own stack instead of recursion, however deep the file nests it,
 // and stops once the text passes `limit`.
-fn rebuild(node: Node, limit: usize) -> Result<String, Unbuildable> {
+pub(crate) fn rebuild(node: Node, limit: usize) -> Result<String, Unbuildable> {
     let mut xml = String::new();
     let mut pending = vec![Visit::Open(node)];
     while let Some(visit) = pending.pop() {
@@ -1043,7 +1169,9 @@ mod tests {
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
         Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
     };
+    use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
     use crate::file::Unsupported;
+    use crate::model::HistoryStep;
     use crate::saved::Remains;
 
     const ROOT: &str = concat!(
@@ -1126,16 +1254,168 @@ mod tests {
 
     #[test]
     fn an_element_excel_extends_in_the_extension_list_is_not_kept() {
-        let validations = elements(concat!(
-            r#"<dataValidations count="1"><dataValidation sqref="A1"/></dataValidations>"#,
-            r#"<sheetProtection sheet="1"/><extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" "#,
+        let ranges = elements(concat!(
+            r#"<protectedRanges><protectedRange name="a" sqref="A1"/></protectedRanges>"#,
+            r#"<sheetProtection sheet="1"/><extLst><ext uri="{FC87AEE6-9EDD-4A0A-B7FB-166176984837}" "#,
             r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
-            r#"<x14:dataValidations count="1"/></ext></extLst>"#
+            r#"<x14:protectedRanges/></ext></extLst>"#
         ));
-        assert_eq!(
-            validations.kinds(),
-            BTreeSet::from([Unsupported::SheetProtection])
+        assert_eq!(written(&ranges), r#"<sheetProtection sheet="1"/>"#);
+    }
+
+    const OWN_LIST: &str =
+        r#"<dataValidations count="1"><dataValidation sqref="A1"/></dataValidations>"#;
+
+    fn extended(own: &str, rules: &str) -> Elements {
+        elements(&format!(
+            concat!(
+                r#"{}<extLst><ext uri="{{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}}" "#,
+                r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" "#,
+                r#"xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">"#,
+                r#"<x14:dataValidations count="9">{}</x14:dataValidations></ext></extLst>"#
+            ),
+            own, rules
+        ))
+    }
+
+    #[test]
+    fn validations_of_the_extension_list_join_the_others() {
+        let rule = concat!(
+            r#"<x14:dataValidation type="whole" prompt="a&amp;b" xr:uid="{0}">"#,
+            r#"<x14:formula1><xm:f>'R&amp;D'!$A$1</xm:f></x14:formula1>"#,
+            r#"<x14:formula2><xm:f>Other!B2</xm:f></x14:formula2>"#,
+            r#"<xm:sqref>B1:B4 D2</xm:sqref></x14:dataValidation>"#
         );
+        let joined = concat!(
+            r#"<dataValidation type="whole" prompt="a&amp;b" sqref="B1:B4 D2">"#,
+            r#"<formula1>'R&amp;D'!$A$1</formula1><formula2>Other!B2</formula2></dataValidation>"#
+        );
+        let mut alone = extended("", rule);
+        assert_eq!(
+            written(&alone),
+            format!(r#"<dataValidations count="1">{joined}</dataValidations>"#)
+        );
+        assert_eq!(
+            written(&extended(OWN_LIST, rule)),
+            format!(
+                r#"<dataValidations count="2"><dataValidation sqref="A1"/>{joined}</dataValidations>"#
+            )
+        );
+        alone.moved_elsewhere();
+        assert!(alone.kinds().is_empty());
+    }
+
+    #[test]
+    fn an_extended_validation_that_cannot_be_read_leaves_none() {
+        let formula = r#"<x14:formula1><xm:f>1</xm:f></x14:formula1>"#;
+        let ranges = "<xm:sqref>B1</xm:sqref>";
+        for inside in [
+            formula.to_string(),
+            format!("{formula}<xm:sqref> </xm:sqref>"),
+            format!("<x14:formula1>1</x14:formula1>{ranges}"),
+            format!("<x14:other/>{ranges}"),
+        ] {
+            let rule = format!("<x14:dataValidation>{inside}</x14:dataValidation>");
+            assert_eq!(written(&extended(OWN_LIST, &rule)), "", "{inside}");
+        }
+        assert_eq!(written(&extended(OWN_LIST, "<x14:dataValidations/>")), "");
+        assert_eq!(written(&extended("", "")), "");
+    }
+
+    #[test]
+    fn validations_follow_a_renamed_sheet_and_are_exchanged_in_place() {
+        let sheet = concat!(
+            r#"<sheetProtection sheet="1"/><dataValidations count="1"><dataValidation sqref="A1">"#,
+            r#"<formula1>Data!A1</formula1></dataValidation></dataValidations>"#,
+            r#"<ignoredErrors><ignoredError sqref="A1" formula="1"/></ignoredErrors>"#
+        );
+        let read = elements(sheet);
+        let renamed = SheetEdit::Renamed {
+            old: "Data",
+            new: "Sales",
+        };
+        let mut changed = read.clone();
+        let before = changed.sheet_changed(renamed, 1).unwrap();
+        assert_eq!(changed, elements(&sheet.replace("Data!", "Sales!")));
+        assert_eq!(
+            hashed(&changed),
+            hashed(&elements(&sheet.replace("Data!", "Sales!")))
+        );
+        assert_eq!(changed.sheet_changed(renamed, 1), None);
+        let after = changed.exchange_validations(Some(before));
+        assert_eq!(changed, read);
+        changed.exchange_validations(after);
+        assert_eq!(changed, elements(&sheet.replace("Data!", "Sales!")));
+
+        let mut full = read.clone();
+        let before = full.sheet_changed(renamed, 0);
+        assert!(!full.kinds().contains(&Unsupported::DataValidation));
+        assert!(full.validations_lost());
+        assert_eq!(full.exchange_validations(before), None);
+        assert_eq!(full, read);
+    }
+
+    #[test]
+    fn the_history_forgets_the_oldest_validations_past_its_cap() {
+        let mut sheet = elements(
+            r#"<dataValidations count="1"><dataValidation sqref="A1"><formula1>Data_0!A1</formula1></dataValidation></dataValidations>"#,
+        );
+        let mut history = ValidationHistory::default();
+        let mut one = 0;
+        for step in 0..3 {
+            let (old, new) = (format!("Data_{step}"), format!("Data_{}", step + 1));
+            let edit = SheetEdit::Renamed {
+                old: &old,
+                new: &new,
+            };
+            let before = sheet.sheet_changed(edit, 0).unwrap();
+            one = before.bytes();
+            history.push(ChangedValidations {
+                from: step,
+                sheets: vec![(1, Some(before))],
+            });
+        }
+        history.forget_past(3 * one);
+        history.forget_past(2 * one);
+        for (depth, kept) in [(2, true), (1, true), (0, false)] {
+            let mut step = history.pop(HistoryStep::Undo, depth).unwrap();
+            let before = step.sheets.remove(0).1;
+            assert_eq!(before.is_some(), kept, "{depth}");
+            sheet.exchange_validations(before);
+            assert_eq!(sheet.validations_lost(), !kept);
+        }
+    }
+
+    #[test]
+    fn a_sheet_knows_the_validations_it_lost() {
+        let list = |formula: &str| {
+            elements(&format!(
+                r#"<dataValidations count="1"><dataValidation sqref="A1"><formula1>{formula}</formula1></dataValidation></dataValidations>"#
+            ))
+        };
+        assert!(!elements("<sheetCalcPr/>").validations_lost());
+        assert!(extended(OWN_LIST, "<x14:other/>").validations_lost());
+        assert!(!list("Other!A1").validations_lost());
+        let mut moved = list("Other!A1");
+        let before = moved.moved_elsewhere().unwrap();
+        assert!(moved.validations_lost());
+        assert!(!before.validations_lost());
+        let mut moved = list("$A$1");
+        moved.moved(rows_from(100));
+        assert!(moved.validations_lost());
+        let tied = elements(
+            r#"<dataValidations count="1" r:id="rId1"><dataValidation sqref="A1"/></dataValidations>"#,
+        );
+        assert!(tied.kinds().is_empty() && tied.validations_lost());
+    }
+
+    #[test]
+    fn extended_validations_past_the_cap_are_not_kept() {
+        let text = "\"".repeat(MAX_ELEMENT_BYTES / 5);
+        let rule = format!(
+            r#"<x14:dataValidation prompt='{text}'><xm:sqref>B1</xm:sqref></x14:dataValidation>"#
+        );
+        assert_eq!(written(&extended(OWN_LIST, &rule)), "");
     }
 
     #[test]
@@ -1338,11 +1618,16 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_save_writes_the_ignored_errors_alone() {
+    fn a_whole_save_writes_only_the_validations_and_the_ignored_errors() {
         let ignored =
             r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1"/></ignoredErrors>"#;
         let sheet = elements(&format!(r#"<sortState ref="A1:B2"/>{ignored}"#));
         assert_eq!(written(&sheet.left_in(Remains::Nothing)), ignored);
+        let list = r#"<dataValidations count="1"><dataValidation sqref="A1"/></dataValidations>"#;
+        let sheet = elements(&format!(r#"{list}<drawing r:id="rId1"/>{ignored}"#));
+        let whole = sheet.left_in(Remains::Nothing);
+        assert_eq!(written(&whole), format!("{list}{ignored}"));
+        assert_eq!(whole.relationships(), Relationships::Dropped);
         let mut fresh = Elements::default();
         fresh.set_number_text_ignores(Some("B2"));
         assert_eq!(

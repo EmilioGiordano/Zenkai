@@ -658,6 +658,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use ironcalc::base::Model;
@@ -699,7 +700,7 @@ mod tests {
                 sheets,
                 selected: 0,
                 metadata: Metadata::Written,
-                held: Held::written_whole(1),
+                held: Held::written_whole(vec![BTreeSet::new()]),
                 remains: vec![Remains::All],
                 sheet_ids: sheet_ids(data.book),
                 table_digests: std::collections::HashMap::new(),

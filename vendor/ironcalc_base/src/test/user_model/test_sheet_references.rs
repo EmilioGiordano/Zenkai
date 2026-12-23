@@ -159,6 +159,65 @@ fn names_and_rules_lose_a_deleted_sheet_and_get_it_back() {
 }
 
 #[test]
+fn rules_follow_a_renamed_sheet_and_come_back() {
+    let mut model = reading(&[]);
+    model.rename_sheet(1, "Data").unwrap();
+    model.rename_sheet(2, "Data 2").unwrap();
+    let rules = [
+        "=Data!$A$1>0",
+        "='Data 2'!$A$1>0",
+        "=$C$1=\"Data!$A$1\"",
+        "=AND(data!$A$1>0,Data!$A$2<9)",
+    ];
+    for formula in rules {
+        let rule = CfRuleInput::Formula {
+            formula: formula.to_string(),
+            format: Dxf::default(),
+            stop_if_true: false,
+        };
+        model
+            .add_conditional_formatting(READER, "A1:A3", rule)
+            .unwrap();
+    }
+    let state = |model: &UserModel| {
+        let worksheet = &model.model.workbook.worksheets[READER as usize];
+        worksheet
+            .conditional_formatting
+            .iter()
+            .map(|format| format!("{:?}", format.cf_rule))
+            .collect::<Vec<_>>()
+    };
+    let mut steps = vec![state(&model)];
+    for (name, written) in [("R&D", "'R&D'"), ("It's", "'It''s'"), ("Sales", "Sales")] {
+        model.rename_sheet(1, name).unwrap();
+        let renamed = state(&model);
+        assert!(
+            renamed[0].contains(&format!("{written}!$A$1>0")),
+            "{renamed:?}"
+        );
+        let both = format!("AND({written}!$A$1>0,{written}!$A$2<9)");
+        assert!(renamed[3].contains(&both), "{renamed:?}");
+        assert_eq!(renamed[1..3], steps[0][1..3]);
+        steps.push(renamed);
+    }
+    model.delete_sheet(1).unwrap();
+    let lost = state(&model);
+    assert!(lost[0].contains("#REF!>0"), "{lost:?}");
+    assert_eq!(lost[1..3], steps[0][1..3]);
+    steps.push(lost);
+    for _ in 0..2 {
+        for step in steps.iter().rev().skip(1) {
+            model.undo().unwrap();
+            assert_eq!(&state(&model), step);
+        }
+        for step in &steps[1..] {
+            model.redo().unwrap();
+            assert_eq!(&state(&model), step);
+        }
+    }
+}
+
+#[test]
 fn a_history_read_from_bytes_gives_the_references_back() {
     let mut model = reading(&["=Sheet2!A1", "=Sheet2!A2"]);
     let before = contents(&model);

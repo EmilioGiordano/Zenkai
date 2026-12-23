@@ -13,7 +13,7 @@ use crate::expressions::parser::stringify::{rename_sheet_in_node, to_rc_format};
 use crate::expressions::parser::structured_reference::{any_node, change_leaves};
 use crate::expressions::parser::Node;
 use crate::expressions::token::Error;
-use crate::line_edit::{rule_formulas, with_sheet_lost, LostName};
+use crate::line_edit::{rule_formulas, with_sheet_lost, with_sheet_renamed, LostName};
 use crate::model::Model;
 use crate::types::Worksheet;
 
@@ -135,7 +135,7 @@ impl Model<'_> {
         let losses = SheetLosses {
             formulas,
             names: self.lose_sheet_in_names(&deleted.name),
-            rules: self.lose_sheet_in_rules(&deleted.name),
+            rules: self.rewrite_rules(&|formula| with_sheet_lost(formula, &deleted.name)),
         };
         self.reset_parsed_structures();
         Ok((deleted, losses))
@@ -234,12 +234,21 @@ impl Model<'_> {
         lost
     }
 
-    fn lose_sheet_in_rules(&mut self, deleted: &str) -> Vec<LostRuleFormula> {
+    pub(crate) fn rename_sheet_in_rules(&mut self, old: &str, new: &str) -> Vec<LostRuleFormula> {
+        self.rewrite_rules(&|formula| with_sheet_renamed(formula, old, new))
+    }
+
+    // Gives the conditional formats the formulas `rewritten` gives for theirs, `None` for one
+    // that stays, and returns the ones they had.
+    fn rewrite_rules(
+        &mut self,
+        rewritten: &dyn Fn(&str) -> Option<String>,
+    ) -> Vec<LostRuleFormula> {
         let mut lost = Vec::new();
         for (sheet, worksheet) in (0u32..).zip(&mut self.workbook.worksheets) {
             for (rule, format) in (0u32..).zip(&mut worksheet.conditional_formatting) {
                 for (place, formula) in (0u32..).zip(rule_formulas(&mut format.cf_rule)) {
-                    if let Some(changed) = with_sheet_lost(formula, deleted) {
+                    if let Some(changed) = rewritten(formula) {
                         lost.push(LostRuleFormula {
                             sheet,
                             rule,
