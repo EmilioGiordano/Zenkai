@@ -92,7 +92,7 @@ impl Worksheet {
     }
 
     // See: get_style_for_cell
-    fn get_row_column_style(&self, row_index: i32, column_index: i32) -> i32 {
+    pub(crate) fn get_row_column_style(&self, row_index: i32, column_index: i32) -> i32 {
         if let Some(row) = self.row_entry(row_index) {
             if row.custom_format {
                 return row.s;

@@ -1,8 +1,13 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
+
 use crate::constants::LAST_ROW;
 use crate::types::Cell;
-use crate::{expressions::types::Area, test::user_model::util::new_empty_user_model, UserModel};
+use crate::{
+    expressions::types::Area, test::user_model::util::new_empty_user_model, ClipboardData,
+    UserModel,
+};
 
 fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
     Area {
@@ -191,4 +196,101 @@ fn clearing_the_whole_spill_removes_its_cells() {
     model.range_clear_contents(&area(1, 2, 1, 10)).unwrap();
     assert_absent(&model, 2..=10, 2);
     assert_eq!(last_row(&model), 1);
+}
+
+// Row 1 with a style of its own in (1, 6), and a formula pasted in (1, 4) of an open group,
+// which spills over what the group writes next to it.
+fn group_with_a_pasted_spill() -> (UserModel<'static>, ClipboardData) {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 6, 4, "=SEQUENCE(1,3)").unwrap();
+    model
+        .update_range_style(&area(1, 6, 1, 1), "font.b", "true")
+        .unwrap();
+    model.set_selected_cell(6, 4).unwrap();
+    let copied = model.copy_to_clipboard().unwrap().data;
+    model.begin_edit_group().unwrap();
+    model.resume_evaluation();
+    paste_at(&mut model, 4, &copied);
+    assert_eq!(model.get_formatted_cell_value(0, 1, 6), Ok("3".to_string()));
+    (model, copied)
+}
+
+fn paste_at(model: &mut UserModel, column: i32, copied: &ClipboardData) {
+    model.set_selected_cell(1, column).unwrap();
+    model
+        .paste_from_clipboard(0, (6, 4, 6, 4), copied, false)
+        .unwrap();
+}
+
+fn assert_row_as_before_the_group(model: &UserModel) {
+    for column in (4..=9).filter(|column| *column != 6) {
+        assert_eq!(cell(model, 1, column), None, "column {column}");
+    }
+    assert!(matches!(cell(model, 1, 6), Some(Cell::EmptyCell { .. })));
+    assert!(model.get_cell_style(0, 1, 6).unwrap().font.b);
+}
+
+#[test]
+fn a_paste_into_the_spill_of_its_own_step_keeps_no_value_for_undo() {
+    let (mut model, copied) = group_with_a_pasted_spill();
+    for column in 5..=6 {
+        paste_at(&mut model, column, &copied);
+    }
+    model.end_edit_group().unwrap();
+    model.undo().unwrap();
+    assert_row_as_before_the_group(&model);
+    model.redo().unwrap();
+    model.undo().unwrap();
+    assert_row_as_before_the_group(&model);
+}
+
+#[test]
+fn a_text_paste_into_the_spill_of_its_own_step_keeps_no_value_for_undo() {
+    let (mut model, _) = group_with_a_pasted_spill();
+    model.set_selected_cell(1, 5).unwrap();
+    model.paste_csv_string(&area(1, 5, 2, 1), "7\t8").unwrap();
+    model.end_edit_group().unwrap();
+    model.undo().unwrap();
+    assert_row_as_before_the_group(&model);
+}
+
+#[test]
+fn a_blank_pasted_over_a_spill_cell_evaluates_the_spill_and_what_reads_it() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 3, "=SEQUENCE(1,4)").unwrap();
+    model.set_user_input(0, 3, 1, "=E1*10").unwrap();
+    model.set_selected_cell(1, 5).unwrap();
+    let assert_spilled = |model: &UserModel| {
+        for (row, column, shown) in [(1, 4, "2"), (1, 5, "3"), (1, 6, "4"), (3, 1, "30")] {
+            let value = model.get_formatted_cell_value(0, row, column);
+            assert_eq!(value, Ok(shown.to_string()), "({row}, {column})");
+        }
+    };
+    let nothing = ClipboardData::from([(6, HashMap::new())]);
+    model
+        .paste_from_clipboard(0, (6, 5, 6, 5), &nothing, false)
+        .unwrap();
+    assert_spilled(&model);
+    model.undo().unwrap();
+    assert_spilled(&model);
+    model.redo().unwrap();
+    assert_spilled(&model);
+}
+
+#[test]
+fn a_blank_pasted_over_a_spill_cell_without_evaluating_leaves_no_cell_after_undo() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 3, "=SEQUENCE(1,4)").unwrap();
+    model.pause_evaluation();
+    model.set_selected_cell(1, 5).unwrap();
+    let nothing = ClipboardData::from([(6, HashMap::new())]);
+    model
+        .paste_from_clipboard(0, (6, 5, 6, 5), &nothing, false)
+        .unwrap();
+    assert!(matches!(cell(&model, 1, 5), Some(Cell::EmptyCell { .. })));
+    model.undo().unwrap();
+    model.undo().unwrap();
+    for column in 3..=6 {
+        assert_eq!(cell(&model, 1, column), None, "column {column}");
+    }
 }
