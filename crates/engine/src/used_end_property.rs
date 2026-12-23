@@ -30,6 +30,7 @@ enum Op {
     HideRow(u32, i64),
     Fill(u32, i64, i64, i64, i64, bool),
     Extend(u32, i64, i64, i64),
+    Paste(u32, i64, i64, u32, i64, i64, bool),
     DeleteSheet(u32),
     MoveSheet(u32, u32),
     Undo,
@@ -83,6 +84,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(s, a, b, c, d, down)| Op::Fill(s, a, b, c, d, down)),
         1 => (sheet.clone(), 0..ROWS, 0..COLS, 1..5i64)
             .prop_map(|(s, r, c, more)| Op::Extend(s, r, c, more)),
+        2 => (sheet.clone(), 0..ROWS, 0..COLS, sheet.clone(), 0..ROWS + 3, 0..COLS + 2, any::<bool>())
+            .prop_map(|(s, r, c, to, a, b, cut)| Op::Paste(s, r, c, to, a, b, cut)),
         1 => sheet.clone().prop_map(Op::DeleteSheet),
         1 => (sheet.clone(), sheet).prop_map(|(s, to)| Op::MoveSheet(s, to)),
         3 => Just(Op::Undo),
@@ -192,6 +195,9 @@ fn apply(book: &mut Workbook, op: &Op) {
             span(*r, *c, *r + *more, *c),
             FillMode::Auto,
         ),
+        Op::Paste(s, r, c, to, a, b, cut) => book
+            .copy(SheetId(*s), span(*r, *c, *r + 2, *c + 1))
+            .and_then(|copied| book.paste(SheetId(*to), pos(*a, *b), &copied, *cut)),
         Op::DeleteSheet(s) => book.delete_sheet(SheetId(*s)),
         Op::MoveSheet(s, to) => book.move_sheet(SheetId(*s), *to),
         Op::Undo => book.undo(),
