@@ -603,7 +603,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/user_model/test_fill_formula.rs`.
 - `UserModel::can_share_copies` says whether a formula text, copied to every cell of an area,
   is stored there as one formula, so a caller can enter the first copy and fill the others
-  from it (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch above.
+  from it (`src/user_model/fill_formula.rs`). A formula stored as a dynamic array is not
+  shared, as it has to be evaluated first. Depends on the `fill_formula` patch above.
   Tests: `copies_that_share_a_formula_match_each_copy_entered` and
   `copies_that_are_stored_apart_do_not_share_a_formula` in
   `src/test/user_model/test_fill_formula_random.rs`.
@@ -611,8 +612,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   index holds its formula once with what it reads by offset (`FormulaRun`) instead of an
   entry per cell, its dependents are found an area at a time, and inserting or deleting rows
   or columns splits the run only where a formula parts from what it reads. Volatile formulas,
-  SUBTOTAL, references resolved at run time, areas under `MIN_AREA_CELLS` and those past
-  `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
+  SUBTOTAL, references resolved at run time, formulas stored as dynamic arrays, areas under
+  `MIN_AREA_CELLS` and those past `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
   `src/dependency_index.rs`, `src/incremental.rs`, `src/user_model/recalculation.rs`,
   `src/cell_store.rs` `iter_between`). Depends on the incremental recalculation, on its
   conditional formats by offset, on the line edits that keep the index and on the
