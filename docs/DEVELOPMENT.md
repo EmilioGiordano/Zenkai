@@ -233,8 +233,9 @@ $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine 
 ```
 
 Where the time and heap of AutoFilter commands go on a large file: it opens the file, filters
-the first sheet by one value of a column, clears, filters by another, copies the visible
-cells, undoes and turns the filter off. Each stage prints its time and heap growth, the
+the first sheet by one value of a column, changes it to every value but that one, clears,
+filters by another, copies the visible cells and turns the filter off, with undo after the
+change, the clear and both filters, and redo of the clear. Each stage prints its time and heap growth, the
 engine's `filter_*` and `copy_*` spans inside it, and the UI-thread view rebuild that follows
 each edit. After the first filter, `wheel_top` and `wheel_middle` replay 200 wheel notches from
 the top and from row 500,000: the rows the grid finds, the cells the app reads and the grid's

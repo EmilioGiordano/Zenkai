@@ -66,6 +66,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#671](https://github.com/EmilioGiordano/Zenkai/issues/671))
 - Saving after deleting a sheet that has names of its own, a print area or print titles no longer closes Zenkai. Those names go with the sheet, as in Excel, undo gives them back, and a new sheet never takes them. A formula that uses a workbook name of the deleted sheet shows `#REF!` instead of `#NAME?`.
   ([#672](https://github.com/EmilioGiordano/Zenkai/issues/672))
+- Applying, changing and clearing a filter is much faster on a sheet with a million rows, and so is opening the list of a column's values.
+  ([#460](https://github.com/EmilioGiordano/Zenkai/issues/460))
 
 ### Formulas and functions
 

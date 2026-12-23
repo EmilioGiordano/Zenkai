@@ -71,6 +71,12 @@ pub fn run(path: &Path, first: &Criterion, second: &Criterion) -> Result<()> {
     let stage = recorder.begin("value_list");
     let list = workbook.filter_values(SHEET, first.column, "")?;
     stage.end(&format!("items={}", list.items.len()));
+    let most: Vec<String> = list
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .filter(|text| text != first.value)
+        .collect();
 
     apply(&recorder, &mut workbook, "filter_first", first)?;
     let layout = view_after_edit(&recorder, &workbook);
@@ -81,28 +87,38 @@ pub fn run(path: &Path, first: &Criterion, second: &Criterion) -> Result<()> {
     stage.end(&format!("rows={skipped}"));
     copy_visible(&recorder, &mut workbook, &layout, table)?;
 
+    apply_values(
+        &recorder,
+        &mut workbook,
+        "filter_change",
+        first.column,
+        &most,
+    )?;
+    view_after_edit(&recorder, &workbook);
+    undo(&recorder, &mut workbook, "undo_change")?;
+
     let stage = recorder.begin("filter_clear");
     workbook.clear_filters(SHEET)?;
     stage.end("");
     mem::check_cap("filter_clear")?;
     view_after_edit(&recorder, &workbook);
+    undo(&recorder, &mut workbook, "undo_clear")?;
+    let stage = recorder.begin("redo_clear");
+    workbook.redo()?;
+    stage.end("");
+    mem::check_cap("redo_clear")?;
 
     apply(&recorder, &mut workbook, "filter_second", second)?;
     let layout = view_after_edit(&recorder, &workbook);
     frames(&recorder, &layout);
     copy_visible(&recorder, &mut workbook, &layout, table)?;
 
-    let stage = recorder.begin("undo");
-    let profile = workbook.undo_profiled()?;
-    stage.end(&format!(
-        "edit_ms={:.1} recalc_ms={:.1} recalc={:?} warm_used_areas_ms={:.1}",
-        profile.edit.as_secs_f64() * 1000.0,
-        profile.recalculation.as_secs_f64() * 1000.0,
-        profile.mode,
-        profile.warm_used_areas.as_secs_f64() * 1000.0,
-    ));
-    mem::check_cap("undo")?;
+    undo(&recorder, &mut workbook, "undo")?;
     view_after_edit(&recorder, &workbook);
+
+    apply_values(&recorder, &mut workbook, "filter_most", first.column, &most)?;
+    view_after_edit(&recorder, &workbook);
+    undo(&recorder, &mut workbook, "undo_most")?;
 
     // Every row has an entry by now, which the first filter had to create.
     apply(&recorder, &mut workbook, "filter_first_again", first)?;
@@ -127,19 +143,41 @@ fn apply(
     name: &'static str,
     criterion: &Criterion,
 ) -> Result<()> {
+    let value = criterion.value.to_string();
+    apply_values(recorder, workbook, name, criterion.column, &[value])
+}
+
+fn apply_values(
+    recorder: &Recorder,
+    workbook: &mut Workbook,
+    name: &'static str,
+    column: ColIdx,
+    values: &[String],
+) -> Result<()> {
+    let shown = ShownValues {
+        values: values.to_vec(),
+        blanks: false,
+    };
     let stage = recorder.begin(name);
-    workbook.set_column_filter(
-        SHEET,
-        criterion.column,
-        Some(ShownValues {
-            values: vec![criterion.value.to_string()],
-            blanks: false,
-        }),
-    )?;
+    workbook.set_column_filter(SHEET, column, Some(shown))?;
+    let first = values.first().map_or("", String::as_str);
     stage.end(&format!(
-        "column={} value={}",
-        criterion.column.letters(),
-        criterion.value
+        "column={} values={} first={first}",
+        column.letters(),
+        values.len()
+    ));
+    mem::check_cap(name)
+}
+
+fn undo(recorder: &Recorder, workbook: &mut Workbook, name: &'static str) -> Result<()> {
+    let stage = recorder.begin(name);
+    let profile = workbook.undo_profiled()?;
+    stage.end(&format!(
+        "edit_ms={:.1} recalc_ms={:.1} recalc={:?} warm_used_areas_ms={:.1}",
+        profile.edit.as_secs_f64() * 1000.0,
+        profile.recalculation.as_secs_f64() * 1000.0,
+        profile.mode,
+        profile.warm_used_areas.as_secs_f64() * 1000.0,
     ));
     mem::check_cap(name)
 }

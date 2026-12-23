@@ -1,6 +1,7 @@
 #![deny(missing_docs)]
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     fmt::Debug,
 };
@@ -312,6 +313,17 @@ pub(crate) fn selected_sheet_after_move(selected: u32, from: u32, to: u32) -> u3
     } else {
         after_remove
     }
+}
+
+// Each row once and in order, with the last state `rows` gives it.
+fn last_state_per_row(rows: &[(i32, bool)]) -> Cow<'_, [(i32, bool)]> {
+    if rows.windows(2).all(|w| w[0].0 < w[1].0) {
+        return Cow::Borrowed(rows);
+    }
+    let mut latest_first: Vec<(i32, bool)> = rows.iter().rev().copied().collect();
+    latest_first.sort_by_key(|(row, _)| *row);
+    latest_first.dedup_by_key(|(row, _)| *row);
+    Cow::Owned(latest_first)
 }
 
 impl<'a> Debug for UserModel<'a> {
@@ -2947,29 +2959,31 @@ impl<'a> UserModel<'a> {
         if let Some((row, _)) = rows.iter().find(|(row, _)| !is_valid_row(*row)) {
             return Err(format!("Row number '{row}' is not valid."));
         }
-        let wanted: HashMap<i32, bool> = rows.iter().copied().collect();
-        let current = self.model.workbook.worksheet(sheet)?.hidden_by_row();
-        let mut flipped = Vec::new();
+        let wanted = last_state_per_row(rows);
+        let mut entries = self.model.workbook.worksheet(sheet)?.rows.iter().peekable();
+        let mut flipped = Vec::with_capacity(wanted.len());
         let mut created = Vec::new();
-        for (&row, &hidden) in &wanted {
-            match current.get(&row) {
-                Some(now) if *now != hidden => flipped.push(row),
-                None if hidden => {
-                    created.push(row);
-                    flipped.push(row);
-                }
-                _ => {}
+        let mut shown = Vec::new();
+        for &(row, hidden) in wanted.iter() {
+            while entries.next_if(|entry| entry.r < row).is_some() {}
+            // The first entry of a row is the one in force.
+            let now = entries.peek().filter(|entry| entry.r == row);
+            if now.is_some_and(|entry| entry.hidden) == hidden {
+                continue;
+            }
+            flipped.push(row);
+            if !hidden {
+                shown.push(row);
+            } else if now.is_none() {
+                created.push(row);
             }
         }
         if flipped.is_empty() {
             return Ok(());
         }
-        flipped.sort_unstable();
-        created.sort_unstable();
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
         worksheet.add_default_rows(&created);
         worksheet.flip_rows_hidden(&flipped);
-        let shown: Vec<i32> = flipped.iter().copied().filter(|row| !wanted[row]).collect();
         let dropped = worksheet.drop_bare_rows(&shown);
         self.push_diff_list(vec![Diff::FlipRowsHidden {
             sheet,
@@ -3017,10 +3031,9 @@ impl<'a> UserModel<'a> {
             return Ok(());
         }
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
-        let hidden = worksheet.hidden_by_row();
         let rows: Vec<i32> = orphans
             .into_iter()
-            .filter(|row| hidden.get(row) == Some(&true))
+            .filter(|row| worksheet.is_row_hidden(*row) == Ok(true))
             .collect();
         if !rows.is_empty() {
             worksheet.flip_rows_hidden(&rows);

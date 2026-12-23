@@ -816,6 +816,26 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   deletion read from bytes, and over a row repeated 20,000 times),
   `src/test/user_model/test_line_entries.rs`.
 
+- Hiding, showing and forgetting scattered rows, which a filter does, walks the row entries
+  and the listed rows together, both in row order, instead of keeping hash sets of the rows:
+  `ListedRows` in `src/auto_filter.rs` (`Worksheet::{remove_row_entries,flip_rows_hidden}`,
+  `AutoFilter::mark_filtered_rows`), `drop_bare_rows` in `src/line_entries.rs`,
+  `insert_row_entries` in `src/worksheet.rs` and `UserModel::set_scattered_rows_hidden` in
+  `src/user_model/common.rs`. `Worksheet::hidden_rows` lists the hidden rows in order. The
+  undo step and its bytes are unchanged. Needs the sorted row entries patch and the
+  AutoFilter patch. Tests: `src/test/user_model/test_scattered_rows.rs` (random entries,
+  repeated and bare ones too, against looking each row up, with undo and redo).
+- SUBTOTAL works out once per range which rows it counts, as runs, instead of asking for
+  every cell whether its row is hidden and by what (`src/functions/subtotal.rs`), and jumps
+  over the repeated entries of a row (`EntriesInForce` in `src/worksheet.rs`). Needs
+  `AutoFilter::filtered_rows` of the AutoFilter patch and the sorted row entries. Tests:
+  `subtotal_counts_the_rows_each_looked_up_on_its_own_would_give` and
+  `subtotal_jumps_over_the_repeated_entries_of_a_row`.
+- `Model::get_formatted_value_of` gives the text of a cell the caller already has, and
+  formatting a value reads its number format without copying the rest of the style
+  (`src/model.rs`, `src/styles.rs`). Independent. Test:
+  `a_cell_already_read_shows_what_its_place_and_whole_style_say` in
+  `src/test/test_number_format.rs`.
 - Undoing the deletion of a sheet puts back the whole `Worksheet` the step kept
   (`Model::insert_worksheet` in `src/new_empty.rs`, `src/user_model/undo_redo.rs`) instead of
   copying its fields one by one into a new sheet, which lost the conditional formats, the

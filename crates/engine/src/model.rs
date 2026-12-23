@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -283,15 +283,7 @@ impl CachedModel {
                 .workbook
                 .worksheet(sheet.0)
                 .map_err(|_| EngineError::UnknownSheet(sheet))?;
-            let mut seen = HashSet::with_capacity(ws.rows.len());
-            let mut hidden = Vec::new();
-            for row in &ws.rows {
-                if seen.insert(row.r) && row.hidden {
-                    hidden.push(row.r);
-                }
-            }
-            hidden.sort_unstable();
-            hidden
+            ws.hidden_rows()
         };
         let answer = read(&hidden);
         cache.insert(sheet, hidden);

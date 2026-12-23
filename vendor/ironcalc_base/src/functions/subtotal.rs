@@ -1,4 +1,7 @@
+use std::ops::RangeInclusive;
+
 use crate::{
+    auto_filter::ListedRows,
     calc_result::CalcResult,
     expressions::{
         parser::{parse_range, Node},
@@ -25,13 +28,6 @@ enum SubTotalMode {
     SkipHidden,
 }
 
-#[derive(PartialEq, Debug)]
-pub enum CellTableStatus {
-    Normal,
-    Hidden,
-    Filtered,
-}
-
 impl<'a> Model<'a> {
     fn get_table_for_cell(&self, sheet_index: u32, row: i32, column: i32) -> bool {
         let worksheet = match self.workbook.worksheet(sheet_index) {
@@ -53,30 +49,48 @@ impl<'a> Model<'a> {
         false
     }
 
-    fn cell_hidden_status(
+    // The rows of `rows` a SUBTOTAL counts for a range starting at `column`, as runs in order,
+    // so a formula over a large filter does not look up every row the filter hides.
+    fn subtotal_rows(
         &self,
         sheet_index: u32,
-        row: i32,
+        rows: RangeInclusive<i32>,
         column: i32,
-    ) -> Result<CellTableStatus, String> {
+        mode: &SubTotalMode,
+    ) -> Result<Vec<RangeInclusive<i32>>, String> {
         let worksheet = self.workbook.worksheet(sheet_index)?;
-        if !worksheet.row_entry(row).is_some_and(|entry| entry.hidden) {
-            return Ok(CellTableStatus::Normal);
+        let (mut next, last) = rows.into_inner();
+        // Only the filtered rows inside the range, so a formula over a few rows costs no more
+        // on a sheet with a large filter.
+        let mut filtered =
+            ListedRows::of(worksheet.auto_filter.as_ref().map_or(&[][..], |filter| {
+                let rows = &filter.filtered_rows;
+                let start = rows.partition_point(|row| *row < next);
+                let end = rows.partition_point(|row| *row <= last);
+                &rows[start..end.max(start)]
+            }));
+        let mut runs = Vec::new();
+        for entry in worksheet.row_entries_in_force(next, last) {
+            if !entry.hidden {
+                continue;
+            }
+            // A filter hides whole rows, so they are filtered out in every column. Any other
+            // hidden row counts as filtered inside a table with filters.
+            let left_out = *mode == SubTotalMode::SkipHidden
+                || filtered.contains(entry.r)
+                || self.get_table_for_cell(sheet_index, entry.r, column);
+            if !left_out {
+                continue;
+            }
+            if next < entry.r {
+                runs.push(next..=entry.r - 1);
+            }
+            next = entry.r + 1;
         }
-        // A filter hides whole rows, so they are filtered out in every column.
-        if worksheet
-            .auto_filter
-            .as_ref()
-            .is_some_and(|filter| filter.is_filtered(row))
-        {
-            return Ok(CellTableStatus::Filtered);
+        if next <= last {
+            runs.push(next..=last);
         }
-        // The row is hidden we need to know if the table has filters
-        if self.get_table_for_cell(sheet_index, row, column) {
-            Ok(CellTableStatus::Filtered)
-        } else {
-            Ok(CellTableStatus::Hidden)
-        }
+        Ok(runs)
     }
 
     // FIXME(TD): This is too much
@@ -142,20 +156,12 @@ impl<'a> Model<'a> {
                             let column1 = left.column;
                             let column2 = right.column;
 
-                            for row in row1..=row2 {
-                                let cell_status = self
-                                    .cell_hidden_status(left.sheet, row, column1)
-                                    .map_err(|message| {
-                                        CalcResult::new_error(Error::ERROR, cell, message)
-                                    })?;
-                                if cell_status == CellTableStatus::Filtered {
-                                    continue;
-                                }
-                                if mode == SubTotalMode::SkipHidden
-                                    && cell_status == CellTableStatus::Hidden
-                                {
-                                    continue;
-                                }
+                            let rows = self
+                                .subtotal_rows(left.sheet, row1..=row2, column1, &mode)
+                                .map_err(|message| {
+                                    CalcResult::new_error(Error::ERROR, cell, message)
+                                })?;
+                            for row in rows.into_iter().flatten() {
                                 for column in column1..=column2 {
                                     if self.cell_is_subtotal(left.sheet, row, column) {
                                         continue;
@@ -402,23 +408,14 @@ impl<'a> Model<'a> {
                             let column1 = left.column;
                             let column2 = right.column;
 
-                            for row in row1..=row2 {
-                                let cell_status = match self
-                                    .cell_hidden_status(left.sheet, row, column1)
-                                {
-                                    Ok(s) => s,
+                            let rows =
+                                match self.subtotal_rows(left.sheet, row1..=row2, column1, &mode) {
+                                    Ok(rows) => rows,
                                     Err(message) => {
                                         return CalcResult::new_error(Error::ERROR, cell, message);
                                     }
                                 };
-                                if cell_status == CellTableStatus::Filtered {
-                                    continue;
-                                }
-                                if mode == SubTotalMode::SkipHidden
-                                    && cell_status == CellTableStatus::Hidden
-                                {
-                                    continue;
-                                }
+                            for row in rows.into_iter().flatten() {
                                 for column in column1..=column2 {
                                     if self.cell_is_subtotal(left.sheet, row, column) {
                                         continue;
@@ -485,23 +482,14 @@ impl<'a> Model<'a> {
                             let column1 = left.column;
                             let column2 = right.column;
 
-                            for row in row1..=row2 {
-                                let cell_status = match self
-                                    .cell_hidden_status(left.sheet, row, column1)
-                                {
-                                    Ok(s) => s,
+                            let rows =
+                                match self.subtotal_rows(left.sheet, row1..=row2, column1, &mode) {
+                                    Ok(rows) => rows,
                                     Err(message) => {
                                         return CalcResult::new_error(Error::ERROR, cell, message);
                                     }
                                 };
-                                if cell_status == CellTableStatus::Filtered {
-                                    continue;
-                                }
-                                if mode == SubTotalMode::SkipHidden
-                                    && cell_status == CellTableStatus::Hidden
-                                {
-                                    continue;
-                                }
+                            for row in rows.into_iter().flatten() {
                                 for column in column1..=column2 {
                                     if self.cell_is_subtotal(left.sheet, row, column) {
                                         continue;

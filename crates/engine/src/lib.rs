@@ -17,6 +17,7 @@ mod error;
 mod extended_rules;
 mod file;
 mod fill;
+mod filter_criteria;
 mod filtered_clear;
 pub mod find;
 mod fingerprint;
@@ -40,6 +41,7 @@ mod paste_operation_tests;
 mod paste_special;
 #[cfg(test)]
 mod paste_special_tests;
+mod per_string;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;

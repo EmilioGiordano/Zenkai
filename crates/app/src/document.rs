@@ -1194,7 +1194,7 @@ pub fn run_batch_serving(
     if let Some(request) = &stale
         && request.slot.last_batch_was_slow()
     {
-        request.publish_from(&read_shared(shared));
+        request.publish_from(&read_shared(shared), request.slot.copy_time());
     }
     let waited = Instant::now();
     let mut guard = shared.write().unwrap_or_else(PoisonError::into_inner);

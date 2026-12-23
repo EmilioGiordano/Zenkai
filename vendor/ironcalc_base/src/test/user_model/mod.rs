@@ -49,6 +49,7 @@ mod test_rename_sheet;
 mod test_reorder_rows;
 mod test_row_col_headers;
 mod test_row_column;
+mod test_scattered_rows;
 mod test_set_user_inputs;
 mod test_sheet_references;
 mod test_sheet_state;
