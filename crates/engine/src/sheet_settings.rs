@@ -1739,6 +1739,20 @@ mod tests {
     }
 
     #[test]
+    fn the_validations_of_dropped_steps_are_let_go() {
+        let mut carried = Carried::new(HashMap::from([(1, validated(0))]));
+        for (step, (old, new)) in [("A", "B"), ("B", "C"), ("C", "D")].into_iter().enumerate() {
+            carried.sheet_changed(SheetEdit::Renamed { old, new }, step);
+        }
+        carried.steps_dropped(2);
+        let mut kept = Vec::new();
+        while let Some(changed) = carried.validations.pop(HistoryStep::Undo, 0) {
+            kept.push(changed.from);
+        }
+        assert_eq!(kept, [2]);
+    }
+
+    #[test]
     fn page_setup_drops_the_printer_settings_link_and_bad_values() {
         let part = sheet(
             r#"<sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" scale="5000" r:id="rId1"/>"#,
