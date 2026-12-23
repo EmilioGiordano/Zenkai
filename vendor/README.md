@@ -1591,6 +1591,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   start day (`src/functions/date_and_time.rs`). Needs `excel_days_in_month` from the early
   serials patch above. Test: `test_datedif_md_gives_the_values_excel_computes` in
   `src/test/test_datedif_leap_month_end.rs`.
+- DATEDIF with "yd" adds the days from the start month to the month the whole months reach and the
+  "md" days, which counts the start date's year instead of the end date's, as Excel does
+  (`src/functions/date_and_time.rs`). A February of 2100 or another century year after the start
+  year has 29 days there, as in Excel. Needs the "md" patch above. Tests:
+  `test_datedif_yd_gives_the_values_excel_computes` in `src/test/test_datedif_leap_month_end.rs`
+  and `crates/engine/tests/datedif_excel.rs`.
 - INT rounds down the 15 significant digits Excel shows of a number, so `INT(2.3*100)` is 230 and
   not 229; a whole number is returned as it is (`src/functions/math_and_trigonometry/mathematical.rs`).
   Needs the ROUND patch above. Test: `int_gives_the_values_excel_computes` in
