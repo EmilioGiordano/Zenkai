@@ -46,6 +46,9 @@ impl CalcResult {
     pub fn is_error(&self) -> bool {
         matches!(self, CalcResult::Error { .. })
     }
+    pub(crate) fn is_range_or_array(&self) -> bool {
+        matches!(self, CalcResult::Range { .. } | CalcResult::Array(_))
+    }
 }
 
 impl Ord for CalcResult {

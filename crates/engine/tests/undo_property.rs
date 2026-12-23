@@ -97,6 +97,11 @@ fn value() -> impl Strategy<Value = String> {
         (0..SIDE, 0..SIDE).prop_map(|(r, c)| format!("=A1+{}", cell_name(r, c))),
         Just("=SUM(A1:C3)".to_string()),
         Just("=1/0".to_string()),
+        Just("=--(A1>1)".to_string()),
+        Just("=SUMPRODUCT(--ISNUMBER(A1:C3))".to_string()),
+        // Typing cuts these to 15 digits.
+        prop::sample::select(vec!["1.004999999999999", "=A1*1.004999999999999"])
+            .prop_map(str::to_string),
         Just("=SEQUENCE(MAX(1,MIN(4,A1)))".to_string()),
     ]
 }

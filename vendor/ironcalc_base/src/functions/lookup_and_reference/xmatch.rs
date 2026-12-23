@@ -152,53 +152,21 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let lookup_value = self.evaluate_node_in_context(&args[0], cell);
+        let lookup_value = self.evaluate_lookup_value(&args[0], cell);
         if lookup_value.is_error() {
             return lookup_value;
         }
-
-        let match_mode = if args.len() >= 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(n) => match n.floor() as i32 {
-                    -1 => MatchMode::ExactMatchSmaller,
-                    0 => MatchMode::Exact,
-                    1 => MatchMode::ExactMatchLarger,
-                    2 => MatchMode::Wildcard,
-                    3 => MatchMode::Regex,
-                    _ => {
-                        return CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            "Invalid match_mode".to_string(),
-                        )
-                    }
-                },
-                Err(e) => return e,
+        let mut values = vec![lookup_value];
+        for (position, default) in [(2, 0.0), (3, 1.0)] {
+            let mode = match args.get(position) {
+                Some(node) => self.evaluate_lookup_value(node, cell),
+                None => CalcResult::Number(default),
+            };
+            if mode.is_error() {
+                return mode;
             }
-        } else {
-            MatchMode::Exact
-        };
-
-        let search_mode = if args.len() == 4 {
-            match self.get_number(&args[3], cell) {
-                Ok(n) => match n.floor() as i32 {
-                    1 => SearchMode::FirstToLast,
-                    -1 => SearchMode::LastToFirst,
-                    2 => SearchMode::BinaryAscending,
-                    -2 => SearchMode::BinaryDescending,
-                    _ => {
-                        return CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            "Invalid search_mode".to_string(),
-                        )
-                    }
-                },
-                Err(e) => return e,
-            }
-        } else {
-            SearchMode::FirstToLast
-        };
+            values.push(mode);
+        }
 
         // Materialise `lookup_array` into a one-dimensional vector of values.
         // It may be a range reference or an in-formula array constant `{…}`;
@@ -219,8 +187,8 @@ impl<'a> Model<'a> {
                 let mut row2 = right.row;
                 let mut col2 = right.column;
                 if left.row == 1 && row2 == LAST_ROW {
-                    row2 = match self.workbook.worksheet(left.sheet) {
-                        Ok(s) => s.dimension().max_row,
+                    row2 = match self.last_used_row(left.sheet) {
+                        Ok(row) => row,
                         Err(_) => {
                             return CalcResult::new_error(
                                 Error::ERROR,
@@ -277,42 +245,72 @@ impl<'a> Model<'a> {
             }
         };
 
-        match search_mode {
+        self.per_criteria(values, cell, |model, values, _| {
+            model
+                .xmatch_position(&values[0], &values[1], &values[2], &array, cell)
+                .unwrap_or_else(|error| error)
+        })
+    }
+
+    fn xmatch_position(
+        &mut self,
+        lookup_value: &CalcResult,
+        match_mode: &CalcResult,
+        search_mode: &CalcResult,
+        array: &[CalcResult],
+        cell: CellReferenceIndex,
+    ) -> Result<CalcResult, CalcResult> {
+        if lookup_value.is_error() {
+            return Err(lookup_value.clone());
+        }
+        let invalid =
+            |message: &str| CalcResult::new_error(Error::VALUE, cell, message.to_string());
+        let match_mode = match self.cast_to_number(match_mode.clone(), cell)?.floor() as i32 {
+            -1 => MatchMode::ExactMatchSmaller,
+            0 => MatchMode::Exact,
+            1 => MatchMode::ExactMatchLarger,
+            2 => MatchMode::Wildcard,
+            3 => MatchMode::Regex,
+            _ => return Err(invalid("Invalid match_mode")),
+        };
+        let search_mode = match self.cast_to_number(search_mode.clone(), cell)?.floor() as i32 {
+            1 => SearchMode::FirstToLast,
+            -1 => SearchMode::LastToFirst,
+            2 => SearchMode::BinaryAscending,
+            -2 => SearchMode::BinaryDescending,
+            _ => return Err(invalid("Invalid search_mode")),
+        };
+
+        Ok(match search_mode {
             SearchMode::FirstToLast | SearchMode::LastToFirst => {
                 if match_mode == MatchMode::Regex {
-                    if let CalcResult::String(ref pat) = lookup_value {
+                    if let CalcResult::String(pat) = lookup_value {
                         if Regex::new(pat).is_err() {
-                            return CalcResult::new_error(
-                                Error::VALUE,
-                                cell,
-                                "Invalid regular expression".to_string(),
-                            );
+                            return Err(invalid("Invalid regular expression"));
                         }
                     }
                 }
-                match linear_search(&lookup_value, &array, &search_mode, match_mode) {
+                match linear_search(lookup_value, array, &search_mode, match_mode) {
                     Some(idx) => CalcResult::Number(idx as f64 + 1.0),
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                 }
             }
             SearchMode::BinaryAscending | SearchMode::BinaryDescending => {
                 if match_mode == MatchMode::Wildcard || match_mode == MatchMode::Regex {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Wildcard/regex match cannot be used with binary search".to_string(),
-                    );
+                    return Err(invalid(
+                        "Wildcard/regex match cannot be used with binary search",
+                    ));
                 }
                 let idx_opt = if match_mode == MatchMode::ExactMatchLarger {
                     if search_mode == SearchMode::BinaryAscending {
-                        binary_search_or_greater(&lookup_value, &array)
+                        binary_search_or_greater(lookup_value, array)
                     } else {
-                        binary_search_descending_or_greater(&lookup_value, &array)
+                        binary_search_descending_or_greater(lookup_value, array)
                     }
                 } else if search_mode == SearchMode::BinaryAscending {
-                    binary_search_or_smaller(&lookup_value, &array)
+                    binary_search_or_smaller(lookup_value, array)
                 } else {
-                    binary_search_descending_or_smaller(&lookup_value, &array)
+                    binary_search_descending_or_smaller(lookup_value, array)
                 };
 
                 match idx_opt {
@@ -320,18 +318,18 @@ impl<'a> Model<'a> {
                     Some(l) => {
                         if match_mode == MatchMode::Exact {
                             let v = &array[l as usize];
-                            if !exact_matcher(&lookup_value)(v) {
-                                return CalcResult::new_error(
+                            if !exact_matcher(lookup_value)(v) {
+                                return Ok(CalcResult::new_error(
                                     Error::NA,
                                     cell,
                                     "Not found".to_string(),
-                                );
+                                ));
                             }
                         }
                         CalcResult::Number(l as f64 + 1.0)
                     }
                 }
             }
-        }
+        })
     }
 }

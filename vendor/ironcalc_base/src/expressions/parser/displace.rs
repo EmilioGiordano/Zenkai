@@ -19,6 +19,7 @@ pub(crate) struct CellMove<'a> {
     pub(crate) to: (i32, i32),
 }
 
+#[derive(PartialEq)]
 pub(crate) enum Displaced {
     Same,
     /// `lossy` when the opposite edit would not give the formula back: it lost a cell it read

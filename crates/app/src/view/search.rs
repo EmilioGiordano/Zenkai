@@ -63,7 +63,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_search(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let search = self.search.as_ref()?;
         let entity = cx.entity().downgrade();
         let command = search
@@ -80,10 +84,15 @@ impl Workspace {
                             .child(move |_, cx| {
                                 h_flex()
                                     .w_full()
+                                    .min_w_0()
                                     .gap_3()
-                                    .child(div().child(label.clone()))
+                                    .child(div().min_w_0().truncate().child(label.clone()))
                                     .child(
                                         div()
+                                            .debug_selector(|| "file-hit-detail".into())
+                                            .flex_none()
+                                            .max_w(relative(0.5))
+                                            .truncate()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(detail.clone()),
@@ -106,7 +115,7 @@ impl Workspace {
             command_overlay(
                 command,
                 "SearchOverlay",
-                OverlayPlace::floating(t!("search.placeholder")),
+                OverlayPlace::floating(t!("search.placeholder"), window),
                 &self.overlay_focus,
                 cx,
                 || Box::new(CloseSearch),

@@ -54,6 +54,8 @@ pub(crate) struct LostKind {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MoveTaken {
+    // The model's undo depth before the step that moved.
+    pub(crate) from: usize,
     pub(crate) sheets: Vec<(u32, Taken)>,
     pub(crate) tables: Vec<(u32, Option<SheetTables>)>,
     pub(crate) kinds: Vec<LostKind>,
@@ -160,10 +162,36 @@ impl Moves {
     }
 
     pub(crate) fn forgo(&mut self, step: HistoryStep) {
-        if self.pop(step).is_some() {
-            self.push_inverse(step, MoveTaken::default());
+        if let Some(MoveTaken { from, .. }) = self.pop(step) {
+            let nothing = MoveTaken {
+                from,
+                ..MoveTaken::default()
+            };
+            self.push_inverse(step, nothing);
         }
     }
+
+    // The entry the step after the depth `from` left, for its undo or for its redo.
+    pub(crate) fn of_step(&self, step: HistoryStep, from: usize) -> Option<&MoveTaken> {
+        let entries = match step {
+            HistoryStep::Undo => &self.undone,
+            HistoryStep::Redo => &self.redone,
+        };
+        entries.last().filter(|taken| taken.from == from)
+    }
+
+    // The model dropped the steps before `bottom`. Called with no step open, whose entry is
+    // found by its place.
+    pub(crate) fn drop_before(&mut self, bottom: usize) {
+        drop_before(&mut self.undone, bottom, |taken| taken.from);
+    }
+}
+
+// Drops the entries of the steps below `bottom`, which no undo reaches any more. The entries
+// are in the order of their steps.
+pub(crate) fn drop_before<T>(entries: &mut Vec<T>, bottom: usize, from: impl Fn(&T) -> usize) {
+    let gone = entries.partition_point(|entry| from(entry) < bottom);
+    entries.drain(..gone);
 }
 
 // How many times an undo or redo put each kind of element back into each sheet (by sheet

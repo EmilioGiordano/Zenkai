@@ -1,5 +1,10 @@
 use std::borrow::Cow;
 
+#[cfg(not(target_arch = "wasm32"))]
+use regex::Regex;
+#[cfg(target_arch = "wasm32")]
+use regex_lite::Regex;
+
 use crate::{
     arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
     calc_result::CalcResult,
@@ -11,6 +16,7 @@ use crate::{
     },
     formatter::format::{format_number_with_date_system, parse_formatted_number},
     functions::{
+        lift::{ElementError, ElementResult},
         math_and_trigonometry::array_size::check_array_size,
         text::util::{substitute, text_after, text_before, Case},
         util::from_wildcard_to_regex,
@@ -18,7 +24,9 @@ use crate::{
     model::Model,
     number_format::to_precision,
     range_cells::{RangeCells, RangeWalk},
-    text_limit::{text_length, text_too_long, LimitedText, TextTooLong, MAX_TEXT_LENGTH},
+    text_limit::{
+        text_length, text_too_long, LimitedText, TextTooLong, MAX_TEXT_LENGTH, TEXT_TOO_LONG,
+    },
 };
 
 /// A LEFT/RIGHT/MID argument: a single scalar value or a 2-D array of values.
@@ -221,6 +229,36 @@ fn broadcast_text(
     CalcResult::Array(result)
 }
 
+// Where FIND and SEARCH start reading, from 1, or the error of a start outside the text.
+fn find_start(
+    model: &Model,
+    start: Option<&&ArrayNode>,
+    text: &str,
+) -> Result<usize, ElementError> {
+    let start = match start {
+        Some(node) => model.element_to_number(node)?.floor(),
+        None => 1.0,
+    };
+    if start < 1.0 {
+        return Err(ElementError::new(Error::VALUE, "Start num must be >= 1"));
+    }
+    let start = start as usize;
+    if start > text.len() {
+        return Err(ElementError::new(
+            Error::VALUE,
+            "Start num greater than length",
+        ));
+    }
+    Ok(start)
+}
+
+fn found_at(position: Option<i32>) -> ElementResult {
+    match position {
+        Some(position) => Ok(ArrayNode::Number(f64::from(position))),
+        None => Err(ElementError::new(Error::VALUE, "Text not found")),
+    }
+}
+
 /// Finds the first instance of 'search_for' in text starting at char index start
 fn find(search_for: &str, text: &str, start: usize) -> Option<i32> {
     let ch = text.chars();
@@ -238,12 +276,7 @@ fn find(search_for: &str, text: &str, start: usize) -> Option<i32> {
 /// * A question mark matches any single character.
 /// * An asterisk matches any sequence of characters.
 /// * If you want to find an actual question mark or asterisk, type a tilde (~) before the character.
-fn search(search_for: &str, text: &str, start: usize) -> Option<i32> {
-    let re = match from_wildcard_to_regex(search_for, false) {
-        Ok(r) => r,
-        Err(_) => return None,
-    };
-
+fn search(re: &Regex, text: &str, start: usize) -> Option<i32> {
     let ch = text.chars();
     let mut byte_index = 0;
     for (char_index, c) in ch.enumerate() {
@@ -303,7 +336,21 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
+                CalcResult::Array(array) => {
+                    for node in array.iter().flatten() {
+                        match element_text(node) {
+                            Ok(text) => result.push(&text),
+                            Err(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                )
+                            }
+                        }
+                    }
+                }
+                CalcResult::Lambda(_) => {
                     return CalcResult::Error {
                         error: Error::NIMPL,
                         origin: cell,
@@ -430,48 +477,12 @@ impl<'a> Model<'a> {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let find_text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let within_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let start_num = if args.len() == 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(s) => s.floor(),
-                Err(s) => return s,
-            }
-        } else {
-            1.0
-        };
-
-        if start_num < 1.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num must be >= 1".to_string(),
-            };
-        }
-        let start_num = start_num as usize;
-
-        if start_num > within_text.len() {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num greater than length".to_string(),
-            };
-        }
-        if let Some(s) = find(&find_text, &within_text, start_num) {
-            CalcResult::Number(s as f64)
-        } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Text not found".to_string(),
-            }
-        }
+        self.lift(args, cell, |model, elements| {
+            let wanted = element_text(elements[0])?;
+            let text = element_text(elements[1])?;
+            let start = find_start(model, elements.get(2), &text)?;
+            found_at(find(&wanted, &text, start))
+        })
     }
 
     /// Same API as FIND but:
@@ -482,134 +493,53 @@ impl<'a> Model<'a> {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let find_text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let within_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let start_num = if args.len() == 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(s) => s.floor(),
-                Err(s) => return s,
+        // One pattern looked for in a whole column is compiled once.
+        let mut compiled: Option<(String, Option<Regex>)> = None;
+        self.lift(args, cell, |model, elements| {
+            let wanted = element_text(elements[0])?;
+            let text = element_text(elements[1])?;
+            let start = find_start(model, elements.get(2), &text)?;
+            if !matches!(&compiled, Some((last, _)) if *last == *wanted) {
+                // SEARCH is case insensitive
+                let pattern = from_wildcard_to_regex(&wanted.to_lowercase(), false).ok();
+                compiled = Some((wanted.into_owned(), pattern));
             }
-        } else {
-            1.0
-        };
-
-        if start_num < 1.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num must be >= 1".to_string(),
-            };
-        }
-        let start_num = start_num as usize;
-
-        if start_num > within_text.len() {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num greater than length".to_string(),
-            };
-        }
-        // SEARCH is case insensitive
-        if let Some(s) = search(
-            &find_text.to_lowercase(),
-            &within_text.to_lowercase(),
-            start_num,
-        ) {
-            CalcResult::Number(s as f64)
-        } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Text not found".to_string(),
-            }
-        }
+            let position = compiled
+                .as_ref()
+                .and_then(|(_, pattern)| pattern.as_ref())
+                .and_then(|pattern| search(pattern, &text.to_lowercase(), start));
+            found_at(position)
+        })
     }
 
     // LEN, LEFT, RIGHT, MID, LOWER, UPPER, TRIM
     pub(crate) fn fn_len(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            let s = match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Number(v) => format!("{v}"),
-                CalcResult::String(v) => v,
-                CalcResult::Boolean(b) => {
-                    if b {
-                        "TRUE".to_string()
-                    } else {
-                        "FALSE".to_string()
-                    }
-                }
-                error @ CalcResult::Error { .. } => return error,
-                CalcResult::Range { .. } => {
-                    // Implicit Intersection not implemented
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Implicit Intersection not implemented".to_string(),
-                    };
-                }
-                CalcResult::EmptyCell | CalcResult::EmptyArg => "".to_string(),
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Arrays not supported yet".to_string(),
-                    }
-                }
-            };
-            return CalcResult::Number(s.chars().count() as f64);
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
         }
-        CalcResult::new_args_number_error(cell)
+        self.lift(args, cell, |_, elements| {
+            let text = element_text(elements[0])?;
+            Ok(ArrayNode::Number(text.chars().count() as f64))
+        })
     }
 
     pub(crate) fn fn_trim(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            let s = match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Number(v) => format!("{v}"),
-                CalcResult::String(v) => v,
-                CalcResult::Boolean(b) => {
-                    if b {
-                        "TRUE".to_string()
-                    } else {
-                        "FALSE".to_string()
-                    }
-                }
-                error @ CalcResult::Error { .. } => return error,
-                CalcResult::Range { .. } => {
-                    // Implicit Intersection not implemented
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Implicit Intersection not implemented".to_string(),
-                    };
-                }
-                CalcResult::EmptyCell | CalcResult::EmptyArg => "".to_string(),
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Arrays not supported yet".to_string(),
-                    }
-                }
-            };
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
+        }
+        self.lift(args, cell, |_, elements| {
             // Excel TRIM operates on the ASCII space (0x20) only: it removes
             // leading and trailing spaces and collapses each internal run of two
             // or more spaces to a single space. It must NOT touch tab (0x09),
             // non-breaking space (0xA0), or any other Unicode whitespace, so we
             // deliberately split on ' ' rather than using `str::trim`.
-            let trimmed = s
+            let trimmed = element_text(elements[0])?
                 .split(' ')
                 .filter(|w| !w.is_empty())
                 .collect::<Vec<_>>()
                 .join(" ");
-            return CalcResult::String(trimmed);
-        }
-        CalcResult::new_args_number_error(cell)
+            Ok(ArrayNode::String(trimmed))
+        })
     }
 
     pub(crate) fn fn_lower(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -648,57 +578,15 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_unicode(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            let s = match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Number(v) => format!("{v}"),
-                CalcResult::String(v) => v,
-                CalcResult::Boolean(b) => {
-                    if b {
-                        "TRUE".to_string()
-                    } else {
-                        "FALSE".to_string()
-                    }
-                }
-                error @ CalcResult::Error { .. } => return error,
-                CalcResult::Range { .. } => {
-                    // Implicit Intersection not implemented
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Implicit Intersection not implemented".to_string(),
-                    };
-                }
-                CalcResult::EmptyCell | CalcResult::EmptyArg => {
-                    return CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: "Empty cell".to_string(),
-                    }
-                }
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Arrays not supported yet".to_string(),
-                    }
-                }
-            };
-
-            match s.chars().next() {
-                Some(c) => {
-                    let unicode_number = c as u32;
-                    return CalcResult::Number(unicode_number as f64);
-                }
-                None => {
-                    return CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: "Empty cell".to_string(),
-                    };
-                }
-            }
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
         }
-        CalcResult::new_args_number_error(cell)
+        self.lift(args, cell, |_, elements| {
+            match element_text(elements[0])?.chars().next() {
+                Some(c) => Ok(ArrayNode::Number(f64::from(u32::from(c)))),
+                None => Err(ElementError::new(Error::VALUE, "Empty cell")),
+            }
+        })
     }
 
     pub(crate) fn fn_upper(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -1037,32 +925,57 @@ impl<'a> Model<'a> {
         }
     }
 
+    // TEXTJOIN puts the delimiters of a range or array between the texts in turn.
+    fn join_delimiters(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<Vec<String>, CalcResult> {
+        let array = match self.evaluate_node_in_context(node, cell) {
+            CalcResult::Range { left, right } => self.evaluate_range(left, right, cell)?,
+            CalcResult::Array(array) => array,
+            value => return Ok(vec![self.cast_to_string(value, cell)?]),
+        };
+        array
+            .iter()
+            .flatten()
+            .map(|delimiter| {
+                array_node_to_string(delimiter)
+                    .map_err(|error| CalcResult::new_error(error, cell, String::new()))
+            })
+            .collect()
+    }
+
     // TEXTJOIN(delimiter, ignore_empty, text1, [text2], …)
     pub(crate) fn fn_textjoin(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count < 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let delimiter = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
+        let delimiters = match self.join_delimiters(&args[0], cell) {
+            Ok(delimiters) => delimiters,
             Err(error) => return error,
         };
         let ignore_empty = match self.get_boolean(&args[1], cell) {
             Ok(b) => b,
             Err(error) => return error,
         };
+        let has_delimiter = delimiters.iter().any(|delimiter| !delimiter.is_empty());
         let mut joined = LimitedText::default();
         let mut is_first = true;
+        let mut next_delimiter = delimiters.iter().cycle();
         let mut join = |joined: &mut LimitedText, value: &str| {
             if !is_first {
-                joined.push(&delimiter);
+                if let Some(delimiter) = next_delimiter.next() {
+                    joined.push(delimiter);
+                }
             }
             is_first = false;
             joined.push(value);
         };
         // An empty cell adds only a delimiter to the text, and nothing once it is too long.
         let walk = |joined: &LimitedText| {
-            if ignore_empty || delimiter.is_empty() || joined.is_too_long() {
+            if ignore_empty || !has_delimiter || joined.is_too_long() {
                 RangeWalk::Occupied
             } else {
                 RangeWalk::Every
@@ -1117,7 +1030,22 @@ impl<'a> Model<'a> {
                 CalcResult::EmptyCell if ignore_empty => {}
                 CalcResult::EmptyCell => join(&mut joined, ""),
                 CalcResult::EmptyArg => {}
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
+                CalcResult::Array(array) => {
+                    for node in array.iter().flatten() {
+                        match element_text(node) {
+                            Ok(text) if ignore_empty && text.is_empty() => {}
+                            Ok(text) => join(&mut joined, &text),
+                            Err(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                )
+                            }
+                        }
+                    }
+                }
+                CalcResult::Lambda(_) => {
                     return CalcResult::Error {
                         error: Error::NIMPL,
                         origin: cell,
@@ -1134,61 +1062,47 @@ impl<'a> Model<'a> {
 
     // SUBSTITUTE(text, old_text, new_text, [instance_num])
     pub(crate) fn fn_substitute(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        let arg_count = args.len();
-        if !(2..=4).contains(&arg_count) {
+        if !(3..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
-        let text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        let old_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        let new_text = match self.get_string(&args[2], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        let instance_num = if arg_count > 3 {
-            match self.get_number(&args[3], cell) {
-                Ok(f) => Some(f.floor() as i32),
-                Err(s) => return s,
-            }
-        } else {
-            // means every instance is replaced
-            None
-        };
-        if let Some(num) = instance_num {
-            if num < 1 {
-                return CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid value".to_string(),
-                };
-            }
-            if old_text.is_empty() {
-                return CalcResult::String(text);
-            }
-            // At most the length of its operands together, so it is measured once built.
-            let result = substitute(&text, &old_text, &new_text, num);
-            if text_length(&result) > MAX_TEXT_LENGTH {
-                return text_too_long(cell);
-            }
-            CalcResult::String(result)
-        } else {
-            if old_text.is_empty() {
-                return CalcResult::String(text);
-            }
-            // Measured before it is built: every occurrence can add the whole of new_text.
-            let occurrences = text.matches(old_text.as_str()).count();
-            let length = (text_length(&text) - occurrences * text_length(&old_text))
-                .saturating_add(occurrences.saturating_mul(text_length(&new_text)));
-            if length > MAX_TEXT_LENGTH {
-                return text_too_long(cell);
-            }
-            CalcResult::String(text.replace(&old_text, &new_text))
-        }
+        self.lift(args, cell, |model, elements| {
+            let text = element_text(elements[0])?;
+            let old_text = element_text(elements[1])?;
+            let new_text = element_text(elements[2])?;
+            let too_long = || ElementError::new(Error::VALUE, TEXT_TOO_LONG);
+            let replaced = match elements.get(3) {
+                Some(instance) => {
+                    let instance = model.element_to_number(instance)?.floor() as i32;
+                    if instance < 1 {
+                        return Err(ElementError::new(Error::VALUE, "Invalid value"));
+                    }
+                    if old_text.is_empty() {
+                        return Ok(ArrayNode::String(text.into_owned()));
+                    }
+                    // At most the length of its operands together, so it is measured once built.
+                    let replaced = substitute(&text, &old_text, &new_text, instance);
+                    if text_length(&replaced) > MAX_TEXT_LENGTH {
+                        return Err(too_long());
+                    }
+                    replaced
+                }
+                // Without an instance every one is replaced.
+                None => {
+                    if old_text.is_empty() {
+                        return Ok(ArrayNode::String(text.into_owned()));
+                    }
+                    // Measured before it is built: every occurrence can add the whole of new_text.
+                    let occurrences = text.matches(&*old_text).count();
+                    let length = (text_length(&text) - occurrences * text_length(&old_text))
+                        .saturating_add(occurrences.saturating_mul(text_length(&new_text)));
+                    if length > MAX_TEXT_LENGTH {
+                        return Err(too_long());
+                    }
+                    text.replace(&*old_text, &new_text)
+                }
+            };
+            Ok(ArrayNode::String(replaced))
+        })
     }
     pub(crate) fn fn_concatenate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
@@ -1213,81 +1127,49 @@ impl<'a> Model<'a> {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let result1 = &self.evaluate_node_in_context(&args[0], cell);
-        let result2 = &self.evaluate_node_in_context(&args[1], cell);
-        // FIXME: Implicit intersection
-        if let (CalcResult::Number(number1), CalcResult::Number(number2)) = (result1, result2) {
-            // In Excel two numbers are the same if they are the same up to 15 digits.
-            CalcResult::Boolean(to_precision(*number1, 15) == to_precision(*number2, 15))
-        } else {
-            let string1 = match self.cast_to_string(result1.clone(), cell) {
-                Ok(s) => s,
-                Err(error) => return error,
+        self.lift(args, cell, |_, elements| {
+            let same = match (elements[0], elements[1]) {
+                // In Excel two numbers are the same if they are the same up to 15 digits.
+                (ArrayNode::Number(left), ArrayNode::Number(right)) => {
+                    to_precision(*left, 15) == to_precision(*right, 15)
+                }
+                (left, right) => element_text(left)? == element_text(right)?,
             };
-            let string2 = match self.cast_to_string(result2.clone(), cell) {
-                Ok(s) => s,
-                Err(error) => return error,
-            };
-            CalcResult::Boolean(string1 == string2)
-        }
+            Ok(ArrayNode::Boolean(same))
+        })
     }
     // VALUE(text)
     pub(crate) fn fn_value(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::String(text) => {
-                let currencies = vec!["$", "€"];
-                if let Ok((value, _)) = parse_formatted_number(
-                    &text,
-                    &currencies,
-                    self.locale,
-                    self.workbook.settings.date_system,
-                ) {
-                    return CalcResult::Number(value);
-                };
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid number".to_string(),
-                }
-            }
-            CalcResult::Number(f) => CalcResult::Number(f),
-            CalcResult::Boolean(_) => CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Invalid number".to_string(),
-            },
-            error @ CalcResult::Error { .. } => error,
-            CalcResult::Range { .. } => {
-                // TODO Implicit Intersection
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid number".to_string(),
-                }
-            }
-            CalcResult::EmptyCell | CalcResult::EmptyArg => CalcResult::Number(0.0),
-            CalcResult::Array(_) | CalcResult::Lambda(_) => CalcResult::Error {
-                error: Error::NIMPL,
-                origin: cell,
-                message: "Arrays not supported yet".to_string(),
-            },
-        }
+        self.lift(args, cell, |model, elements| match elements[0] {
+            ArrayNode::String(text) => parse_formatted_number(
+                text,
+                &["$", "€"],
+                model.locale,
+                model.workbook.settings.date_system,
+            )
+            .map(|(value, _)| ArrayNode::Number(value))
+            .map_err(|_| ElementError::new(Error::VALUE, "Invalid number")),
+            ArrayNode::Number(number) => Ok(ArrayNode::Number(*number)),
+            ArrayNode::Boolean(_) => Err(ElementError::new(Error::VALUE, "Invalid number")),
+            ArrayNode::Empty => Ok(ArrayNode::Number(0.0)),
+            ArrayNode::Error(error) => Err(error.clone().into()),
+        })
     }
 
     pub(crate) fn fn_t(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        // FIXME: Implicit intersection
-        let result = self.evaluate_node_in_context(&args[0], cell);
-        match result {
-            CalcResult::String(_) => result,
-            error @ CalcResult::Error { .. } => error,
-            _ => CalcResult::String("".to_string()),
-        }
+        // As in Excel, T of a range reads its first cell and T of an array every element.
+        let value = self.first_cell_or_value(&args[0], cell);
+        self.lift_values(vec![value], cell, |_, elements| match elements[0] {
+            ArrayNode::String(text) => Ok(ArrayNode::String(text.clone())),
+            ArrayNode::Error(error) => Err(error.clone().into()),
+            _ => Ok(ArrayNode::String(String::new())),
+        })
     }
 
     // VALUETOTEXT(value)
