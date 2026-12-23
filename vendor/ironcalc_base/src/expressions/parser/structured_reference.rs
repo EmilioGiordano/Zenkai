@@ -52,7 +52,7 @@ impl StructuredReference {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub struct TableMoves {
     // By table name in lowercase, as table names are matched without case.
-    references: HashMap<String, String>,
+    pub(crate) references: HashMap<String, String>,
 }
 
 impl TableMoves {

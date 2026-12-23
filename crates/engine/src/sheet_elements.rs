@@ -16,6 +16,7 @@ use zenkai_types::{LineAxis, LineOp};
 use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
 
 use crate::file::Unsupported;
+use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
 use crate::sheet_notes::Notes;
@@ -355,6 +356,22 @@ impl Elements {
             Linked::Dropped => &[],
         };
         linked.iter().chain(&self.standalone)
+    }
+
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
+        let notes = self.notes.iter().flat_map(Notes::texts);
+        self.all().map(|element| &element.xml).chain(notes)
+    }
+
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        weight.texts(self.texts());
+        if let Linked::Kept { elements, .. } = &self.linked {
+            weight.list(elements);
+        }
+        weight.list(&self.standalone);
+        if let Some(notes) = &self.notes {
+            notes.weigh(weight);
+        }
     }
 
     // Writes the elements that go at `place`, in schema order.

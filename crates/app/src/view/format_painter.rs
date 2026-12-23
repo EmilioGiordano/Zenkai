@@ -149,6 +149,14 @@ impl Workspace {
     }
 
     pub(super) fn undo_or_redo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // An edit queued for it would mark a saved workbook as modified.
+        if self
+            .documents
+            .active()
+            .is_some_and(|document| document.has_no_step(redo))
+        {
+            return;
+        }
         let structural = self
             .documents
             .active()
