@@ -105,7 +105,8 @@ impl Replacer<'_> {
                 let date = text.strip_suffix(after.as_str())?;
                 let (value, format) = self.number(date.to_string())?;
                 let is_date = format.is_some_and(|code| is_likely_date_number_format(&code));
-                is_date.then(|| number_input(value + time))
+                // `time` can be just below zero, and no date comes before the first of 1904.
+                is_date.then(|| number_input((value + time).max(0.0)))
             }
             Holds::Quoted => Some(CellWrite::keeping_format(format!("'{text}"))),
             // Kept as a formula even in a cell formatted as text, as Excel does.

@@ -431,12 +431,26 @@ fn cutting_and_pasting_a_cached_cell_keeps_its_value_and_copying_it_evaluates_it
 }
 
 #[test]
-fn a_cut_that_splits_a_cached_array_or_lands_on_it_is_refused() {
+fn a_cut_that_splits_a_cached_array_is_refused() {
     let mut model = cached_arrays();
     let before = cells(&model);
-    // Part of the spill, the anchor without its spill, and the CSE array onto itself.
+    // Part of the spill, and the anchor without its spill.
     assert!(cut_and_paste(&mut model, (5, 3, 6, 4), (20, 3)).is_err());
     assert!(cut_and_paste(&mut model, (3, 3, 11, 3), (20, 3)).is_err());
-    assert!(cut_and_paste(&mut model, (3, 6, 4, 7), (4, 6)).is_err());
     assert_eq!(cells(&model), before);
+}
+
+#[test]
+fn a_cut_moves_cached_arrays_onto_part_of_themselves() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+
+    cut_and_paste(&mut model, (3, 3, 11, 7), (4, 4)).unwrap();
+    assert_arrays_at(&model, (4, 4), (4, 7), "A1");
+    let after = cells(&model);
+
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
 }

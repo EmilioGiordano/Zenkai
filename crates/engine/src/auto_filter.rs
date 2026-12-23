@@ -6,7 +6,6 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::cell::CellValue;
-use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{
     AutoFilter, Cell, CellType, FilterColumn, FilterCriteria, SortCondition, SortState, Worksheet,
 };
@@ -17,7 +16,11 @@ use zenkai_types::{
 };
 
 use crate::error::EngineError;
-use crate::shown_cells::UNREADABLE_CELL;
+use crate::filter_criteria::{
+    CriteriaRead, MAX_STRING_MEMO_BYTES, RowCriteria, has_style, shown_text,
+};
+use crate::per_string::PerString;
+use crate::row_split::over_listed_rows;
 use crate::workbook::{Workbook, col_i32, row_i32};
 
 fn rejected(message: &str) -> EngineError {
@@ -53,19 +56,6 @@ fn slice_in(sorted: &[i32], rows: RangeInclusive<i32>) -> &[i32] {
     let start = sorted.partition_point(|row| row < rows.start());
     let end = sorted.partition_point(|row| row <= rows.end());
     &sorted[start..end]
-}
-
-// The hidden rows, read as IronCalc reads them: the first entry of a row counts.
-fn hidden_rows(model: &Model, sheet: SheetId) -> Result<HashSet<i32>, EngineError> {
-    let worksheet = worksheet(model, sheet)?;
-    let mut seen = HashSet::with_capacity(worksheet.rows.len());
-    let mut hidden = HashSet::new();
-    for row in &worksheet.rows {
-        if seen.insert(row.r) && row.hidden {
-            hidden.insert(row.r);
-        }
-    }
-    Ok(hidden)
 }
 
 // The bytes of the texts a filter list holds at most, each held three times while the list
@@ -113,152 +103,105 @@ struct Shown {
     order: ItemOrder,
 }
 
-fn shown_text(model: &Model, sheet: SheetId, row: i32, column: i32) -> String {
-    match model.get_formatted_cell_value(sheet.0, row, column) {
-        Ok(text) => text,
-        Err(error) => {
-            tracing::warn!(%error, row, column, "could not read cell");
-            UNREADABLE_CELL.to_string()
-        }
-    }
-}
-
 // Read as the grid reads a cell, so the list shows what the cells show.
-fn shown(model: &Model, sheet: SheetId, row: i32, column: i32) -> Shown {
-    let readable = match model.get_formatted_cell_value(sheet.0, row, column) {
-        Ok(text) => Some(text),
-        Err(error) => {
-            tracing::warn!(%error, row, column, "could not read cell");
-            None
+fn shown(model: &Model, sheet: SheetId, row: i32, column: i32, cell: &Cell) -> Shown {
+    let readable = has_style(model, cell.get_style());
+    let text = shown_text(model, cell, row, column);
+    let (rank, number) = if !readable || matches!(cell.get_type(), CellType::ErrorValue) {
+        (3, 0.0)
+    } else if matches!(cell, Cell::SharedString { .. }) {
+        (1, 0.0)
+    } else {
+        match model.get_cell_value_by_index(sheet.0, row, column) {
+            Ok(CellValue::Number(number)) => (0, number),
+            Ok(CellValue::Boolean(value)) => (2, f64::from(u8::from(value))),
+            _ => (1, 0.0),
         }
     };
-    let is_error = readable.is_none()
-        || model
-            .workbook
-            .worksheet(sheet.0)
-            .ok()
-            .and_then(|worksheet| worksheet.cell(row, column))
-            .is_some_and(|cell| matches!(cell.get_type(), CellType::ErrorValue));
-    let text = readable.unwrap_or_else(|| UNREADABLE_CELL.to_string());
-    let (rank, number) = match model.get_cell_value_by_index(sheet.0, row, column) {
-        _ if is_error => (3, 0.0),
-        Ok(CellValue::Number(number)) => (0, number),
-        Ok(CellValue::Boolean(value)) => (2, f64::from(u8::from(value))),
-        _ => (1, 0.0),
-    };
-    let lower = text.to_lowercase();
     Shown {
         order: ItemOrder {
             rank,
             number,
-            text: lower,
+            text: text.to_lowercase(),
         },
         text,
     }
 }
 
-// Which of a filter's criteria a test of its rows reads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CriteriaRead {
-    All,
-    // Every column but this offset, as the column's own list shows.
-    AllBut(i32),
-    // Only the lists of values, which the engine evaluates.
-    Values,
+// The items of a column's list as its rows are read, the first MAX_FILTER_ITEMS in Excel's
+// order that fit the text budget.
+struct ListedItems {
+    // Lowercase; items that do not contain it are left out.
+    search: String,
+    items: BTreeMap<ItemOrder, (String, u32)>,
+    by_text: HashMap<String, ItemOrder>,
+    blanks: u32,
+    text_bytes: usize,
+    truncated: bool,
 }
 
-// The criteria of a filter's columns, ready to test rows against. The rules kept from the
-// file hide the filter's kept rows, whichever of them hid each one.
-struct RowCriteria<'a> {
-    non_blank: Vec<(i32, HashSet<String>)>,
-    allowing_blank: HashMap<i32, HashSet<String>>,
-    kept_rows: &'a [i32],
-}
-
-impl<'a> RowCriteria<'a> {
-    fn of(filter: &'a AutoFilter, read: CriteriaRead) -> RowCriteria<'a> {
-        let mut criteria = RowCriteria {
-            non_blank: Vec::new(),
-            allowing_blank: HashMap::new(),
-            kept_rows: &[],
-        };
-        for column in &filter.columns {
-            if read == CriteriaRead::AllBut(column.column) {
-                continue;
-            }
-            match &column.criteria {
-                FilterCriteria::None => {}
-                FilterCriteria::Values { values, blank } => {
-                    let col = filter.first_column + column.column;
-                    let lowered: HashSet<String> =
-                        values.iter().map(|v| v.to_lowercase()).collect();
-                    if *blank {
-                        criteria.allowing_blank.insert(col, lowered);
-                    } else {
-                        criteria.non_blank.push((col, lowered));
-                    }
-                }
-                FilterCriteria::Kept(_) if read != CriteriaRead::Values => {
-                    criteria.kept_rows = &filter.kept_rows;
-                }
-                FilterCriteria::Kept(_) => {}
-            }
+impl ListedItems {
+    fn searching(search: &str) -> ListedItems {
+        ListedItems {
+            search: search.to_lowercase(),
+            items: BTreeMap::new(),
+            by_text: HashMap::new(),
+            blanks: 0,
+            text_bytes: 0,
+            truncated: false,
         }
-        criteria
     }
 
-    // Empty cells pass a blank-allowing list without a read and fail any other list, so
-    // work per row follows the cells present in the row rather than the filter's width.
-    fn passes(&self, model: &Model, sheet_data: &CellStore, sheet: SheetId, row: i32) -> bool {
-        if self.kept_rows.binary_search(&row).is_ok() {
+    fn add_blanks(&mut self, count: u32) {
+        self.blanks = self.blanks.saturating_add(count);
+    }
+
+    fn add(&mut self, Shown { text, order }: Shown) {
+        if text.is_empty() {
+            self.add_blanks(1);
+            return;
+        }
+        if !order.text.contains(&self.search) || self.count_again(&order.text, 1) {
+            return;
+        }
+        self.text_bytes += text.len();
+        self.by_text.insert(order.text.clone(), order.clone());
+        self.items.insert(order, (text, 1));
+        while self.items.len() > MAX_FILTER_ITEMS || self.text_bytes > MAX_FILTER_LIST_TEXT_BYTES {
+            self.truncated = true;
+            let Some((last, (text, _))) = self.items.pop_last() else {
+                break;
+            };
+            self.text_bytes -= text.len();
+            self.by_text.remove(&last.text);
+        }
+    }
+
+    // Whether the lowercase text has an item, which then counts `count` more rows.
+    fn count_again(&mut self, lower: &str, count: u32) -> bool {
+        let Some(known) = self.by_text.get(lower) else {
             return false;
-        }
-        let row_len = sheet_data.row_len(row);
-        if row_len < self.non_blank.len() {
-            return false;
-        }
-        for (column, values) in &self.non_blank {
-            if matches!(
-                sheet_data.get(row, *column),
-                None | Some(Cell::EmptyCell { .. })
-            ) {
-                return false;
-            }
-            let text = shown_text(model, sheet, row, *column).to_lowercase();
-            if text.is_empty() || !values.contains(&text) {
-                return false;
-            }
-        }
-        if self.allowing_blank.is_empty() || row_len == 0 {
-            return true;
-        }
-        if row_len <= self.allowing_blank.len() {
-            for (column, cell) in sheet_data.row_cells(row) {
-                if matches!(cell, Cell::EmptyCell { .. }) {
-                    continue;
-                }
-                if let Some(values) = self.allowing_blank.get(&column) {
-                    let text = shown_text(model, sheet, row, column).to_lowercase();
-                    if !text.is_empty() && !values.contains(&text) {
-                        return false;
-                    }
-                }
-            }
-        } else {
-            for (&column, values) in &self.allowing_blank {
-                if matches!(
-                    sheet_data.get(row, column),
-                    None | Some(Cell::EmptyCell { .. })
-                ) {
-                    continue;
-                }
-                let text = shown_text(model, sheet, row, column).to_lowercase();
-                if !text.is_empty() && !values.contains(&text) {
-                    return false;
-                }
-            }
+        };
+        if let Some((_, rows)) = self.items.get_mut(known) {
+            *rows = rows.saturating_add(count);
         }
         true
+    }
+
+    // Counts the rows of each shared string after its first.
+    fn add_repeats(&mut self, strings: &[String], repeats: &mut PerString<u32>) {
+        for (string, rows) in repeats.drain() {
+            let more = rows.saturating_sub(1);
+            let Some(text) = strings.get(string).filter(|_| more > 0) else {
+                continue;
+            };
+            if text.is_empty() {
+                self.add_blanks(more);
+            } else {
+                // Without an item its text does not match the search, or it was cut.
+                self.count_again(&text.to_lowercase(), more);
+            }
+        }
     }
 }
 
@@ -266,7 +209,7 @@ impl<'a> RowCriteria<'a> {
 // taken to hide the rows it hides that every list of values lets through, read from the
 // values the file stores, the ones Excel filtered by.
 pub(crate) fn narrow_kept_rows(model: &mut Model, cancel: &AtomicBool) -> Result<(), EngineError> {
-    for (sheet, index) in (0u32..).zip(0..model.workbook.worksheets.len()) {
+    for index in 0..model.workbook.worksheets.len() {
         let Some(filter) = &model.workbook.worksheets[index].auto_filter else {
             continue;
         };
@@ -293,15 +236,15 @@ pub(crate) fn narrow_kept_rows(model: &mut Model, cancel: &AtomicBool) -> Result
             );
             continue;
         }
-        let sheet = SheetId(sheet);
         let sheet_data = &model.workbook.worksheets[index].sheet_data;
         let values = RowCriteria::of(filter, CriteriaRead::Values);
+        let mut tester = values.tester(model, sheet_data, filter.kept_rows.len());
         let mut kept = Vec::new();
         for &row in &filter.kept_rows {
             if cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
             }
-            if values.passes(model, sheet_data, sheet, row) {
+            if tester.passes(row) {
                 kept.push(row);
             }
         }
@@ -445,21 +388,22 @@ impl Workbook {
         if !filter.has_kept_rules() {
             filter.kept_rows.clear();
         }
-        let model = self.model.get_model();
-        let sheet_data = &worksheet(model, sheet)?.sheet_data;
-        let hidden =
-            tracing::info_span!("filter_hidden_set").in_scope(|| hidden_rows(model, sheet))?;
-        let tests = RowCriteria::of(&filter, CriteriaRead::All);
+        let ws = worksheet(self.model.get_model(), sheet)?;
+        let hidden = ws.hidden_rows();
+        let failing = self.failing_rows(ws, &filter, cancel)?;
+        let data_rows = filter.data_rows();
+        let mut hidden = slice_in(&hidden, data_rows.clone()).iter().peekable();
+        let mut filtered = slice_in(&filter.filtered_rows, data_rows.clone())
+            .iter()
+            .peekable();
+        let mut failing_next = failing.iter().peekable();
         let mut changes = Vec::new();
-        let mut filtered_rows = Vec::new();
-        for row in filter.data_rows() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(EngineError::Cancelled);
-            }
-            let hidden_now = hidden.contains(&row);
-            let by_filter = hidden_now && filter.is_filtered(row);
+        let mut filtered_rows = Vec::with_capacity(failing.len());
+        for row in data_rows {
+            let hidden_now = hidden.next_if_eq(&&row).is_some();
+            let by_filter = filtered.next_if_eq(&&row).is_some();
             let by_hand = hidden_now && !by_filter;
-            let fails = !tests.passes(model, sheet_data, sheet, row);
+            let fails = failing_next.next_if_eq(&&row).is_some();
             if fails && !by_hand {
                 filtered_rows.push(row);
             }
@@ -469,6 +413,38 @@ impl Workbook {
         }
         filter.filtered_rows = filtered_rows;
         Ok(Refiltered { filter, changes })
+    }
+
+    // The data rows `filter`'s criteria reject, in order.
+    fn failing_rows(
+        &self,
+        ws: &Worksheet,
+        filter: &AutoFilter,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<i32>, EngineError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
+        let criteria = RowCriteria::of(filter, CriteriaRead::All);
+        if criteria.pass_every_row() {
+            return Ok(Vec::new());
+        }
+        let model = self.model.get_model();
+        let rows: Vec<i32> = filter.data_rows().collect();
+        let shares = over_listed_rows(&rows, |rows| {
+            let mut tester = criteria.tester(model, &ws.sheet_data, rows.len());
+            let mut failing = Vec::new();
+            for &row in rows {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(EngineError::Cancelled);
+                }
+                if !tester.passes(row) {
+                    failing.push(row);
+                }
+            }
+            Ok(failing)
+        });
+        Ok(shares.into_iter().collect::<Result<Vec<_>, _>>()?.concat())
     }
 
     fn skipped_span(
@@ -655,6 +631,16 @@ impl Workbook {
         col: ColIdx,
         search: &str,
     ) -> Result<FilterList, EngineError> {
+        self.filter_values_within(MAX_STRING_MEMO_BYTES, sheet, col, search)
+    }
+
+    fn filter_values_within(
+        &self,
+        string_bytes: usize,
+        sheet: SheetId,
+        col: ColIdx,
+        search: &str,
+    ) -> Result<FilterList, EngineError> {
         let filter = self.existing_filter(sheet)?;
         let offset = Workbook::column_offset(filter, col)?;
         let criteria = filter
@@ -671,50 +657,44 @@ impl Workbook {
         let model = self.model.get_model();
         let sheet_data = &worksheet(model, sheet)?.sheet_data;
         let others = RowCriteria::of(filter, CriteriaRead::AllBut(offset));
-        let search = search.to_lowercase();
+        let data_rows = filter.data_rows().count();
+        let mut others = others.tester(model, sheet_data, data_rows);
         let column = filter.first_column + offset;
-        let mut items: BTreeMap<ItemOrder, (String, u32)> = BTreeMap::new();
-        let mut by_text: HashMap<String, ItemOrder> = HashMap::new();
-        let mut blanks = 0u32;
-        let mut truncated = false;
-        let mut text_bytes = 0usize;
+        let strings = &model.workbook.shared_strings;
+        let keeps_strings = strings.len() <= string_bytes / size_of::<u32>();
+        // The rows each shared string is in.
+        let mut repeats: PerString<u32> = PerString::new(strings.len(), data_rows);
+        let mut list = ListedItems::searching(search);
         for row in filter.data_rows() {
-            if !others.passes(model, sheet_data, sheet, row) {
+            if !others.passes(row) {
                 continue;
             }
-            if matches!(
-                sheet_data.get(row, column),
-                None | Some(Cell::EmptyCell { .. })
-            ) {
-                blanks = blanks.saturating_add(1);
-                continue;
-            }
-            let Shown { text, order } = shown(model, sheet, row, column);
-            if text.is_empty() {
-                blanks = blanks.saturating_add(1);
-                continue;
-            }
-            if !order.text.contains(&search) {
-                continue;
-            }
-            if let Some(known) = by_text.get(&order.text) {
-                if let Some((_, count)) = items.get_mut(known) {
-                    *count = count.saturating_add(1);
+            let cell = match sheet_data.get(row, column) {
+                None | Some(Cell::EmptyCell { .. }) => {
+                    list.add_blanks(1);
+                    continue;
                 }
-                continue;
+                Some(cell) => cell,
+            };
+            // A list that was cut may take a string back, so then every row is read.
+            if let Cell::SharedString { si, s } = cell
+                && keeps_strings
+                && !list.truncated
+                && has_style(model, *s)
+                && let Some(rows) = usize::try_from(*si).ok().and_then(|at| repeats.get_mut(at))
+            {
+                *rows = rows.saturating_add(1);
+                if *rows > 1 {
+                    continue;
+                }
             }
-            text_bytes += text.len();
-            by_text.insert(order.text.clone(), order.clone());
-            items.insert(order, (text, 1));
-            while items.len() > MAX_FILTER_ITEMS || text_bytes > MAX_FILTER_LIST_TEXT_BYTES {
-                truncated = true;
-                let Some((last, (text, _))) = items.pop_last() else {
-                    break;
-                };
-                text_bytes -= text.len();
-                by_text.remove(&last.text);
+            let was_cut = list.truncated;
+            list.add(shown(model, sheet, row, column, cell));
+            if list.truncated && !was_cut {
+                list.add_repeats(strings, &mut repeats);
             }
         }
+        list.add_repeats(strings, &mut repeats);
         let (shown_values, blank_shown) = match &criteria {
             FilterCriteria::Values { values, blank } => (
                 Some(
@@ -733,7 +713,8 @@ impl Workbook {
                 .is_none_or(|values| values.contains(lower))
         };
         Ok(FilterList {
-            items: items
+            items: list
+                .items
                 .into_iter()
                 .map(|(order, (text, count))| FilterItem {
                     shown: shows(&order.text),
@@ -741,12 +722,12 @@ impl Workbook {
                     count,
                 })
                 .collect(),
-            blanks: (blanks > 0 && search.is_empty()).then_some(FilterItem {
+            blanks: (list.blanks > 0 && list.search.is_empty()).then_some(FilterItem {
                 text: String::new(),
-                count: blanks,
+                count: list.blanks,
                 shown: blank_shown,
             }),
-            truncated,
+            truncated: list.truncated,
             custom: false,
         })
     }
@@ -761,10 +742,10 @@ impl Workbook {
     ) -> Result<(), EngineError> {
         let filter = self.existing_filter(sheet)?.clone();
         Workbook::column_offset(&filter, col)?;
-        let hidden = hidden_rows(self.model.get_model(), sheet)?;
+        let hidden = worksheet(self.model.get_model(), sheet)?.hidden_rows();
         let visible: Vec<RowIdx> = filter
             .data_rows()
-            .filter(|row| !hidden.contains(row))
+            .filter(|row| hidden.binary_search(row).is_err())
             .map(row_index)
             .collect();
         if visible.is_empty() {
@@ -896,6 +877,38 @@ mod tests {
         assert!(past.truncated);
         assert_eq!(past.items.len(), fitting);
         assert!(past.items[0].text.starts_with("00000"));
+    }
+
+    #[test]
+    fn a_list_that_does_not_count_by_string_says_the_same() {
+        let sheet = SheetId(0);
+        let mut book = Workbook::new_empty().unwrap();
+        let texts = ["Lima", "lima", "", "Quito", "Lima", "7", "Quito"];
+        let rows: Vec<Vec<String>> = (0..60)
+            .map(|row| vec![texts[row % texts.len()].to_string(), (row % 4).to_string()])
+            .collect();
+        book.set_inputs(sheet, CellPos::default(), &rows).unwrap();
+        let last = CellPos::new(RowIdx::clamped(59), ColIdx::clamped(1));
+        book.toggle_auto_filter(sheet, Range::new(CellPos::default(), last))
+            .unwrap();
+        let shown = ShownValues {
+            values: vec!["1".to_string(), "2".to_string()],
+            blanks: false,
+        };
+        book.set_column_filter(sheet, ColIdx::clamped(1), Some(shown))
+            .unwrap();
+        let strings = book.model.get_model().workbook.shared_strings.len();
+        let at_limit = strings * size_of::<u32>();
+        for search in ["", "li"] {
+            let list = |bytes| {
+                book.filter_values_within(bytes, sheet, ColIdx::clamped(0), search)
+                    .unwrap()
+            };
+            let counted = list(at_limit);
+            assert!(counted.items.iter().any(|item| item.count > 1));
+            assert_eq!(list(at_limit - 1), counted);
+            assert_eq!(list(0), counted);
+        }
     }
 
     // One kept rule on column 0 plus `value_columns` blank-allowing value lists; row 2 holds

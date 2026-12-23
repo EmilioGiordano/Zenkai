@@ -20,6 +20,7 @@ use crate::failure::open_failure;
 use crate::files::{self, FileLoad, LoadFailure};
 use crate::recovery;
 use crate::sheet_tabs;
+use crate::sheet_zooms;
 use crate::text_document::DocumentKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,10 +131,28 @@ fn csv_of_copy(link: &Link) -> Option<CsvLoad> {
     })
 }
 
+// Runs on the background executor. The zooms of a workbook that rested are put back, but never
+// over those of a file that changed meanwhile.
+fn read_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Option<LinkLoad> {
+    let mut load = load_link(link, reader, cancel)?;
+    if let LinkLoad::Loaded {
+        file,
+        provenance,
+        file_changed,
+        ..
+    } = &mut load
+        && let Some(rested) = &link.rested
+        && (*provenance != Provenance::File || !*file_changed)
+    {
+        sheet_zooms::put_back(&mut file.workbook, &rested.zooms);
+    }
+    Some(load)
+}
+
 // Runs on the background executor. The recovery copy, when there is one, holds the unsaved
 // work and is read instead of the file. None when `cancel` was raised: nothing on disk has
 // been touched, so the link is exactly as it was.
-fn read_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Option<LinkLoad> {
+fn load_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Option<LinkLoad> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     let hibernation = link
         .rested
@@ -960,7 +979,7 @@ mod tests {
     use zenkai_engine::{Engine, SaveTarget, Stamp, Workbook, XlsxReader};
     use zenkai_formats::{DateOrder, DecimalMark, Delimiter, Encoding, LineEnding, TextColumns};
     use zenkai_grid::ViewState;
-    use zenkai_types::{CellPos, SheetId, WorkbookId};
+    use zenkai_types::{CellPos, SheetId, SheetZoom, WorkbookId};
 
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -1028,6 +1047,7 @@ mod tests {
                     kept,
                     restored: false,
                 }),
+                zooms: Vec::new(),
             })),
         };
         Setup {
@@ -1222,6 +1242,7 @@ mod tests {
                 at: SystemTime::now(),
             },
             hibernation,
+            zooms: Vec::new(),
         }));
         let Some(LinkLoad::Loaded { file_changed, .. }) = read(&setup.link) else {
             panic!("the link did not load");
@@ -1238,6 +1259,7 @@ mod tests {
                 at: SystemTime::now(),
             },
             hibernation,
+            zooms: Vec::new(),
         }));
         let Some(LinkLoad::Loaded {
             file_changed,
@@ -1303,6 +1325,7 @@ mod tests {
                 at: SystemTime::now(),
             },
             hibernation: None,
+            zooms: Vec::new(),
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::fs::write(&path, b"second, longer").unwrap();
@@ -1321,6 +1344,7 @@ mod tests {
                 at: SystemTime::now(),
             },
             hibernation: None,
+            zooms: Vec::new(),
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1359,6 +1383,7 @@ mod tests {
                 at: SystemTime::now(),
             },
             hibernation,
+            zooms: Vec::new(),
         }));
         setup.link.path = Some(file);
         setup.link.recovery = None;
@@ -1376,6 +1401,27 @@ mod tests {
         assert_eq!(text(&workbook), "42");
         workbook.undo().unwrap();
         assert_eq!(text(&workbook), "");
+    }
+
+    #[test]
+    fn a_rested_workbook_comes_back_at_its_zoom_unless_its_file_changed() {
+        let zoom = SheetZoom::new(65).unwrap();
+        let rested = || {
+            let mut setup = rested_saved();
+            let rested = setup.link.rested.as_mut().unwrap();
+            rested.hibernation = None;
+            rested.zooms = vec![zoom];
+            setup
+        };
+        let setup = rested();
+        let (file, provenance, _) = loaded(read(&setup.link));
+        assert_eq!(provenance, Provenance::File);
+        assert_eq!(file.workbook.zoom(SheetId(0)), zoom);
+
+        let setup = rested();
+        write_file(setup.link.path.as_ref().unwrap(), "changed elsewhere");
+        let (file, _, _) = loaded(read(&setup.link));
+        assert_eq!(file.workbook.zoom(SheetId(0)), SheetZoom::default());
     }
 
     #[test]

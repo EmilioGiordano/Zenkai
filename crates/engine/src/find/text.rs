@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use ironcalc::base::Model;
+use ironcalc::base::formatter::dates::split_serial;
 use ironcalc::base::formatter::lexer::{Lexer, Token, is_likely_percent_number_format};
 use ironcalc::base::language::get_default_language;
 use ironcalc::base::locale::get_default_locale;
@@ -34,7 +35,8 @@ pub(super) enum Holds {
     // The formula of an array over several cells, none of which changes alone.
     Array,
     Date,
-    // What follows the date in the text, and the part of the day it stands for.
+    // What follows the date in the text, and what the value adds to that date: a part of the
+    // day, or a little less than nothing when the clock rounds up to midnight.
     DateAndTime { after: String, time: f64 },
     Time,
 }
@@ -190,11 +192,14 @@ impl<'a> TextReader<'a> {
             Language::English => "h:mm:ss AM/PM",
             Language::Spanish => "h:mm:ss",
         };
-        if value < 1.0 {
+        // The clock can round to the next midnight, and the date beside it is that day's.
+        let (day, _) = split_serial(value, 1);
+        if day == 0 {
             return Some((shown_as(value, clock, self.days)?, Holds::Time));
         }
-        let date = shown_as(value, short_date_code(self.language), self.days)?;
-        let time = value.fract();
+        let day = day as f64;
+        let date = shown_as(day, short_date_code(self.language), self.days)?;
+        let time = value - day;
         if time == 0.0 {
             return Some((date, Holds::Date));
         }
@@ -245,6 +250,21 @@ mod tests {
         );
         assert_eq!(read("-5", "dd/mm/yyyy", Language::English), "-5");
         assert_eq!(read("0.375", "0.00", Language::English), "0.375");
+    }
+
+    #[test]
+    fn a_time_just_before_midnight_reads_as_the_next_day() {
+        for code in ["d h:mm", "dd/mm/yyyy"] {
+            assert_eq!(
+                read("44730.999996", code, Language::Spanish),
+                "19/6/2022  0:00:00"
+            );
+        }
+        assert_eq!(
+            read("0.999996", "h:mm", Language::Spanish),
+            "1/1/1900  0:00:00"
+        );
+        assert_eq!(read("0.99999", "h:mm", Language::Spanish), "23:59:59");
     }
 
     #[test]

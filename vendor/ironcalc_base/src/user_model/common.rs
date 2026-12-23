@@ -1,6 +1,10 @@
 #![deny(missing_docs)]
 
-use std::{collections::HashMap, fmt::Debug};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, VecDeque},
+    fmt::Debug,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +20,7 @@ use crate::{
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
-    incremental::Recalculation,
-    line_edit::{Axis, LineEdit},
+    line_edit::{Axis, EditedLines, LineEdit, LineLosses},
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -28,7 +31,7 @@ use crate::{
 
 use crate::user_model::history::{
     moves_lines, sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History,
-    KeptFormula, QueueDiffs, RowChange, RowData, StepCells,
+    KeptFormula, QueueDiffs, RowChange, RowData, Step, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -312,6 +315,17 @@ pub(crate) fn selected_sheet_after_move(selected: u32, from: u32, to: u32) -> u3
     }
 }
 
+// Each row once and in order, with the last state `rows` gives it.
+fn last_state_per_row(rows: &[(i32, bool)]) -> Cow<'_, [(i32, bool)]> {
+    if rows.windows(2).all(|w| w[0].0 < w[1].0) {
+        return Cow::Borrowed(rows);
+    }
+    let mut latest_first: Vec<(i32, bool)> = rows.iter().rev().copied().collect();
+    latest_first.sort_by_key(|(row, _)| *row);
+    latest_first.dedup_by_key(|(row, _)| *row);
+    Cow::Owned(latest_first)
+}
+
 impl<'a> Debug for UserModel<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UserModel").finish()
@@ -397,7 +411,8 @@ impl<'a> UserModel<'a> {
     /// caller writing to a file never holds more than one encoded section at a time. The
     /// sections are each part of the workbook (shared strings, names, styles, the
     /// settings and so on, then the number of worksheets and every worksheet on its own),
-    /// the undo history and the redo history. Each comes as an 8-byte little-endian length
+    /// the undo history with the number of steps dropped before it, and the redo history.
+    /// Each comes as an 8-byte little-endian length
     /// followed by its bytes.
     pub fn write_with_history(
         &self,
@@ -437,12 +452,13 @@ impl<'a> UserModel<'a> {
         for worksheet in worksheets {
             put(bitcode::encode(worksheet))?;
         }
+        put(bitcode::encode(&(self.history.dropped() as u64)))?;
         put(bitcode::encode(&self.history.undo_stack))?;
         put(bitcode::encode(&self.history.redo_stack))
     }
 
     /// Creates a model from the bytes of [UserModel::to_bytes_with_history], with the
-    /// same undo and redo history.
+    /// same undo and redo history. The limit of [UserModel::limit_history] is not kept.
     pub fn from_bytes_with_history(
         s: &[u8],
         language_id: &'a str,
@@ -480,13 +496,17 @@ impl<'a> UserModel<'a> {
         for _ in 0..count {
             worksheets.push(read_section(reader, limit)?);
         }
-        let undo_stack: Vec<DiffList> = read_section(reader, limit)?;
-        let redo_stack: Vec<DiffList> = read_section(reader, limit)?;
+        let dropped: u64 = read_section(reader, limit)?;
+        // The depth of the steps is counted from it, so it has to leave room for them.
+        let dropped = u32::try_from(dropped)
+            .map_err(|_| "Error parsing workbook: too many steps dropped".to_string())?;
+        let undo_stack: VecDeque<Step> = read_section(reader, limit)?;
+        let redo_stack: Vec<Step> = read_section(reader, limit)?;
         // The filters a step would put back are checked as the sheets' own are.
         if !undo_stack
             .iter()
             .chain(&redo_stack)
-            .flatten()
+            .flat_map(|step| &step.diffs)
             .all(Diff::filters_are_valid)
         {
             return Err(
@@ -515,10 +535,7 @@ impl<'a> UserModel<'a> {
         let model = Model::from_workbook_restored(workbook, language_id)?;
         Ok(UserModel {
             model,
-            history: History {
-                undo_stack,
-                redo_stack,
-            },
+            history: History::restored(undo_stack, redo_stack, dropped as usize),
             send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
@@ -572,15 +589,15 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn undo(&mut self) -> Result<(), String> {
-        let Some(diff_list) = self.history.undo_stack.pop() else {
+        let Some(step) = self.history.take_undo() else {
             return Ok(());
         };
-        let undone = self.apply_undo_diff_list(&diff_list);
+        let undone = self.apply_undo_diff_list(&step.diffs);
         if undone.is_ok() {
-            self.queue_diff_list(DiffType::Undo, &diff_list);
+            self.queue_diff_list(DiffType::Undo, &step.diffs);
         }
         // A step that failed part way moves over too, as it may have changed the model.
-        self.history.redo_stack.push(diff_list);
+        self.history.redo_stack.push(step);
         self.history.keep_removed_formulas(undone?);
         Ok(())
     }
@@ -590,14 +607,14 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo]
     pub fn redo(&mut self) -> Result<(), String> {
-        let Some(diff_list) = self.history.redo_stack.pop() else {
+        let Some(step) = self.history.take_redo() else {
             return Ok(());
         };
-        let redone = self.apply_diff_list(&diff_list);
+        let redone = self.apply_diff_list(&step.diffs);
         if redone.is_ok() {
-            self.queue_diff_list(DiffType::Redo, &diff_list);
+            self.queue_diff_list(DiffType::Redo, &step.diffs);
         }
-        self.history.undo_stack.push(diff_list);
+        self.history.undo_stack.push_back(step);
         redone
     }
 
@@ -605,8 +622,8 @@ impl<'a> UserModel<'a> {
     /// or deletes, or `None` when that step also adds, removes or moves sheets and could
     /// change any of them. Nothing to undo moves nothing.
     pub fn sheets_moved_by_undo(&self) -> Option<Vec<u32>> {
-        match self.history.undo_stack.last() {
-            Some(list) => sheets_moved(list),
+        match self.history.undo_stack.back() {
+            Some(step) => sheets_moved(&step.diffs),
             None => Some(Vec::new()),
         }
     }
@@ -614,7 +631,7 @@ impl<'a> UserModel<'a> {
     /// As [UserModel::sheets_moved_by_undo], for the next [UserModel::redo].
     pub fn sheets_moved_by_redo(&self) -> Option<Vec<u32>> {
         match self.history.redo_stack.last() {
-            Some(list) => sheets_moved(list),
+            Some(step) => sheets_moved(&step.diffs),
             None => Some(Vec::new()),
         }
     }
@@ -623,12 +640,18 @@ impl<'a> UserModel<'a> {
     /// place in their sheet. Unlike [UserModel::undo_cells] it lists no cell, so it takes no
     /// longer for a step of many cells.
     pub fn undo_moves_lines(&self) -> bool {
-        self.history.undo_stack.last().is_some_and(moves_lines)
+        self.history
+            .undo_stack
+            .back()
+            .is_some_and(|step| moves_lines(&step.diffs))
     }
 
     /// As [UserModel::undo_moves_lines], for the next [UserModel::redo].
     pub fn redo_moves_lines(&self) -> bool {
-        self.history.redo_stack.last().is_some_and(moves_lines)
+        self.history
+            .redo_stack
+            .last()
+            .is_some_and(|step| moves_lines(&step.diffs))
     }
 
     /// Returns true if there are items to be undone
@@ -643,12 +666,67 @@ impl<'a> UserModel<'a> {
 
     /// Forgets the steps [UserModel::redo] could take, for a change kept outside the history
     pub fn clear_redo(&mut self) {
-        self.history.redo_stack.clear();
+        self.history.clear_redo();
     }
 
-    /// Returns how many steps [UserModel::undo] can take
+    /// Limits the bytes the undo and redo steps hold together: when an edit passes it, the
+    /// oldest steps are dropped whole; an undo or a redo drops none. The step the next [UserModel::undo] takes is kept
+    /// however large it is. The steps an edit drops stay in memory until the next one, for
+    /// [UserModel::restore_dropped_steps]. A new model has no limit.
+    pub fn limit_history(&mut self, bytes: usize) {
+        self.history.set_limit(bytes);
+    }
+
+    /// Returns the limit of [UserModel::limit_history]
+    pub fn history_limit(&self) -> usize {
+        self.history.limit()
+    }
+
+    /// Gives back the steps the last edit dropped. For an edit that is taken back, after its
+    /// [UserModel::undo] and [UserModel::clear_redo], so the history is as it was before it.
+    pub fn restore_dropped_steps(&mut self) {
+        self.history.restore_evicted();
+    }
+
+    /// Frees the steps the last edit dropped, once nothing can take that edit back. For the
+    /// start of an edit, which would otherwise hold them next to its own step until it ends.
+    pub fn free_dropped_steps(&mut self) {
+        self.history.free_evicted();
+    }
+
+    /// Sets the bytes the caller keeps outside the history for the step the next
+    /// [UserModel::undo] takes, which [UserModel::limit_history] counts as the step's own
+    pub fn weigh_undo_step(&mut self, bytes: usize) {
+        self.history.weigh_undo(bytes);
+    }
+
+    /// As [UserModel::weigh_undo_step], for the next [UserModel::redo]
+    pub fn weigh_redo_step(&mut self, bytes: usize) {
+        self.history.weigh_redo(bytes);
+    }
+
+    /// Returns the bytes the undo and redo steps hold together, as
+    /// [UserModel::limit_history] counts them
+    pub fn history_bytes(&self) -> usize {
+        self.history.bytes()
+    }
+
+    /// Returns how many steps deep the model is: those [UserModel::undo] can take and, below
+    /// them, those [UserModel::limit_history] dropped. It names the same step before and
+    /// after others are dropped, so changes kept outside the history stay in their place.
     pub fn undo_depth(&self) -> usize {
-        self.history.undo_stack.len()
+        self.history.dropped() + self.history.undo_stack.len()
+    }
+
+    /// Returns how many steps [UserModel::limit_history] dropped, the [UserModel::undo_depth]
+    /// that undo stops at
+    pub fn dropped_steps(&self) -> usize {
+        self.history.dropped()
+    }
+
+    /// Returns how many of the [UserModel::dropped_steps] nothing can give back any more
+    pub fn forgotten_steps(&self) -> usize {
+        self.history.forgotten()
     }
 
     /// Returns the cells the next [UserModel::undo] can change, or `None` when it adds,
@@ -657,8 +735,8 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::redo_cells]
     pub fn undo_cells(&self) -> Option<StepCells> {
-        match self.history.undo_stack.last() {
-            Some(diff_list) => step_cells(diff_list),
+        match self.history.undo_stack.back() {
+            Some(step) => step_cells(&step.diffs),
             None => Some(StepCells::default()),
         }
     }
@@ -670,7 +748,7 @@ impl<'a> UserModel<'a> {
     /// * [UserModel::undo_cells]
     pub fn redo_cells(&self) -> Option<StepCells> {
         match self.history.redo_stack.last() {
-            Some(diff_list) => step_cells(diff_list),
+            Some(step) => step_cells(&step.diffs),
             None => Some(StepCells::default()),
         }
     }
@@ -684,6 +762,7 @@ impl<'a> UserModel<'a> {
         if self.edit_group.is_some() {
             return Err("An edit group is already open".to_string());
         }
+        self.history.free_evicted();
         self.edit_group = Some(EditGroup {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
@@ -776,13 +855,10 @@ impl<'a> UserModel<'a> {
                 .model
                 .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden),
             PendingRecalculation::CellsAndRules(edits) => {
-                self.model
-                    .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden);
-                // A full evaluation, which the incremental one may fall back to, already
-                // applied every rule.
-                if self.model.last_recalculation() == Recalculation::Incremental {
-                    self.model.evaluate_conditional_formatting();
-                }
+                self.model.evaluate_incremental_with_every_rule(
+                    &edits.cells,
+                    &edits.sheets_with_rows_shown_or_hidden,
+                );
             }
         }
     }
@@ -1028,13 +1104,7 @@ impl<'a> UserModel<'a> {
             },
             None,
         );
-        let mut diff_list: DiffList = restored.into_iter().collect();
-        diff_list.push(Diff::DeleteSheet {
-            sheet,
-            old_data: Box::new(worksheet.clone()),
-            names: self.model.names_of_sheet(worksheet.sheet_id),
-        });
-        self.push_diff_list(diff_list);
+        let names = self.model.names_of_sheet(worksheet.sheet_id);
 
         let sheet_count = self.model.workbook.worksheets.len() as u32;
         // If we are deleting the last sheet we need to change the selected sheet
@@ -1044,7 +1114,15 @@ impl<'a> UserModel<'a> {
             };
         }
 
-        self.model.delete_sheet(sheet)?;
+        let (deleted, losses) = self.model.delete_sheet_and_references(sheet)?;
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteSheet {
+            sheet,
+            old_data: Box::new(deleted),
+            names,
+            losses: Box::new(losses),
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1057,11 +1135,12 @@ impl<'a> UserModel<'a> {
         if old_value == new_name {
             return Ok(());
         }
-        self.model.rename_sheet_by_index(sheet, new_name)?;
+        let losses = self.model.rename_sheet_and_references(sheet, new_name)?;
         self.push_diff_list(vec![Diff::RenameSheet {
             index: sheet,
             old_value,
             new_value: new_name.to_string(),
+            losses: Box::new(losses),
         }]);
         Ok(())
     }
@@ -1241,12 +1320,20 @@ impl<'a> UserModel<'a> {
         edit: &LineEdit,
         structured: Option<Diff>,
     ) -> Result<DiffList, String> {
-        let losses = self.model.edit_lines(edit)?;
+        let losses = self.shift_lines(edit)?;
         let losses = (!losses.is_empty()).then(|| Diff::RestoreLineLosses {
             sheet: edit.sheet,
             losses: Box::new(losses),
         });
         Ok(structured.into_iter().chain(losses).collect())
+    }
+
+    // Does the edit, or does it again, and leaves pending what it asks to evaluate. What was
+    // pending already moves with its cells.
+    pub(super) fn shift_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
+        let EditedLines { losses, stale } = self.model.edit_lines(edit)?;
+        self.pending_recalculation.lines_moved(edit, stale);
+        Ok(losses)
     }
 
     // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so
@@ -1418,7 +1505,7 @@ impl<'a> UserModel<'a> {
             if !inside {
                 return Err("Every area must lie inside the bounds".to_string());
             }
-            if !self.model.arrays_inside(area, bounds)? {
+            if !self.model.arrays_inside(area, &[bounds])? {
                 return Err("Cannot clear the range because it contains array formulas".to_string());
             }
         }
@@ -2872,29 +2959,31 @@ impl<'a> UserModel<'a> {
         if let Some((row, _)) = rows.iter().find(|(row, _)| !is_valid_row(*row)) {
             return Err(format!("Row number '{row}' is not valid."));
         }
-        let wanted: HashMap<i32, bool> = rows.iter().copied().collect();
-        let current = self.model.workbook.worksheet(sheet)?.hidden_by_row();
-        let mut flipped = Vec::new();
+        let wanted = last_state_per_row(rows);
+        let mut entries = self.model.workbook.worksheet(sheet)?.rows.iter().peekable();
+        let mut flipped = Vec::with_capacity(wanted.len());
         let mut created = Vec::new();
-        for (&row, &hidden) in &wanted {
-            match current.get(&row) {
-                Some(now) if *now != hidden => flipped.push(row),
-                None if hidden => {
-                    created.push(row);
-                    flipped.push(row);
-                }
-                _ => {}
+        let mut shown = Vec::new();
+        for &(row, hidden) in wanted.iter() {
+            while entries.next_if(|entry| entry.r < row).is_some() {}
+            // The first entry of a row is the one in force.
+            let now = entries.peek().filter(|entry| entry.r == row);
+            if now.is_some_and(|entry| entry.hidden) == hidden {
+                continue;
+            }
+            flipped.push(row);
+            if !hidden {
+                shown.push(row);
+            } else if now.is_none() {
+                created.push(row);
             }
         }
         if flipped.is_empty() {
             return Ok(());
         }
-        flipped.sort_unstable();
-        created.sort_unstable();
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
         worksheet.add_default_rows(&created);
         worksheet.flip_rows_hidden(&flipped);
-        let shown: Vec<i32> = flipped.iter().copied().filter(|row| !wanted[row]).collect();
         let dropped = worksheet.drop_bare_rows(&shown);
         self.push_diff_list(vec![Diff::FlipRowsHidden {
             sheet,
@@ -2942,10 +3031,9 @@ impl<'a> UserModel<'a> {
             return Ok(());
         }
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
-        let hidden = worksheet.hidden_by_row();
         let rows: Vec<i32> = orphans
             .into_iter()
-            .filter(|row| hidden.get(row) == Some(&true))
+            .filter(|row| worksheet.is_row_hidden(*row) == Ok(true))
             .collect();
         if !rows.is_empty() {
             worksheet.flip_rows_hidden(&rows);

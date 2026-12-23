@@ -48,6 +48,18 @@ fn test_mode_sngl_no_mode_returns_na() {
     assert_eq!(model._get_text("B1"), "#N/A");
 }
 
+#[test]
+fn mode_gives_the_error_of_an_argument() {
+    let mut model = new_empty_model();
+    model._set("A1", "=MODE(1,1/0,1)");
+    model._set("A2", "=MODE.SNGL(1,1/0,1)");
+    model._set("A3", "=MODE.MULT(1,1/0,1)");
+    model.evaluate();
+    for cell in ["A1", "A2", "A3"] {
+        assert_eq!(model._get_text(cell), "#DIV/0!", "{cell}");
+    }
+}
+
 // ── MODE.MULT ────────────────────────────────────────────────────────────────
 
 #[test]

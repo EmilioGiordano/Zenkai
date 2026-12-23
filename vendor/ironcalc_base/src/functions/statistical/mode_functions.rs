@@ -30,6 +30,7 @@ impl<'a> Model<'a> {
                     }
                 },
                 CalcResult::Number(n) => values.push(n),
+                error @ CalcResult::Error { .. } => return Err(error),
                 CalcResult::EmptyCell | CalcResult::EmptyArg => {}
                 _ => {}
             }

@@ -160,3 +160,75 @@ fn fractional_seconds_locale_and_errors() {
     assert!(format_number(1.0, "ss.0#", en).error.is_some());
     assert!(format_number(1.0, "yyyy-mm-dd 0.00", en).error.is_some());
 }
+
+// Shown by Excel 16: the serial is rounded to its nearest whole second, and every part, the day
+// included, comes from there.
+#[test]
+fn a_time_is_rounded_to_the_second_before_it_is_split() {
+    let formats = ["h:mm", "h:mm:ss", "d h:mm", "[h]:mm", "[m]"];
+    let cases = [
+        (
+            44_730.992_361_111_1,
+            ["23:49", "23:49:00", "18 23:49", "1073543:49", "64412629"],
+        ),
+        (
+            0.5 + 59.4 / 86_400.0,
+            ["12:00", "12:00:59", "0 12:00", "12:00", "720"],
+        ),
+        (
+            0.5 + 59.6 / 86_400.0,
+            ["12:01", "12:01:00", "0 12:01", "12:01", "721"],
+        ),
+        (
+            44_731.0 - 0.6 / 86_400.0,
+            ["23:59", "23:59:59", "18 23:59", "1073543:59", "64412639"],
+        ),
+        (
+            44_731.0 - 0.4 / 86_400.0,
+            ["0:00", "0:00:00", "19 0:00", "1073544:00", "64412640"],
+        ),
+    ];
+    let locale = get_default_locale();
+    for (value, texts) in cases {
+        for (format, text) in formats.iter().zip(texts) {
+            assert_eq!(
+                format_number(value, format, locale).text,
+                text,
+                "{value} {format}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_date_takes_its_day_from_the_rounded_second() {
+    let locale = get_default_locale();
+    let shown = |value, format| format_number(value, format, locale).text;
+    assert_eq!(shown(44_731.0 - 0.4 / 86_400.0, "dd/mm/yyyy"), "19/06/2022");
+    assert_eq!(shown(44_731.0 - 0.6 / 86_400.0, "dd/mm/yyyy"), "18/06/2022");
+    assert_eq!(shown(44_562.0 - 0.4 / 86_400.0, "d mmmm"), "1 January");
+}
+
+#[test]
+fn a_time_that_rounds_past_the_last_date_is_an_error() {
+    let locale = get_default_locale();
+    let format = "yyyy-mm-dd h:mm:ss";
+    assert_eq!(
+        format_number(2_958_466.0 - 0.6 / 86_400.0, format, locale).text,
+        "9999-12-31 23:59:59"
+    );
+    for format in [format, "yyyy-mm-dd", "h:mm", "[h]:mm"] {
+        let shown = format_number(2_958_465.999_999, format, locale);
+        assert!(shown.error.is_some(), "{format}");
+    }
+}
+
+#[test]
+fn elapsed_minutes_are_counted_past_the_last_date() {
+    let locale = get_default_locale();
+    // Shown by Excel 2021, which has no text for [h]:mm of the same values.
+    for (value, minutes) in [(2_958_466.0, "4260191040"), (3_000_000.0, "4320000000")] {
+        assert_eq!(format_number(value, "[m]", locale).text, minutes);
+        assert!(format_number(value, "[h]:mm", locale).error.is_some());
+    }
+}
