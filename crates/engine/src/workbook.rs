@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
-use ironcalc::base::expressions::types::Area;
+use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
     SpillValue, Style, VerticalAlignment,
