@@ -681,9 +681,8 @@ mod tests {
         CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, PeriodType, TextOperator,
         ValueOperator,
     };
-    use crate::dependency_index::CellKey;
     use crate::expressions::utils::number_to_column;
-    use crate::test::util::new_empty_model;
+    use crate::test::util::{edits_of, new_empty_model};
     use crate::types::Dxf;
     use crate::user_model::recalculation::Edits;
     use crate::{Model, Recalculation};
@@ -731,13 +730,6 @@ mod tests {
             .is_some_and(|results| matches!(results[0].0, CfCellResult::Dxf(id) if id != 99))
     }
 
-    fn edited(cells: Vec<CellKey>) -> Edits {
-        Edits {
-            cells,
-            ..Edits::default()
-        }
-    }
-
     fn rows_hidden_on(sheet: u32) -> Edits {
         Edits {
             sheets_with_rows_shown_or_hidden: vec![sheet],
@@ -748,7 +740,7 @@ mod tests {
     fn edit(model: &mut Model, cell: &str, value: &str) {
         model._set(cell, value);
         let reference = model._parse_reference(cell);
-        model.evaluate_incremental(&edited(vec![(
+        model.evaluate_incremental(&edits_of(&[(
             reference.sheet,
             reference.row,
             reference.column,
@@ -1072,7 +1064,7 @@ mod tests {
                 };
                 let input = random.input();
                 model._set(&name(row, column), &input);
-                model.evaluate_incremental(&edited(vec![(0, row, column)]));
+                model.evaluate_incremental(&edits_of(&[(0, row, column)]));
                 steps += 1;
                 if model.last_recalculation() == Recalculation::Incremental {
                     incremental += 1;

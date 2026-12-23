@@ -177,7 +177,8 @@ impl Random {
 
     // A formula filled over enough cells to be kept once for all of them.
     fn fill(&mut self, model: &mut UserModel) -> Result<(), String> {
-        let formula = self.formula("", READ_COLUMNS + self.up_to(3));
+        let columns = READ_COLUMNS + self.up_to(3);
+        let formula = self.formula("", columns);
         let (row, column) = (self.up_to(4), READ_COLUMNS + self.up_to(3));
         let (height, width) = (MIN_AREA_CELLS as i32 + self.up_to(6), self.up_to(2));
         let (source, first) = match self.up_to(4) {
