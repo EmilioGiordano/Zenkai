@@ -12,7 +12,8 @@ use zenkai_engine::{
 };
 use zenkai_grid::{GridCell, ViewState};
 use zenkai_types::{
-    CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, WorkbookId,
+    CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, SheetZoom,
+    WorkbookId,
 };
 
 use crate::agent_review::Review;
@@ -22,6 +23,7 @@ use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
+use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
 use crate::stale_view::{StaleRequest, StaleSlot};
 
@@ -85,6 +87,7 @@ pub struct Document {
     pub dirty: bool,
     pub sheet: SheetId,
     pub sheets: Vec<SheetInfo>,
+    zooms: SheetZooms,
     // What the last Unhide commands did, so undoing one goes back to the sheet it left.
     unhidden: Vec<UnhideOrigin>,
     // The tabs the strip draws and their ids, rebuilt only when the sheets change.
@@ -115,6 +118,8 @@ pub struct Document {
     edit_count: u64,
     // The edit count the recovery copy on disk was written at.
     autosaved_at: Option<u64>,
+    // A zoom is no edit, so the count above does not tell that the copy misses one.
+    recovery_misses_zoom: bool,
     pub pending_sheet: Option<SheetId>,
     pub view: ViewState,
     pub find: Option<FindBar>,
@@ -214,6 +219,7 @@ impl Document {
         workbook.set_display_language(language);
         let steps_left = StepsLeft::of(&workbook);
         let sheets = workbook.sheets();
+        let zooms = SheetZooms::read(&workbook);
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
         let strip_ids = strip.iter().map(|tab| tab.id).collect();
@@ -239,6 +245,7 @@ impl Document {
             dirty: false,
             sheet,
             sheets,
+            zooms,
             unhidden: Vec::new(),
             strip,
             strip_ids,
@@ -256,6 +263,7 @@ impl Document {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             edit_count: 0,
             autosaved_at: None,
+            recovery_misses_zoom: false,
             pending_sheet: None,
             view: ViewState::default(),
             find: None,
@@ -460,6 +468,7 @@ impl Document {
         }
         let shared = self.begin_read()?;
         self.select_in_engine();
+        self.settle_zooms();
         self.file_job = job;
         if job == FileJob::Autosaving {
             self.autosave_cancel = Arc::new(AtomicBool::new(false));
@@ -510,11 +519,12 @@ impl Document {
     }
 
     pub fn recovery_is_current(&self) -> bool {
-        self.autosaved_at == Some(self.edit_count)
+        self.autosaved_at == Some(self.edit_count) && !self.recovery_misses_zoom
     }
 
     pub fn set_autosaved_at(&mut self, edits: Option<u64>) {
         self.autosaved_at = edits;
+        self.recovery_misses_zoom = false;
         self.recovery_on_disk = edits.is_some();
     }
 
@@ -529,6 +539,11 @@ impl Document {
     pub fn recovery_written(&mut self, edits: u64) {
         self.set_autosaved_at(Some(edits));
         self.recovery_stale_since = (edits != self.edit_count).then(Instant::now);
+    }
+
+    // `copied` are the zooms at the start of the job that wrote the copy.
+    pub fn compare_recovery_zooms(&mut self, copied: &[SheetZoom]) {
+        self.recovery_misses_zoom = self.zooms.all() != copied;
     }
 
     pub fn recovery_stale_for(&self) -> Option<Duration> {
@@ -694,11 +709,12 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some((sheets, last_change, steps_left)) = self.workbook().map(|workbook| {
+        let Some((sheets, last_change, steps_left, zooms)) = self.workbook().map(|workbook| {
             (
                 workbook.sheets(),
                 workbook.last_sheet_change(),
                 StepsLeft::of(&workbook),
+                self.zooms.reread(&workbook),
             )
         }) else {
             self.sheets_stale = true;
@@ -706,6 +722,8 @@ impl Document {
         };
         self.steps_left = steps_left;
         self.sheets_stale = false;
+        self.zooms = zooms;
+        self.settle_zooms();
         let last = u32::try_from(sheets.len().saturating_sub(1)).unwrap_or(0);
         let before = self.sheet;
         self.sheet = sheet_tabs::settled_active(
@@ -737,6 +755,37 @@ impl Document {
     pub fn select_in_engine(&self) {
         if let Some(mut workbook) = self.workbook_mut() {
             workbook.select_sheet(self.sheet);
+        }
+    }
+
+    // The zoom of the sheet on screen.
+    pub fn zoom(&self) -> SheetZoom {
+        self.zooms.of(self.sheet)
+    }
+
+    pub fn zooms(&self) -> &SheetZooms {
+        &self.zooms
+    }
+
+    // A zoom alone does not mark the document as modified, so closing never asks because of it;
+    // the next save for any other reason writes it. Setting `dirty` here would change that.
+    pub fn set_zoom(&mut self, zoom: SheetZoom) {
+        self.zooms.set(self.sheet, zoom);
+        self.recovery_misses_zoom = true;
+        self.settle_zooms();
+    }
+
+    // For a job that writes the workbook, which may start while another one is reading it.
+    pub fn waiting_zooms(&self) -> WaitingZooms {
+        self.zooms.waiting().clone()
+    }
+
+    fn settle_zooms(&self) {
+        let waiting = self.zooms.waiting();
+        if !waiting.is_empty()
+            && let Some(mut workbook) = self.workbook_mut()
+        {
+            waiting.give_to(&mut workbook);
         }
     }
 

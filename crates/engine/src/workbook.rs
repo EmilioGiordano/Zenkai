@@ -54,7 +54,8 @@ use zenkai_types::{
     BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
     Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language, LineAxis,
     LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange,
-    SheetId, SheetInfo, SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
+    SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues, StyleChange, VAlign,
+    ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -1894,6 +1895,17 @@ impl Workbook {
         if visible && self.model.get_selected_sheet() != sheet.0 {
             self.set_selected_sheet_index(sheet.0 as usize);
         }
+    }
+
+    pub fn zoom(&self, sheet: SheetId) -> SheetZoom {
+        self.sheet_key(sheet)
+            .map_or_else(SheetZoom::default, |id| self.carried.zoom(id))
+    }
+
+    // As in Excel, a zoom is no edit: undo does not see it and nothing counts it as a change.
+    // The next save writes it. `key` is a sheet's `sheet_key`.
+    pub fn set_zoom(&mut self, key: u32, zoom: SheetZoom) {
+        self.carried.set_zoom(key, zoom);
     }
 
     // The identity of a sheet that its place in the workbook does not change.
@@ -3961,7 +3973,12 @@ impl Engine for Workbook {
         self.last_sheet_change = SheetChangeCause::Command;
         self.sync_parser_tables(DroppedTables::Unresolved);
         let count = self.model.get_worksheets_properties().len();
-        Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
+        let added = SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0));
+        // Its key may have been another sheet's, added and undone or deleted before.
+        if let Some(key) = self.sheet_key(added) {
+            self.set_zoom(key, SheetZoom::default());
+        }
+        Ok(added)
     }
 
     // The copy lands right after the source, with formulas that pointed at the source
@@ -3969,6 +3986,7 @@ impl Engine for Workbook {
     fn duplicate_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError> {
         let source = self.sheet_key(sheet).zip(self.sheet_name(sheet));
         let before = self.sheet_states();
+        let zoom = self.zoom(sheet);
         let depth = self.model.undo_depth();
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
         let copy = self
@@ -3981,6 +3999,7 @@ impl Engine for Workbook {
                 new: &copy.name,
             };
             self.carried.sheet_copied(source, copy.id, edit, depth);
+            self.set_zoom(copy.id, zoom);
         }
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;

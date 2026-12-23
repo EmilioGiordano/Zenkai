@@ -94,6 +94,7 @@ mod selection_menu;
 mod session;
 mod settings_window;
 mod sheet_tabs;
+mod sheet_zooms;
 mod sidebar_item;
 mod sidebar_rows;
 mod space_appearance;

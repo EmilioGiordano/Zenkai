@@ -12,7 +12,7 @@ use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
-use crate::splice::{ReachingAnchor, RowSpan, splice_rows};
+use crate::splice::{ReachingAnchor, RowSpan, ViewZoom, check_zoom, copy_with_zoom, splice_rows};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
 
@@ -686,20 +686,47 @@ impl BasePackage {
         out.write_all(appended(&text, expected, appendix)?.as_bytes())
     }
 
-    // The worksheet `part` with the rows of `spans` replaced by what `write_span` writes and
-    // every other row copied byte for byte. An error means the part cannot be spliced
+    // The worksheet `part` as it is, with only the zoom of its main view changed.
+    pub fn copy_with_zoom<W: Write>(
+        &mut self,
+        part: &str,
+        zoom: &ViewZoom,
+        out: &mut W,
+    ) -> io::Result<()> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
+        copy_with_zoom(GuardRead(&mut guard), zoom, out)
+    }
+
+    // An error means `copy_with_zoom` cannot write the part.
+    pub fn check_zoom(&mut self, part: &str, zoom: &ViewZoom) -> io::Result<()> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
+        check_zoom(GuardRead(&mut guard), zoom)
+    }
+
+    // The worksheet `part` with its zoom, when one is given, and the rows of `spans` replaced
+    // by what `write_span` writes and every other row copied byte for byte. An error means the part cannot be spliced
     // safely and has to be written whole.
     pub fn splice_rows<W: Write>(
         &mut self,
         part: &str,
         dimension: &str,
+        zoom: Option<&ViewZoom>,
         spans: &[RowSpan],
         out: &mut W,
         write_span: impl FnMut(&RowSpan, &[ReachingAnchor], &mut W) -> io::Result<()>,
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        splice_rows(GuardRead(&mut guard), out, dimension, spans, write_span)
+        splice_rows(
+            GuardRead(&mut guard),
+            out,
+            dimension,
+            zoom,
+            spans,
+            write_span,
+        )
     }
 
     // What a save relies on when it writes sheets into this file, read again because a

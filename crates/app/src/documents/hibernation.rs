@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, SheetId, WorkbookId};
+use zenkai_types::{CellPos, SheetId, SheetZoom, WorkbookId};
 
 use super::test_support::*;
 use super::{Documents, Dumped, Loaded, Provenance};
@@ -44,6 +44,34 @@ fn dump_of(
         kept,
     };
     Some((dumped, dump))
+}
+
+// The recovery copy is what comes back after a restart, so it must have the zoom too.
+#[test]
+fn unsaved_work_whose_copy_misses_a_zoom_waits_for_the_next_copy() {
+    let (mut documents, id, _dir) = with_unsaved_work();
+    let document = documents.get_mut(id).unwrap();
+    assert!(document.recovery_is_current());
+    document.set_zoom(SheetZoom::new(150).unwrap());
+    assert!(!document.recovery_is_current());
+    assert!(document.has_recovery_copy());
+    assert!(!document.can_hibernate());
+    document.recovery_written(document.edit_count());
+    assert!(document.recovery_is_current());
+    assert!(document.can_hibernate());
+}
+
+#[test]
+fn a_recovery_copy_begun_before_a_zoom_is_not_current() {
+    let (mut documents, id, _dir) = with_unsaved_work();
+    let document = documents.get_mut(id).unwrap();
+    let copied = document.zooms().all();
+    document.set_zoom(SheetZoom::new(150).unwrap());
+    document.recovery_written(document.edit_count());
+    document.compare_recovery_zooms(&copied);
+    assert!(!document.recovery_is_current());
+    document.compare_recovery_zooms(&[SheetZoom::new(150).unwrap()]);
+    assert!(document.recovery_is_current());
 }
 
 #[test]

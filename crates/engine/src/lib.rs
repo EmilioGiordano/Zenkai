@@ -60,6 +60,7 @@ mod sheet_copy;
 mod sheet_elements;
 mod sheet_notes;
 mod sheet_settings;
+mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 mod streamed_write;

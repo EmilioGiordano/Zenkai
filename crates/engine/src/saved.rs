@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
 use ironcalc::export::ValueMetadata;
+use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
@@ -18,6 +19,7 @@ use crate::held::Held;
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
+use crate::sheet_zoom::sheet_zooms;
 use crate::style_growth::StylesBase;
 use crate::table_headers::tables_on;
 
@@ -125,6 +127,9 @@ pub(crate) struct Contents {
     pub(crate) names: Vec<u64>,
     pub(crate) names_place: NamesPlace,
     pub(crate) sheets: Vec<SheetPrint>,
+    // By sheet position. Kept out of the prints: a zoom is written in place, so it alone
+    // never makes a save write a sheet again.
+    pub(crate) zooms: Vec<SheetZoom>,
     // The sheet the file opens on. A save that copies the workbook part keeps it.
     pub(crate) selected: usize,
     pub(crate) metadata: Metadata,
@@ -146,6 +151,18 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
+    // For the sheets in `parts`, whose zoom could not be written over that of `file`.
+    pub(crate) fn keep_zooms_of(&mut self, file: &Contents, parts: &[String]) {
+        for (index, part) in self.worksheets.iter().enumerate() {
+            if parts.contains(part)
+                && let (Some(zoom), Some(in_file)) =
+                    (self.zooms.get_mut(index), file.zooms.get(index))
+            {
+                *zoom = *in_file;
+            }
+        }
+    }
+
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
     // `written` is what that save writes of each sheet.
@@ -394,6 +411,7 @@ pub(crate) fn opened(
                 names: name_formulas(data.book),
                 names_place: layout.names_place,
                 sheets,
+                zooms: sheet_zooms(data.book, carried),
                 selected: selected_sheet(data.book),
                 metadata: Metadata::Unknown,
                 held,

@@ -24,8 +24,8 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, SheetId, StyleChange, Underline,
-    VAlign, WorkbookId,
+    LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, SheetId, SheetZoom, StyleChange,
+    Underline, VAlign, WorkbookId,
 };
 
 mod agent_access;
@@ -154,6 +154,8 @@ mod save_flow;
 mod save_session_paths;
 mod settings_gate;
 mod sheet_commands;
+#[cfg(test)]
+mod sheet_zoom_paths;
 mod size_dialog;
 mod space_panel;
 mod tab_color;
@@ -894,6 +896,7 @@ impl Workspace {
             return SheetView::default();
         };
         let sheet = document.sheet;
+        let zoom = document.zoom();
         document
             .workbook()
             .map(|wb| {
@@ -909,9 +912,13 @@ impl Workspace {
                     },
                     merges: wb.merged(sheet),
                     filter: filters::filter_bar(&wb, sheet),
+                    zoom,
                 }
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| SheetView {
+                zoom,
+                ..SheetView::default()
+            })
     }
 
     // Mouse moves, wheel ticks and key repeats can outnumber frames; one read per frame,
@@ -1384,6 +1391,13 @@ impl Workspace {
             GridEvent::ViewportChanged => {
                 self.dismiss_error_menu(window, cx);
                 self.schedule_cell_refresh(window, cx)
+            }
+            GridEvent::ZoomChanged => {
+                let zoom = SheetZoom::from_factor(self.grid.read(cx).zoom());
+                if let Some(document) = self.documents.active_mut() {
+                    document.set_zoom(zoom);
+                }
+                cx.notify();
             }
             GridEvent::EditChanged => {
                 let read_only = self.documents.active().is_some_and(|d| d.read_only);
@@ -2531,6 +2545,7 @@ impl Workspace {
             self.save_ended(id, false, window, cx);
             return;
         };
+        let zooms = document.waiting_zooms();
         let edits_at_start = document.edit_count();
         let generation = document.generation();
         let guard = document.file_guard();
@@ -2545,6 +2560,7 @@ impl Workspace {
             let result =
                 cx.background_executor()
                     .spawn(async move {
+                        zooms.settle(&shared);
                         let saved = match overwrite {
                             None => document::write_document_copy(&shared, &target, save_xlsx).map(
                                 |copy| Saved::Written {

@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Rows, columns and sheets
 
+- Each sheet opens at the zoom its file holds and keeps its own while the workbook is open, instead of one zoom for the whole window. Saving writes the zooms that changed and leaves the other sheets as they were. A zoom alone does not mark the workbook as modified. Zoom now goes up to 400%; a sheet saved below 50% is shown at 50% and its file keeps the zoom it had.
+  ([#680](https://github.com/EmilioGiordano/Zenkai/issues/680))
 - Inserting or deleting rows and columns, and undoing it, is faster on large sheets: only the formulas the change can affect are calculated again, instead of all of them.
   ([#651](https://github.com/EmilioGiordano/Zenkai/issues/651))
 - Deleting a sheet turns every reference to it into `#REF!`, as in Excel, in formulas, names and conditional formats and in the saved file. Before, a sheet later added or renamed with the old name was read in its place, with no error. Undo gives everything back.

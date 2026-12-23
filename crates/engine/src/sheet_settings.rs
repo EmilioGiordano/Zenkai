@@ -11,7 +11,7 @@ use std::io::{self, Write};
 
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use roxmltree::Node;
-use zenkai_types::{LineAxis, LineOp};
+use zenkai_types::{LineAxis, LineOp, SheetZoom};
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
@@ -23,6 +23,7 @@ use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
 use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place};
+use crate::sheet_zoom::zoom_of;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
 
 const MAX_ROW: u32 = 1_048_576;
@@ -479,6 +480,7 @@ struct DeletedSheet {
     deletion: Option<u64>,
     from: usize,
     held: Option<SheetSettings>,
+    zoom: Option<SheetZoom>,
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -487,6 +489,8 @@ struct DeletedSheet {
 pub struct Carried {
     sheets: HashMap<u32, SheetSettings>,
     tables: HashMap<u32, SheetTables>,
+    // The zoom of the sheets shown at another one than their settings hold.
+    zooms: HashMap<u32, SheetZoom>,
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
@@ -517,6 +521,7 @@ impl Carried {
         Carried {
             sheets,
             tables,
+            zooms: HashMap::new(),
             deleted: Vec::new(),
             undeleted: Vec::new(),
             deletions: 0,
@@ -582,6 +587,26 @@ impl Carried {
 
     pub fn get(&self, sheet_id: u32) -> Option<&SheetSettings> {
         self.sheets.get(&sheet_id)
+    }
+
+    fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
+        self.get(sheet_id)
+            .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
+    }
+
+    pub(crate) fn zoom(&self, sheet_id: u32) -> SheetZoom {
+        self.zooms
+            .get(&sheet_id)
+            .copied()
+            .unwrap_or_else(|| self.file_zoom(sheet_id))
+    }
+
+    pub(crate) fn set_zoom(&mut self, sheet_id: u32, zoom: SheetZoom) {
+        if zoom == self.file_zoom(sheet_id) {
+            self.zooms.remove(&sheet_id);
+        } else {
+            self.zooms.insert(sheet_id, zoom);
+        }
     }
 
     pub(crate) fn set_number_text_ignores(&mut self, sheet_id: u32, sqref: Option<&str>) {
@@ -1006,6 +1031,7 @@ impl Carried {
             deletion: None,
             from: model_depth,
             held,
+            zoom: self.zooms.remove(&id),
         });
     }
 
@@ -1097,6 +1123,7 @@ impl Carried {
             deletion: Some(self.deletions),
             from: model_depth,
             held: self.sheets.remove(&id),
+            zoom: self.zooms.remove(&id),
         });
     }
 
@@ -1139,6 +1166,10 @@ impl Carried {
             sheet.held = match sheet.held.take() {
                 Some(settings) => self.sheets.insert(sheet.id, settings),
                 None => self.sheets.remove(&sheet.id),
+            };
+            sheet.zoom = match sheet.zoom.take() {
+                Some(zoom) => self.zooms.insert(sheet.id, zoom),
+                None => self.zooms.remove(&sheet.id),
             };
             match step {
                 HistoryStep::Undo => self.undeleted.push(sheet),
