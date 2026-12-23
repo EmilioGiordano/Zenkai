@@ -280,6 +280,8 @@ mod title_bar;
 #[cfg(test)]
 mod title_bar_paths;
 #[cfg(test)]
+mod undo_limit_paths;
+#[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
 mod whole_line_insert_paths;
@@ -4465,6 +4467,7 @@ impl Workspace {
             .child(toolbar::render(
                 toolbar::BarState {
                     style: &self.active_style,
+                    steps_left: self.steps_left(),
                     filtered: self.filter_view().is_some(),
                     painter,
                     side_panels_px: self

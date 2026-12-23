@@ -17,6 +17,7 @@ use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
 use crate::file::Unsupported;
+use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
 use crate::sheet_notes::Notes;
@@ -166,6 +167,10 @@ pub(crate) struct Element {
 impl Element {
     pub(crate) fn bytes(&self) -> usize {
         self.xml.len()
+    }
+
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        weight.texts(std::iter::once(&self.xml));
     }
 }
 
@@ -387,6 +392,22 @@ impl Elements {
             Linked::Dropped => &[],
         };
         linked.iter().chain(&self.standalone)
+    }
+
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
+        let notes = self.notes.iter().flat_map(Notes::texts);
+        self.all().map(|element| &element.xml).chain(notes)
+    }
+
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        weight.texts(self.texts());
+        if let Linked::Kept { elements, .. } = &self.linked {
+            weight.list(elements);
+        }
+        weight.list(&self.standalone);
+        if let Some(notes) = &self.notes {
+            notes.weigh(weight);
+        }
     }
 
     // Writes the elements that go at `place`, in schema order.

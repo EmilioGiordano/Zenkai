@@ -124,6 +124,8 @@ mod version;
 mod view;
 mod visible_cells;
 mod whats_new;
+#[cfg(test)]
+mod whole_history;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

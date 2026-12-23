@@ -431,6 +431,8 @@ pub struct Workbook {
     pub(crate) last_sheet_change: SheetChangeCause,
     // Shared with what a hibernated workbook keeps, so resting copies nothing.
     pub(crate) ignored: Arc<IgnoredNumbers>,
+    // The undo depth of a command that a later edit may still take back.
+    pub(crate) held_step: Option<usize>,
     pub(crate) number_separators: Separators,
     pub(crate) display_language: Language,
 }
@@ -886,19 +888,21 @@ impl Workbook {
         }
     }
 
-    fn settle_ignores(&mut self) {
+    fn settle_step(&mut self) {
         if self.model.is_edit_group_open() {
             return;
         }
         for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
             self.write_ignored_xml(id);
         }
+        self.weigh_step(HistoryStep::Undo);
+        self.forget_dropped_steps();
     }
 
     // Ignores are forgotten before their cells are written, so every command that forgets
     // them ends here: a write that failed or made no step gets them back.
     pub(crate) fn settled<T>(&mut self, written: Result<T, EngineError>) -> Result<T, EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         written
     }
 
@@ -1607,6 +1611,7 @@ impl Workbook {
             opened: Vec::new(),
             last_sheet_change: SheetChangeCause::Command,
             ignored: Arc::default(),
+            held_step: None,
             number_separators: ENGLISH,
             display_language: Language::English,
         })
@@ -1892,13 +1897,20 @@ impl Workbook {
         self.log_lines(sheet, op);
         self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
+        self.settle_step();
         Ok(())
     }
 
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
+            // Outside an edit group the move is already the last step of the model.
+            let group_open = self.model.is_edit_group_open();
+            let depth = self
+                .model
+                .undo_depth()
+                .saturating_sub(usize::from(!group_open));
             self.carried
-                .lines_moved(id, op, &self.model.get_model().workbook);
+                .lines_moved(id, op, &self.model.get_model().workbook, depth);
             self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
@@ -2095,12 +2107,14 @@ impl Workbook {
         self.model.undo_depth()
     }
 
-    // A cancelled command takes back the step it made, if it made one past `depth`.
+    // A cancelled command takes back the step it made, if it made one past `depth`, and the
+    // history keeps every step it had before the command.
     pub fn take_back_past(&mut self, depth: usize) -> Result<(), EngineError> {
         if self.model.undo_depth() > depth {
             self.undo()?;
             // The edit emptied the redo side, so this only drops the step just taken back.
             self.model.clear_redo();
+            self.model.restore_dropped_steps();
         }
         Ok(())
     }
@@ -2131,7 +2145,7 @@ impl Workbook {
             .edit_keeping_cells(|model| model.end_edit_group())
             .map_err(rejected);
         self.carried.close_move_step();
-        self.settle_ignores();
+        self.settle_step();
         let value = edited?;
         ended?;
         Ok(value)
@@ -2176,6 +2190,11 @@ impl Workbook {
         let result = self.model.step(step, run).map_err(rejected);
         Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
+        // The step is on the other side now, and what it holds changed places with the sheets.
+        self.weigh_step(match step {
+            HistoryStep::Undo => HistoryStep::Redo,
+            HistoryStep::Redo => HistoryStep::Undo,
+        });
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
                 HistoryStep::Undo => SheetChangeCause::Undo,
@@ -3221,7 +3240,7 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).clear_transient_step();
         if let Some(op) = Arc::make_mut(&mut self.ignored).pop_undo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -3231,7 +3250,7 @@ impl Engine for Workbook {
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).clear_transient_step();
         if let Some(op) = Arc::make_mut(&mut self.ignored).pop_redo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -3818,7 +3837,7 @@ impl Engine for Workbook {
         if flagged.is_empty() {
             return Ok(0);
         }
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).add(
             sheet,
             id,
@@ -3933,6 +3952,7 @@ impl Engine for Workbook {
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.sync_parser_tables(DroppedTables::Unresolved);
+        self.settle_step();
         Ok(())
     }
 
@@ -3948,6 +3968,7 @@ impl Engine for Workbook {
             self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
             self.sync_parser_tables(DroppedTables::Unresolved);
+            self.settle_step();
         }
         Ok(())
     }
@@ -3980,6 +4001,7 @@ impl Engine for Workbook {
         self.last_sheet_change = SheetChangeCause::Command;
         self.keep_selection_visible();
         self.sync_parser_tables(DroppedTables::Unresolved);
+        self.settle_step();
         Ok(())
     }
 
@@ -4499,6 +4521,7 @@ fn warmed(
         opened,
         last_sheet_change: SheetChangeCause::Command,
         ignored,
+        held_step: None,
         number_separators: ENGLISH,
         display_language: Language::English,
     };

@@ -319,7 +319,7 @@ impl InternalClip {
         if found != approved {
             return Ok(Written::Changed(found));
         }
-        let mut wrote_any = false;
+        let depth = workbook.undo_depth();
         let written = workbook.as_one_undo_step(|workbook| {
             let (mut text_left, mut wrote) = (0, false);
             for (index, target) in targets.iter().enumerate() {
@@ -337,15 +337,14 @@ impl InternalClip {
                 {
                     text_left += left;
                     wrote |= written;
-                    wrote_any |= written;
                 }
                 after_run(index + 1);
             }
             Ok(Written::Done { text_left, wrote })
         });
         match written {
-            Err(EngineError::Cancelled) if wrote_any => {
-                workbook.undo()?;
+            Err(EngineError::Cancelled) => {
+                workbook.take_back_past(depth)?;
                 Err(EngineError::Cancelled)
             }
             other => other,

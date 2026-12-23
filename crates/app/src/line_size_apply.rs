@@ -134,6 +134,7 @@ mod tests {
     use crate::line_size::{
         Entry, LineRuns, Lines, Separator, Size, display_value, format_number, parse,
     };
+    use crate::whole_history;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -256,6 +257,7 @@ mod tests {
             Range::parse_a1("A6:XFD6").unwrap(),
         ];
         let runs = LineRuns::of(LineAxis::Row, &areas).unwrap();
+        whole_history::fill(&mut book);
         let depth = book.undo_depth();
         let failed = each_run_or_none(&mut book, runs.runs(), |wb, run| {
             if run.first == 5 {
@@ -266,6 +268,7 @@ mod tests {
         assert!(failed.is_err());
         assert!(heights(&book).is_empty(), "the first run is taken back");
         assert_eq!(book.undo_depth(), depth);
+        whole_history::assert_whole(&mut book);
     }
 
     #[test]

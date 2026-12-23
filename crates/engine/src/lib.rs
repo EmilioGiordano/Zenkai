@@ -26,6 +26,7 @@ mod held;
 mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
+mod kept_beside;
 mod model;
 mod note_drawing;
 mod number_text;
@@ -85,6 +86,7 @@ mod text_write;
 mod theme_slots;
 mod trace;
 mod typed_entry;
+mod undo_limit;
 #[cfg(test)]
 mod used_end_property;
 mod watch;

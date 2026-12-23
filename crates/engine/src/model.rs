@@ -11,6 +11,7 @@ use zenkai_types::{
 };
 
 use crate::error::EngineError;
+use crate::undo_limit::UNDO_HISTORY_BYTES;
 use crate::workbook::{col_i32, row_i32};
 
 // IronCalc computes a sheet's dimension by walking every cell, which on a large sheet
@@ -220,6 +221,7 @@ impl CachedModel {
         // No other model is kept in sync with this one, and the queue would hold every undo
         // step a second time for the life of the workbook.
         model.disable_send_queue();
+        model.limit_history(UNDO_HISTORY_BYTES);
         CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),
@@ -475,6 +477,18 @@ impl CachedModel {
         let result = edit(&mut self.model);
         self.keep_extents(&[], CellChange::AddOnly, &[], evaluations);
         result
+    }
+
+    // What is kept outside the model for its next undo or redo; no cell depends on it.
+    pub(crate) fn weigh_step(&mut self, step: HistoryStep, bytes: usize) {
+        match step {
+            HistoryStep::Undo => self.model.weigh_undo_step(bytes),
+            HistoryStep::Redo => self.model.weigh_redo_step(bytes),
+        }
+    }
+
+    pub(crate) fn free_dropped_steps(&mut self) {
+        self.model.free_dropped_steps();
     }
 
     // `run` gets the model and the undo or redo to take on it, once, so a caller can wrap

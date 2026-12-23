@@ -355,3 +355,41 @@ fn nothing_steps_aside_while_a_workbook_is_being_waited_for() {
     assert!(!documents.can_step_aside());
     assert_eq!(documents.step_aside_active(), None);
 }
+
+#[test]
+fn a_workbook_that_dropped_steps_rests_and_wakes_at_the_same_place_in_its_history() {
+    let (mut documents, id, dir) = with_unsaved_work();
+    {
+        let mut workbook = documents.get(id).unwrap().workbook_mut().unwrap();
+        workbook.limit_undo_history(1);
+        workbook
+            .set_input(SheetId(0), CellPos::default(), "43")
+            .unwrap();
+    }
+    let (dumped, _) = dump_of(&mut documents, id, &dir).unwrap();
+    assert!(documents.finish_hibernation(id, dumped));
+    let Some(Entry::Link(link)) = documents.entry(id) else {
+        panic!("expected a link");
+    };
+    assert!(link.dirty);
+    let hibernation = link.rested.as_ref().unwrap().hibernation.as_ref().unwrap();
+    let mut woken = Workbook::wake(&hibernation.dump, &hibernation.kept).unwrap();
+    assert_eq!(cell(&woken), "43");
+    for _ in 0..2 {
+        woken.undo().unwrap();
+        assert_eq!(cell(&woken), "42");
+        assert!(!woken.can_undo());
+    }
+
+    let copy = dir.path().join("copy.xlsx");
+    crate::recovery::write(
+        woken
+            .save_snapshot(&copy, zenkai_engine::SaveTarget::Copy)
+            .unwrap(),
+    )
+    .unwrap();
+    let recovered = zenkai_engine::open_xlsx(&copy).unwrap().workbook;
+    assert_eq!(cell(&recovered), "42");
+    woken.redo().unwrap();
+    assert_eq!(cell(&woken), "43");
+}
