@@ -81,6 +81,9 @@ impl<'a> UserModel<'a> {
         }
         match old_value {
             Some(value) => {
+                if value.spill_anchor().is_some() {
+                    self.spill_cells_put_back.push((sheet, row, column));
+                }
                 self.model.workbook.worksheet_mut(sheet)?.update_cell(
                     row,
                     column,
@@ -98,6 +101,33 @@ impl<'a> UserModel<'a> {
             }
         }
         Ok(())
+    }
+
+    // Removes each of `cells` that is a spill cell for which `is_its_anchor` rejects the cell at
+    // its anchor, given with the rows and columns between them, and returns the removed ones.
+    pub(super) fn remove_spill_cells_without_anchor(
+        &mut self,
+        cells: &[(u32, i32, i32)],
+        is_its_anchor: impl Fn(&Cell, (i32, i32)) -> bool,
+    ) -> Vec<(u32, i32, i32)> {
+        let mut removed = Vec::new();
+        for &(sheet, row, column) in cells {
+            // A sheet that is gone took the cell with it.
+            let Ok(worksheet) = self.model.workbook.worksheet_mut(sheet) else {
+                continue;
+            };
+            let Some(anchor) = worksheet.cell(row, column).and_then(Cell::spill_anchor) else {
+                continue;
+            };
+            let offset = (row - anchor.0, column - anchor.1);
+            let anchored = worksheet
+                .cell(anchor.0, anchor.1)
+                .is_some_and(|cell| is_its_anchor(cell, offset));
+            if !anchored && worksheet.cell_clear_spill(row, column).is_ok() {
+                removed.push((sheet, row, column));
+            }
+        }
+        removed
     }
 
     pub(super) fn apply_undo_diff_list(
@@ -133,6 +163,14 @@ impl<'a> UserModel<'a> {
                     old_value,
                 } => {
                     needs_evaluation = true;
+                    if old_value
+                        .as_ref()
+                        .as_ref()
+                        .and_then(Cell::spill_anchor)
+                        .is_some()
+                    {
+                        self.spill_cells_put_back.push((*sheet, *row, *column));
+                    }
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     match old_value.as_ref() {
                         Some(cell) => worksheet.update_cell(*row, *column, cell.clone())?,
@@ -315,6 +353,9 @@ impl<'a> UserModel<'a> {
                             let row_index = (r - *row) as usize;
                             let col_index = (c - *column) as usize;
                             if let Some(value) = old_value[row_index][col_index].clone() {
+                                if value.spill_anchor().is_some() {
+                                    self.spill_cells_put_back.push((*sheet, r, c));
+                                }
                                 self.model
                                     .workbook
                                     .worksheet_mut(*sheet)?
@@ -338,6 +379,9 @@ impl<'a> UserModel<'a> {
                             let row_index = (r - *row) as usize;
                             let col_index = (c - *column) as usize;
                             if let Some(value) = old_value[row_index][col_index].clone() {
+                                if value.spill_anchor().is_some() {
+                                    self.spill_cells_put_back.push((*sheet, r, c));
+                                }
                                 self.model
                                     .workbook
                                     .worksheet_mut(*sheet)?
@@ -853,6 +897,13 @@ impl<'a> UserModel<'a> {
                 }
             }
         }
+        // An evaluation would take the value of a spill cell whose anchor is gone for content, and
+        // only it tells whether an anchor that is there reaches the cell again.
+        let put_back = std::mem::take(&mut self.spill_cells_put_back);
+        self.remove_spill_cells_without_anchor(&put_back, |anchor, _| {
+            matches!(anchor, Cell::ArrayFormula(_))
+        });
+        self.spill_cells_put_back = put_back;
         if needs_evaluation {
             self.evaluate_if_not_paused();
         }
