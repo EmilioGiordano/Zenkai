@@ -51,16 +51,16 @@ fn edited_formulas_and_volatile_ones() {
 }
 
 #[test]
-fn criteria_ranges_are_read_in_the_shape_of_the_sum_range() {
+fn the_range_to_add_is_read_in_the_shape_of_the_criteria_range() {
     let mut model = new_empty_model();
     model._set("A3", "x");
     model._set("B3", "7");
-    model._set("C1", "=SUMIF(A1:A2,\"x\",B1:B3)");
+    model._set("C1", "=SUMIF(A1:A3,\"x\",B1:B2)");
     model.evaluate_indexed();
     assert_eq!(model._get_text("C1"), "7");
-    let edited = set(&mut model, "A3", "y");
+    let edited = set(&mut model, "B3", "9");
     model.evaluate_incremental(&edits_of(&[edited]));
-    assert_eq!(model._get_text("C1"), "0");
+    assert_eq!(model._get_text("C1"), "9");
 }
 
 #[test]
@@ -185,6 +185,48 @@ fn spills_fall_back_to_a_full_evaluation() {
         Recalculation::Full,
         "a blocked spill may unblock"
     );
+}
+
+#[test]
+fn dynamic_formulas_that_give_one_value_are_incremental() {
+    let mut model = new_empty_model();
+    model._set("A1", "1");
+    model._set("A2", "-2");
+    model._set("B1", "=SUM(ABS(A1:A2))");
+    model._set("C1", "=B1*10");
+    model.evaluate_indexed();
+    assert_eq!(model._get_cell("B1").dynamic_range(), Some((1, 1)));
+    assert_eq!(model._get_text("C1"), "30");
+    let edited = set(&mut model, "A2", "-5");
+    model.evaluate_incremental(&edits_of(&[edited]));
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    assert_eq!(model._get_text("B1"), "6");
+    assert_eq!(model._get_text("C1"), "60");
+    let edited = set(&mut model, "D1", "=MAX(ABS(A1:A2))");
+    model.evaluate_incremental(&edits_of(&[edited]));
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    assert_eq!(model._get_text("D1"), "5");
+}
+
+#[test]
+fn a_choice_that_starts_to_spill_is_evaluated_in_full() {
+    let mut model = new_empty_model();
+    model._set("A1", "=F3");
+    model._set("C1", "7");
+    model._set("C2", "8");
+    model._set("E1", "0");
+    model._set("F2", "=SWITCH(E1,1,C1:C2,5)");
+    model.evaluate_indexed();
+    assert_eq!(model._get_text("F2"), "5");
+    let edited = set(&mut model, "E1", "1");
+    model.evaluate_incremental(&edits_of(&[edited]));
+    assert_eq!(model.last_recalculation(), Recalculation::Full);
+    assert_eq!(model._get_text("F2"), "7");
+    assert_eq!(model._get_text("A1"), "8");
+    let edited = set(&mut model, "E1", "0");
+    model.evaluate_incremental(&edits_of(&[edited]));
+    assert_eq!(model._get_text("F2"), "5");
+    assert_eq!(model._get_text("A1"), "0");
 }
 
 #[test]

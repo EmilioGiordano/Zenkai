@@ -233,8 +233,9 @@ $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine 
 ```
 
 Where the time and heap of AutoFilter commands go on a large file: it opens the file, filters
-the first sheet by one value of a column, clears, filters by another, copies the visible
-cells, undoes and turns the filter off. Each stage prints its time and heap growth, the
+the first sheet by one value of a column, changes it to every value but that one, clears,
+filters by another, copies the visible cells and turns the filter off, with undo after the
+change, the clear and both filters, and redo of the clear. Each stage prints its time and heap growth, the
 engine's `filter_*` and `copy_*` spans inside it, and the UI-thread view rebuild that follows
 each edit. After the first filter, `wheel_top` and `wheel_middle` replay 200 wheel notches from
 the top and from row 500,000: the rows the grid finds, the cells the app reads and the grid's
@@ -289,6 +290,16 @@ fills fewer rows. The bench counts every allocation, which slows a fill down:
 
 `scale-stage reads <file>` times 2,000,000 cells of the first sheet read at random, then as many
 in order, which is what the layout of the cells costs apart from any edit.
+
+What formulas that total a long range cost: over a million numbers in column A it fills
+`=A1/SUM(A:A)` down `--shares` rows and the running sum `=SUM($A$1:A1)` down `--running` rows,
+and prints the time of each fill. Reading the range in every formula, 100 shares and 20,000
+running rows are about 300 million cell reads; 100,000 running rows would be 5 billion, so raise
+it only on a build that shares the totals:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage totals --shares 100 --running 20000
+```
 
 ## CI
 

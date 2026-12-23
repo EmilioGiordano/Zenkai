@@ -36,14 +36,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ironcalc::base::types::Workbook;
 use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 
-pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
+pub use base::{
+    BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
+};
 pub use diff::workbook_differences;
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
 pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
-pub use splice::{AnchorKind, ReachingAnchor, RowSpan, cannot_splice, is_cannot_splice};
+pub use splice::{AnchorKind, ReachingAnchor, RowSpan, ViewZoom, cannot_splice, is_cannot_splice};
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use verify::{PartDigest, Written, check_written, check_xml};
 
@@ -378,6 +380,7 @@ fn read_phases<R: Read + Seek>(
         shared_strings,
         styles,
         part_names,
+        names_place: package.names_place,
         sheet_links,
     };
     let names = Names {

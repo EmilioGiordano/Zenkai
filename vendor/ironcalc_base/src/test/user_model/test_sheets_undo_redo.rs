@@ -193,24 +193,33 @@ struct Shown {
     worksheets: Vec<Worksheet>,
     names: Vec<DefinedName>,
     cells: Vec<(String, Color)>,
+    formulas: Vec<String>,
 }
 
 fn shown(model: &UserModel) -> Shown {
     let workbook = &model.get_model().workbook;
     let mut cells = Vec::new();
+    let mut formulas = Vec::new();
     for sheet in 0..workbook.worksheets.len() as u32 {
         for row in 1..=3 {
             for column in 1..=5 {
                 let text = model.get_formatted_cell_value(sheet, row, column).unwrap();
                 let style = model.get_extended_cell_style(sheet, row, column).unwrap();
                 cells.push((text, style.style.fill.color));
+                formulas.push(model.get_cell_content(sheet, row, column).unwrap());
             }
         }
     }
+    // The formulas no cell uses any more stay in the list, for the steps still to redo.
+    let mut worksheets = workbook.worksheets.clone();
+    for worksheet in &mut worksheets {
+        worksheet.shared_formulas.clear();
+    }
     Shown {
-        worksheets: workbook.worksheets.clone(),
+        worksheets,
         names: workbook.defined_names.clone(),
         cells,
+        formulas,
     }
 }
 

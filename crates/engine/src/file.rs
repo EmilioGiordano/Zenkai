@@ -1443,7 +1443,17 @@ line 2"
             book
         };
         let range = Range::parse_a1("A1:A4").unwrap();
-        for typed in ["1-2", "MAR1", "1/2", "1/2/2024", "5%", "007", "'007", "x"] {
+        for typed in [
+            "1-2",
+            "MAR1",
+            "1/2",
+            "1/2/2024",
+            "5%",
+            "007",
+            "'007",
+            "x",
+            "1.004999999999999",
+        ] {
             let mut filled = formatted();
             filled
                 .fill_typed(SheetId(0), at("A1"), typed, range, ENGLISH_2026)

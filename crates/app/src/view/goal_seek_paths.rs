@@ -7,6 +7,7 @@ use zenkai_types::{CellPos, SheetId};
 use super::goal_seek::Session;
 use super::harness::Harness;
 use crate::actions;
+use crate::whole_history;
 use zenkai_i18n::t;
 
 const SHEET: SheetId = SheetId(0);
@@ -85,6 +86,19 @@ fn cancel_puts_the_old_values_back_and_leaves_nothing_in_the_history(cx: &mut Te
     assert_eq!(app.input("A1"), "2");
     assert_eq!(shown(&mut app, "B1"), "6");
     assert_eq!(undo_depth(&mut app), depth, "the history is as it was");
+}
+
+#[gpui_kit::test]
+fn cancel_keeps_every_older_step_when_the_preview_passed_the_limit(cx: &mut TestAppContext) {
+    let mut book = tripled();
+    whole_history::fill(&mut book);
+    let mut app = Harness::open(cx, book);
+    solve_b1_to_twelve(&mut app);
+    app.dispatch(actions::CloseGoalSeek);
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        whole_history::assert_whole(&mut document.workbook_mut().unwrap());
+    });
 }
 
 #[gpui_kit::test]

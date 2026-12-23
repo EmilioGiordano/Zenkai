@@ -5,7 +5,7 @@ use crate::{
     Model,
 };
 
-use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex};
+use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex, same_number};
 
 impl<'a> Model<'a> {
     // =DAVERAGE(database, field, criteria)
@@ -736,7 +736,7 @@ impl<'a> Model<'a> {
             CalcResult::Number(n) => {
                 // treat as equality with number
                 return match db_val {
-                    CalcResult::Number(v) => (*v - *n).abs() <= f64::EPSILON,
+                    CalcResult::Number(v) => same_number(*v, *n),
                     _ => false,
                 };
             }
@@ -776,12 +776,13 @@ impl<'a> Model<'a> {
             ">" | ">=" | "<" | "<=" => {
                 if let Ok((t, _)) = formatted_number {
                     // numeric comparison
-                    if let CalcResult::Number(n) = db_val {
+                    if let CalcResult::Number(_) = db_val {
+                        let c = compare_values(db_val, &CalcResult::Number(t));
                         match op {
-                            ">" => *n > t,
-                            ">=" => *n >= t,
-                            "<" => *n < t,
-                            "<=" => *n <= t,
+                            ">" => c > 0,
+                            ">=" => c >= 0,
+                            "<" => c < 0,
+                            "<=" => c <= 0,
                             _ => false,
                         }
                     } else {
@@ -833,7 +834,7 @@ impl<'a> Model<'a> {
                 if let Ok((n, _)) = formatted_number {
                     // numeric equals
                     if let CalcResult::Number(m) = db_val {
-                        (*m - n).abs() <= f64::EPSILON
+                        same_number(*m, n)
                     } else {
                         compare_values(db_val, &CalcResult::Number(n)) == 0
                     }

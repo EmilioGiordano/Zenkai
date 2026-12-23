@@ -1,6 +1,5 @@
 // Copies of one formula over a range, stored as one formula that every cell shares.
 
-use ironcalc::base::expressions::types::CellReferenceIndex;
 use zenkai_types::{CellPos, Range, SheetId};
 
 use crate::auto_filter::worksheet;
@@ -32,28 +31,6 @@ fn past_the_first(range: Range) -> impl Iterator<Item = Range> {
 }
 
 impl Workbook {
-    // What typing `text` in `from` gives in `to`, its references shifted. The typed text is
-    // extended, not the cell it would produce, so a date, a percent or quoted text fills as
-    // typed, as in Excel.
-    pub(crate) fn copied_text(
-        &mut self,
-        sheet: SheetId,
-        from: CellPos,
-        text: &str,
-        to: CellPos,
-    ) -> Result<String, EngineError> {
-        let at = |pos: CellPos| CellReferenceIndex {
-            sheet: sheet.0,
-            row: row_i32(pos.row),
-            column: col_i32(pos.col),
-        };
-        self.model
-            .select_without_invalidation(|model| {
-                model.extend_copied_value(text, &at(from), &at(to))
-            })
-            .map_err(rejected)
-    }
-
     // Whether `text`, entered at `source` and copied over `range`, is stored there as one
     // formula. A cell with the Text format is the caller's to rule out.
     pub(crate) fn can_share_copies(
@@ -141,11 +118,14 @@ impl Workbook {
             return Ok(false);
         }
         // The last cell has the longest copy.
-        check_input(&self.copied_text(sheet, from, text, range.end)?)?;
-        let first = self.copied_text(sheet, from, text, range.start)?;
+        let last = self.extended_inputs(sheet, from, text, Range::single(range.end))?;
+        last.iter()
+            .flatten()
+            .try_for_each(|text| check_input(text))?;
+        let first = self.extended_inputs(sheet, from, text, Range::single(range.start))?;
         self.log_content(sheet, range);
         let filled = self.in_fill_group(sheet, range, |book| {
-            book.set_inputs(sheet, range.start, &[vec![first]])?;
+            book.set_inputs(sheet, range.start, &first)?;
             book.share_first_cell(sheet, range, FilledFormat::OfEachCell)
         });
         self.settled(filled).map(|()| true)

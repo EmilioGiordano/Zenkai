@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     cell_areas::{CellArea, CellSet, MAX_AREAS},
-    expressions::parser::Node,
+    constants::{LAST_COLUMN, LAST_ROW},
+    expressions::parser::{static_analysis::is_deciding_argument, Node},
     formula_runs::{FormulaRun, ShiftedRun},
     functions::Function,
     line_edit::{Axis, LineEdit},
@@ -40,8 +41,11 @@ impl Reference {
     }
 }
 
-struct References {
+struct References<'a> {
     found: Vec<Reference>,
+    // The LET variables and LAMBDA parameters in scope, the innermost last, each with the cell
+    // or range written for it. One bound to anything else has None.
+    variables: Vec<(&'a str, Option<Reference>)>,
     volatile: bool,
     // Reads cells it cannot name beforehand, which not every volatile formula does: NOW
     // and RAND read nothing.
@@ -50,10 +54,11 @@ struct References {
     reads_hidden_rows: bool,
 }
 
-impl References {
-    fn of(node: &Node, cell: CellKey) -> References {
+impl<'a> References<'a> {
+    fn of(node: &'a Node, cell: CellKey) -> References<'a> {
         let mut references = References {
             found: Vec::new(),
+            variables: Vec::new(),
             volatile: false,
             reads_at_run_time: false,
             reads_hidden_rows: false,
@@ -74,13 +79,143 @@ impl References {
         }
     }
 
-    fn visit_all(&mut self, nodes: &[Node], cell: CellKey) {
+    fn visit_all(&mut self, nodes: &'a [Node], cell: CellKey) {
         for node in nodes {
             self.visit(node, cell);
         }
     }
 
-    fn visit(&mut self, node: &Node, cell: CellKey) {
+    // SUMIF reads from the first cell of its range to add as many as the criteria range has, so
+    // one cell is a range that widens as the others do. INDEX may give the last cell of its
+    // range, which leaves the shape of the criteria range to read past it.
+    fn visit_sum_range(&mut self, node: &'a Node, shape: (i32, i32), cell: CellKey) {
+        match node.without_parentheses() {
+            Node::FunctionKind {
+                kind: Function::Index,
+                args,
+            } if !args.is_empty() => {
+                self.visit_first_cells(&args[0], shape, cell);
+                self.visit_all(&args[1..], cell);
+            }
+            Node::FunctionKind {
+                kind: Function::Xlookup,
+                args,
+            } if args.len() >= 3 => {
+                self.visit_all(&args[..2], cell);
+                self.visit_first_cells(&args[2], shape, cell);
+                if let Some(not_found) = args.get(3) {
+                    self.visit_sum_range(not_found, shape, cell);
+                    self.visit_all(&args[4..], cell);
+                }
+            }
+            Node::FunctionKind { kind, args } if picks_a_reference(kind) => {
+                for (index, arg) in args.iter().enumerate() {
+                    if is_deciding_argument(kind, index, args.len()) {
+                        self.visit(arg, cell);
+                    } else {
+                        self.visit_sum_range(arg, shape, cell);
+                    }
+                }
+            }
+            Node::ImplicitIntersection { child, .. } => self.visit_first_cells(child, shape, cell),
+            // The first cell of it is the first of what is read.
+            node => self.visit_first_cells(node, (0, 0), cell),
+        }
+    }
+
+    // What SUMIF may read when the first cell it adds is any of these.
+    fn visit_first_cells(&mut self, node: &'a Node, shape: (i32, i32), cell: CellKey) {
+        let first = self.found.len();
+        self.visit(node, cell);
+        match node.without_parentheses() {
+            Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
+                as_ranges(&mut self.found[first..], shape);
+            }
+            Node::NumberKind(_) | Node::StringKind(_) | Node::EmptyArgKind => {}
+            Node::NamedVariableKind { name, .. } if self.written_for(name).is_some() => {
+                as_ranges(&mut self.found[first..], shape);
+            }
+            // `A1#` or anything else, which only the evaluation tells.
+            _ => {
+                self.volatile = true;
+                self.reads_at_run_time = true;
+            }
+        }
+    }
+
+    fn written_for(&self, variable: &str) -> Option<Reference> {
+        let (_, written) = self
+            .variables
+            .iter()
+            .rev()
+            .find(|(name, _)| *name == variable)?;
+        *written
+    }
+
+    // Visits what a variable is bound to and gives it when it is a cell or range as written.
+    // Anything else is None, so that a variable never stands for more than one reference.
+    fn visit_bound(&mut self, value: &'a Node, cell: CellKey) -> Option<Reference> {
+        let first = self.found.len();
+        self.visit(value, cell);
+        match value.without_parentheses() {
+            Node::ReferenceKind { .. }
+            | Node::RangeKind { .. }
+            | Node::NamedVariableKind { .. } => self.found.get(first).copied(),
+            _ => None,
+        }
+    }
+
+    fn visit_let(&mut self, pairs: &'a [Node], body: &'a Node, cell: CellKey) {
+        let outer = self.variables.len();
+        for pair in pairs.chunks_exact(2) {
+            let written = self.visit_bound(&pair[1], cell);
+            if let Node::NamedVariableKind { name, .. } = &pair[0] {
+                self.variables.push((name.as_str(), written));
+            }
+        }
+        self.visit(body, cell);
+        self.variables.truncate(outer);
+    }
+
+    fn visit_lambda(
+        &mut self,
+        parameters: impl Iterator<Item = (&'a str, Option<Reference>)>,
+        body: &'a Node,
+        cell: CellKey,
+    ) {
+        let outer = self.variables.len();
+        self.variables.extend(parameters);
+        self.visit(body, cell);
+        self.variables.truncate(outer);
+    }
+
+    // Whether what the node gives is no larger than the largest range written in it.
+    fn tells_its_shape(&self, node: &Node) -> bool {
+        match node.without_parentheses() {
+            Node::ReferenceKind { .. }
+            | Node::RangeKind { .. }
+            | Node::ImplicitIntersection { .. }
+            | Node::NumberKind(_)
+            | Node::StringKind(_)
+            | Node::EmptyArgKind => true,
+            Node::NamedVariableKind { name, .. } => self.written_for(name).is_some(),
+            Node::FunctionKind { kind, args } => match kind {
+                Function::Index => args.first().is_some_and(|arg| self.tells_its_shape(arg)),
+                Function::Xlookup => args
+                    .iter()
+                    .skip(2)
+                    .take(2)
+                    .all(|arg| self.tells_its_shape(arg)),
+                kind if picks_a_reference(kind) => args.iter().enumerate().all(|(index, arg)| {
+                    is_deciding_argument(kind, index, args.len()) || self.tells_its_shape(arg)
+                }),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn visit(&mut self, node: &'a Node, cell: CellKey) {
         let (_, row, column) = cell;
         let resolve = |absolute: bool, value: i32, origin: i32| {
             if absolute {
@@ -143,7 +278,30 @@ impl References {
             }
             Node::FunctionKind { kind, args } => {
                 let first = self.found.len();
-                self.visit_all(args, cell);
+                match (kind, args.as_slice()) {
+                    (Function::Sumif | Function::Averageif, [range, criterion, sum_range]) => {
+                        self.visit(range, cell);
+                        if !self.tells_its_shape(range) {
+                            self.volatile = true;
+                            self.reads_at_run_time = true;
+                        }
+                        let shape = largest_shape(&self.found[first..]);
+                        self.visit(criterion, cell);
+                        self.visit_sum_range(sum_range, shape, cell);
+                    }
+                    (Function::Let, [pairs @ .., body]) => self.visit_let(pairs, body, cell),
+                    // LAMBDA as a file has it.
+                    (Function::Lambda, [parameters @ .., body]) => {
+                        let names = parameters.iter().filter_map(|parameter| match parameter {
+                            Node::NamedVariableKind { name, .. } => {
+                                Some((name.strip_prefix("_xlop.").unwrap_or(name), None))
+                            }
+                            _ => None,
+                        });
+                        self.visit_lambda(names, body, cell);
+                    }
+                    _ => self.visit_all(args, cell),
+                }
                 if reads_ranges_in_sum_range_shape(kind) {
                     widen_to_largest_shape(&mut self.found[first..]);
                 }
@@ -151,10 +309,28 @@ impl References {
                 self.reads_at_run_time |= reads_at_run_time(kind);
                 self.reads_hidden_rows |= matches!(kind, Function::Subtotal);
             }
-            Node::LambdaDefKind { body, .. } => self.visit(body, cell),
-            Node::LambdaCallKind { lambda, args } => {
-                self.visit(lambda, cell);
-                self.visit_all(args, cell);
+            Node::LambdaDefKind { parameters, body } => {
+                let names = parameters.iter().map(|p| (p.name.as_str(), None));
+                self.visit_lambda(names, body, cell);
+            }
+            Node::LambdaCallKind { lambda, args } => match lambda.as_ref() {
+                Node::LambdaDefKind { parameters, body } => {
+                    let written: Vec<Option<Reference>> = args
+                        .iter()
+                        .map(|value| self.visit_bound(value, cell))
+                        .collect();
+                    let given = written.into_iter().chain(std::iter::repeat(None));
+                    let names = parameters.iter().map(|p| p.name.as_str());
+                    self.visit_lambda(names.zip(given), body, cell);
+                }
+                lambda => {
+                    self.visit(lambda, cell);
+                    self.visit_all(args, cell);
+                }
+            },
+            Node::NamedVariableKind { name, .. } => {
+                let written = self.written_for(name);
+                self.found.extend(written);
             }
             // Names, tables and named functions may point anywhere and can be redefined.
             Node::NamedFunctionKind { args, .. } => {
@@ -176,7 +352,6 @@ impl References {
             | Node::WrongReferenceKind { .. }
             | Node::WrongRangeKind { .. }
             | Node::ArrayKind(_)
-            | Node::NamedVariableKind { .. }
             | Node::ErrorKind(_)
             | Node::ParseErrorKind { .. }
             | Node::EmptyArgKind => {}
@@ -206,8 +381,8 @@ fn reads_at_run_time(kind: &Function) -> bool {
     )
 }
 
-// These walk the sum range and read every criteria range at the same offsets, so a
-// criteria range smaller than the sum range is read past its end.
+// These read the range to add and every criteria range at the same offsets, so the smaller of
+// them may be read past its end.
 fn reads_ranges_in_sum_range_shape(kind: &Function) -> bool {
     matches!(
         kind,
@@ -222,10 +397,32 @@ fn reads_ranges_in_sum_range_shape(kind: &Function) -> bool {
     )
 }
 
-fn widen_to_largest_shape(references: &mut [Reference]) {
+fn picks_a_reference(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::If | Function::Ifs | Function::Switch | Function::Choose
+    )
+}
+
+// Every reference as a range, `rows` and `columns` larger.
+fn as_ranges(references: &mut [Reference], (rows, columns): (i32, i32)) {
+    for reference in references {
+        let (sheet, first_row, first_column, last_row, last_column) = bounds(reference);
+        *reference = Reference::Range {
+            sheet,
+            first_row,
+            first_column,
+            last_row: last_row.saturating_add(rows).min(LAST_ROW),
+            last_column: last_column.saturating_add(columns).min(LAST_COLUMN),
+        };
+    }
+}
+
+// The rows and columns past the first of the tallest and the widest range.
+fn largest_shape(references: &[Reference]) -> (i32, i32) {
     let mut height = 0;
     let mut width = 0;
-    for reference in references.iter() {
+    for reference in references {
         if let Reference::Range {
             first_row,
             first_column,
@@ -238,6 +435,11 @@ fn widen_to_largest_shape(references: &mut [Reference]) {
             width = width.max(last_column.saturating_sub(*first_column));
         }
     }
+    (height, width)
+}
+
+fn widen_to_largest_shape(references: &mut [Reference]) {
+    let (height, width) = largest_shape(references);
     for reference in references.iter_mut() {
         if let Reference::Range {
             first_row,

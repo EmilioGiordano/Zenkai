@@ -1,4 +1,4 @@
-use gpui_kit::{BorrowAppContext, Focusable, TestAppContext, px};
+use gpui_kit::{BorrowAppContext, Bounds, Focusable, Pixels, TestAppContext, point, px};
 use zenkai_agent::preferences::{
     AppearanceSettings, ColorMode, DarkTheme, InterfaceScale, LightTheme, ThemeChoice,
 };
@@ -355,5 +355,206 @@ fn a_row_that_appears_under_a_still_pointer_is_not_tried_on(cx: &mut TestAppCont
     app.dispatch(actions::SelectTheme);
     app.settle();
     assert_eq!(highlighted(&mut app), Some(ThemeRow::Fixed(NORD)));
+    assert_eq!(on_screen(&mut app), NORD);
+}
+
+fn drawn(app: &mut Harness<'_>, selector: &'static str) -> Bounds<Pixels> {
+    app.drawn_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+// The theme of the highlighted row is always the one on screen.
+fn tried(app: &mut Harness<'_>) -> ThemeChoice {
+    let shown = on_screen(app);
+    assert_eq!(highlighted(app), Some(ThemeRow::Fixed(shown)));
+    shown
+}
+
+#[gpui_kit::test]
+fn the_wheel_moves_the_list_and_only_a_pointer_that_moves_points_at_a_row(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.resize(1280.0, 400.0);
+    open_with(&mut app, NORD);
+    let before = drawn(&mut app, "theme-row-Nord");
+    app.move_mouse_to(before.center());
+    app.wheel_down_over("theme-row-Nord", 2.0);
+    app.settle();
+    let after = drawn(&mut app, "theme-row-Nord");
+    assert!(after.origin.y < before.origin.y, "{before:?} {after:?}");
+    assert_eq!(tried(&mut app), NORD);
+
+    app.move_mouse_to(before.center());
+    assert_eq!(tried(&mut app), NORD);
+    app.move_mouse_to(before.center() + point(px(2.0), px(0.0)));
+    assert_ne!(tried(&mut app), NORD);
+    assert_eq!(drawn(&mut app, "theme-row-Nord"), after);
+}
+
+#[gpui_kit::test]
+fn the_arrows_go_on_from_the_highlighted_row_after_the_wheel(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.resize(1280.0, 400.0);
+    open_with(&mut app, NORD);
+    let pointer = drawn(&mut app, "theme-row-Nord").center();
+    app.move_mouse_to(pointer);
+    app.wheel_down_over("theme-row-Nord", 20.0);
+    assert_eq!(tried(&mut app), NORD);
+    app.press("up");
+    let dracula = ThemeChoice::Dark(DarkTheme::Dracula);
+    assert_eq!(tried(&mut app), dracula);
+    let row = drawn(&mut app, "theme-row-Dracula");
+    let panel = drawn(&mut app, "command-overlay");
+    let footer = drawn(&mut app, "theme-footer-Trying");
+    assert!(row.top() >= panel.top() + px(38.0), "{row:?} {panel:?}");
+    assert!(row.bottom() <= footer.top(), "{row:?} {footer:?}");
+    app.move_mouse_to(pointer);
+    assert_eq!(tried(&mut app), dracula);
+}
+
+#[gpui_kit::test]
+fn a_click_after_the_wheel_keeps_the_row_under_the_still_pointer(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.resize(1280.0, 400.0);
+    open_with(&mut app, NORD);
+    let pointer = drawn(&mut app, "theme-row-Nord").center();
+    app.move_mouse_to(pointer);
+    app.wheel_down_over("theme-row-Nord", 2.0);
+    app.mouse_press_at(pointer, 1);
+    app.mouse_drag_to(pointer + point(px(1.0), px(0.0)));
+    app.mouse_release_at(pointer + point(px(1.0), px(0.0)), 1);
+    assert!(!picker_is_open(&mut app));
+    assert_ne!(on_screen(&mut app), NORD);
+}
+
+#[gpui_kit::test]
+fn a_small_move_inside_the_row_the_picker_opened_under_tries_it_on(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    let button = drawn(&mut app, "theme-button");
+    let over_a_row = point(button.center().x, px(200.0));
+    app.move_mouse_to(over_a_row);
+    open_with(&mut app, NORD);
+    assert_eq!(tried(&mut app), NORD);
+    app.move_mouse_to(over_a_row + point(px(2.0), px(0.0)));
+    assert_ne!(tried(&mut app), NORD);
+}
+
+#[gpui_kit::test]
+fn settings_that_change_during_a_trial_take_the_list_to_the_kept_theme(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut app, _) = open_saved(cx, &folder, larger_nord());
+    app.dispatch(actions::SelectTheme);
+    app.press("up");
+    app.update_app(|cx| {
+        agent_settings::change(cx, |settings| settings.appearance.mode = ColorMode::Light)
+    });
+    app.settle();
+    app.update_app(theme::sync_with_settings);
+    let one_light = ThemeChoice::Light(LightTheme::OneLight);
+    assert_eq!(tried(&mut app), one_light);
+    assert!(app.drawn_bounds("theme-footer-OnKept").is_some());
+
+    app.press("up");
+    let above = ThemeChoice::ALL[position(one_light) - 1];
+    assert_eq!(tried(&mut app), above);
+    app.press("escape");
+    assert_eq!(on_screen(&mut app), one_light);
+}
+
+#[gpui_kit::test]
+fn the_system_going_dark_and_light_during_a_trial_takes_the_list_with_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.dispatch(actions::SelectTheme);
+    assert_eq!(highlighted(&mut app), Some(ThemeRow::System));
+    for (dark, theme) in [
+        (true, ThemeChoice::Dark(DarkTheme::ZenkaiDark)),
+        (false, LIGHT),
+    ] {
+        app.press("down");
+        app.press("down");
+        assert_ne!(on_screen(&mut app), theme);
+        app.update_app(|cx| theme::show_for_system(dark, cx));
+        assert_eq!(on_screen(&mut app), theme);
+        let kept = app.update_app(|cx| theme::kept(cx).row);
+        assert_eq!(highlighted(&mut app), Some(kept));
+        assert!(app.drawn_bounds("theme-footer-OnKept").is_some());
+    }
+    assert_eq!(highlighted(&mut app), Some(ThemeRow::System));
+    app.press("enter");
+    assert!(!picker_is_open(&mut app));
+    assert_eq!(on_screen(&mut app), LIGHT);
+}
+
+#[gpui_kit::test]
+fn a_search_that_hides_the_kept_theme_highlights_nothing_when_a_trial_ends(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    app.dispatch(actions::SelectTheme);
+    app.type_text("dracula");
+    let dracula = ThemeChoice::Dark(DarkTheme::Dracula);
+    assert_eq!(tried(&mut app), dracula);
+    app.update_app(|cx| theme::show_for_system(false, cx));
+    assert_eq!(on_screen(&mut app), LIGHT);
+    assert_eq!(highlighted(&mut app), None);
+    app.press("down");
+    assert_eq!(tried(&mut app), dracula);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    Move,
+    Wheel,
+    Press,
+    Release,
+}
+
+// A real window can draw the row of a press and the row of its release in different frames;
+// here each event is drawn, so what comes between the two stands for that change.
+#[gpui_kit::test]
+fn no_order_of_move_wheel_press_and_release_loses_a_click(cx: &mut TestAppContext) {
+    use Input::{Move, Press, Release, Wheel};
+    let mut app = Harness::open(cx, numbers());
+    app.resize(1280.0, 400.0);
+    for order in [
+        [Move, Wheel, Press, Release],
+        [Wheel, Move, Press, Release],
+        [Move, Press, Wheel, Release],
+        [Wheel, Press, Move, Release],
+        [Press, Move, Wheel, Release],
+        [Press, Wheel, Move, Release],
+    ] {
+        app.move_mouse_to(point(px(300.0), px(300.0)));
+        open_with(&mut app, NORD);
+        let mut pointer = drawn(&mut app, "theme-row-Dracula").center();
+        for input in order {
+            match input {
+                Move => {
+                    pointer.x += px(1.0);
+                    app.move_mouse_to(pointer);
+                }
+                Wheel => app.wheel_down_at(pointer, 2.0),
+                Press => app.mouse_press_at(pointer, 1),
+                Release => app.mouse_release_at(pointer, 1),
+            }
+        }
+        assert!(!picker_is_open(&mut app), "{order:?}");
+        if matches!(order[0], Press) {
+            let dracula = ThemeChoice::Dark(DarkTheme::Dracula);
+            assert_eq!(on_screen(&mut app), dracula, "{order:?}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_press_dragged_to_another_row_keeps_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    open_with(&mut app, NORD);
+    let pressed = drawn(&mut app, "theme-row-Dracula").center();
+    let released = drawn(&mut app, "theme-row-Nord").center();
+    app.mouse_press_at(pressed, 1);
+    app.mouse_drag_to(released);
+    app.mouse_release_at(released, 1);
+    assert!(picker_is_open(&mut app));
+    app.press("escape");
     assert_eq!(on_screen(&mut app), NORD);
 }

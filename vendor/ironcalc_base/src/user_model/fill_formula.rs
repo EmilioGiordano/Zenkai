@@ -1,12 +1,16 @@
 use crate::{
+    cell_areas::CellArea,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
-        parser::{static_analysis::run_static_analysis_on_node, Node},
+        parser::{
+            static_analysis::{is_dynamic_when_typed, run_static_analysis_on_node},
+            Node,
+        },
         types::{Area, CellReferenceRC},
     },
     formula_styles::FormulaStyles,
-    model::Model,
-    types::Cell,
+    model::{Model, StoredFormula},
+    types::{ArrayKind, Cell, FormulaValue},
     user_model::history::{Diff, FilledStyle, HeldCells},
     UserModel,
 };
@@ -31,6 +35,7 @@ fn is_stored_unchanged_at(node: &Node, row: i32, column: i32) -> bool {
         | Node::NumberKind(_)
         | Node::StringKind(_)
         | Node::ErrorKind(_)
+        | Node::DefinedNameKind(_)
         | Node::EmptyArgKind => true,
         Node::ReferenceKind {
             absolute_row,
@@ -105,27 +110,80 @@ fn is_in_sheet(area: &Area) -> bool {
         && area.column.saturating_add(area.width - 1) <= LAST_COLUMN
 }
 
-// An array or a spill in the area is left to the text path.
-fn blocks_sharing(cell: Option<&Cell>) -> bool {
-    matches!(cell, Some(Cell::ArrayFormula(_)) | Some(Cell::SpillCell(_)))
+fn formula_cell(formula: StoredFormula, style: i32) -> Cell {
+    let StoredFormula { index, is_dynamic } = formula;
+    if is_dynamic {
+        Cell::new_array_formula(
+            index,
+            style,
+            (1, 1),
+            ArrayKind::Dynamic,
+            FormulaValue::Unevaluated,
+        )
+    } else {
+        Cell::new_formula(index, style)
+    }
 }
 
 impl Model<'_> {
-    // The formula index of the cell at `source` when every cell of `target` can hold it as is.
-    fn shareable_formula(&self, sheet: u32, source: (i32, i32), target: &Area) -> Option<i32> {
-        let Some(Cell::CellFormula { f, .. }) = self
+    // An array or a spill in the area is left to the text path. A dynamic formula that gives one
+    // value is neither.
+    fn blocks_sharing(&self, sheet: u32, cell: Option<&Cell>) -> bool {
+        match cell {
+            Some(cell @ Cell::ArrayFormula(array)) => {
+                array.kind != ArrayKind::Dynamic || self.may_spill(sheet, cell)
+            }
+            Some(Cell::SpillCell(_)) => true,
+            _ => false,
+        }
+    }
+
+    // Until it is evaluated, a dynamic formula is not known to give the single value it should.
+    fn is_unevaluated_array(&self, sheet: u32, (row, column): (i32, i32)) -> bool {
+        self.workbook
+            .worksheet(sheet)
+            .ok()
+            .and_then(|worksheet| worksheet.cell(row, column))
+            .is_some_and(|cell| {
+                matches!(cell, Cell::ArrayFormula(array)
+                    if matches!(array.v, FormulaValue::Unevaluated))
+            })
+    }
+
+    // The formula of the cell at `source` when every cell of `target` can hold it as is.
+    fn shareable_formula(
+        &self,
+        sheet: u32,
+        source: (i32, i32),
+        target: &Area,
+    ) -> Option<StoredFormula> {
+        let cell = self
             .workbook
             .worksheet(sheet)
             .ok()?
-            .cell(source.0, source.1)
-        else {
-            return None;
+            .cell(source.0, source.1)?;
+        let formula = match cell {
+            Cell::CellFormula { f, .. } => StoredFormula {
+                index: *f,
+                is_dynamic: false,
+            },
+            Cell::ArrayFormula(array)
+                if array.kind == ArrayKind::Dynamic
+                    && !cell.is_cached_value()
+                    && !self.may_spill(sheet, cell) =>
+            {
+                StoredFormula {
+                    index: array.f,
+                    is_dynamic: true,
+                }
+            }
+            _ => return None,
         };
-        let (node, static_result) = self.parsed_formulas.get(sheet as usize)?.get(*f as usize)?;
-        if static_result.may_spill() {
-            return None;
-        }
-        is_stored_unchanged_over(node, target).then_some(*f)
+        let (node, _) = self
+            .parsed_formulas
+            .get(sheet as usize)?
+            .get(formula.index as usize)?;
+        is_stored_unchanged_over(node, target).then_some(formula)
     }
 
     fn copies_share_formula(
@@ -143,8 +201,11 @@ impl Model<'_> {
             column: source.1,
         };
         let node = self.parser.parse(formula, &cell_reference);
-        Ok(!run_static_analysis_on_node(&node).may_spill()
-            && is_stored_unchanged_over(&node, target))
+        // A dynamic formula cannot be shared until it is evaluated.
+        Ok(
+            !is_dynamic_when_typed(&node, &run_static_analysis_on_node(&node))
+                && is_stored_unchanged_over(&node, target),
+        )
     }
 }
 
@@ -219,6 +280,9 @@ impl UserModel<'_> {
         target: &Area,
         style: FilledStyle,
     ) -> Result<bool, String> {
+        if self.model.is_unevaluated_array(target.sheet, source) {
+            return Ok(false);
+        }
         let Some(old_cells) = self.write_filled_formula(source, target, style)? else {
             return Ok(false);
         };
@@ -241,7 +305,9 @@ impl UserModel<'_> {
     /// at `source`, without changing anything, so a caller can build the texts of an area
     /// that has to be filled as text before it starts writing.
     pub fn can_fill_formula(&self, source: (i32, i32), target: &Area) -> Result<bool, String> {
-        if self.shareable_index(source, target).is_none() {
+        if self.model.is_unevaluated_array(target.sheet, source)
+            || self.shared_formula(source, target).is_none()
+        {
             return Ok(false);
         }
         Ok(!self.has_array_or_spill(target)?)
@@ -264,11 +330,14 @@ impl UserModel<'_> {
 
     fn has_array_or_spill(&self, area: &Area) -> Result<bool, String> {
         let worksheet = self.model.workbook.worksheet(area.sheet)?;
-        Ok(places(area).any(|(row, column)| blocks_sharing(worksheet.cell(row, column))))
+        Ok(places(area).any(|(row, column)| {
+            self.model
+                .blocks_sharing(area.sheet, worksheet.cell(row, column))
+        }))
     }
 
-    // The formula index every cell of `target` would get, before its cells are looked at.
-    fn shareable_index(&self, source: (i32, i32), target: &Area) -> Option<i32> {
+    // The formula every cell of `target` would get, before its cells are looked at.
+    fn shared_formula(&self, source: (i32, i32), target: &Area) -> Option<StoredFormula> {
         if !is_in_sheet(target) {
             return None;
         }
@@ -288,13 +357,13 @@ impl UserModel<'_> {
         style: FilledStyle,
     ) -> Result<Option<HeldCells>, String> {
         let sheet = target.sheet;
-        let Some(formula_index) = self.shareable_index(source, target) else {
+        let Some(formula) = self.shared_formula(source, target) else {
             return Ok(None);
         };
         if self.has_array_or_spill(target)? {
             return Ok(None);
         }
-        let mut styles = FormulaStyles::new(&self.model, sheet, formula_index);
+        let mut styles = FormulaStyles::new(&self.model, sheet, formula.index);
         let last_column = target.column + target.width - 1;
         let mut holding = Holding::new(target);
         for (row, column) in places(target) {
@@ -316,7 +385,7 @@ impl UserModel<'_> {
                 .insert_with_room(
                     row,
                     column,
-                    Cell::new_formula(formula_index, style),
+                    formula_cell(formula, style),
                     (last_column - column) as usize + 1,
                 );
             holding.push(old);
@@ -344,7 +413,24 @@ impl UserModel<'_> {
         area: &Area,
         old_cells: impl Iterator<Item = Option<Cell>>,
     ) -> Result<(), String> {
-        let worksheet = self.model.workbook.worksheet_mut(area.sheet)?;
+        let sheet = area.sheet;
+        // A dynamic formula can have spilled over cells that no step knows of.
+        let is_dynamic = CellArea::of(area).is_some_and(|area| {
+            let worksheet = self.model.workbook.worksheet(sheet).ok();
+            worksheet.is_some_and(|worksheet| {
+                worksheet
+                    .sheet_data
+                    .iter_between(area.first, area.last)
+                    .any(|(_, _, cell)| cell.dynamic_range().is_some_and(|size| size != (1, 1)))
+            })
+        });
+        if is_dynamic {
+            for ((row, column), old) in places(area).zip(old_cells) {
+                self.restore_entered(sheet, row, column, &old)?;
+            }
+            return Ok(());
+        }
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
         for ((row, column), old) in places(area).zip(old_cells) {
             match old {
                 Some(cell) => worksheet.update_cell(row, column, cell)?,

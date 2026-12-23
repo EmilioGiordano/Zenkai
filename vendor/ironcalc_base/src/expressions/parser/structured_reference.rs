@@ -52,7 +52,7 @@ impl StructuredReference {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub struct TableMoves {
     // By table name in lowercase, as table names are matched without case.
-    references: HashMap<String, String>,
+    pub(crate) references: HashMap<String, String>,
 }
 
 impl TableMoves {
@@ -116,7 +116,7 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
 
 // Calls `change` on every node that holds no other. The walk keeps its own stack, as
 // formulas can nest deeply.
-pub(super) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {
+pub(crate) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         match node {

@@ -30,6 +30,15 @@ impl<'a> Model<'a> {
                             "Ranges are in different sheets".to_string(),
                         );
                     }
+                    match self.totals_up_to_error(left, right, 0.0) {
+                        Some(Err(error)) => return error,
+                        // Between 0 and -0 the order they are read in decides.
+                        Some(Ok(totals)) if totals.min != 0.0 || result != 0.0 => {
+                            result = totals.min.min(result);
+                            continue;
+                        }
+                        _ => {}
+                    }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
                             match self.evaluate_cell(CellReferenceIndex {
@@ -89,6 +98,15 @@ impl<'a> Model<'a> {
                             cell,
                             "Ranges are in different sheets".to_string(),
                         );
+                    }
+                    match self.totals_up_to_error(left, right, 0.0) {
+                        Some(Err(error)) => return error,
+                        // Between 0 and -0 the order they are read in decides.
+                        Some(Ok(totals)) if totals.max != 0.0 || result != 0.0 => {
+                            result = totals.max.max(result);
+                            continue;
+                        }
+                        _ => {}
                     }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
@@ -304,6 +322,14 @@ impl<'a> Model<'a> {
                             "Ranges are in different sheets".to_string(),
                         );
                     }
+                    match self.totals_up_to_error(left, right, result) {
+                        Some(Ok(totals)) => {
+                            result = totals.sum;
+                            continue;
+                        }
+                        Some(Err(error)) => return error,
+                        None => {}
+                    }
                     // TODO: We should do this for all functions that run through ranges
                     // Running cargo test for the ironcalc takes around .8 seconds with this speedup
                     // and ~ 3.5 seconds without it. Note that once properly in place sheet.dimension should be almost a noop
@@ -312,8 +338,8 @@ impl<'a> Model<'a> {
                     let column1 = left.column;
                     let mut column2 = right.column;
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -412,8 +438,8 @@ impl<'a> Model<'a> {
                     let column1 = left.column;
                     let mut column2 = right.column;
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -546,8 +572,8 @@ impl<'a> Model<'a> {
                     let column1 = left.column;
                     let mut column2 = right.column;
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -590,6 +616,25 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                CalcResult::Array(array) => {
+                    for node in array.into_iter().flatten() {
+                        match node {
+                            ArrayNode::Number(value) => {
+                                seen_value = true;
+                                result *= value;
+                            }
+                            ArrayNode::Error(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                );
+                            }
+                            // Booleans and texts are ignored, as in a range.
+                            _ => {}
+                        }
+                    }
+                }
                 error @ CalcResult::Error { .. } => return error,
                 calc_result => {
                     seen_value = true;
@@ -611,7 +656,7 @@ impl<'a> Model<'a> {
     /// if sum_range is missing then criteria_range will be used.
     ///
     /// The `criteria` argument may be a single value, a range or an array; in the
-    /// latter two cases SUMIF spills one sum per criterion (see [`Model::sumif`]).
+    /// latter two cases SUMIF spills one sum per criterion, as SUMIFS does.
     pub(crate) fn fn_sumif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // When sum_range is missing, criteria_range doubles as the sum_range.
         let (criteria_range, criteria, sum_range) = match args.len() {
@@ -619,7 +664,8 @@ impl<'a> Model<'a> {
             3 => (&args[0], &args[1], &args[2]),
             _ => return CalcResult::new_args_number_error(cell),
         };
-        self.sumif(criteria_range, criteria, sum_range, cell)
+        let arguments = [sum_range.clone(), criteria_range.clone(), criteria.clone()];
+        self.sum_if(&arguments, cell)
     }
 
     /// SUMIFS(sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...)

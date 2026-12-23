@@ -136,7 +136,7 @@ fn test_time_function_precision_edge_cases() {
         ("B3", "=MINUTE(999.75)"),    // Multiple days, extract minute
         // Boundary conditions at rollover points
         ("C1", "=TIME(24,60,60)"), // Should normalize to next day (00:01:00)
-        ("C2", "=HOUR(0.999999999)"), // Almost 24 hours should be 23
+        ("C2", "=HOUR(0.999999999)"), // Rounds to midnight, as Excel does
         ("C3", "=MINUTE(0.999999999)"), // Almost 24 hours, extract minutes
         ("C4", "=SECOND(0.999999999)"), // Almost 24 hours, extract seconds
         // Precision at boundaries
@@ -152,7 +152,9 @@ fn test_time_function_precision_edge_cases() {
 
     // Boundary normalization
     assert_eq!(model._get_text("C1"), *"0.042361111"); // 24:60:60 = 01:01:00 (normalized)
-    assert_eq!(model._get_text("C2"), *"23"); // Almost 24 hours = 23:xx:xx
+    assert_eq!(model._get_text("C2"), *"0"); // Rounds to midnight
+    assert_eq!(model._get_text("C3"), *"0");
+    assert_eq!(model._get_text("C4"), *"0");
 
     // High precision should be handled correctly
     let result_d1 = model._get_text("D1").parse::<f64>().unwrap();
@@ -316,8 +318,8 @@ fn test_time_component_extraction_comprehensive() {
     );
 
     // Test precision at boundaries
-    let (hour, _, _) = test_component_extraction("0.041666666"); // Just under 1:00 AM
-    assert_eq!(hour, "0");
+    let (hour, _, _) = test_component_extraction("0.041666666"); // Rounds to 1:00 AM, as Excel does
+    assert_eq!(hour, "1");
 
     let (hour, _, _) = test_component_extraction("0.041666667"); // Exactly 1:00 AM
     assert_eq!(hour, "1");
@@ -513,7 +515,7 @@ fn test_performance_stress_with_extreme_values() {
         ("A2", "=TIME(0, 2147483647, 0)"), // Max i32 minutes
         ("A3", "=TIME(0, 0, 2147483647)"), // Max i32 seconds
         // Component extraction with extreme day values
-        ("B1", "=HOUR(1e15)"), // Very large day number
+        ("B1", "=HOUR(1e15)"), // Past the last date
         ("B2", "=MINUTE(1e15)"),
         ("B3", "=SECOND(1e15)"),
         // Edge of floating point precision
@@ -527,7 +529,7 @@ fn test_performance_stress_with_extreme_values() {
     ]);
 
     // All results should be valid (not errors) even with extreme inputs
-    for cell in ["A1", "A2", "A3", "B1", "B2", "B3", "D1", "D2", "D3", "D4"] {
+    for cell in ["A1", "A2", "A3", "D1", "D2", "D3", "D4"] {
         let result = model._get_text(cell);
         assert!(
             result != *"#ERROR!" && result != *"#NUM!" && result != *"#VALUE!",
@@ -535,14 +537,10 @@ fn test_performance_stress_with_extreme_values() {
         );
     }
 
-    // Results should be mathematically valid
-    let hour_b1 = model._get_text("B1").parse::<i32>().unwrap();
-    let minute_b2 = model._get_text("B2").parse::<i32>().unwrap();
-    let second_b3 = model._get_text("B3").parse::<i32>().unwrap();
-
-    assert!((0..=23).contains(&hour_b1));
-    assert!((0..=59).contains(&minute_b2));
-    assert!((0..=59).contains(&second_b3));
+    // Excel has no time past 31 December 9999.
+    for cell in ["B1", "B2", "B3", "C1"] {
+        assert_eq!(model._get_text(cell), *"#NUM!", "{cell}");
+    }
 
     // TIME function results should be valid time fractions
     let time_d1 = model._get_text("D1").parse::<f64>().unwrap();
@@ -550,4 +548,60 @@ fn test_performance_stress_with_extreme_values() {
         (0.0..1.0).contains(&time_d1),
         "TIME result should be valid fraction"
     );
+}
+
+#[test]
+fn test_time_parts_give_the_values_excel_computes() {
+    // Computed by Excel 16, which rounds the time to its nearest whole second first.
+    let cases = [
+        ("44730.9923611111", ("23", "49", "0")),
+        ("0.5+59.4/86400", ("12", "0", "59")),
+        ("0.5+59.6/86400", ("12", "1", "0")),
+        ("44731-0.6/86400", ("23", "59", "59")),
+        ("44731-0.4/86400", ("0", "0", "0")),
+    ];
+    for (value, (hour, minute, second)) in cases {
+        let (h, m, s) = test_component_extraction(value);
+        assert_eq!(
+            (h.as_str(), m.as_str(), s.as_str()),
+            (hour, minute, second),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn test_date_parts_give_the_values_excel_computes() {
+    let cases = [
+        ("44731-0.4/86400", ["19", "6", "2022", "1"]),
+        ("44731-0.6/86400", ["18", "6", "2022", "7"]),
+        ("44562-0.4/86400", ["1", "1", "2022", "7"]),
+        ("2958465.999999", ["#NUM!"; 4]),
+        ("-0.4/86400", ["#NUM!"; 4]),
+    ];
+    for (value, expected) in cases {
+        let model = test_time_expressions(&[
+            ("A1", &format!("=DAY({value})")),
+            ("A2", &format!("=MONTH({value})")),
+            ("A3", &format!("=YEAR({value})")),
+            ("A4", &format!("=WEEKDAY({value})")),
+        ]);
+        let read = ["A1", "A2", "A3", "A4"].map(|cell| model._get_text(cell));
+        assert_eq!(read, expected, "{value}");
+    }
+}
+
+#[test]
+fn test_time_parts_of_a_non_finite_number_are_errors() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut model = new_empty_model();
+        model.update_cell_with_number(0, 1, 1, value).unwrap();
+        model._set("B1", "=HOUR(A1)");
+        model._set("B2", "=MINUTE(A1)");
+        model._set("B3", "=SECOND(A1)");
+        model.evaluate();
+        for cell in ["B1", "B2", "B3"] {
+            assert_eq!(model._get_text(cell), *"#NUM!", "{cell} of {value}");
+        }
+    }
 }

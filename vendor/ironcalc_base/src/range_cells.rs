@@ -1,5 +1,6 @@
 use crate::{
     calc_result::CalcResult,
+    constants::LAST_COLUMN,
     expressions::{token::Error, types::CellReferenceIndex},
     model::Model,
 };
@@ -94,6 +95,31 @@ impl RangeCells {
     }
 }
 
+impl Model<'_> {
+    /// Where the range ends without the rows and columns past the used area of its sheet, all
+    /// empty; it keeps at least one of each. A range no taller than the sheet has rows is given
+    /// as it is, as finding the used area reads every row.
+    pub(crate) fn used_end(
+        &self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+    ) -> CellReferenceIndex {
+        let Ok(worksheet) = self.workbook.worksheet(left.sheet) else {
+            return right;
+        };
+        let is_taller = (right.row - left.row).max(0) as usize >= worksheet.sheet_data.row_count();
+        if !is_taller && right.column != LAST_COLUMN {
+            return right;
+        }
+        let used = worksheet.dimension();
+        CellReferenceIndex {
+            sheet: right.sheet,
+            row: right.row.min(used.max_row).max(left.row),
+            column: right.column.min(used.max_column).max(left.column),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +166,23 @@ mod tests {
             cells.push((cell.row, cell.column));
         }
         assert_eq!(cells, [(2, 1), (2, 2), (5, 3)]);
+    }
+
+    #[test]
+    fn the_used_end_leaves_out_what_is_past_the_last_cell() {
+        let mut model = new_empty_model();
+        model._set("B2", "x");
+        model._set("D9", "x");
+        let end = |left: (i32, i32), right: (i32, i32)| {
+            let end = model.used_end(reference(0, left.0, left.1), reference(0, right.0, right.1));
+            (end.row, end.column)
+        };
+        assert_eq!(end((1, 1), (1_048_576, 1)), (9, 1));
+        assert_eq!(end((1, 1), (2, 16_384)), (2, 4));
+        assert_eq!(end((3, 2), (500, 9)), (9, 4));
+        assert_eq!(end((20, 6), (1_048_576, 6)), (20, 6));
+        // As many rows as the sheet has.
+        assert_eq!(end((4, 1), (5, 2)), (5, 2));
+        assert_eq!(end((5, 1), (5, 2)), (5, 2));
     }
 }

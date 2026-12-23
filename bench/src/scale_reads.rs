@@ -51,12 +51,11 @@ pub fn run(path: &Path) -> Result<()> {
     mem::check_cap("reads_in_order")
 }
 
-#[cfg(test)]
+// Stages read committed memory, which the bench measures on Windows and Linux only.
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
 
-    // Stages read committed memory, which the bench measures on Windows and Linux only.
-    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn a_small_sheet_is_read() {
         let _peak = crate::PEAK_LOCK

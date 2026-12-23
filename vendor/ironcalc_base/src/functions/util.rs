@@ -40,6 +40,22 @@ fn error_sort_rank(e: &Error) -> u8 {
     }
 }
 
+// Two numbers that round to the same 15 digits are at most one unit of the 15th digit apart,
+// 1e-14 of the smaller one. Twice that also covers the wider steps of subnormal numbers.
+const SAME_NUMBER_GAP: f64 = 2e-14;
+
+/// Whether two numbers are equal as Excel compares them, by their 15 significant digits. An
+/// infinite number equals nothing. Only numbers close enough to be equal are rounded, so a
+/// scan pays a subtraction per cell.
+#[inline]
+pub(crate) fn same_number(left: f64, right: f64) -> bool {
+    let gap = (left - right).abs();
+    gap == 0.0
+        || (gap.is_finite()
+            && gap <= left.abs() * SAME_NUMBER_GAP
+            && to_excel_precision(left, 15) == to_excel_precision(right, 15))
+}
+
 // In Excel there are two ways of comparing cell values.
 // The old school comparison valid in formulas like D3 < D4 or HLOOKUP,... cast empty cells into empty strings or 0
 // For the new formulas like XLOOKUP or SORT an empty cell is always larger than anything else.
@@ -48,9 +64,7 @@ fn error_sort_rank(e: &Error) -> u8 {
 pub(crate) fn compare_values(left: &CalcResult, right: &CalcResult) -> i32 {
     match (left, right) {
         (CalcResult::Number(value1), CalcResult::Number(value2)) => {
-            let value1 = to_excel_precision(*value1, 15);
-            let value2 = to_excel_precision(*value2, 15);
-            if (value2 - value1).abs() < f64::EPSILON {
+            if same_number(*value1, *value2) {
                 return 0;
             }
             if value1 < value2 {
@@ -114,6 +128,23 @@ pub(crate) fn compare_values(left: &CalcResult, right: &CalcResult) -> i32 {
     }
 }
 
+/// Orders values as MATCH, VLOOKUP, HLOOKUP, LOOKUP, XLOOKUP and XMATCH do: as
+/// `compare_values`, but Excel searches the exact number instead of its 15 digits.
+pub(crate) fn compare_lookup_values(left: &CalcResult, right: &CalcResult) -> i32 {
+    match (left, right) {
+        (CalcResult::Number(value1), CalcResult::Number(value2)) => {
+            if value1 == value2 {
+                0
+            } else if value1 < value2 {
+                -1
+            } else {
+                1
+            }
+        }
+        _ => compare_values(left, right),
+    }
+}
+
 /// We convert an Excel wildcard into a Rust (Perl family) regex
 pub(crate) fn from_wildcard_to_regex(
     wildcard: &str,
@@ -159,18 +190,10 @@ fn wildcard_to_pattern(wildcard: &str, exact: bool) -> String {
 // In the rest of the cases calc_result needs to be a number (cannot be the string "23", for instance)
 fn result_is_equal_to_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => {
-            if (f - target).abs() < f64::EPSILON {
-                return true;
-            }
-            false
-        }
+        CalcResult::Number(f) => same_number(*f, target),
         CalcResult::String(s) => {
             if let Ok(f) = s.parse::<f64>() {
-                if (f - target).abs() < f64::EPSILON {
-                    return true;
-                }
-                return false;
+                return same_number(f, target);
             }
             false
         }
@@ -180,40 +203,35 @@ fn result_is_equal_to_number(calc_result: &CalcResult, target: f64) -> bool {
 
 fn result_is_less_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f < target,
+        CalcResult::Number(f) => *f < target && !same_number(*f, target),
         _ => false,
     }
 }
 
 fn result_is_less_or_equal_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f <= target,
+        CalcResult::Number(f) => *f <= target || same_number(*f, target),
         _ => false,
     }
 }
 
 fn result_is_greater_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f > target,
+        CalcResult::Number(f) => *f > target && !same_number(*f, target),
         _ => false,
     }
 }
 
 fn result_is_greater_or_equal_than_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => *f >= target,
+        CalcResult::Number(f) => *f >= target || same_number(*f, target),
         _ => false,
     }
 }
 
 fn result_is_not_equal_to_number(calc_result: &CalcResult, target: f64) -> bool {
     match calc_result {
-        CalcResult::Number(f) => {
-            if (f - target).abs() > f64::EPSILON {
-                return true;
-            }
-            false
-        }
+        CalcResult::Number(f) => !same_number(*f, target),
         _ => true,
     }
 }
@@ -270,8 +288,13 @@ fn text_matcher(target: String) -> Box<dyn Fn(&CalcResult) -> bool> {
     })
 }
 
-/// What an exact lookup (MATCH, VLOOKUP, HLOOKUP, XLOOKUP and XMATCH) compares: a number
-/// rounded to 15 significant digits, a text in lowercase, a boolean as it is. Two values with
+/// The bits of a number, the same for 0 and -0.
+fn number_bits(value: f64) -> u64 {
+    if value == 0.0 { 0.0 } else { value }.to_bits()
+}
+
+/// What an exact lookup (MATCH, VLOOKUP, HLOOKUP, XLOOKUP and XMATCH) compares: a number as
+/// it is, unlike `same_number`, a text in lowercase, a boolean as it is. Two values with
 /// keys are equal exactly when their keys are, so a number never equals a text or a boolean.
 #[derive(PartialEq, Eq, Hash, Debug)]
 pub(crate) enum LookupKey {
@@ -283,12 +306,9 @@ pub(crate) enum LookupKey {
 impl LookupKey {
     /// `None` for an infinite number, which only a file can hold and which equals nothing.
     pub(crate) fn number(value: f64) -> Option<LookupKey> {
-        if !value.is_finite() {
-            return None;
-        }
-        let rounded = to_excel_precision(value, 15);
-        let rounded = if rounded == 0.0 { 0.0 } else { rounded };
-        Some(LookupKey::Number(rounded.to_bits()))
+        value
+            .is_finite()
+            .then(|| LookupKey::Number(number_bits(value)))
     }
 
     pub(crate) fn text(value: &str) -> LookupKey {
@@ -311,13 +331,10 @@ impl LookupKey {
 pub(crate) fn exact_matcher(lookup_value: &CalcResult) -> Box<dyn Fn(&CalcResult) -> bool> {
     match lookup_value {
         CalcResult::String(text) => text_matcher(text.to_lowercase()),
-        CalcResult::Number(number) => match LookupKey::number(*number) {
-            Some(key) => Box::new(move |x| match x {
-                CalcResult::Number(other) => LookupKey::number(*other).as_ref() == Some(&key),
-                _ => false,
-            }),
-            None => Box::new(|_| false),
-        },
+        CalcResult::Number(number) if number.is_finite() => {
+            let number = *number;
+            Box::new(move |x| matches!(x, CalcResult::Number(other) if *other == number))
+        }
         CalcResult::Boolean(boolean) => {
             let boolean = *boolean;
             Box::new(move |x| matches!(x, CalcResult::Boolean(other) if *other == boolean))
@@ -475,7 +492,7 @@ fn result_is_not_equal_to_empty(calc_result: &CalcResult) -> bool {
 
 fn result_is_equal_to_empty(calc_result: &CalcResult) -> bool {
     match calc_result {
-        CalcResult::Number(f) => (f - 0.0).abs() < f64::EPSILON,
+        CalcResult::Number(f) => *f == 0.0,
         _ => false,
     }
 }
@@ -602,9 +619,8 @@ pub(crate) fn build_criteria<'a>(
     }
 }
 
-/// A value a criterion that matches by equality alone looks for. `result_is_equal_to_number`
-/// holds numbers within `f64::EPSILON` equal, which is equal bits only from 2 on, so smaller
-/// numbers have no key.
+/// A value a criterion that matches by equality alone looks for. An infinite number equals
+/// nothing and has no key.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum MatchKey {
     Number(u64),
@@ -612,8 +628,17 @@ pub(crate) enum MatchKey {
 }
 
 impl MatchKey {
+    // The key two finite numbers share exactly when `same_number` holds them equal.
     fn number(value: f64) -> Option<MatchKey> {
-        (value.is_finite() && value.abs() >= 2.0).then(|| MatchKey::Number(value.to_bits()))
+        // Every integer below 1e15 has 15 digits or fewer, so most keys need no rounding.
+        let rounded = if value.trunc() == value && value.abs() < 1e15 {
+            value
+        } else if value.is_finite() {
+            to_excel_precision(value, 15)
+        } else {
+            return None;
+        };
+        Some(MatchKey::Number(number_bits(rounded)))
     }
 }
 
@@ -667,7 +692,8 @@ pub(crate) fn value_keys(value: &CalcResult) -> [Option<MatchKey>; 2] {
 mod tests {
     use super::{
         build_criteria, cmp_lowercase, cmp_uppercase, criterion_key, exact_matcher,
-        from_wildcard_to_regex, result_matches_regex, value_keys, wildcard_matcher, LookupKey,
+        from_wildcard_to_regex, result_matches_regex, same_number, to_excel_precision, value_keys,
+        wildcard_matcher, LookupKey,
     };
     use crate::calc_result::CalcResult;
     use crate::expressions::token::Error;
@@ -784,6 +810,45 @@ mod tests {
             }
         }
         assert!(keyed > 20);
+    }
+
+    // An index answers with the cells that share the key, so a number has to match exactly
+    // the numbers with its key.
+    #[test]
+    fn a_number_criterion_matches_exactly_the_numbers_with_its_key() {
+        let locale = get_locale("en").unwrap();
+        let mut values = numbers();
+        values.extend(
+            [
+                1e-300,
+                1e-20,
+                -1e-20,
+                1e-17,
+                0.3,
+                0.1 + 0.2,
+                0.1 + 0.2 - 0.3,
+                1234567890.12345,
+                1234567890.123451,
+                1e15,
+                1e15 + 1.0,
+                f64::INFINITY,
+                f64::NAN,
+            ]
+            .map(CalcResult::Number),
+        );
+        for criterion in &values {
+            let key = criterion_key(criterion, locale, DateSystem::Date1900);
+            let matches = build_criteria(criterion, locale, DateSystem::Date1900);
+            for value in &values {
+                assert_eq!(
+                    matches(value),
+                    key.is_some() && value_keys(value).contains(&key),
+                    "{} against {}",
+                    describe(criterion),
+                    describe(value)
+                );
+            }
+        }
     }
 
     #[test]
@@ -949,11 +1014,54 @@ break",
     }
 
     #[test]
-    fn an_exact_match_rounds_numbers_and_folds_case() {
+    fn same_number_is_an_equal_rounding_to_fifteen_digits() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state >> 8
+        };
+        let mut equal = 0;
+        for _ in 0..200_000 {
+            let digits = match next() % 4 {
+                0 => 1.0,
+                1 => 9.99999999999999,
+                2 => 9.99999999999999e-2,
+                _ => 1.0 + next() as f64 / 1e16,
+            };
+            let base = digits * 10f64.powi((next() % 620) as i32 - 323);
+            let bits = base.to_bits();
+            let left = f64::from_bits(bits.saturating_sub(next() % 12));
+            let right = f64::from_bits(bits + next() % 12);
+            if !left.is_finite() || !right.is_finite() {
+                continue;
+            }
+            let expected = to_excel_precision(left, 15) == to_excel_precision(right, 15);
+            equal += usize::from(expected);
+            for (left, right) in [(left, right), (right, left), (-left, -right)] {
+                assert_eq!(same_number(left, right), expected, "{left:e} {right:e}");
+            }
+            assert_eq!(same_number(left, -right), left == 0.0 && right == 0.0);
+        }
+        assert!(equal > 10_000);
+        assert!(same_number(0.0, -0.0));
+        let unequal = [f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+        for other in unequal {
+            for value in unequal.into_iter().chain([0.0, 1.0, f64::MAX]) {
+                assert!(!same_number(value, other), "{value} {other}");
+                assert!(!same_number(other, value), "{other} {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_exact_match_compares_exact_numbers_and_folds_case() {
         let number = |value: f64| CalcResult::Number(value);
         let text = |value: &str| CalcResult::String(value.to_string());
-        assert!(exact_matcher(&number(0.1 + 0.2))(&number(0.3)));
-        assert!(exact_matcher(&number(1234567890.123451))(&number(
+        assert!(exact_matcher(&number(0.3))(&number(0.3)));
+        assert!(!exact_matcher(&number(0.1 + 0.2))(&number(0.3)));
+        assert!(!exact_matcher(&number(1234567890.123451))(&number(
             1234567890.12345
         )));
         assert!(exact_matcher(&number(-0.0))(&number(0.0)));

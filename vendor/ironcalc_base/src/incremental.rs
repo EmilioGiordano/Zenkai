@@ -7,7 +7,7 @@ use crate::{
     expressions::{parser::Node, types::CellReferenceIndex},
     line_edit::LineEdit,
     model::{CellState, Model},
-    types::Cell,
+    types::{ArrayKind, Cell},
     user_model::recalculation::Edits,
 };
 
@@ -242,11 +242,7 @@ impl Model<'_> {
         self.cells.reserve(dirty.len());
         self.cells
             .extend(dirty.iter().map(|cell| (*cell, CellState::Pending)));
-        if !self.support.is_empty() {
-            for cell in &dirty {
-                self.support.remove(&reference(*cell));
-            }
-        }
+        self.forget_name_cuts();
         self.clear_variable_stack();
         self.clear_lambdas();
         let circular_hits = self.circular_hits;
@@ -256,11 +252,13 @@ impl Model<'_> {
             self.workbook.settings.date_system,
         );
         self.lookup_indexes.start();
+        self.range_totals.start();
         for cell in &dirty {
             self.evaluate_cell(reference(*cell));
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
+        self.range_totals.finish();
         // A formula that now spills writes into cells nothing was watching.
         if self.circular_hits != circular_hits || self.computes_array_in(&affected) {
             self.evaluate_indexed();
@@ -291,6 +289,12 @@ impl Model<'_> {
         self.full_evaluations
     }
 
+    /// Whether the last full evaluation may have added or removed spilled cells on `sheet`,
+    /// those of a formula it did not expect to spill included.
+    pub fn may_have_spilled(&self, sheet: u32) -> bool {
+        self.spill_cells.iter().any(|cell| cell.sheet == sheet)
+    }
+
     /// How many times every conditional formatting rule was evaluated, since the model was
     /// created. An incremental evaluation that reaches only some rules leaves it alone.
     pub fn conditional_formatting_evaluations(&self) -> u64 {
@@ -315,7 +319,7 @@ impl Model<'_> {
                 if let Some(node) = self.formula_node(key) {
                     index.add(key, node);
                 }
-                if !cell.is_cached_value() {
+                if !cell.is_cached_value() && self.may_spill(sheet, cell) {
                     if let Some(size) = cell.dynamic_range() {
                         spills.push(Spill { anchor: key, size });
                     }
@@ -381,7 +385,7 @@ impl Model<'_> {
             .any(|cell| self.formula_node(*cell).is_some() && self.is_array_formula(*cell))
             || cells.areas().iter().any(|area| {
                 self.cells_between(area).any(|(_, _, cell)| {
-                    matches!(cell, Cell::ArrayFormula(_)) && !cell.is_cached_value()
+                    self.is_formula(area.sheet, cell) && self.is_array(area.sheet, cell)
                 })
             })
     }
@@ -408,17 +412,25 @@ impl Model<'_> {
             .map(|(node, _)| node)
     }
 
+    fn is_array_formula(&self, (sheet, row, column): CellKey) -> bool {
+        self.workbook
+            .worksheets
+            .get(sheet as usize)
+            .and_then(|worksheet| worksheet.cell(row, column))
+            .is_some_and(|cell| self.is_array(sheet, cell))
+    }
+
     // Includes a dynamic formula whose result fits in its own cell: a full evaluation
     // visits dynamic formulas first, so cells reading one that just became blocked get
-    // `#SPILL!` there and its first value here.
-    fn is_array_formula(&self, (sheet, row, column): CellKey) -> bool {
-        matches!(
-            self.workbook
-                .worksheets
-                .get(sheet as usize)
-                .and_then(|worksheet| worksheet.cell(row, column)),
-            Some(Cell::ArrayFormula { .. }) | Some(Cell::SpillCell { .. })
-        )
+    // `#SPILL!` there and its first value here. One known to give a single value is left out.
+    fn is_array(&self, sheet: u32, cell: &Cell) -> bool {
+        match cell {
+            Cell::ArrayFormula(array) => {
+                array.kind == ArrayKind::Cse || self.may_spill(sheet, cell)
+            }
+            Cell::SpillCell(_) => true,
+            _ => false,
+        }
     }
 
     fn spill_size(&self, (sheet, row, column): CellKey) -> Option<(i32, i32)> {
@@ -449,7 +461,7 @@ impl Model<'_> {
         }) || edited.cells.iter().any(|cell| self.is_array_formula(*cell))
             || edited.areas.iter().any(|area| {
                 self.cells_between(area)
-                    .any(|(_, _, cell)| matches!(cell, Cell::ArrayFormula(_) | Cell::SpillCell(_)))
+                    .any(|(_, _, cell)| self.is_array(area.sheet, cell))
             })
     }
 }

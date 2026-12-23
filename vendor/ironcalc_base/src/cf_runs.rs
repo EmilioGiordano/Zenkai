@@ -288,6 +288,8 @@ impl Model<'_> {
     /// `cf_runs`, and merged in priority order by `get_extended_style_for_cell`.
     pub fn evaluate_conditional_formatting(&mut self) {
         self.conditional_formatting_evaluations += 1;
+        // Working out a rule changes no cell, so the ranges its formulas read are shared too.
+        self.range_totals.start();
         let today = self.cf_today();
         let sheet_count = self.workbook.worksheets.len();
         let mut sheets = Vec::with_capacity(sheet_count);
@@ -327,6 +329,7 @@ impl Model<'_> {
             sheets.push(cf_sheet);
         }
         self.cf_runs = sheets;
+        self.range_totals.finish();
     }
 
     // Evaluates again only the rules the `changed` cells, or the rows shown or hidden on
@@ -341,6 +344,7 @@ impl Model<'_> {
     ) {
         let today = self.cf_today();
         let mut sheets = std::mem::take(&mut self.cf_runs);
+        self.range_totals.start();
         for (sheet, cf_sheet) in sheets.iter_mut().enumerate() {
             if cf_sheet.runs.is_empty() {
                 continue;
@@ -369,6 +373,7 @@ impl Model<'_> {
             }
         }
         self.cf_runs = sheets;
+        self.range_totals.finish();
     }
 
     fn refresh_cf_run(
@@ -513,7 +518,9 @@ impl Model<'_> {
             Scope::Cell | Scope::Formula => shown_parts.clone(),
         };
         let stored = std::mem::take(&mut self.cf_sink);
+        self.range_totals.start();
         self.apply_cf_rule(sheet, rule, &visits, &ranges);
+        self.range_totals.finish();
         let found = std::mem::replace(&mut self.cf_sink, stored);
         let mut cells: HashSet<(i32, i32)> = found
             .into_iter()

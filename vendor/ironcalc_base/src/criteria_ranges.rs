@@ -346,6 +346,15 @@ impl Model<'_> {
         height: i32,
         width: i32,
     ) -> AreaValues {
+        // The size may be that of another argument: SUMIF(A1:A5,">0",C1:C2) reads C1:C5.
+        self.spill_reads.record(
+            CellReferenceIndex { sheet, row, column },
+            CellReferenceIndex {
+                sheet,
+                row: row + height - 1,
+                column: column + width - 1,
+            },
+        );
         let area = (sheet, row, column, height, width);
         let kept = self.kept_values(area);
         AreaValues { area, kept }

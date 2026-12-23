@@ -50,12 +50,14 @@ impl Random {
         match self.up_to(6) {
             1 => format!("{column}:{column}"),
             2 => format!("${column}:${column}"),
-            _ => {
-                let (a, b) = (self.up_to(ROWS), self.up_to(ROWS));
-                let dollar = if self.chance(50) { "$" } else { "" };
-                format!("{column}{dollar}{a}:{column}{dollar}{b}")
-            }
+            _ => self.rows_of(&column),
         }
+    }
+
+    fn rows_of(&mut self, column: &str) -> String {
+        let (a, b) = (self.up_to(ROWS), self.up_to(ROWS));
+        let dollar = if self.chance(50) { "$" } else { "" };
+        format!("{column}{dollar}{a}:{column}{dollar}{b}")
     }
 
     fn content(&mut self) -> String {
@@ -71,8 +73,10 @@ impl Random {
     fn formula(&mut self, from: &str, columns: i32) -> String {
         let (a, b, c) = (self.cell_in(columns), self.cell(), self.cell());
         let (range, other) = (self.column(), self.column());
+        let column = number_to_column(self.up_to(READ_COLUMNS)).unwrap();
+        let cells = self.rows_of(&column);
         let n = self.up_to(9);
-        match self.up_to(28) {
+        match self.up_to(36) {
             1..=5 => format!("={from}{a}*2"),
             6 => format!("={from}{a}&\"x\"&{from}{b}"),
             7 | 8 => format!("=SUM({from}{b}:{c})"),
@@ -95,6 +99,15 @@ impl Random {
             25 => format!("=COUNTBLANK({from}{range})+COUNTA({from}{other})"),
             26 => format!("=CHOOSE({{1,2}},{from}{range},{from}{b})"),
             27 => format!("=IFERROR({from}{a}/0,{from}{b})"),
+            28 => format!("=SUM(block)+COUNTIF(block,{n})"),
+            29 => format!("=COUNTA(block)+ROWS(below)+{from}{a}"),
+            30 => "=SUM(below)+1".to_string(),
+            // Evaluated once for each cell of a range, never of a whole column.
+            31 => format!("=SUMPRODUCT(IF({from}{cells}>2,ABS({from}{cells}),{n}))"),
+            32 => format!("=SUMPRODUCT(IFERROR(MATCH({from}{cells},{from}{range},0),0))"),
+            33 => format!("=SUMPRODUCT(IFERROR(LARGE({from}{range},{from}{cells}),{n}))"),
+            34 => format!("=SUMPRODUCT(LEN({from}{cells}))+SUMPRODUCT(ROUND(A{n}:C{n}/3,1))"),
+            35 => format!("=SUMIF({from}{a},\">2\",{from}{b})+COUNTIF({from}{a},{n})"),
             _ => format!("=SUM(INDEX({from}{range},0))"),
         }
     }
@@ -106,6 +119,11 @@ impl Random {
         model
             .new_defined_name("named", None, "Sheet1!$A$2")
             .unwrap();
+        // Edited lines move, cut and lose the cells of these.
+        for (name, cells) in [("block", "$B$3:$C$5"), ("below", "$A$4:$A$1048576")] {
+            let formula = format!("Sheet1!{cells}");
+            model.new_defined_name(name, None, &formula).unwrap();
+        }
         for _ in 0..35 {
             let (row, column) = (self.up_to(ROWS), self.up_to(READ_COLUMNS));
             let content = self.content();
@@ -142,6 +160,10 @@ impl Random {
         }
         if self.chance(5) {
             model.set_user_input(0, 1, 10, "=SEQUENCE(2)").unwrap();
+        }
+        // Stored as an array formula, though it gives one value.
+        if self.chance(5) {
+            model.set_user_input(0, 5, 10, "=SUM(ABS(A1:B9))").unwrap();
         }
         let rule = CfRuleInput::CellIs {
             operator: ValueOperator::GreaterThan,

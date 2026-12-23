@@ -241,37 +241,15 @@ fn type_each(
     text: &str,
     range: Range,
 ) -> Result<(), EngineError> {
-    let rows = (0..i64::from(range.rows()))
-        .map(|down| {
-            (0..i64::from(range.cols()))
-                .map(|across| {
-                    let to =
-                        CellPos::new(range.start.row.offset(down), range.start.col.offset(across));
-                    book.copied_text(SHEET, from, text, to)
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows = book.extended_inputs(SHEET, from, text, range)?;
     let skipped = book.skipped_rows(SHEET, range)?;
     book.fill_rows(SHEET, range, &rows, &skipped)
 }
 
 fn paste_each(book: &mut Workbook, copied: &Copied, range: Range) -> Result<(), EngineError> {
-    let pasted = book.as_one_undo_step(|book| {
-        let since = book.ignored.changes();
+    let pasted = book.as_one_undo_step_or_nothing(|book| {
         book.forget_ignores(SHEET, &RangeSet::of([range]));
-        for at in cells_of(range) {
-            if let Err(error) = book.paste(SHEET, at, copied, false) {
-                let unwritten: Vec<Range> = cells_of(range)
-                    .filter(|cell| (cell.row, cell.col) >= (at.row, at.col))
-                    .filter(|cell| *cell != at || matches!(error, EngineError::FilteredPaste))
-                    .map(Range::single)
-                    .collect();
-                book.give_back_ignores(SHEET, &RangeSet::of(unwritten), since);
-                return Err(error);
-            }
-        }
-        Ok(())
+        cells_of(range).try_for_each(|at| book.paste(SHEET, at, copied, false))
     });
     book.settled(pasted)
 }
