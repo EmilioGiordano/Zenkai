@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::expressions::types::Area;
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{Cell, Worksheet};
 use ironcalc::base::{Model, StepCells, UserModel};
 use zenkai_types::{
     CellPos, ColIdx, ContentSpan, LoggedChange, Range, RowIdx, SheetChange, SheetId,
@@ -118,19 +118,20 @@ fn step_area(area: &Area) -> Option<(SheetId, Range)> {
 
 // Matches IronCalc's `Worksheet::dimension`: rows without cells still count, but a sheet
 // without any cell ends at A1.
-fn extent_of(model: &Model<'_>, sheet: SheetId, sheet_data: &CellStore) -> Extent {
-    let mut last_row = None;
-    let mut last_col = None;
-    let mut spills = false;
-    for row in sheet_data.rows() {
-        last_row = last_row.max(Some(row));
+fn extent_of(model: &Model<'_>, sheet: SheetId, worksheet: &Worksheet) -> Extent {
+    let cells = &worksheet.sheet_data;
+    let last_col = cells.column_bounds().map(|(_, last)| last);
+    Extent {
+        last: cells
+            .last_row()
+            .zip(last_col)
+            .map(|(row, col)| position(row, col)),
+        // A dynamic array is a formula, and a sheet that never held one stores none.
+        spills: !worksheet.shared_formulas.is_empty()
+            && cells
+                .iter()
+                .any(|(_, _, cell)| model.may_spill(sheet.0, cell)),
     }
-    for (_, col, cell) in sheet_data.iter() {
-        last_col = last_col.max(Some(col));
-        spills = spills || model.may_spill(sheet.0, cell);
-    }
-    let last = last_row.zip(last_col).map(|(row, col)| position(row, col));
-    Extent { last, spills }
 }
 
 // Visits the cells of `sheet_data` inside `area`, walking whichever side is smaller, until
@@ -377,7 +378,7 @@ impl CachedModel {
             return extent.last.unwrap_or_default();
         }
         let extent = match self.model.get_model().workbook.worksheet(sheet.0) {
-            Ok(ws) => extent_of(self.model.get_model(), sheet, &ws.sheet_data),
+            Ok(ws) => extent_of(self.model.get_model(), sheet, ws),
             Err(error) => {
                 tracing::warn!(sheet = sheet.0, %error, "could not read the sheet dimension");
                 return CellPos::default();

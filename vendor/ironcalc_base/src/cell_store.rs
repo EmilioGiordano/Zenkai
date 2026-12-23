@@ -1,6 +1,5 @@
 use bitcode::{Decode, Encode};
 
-use crate::cell_hash::CellHashMap;
 use crate::types::Cell;
 
 /// Cells of one row: `columns` is strictly increasing and `cells[i]` sits at `columns[i]`.
@@ -38,17 +37,87 @@ impl Row {
             _ => self.columns.binary_search(&column),
         }
     }
+
+    // Whether any cell is left.
+    fn move_columns(&mut self, landing: &impl Fn(i32) -> Option<i32>) -> bool {
+        if self.columns.iter().all(|c| landing(*c) == Some(*c)) {
+            return true;
+        }
+        if self.columns.iter().any(|c| landing(*c).is_none()) {
+            let mut columns = self.columns.iter();
+            self.cells
+                .retain(|_| columns.next().is_some_and(|c| landing(*c).is_some()));
+            self.columns.retain(|c| landing(*c).is_some());
+        }
+        for column in &mut self.columns {
+            if let Some(landed) = landing(*column) {
+                *column = landed;
+            }
+        }
+        if !self.columns.is_sorted() {
+            let Row { columns, cells } = std::mem::take(self);
+            *self = Row::from_unsorted(columns.into_iter().zip(cells));
+        }
+        !self.columns.is_empty()
+    }
+}
+
+// A row inserted between others moves the rest of its block, at most 52 KB (4 bytes of number
+// and 48 of vectors each), and a full sheet has 1,024 blocks to move past the edit.
+// Small in the crate's own tests, so that a few rows cross blocks.
+const BLOCK_ROWS: usize = if cfg!(test) { 8 } else { 1024 };
+
+/// Consecutive rows that hold something: `numbers` is strictly increasing, is never empty in
+/// a store, and `rows[i]` is row `numbers[i]`.
+#[derive(Encode, Decode, Debug, Clone, Default)]
+struct Block {
+    numbers: Vec<i32>,
+    rows: Vec<Row>,
+}
+
+impl Block {
+    fn position(&self, row: i32) -> Result<usize, usize> {
+        let (Some(first), Some(last)) = (self.numbers.first(), self.numbers.last()) else {
+            return Err(0);
+        };
+        if row < *first {
+            return Err(0);
+        }
+        if row > *last {
+            return Err(self.numbers.len());
+        }
+        // The numbers strictly increase, so a row is at most as far from either end as its
+        // number is: with no row missing the two bounds meet.
+        let end = self.numbers.len() - 1;
+        let high = end.min((i64::from(row) - i64::from(*first)) as usize);
+        let low = end.saturating_sub((i64::from(*last) - i64::from(row)) as usize);
+        self.numbers[low..=high]
+            .binary_search(&row)
+            .map(|index| low + index)
+            .map_err(|index| low + index)
+    }
 }
 
 /// Cells of a worksheet, addressed by (row, column). It is row first, like the xlsx format.
 /// A row can exist with no cells: the importer keeps the rows of the file, and the exporter
 /// writes them back.
 /// Each row keeps its cells sorted by column in two parallel vectors, so a stored cell costs
-/// the size of a `Cell` plus four bytes.
-// The encoding differs from the nested maps of earlier builds; nothing persists those bytes yet.
-#[derive(Encode, Decode, Debug, PartialEq, Clone, Default)]
+/// the size of a `Cell` plus four bytes. The rows are sorted by number in blocks, so inserting
+/// or deleting rows renumbers the ones below without moving them.
+// The encoding differs from the maps of earlier builds; nothing persists those bytes yet.
+#[derive(Encode, Decode, Debug, Clone, Default)]
 pub struct CellStore {
-    rows: CellHashMap<i32, Row>,
+    // The first row of each block.
+    firsts: Vec<i32>,
+    blocks: Vec<Block>,
+    row_count: usize,
+}
+
+// How the rows are split into blocks depends on the edits they went through.
+impl PartialEq for CellStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.row_count == other.row_count && self.numbered_rows().eq(other.numbered_rows())
+    }
 }
 
 impl CellStore {
@@ -56,19 +125,111 @@ impl CellStore {
         Self::default()
     }
 
+    // The block that holds `row` if any does: the last one starting at it or before.
+    fn block_of(&self, row: i32) -> Option<usize> {
+        self.firsts
+            .partition_point(|first| *first <= row)
+            .checked_sub(1)
+    }
+
+    fn row(&self, row: i32) -> Option<&Row> {
+        let block = &self.blocks[self.block_of(row)?];
+        block.position(row).ok().map(|index| &block.rows[index])
+    }
+
+    fn row_mut(&mut self, row: i32) -> Option<&mut Row> {
+        let at = self.block_of(row)?;
+        let block = &mut self.blocks[at];
+        let index = block.position(row).ok()?;
+        Some(&mut block.rows[index])
+    }
+
+    fn numbered_rows(&self) -> impl Iterator<Item = (i32, &Row)> + '_ {
+        self.blocks
+            .iter()
+            .flat_map(|block| block.numbers.iter().copied().zip(&block.rows))
+    }
+
+    fn row_or_insert(&mut self, row: i32) -> &mut Row {
+        let mut at = self.block_of(row).unwrap_or(0);
+        if self.blocks.is_empty() {
+            self.insert_block(0, row, Block::default());
+        }
+        let mut index = match self.blocks[at].position(row) {
+            Ok(index) => return &mut self.blocks[at].rows[index],
+            Err(index) => index,
+        };
+        if index == BLOCK_ROWS {
+            // Rows written in order fill their block and go on in the next one, instead of
+            // splitting it and leaving two half full.
+            at += 1;
+            index = 0;
+            let next = self.blocks.get(at);
+            if next.is_none_or(|next| next.numbers.len() >= BLOCK_ROWS) {
+                self.insert_block(at, row, Block::default());
+            }
+        } else if index == 0 && self.blocks[at].numbers.len() >= BLOCK_ROWS {
+            // The same for rows written from the last one up. Only the first block takes a row
+            // before its own.
+            self.insert_block(at, row, Block::default());
+        } else if self.blocks[at].numbers.len() >= BLOCK_ROWS {
+            let middle = self.blocks[at].numbers.len() / 2;
+            let tail = Block {
+                numbers: self.blocks[at].numbers.split_off(middle),
+                rows: self.blocks[at].rows.split_off(middle),
+            };
+            self.insert_block(at + 1, tail.numbers[0], tail);
+            if index > middle {
+                at += 1;
+                index -= middle;
+            }
+        }
+        self.row_count += 1;
+        if index == 0 {
+            self.firsts[at] = row;
+        }
+        let block = &mut self.blocks[at];
+        block.numbers.insert(index, row);
+        block.rows.insert(index, Row::default());
+        &mut block.rows[index]
+    }
+
+    fn insert_block(&mut self, at: usize, first: i32, block: Block) {
+        self.firsts.insert(at, first);
+        self.blocks.insert(at, block);
+    }
+
+    // `rows` come in order, each number once.
+    fn from_sorted(rows: impl Iterator<Item = (i32, Row)>) -> Self {
+        let mut store = CellStore::new();
+        for (number, row) in rows {
+            *store.row_or_insert(number) = row;
+        }
+        store
+    }
+
+    // Sets `firsts` again and drops the blocks left without rows.
+    fn settle_blocks(&mut self) {
+        self.blocks.retain(|block| !block.numbers.is_empty());
+        self.firsts.clear();
+        self.firsts
+            .extend(self.blocks.iter().map(|block| block.numbers[0]));
+        self.row_count = self.blocks.iter().map(|block| block.numbers.len()).sum();
+    }
+
     pub fn get(&self, row: i32, column: i32) -> Option<&Cell> {
-        let row = self.rows.get(&row)?;
+        let row = self.row(row)?;
         row.position(column).ok().map(|index| &row.cells[index])
     }
 
     pub fn get_mut(&mut self, row: i32, column: i32) -> Option<&mut Cell> {
-        let row = self.rows.get_mut(&row)?;
+        let row = self.row_mut(row)?;
         let index = row.position(column).ok()?;
         Some(&mut row.cells[index])
     }
 
     pub fn insert(&mut self, row: i32, column: i32, cell: Cell) -> Option<Cell> {
-        let row = self.rows.entry(row).or_default();
+        let row = self.row_or_insert(row);
         match row.position(column) {
             Ok(index) => Some(std::mem::replace(&mut row.cells[index], cell)),
             Err(index) => {
@@ -81,103 +242,155 @@ impl CellStore {
 
     /// Removes the cell. A row left without cells is removed too.
     pub fn remove(&mut self, row: i32, column: i32) -> Option<Cell> {
-        let cells = self.rows.get_mut(&row)?;
+        let cells = self.row_mut(row)?;
         let index = cells.position(column).ok()?;
         cells.columns.remove(index);
         let removed = cells.cells.remove(index);
         if cells.columns.is_empty() {
-            self.rows.remove(&row);
+            self.remove_row(row);
         }
         Some(removed)
+    }
+
+    /// Makes room for `count` rows at `at`: that row and the ones below move down, and those
+    /// landing past `last_row` are dropped.
+    pub(crate) fn open_rows(&mut self, at: i32, count: i32, last_row: i32) {
+        self.delete_past(last_row.saturating_sub(count).max(at.saturating_sub(1)));
+        self.renumber_from(at, count);
+        self.settle_blocks();
+    }
+
+    /// Drops the `count` rows from `at` and moves the ones below up.
+    pub(crate) fn close_rows(&mut self, at: i32, count: i32) {
+        let below = at.saturating_add(count);
+        for block in &mut self.blocks {
+            let from = block.numbers.partition_point(|row| *row < at);
+            let to = block.numbers.partition_point(|row| *row < below);
+            block.numbers.drain(from..to);
+            block.rows.drain(from..to);
+        }
+        self.renumber_from(below, -count);
+        self.settle_blocks();
+    }
+
+    fn delete_past(&mut self, last_row: i32) {
+        for block in &mut self.blocks {
+            let kept = block.numbers.partition_point(|row| *row <= last_row);
+            block.numbers.truncate(kept);
+            block.rows.truncate(kept);
+        }
+    }
+
+    fn renumber_from(&mut self, at: i32, by: i32) {
+        for block in &mut self.blocks {
+            if block.numbers.last().is_none_or(|last| *last < at) {
+                continue;
+            }
+            let from = block.numbers.partition_point(|row| *row < at);
+            for row in &mut block.numbers[from..] {
+                *row += by;
+            }
+        }
     }
 
     /// Moves each row to where `landing` puts it, or drops it for `None`. No two rows can
     /// land on the same one.
     pub(crate) fn move_rows(&mut self, landing: impl Fn(i32) -> Option<i32>) {
-        let moving: Vec<i32> = self
-            .rows()
-            .filter(|row| landing(*row) != Some(*row))
-            .collect();
-        // All are lifted first, so none lands on one still to move.
-        let lifted: Vec<(i32, Row)> = moving
+        let mut rows: Vec<(i32, Row)> = std::mem::take(self)
+            .blocks
             .into_iter()
-            .filter_map(|row| Some((row, self.rows.remove(&row)?)))
+            .flat_map(|block| block.numbers.into_iter().zip(block.rows))
+            .filter_map(|(number, row)| Some((landing(number)?, row)))
             .collect();
-        for (row, cells) in lifted {
-            if let Some(landed) = landing(row) {
-                self.rows.insert(landed, cells);
-            }
-        }
+        rows.sort_by_key(|(number, _)| *number);
+        *self = CellStore::from_sorted(rows.into_iter());
     }
 
     /// Moves the cells of each column to where `landing` puts it, or drops them for `None`.
     /// No two columns can land on the same one. A row left without cells is removed.
     pub(crate) fn move_columns(&mut self, landing: impl Fn(i32) -> Option<i32>) {
-        self.rows.retain(|_, row| {
-            if row.columns.iter().all(|c| landing(*c) == Some(*c)) {
-                return true;
+        for block in &mut self.blocks {
+            // Only a row that lost its last cell goes; one that never had any stays.
+            let kept: Vec<bool> = block
+                .rows
+                .iter_mut()
+                .map(|row| row.columns.is_empty() || row.move_columns(&landing))
+                .collect();
+            if kept.contains(&false) {
+                let mut keeps = kept.iter();
+                block.numbers.retain(|_| keeps.next() == Some(&true));
+                let mut keeps = kept.iter();
+                block.rows.retain(|_| keeps.next() == Some(&true));
             }
-            if row.columns.iter().any(|c| landing(*c).is_none()) {
-                let mut columns = row.columns.iter();
-                row.cells
-                    .retain(|_| columns.next().is_some_and(|c| landing(*c).is_some()));
-                row.columns.retain(|c| landing(*c).is_some());
-            }
-            for column in &mut row.columns {
-                if let Some(landed) = landing(*column) {
-                    *column = landed;
-                }
-            }
-            if !row.columns.is_sorted() {
-                let Row { columns, cells } = std::mem::take(row);
-                *row = Row::from_unsorted(columns.into_iter().zip(cells));
-            }
-            !row.columns.is_empty()
-        });
+        }
+        self.settle_blocks();
     }
 
     /// Replaces the whole row, keeping it even when `cells` is empty.
     pub fn insert_row(&mut self, row: i32, cells: impl IntoIterator<Item = (i32, Cell)>) {
-        self.rows.insert(row, Row::from_unsorted(cells));
+        *self.row_or_insert(row) = Row::from_unsorted(cells);
     }
 
     /// Moves every row of `other` in. A row of `other` replaces the row with the same number.
     pub fn append(&mut self, other: CellStore) {
-        self.rows.extend(other.rows);
+        for (number, row) in other
+            .blocks
+            .into_iter()
+            .flat_map(|block| block.numbers.into_iter().zip(block.rows))
+        {
+            *self.row_or_insert(number) = row;
+        }
     }
 
     pub fn remove_row(&mut self, row: i32) {
-        self.rows.remove(&row);
+        let Some(at) = self.block_of(row) else {
+            return;
+        };
+        let block = &mut self.blocks[at];
+        let Ok(index) = block.position(row) else {
+            return;
+        };
+        block.numbers.remove(index);
+        block.rows.remove(index);
+        self.row_count -= 1;
+        match block.numbers.first() {
+            Some(first) => self.firsts[at] = *first,
+            None => {
+                self.firsts.remove(at);
+                self.blocks.remove(at);
+            }
+        }
     }
 
     pub fn has_row(&self, row: i32) -> bool {
-        self.rows.contains_key(&row)
+        self.row(row).is_some()
     }
 
     /// Number of rows, including rows with no cells.
     pub fn row_count(&self) -> usize {
-        self.rows.len()
+        self.row_count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.blocks.is_empty()
     }
 
-    /// Row numbers in no particular order.
+    /// Row numbers in order.
     pub fn rows(&self) -> impl Iterator<Item = i32> + '_ {
-        self.rows.keys().copied()
+        self.blocks
+            .iter()
+            .flat_map(|block| block.numbers.iter().copied())
     }
 
     pub fn rows_sorted(&self) -> Vec<i32> {
-        let mut rows: Vec<i32> = self.rows().collect();
-        rows.sort_unstable();
+        let mut rows = Vec::with_capacity(self.row_count);
+        rows.extend(self.rows());
         rows
     }
 
     /// Cells of one row by column; empty when the row does not exist.
     pub fn row_cells(&self, row: i32) -> impl Iterator<Item = (i32, &Cell)> + '_ {
-        self.rows
-            .get(&row)
+        self.row(row)
             .into_iter()
             .flat_map(|cells| cells.columns.iter().copied().zip(cells.cells.iter()))
     }
@@ -187,8 +400,7 @@ impl CellStore {
     }
 
     pub fn row_columns(&self, row: i32) -> impl Iterator<Item = i32> + '_ {
-        self.rows
-            .get(&row)
+        self.row(row)
             .into_iter()
             .flat_map(|cells| cells.columns.iter().copied())
     }
@@ -198,46 +410,60 @@ impl CellStore {
     }
 
     pub fn row_len(&self, row: i32) -> usize {
-        self.rows.get(&row).map_or(0, |cells| cells.columns.len())
+        self.row(row).map_or(0, |cells| cells.columns.len())
     }
 
     pub fn next_column(&self, row: i32, column: i32) -> Option<i32> {
-        let cells = self.rows.get(&row)?;
+        let cells = self.row(row)?;
         let at = cells.columns.partition_point(|existing| *existing < column);
         cells.columns.get(at).copied()
     }
 
-    /// The first and last columns of the row with a cell.
-    pub fn column_bounds(&self, row: i32) -> Option<(i32, i32)> {
-        let columns = &self.rows.get(&row)?.columns;
-        Some((*columns.first()?, *columns.last()?))
+    /// The lowest row, a row with no cells included.
+    pub fn first_row(&self) -> Option<i32> {
+        self.firsts.first().copied()
     }
 
-    /// The highest row, a row with no cells included. It reads every row.
+    /// The highest row, a row with no cells included.
     pub fn last_row(&self) -> Option<i32> {
-        self.rows().max()
+        self.blocks.last()?.numbers.last().copied()
     }
 
-    /// Every cell as (row, column, cell), in no particular order.
+    /// The first and last columns with a cell, `None` without cells. It reads every row.
+    pub fn column_bounds(&self) -> Option<(i32, i32)> {
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.rows)
+            .filter_map(|row| Some((*row.columns.first()?, *row.columns.last()?)))
+            .reduce(|(first, last), (low, high)| (first.min(low), last.max(high)))
+    }
+
+    /// Every cell as (row, column, cell), by row and column.
     pub fn iter(&self) -> impl Iterator<Item = (i32, i32, &Cell)> + '_ {
-        self.rows.iter().flat_map(|(row, cells)| {
+        self.numbered_rows().flat_map(|(row, cells)| {
             cells
                 .columns
                 .iter()
                 .zip(cells.cells.iter())
-                .map(move |(column, cell)| (*row, *column, cell))
+                .map(move |(column, cell)| (row, *column, cell))
         })
     }
 
-    /// Mutable reference to every cell as (row, column, cell), in no particular order.
+    /// Mutable reference to every cell as (row, column, cell), by row and column.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (i32, i32, &mut Cell)> + '_ {
-        self.rows.iter_mut().flat_map(|(row, cells)| {
-            let row = *row;
-            cells
-                .columns
+        self.blocks.iter_mut().flat_map(|block| {
+            block
+                .numbers
                 .iter()
-                .zip(cells.cells.iter_mut())
-                .map(move |(column, cell)| (row, *column, cell))
+                .zip(&mut block.rows)
+                .flat_map(|(row, cells)| {
+                    let row = *row;
+                    cells
+                        .columns
+                        .iter()
+                        .zip(cells.cells.iter_mut())
+                        .map(move |(column, cell)| (row, *column, cell))
+                })
         })
     }
 }
@@ -292,6 +518,49 @@ mod tests {
         assert_eq!(store.iter().count(), 0);
         store.remove_row(7);
         assert!(!store.has_row(7));
+    }
+
+    #[test]
+    fn stores_split_into_other_blocks_are_equal() {
+        let rows = 1..3 * BLOCK_ROWS as i32;
+        let mut down = CellStore::new();
+        let mut up = CellStore::new();
+        for row in rows.clone() {
+            down.insert(row, 1, cell(row));
+        }
+        for row in rows.rev() {
+            up.insert(row, 1, cell(row));
+        }
+        assert_ne!(down.firsts, up.firsts);
+        assert_eq!(down, up);
+        up.insert(2, 1, cell(0));
+        assert_ne!(down, up);
+    }
+
+    #[test]
+    fn rows_written_in_order_fill_their_blocks_even_in_a_gap() {
+        let size = BLOCK_ROWS as i32;
+        let gap = size + 1..9 * size;
+        for rows in [gap.clone().collect::<Vec<_>>(), gap.rev().collect()] {
+            let mut store = CellStore::new();
+            for row in (1..=size).chain(9 * size..10 * size).chain(rows) {
+                store.insert(row, 1, cell(row));
+            }
+            assert_eq!(store.blocks.len(), 10);
+            assert!((1..10 * size).all(|row| store.get(row, 1) == Some(&cell(row))));
+        }
+    }
+
+    #[test]
+    fn rows_written_from_the_last_one_up_fill_their_blocks() {
+        let last = 10 * BLOCK_ROWS as i32;
+        let mut store = CellStore::new();
+        for row in (1..=last).rev() {
+            store.insert(row, 1, cell(row));
+        }
+        assert_eq!(store.blocks.len(), 10);
+        assert_eq!(store.rows_sorted(), (1..=last).collect::<Vec<_>>());
+        assert!((1..=last).all(|row| store.get(row, 1) == Some(&cell(row))));
     }
 
     #[test]
@@ -486,8 +755,31 @@ mod tests {
 
     type Oracle = HashMap<i32, HashMap<i32, Cell>>;
 
+    const LAST: i32 = 90;
+
+    fn move_oracle(oracle: &mut Oracle, landing: impl Fn(i32) -> Option<i32>) {
+        *oracle = std::mem::take(oracle)
+            .into_iter()
+            .filter_map(|(row, cells)| Some((landing(row)?, cells)))
+            .collect();
+    }
+
     fn assert_same(store: &CellStore, oracle: &Oracle) {
         assert_eq!(store.row_count(), oracle.len());
+        assert_eq!(store.is_empty(), oracle.is_empty());
+        assert_eq!(store.first_row(), oracle.keys().min().copied());
+        assert_eq!(store.last_row(), oracle.keys().max().copied());
+        let columns = || oracle.values().flat_map(HashMap::keys).copied();
+        assert_eq!(store.column_bounds(), columns().min().zip(columns().max()));
+        let rows = store.rows_sorted();
+        assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(rows.iter().all(|row| oracle.contains_key(row)));
+        assert_eq!(store.firsts.len(), store.blocks.len());
+        for (first, block) in store.firsts.iter().zip(&store.blocks) {
+            assert_eq!(Some(first), block.numbers.first());
+            assert_eq!(block.numbers.len(), block.rows.len());
+            assert!(block.numbers.len() <= BLOCK_ROWS);
+        }
         for (row, cells) in oracle {
             assert!(store.has_row(*row));
             assert_eq!(store.row_len(*row), cells.len());
@@ -516,10 +808,10 @@ mod tests {
             let mut store = CellStore::new();
             let mut oracle = Oracle::new();
             for step in 0..2000 {
-                let row = next(6);
+                let row = next(60);
                 let column = next(12);
                 let value = cell(next(1000));
-                match next(7) {
+                match next(10) {
                     0..=2 => {
                         let got = store.insert(row, column, value.clone());
                         let expected = oracle.entry(row).or_default().insert(column, value);
@@ -542,6 +834,37 @@ mod tests {
                     5 => {
                         store.remove_row(row);
                         oracle.remove(&row);
+                    }
+                    6 => {
+                        let count = next(20) + 1;
+                        store.open_rows(row, count, LAST);
+                        move_oracle(&mut oracle, |r| {
+                            let landed = if r >= row { r + count } else { r };
+                            (landed <= LAST).then_some(landed)
+                        });
+                    }
+                    7 => {
+                        let count = next(20) + 1;
+                        store.close_rows(row, count);
+                        move_oracle(&mut oracle, |r| match r {
+                            r if r < row => Some(r),
+                            r if r >= row + count => Some(r - count),
+                            _ => None,
+                        });
+                    }
+                    8 => {
+                        // The rows of two spans of the same length trade places.
+                        let count = next(10) + 1;
+                        let other = row + count + next(20);
+                        let landing = |r: i32| {
+                            Some(match r {
+                                r if (row..row + count).contains(&r) => r - row + other,
+                                r if (other..other + count).contains(&r) => r - other + row,
+                                r => r,
+                            })
+                        };
+                        store.move_rows(landing);
+                        move_oracle(&mut oracle, landing);
                     }
                     _ => {
                         let expected = oracle.get(&row).and_then(|cells| cells.get(&column));

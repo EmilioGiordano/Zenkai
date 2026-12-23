@@ -1106,10 +1106,10 @@ fn a_transposed_this_row_reference_reads_the_table_where_a_move_left_it() {
 }
 
 // A row inserted above the totals row grows the table, and a formula naming its column
-// reads the new row, as in Excel. The edit and its undo each evaluate the workbook once:
+// reads the new row, as in Excel. Neither the edit nor its undo evaluates the whole workbook:
 // the table that moved only sends the formulas naming it back to evaluation.
 #[test]
-fn a_row_edit_that_grows_a_table_evaluates_the_workbook_once() {
+fn a_row_edit_that_grows_a_table_evaluates_only_what_it_reaches() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("grow.xlsx");
     build_sample_book(&path, false);
@@ -1121,7 +1121,7 @@ fn a_row_edit_that_grows_a_table_evaluates_the_workbook_once() {
 
     let before = full_evaluations(&book);
     book.insert_rows(sheet, RowIdx::new(5).unwrap(), 1).unwrap();
-    assert_eq!(full_evaluations(&book), before + 1);
+    assert_eq!(full_evaluations(&book), before);
     assert_eq!(book.input(sheet, pos("A1")), "=SUM(Sales[Price])");
     book.set_input(sheet, pos("C6"), "5").unwrap();
     assert_eq!(book.cell(sheet, pos("A1")).number, Some(65.0));
@@ -1129,7 +1129,7 @@ fn a_row_edit_that_grows_a_table_evaluates_the_workbook_once() {
     book.undo().unwrap();
     let before = full_evaluations(&book);
     book.undo().unwrap();
-    assert_eq!(full_evaluations(&book), before + 1);
+    assert_eq!(full_evaluations(&book), before);
     assert_eq!(book.cell(sheet, pos("A1")).number, Some(60.0));
 }
 
@@ -1189,7 +1189,7 @@ fn a_row_inserted_at_the_first_data_row_keeps_the_references_to_the_table() {
 
     let evaluated = full_evaluations(&book);
     book.insert_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
-    assert_eq!(full_evaluations(&book), evaluated + 1);
+    assert_eq!(full_evaluations(&book), evaluated);
     assert_reads(&book, before);
     book.set_input(sheet, pos("C3"), "5").unwrap();
     assert_reads(&book, filled);
@@ -1332,4 +1332,110 @@ fn a_formula_on_another_sheet_keeps_naming_a_table_a_row_edit_moves() {
     book.redo().unwrap();
     book.redo().unwrap();
     assert_reads(&book, 65.0, "B2:D7");
+}
+
+struct Random(u64);
+
+impl Random {
+    fn up_to(&mut self, last: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u32::try_from(self.0 % u64::from(last)).unwrap() + 1
+    }
+
+    fn pick<'a>(&mut self, texts: &[&'a str]) -> &'a str {
+        texts[self.up_to(u32::try_from(texts.len()).unwrap()) as usize - 1]
+    }
+
+    fn step(&mut self, book: &mut Workbook) -> Result<(), crate::EngineError> {
+        let sheet = SheetId(0);
+        let row = RowIdx::new(self.up_to(9) - 1).unwrap();
+        let column = ColIdx::new(u16::try_from(self.up_to(7) - 1).unwrap()).unwrap();
+        match self.up_to(12) {
+            1..=3 => book.insert_rows(sheet, row, self.up_to(2)),
+            4 | 5 => book.delete_rows(sheet, row, 1),
+            6 => book.insert_columns(sheet, column, 1),
+            7 if self.up_to(3) == 1 => book.delete_columns(sheet, column, 1),
+            7 | 8 => {
+                let price = self.up_to(90).to_string();
+                book.set_input(sheet, CellPos::new(row, ColIdx::new(2).unwrap()), &price)
+            }
+            9 => {
+                let formula = self.pick(&STRUCTURED);
+                let on = SheetId(self.up_to(2) - 1);
+                book.set_input(on, CellPos::new(row, ColIdx::new(8).unwrap()), formula)
+            }
+            10 | 11 => book.undo(),
+            _ => book.redo(),
+        }
+    }
+}
+
+const STRUCTURED: [&str; 8] = [
+    "=SUM(Sales[Price])",
+    "=Sales[[#This Row],[Price]]*2",
+    "=SUM(Sales[[#Totals],[Price]])",
+    "=COUNTA(Sales[#All])",
+    "=INDEX(Sales[Total],2)",
+    "=SUM(Sales[[Price]:[Total]])",
+    "=MATCH(20,Sales[Price],0)",
+    "=ROWS(Sales[#Data])",
+];
+
+#[test]
+fn a_history_with_structured_references_leaves_what_a_full_evaluation_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.xlsx");
+    build_sample_book(&path, false);
+    let mut random = Random(0x9E37_79B9_7F4A_7C15);
+    let (mut incremental, mut named) = (0, 0);
+    for round in 0..150 {
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.add_sheet().unwrap();
+        for (row, formula) in (0..).zip(STRUCTURED) {
+            for sheet in [SheetId(0), SheetId(1)] {
+                let at = CellPos::new(RowIdx::new(row).unwrap(), ColIdx::new(5).unwrap());
+                book.set_input(sheet, at, formula).unwrap();
+            }
+        }
+        for step in 0..12 {
+            let before = book.model.get_model().full_evaluations();
+            if random.step(&mut book).is_err() {
+                continue;
+            }
+            let model = book.model.get_model();
+            let was_incremental = model.full_evaluations() == before;
+            let mut full = ironcalc::base::Model::from_bytes(&model.to_bytes(), "en").unwrap();
+            full.set_parser_tables(model.parser_tables().clone());
+            full.evaluate();
+            let sheets = model.workbook.worksheets.iter();
+            for (sheet, (kept, full)) in (0..).zip(sheets.zip(&full.workbook.worksheets)) {
+                for (row, column, cell) in full.sheet_data.iter() {
+                    let formula = model.get_cell_formula(sheet, row, column).unwrap();
+                    assert_eq!(
+                        kept.sheet_data.get(row, column),
+                        Some(cell),
+                        "round {round}, step {step}, sheet {sheet}, row {row}, column {column}: \
+                         {formula:?}"
+                    );
+                    if was_incremental && formula.is_some_and(|text| text.contains("Sales[")) {
+                        named += 1;
+                    }
+                }
+                assert!(
+                    kept.sheet_data == full.sheet_data,
+                    "round {round}, step {step}"
+                );
+            }
+            incremental += i32::from(was_incremental);
+        }
+    }
+    writeln!(
+        std::io::stderr(),
+        "{incremental} incremental, {named} structured references compared after them"
+    )
+    .unwrap();
+    assert!(incremental > 500, "{incremental} incremental");
+    assert!(named > 2_000, "{named} structured references");
 }

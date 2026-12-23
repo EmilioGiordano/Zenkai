@@ -447,7 +447,7 @@ impl Model<'_> {
             _ if cell.is_cached_value() => true,
             Cell::SpillCell { .. } | Cell::ArrayFormula { .. } => false,
             Cell::CellFormula { .. } => matches!(
-                self.cells.get(&(sheet, row, column)),
+                self.cell_state((sheet, row, column), cell),
                 Some(CellState::Evaluated)
             ),
             _ => true,

@@ -730,39 +730,15 @@ impl Worksheet {
             };
         }
 
-        let mut row_range: Option<(i32, i32)> = None;
-        let mut column_range: Option<(i32, i32)> = None;
-
-        for row_index in self.sheet_data.rows() {
-            row_range = if let Some((current_min, current_max)) = row_range {
-                Some((current_min.min(row_index), current_max.max(row_index)))
-            } else {
-                Some((row_index, row_index))
-            };
-
-            if let Some((first, last)) = self.sheet_data.column_bounds(row_index) {
-                column_range = if let Some((current_min, current_max)) = column_range {
-                    Some((current_min.min(first), current_max.max(last)))
-                } else {
-                    Some((first, last))
-                }
-            }
-        }
-
-        let dimension = if let Some((min_row, max_row)) = row_range {
-            if let Some((min_column, max_column)) = column_range {
-                Some(WorksheetDimension {
-                    min_row,
-                    min_column,
-                    max_row,
-                    max_column,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let rows = self.sheet_data.first_row().zip(self.sheet_data.last_row());
+        let dimension = rows.zip(self.sheet_data.column_bounds()).map(
+            |((min_row, max_row), (min_column, max_column))| WorksheetDimension {
+                min_row,
+                min_column,
+                max_row,
+                max_column,
+            },
+        );
 
         dimension.unwrap_or(WorksheetDimension {
             min_row: 1,

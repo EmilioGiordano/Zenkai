@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Rows, columns and sheets
 
+- Inserting or deleting rows and columns, and undoing it, is faster on large sheets: only the formulas the change can affect are calculated again, instead of all of them.
+  ([#651](https://github.com/EmilioGiordano/Zenkai/issues/651))
 - Deleting a sheet turns every reference to it into `#REF!`, as in Excel, in formulas, names and conditional formats and in the saved file. Before, a sheet later added or renamed with the old name was read in its place, with no error. Undo gives everything back.
   ([#673](https://github.com/EmilioGiordano/Zenkai/issues/673))
 - `#REF!A1` and `#REF!$A$1`, in a formula or a name of a file, read as `#REF!` instead of a formula that cannot be read or `#NAME?`.

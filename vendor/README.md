@@ -877,7 +877,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
   alone), `a_keyed_criterion_matches_only_values_with_its_key` in `src/functions/util.rs`,
   the index tests in `src/criteria_ranges.rs`.
-- The evaluation's cell state map and `CellStore` rows hash coordinates with a cheap
+- The evaluation's cell state map hashes coordinates with a cheap
   mixing hasher instead of SipHash (`src/cell_hash.rs`), seeded once per process so a
   file cannot choose coordinates that collide. Stands on its own. Test in the module.
   The criteria indexes key their values with it too, which needs the criteria index patch.
@@ -1131,6 +1131,34 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   undoing a delete, a clear or an overwrite on it gave a cell another formula or none.
   Stands on its own. Tests: `crates/engine/tests/sheet_history.rs` and
   `undo_and_redo_restore_each_sheet_exactly` in `crates/engine/tests/line_edits.rs`.
+- `CellStore` keeps its rows sorted in blocks of up to 1,024 instead of in a hash map, so
+  inserting or deleting rows renumbers the ones below (`CellStore::open_rows` and
+  `close_rows` in `src/cell_store.rs`), `rows` and `iter` come in order, and
+  `Worksheet::dimension` reads the ends of each row instead of every cell
+  (`src/worksheet.rs`). The bitcode encoding of a `CellStore` changed again. Needs the patch
+  above that moves cells as they are stored. Tests: `src/cell_store.rs` (random operations
+  against a map).
+- Inserting or deleting rows or columns works out a formula many cells share once per
+  stretch of cells it changes alike in, and looks for arrays in the same scan
+  (`src/line_plan.rs`). Needs the patch above that moves cells as they are stored. Test:
+  `every_cell_of_a_stretch_changes_alike` in the module, which compares each stretch with
+  its cells one by one, also at the limits of the sheet, and
+  `a_spilled_cell_whose_array_was_overwritten_still_follows_its_rows` in
+  `crates/engine/tests/hostile_files.rs`.
+- After rows or columns are inserted or deleted, only the formulas whose value the edit can
+  change are evaluated, with what reads them: `src/line_plan.rs` tells which,
+  `DependencyIndex::shift` in `src/dependency_index.rs` carries the dependency index along,
+  and `PendingRecalculation::lines_moved` in `src/user_model/recalculation.rs` keeps what was
+  pending. A function takes part once it is listed in `line_plan::reads`; any other is
+  evaluated, and so is one with a range where a function takes one value
+  (`line_plan::takes_one_value`). An array, a spill, a circular reference or a block that moves still evaluates
+  everything. The map of evaluated cells is dropped after a full evaluation
+  (`Model::settled`), as its keys would have to move too. Needs the two patches above and the
+  incremental recalculation. Past `MAX_PENDING_CELLS` pending cells the workbook is
+  evaluated instead. Tests: `src/test/test_line_recalculation.rs`, which compares
+  any history of edits with a full evaluation, and the index carried along with one built
+  again, `src/user_model/recalculation.rs`, `src/test/test_recalculation_fallbacks.rs`
+  and `crates/engine/tests/incremental_recalc.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every

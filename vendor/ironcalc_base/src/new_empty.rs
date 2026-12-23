@@ -801,6 +801,7 @@ impl<'a> Model<'a> {
             parsed_defined_names: HashMap::new(),
             parser,
             cells,
+            settled: false,
             locale,
             language,
             tz,

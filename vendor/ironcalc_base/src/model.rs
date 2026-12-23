@@ -114,6 +114,8 @@ pub(crate) enum CellStructure {
 pub(crate) enum CellState {
     /// The cell has already been evaluated
     Evaluated,
+    /// The cell has to be evaluated again, among others that do not
+    Pending,
     /// The cell is being evaluated
     Evaluating,
 }
@@ -213,8 +215,12 @@ pub struct Model<'a> {
     pub(crate) shared_strings: HashMap<String, usize>,
     /// An instance of the parser
     pub(crate) parser: Parser<'a>,
-    /// The list of cells with formulas that are evaluated or being evaluated
+    /// The cells with formulas that the evaluation running evaluated, is evaluating or has to.
+    /// Empty between evaluations.
     pub(crate) cells: CellHashMap<(u32, i32, i32), CellState>,
+    /// Whether a formula that is not in `cells` holds its result: from the end of a full
+    /// evaluation on. One that was never evaluated since says so in its cell.
+    pub(crate) settled: bool,
     /// The locale of the model
     pub(crate) locale: &'a Locale,
     /// The language used
@@ -1530,6 +1536,14 @@ impl<'a> Model<'a> {
             .get(cell_reference.row, cell_reference.column)
     }
 
+    // `None` for a cell that was never evaluated.
+    pub(crate) fn cell_state(&self, key: (u32, i32, i32), cell: &Cell) -> Option<&CellState> {
+        match self.cells.get(&key) {
+            None if self.settled && !cell.is_unevaluated() => Some(&CellState::Evaluated),
+            state => state,
+        }
+    }
+
     // Evaluates a cell and returns the value in the cell
     // FIXME: CalcResult cannot be Array or Range, should we have a different type?
     pub(crate) fn evaluate_cell(&mut self, cell_reference: CellReferenceIndex) -> CalcResult {
@@ -1576,8 +1590,9 @@ impl<'a> Model<'a> {
                     cell_reference.row,
                     cell_reference.column,
                 );
-                if let Some(state) = self.cells.get(&key) {
+                if let Some(state) = self.cell_state(key, cell) {
                     match state {
+                        CellState::Pending => {}
                         CellState::Evaluating => {
                             self.circular_hits += 1;
                             if circular_cells_fit(self.circular_cells.len()) {
@@ -1908,6 +1923,7 @@ impl<'a> Model<'a> {
             parsed_defined_names: HashMap::new(),
             parser,
             cells,
+            settled: false,
             language,
             locale,
             tz,
@@ -3565,6 +3581,7 @@ impl<'a> Model<'a> {
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
         self.dependencies = None;
+        self.settled = false;
         self.last_recalculation = Recalculation::Full;
         self.full_evaluations += 1;
         self.start_name_cuts();
@@ -3590,6 +3607,9 @@ impl<'a> Model<'a> {
             self.spill_cells
                 .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
         }
+        // Dropped rather than cleared: on a large sheet it holds an entry per formula.
+        self.cells = CellHashMap::default();
+        self.settled = true;
         self.evaluate_conditional_formatting();
     }
 

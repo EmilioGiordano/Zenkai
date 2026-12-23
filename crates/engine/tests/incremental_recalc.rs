@@ -20,8 +20,9 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 const SHEETS: u32 = 2;
 const ROWS: i32 = 6;
 const COLUMNS: i32 = 4;
-// Inserted rows push contents down, so the comparison looks past the edited grid.
+// Inserted lines push contents away, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
+const COMPARED_COLUMNS: i32 = COLUMNS + 4;
 const RULE_KINDS: u8 = 20;
 
 #[derive(Clone, Debug)]
@@ -38,6 +39,7 @@ enum Op {
     },
     InsertRow(u32, i32),
     DeleteRow(u32, i32),
+    InsertColumn(u32, i32),
     // Deleting the filter's column drops its criteria and shows the rows they hid.
     DeleteColumn(u32, i32),
     HideRow(u32, i32, bool),
@@ -476,6 +478,7 @@ fn op() -> impl Strategy<Value = Op> {
         )
             .prop_map(|(from, to, cut)| Op::CopyPaste { from, to, cut }),
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::InsertRow(s, r)),
+        1 => (0..SHEETS, 1..=COLUMNS).prop_map(|(s, c)| Op::InsertColumn(s, c)),
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::DeleteRow(s, r)),
         1 => (0..SHEETS, column.clone()).prop_map(|(s, c)| Op::DeleteColumn(s, c)),
         1 => (0..SHEETS, row.clone(), any::<bool>())
@@ -845,6 +848,7 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
         Op::CopyPaste { from, to, cut } => copy_paste(model, *from, *to, *cut),
         Op::InsertRow(sheet, row) => model.insert_rows(*sheet, *row, 1),
         Op::DeleteRow(sheet, row) => model.delete_rows(*sheet, *row, 1),
+        Op::InsertColumn(sheet, column) => model.insert_columns(*sheet, *column, 1),
         Op::DeleteColumn(sheet, column) => model.delete_columns(*sheet, *column, 1),
         Op::HideRow(sheet, row, hidden) => model.set_rows_hidden(*sheet, *row, *row, *hidden),
         Op::HideRows(sheet, first, last, hidden) => {
@@ -912,7 +916,7 @@ fn values(model: &UserModel) -> Vec<(u32, i32, i32, CellValue)> {
     let mut values = Vec::new();
     for sheet in 0..SHEETS {
         for row in 1..=COMPARED_ROWS {
-            for column in 1..=COLUMNS + 1 {
+            for column in 1..=COMPARED_COLUMNS {
                 let value = model
                     .get_model()
                     .get_cell_value_by_index(sheet, row, column)
@@ -928,7 +932,7 @@ fn styles(model: &UserModel) -> Vec<String> {
     let mut styles = Vec::new();
     for sheet in 0..SHEETS {
         for row in 1..=COMPARED_ROWS {
-            for column in 1..=COLUMNS + 1 {
+            for column in 1..=COMPARED_COLUMNS {
                 let style = model
                     .get_model()
                     .get_extended_style_for_cell(sheet, row, column)

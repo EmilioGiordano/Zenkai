@@ -3,7 +3,7 @@
 use crate::cell::CellValue;
 use crate::cf_types::CfRuleInput;
 use crate::types::{Color, Dxf, Fill};
-use crate::UserModel;
+use crate::{Recalculation, UserModel};
 
 const ROWS: i32 = 1300;
 const COLUMNS: i32 = 7;
@@ -214,4 +214,57 @@ fn the_sign_of_zero_is_the_one_of_reading_every_cell() {
         model.evaluate();
     }
     assert_same(&models, "of zeros");
+}
+
+// Inserting rows changes A700 through F1, and the totals above it are the first to read it.
+#[test]
+fn an_inserted_or_deleted_row_evaluates_with_totals_of_its_own() {
+    let mut models = models();
+    models.iter_mut().for_each(UserModel::pause_evaluation);
+    for row in 1..=1100 {
+        set_both(&mut models, row, 1, &format!("{row}.1"));
+    }
+    set_both(&mut models, 1, 6, "=ROWS(A1:A900)");
+    set_both(&mut models, 700, 1, "=F1");
+    let formulas = [
+        "=SUM(A1:A1100)",
+        "=AVERAGE(A1:A1100)",
+        "=MAX(A1:A1100)",
+        "=COUNT(A1:A1090)",
+        "=SUM(A:A)",
+    ];
+    for (row, formula) in (1..).zip(formulas) {
+        set_both(&mut models, row, 3, formula);
+    }
+    for row in 1050..=1100 {
+        set_both(&mut models, row, 7, &format!("=SUM($A$1:A{row})"));
+    }
+    for model in &mut models {
+        model.resume_evaluation();
+        model.evaluate();
+    }
+    assert_same(&models, "at first");
+    type Step = fn(&mut UserModel) -> Result<(), String>;
+    let steps: [(&str, Step); 6] = [
+        ("insert", |model| model.insert_rows(0, 500, 2)),
+        ("undo of the insert", |model| model.undo()),
+        ("redo of the insert", |model| model.redo()),
+        ("delete", |model| model.delete_rows(0, 800, 3)),
+        ("undo of the delete", |model| model.undo()),
+        ("redo of the delete", |model| model.redo()),
+    ];
+    for (name, step) in steps {
+        for model in &mut models {
+            step(model).unwrap();
+            assert_eq!(
+                model.get_model().last_recalculation(),
+                Recalculation::Incremental,
+                "{name}"
+            );
+        }
+        assert_same(&models, name);
+    }
+    let edited = cells(&models[0]);
+    models[0].model.evaluate();
+    assert_eq!(edited, cells(&models[0]));
 }

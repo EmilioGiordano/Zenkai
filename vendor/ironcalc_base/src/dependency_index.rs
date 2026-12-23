@@ -4,6 +4,7 @@ use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::parser::{static_analysis::is_deciding_argument, Node},
     functions::Function,
+    line_edit::{Axis, LineEdit},
 };
 
 // (sheet, row, column), the key `Model::cells` uses.
@@ -671,6 +672,19 @@ impl<T: Copy + Ord> RowIntervals<T> {
         self.compute_max_last_row(0, self.intervals.len());
     }
 
+    // Drops the intervals `change` gives nothing for.
+    fn retain_changed(&mut self, mut change: impl FnMut((i32, i32, T)) -> Option<(i32, i32, T)>) {
+        self.intervals
+            .retain_mut(|interval| match change(*interval) {
+                Some(changed) => {
+                    *interval = changed;
+                    true
+                }
+                None => false,
+            });
+        self.sort();
+    }
+
     fn shrink_to_fit(&mut self) {
         self.intervals.shrink_to_fit();
         self.max_last_row.shrink_to_fit();
@@ -822,6 +836,122 @@ impl DependencyIndex {
         self.volatile.remove(&formula);
         self.reads_at_run_time.remove(&formula);
         self.hidden_row_readers.remove(&formula);
+    }
+
+    /// Moves every formula and every place read with the rows or columns of `edit`, which only
+    /// shifts them. What a deleted formula read goes, and so does who read a deleted cell: a
+    /// formula that lost what it read, or reads a range the edit reaches into, has to be added
+    /// again. The entries stay sorted, as no two lines trade places.
+    pub(crate) fn shift(&mut self, edit: &LineEdit) {
+        let moved = |(sheet, row, column): CellKey| -> Option<CellKey> {
+            if sheet != edit.sheet {
+                return Some((sheet, row, column));
+            }
+            let (row, column) = edit.cell(row, column)?;
+            Some((sheet, row, column))
+        };
+        let on_rows = |sheet: u32| sheet == edit.sheet && edit.axis == Axis::Row;
+        let on_columns = |sheet: u32| sheet == edit.sheet && edit.axis == Axis::Column;
+
+        self.columns = std::mem::take(&mut self.columns)
+            .into_iter()
+            .filter_map(|((sheet, column), mut dependents)| {
+                let column = if on_columns(sheet) {
+                    edit.line(column)?
+                } else {
+                    column
+                };
+                dependents.cells.retain_mut(|(row, formula)| {
+                    let landed = if on_rows(sheet) {
+                        edit.line(*row)
+                    } else {
+                        Some(*row)
+                    };
+                    match (landed, moved(*formula)) {
+                        (Some(landed), Some(moved)) => {
+                            (*row, *formula) = (landed, moved);
+                            true
+                        }
+                        _ => false,
+                    }
+                });
+                if !dependents.ranges.intervals.is_empty() {
+                    dependents.ranges.retain_changed(|(first, last, formula)| {
+                        let (first, last) = if on_rows(sheet) {
+                            edit.span(first, last)?
+                        } else {
+                            (first, last)
+                        };
+                        Some((first, last, moved(formula)?))
+                    });
+                }
+                Some(((sheet, column), dependents))
+            })
+            .collect();
+        for (sheet, ranges) in &mut self.wide_ranges {
+            ranges.retain_changed(|(first, last, (first_column, last_column, formula))| {
+                let (first, last) = if on_rows(*sheet) {
+                    edit.span(first, last)?
+                } else {
+                    (first, last)
+                };
+                let (first_column, last_column) = if on_columns(*sheet) {
+                    edit.span(first_column, last_column)?
+                } else {
+                    (first_column, last_column)
+                };
+                Some((first, last, (first_column, last_column, moved(formula)?)))
+            });
+        }
+        let move_all = |cells: &mut HashSet<CellKey>| {
+            *cells = std::mem::take(cells)
+                .into_iter()
+                .filter_map(moved)
+                .collect();
+        };
+        move_all(&mut self.volatile);
+        move_all(&mut self.reads_at_run_time);
+        self.hidden_row_readers = std::mem::take(&mut self.hidden_row_readers)
+            .into_iter()
+            .filter_map(|(formula, sheets)| Some((moved(formula)?, sheets)))
+            .collect();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn missing_from(&self, whole: &DependencyIndex) -> Vec<String> {
+        let entries = |index: &DependencyIndex| {
+            let mut entries = HashSet::new();
+            for (key, dependents) in &index.columns {
+                for cell in &dependents.cells {
+                    entries.insert(format!("column {key:?}: {cell:?}"));
+                }
+                for range in &dependents.ranges.intervals {
+                    entries.insert(format!("column {key:?}: {range:?}"));
+                }
+            }
+            for (sheet, ranges) in &index.wide_ranges {
+                for range in &ranges.intervals {
+                    entries.insert(format!("sheet {sheet}: {range:?}"));
+                }
+            }
+            for formula in &index.volatile {
+                entries.insert(format!("volatile {formula:?}"));
+            }
+            for formula in &index.reads_at_run_time {
+                entries.insert(format!("reads at run time {formula:?}"));
+            }
+            for reader in &index.hidden_row_readers {
+                entries.insert(format!("reads hidden rows {reader:?}"));
+            }
+            entries
+        };
+        let kept = entries(self);
+        let mut missing: Vec<String> = entries(whole)
+            .into_iter()
+            .filter(|entry| !kept.contains(entry))
+            .collect();
+        missing.sort();
+        missing
     }
 
     // Only once built: shrinking after each edit would reallocate a large column twice.
