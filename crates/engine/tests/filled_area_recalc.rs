@@ -377,6 +377,33 @@ fn a_condition_over_a_range_that_grows_past_the_others_is_recalculated() {
     }
 }
 
+#[test]
+fn a_rule_over_a_range_that_grows_past_the_others_is_evaluated_again() {
+    let mut model = hundred_values();
+    let rule = CfRuleInput::Formula {
+        formula: "=COUNTIF($A$1:$A$100,\">\"&SUM($D$1:$D1))=50".to_string(),
+        format: red(),
+        stop_if_true: false,
+    };
+    model
+        .add_conditional_formatting(0, "G1:G400", rule)
+        .unwrap();
+    model.set_user_input(0, 200, 4, "50").unwrap();
+    let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+    fresh.evaluate();
+    let styles = |model: &UserModel| -> Vec<String> {
+        (1..=400)
+            .map(|row| {
+                let style = model.get_model().get_extended_style_for_cell(0, row, 7);
+                format!("{:?}", style.unwrap())
+            })
+            .collect()
+    };
+    let expected = styles(&fresh);
+    assert_ne!(expected[198], expected[199]);
+    assert_eq!(styles(&model), expected);
+}
+
 fn check_random_edits() {
     let incremental = Counter::new(0);
     let cases = 96;

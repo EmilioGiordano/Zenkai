@@ -945,7 +945,7 @@ mod tests {
                 dxf_id,
                 stop_if_true,
             };
-            match self.below(8) {
+            match self.below(9) {
                 0 => cell_is(ValueOperator::LessThan, "5"),
                 1 => cell_is(ValueOperator::GreaterThan, "5"),
                 // Formats blanks or not, depending on H1.
@@ -961,7 +961,13 @@ mod tests {
                     dxf_id,
                     stop_if_true,
                 },
-                6 => CfRule::Blanks {
+                // The rows it reads past the ninth follow from no other cell's.
+                6 => CfRule::Formula {
+                    formula: "COUNTIF($A$1:$A$9,\">\"&SUM($B$1:$B1))<4".to_string(),
+                    dxf_id,
+                    stop_if_true,
+                },
+                7 => CfRule::Blanks {
                     dxf_id,
                     stop_if_true,
                 },
