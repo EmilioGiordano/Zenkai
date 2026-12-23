@@ -12,7 +12,8 @@ use zenkai_engine::{
     TextToColumns, Workbook, YearlessDates,
 };
 use zenkai_types::{
-    CellPos, ColIdx, FontName, FontSize, Language, Range, RowIdx, SheetId, StyleChange,
+    BorderPreset, CellPos, ColIdx, FontName, FontSize, Language, Range, RowIdx, SheetId,
+    StyleChange,
 };
 
 const SIDE: i64 = 5;
@@ -23,6 +24,14 @@ const IN_2026: YearlessDates = YearlessDates {
 };
 const NUMBER_FORMATS: [&str; 3] = ["@", "# ?/?", "dd/mm/yyyy"];
 const FONT_NAMES: [&str; 3] = ["Arial", "Times New Roman", "A & <B>"];
+
+#[derive(Clone, Copy, Debug)]
+enum LineFormat {
+    Bold,
+    Plain,
+    Borders,
+    Clear,
+}
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -47,6 +56,8 @@ enum Op {
     // underline, as one step.
     Font(i64, i64, i64, i64, usize, u16, bool),
     NumberFormat(i64, i64, i64, i64, usize),
+    // Whole columns, or whole rows when the last field is set, between two lines.
+    FormatLines(LineFormat, i64, i64, bool),
     Width(i64, f32),
     HideColumn(i64, bool),
     Height(i64, f32),
@@ -86,6 +97,11 @@ fn value() -> impl Strategy<Value = String> {
         (0..SIDE, 0..SIDE).prop_map(|(r, c)| format!("=A1+{}", cell_name(r, c))),
         Just("=SUM(A1:C3)".to_string()),
         Just("=1/0".to_string()),
+        Just("=--(A1>1)".to_string()),
+        Just("=SUMPRODUCT(--ISNUMBER(A1:C3))".to_string()),
+        // Typing cuts these to 15 digits.
+        prop::sample::select(vec!["1.004999999999999", "=A1*1.004999999999999"])
+            .prop_map(str::to_string),
         Just("=SEQUENCE(MAX(1,MIN(4,A1)))".to_string()),
     ]
 }
@@ -145,6 +161,18 @@ fn op() -> impl Strategy<Value = Op> {
             0..NUMBER_FORMATS.len()
         )
             .prop_map(|((a, b, c, d), code)| Op::NumberFormat(a, b, c, d, code)),
+        (
+            prop::sample::select(vec![
+                LineFormat::Bold,
+                LineFormat::Plain,
+                LineFormat::Borders,
+                LineFormat::Clear
+            ]),
+            at.clone(),
+            at.clone(),
+            any::<bool>()
+        )
+            .prop_map(|(format, a, b, rows)| Op::FormatLines(format, a, b, rows)),
     ];
     let lines = prop_oneof![
         (
@@ -337,6 +365,21 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
         }
         Op::NumberFormat(a, b, c, d, code) => {
             book.set_number_format(SHEET, range(*a, *b, *c, *d), NUMBER_FORMATS[*code])
+        }
+        Op::FormatLines(format, a, b, rows) => {
+            let target = if *rows {
+                Range::new(pos(*a, 0), CellPos::new(RowIdx::clamped(*b), ColIdx::LAST))
+            } else {
+                Range::new(pos(0, *a), CellPos::new(RowIdx::LAST, ColIdx::clamped(*b)))
+            };
+            match format {
+                LineFormat::Bold => book.apply_style(SHEET, target, StyleChange::Bold(true)),
+                LineFormat::Plain => book.apply_style(SHEET, target, StyleChange::Bold(false)),
+                LineFormat::Borders => {
+                    book.apply_style(SHEET, target, StyleChange::Borders(BorderPreset::All))
+                }
+                LineFormat::Clear => book.clear_formats(SHEET, target),
+            }
         }
         Op::Width(c, pixels) => book.set_column_width(SHEET, ColIdx::clamped(*c), *pixels),
         Op::HideColumn(c, hidden) => book.set_columns_hidden(SHEET, range(0, *c, 0, *c), *hidden),

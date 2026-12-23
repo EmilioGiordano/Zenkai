@@ -6,15 +6,19 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
 
-use ironcalc::export::{get_filter_database_xml, get_shared_string_item_xml};
+use ironcalc::base::types::{DefinedName, Workbook};
+use ironcalc::export::{
+    get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
+};
 use zenkai_xlsx_reader::{
-    BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, WORKBOOK_PART, Written,
-    is_cannot_splice, normalized_part_name, relationships_part,
+    BasePackage, FILTER_DATABASE, NameFormula, NamesPlace, SHARED_STRINGS_PART, STYLES_PART,
+    StyleAppendix, WORKBOOK_PART, Written, is_cannot_splice, normalized_part_name,
+    relationships_part,
 };
 
 use crate::error::EngineError;
 use crate::file::Unsupported;
-use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas};
+use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::save::{ModelData, SheetJob, rejected, sheet_job, write_sheet};
 use crate::save_parts::PartWriter;
@@ -52,6 +56,8 @@ pub(crate) struct PatchPlan {
     // The styles the edits created, which go at the end of the file's styles part.
     styles: Option<Box<StyleAppendix>>,
     filter_names: Option<FilterNames>,
+    // The defined names that point somewhere else than in the file.
+    names: Vec<NameFormula>,
     // Shifted table XML parts whose contents differ from what the saved file holds.
     tables: Vec<(String, Vec<u8>)>,
     // Worksheet `.rels` parts pruned to keep only the listed table relationship IDs.
@@ -68,6 +74,45 @@ struct FilterNames {
     xml: String,
 }
 
+// The names whose formula is not the one in the file, both lists by the name's place. The
+// range of a filter is not among them: `FilterNames` writes it from the filter.
+fn moved_names(
+    book: &Workbook,
+    saved: &[u64],
+    current: &[u64],
+    kept_tables: &BTreeSet<String>,
+) -> Vec<NameFormula> {
+    let mut seen: HashMap<(&str, Option<u32>), usize> = HashMap::new();
+    let filtered: HashSet<u32> = book
+        .worksheets
+        .iter()
+        .filter(|sheet| sheet.auto_filter.is_some())
+        .map(|sheet| sheet.sheet_id)
+        .collect();
+    let mut moved = Vec::new();
+    for (name, (saved, current)) in book.defined_names.iter().zip(saved.iter().zip(current)) {
+        let count = seen.entry((name.name.as_str(), name.sheet_id)).or_insert(0);
+        let of_filter = name.name.eq_ignore_ascii_case(FILTER_DATABASE)
+            && name.sheet_id.is_some_and(|sheet| filtered.contains(&sheet));
+        if saved != current && !of_filter {
+            moved.push((name, *count));
+        }
+        *count += 1;
+    }
+    let names: Vec<&DefinedName> = moved.iter().map(|(name, _)| *name).collect();
+    let formulas = get_defined_name_formulas(book, &names, &|table| kept_tables.contains(table));
+    moved
+        .into_iter()
+        .zip(formulas)
+        .map(|((name, repeat), xml)| NameFormula {
+            name: name.name.clone(),
+            sheet_id: name.sheet_id,
+            repeat,
+            xml,
+        })
+        .collect()
+}
+
 // What the written file will hold, for the next save to copy from.
 pub(crate) struct Patched {
     pub(crate) plan: PatchPlan,
@@ -76,9 +121,9 @@ pub(crate) struct Patched {
     pub(crate) dropped: BTreeSet<Unsupported>,
 }
 
-// None when the workbook changed in a way only a full save writes: the sheet list, the
-// names, a style the file already holds, or a dynamic array in a file that may lack the
-// metadata part.
+// None when the workbook changed in a way only a full save writes: the sheet list, which
+// names there are, a style the file already holds, or a dynamic array in a file that may
+// lack the metadata part.
 pub(crate) fn patch_plan(
     base: Arc<SavedFile>,
     book: u64,
@@ -89,6 +134,10 @@ pub(crate) fn patch_plan(
     let saved = &base.contents;
     if saved.book != book || saved.sheets.len() != prints.len() {
         tracing::info!("the sheet list or the names changed; the save writes everything");
+        return Ok(None);
+    }
+    if saved.deletion != carried.deletion() {
+        tracing::info!("a sheet was deleted; the save writes everything");
         return Ok(None);
     }
     if !saved.styles.unchanged(&data.book.styles)? {
@@ -329,12 +378,22 @@ pub(crate) fn patch_plan(
         };
         forget_dropped_tables(formulas, data.book, &kept);
     }
+    let name_prints = name_formulas(data.book);
+    let names = moved_names(data.book, &saved.names, &name_prints, &kept);
+    if !names.is_empty() && saved.names_place == NamesPlace::Uncertain {
+        tracing::info!(
+            "a name changed where the file cannot be edited; the save writes everything"
+        );
+        return Ok(None);
+    }
     let contents = Contents {
         worksheets: saved.worksheets.clone(),
         strings: written_strings,
         styles,
         book,
         filters,
+        names: name_prints,
+        names_place: saved.names_place,
         sheets: prints.to_vec(),
         selected: saved.selected,
         metadata: saved.metadata,
@@ -344,6 +403,7 @@ pub(crate) fn patch_plan(
         table_digests,
         kept_table_rels,
         losses_through: carried.losses(),
+        deletion: saved.deletion,
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -353,6 +413,7 @@ pub(crate) fn patch_plan(
             strings_in_file,
             styles: appendix.map(Box::new),
             filter_names,
+            names,
             tables,
             kept_rels,
             notes,
@@ -484,9 +545,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
         Some(chain) => (chain.dropped, chain.rewritten.into_iter().collect()),
         None => (Vec::new(), HashMap::new()),
     };
-    if let Some(names) = &plan.filter_names {
+    if plan.filter_names.is_some() || !plan.names.is_empty() {
+        let filters = plan
+            .filter_names
+            .as_ref()
+            .map(|names| (names.replaced.as_slice(), names.xml.as_str()));
         let workbook = base
-            .workbook_with_filter_names(&names.replaced, &names.xml)
+            .workbook_with_names(&plan.names, filters)
             .map_err(read_failed)?;
         rewritten.insert(
             base.entry_name(WORKBOOK_PART).map_err(read_failed)?,
@@ -593,13 +658,14 @@ pub(crate) fn write_patch<W: Write + Seek>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use ironcalc::base::Model;
 
     use super::patch_plan;
     use crate::error::EngineError;
-    use crate::fingerprint::{book_print, filter_areas};
+    use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
     use crate::save::ModelData;
     use crate::saved::{
@@ -629,15 +695,18 @@ mod tests {
                 styles: StylesBase::written(&data.book.styles).unwrap(),
                 book,
                 filters: filter_areas(data.book),
+                names: name_formulas(data.book),
+                names_place: zenkai_xlsx_reader::NamesPlace::Found,
                 sheets,
                 selected: 0,
                 metadata: Metadata::Written,
-                held: Held::written_whole(1),
+                held: Held::written_whole(vec![BTreeSet::new()]),
                 remains: vec![Remains::All],
                 sheet_ids: sheet_ids(data.book),
                 table_digests: std::collections::HashMap::new(),
                 kept_table_rels: vec![None],
                 losses_through: 0,
+                deletion: 0,
             },
             unspliceable: Vec::new(),
         };
