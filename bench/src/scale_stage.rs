@@ -9,14 +9,15 @@ use crate::scale_filter::{self, Criterion};
 use crate::scale_hibernate;
 use crate::scale_memory as mem;
 use crate::scale_replace;
+use crate::scale_totals;
 
 const SHEET: SheetId = SheetId(0);
 
-fn ms(start: Instant) -> f64 {
+pub fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-fn emit(key: &str, value: f64) {
+pub fn emit(key: &str, value: f64) {
     println!("{key}={value:.1}");
 }
 
@@ -47,13 +48,18 @@ pub fn run(args: &[&str]) -> Result<()> {
             rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
             Path::new(out),
         ),
+        ["totals", "--shares", shares, "--running", running] => scale_totals::run(
+            shares.parse().map_err(|e| anyhow!("bad shares: {e}"))?,
+            running.parse().map_err(|e| anyhow!("bad running: {e}"))?,
+        ),
         _ => bail!(
             "usage: scale-stage open <file> | steady <file> | fill --rows <n> | \
              edit-save <file> --out <file> | move-save <file> --out <file> | \
              save <file> --out <file> | \
              filter <file> <col> <value> <col> <value> | \
              replace <file> <col|sheet> <find> <with> [--session] [--filter <col> <value>] | \
-             hibernate --rows <n> --out <dump file>"
+             hibernate --rows <n> --out <dump file> | \
+             totals --shares <n> --running <n>"
         ),
     }
 }

@@ -439,23 +439,19 @@ impl<'a> Model<'a> {
             LookupTable::Range { left, mut right } => {
                 let is_whole_column = left.row == 1 && right.row == LAST_ROW;
                 let is_whole_row = left.column == 1 && right.column == LAST_COLUMN;
-                if is_whole_column || is_whole_row {
-                    let used = match self.workbook.worksheet(left.sheet) {
-                        Ok(worksheet) => worksheet.dimension(),
-                        Err(_) => {
-                            return Err(CalcResult::new_error(
-                                Error::ERROR,
-                                cell,
-                                format!("Invalid worksheet index: '{}'", left.sheet),
-                            ))
-                        }
-                    };
-                    if is_whole_column {
-                        right.row = used.max_row;
-                    }
-                    if is_whole_row {
-                        right.column = used.max_column;
-                    }
+                let invalid_sheet = |_: String| {
+                    CalcResult::new_error(
+                        Error::ERROR,
+                        cell,
+                        format!("Invalid worksheet index: '{}'", left.sheet),
+                    )
+                };
+                if is_whole_column {
+                    right.row = self.last_used_row(left.sheet).map_err(invalid_sheet)?;
+                }
+                if is_whole_row {
+                    let worksheet = self.workbook.worksheet(left.sheet);
+                    right.column = worksheet.map_err(invalid_sheet)?.dimension().max_column;
                 }
                 LookupTable::Range { left, right }
             }

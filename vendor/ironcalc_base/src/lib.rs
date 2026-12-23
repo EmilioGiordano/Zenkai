@@ -72,6 +72,7 @@ mod model;
 mod name_cuts;
 pub mod open_budget;
 mod range_cells;
+mod range_totals;
 mod reference_operand;
 mod sheet_references;
 mod spill_reads;

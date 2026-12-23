@@ -103,6 +103,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - ROW and COLUMN number every row or column of a range, as in Excel: `=SUM(LARGE(A1:A9,ROW(1:3)))` adds the three largest values instead of only the largest, also with `ROW(INDIRECT("1:3"))`.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- Many SUM, AVERAGE, MIN, MAX, COUNT or COUNTA formulas over the same long range read it once per recalculation instead of once per formula, so `=A2/SUM(A:A)` filled down a large sheet finishes. A running sum such as `=SUM($A$2:A2)` adds only the new row, and conditional formats that compare with a total of a long range share it too.
+  ([#733](https://github.com/EmilioGiordano/Zenkai/issues/733))
 - NPV ignores the text or TRUE of a cell reached through INDEX, XLOOKUP, a name or a function that picks one, such as IF or CHOOSE, as in Excel: `=NPV(0.1,INDEX(C1:C6,1),B1:B3)` no longer gives `#VALUE!` when C1 holds a text.
   ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
 - More than 250 other functions work on whole ranges and lists instead of giving `#N/IMPL!`, as in Excel: `=SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds every other row. This covers MOD, ROUND, CHAR, PMT, RANK, ADDRESS and the text, date, time, loan and distribution functions. EDATE, WEEKNUM, DEC2BIN and the others of their family take a computed list and, as in Excel, give `#VALUE!` for a range.

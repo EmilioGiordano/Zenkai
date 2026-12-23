@@ -22,7 +22,7 @@ const ROWS: i32 = 6;
 const COLUMNS: i32 = 4;
 // Inserted rows push contents down, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
-const RULE_KINDS: u8 = 18;
+const RULE_KINDS: u8 = 20;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -387,6 +387,24 @@ fn criteria_total() -> impl Strategy<Value = String> {
     ]
 }
 
+// Aggregates over ranges long enough to keep what they read, several from the same first cell
+// so one continues where another ended.
+fn long_aggregate() -> impl Strategy<Value = String> {
+    let function = prop::sample::select(vec!["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA"]);
+    let range = prop::sample::select(vec![
+        "$A$1:$A$1100",
+        "$A$1:$A$1200",
+        "$A$1:$B$600",
+        "Sheet2!$B$1:$B$1100",
+        "$C$1:$C$1050,$C$1:$C$1100",
+    ]);
+    prop_oneof![
+        6 => (function, range).prop_map(|(f, r)| format!("={f}({r})")),
+        2 => cell().prop_map(|a| format!("={a}/SUM($A$1:$A$1100)")),
+        1 => Just("=SUM(A:A)-SUM(Sheet2!A:B)".to_string()),
+    ]
+}
+
 // Decimals whose sums round differently in different orders, so a total updated by delta
 // that drifted from a full read would show.
 fn decimal() -> impl Strategy<Value = String> {
@@ -425,6 +443,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(s, inputs)| Op::SetScattered(s, inputs)),
         // Beside the grid, so the totals do not read their own cell.
         4 => (0..SHEETS, row.clone(), criteria_total())
+            .prop_map(|(s, r, v)| Op::Set(s, r, COLUMNS + 1, v)),
+        4 => (0..SHEETS, row.clone(), long_aggregate())
             .prop_map(|(s, r, v)| Op::Set(s, r, COLUMNS + 1, v)),
         2 => (
             0..SHEETS,
@@ -648,6 +668,18 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
                 "=SUBTOTAL(109,Sheet2!$A$1:$B$6)/8",
                 Some("=SUBTOTAL(109,$A$1:$D$6)/2"),
             ),
+        ),
+        18 => (
+            "A1:D6",
+            CfRuleInput::Formula {
+                formula: "=A1>AVERAGE($A$1:$A$1100)".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        19 => (
+            "B1:D6",
+            cell_is(ValueOperator::GreaterThan, "=SUM(Sheet2!$A:$A)/4", None),
         ),
         _ => (
             "A1:D6",
@@ -996,15 +1028,15 @@ fn incremental_recalculation_matches_a_full_evaluation() {
         steps.get()
     )
     .unwrap();
-    // Measured: 12489 of 12489, so 80% leaves a margin for new operations.
+    // Measured: 12185 of 12185, so 80% leaves a margin for new operations.
     assert!(
         accepted.get() * 5 > steps.get() * 4,
         "only {} of {} operations were accepted",
         accepted.get(),
         steps.get()
     );
-    // The fast path must be what is under test, not the fallback. Measured: 7759 of 12489
-    // (62%), so half leaves the same margin.
+    // The fast path must be what is under test, not the fallback. Measured: 8584 of 12185
+    // (70%), so half leaves the same margin.
     assert!(
         incremental.get() * 2 > steps.get(),
         "only {} of {} steps were incremental",

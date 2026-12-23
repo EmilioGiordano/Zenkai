@@ -1724,6 +1724,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/static_analysis.rs`). Needs the array argument patches above. Tests:
   `src/test/test_aggregates_over_arrays.rs` and
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- SUM, AVERAGE, MIN, MAX, COUNT and COUNTA share what they read of a range of 1,024 cells or more
+  during one evaluation, and a range that starts at the same cell and goes further down continues
+  from the last row read, so a running sum reads each row once (`src/range_totals.rs`, the hooks in
+  `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). The numbers are added in the same
+  order, so the results keep their bits. A total is kept only when its cells were all finite and no
+  circular reference was met, and a spill drops them all. The conditional formatting rules share
+  theirs too (`src/cf_runs.rs`). Whole rows, SUBTOTAL and the other aggregates still read every
+  cell. Needs the incremental recalculation and the conditional formatting runs above for their
+  hooks, and the order of spills (`src/spill_reads.rs`), which records the whole range of each reader.
+  Tests: `src/range_totals.rs`, `src/test/test_range_totals.rs`.
+- Functions over whole columns take the last used row from the rows of the sheet, once per
+  evaluation, instead of walking every cell (`Model::last_used_row` in `src/range_totals.rs`).
+  Needs the patch above.
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`

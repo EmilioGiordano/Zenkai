@@ -49,6 +49,7 @@ use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::open_budget::{OpenAllowance, ResultText};
+use crate::range_totals::RangeTotals;
 use crate::spill_reads::SpillReads;
 use crate::{cf_types::CfCellResult, tz::Tz};
 
@@ -255,6 +256,7 @@ pub struct Model<'a> {
     pub(crate) last_recalculation: Recalculation,
     pub(crate) criteria_ranges: CriteriaRanges,
     pub(crate) lookup_indexes: LookupIndexes,
+    pub(crate) range_totals: RangeTotals,
     /// How many SUMIF(S) and COUNTIF(S) totals were updated by what changed.
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
@@ -1008,6 +1010,7 @@ impl<'a> Model<'a> {
         {
             self.criteria_ranges.forget_values();
             self.lookup_indexes.forget();
+            self.range_totals.forget();
         }
         let s = cell.get_style();
         let formula = match cell.get_formula() {
@@ -1602,6 +1605,7 @@ impl<'a> Model<'a> {
                     held = (width, height);
                     self.criteria_ranges.forget_values();
                     self.lookup_indexes.forget();
+                    self.range_totals.forget();
                     let ws = match self.workbook.worksheet_mut(cell_reference.sheet) {
                         Ok(ws) => ws,
                         Err(_) => {
@@ -1925,6 +1929,7 @@ impl<'a> Model<'a> {
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
+            range_totals: RangeTotals::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
             conditional_formatting_evaluations: 0,
@@ -3603,6 +3608,7 @@ impl<'a> Model<'a> {
             self.spill_reads.start();
             self.criteria_ranges.start_full();
             self.lookup_indexes.start();
+            self.range_totals.start();
             self.clear_variable_stack();
             self.clear_lambdas();
 
@@ -3641,6 +3647,7 @@ impl<'a> Model<'a> {
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
+        self.range_totals.finish();
     }
 
     /// Removes the content of every cell in the range but leaves the style.

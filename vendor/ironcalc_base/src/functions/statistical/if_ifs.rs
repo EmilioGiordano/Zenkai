@@ -127,25 +127,27 @@ impl<'a> Model<'a> {
         let right_row = first_range.right.row;
         let right_column = first_range.right.column;
 
-        let worksheet = match self.workbook.worksheet(first_range.left.sheet) {
-            Ok(s) => s,
-            Err(_) => {
-                return Err(CalcResult::new_error(
-                    Error::ERROR,
-                    cell,
-                    format!("Invalid worksheet index: '{}'", first_range.left.sheet),
-                ))
-            }
+        let sheet = first_range.left.sheet;
+        let invalid_sheet = |_: String| {
+            CalcResult::new_error(
+                Error::ERROR,
+                cell,
+                format!("Invalid worksheet index: '{sheet}'"),
+            )
         };
+        let worksheet = self.workbook.worksheet(sheet).map_err(invalid_sheet)?;
         let open_row = left_row == 1 && right_row == LAST_ROW;
         let open_column = left_column == 1 && right_column == LAST_COLUMN;
-        // The used area takes a pass over every cell of the sheet, and only open ranges
-        // need it.
-        let (max_row, max_column) = if open_row || open_column {
-            let dimension = worksheet.dimension();
-            (dimension.max_row, dimension.max_column)
+        // The used area takes a pass over the sheet, and only open ranges need it.
+        let max_column = if open_column {
+            worksheet.dimension().max_column
         } else {
-            (right_row, right_column)
+            right_column
+        };
+        let max_row = if open_row {
+            self.last_used_row(sheet).map_err(invalid_sheet)?
+        } else {
+            right_row
         };
         // Past the used area of an open range every cell is empty: counted once below.
         let last_row = if open_row { max_row } else { right_row };
@@ -464,8 +466,8 @@ impl<'a> Model<'a> {
         let mut right_column = sum_range.right.column;
 
         if left_row == 1 && right_row == LAST_ROW {
-            right_row = match self.workbook.worksheet(sum_range.left.sheet) {
-                Ok(s) => s.dimension().max_row,
+            right_row = match self.last_used_row(sum_range.left.sheet) {
+                Ok(row) => row,
                 Err(_) => {
                     return Err(CalcResult::new_error(
                         Error::ERROR,

@@ -30,6 +30,15 @@ impl<'a> Model<'a> {
                             "Ranges are in different sheets".to_string(),
                         );
                     }
+                    match self.totals_up_to_error(left, right, 0.0) {
+                        Some(Err(error)) => return error,
+                        // Between 0 and -0 the order they are read in decides.
+                        Some(Ok(totals)) if totals.min != 0.0 || result != 0.0 => {
+                            result = totals.min.min(result);
+                            continue;
+                        }
+                        _ => {}
+                    }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
                             match self.evaluate_cell(CellReferenceIndex {
@@ -89,6 +98,15 @@ impl<'a> Model<'a> {
                             cell,
                             "Ranges are in different sheets".to_string(),
                         );
+                    }
+                    match self.totals_up_to_error(left, right, 0.0) {
+                        Some(Err(error)) => return error,
+                        // Between 0 and -0 the order they are read in decides.
+                        Some(Ok(totals)) if totals.max != 0.0 || result != 0.0 => {
+                            result = totals.max.max(result);
+                            continue;
+                        }
+                        _ => {}
                     }
                     for row in left.row..(right.row + 1) {
                         for column in left.column..(right.column + 1) {
@@ -304,6 +322,14 @@ impl<'a> Model<'a> {
                             "Ranges are in different sheets".to_string(),
                         );
                     }
+                    match self.totals_up_to_error(left, right, result) {
+                        Some(Ok(totals)) => {
+                            result = totals.sum;
+                            continue;
+                        }
+                        Some(Err(error)) => return error,
+                        None => {}
+                    }
                     // TODO: We should do this for all functions that run through ranges
                     // Running cargo test for the ironcalc takes around .8 seconds with this speedup
                     // and ~ 3.5 seconds without it. Note that once properly in place sheet.dimension should be almost a noop
@@ -312,8 +338,8 @@ impl<'a> Model<'a> {
                     let column1 = left.column;
                     let mut column2 = right.column;
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -412,8 +438,8 @@ impl<'a> Model<'a> {
                     let column1 = left.column;
                     let mut column2 = right.column;
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -546,8 +572,8 @@ impl<'a> Model<'a> {
                     let column1 = left.column;
                     let mut column2 = right.column;
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,

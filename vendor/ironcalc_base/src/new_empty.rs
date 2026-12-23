@@ -37,6 +37,7 @@ use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::open_budget::ResultText;
+use crate::range_totals::RangeTotals;
 use crate::sheet_references::SheetLosses;
 use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
@@ -821,6 +822,7 @@ impl<'a> Model<'a> {
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
+            range_totals: RangeTotals::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
             conditional_formatting_evaluations: 0,

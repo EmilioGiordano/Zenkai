@@ -157,6 +157,7 @@ mod test_parentheses;
 mod test_percentage;
 mod test_range_array_limit;
 mod test_range_evaluation;
+mod test_range_totals;
 mod test_range_walk;
 mod test_recalculation_fallbacks;
 mod test_rounding_excel;
