@@ -2172,9 +2172,9 @@ impl Workbook {
         Ok(())
     }
 
-    // `edit` must not fill or extend: a fill opens its own undo step. It may move rows or
-    // columns; what those moves took is folded into the one entry of the step. Inside a
-    // step that is open, the edits join it.
+    // `edit` must not call `fill` or `extend`, which open their own undo step; `fill_with`
+    // joins the open one. It may move rows or columns; what those moves took is folded into
+    // the one entry of the step. Inside a step that is open, the edits join it.
     pub fn as_one_undo_step<T>(
         &mut self,
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
