@@ -247,6 +247,7 @@ fn a_paste_into_the_spill_of_its_own_step_keeps_no_value_for_undo() {
 #[test]
 fn a_text_paste_into_the_spill_of_its_own_step_keeps_no_value_for_undo() {
     let (mut model, _) = group_with_a_pasted_spill();
+    model.set_selected_cell(1, 5).unwrap();
     model.paste_csv_string(&area(1, 5, 2, 1), "7\t8").unwrap();
     model.end_edit_group().unwrap();
     model.undo().unwrap();
@@ -277,21 +278,17 @@ fn a_blank_pasted_over_a_spill_cell_evaluates_the_spill_and_what_reads_it() {
 }
 
 #[test]
-fn a_blank_pasted_over_the_spill_of_its_own_step_leaves_no_cell_after_undo() {
+fn a_blank_pasted_over_a_spill_cell_without_evaluating_leaves_no_cell_after_undo() {
     let mut model = new_empty_user_model();
-    model.set_user_input(0, 6, 5, "8").unwrap();
-    model.set_selected_cell(6, 5).unwrap();
-    let eight = model.copy_to_clipboard().unwrap().data;
-    model.begin_edit_group().unwrap();
-    model.resume_evaluation();
     model.set_user_input(0, 1, 3, "=SEQUENCE(1,4)").unwrap();
-    // A blank on (1, 4), and in (1, 5) the 8 that blocks the spill.
-    model.set_selected_cell(1, 4).unwrap();
+    model.pause_evaluation();
+    model.set_selected_cell(1, 5).unwrap();
+    let nothing = ClipboardData::from([(6, HashMap::new())]);
     model
-        .paste_from_clipboard(0, (6, 4, 6, 5), &eight, false)
+        .paste_from_clipboard(0, (6, 5, 6, 5), &nothing, false)
         .unwrap();
-    model.end_edit_group().unwrap();
-    assert!(matches!(cell(&model, 1, 4), Some(Cell::EmptyCell { .. })));
+    assert!(matches!(cell(&model, 1, 5), Some(Cell::EmptyCell { .. })));
+    model.undo().unwrap();
     model.undo().unwrap();
     for column in 3..=6 {
         assert_eq!(cell(&model, 1, column), None, "column {column}");
