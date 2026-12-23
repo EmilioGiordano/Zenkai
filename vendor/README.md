@@ -512,12 +512,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   without it, only the hooks in `Model::evaluate` remain. Tests:
   `src/test/test_lookup_indexes.rs`, `src/lookup_indexes.rs`.
 - VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find an exact match by one rule, as Excel
-  does: numbers rounded to 15 significant digits, text in lowercase, booleans as they are,
+  does: numbers by their exact value, 0 equal to -0, text in lowercase, booleans as they are,
   and a blank cell only for XLOOKUP's and XMATCH's blank lookup value, never for FALSE, 0
-  or "". Upstream compared blanks as FALSE, 0 and "", text in uppercase in XLOOKUP and
-  numbers unrounded in MATCH (`LookupKey` and `exact_matcher` in `src/functions/util.rs`,
+  or "". Sorted and approximate searches, LOOKUP included, order numbers by their exact value too
+  (`compare_lookup_values` in `src/functions/util.rs`, `Ord` in `src/calc_result.rs`), so 0.1+0.2
+  is above 0.3 there. Upstream compared blanks as FALSE, 0 and "", text in uppercase in XLOOKUP and
+  numbers within `f64::EPSILON` or by 15 digits (`LookupKey` and `exact_matcher` in `src/functions/util.rs`,
   used by the functions and by `src/lookup_indexes.rs`). Needs the lookup index patch
-  above, whose keys it replaces. Tests: `src/test/test_lookup_indexes.rs`,
+  above, whose keys it replaces. Tests: `src/test/test_exact_number_lookups.rs`,
+  `src/test/test_lookup_indexes.rs`,
   `src/functions/util.rs`, `src/lookup_indexes.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
@@ -888,7 +891,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   engine adapts four lines. Stands on its own.
 - SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF(S), MINIFS and MAXIFS visit only the cells
   their first criterion can match when it matches by equality alone (text without
-  wildcards, a number from 2 on, a date) and its area was read whole: from the second such
+  wildcards, a number, a date) and its area was read whole: from the second such
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
   spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
@@ -1644,6 +1647,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
   `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
   `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
+- Two numbers are equal when their 15 significant digits are, as Excel compares them, at any size:
+  `1E-20=0` is FALSE and `0.1+0.2=0.3` is TRUE. Upstream took any two numbers closer than
+  `f64::EPSILON` as equal and ordered the numbers of criteria by their exact value. The comparison
+  operators, SWITCH, SORT, number criteria and database criteria share the rule (`same_number` in
+  `src/functions/util.rs`, `src/functions/database.rs`), and only numbers close enough to be equal
+  are rounded. The keys of the criteria index follow it, so numbers below 2 are indexed too; that part
+  needs the criteria index patch above. Lookups do not follow it: they compare the exact number. Tests: `src/test/test_small_numbers.rs`,
+  `src/test/test_criteria_index.rs`, `src/test/test_criteria_totals.rs`, `src/functions/util.rs`.
+- A date or time is rounded to its nearest whole second, or to the last fraction its format
+  shows, before it is split into parts, and HOUR, MINUTE and SECOND round the same way, so
+  `44730.9923611111` is 23:49 and never 23:48 or `:60`. A time that rounds to midnight belongs
+  to the next day in every date format and in DAY, MONTH, YEAR and WEEKDAY, and one that rounds
+  past 31 December 9999 is an error, except in the elapsed minutes and seconds (`[m]`, `[s]`;
+  Excel was measured for `[m]`). WEEKNUM, ISOWEEKNUM, EDATE, EOMONTH, NETWORKDAYS, WORKDAY,
+  DATEDIF and DAYS cut the time, as Excel does (`split_serial` in `src/formatter/dates.rs`,
+  `src/formatter/format.rs`, `src/functions/date_and_time.rs`). Needs the fractions of a second
+  and the 1904 date system patches above. Tests: `src/formatter/test/test_time.rs` and
+  `src/test/test_fn_time.rs`, with values computed by Excel.
 - A minus sign before a range or a `%` after it applies to each of its cells, as the binary
   operators already do, instead of giving `#N/IMPL!` (`UnaryKind` in `src/model.rs`). Stands on its
   own. Test: `signs_apply_to_every_cell_of_a_range` in `src/test/test_rows_columns.rs`.

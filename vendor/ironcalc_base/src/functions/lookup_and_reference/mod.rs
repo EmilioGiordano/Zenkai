@@ -14,7 +14,7 @@ use crate::{
 
 use super::binary_search::binary_search_on_array;
 use super::one_value::gives_a_list;
-use super::util::{compare_values, exact_matcher, wildcard_matcher};
+use super::util::{compare_lookup_values, exact_matcher, wildcard_matcher};
 
 mod address_areas;
 mod choosecols_chooserows;
@@ -590,7 +590,7 @@ impl<'a> Model<'a> {
                 let mut r = values.len();
                 while l < r {
                     let m = (l + r) / 2;
-                    if compare_values(&values[m], target) >= 0 {
+                    if compare_lookup_values(&values[m], target) >= 0 {
                         l = m + 1;
                     } else {
                         r = m;

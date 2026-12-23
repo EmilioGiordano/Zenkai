@@ -370,7 +370,8 @@ mod tests {
         assert_eq!(find(&mut model, 1.5), Some(None));
         assert_eq!(find(&mut model, 0.0), Some(None));
         assert_eq!(find(&mut model, 1E-300), Some(None));
-        assert_eq!(find(&mut model, 7.000000000000001), Some(Some(5)));
+        assert_eq!(find(&mut model, 7.0), Some(Some(5)));
+        assert_eq!(find(&mut model, 7.000000000000001), Some(None));
         assert_eq!(find(&mut model, f64::INFINITY), None);
     }
 

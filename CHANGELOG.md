@@ -89,6 +89,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- Numbers very close to zero are no longer taken as zero: `=1E-20=0` gives FALSE and COUNTIF, SUMIF and sorting tell small numbers apart, comparing the first 15 digits as Excel does. `=0.1+0.2=0.3` is still TRUE, and with `=0.1+0.2` in A1 `=COUNTIF(A1,"<=0.3")` gives 1 instead of 0.
+  ([#712](https://github.com/EmilioGiordano/Zenkai/issues/712))
+- MATCH, VLOOKUP, HLOOKUP, LOOKUP, XLOOKUP and XMATCH compare the exact number, as Excel does: with `=0.1+0.2` in A1, `=MATCH(0.3,A1:A1,0)` gives `#N/A` even though `=A1=0.3` is TRUE.
+  ([#724](https://github.com/EmilioGiordano/Zenkai/issues/724))
+- A time is rounded to the nearest second before it is shown, as Excel does, so one that falls just short of a full minute no longer shows a minute early: `44730.9923611111` as `h:mm` is 23:49 instead of 23:48. HOUR, MINUTE and SECOND round the same way, and a time that rounds to midnight belongs to the next day in date formats, in DAY, MONTH, YEAR and WEEKDAY, and in a date series filled from it.
+  ([#670](https://github.com/EmilioGiordano/Zenkai/issues/670), [#681](https://github.com/EmilioGiordano/Zenkai/issues/681))
 - A range can end where INDEX or a name points, as in `=SUM(C1:INDEX(C:C,4))`, a minus sign or `%` works on a whole range, as in `=SUM(-C1:C4)`, and ROWS and COLUMNS measure a name or an INDEX whose cell holds an error.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - Two minus signs in a row work as in Excel: `=SUMPRODUCT(--(A1:A3>0))` counts the matches instead of giving 0, and saving no longer drops them from the formula. Text such as `5%` or `1,000` counts as a number inside an array too.

@@ -93,6 +93,21 @@ fn a_criterion_from_a_cell_keys_a_new_total() {
     edit(&mut model, 21, 1, "north");
 }
 
+// A total takes out and adds the cells a full read would count, whatever small number an
+// edit writes.
+#[test]
+fn totals_of_small_numbers_follow_edits() {
+    let mut model = model();
+    edit(&mut model, 6, 5, "=COUNTIF($B$1:$B$3000,0)");
+    edit(&mut model, 3, 5, "=SUMIF($B$1:$B$3000,0.3,$C$1:$C$3000)");
+    edit(&mut model, 5, 5, "=COUNTIF($B$1:$B$3000,\"<>0\")");
+    edit(&mut model, 6, 5, "=COUNTIF($B$1:$B$3000,\"<=0.3\")");
+    edit(&mut model, 7, 5, "=COUNTIF($B$1:$B$3000,\">0\")");
+    for value in ["0", "1E-20", "=0.1+0.2", "0.3", "-1E-20", "0", "1E-300"] {
+        edit(&mut model, 40, 2, value);
+    }
+}
+
 // The SUMIF is not evaluated while D2 is FALSE, so its kept total misses the edit of C30.
 #[test]
 fn a_total_its_formula_stopped_reading_is_dropped() {

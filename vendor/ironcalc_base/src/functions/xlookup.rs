@@ -15,7 +15,7 @@ use super::{
         binary_search_or_greater, binary_search_or_smaller,
     },
     lookup_and_reference::LookupTable,
-    util::{compare_values, exact_matcher, wildcard_matcher},
+    util::{compare_lookup_values, exact_matcher, wildcard_matcher},
 };
 
 #[derive(PartialEq, Clone, Copy)]
@@ -72,7 +72,7 @@ fn linear_search(
                 };
 
                 let value = &array[index];
-                let c = compare_values(value, lookup_value);
+                let c = compare_lookup_values(value, lookup_value);
                 if c == 0 {
                     return Some(index);
                 } else if c == m_mode {
@@ -82,7 +82,7 @@ fn linear_search(
                             found_index = index;
                         }
                         Some(ref p) => {
-                            if compare_values(p, value) == m_mode {
+                            if compare_lookup_values(p, value) == m_mode {
                                 approx = Some(value.clone());
                                 found_index = index;
                             }
