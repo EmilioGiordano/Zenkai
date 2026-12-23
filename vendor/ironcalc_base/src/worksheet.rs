@@ -316,6 +316,24 @@ impl Worksheet {
         }
     }
 
+    // Clears what the dynamic formula at `anchor` spilled over `size` cells. One of them can
+    // hold what was entered in it since the last evaluation, and keeps it.
+    pub(crate) fn clear_spill_of(&mut self, anchor: (i32, i32), size: (i32, i32)) {
+        for row in anchor.0..anchor.0 + size.1 {
+            for column in anchor.1..anchor.1 + size.0 {
+                let is_left_by_spill = match self.cell(row, column) {
+                    Some(Cell::EmptyCell { .. }) => true,
+                    Some(cell) => cell.spill_anchor() == Some(anchor),
+                    None => false,
+                };
+                if is_left_by_spill && (row, column) != anchor {
+                    // We ignore errors here
+                    let _ = self.cell_clear_spill(row, column);
+                }
+            }
+        }
+    }
+
     pub fn set_frozen_rows(&mut self, frozen_rows: i32) -> Result<(), String> {
         if frozen_rows < 0 {
             return Err("Frozen rows cannot be negative".to_string());
