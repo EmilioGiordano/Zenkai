@@ -297,6 +297,20 @@ fn shown(book: &Workbook) -> Vec<String> {
     lines
 }
 
+fn values(model: &UserModel) -> Vec<String> {
+    cells_of(seen())
+        .map(|at| {
+            model
+                .get_formatted_cell_value(SHEET.0, row_i32(at.row), col_i32(at.col))
+                .unwrap()
+        })
+        .collect()
+}
+
+fn has_cycle(values: &[String]) -> bool {
+    values.iter().any(|value| value.contains("#CIRC!"))
+}
+
 fn write(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
     match written {
         Written::Typed(from, text) => book.fill_with(SHEET, *from, text, target),
@@ -374,14 +388,11 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                     }
                     let mut whole = UserModel::from_bytes(&once.model.to_bytes(), "en").unwrap();
                     whole.evaluate();
-                    for at in cells_of(seen()) {
-                        let (row, col) = (row_i32(at.row), col_i32(at.col));
-                        prop_assert_eq!(
-                            whole.get_formatted_cell_value(SHEET.0, row, col).unwrap(),
-                            once.model
-                                .get_formatted_cell_value(SHEET.0, row, col)
-                                .unwrap()
-                        );
+                    // An array over a cell its size depends on is a cycle, and what one gives
+                    // depends on what its cells held when they were evaluated.
+                    let (evaluated, kept) = (values(&whole), values(&once.model));
+                    if ![&evaluated, &kept].iter().any(|shown| has_cycle(shown)) {
+                        prop_assert_eq!(evaluated, kept);
                     }
 
                     once.undo().unwrap();
