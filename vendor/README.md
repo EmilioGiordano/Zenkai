@@ -1091,6 +1091,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the cached array moves above, and `carry_tables` and the AutoFilter patch for the
   tables and `LineMove`. Tests: `src/test/test_line_edits.rs`, which compares the edits with
   the former path, and `crates/engine/tests/line_edits.rs` and `line_edits_excel.rs`.
+- Merged ranges follow the rows and columns inserted, deleted and moved
+  (`Worksheet::move_merges` in `src/line_edit/merges.rs`), where IronCalc left them in place.
+  They move and widen as a range in a formula does, one left with a single cell stops being
+  merged, and moving lines that would split one is refused. `LineLosses` keeps the list when
+  the opposite edit would not give it back, so the bitcode encoding of an undo step changed.
+  Needs the patch above that moves cells as they are stored. Tests:
+  `crates/engine/tests/line_merges.rs` and `crates/engine/tests/line_edits.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
