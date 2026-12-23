@@ -280,3 +280,23 @@ fn a_step_counts_the_texts_and_the_cells_it_holds() {
     let sheet = step_bytes(&mut model, |model| model.delete_sheet(0).unwrap());
     assert!(sheet >= 1000 * (cell + 15), "{sheet}");
 }
+
+#[test]
+fn a_step_counts_the_merges_and_names_a_line_edit_lost() {
+    let mut model = new_empty_user_model();
+    let plain = step_bytes(&mut model, |model| model.delete_rows(0, 1, 1).unwrap());
+
+    let merges = (1..=100).map(|row| format!("A{row}:B{row}")).collect();
+    model.model.workbook.worksheets[0].merge_cells = merges;
+    let merged = step_bytes(&mut model, |model| model.delete_rows(0, 1, 1).unwrap());
+    let string = std::mem::size_of::<String>();
+    assert!(merged >= plain + 100 * (string + 5), "{merged}");
+    model.model.workbook.worksheets[0].merge_cells.clear();
+
+    for index in 0..100 {
+        let name = format!("a_long_enough_name_{index}");
+        model.new_defined_name(&name, None, "Sheet1!$A$1").unwrap();
+    }
+    let named = step_bytes(&mut model, |model| model.delete_rows(0, 1, 1).unwrap());
+    assert!(named >= plain + 100 * (2 * string + 20 + 11), "{named}");
+}
