@@ -313,12 +313,7 @@ impl<'a> UserModel<'a> {
                                 &source_area,
                             )?),
                         };
-                        let old_value = self
-                            .model
-                            .workbook
-                            .worksheet(sheet)?
-                            .cell(target_row, target_column)
-                            .cloned();
+                        let old_value = self.cell_under_paste(sheet, target_row, target_column)?;
                         kept.push((target_row, target_column, formula, cell, old_value));
                         seen_cells.insert((target_row, target_column));
                         continue;
@@ -328,9 +323,8 @@ impl<'a> UserModel<'a> {
 
                 if value.is_spill {
                     // Spill cells carry no formula/value, but their style should still be copied.
-                    let old_style =
-                        self.model
-                            .get_cell_style_or_none(sheet, target_row, target_column)?;
+                    let old_value = self.cell_under_paste(sheet, target_row, target_column)?;
+                    let old_style = self.style_held_by(old_value.as_ref())?;
                     changes.push((
                         target_row,
                         target_column,
@@ -380,16 +374,8 @@ impl<'a> UserModel<'a> {
                     )
                 };
 
-                let old_value = self
-                    .model
-                    .workbook
-                    .worksheet(sheet)?
-                    .cell(target_row, target_column)
-                    .cloned();
-
-                let old_style =
-                    self.model
-                        .get_cell_style_or_none(sheet, target_row, target_column)?;
+                let old_value = self.cell_under_paste(sheet, target_row, target_column)?;
+                let old_style = self.style_held_by(old_value.as_ref())?;
                 changes.push((
                     target_row,
                     target_column,
@@ -656,18 +642,42 @@ impl<'a> UserModel<'a> {
         }))
     }
 
+    // What undo puts back where a paste lands. A cell of a spill comes back from evaluating its
+    // anchor, which another paste of the same step may have written, so only a style of its own
+    // is kept. An array that moves as it is keeps every cell.
+    fn cell_under_paste(&self, sheet: u32, row: i32, column: i32) -> Result<Option<Cell>, String> {
+        let worksheet = self.model.workbook.worksheet(sheet)?;
+        match worksheet.cell(row, column) {
+            Some(cell) if cell.spill_anchor().is_some() && !self.moves_as_it_is(sheet, cell)? => {
+                Ok(worksheet.cell_without_spill(row, column))
+            }
+            cell => Ok(cell.cloned()),
+        }
+    }
+
+    fn style_held_by(&self, cell: Option<&Cell>) -> Result<Option<Style>, String> {
+        cell.map(|cell| self.model.workbook.styles.get_style(cell.get_style()))
+            .transpose()
+    }
+
     // Clears where a paste lands, as a step of its own: redo cannot type over an array formula
     // that is still there, and the clipboard may have nothing for some of the cells.
     fn clear_pasted_area(&mut self, area: &Area, diff_list: &mut Vec<Diff>) -> Result<(), String> {
         diff_list.extend(self.cached_array_restores(area)?);
-        let worksheet = self.model.workbook.worksheet(area.sheet)?;
-        let old_value = (area.row..area.row + area.height)
-            .map(|row| {
-                (area.column..area.column + area.width)
-                    .map(|column| worksheet.cell(row, column).cloned())
-                    .collect()
-            })
-            .collect();
+        let mut old_value = Vec::new();
+        let mut unspilled = Vec::new();
+        for row in area.row..area.row + area.height {
+            let mut old_row = Vec::new();
+            for column in area.column..area.column + area.width {
+                let kept = self.cell_under_paste(area.sheet, row, column)?;
+                let worksheet = self.model.workbook.worksheet(area.sheet)?;
+                if kept.is_none() && worksheet.cell(row, column).is_some() {
+                    unspilled.push((row, column));
+                }
+                old_row.push(kept);
+            }
+            old_value.push(old_row);
+        }
         self.model.clear_area_contents(area)?;
         diff_list.push(Diff::RangeClearContents {
             sheet: area.sheet,
@@ -677,6 +687,20 @@ impl<'a> UserModel<'a> {
             height: area.height,
             old_value,
         });
+        // Clearing a spill cell without its anchor leaves an empty cell. Undoing the clear keeps
+        // it, and does not evaluate a cell that had nothing, so each one is a step of its own.
+        for (row, column) in unspilled {
+            let worksheet = self.model.workbook.worksheet(area.sheet)?;
+            if let Some(left) = worksheet.cell(row, column) {
+                diff_list.push(Diff::SetCell {
+                    sheet: area.sheet,
+                    row,
+                    column,
+                    new_value: Box::new(left.clone()),
+                    old_value: Box::new(None),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -731,12 +755,9 @@ impl<'a> UserModel<'a> {
 
         // Capture old values BEFORE clearing so undo can restore them correctly.
         let mut old_values: HashMap<(i32, i32), Option<Cell>> = HashMap::new();
-        {
-            let ws = self.model.workbook.worksheet(sheet)?;
-            for r in area.row..area.row + records.len() as i32 {
-                for c in area.column..area.column + max_width {
-                    old_values.insert((r, c), ws.cell(r, c).cloned());
-                }
+        for r in area.row..area.row + records.len() as i32 {
+            for c in area.column..area.column + max_width {
+                old_values.insert((r, c), self.cell_under_paste(sheet, r, c)?);
             }
         }
 
