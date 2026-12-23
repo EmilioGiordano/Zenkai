@@ -56,6 +56,22 @@ pub struct EditMark {
     recovery_stale_since: Option<Instant>,
 }
 
+// Whether there is a step to undo and one to redo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepsLeft {
+    pub undo: bool,
+    pub redo: bool,
+}
+
+impl StepsLeft {
+    fn of(workbook: &Workbook) -> StepsLeft {
+        StepsLeft {
+            undo: workbook.can_undo(),
+            redo: workbook.can_redo(),
+        }
+    }
+}
+
 pub struct Document {
     pub id: WorkbookId,
     pub space: SpaceId,
@@ -64,6 +80,7 @@ pub struct Document {
     stale: Arc<StaleSlot>,
     batch_running: bool,
     sheets_stale: bool,
+    steps_left: StepsLeft,
     file_job: FileJob,
     pending_save: PendingSave,
     pub path: Option<PathBuf>,
@@ -200,6 +217,7 @@ impl Document {
         let language = zenkai_i18n::active().language();
         workbook.set_number_separators(Separators::of(language));
         workbook.set_display_language(language);
+        let steps_left = StepsLeft::of(&workbook);
         let sheets = workbook.sheets();
         let zooms = SheetZooms::read(&workbook);
         let sheet = sheet_tabs::first_shown(&sheets);
@@ -220,6 +238,7 @@ impl Document {
             stale: Arc::default(),
             batch_running: false,
             sheets_stale: false,
+            steps_left,
             file_job: FileJob::Idle,
             pending_save: PendingSave::None,
             path,
@@ -555,6 +574,24 @@ impl Document {
         self.batch_running || !self.pending.is_empty()
     }
 
+    // What the Undo and Redo buttons show. An edit still queued or running is a step to undo.
+    pub fn steps_left(&self) -> StepsLeft {
+        StepsLeft {
+            undo: self.steps_left.undo || self.has_pending(),
+            ..self.steps_left
+        }
+    }
+
+    // Whether an undo, or a redo, would change nothing. Asks the workbook, which a queued or
+    // running edit is about to give a step.
+    pub fn has_no_step(&self, redo: bool) -> bool {
+        !self.has_pending()
+            && self
+                .workbook()
+                .map(|workbook| StepsLeft::of(&workbook))
+                .is_some_and(|left| if redo { !left.redo } else { !left.undo })
+    }
+
     // A copy that lacks some of the file's content keeps it listed, so a restored session
     // still warns before saving over the file. Returns whether the list grew.
     pub fn recovery_lacks(&mut self, lacks: &[Unsupported]) -> bool {
@@ -672,16 +709,18 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some((sheets, last_change, zooms)) = self.workbook().map(|workbook| {
+        let Some((sheets, last_change, steps_left, zooms)) = self.workbook().map(|workbook| {
             (
                 workbook.sheets(),
                 workbook.last_sheet_change(),
+                StepsLeft::of(&workbook),
                 self.zooms.reread(&workbook),
             )
         }) else {
             self.sheets_stale = true;
             return;
         };
+        self.steps_left = steps_left;
         self.sheets_stale = false;
         self.zooms = zooms;
         self.settle_zooms();
@@ -1204,7 +1243,7 @@ pub fn run_batch_serving(
     if let Some(request) = &stale
         && request.slot.last_batch_was_slow()
     {
-        request.publish_from(&read_shared(shared));
+        request.publish_from(&read_shared(shared), request.slot.copy_time());
     }
     let waited = Instant::now();
     let mut guard = shared.write().unwrap_or_else(PoisonError::into_inner);
@@ -1214,7 +1253,10 @@ pub fn run_batch_serving(
     let run = zenkai_engine::run_with_engine_stack(|| {
         let errors = edits
             .into_iter()
-            .filter_map(|edit| edit(workbook).err())
+            .filter_map(|edit| {
+                workbook.start_edit();
+                edit(workbook).err()
+            })
             .collect::<Vec<_>>();
         workbook.warm_used_areas();
         Ok(errors)
@@ -1515,6 +1557,28 @@ mod tests {
         drop(guard);
         assert!(run_batch_serving(&shared, edits, None).is_empty());
         assert!(document.workbook().is_some());
+    }
+
+    #[test]
+    fn an_edit_starts_with_the_steps_the_last_one_dropped_freed() {
+        use zenkai_engine::Engine;
+        let mut book = Workbook::new_empty().unwrap();
+        crate::whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, book, None, Vec::new());
+        document.queue(Box::new(|book| {
+            book.set_input(SheetId(0), CellPos::default(), "past the limit")
+        }));
+        document.queue(Box::new(move |book| {
+            book.take_back_past(depth)?;
+            assert!(
+                book.dropped_undo_steps() > 0,
+                "nothing is left to give back"
+            );
+            Ok(())
+        }));
+        let (shared, edits) = document.take_batch().unwrap();
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
     }
 
     #[test]

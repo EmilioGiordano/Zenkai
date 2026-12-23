@@ -8,17 +8,19 @@ use crate::{
     model::Model,
 };
 
+use super::array_node_to_bool;
+
 impl<'a> Model<'a> {
     pub(crate) fn fn_not(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() == 1 {
-            match self.get_boolean(&args[0], cell) {
-                Ok(f) => return CalcResult::Boolean(!f),
-                Err(s) => {
-                    return s;
-                }
-            };
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
         }
-        CalcResult::new_args_number_error(cell)
+        self.lift(args, cell, |_, elements| {
+            Ok(match array_node_to_bool(elements[0]) {
+                Ok(value) => ArrayNode::Boolean(!value),
+                Err(error) => error,
+            })
+        })
     }
 
     pub(crate) fn fn_and(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {

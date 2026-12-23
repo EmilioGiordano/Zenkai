@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::GridCell;
@@ -39,6 +39,11 @@ pub struct StaleRequest {
 // faster ones never pay the cell reads.
 pub const SLOW_BATCH: Duration = Duration::from_millis(100);
 
+// The edit waits for the copy, so the rows around the screen may take this part of the time
+// the last batch held the lock: a filter of a tenth of a second is not kept waiting several times that by reading the
+// whole budget of cells, and a recalculation of seconds still gets all of it.
+const COPY_SHARE_OF_LAST_BATCH: u32 = 8;
+
 #[derive(Default)]
 pub struct StaleSlot {
     view: Mutex<Option<Arc<StaleView>>>,
@@ -51,8 +56,16 @@ impl StaleSlot {
         self.last_hold_micros.store(micros, Ordering::Relaxed);
     }
 
+    fn last_hold(&self) -> Duration {
+        Duration::from_micros(self.last_hold_micros.load(Ordering::Relaxed))
+    }
+
     pub fn last_batch_was_slow(&self) -> bool {
-        u128::from(self.last_hold_micros.load(Ordering::Relaxed)) >= SLOW_BATCH.as_micros()
+        self.last_hold() >= SLOW_BATCH
+    }
+
+    pub fn copy_time(&self) -> Duration {
+        self.last_hold() / COPY_SHARE_OF_LAST_BATCH
     }
 
     pub fn current(&self) -> Option<Arc<StaleView>> {
@@ -74,9 +87,16 @@ impl StaleSlot {
 impl StaleRequest {
     // Runs on the batch thread under a read lock, before the write lock is taken, so the
     // copy is published by the time any reader finds the workbook busy.
-    pub fn publish_from(&self, workbook: &Workbook) {
+    pub fn publish_from(&self, workbook: &Workbook, time: Duration) {
         let windows = window_around(&self.viewport, workbook.used_end(self.sheet));
-        let (covered, cells) = copy_within_budget(workbook, self.sheet, self.formulas, &windows);
+        let (covered, cells) = copy_within_budget(
+            workbook,
+            self.sheet,
+            self.formulas,
+            &self.viewport,
+            &windows,
+            time,
+        );
         self.slot.publish(StaleView {
             sheet: self.sheet,
             formulas: self.formulas,
@@ -214,52 +234,85 @@ fn rows_outward(viewport: Range, window: Range) -> impl Iterator<Item = u32> {
     })
 }
 
-// Copies one row at a time, a window after another in turn, and stops before the row that
-// would pass the text budget. Each window's copied rows form one block around the middle of
-// its viewport, which is the range reported as covered.
+// The rows of `window` some range of its viewport shows, in order.
+fn rows_on_screen(ranges: &[Range], viewport: Range, window: Range) -> Vec<u32> {
+    let (first, last) = (window.start.row.get(), window.end.row.get());
+    let mut rows: Vec<u32> = ranges
+        .iter()
+        .filter(|range| {
+            range.start.col == viewport.start.col
+                && range.end.col == viewport.end.col
+                && viewport.contains(range.start)
+        })
+        .flat_map(|range| range.start.row.get().max(first)..=range.end.row.get().min(last))
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+fn runs(mut rows: Vec<u32>) -> Vec<(u32, u32)> {
+    rows.sort_unstable();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for row in rows {
+        match runs.last_mut() {
+            Some((_, last)) if row == *last + 1 => *last = row,
+            _ => runs.push((row, row)),
+        }
+    }
+    runs
+}
+
+// Copies the rows on screen and then the rest of the windows, which stops once `margin_time`
+// is over. Each pass goes one row at a time, a window after another in turn, and the copy ends
+// before the row that would pass the text budget. The rows copied are the ranges reported as
+// covered.
 fn copy_within_budget(
     workbook: &Workbook,
     sheet: SheetId,
     formulas: bool,
+    viewport: &[Range],
     windows: &[(Range, Range)],
+    margin_time: Duration,
 ) -> (Vec<Range>, HashMap<CellPos, GridCell>) {
-    let mut rows: Vec<_> = windows
+    let started = Instant::now();
+    let (on_screen, margin): (Vec<Vec<u32>>, Vec<Vec<u32>>) = windows
         .iter()
-        .map(|(viewport, window)| rows_outward(*viewport, *window))
-        .collect();
-    let mut copied: Vec<Option<(u32, u32)>> = vec![None; windows.len()];
+        .map(|(shown, window)| {
+            let on_screen = rows_on_screen(viewport, *shown, *window);
+            rows_outward(*shown, *window)
+                .partition::<Vec<u32>, _>(|row| on_screen.binary_search(row).is_ok())
+        })
+        .unzip();
+    let mut copied: Vec<Vec<u32>> = vec![Vec::new(); windows.len()];
     let mut cells = HashMap::new();
     let mut bytes = 0usize;
-    'rounds: loop {
-        let mut progressed = false;
-        for (index, next) in rows.iter_mut().enumerate() {
-            let Some(row) = next.next() else { continue };
-            progressed = true;
-            let row_cells = read_cells(workbook, sheet, &[row_of(windows[index].1, row)], formulas);
-            let row_bytes: usize = row_cells.values().map(|cell| cell.text.len()).sum();
-            if bytes + row_bytes > STALE_TEXT_BYTE_BUDGET {
-                break 'rounds;
+    'copy: for (rows, time) in [(on_screen, Duration::MAX), (margin, margin_time)] {
+        for step in 0..rows.iter().map(Vec::len).max().unwrap_or(0) {
+            if started.elapsed() >= time {
+                break 'copy;
             }
-            bytes += row_bytes;
-            cells.extend(row_cells);
-            copied[index] = Some(match copied[index] {
-                Some((low, high)) => (low.min(row), high.max(row)),
-                None => (row, row),
-            });
-        }
-        if !progressed {
-            break;
+            for (index, rows) in rows.iter().enumerate() {
+                let Some(&row) = rows.get(step) else { continue };
+                let row_cells =
+                    read_cells(workbook, sheet, &[row_of(windows[index].1, row)], formulas);
+                let row_bytes: usize = row_cells.values().map(|cell| cell.text.len()).sum();
+                if bytes + row_bytes > STALE_TEXT_BYTE_BUDGET {
+                    break 'copy;
+                }
+                bytes += row_bytes;
+                cells.extend(row_cells);
+                copied[index].push(row);
+            }
         }
     }
     let covered = windows
         .iter()
         .zip(copied)
-        .filter_map(|((_, window), rows)| {
-            let (low, high) = rows?;
-            Some(Range::new(
-                row_of(*window, low).start,
-                row_of(*window, high).end,
-            ))
+        .flat_map(|((_, window), rows)| {
+            runs(rows).into_iter().map(|(first, last)| {
+                Range::new(row_of(*window, first).start, row_of(*window, last).end)
+            })
         })
         .collect();
     (covered, cells)
@@ -455,7 +508,7 @@ mod tests {
     fn huge_text_shrinks_the_covered_rows_and_keeps_the_copy_under_the_byte_budget() {
         let workbook = workbook_with_column(600, &"x".repeat(20_000));
         let slot = Arc::new(StaleSlot::default());
-        request(&slot, "A290:A310").publish_from(&workbook);
+        request(&slot, "A290:A310").publish_from(&workbook, Duration::MAX);
         let view = slot.current().unwrap();
         let bytes: usize = view.cells.values().map(|cell| cell.text.len()).sum();
         assert!(bytes <= STALE_TEXT_BYTE_BUDGET);
@@ -480,7 +533,7 @@ mod tests {
     fn a_range_outside_the_window_is_unknown_not_blank() {
         let workbook = workbook_with_column(50, "old");
         let slot = Arc::new(StaleSlot::default());
-        request(&slot, "A1:A10").publish_from(&workbook);
+        request(&slot, "A1:A10").publish_from(&workbook, Duration::MAX);
         let view = slot.current().unwrap();
         let (cells, covered) = view
             .cells_in(
@@ -501,7 +554,7 @@ mod tests {
     fn a_copy_made_for_another_sheet_or_view_is_not_served() {
         let workbook = workbook_with_column(5, "old");
         let slot = Arc::new(StaleSlot::default());
-        request(&slot, "A1:A5").publish_from(&workbook);
+        request(&slot, "A1:A5").publish_from(&workbook, Duration::MAX);
         let view = slot.current().unwrap();
         assert!(
             view.cells_in(SheetId(1), false, &[range("A1:A5")])
@@ -533,7 +586,8 @@ mod tests {
         let generation = document.generation();
         let (shared, edits) = document.take_batch().unwrap();
         let slot = document.stale_slot();
-        slot.record_hold(SLOW_BATCH);
+        // Long enough for the copy to cover every row, however slow the machine.
+        slot.record_hold(Duration::from_secs(3600));
         let batch = std::thread::spawn({
             let request = request(&slot, "A1:A40");
             move || run_batch_serving(&shared, edits, Some(request))
@@ -596,6 +650,47 @@ mod tests {
                 assert!(seen.current().is_some());
                 Ok(())
             }),
+        );
+    }
+
+    #[test]
+    fn a_copy_out_of_time_still_holds_every_row_on_screen() {
+        let workbook = workbook_with_column(600, "old");
+        let slot = Arc::new(StaleSlot::default());
+        request(&slot, "A290:A310").publish_from(&workbook, Duration::ZERO);
+        let view = slot.current().unwrap();
+        assert_eq!(view.covered, [range("A290:A310")]);
+        assert_eq!(view.cells.len(), 21);
+    }
+
+    // As a filter splits a screen: the rows between are hidden, so they count as margin.
+    #[test]
+    fn a_copy_out_of_time_holds_only_the_shown_rows_of_a_split_screen() {
+        let workbook = workbook_with_column(600, "old");
+        let slot = Arc::new(StaleSlot::default());
+        let shown = [range("A100:A102"), range("A150"), range("A400:A401")];
+        let split = StaleRequest {
+            viewport: shown.to_vec(),
+            ..request(&slot, "A1")
+        };
+        split.publish_from(&workbook, Duration::ZERO);
+        let view = slot.current().unwrap();
+        assert_eq!(view.covered, shown);
+        assert_eq!(view.cells.len(), 6);
+        split.publish_from(&workbook, Duration::MAX);
+        // A window ends one row past the used area.
+        assert_eq!(slot.current().unwrap().covered, [range("A1:A601")]);
+    }
+
+    #[test]
+    fn the_time_for_a_copy_follows_the_last_batch() {
+        let slot = StaleSlot::default();
+        slot.record_hold(SLOW_BATCH);
+        assert_eq!(slot.copy_time(), SLOW_BATCH / COPY_SHARE_OF_LAST_BATCH);
+        slot.record_hold(SLOW_BATCH * 100);
+        assert_eq!(
+            slot.copy_time(),
+            SLOW_BATCH * 100 / COPY_SHARE_OF_LAST_BATCH
         );
     }
 

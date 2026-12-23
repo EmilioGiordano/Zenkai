@@ -48,18 +48,18 @@ impl<'a> Model<'a> {
         }
 
         for (i, raw_id) in bound_ids.iter().enumerate() {
-            let val = if i < call_args.len() {
-                self.evaluate_node_in_context(&call_args[i], cell)
-            } else {
-                CalcResult::EmptyArg
-            };
-            self.variable_stack.insert(*raw_id, val);
+            match call_args.get(i) {
+                Some(arg) => self.bind_variable(*raw_id, arg, cell),
+                None => {
+                    self.variable_stack.insert(*raw_id, CalcResult::EmptyArg);
+                }
+            }
         }
 
         let result = self.evaluate_node_in_context(&patched_body, cell);
 
         for raw_id in bound_ids {
-            self.variable_stack.remove(&raw_id);
+            self.unbind_variable(raw_id);
         }
 
         result
@@ -113,7 +113,7 @@ impl<'a> Model<'a> {
         let result = self.evaluate_node_in_context(&patched_body, cell);
 
         for raw_id in bound_ids {
-            self.variable_stack.remove(&raw_id);
+            self.unbind_variable(raw_id);
         }
 
         result

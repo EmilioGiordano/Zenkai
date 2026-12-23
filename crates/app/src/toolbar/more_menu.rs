@@ -9,6 +9,7 @@ use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 use super::{FormatPainterButton, menu_items as autosum_items};
 use crate::actions::*;
 use crate::condfmt::menus::condfmt_menu;
+use crate::document::StepsLeft;
 use crate::interface_scale;
 use crate::keymap;
 
@@ -25,6 +26,7 @@ pub(super) fn borders_rows(menu: PopupMenu) -> PopupMenu {
 #[derive(Clone)]
 pub(super) struct MoreState {
     pub(super) style: CellStyle,
+    pub(super) steps_left: StepsLeft,
     pub(super) filtered: bool,
     pub(super) painter: FormatPainterButton,
 }
@@ -111,6 +113,7 @@ fn pressed(row: MovedRow, pressed: bool) -> MovedRow {
 fn moved_row(id: &str, state: &MoreState) -> Option<MovedRow> {
     let MoreState {
         style,
+        steps_left,
         filtered,
         painter,
     } = state;
@@ -118,8 +121,14 @@ fn moved_row(id: &str, state: &MoreState) -> Option<MovedRow> {
         "new" => row(IconName::FilePlus, t!("toolbar.new"), NewWorkbook),
         "open" => row(IconName::FolderOpen, t!("toolbar.open"), Open),
         "save" => row(IconName::Save, t!("toolbar.save"), Save),
-        "undo" => row(IconName::Undo2, t!("toolbar.undo"), Undo),
-        "redo" => row(IconName::Redo2, t!("toolbar.redo"), Redo),
+        "undo" => MovedRow {
+            disabled: !steps_left.undo,
+            ..row(IconName::Undo2, t!("toolbar.undo"), Undo)
+        },
+        "redo" => MovedRow {
+            disabled: !steps_left.redo,
+            ..row(IconName::Redo2, t!("toolbar.redo"), Redo)
+        },
         "painter" => MovedRow {
             label: if *painter == FormatPainterButton::Locked {
                 t!("toolbar.format_painter_locked")
@@ -345,14 +354,31 @@ mod tests {
     use crate::actions::{
         FormatCellsAlignment, RotateCCW, RotateCW, RotateDown, RotateUp, RotateVerticalText,
     };
+    use crate::document::StepsLeft;
     use crate::toolbar::overflow;
 
     fn state(painter: FormatPainterButton) -> MoreState {
         MoreState {
             style: CellStyle::default(),
+            steps_left: StepsLeft::default(),
             filtered: false,
             painter,
         }
+    }
+
+    #[test]
+    fn undo_and_redo_are_disabled_with_no_step_left_to_take() {
+        let disabled = |id, undo, redo| {
+            let state = MoreState {
+                steps_left: StepsLeft { undo, redo },
+                ..state(FormatPainterButton::Off)
+            };
+            moved_row(id, &state).unwrap().disabled
+        };
+        assert!(disabled("undo", false, true));
+        assert!(!disabled("undo", true, false));
+        assert!(disabled("redo", true, false));
+        assert!(!disabled("redo", false, true));
     }
 
     #[test]

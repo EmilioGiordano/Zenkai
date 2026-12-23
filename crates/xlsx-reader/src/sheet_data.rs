@@ -6,7 +6,7 @@ use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::expressions::utils::{
     column_to_number, is_valid_column_number, is_valid_row, parse_reference_a1,
 };
-use ironcalc::base::open_budget::cell_text_bytes;
+use ironcalc::base::open_budget::{ArrayCells, cell_text_bytes};
 use ironcalc::base::types::{Cell, Row};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -175,7 +175,7 @@ pub(crate) fn scan_rows_into(
         sheet_name: names.sheet,
         shapes: ShapeReader::new(names),
         array_cells: HashMap::new(),
-        array_cells_claimed: 0,
+        array_cells_claimed: ArrayCells::default(),
         spill_end: 0,
         row_buffer: Vec::new(),
         cells,
@@ -201,7 +201,7 @@ struct Scanner<'a, 's> {
     sheet_name: &'s str,
     shapes: ShapeReader<'s>,
     array_cells: HashMap<(i32, i32), (i32, i32)>,
-    array_cells_claimed: u64,
+    array_cells_claimed: ArrayCells,
     // The last row an array formula of this piece reaches.
     spill_end: i32,
     row_buffer: Vec<(i32, Cell)>,
@@ -415,8 +415,7 @@ impl<'a> Scanner<'a, '_> {
                     if area > limits::MAX_FORMULA_AREA as i64 {
                         return Err(unsupported("an array formula larger than the limit"));
                     }
-                    self.array_cells_claimed += area as u64;
-                    if self.array_cells_claimed > limits::MAX_ARRAY_CELLS_PER_SHEET {
+                    if !self.array_cells_claimed.claim(area as u64) {
                         return Err(ReadError::Unsafe(format!(
                             "the array formulas of sheet {} claim more than {} cells",
                             self.sheet_name,

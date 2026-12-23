@@ -347,6 +347,45 @@ fn skipping_blanks_in_a_single_block_is_one_undo_step() {
 }
 
 #[test]
+fn a_paste_refused_after_its_first_cells_takes_them_back() {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, input) in [("B1", "1"), ("B3", "3"), ("E1", "old"), ("G1", "=E1&E2")] {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+    }
+    // An array over E3:E4, which neither paste covers whole.
+    book.model
+        .set_user_array_formula(0, 3, 5, 1, 2, "=B1:B2*2")
+        .unwrap();
+    book.set_input(SHEET, pos("H1"), "undone").unwrap();
+    book.undo().unwrap();
+    let before = snapshot(&book);
+    let depth = book.undo_depth();
+    for (source, target, blanks) in [
+        ("B1:B3", "E1", Blanks::Skip),
+        ("B1", "E1:E3", Blanks::Paste),
+        ("B1", "E1:E3", Blanks::Skip),
+    ] {
+        let copied = book.copy(SHEET, range(source)).unwrap();
+        let pasted = book.paste_special(
+            SHEET,
+            range(target),
+            &copied,
+            PasteContent::All,
+            Orientation::AsCopied,
+            blanks,
+        );
+        assert!(
+            matches!(&pasted, Err(EngineError::Rejected(_))),
+            "{pasted:?}"
+        );
+        assert_eq!(snapshot(&book), before, "{source} {blanks:?}");
+        assert_eq!(book.undo_depth(), depth);
+    }
+    book.redo().unwrap();
+    assert_eq!(book.input(SHEET, pos("H1")), "undone");
+}
+
+#[test]
 fn a_paste_past_the_sheet_edge_is_refused_and_writes_nothing() {
     let mut book = order_book();
     let copied = book.copy(SHEET, range("B2:C3")).unwrap();

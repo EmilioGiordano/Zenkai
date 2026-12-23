@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::ops::Range;
@@ -20,7 +20,7 @@ const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
 pub const WORKBOOK_PART: &str = "xl/workbook.xml";
 // The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
-const FILTER_DATABASE: &str = "_xlnm._FilterDatabase";
+pub const FILTER_DATABASE: &str = "_xlnm._FilterDatabase";
 const MAIN_NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 // The file on disk a save copies its unchanged parts from, read under the same caps as
@@ -252,6 +252,141 @@ fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<
     Ok(spliced(text, edits))
 }
 
+// A defined name a save points somewhere else, found in the file by the name, the `sheetId`
+// of the sheet it is local to and how many names like it come before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameFormula {
+    pub name: String,
+    pub sheet_id: Option<u32>,
+    pub repeat: usize,
+    // The formula, escaped as the text of its element.
+    pub xml: String,
+}
+
+// Whether a save can give the names of a workbook part other formulas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamesPlace {
+    Found,
+    // Some name or sheet is where only the importer looks, as inside mc:AlternateContent.
+    Uncertain,
+}
+
+pub(crate) fn names_place(document: &roxmltree::Document) -> NamesPlace {
+    let all_listed = |list: &str, item: &str| {
+        let listed = main_child(document, list).map(|list| {
+            list.map_or(0, |list| {
+                list.children()
+                    .filter(|node| node.has_tag_name((MAIN_NAMESPACE, item)))
+                    .count()
+            })
+        });
+        // The importer takes an element of the name wherever it is.
+        let read = document
+            .descendants()
+            .filter(|node| node.has_tag_name(item));
+        listed.is_ok_and(|listed| listed == read.count())
+    };
+    match all_listed("sheets", "sheet") && all_listed("definedNames", "definedName") {
+        true => NamesPlace::Found,
+        false => NamesPlace::Uncertain,
+    }
+}
+
+// `element` with `text` as all it holds. It is found by its tags: a CDATA section next to
+// text makes nodes that do not say where they end.
+fn with_text(element: &str, text: &str) -> Option<String> {
+    let mut quote = None;
+    let (open, _) = element.char_indices().find(|(_, c)| match quote {
+        Some(opened) => {
+            if opened == *c {
+                quote = None;
+            }
+            false
+        }
+        None => {
+            if matches!(c, '"' | '\'') {
+                quote = Some(*c);
+            }
+            *c == '>'
+        }
+    })?;
+    if let Some(start) = element[..open].strip_suffix('/') {
+        let name = start[1..].split(|c: char| c.is_ascii_whitespace()).next()?;
+        return Some(format!("{start}>{text}</{name}>"));
+    }
+    let close = element.rfind("</")?;
+    Some(format!("{}{text}{}", &element[..=open], &element[close..]))
+}
+
+// The workbook part with the text of the names in `formulas` replaced and the rest of each
+// element kept. A name the part does not hold refuses the whole.
+fn with_name_formulas(text: &str, formulas: &[NameFormula]) -> Result<Vec<u8>, ReadError> {
+    let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+    let sheets = main_child(&document, "sheets")?
+        .ok_or_else(|| unreadable("the workbook part lists no sheets"))?;
+    let sheet_ids: Vec<Option<u32>> = sheets
+        .children()
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")))
+        .map(|node| node.attribute("sheetId")?.trim().parse().ok())
+        .collect();
+    let mut wanted: HashMap<(&str, Option<u32>, usize), &str> = formulas
+        .iter()
+        .map(|name| {
+            (
+                (name.name.as_str(), name.sheet_id, name.repeat),
+                name.xml.as_str(),
+            )
+        })
+        .collect();
+    let mut seen: HashMap<(&str, Option<u32>), usize> = HashMap::new();
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let defined = main_child(&document, "definedNames")?;
+    for node in defined
+        .iter()
+        .flat_map(|node| node.children())
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "definedName")))
+    {
+        let Some(name) = node.attribute("name") else {
+            continue;
+        };
+        let sheet_id = match node.attribute("localSheetId") {
+            None => None,
+            Some(local) => {
+                let sheet = local
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|local| sheet_ids.get(local).copied().flatten());
+                match sheet {
+                    Some(id) => Some(id),
+                    None => continue,
+                }
+            }
+        };
+        let repeat = seen.entry((name, sheet_id)).or_insert(0);
+        let formula = wanted.remove(&(name, sheet_id, *repeat));
+        *repeat += 1;
+        let Some(formula) = formula else {
+            continue;
+        };
+        let element = with_text(&text[node.range()], formula)
+            .ok_or_else(|| unreadable("a defined name of the workbook part has no tags"))?;
+        edits.push((node.range(), element));
+    }
+    // A save that writes everything leaves out the names of sheets it does not write, and a
+    // filter that was removed took the name of its range along.
+    let missing = wanted.keys().any(|(name, sheet_id, _)| {
+        !name.eq_ignore_ascii_case(FILTER_DATABASE)
+            && (sheet_id.is_none() || sheet_ids.contains(sheet_id))
+    });
+    if missing {
+        return Err(unreadable(
+            "the workbook part does not hold a name the workbook was read with",
+        ));
+    }
+    Ok(spliced(text, edits))
+}
+
 fn follows_sheets(node: &roxmltree::Node) -> bool {
     fn is_listed(node: &roxmltree::Node) -> bool {
         ["functionGroups", "externalReferences"]
@@ -468,16 +603,23 @@ impl BasePackage {
         Ok(peeks_calc_chain(entry, &self.meter, name, &self.budgets))
     }
 
-    // The workbook part with the filter names of the sheets at the positions `replaced`
-    // replaced by `names`, so a save follows a moved filter and copies the rest of the part.
-    pub fn workbook_with_filter_names(
+    // The workbook part with `formulas` as the ones of their names and, given `filters`, the
+    // filter names of the sheets at its positions replaced by its elements, so a save follows
+    // moved names and filters and copies the rest of the part.
+    pub fn workbook_with_names(
         &mut self,
-        replaced: &[usize],
-        names: &str,
+        formulas: &[NameFormula],
+        filters: Option<(&[usize], &str)>,
     ) -> Result<Vec<u8>, ReadError> {
         let name = self.entry_name(WORKBOOK_PART)?;
-        let text = self.read_text(&name)?;
-        with_filter_names(&text, replaced, names)
+        let mut text = self.read_text(&name)?;
+        if !formulas.is_empty() {
+            text = String::from_utf8(with_name_formulas(&text, formulas)?).map_err(unreadable)?;
+        }
+        match filters {
+            Some((replaced, names)) => with_filter_names(&text, replaced, names),
+            None => Ok(text.into_bytes()),
+        }
     }
 
     pub fn relationships_keeping_ids(
@@ -1071,12 +1213,107 @@ mod tests {
         }
     }
 
+    fn name_formula(name: &str, sheet_id: Option<u32>, repeat: usize) -> NameFormula {
+        NameFormula {
+            name: name.to_string(),
+            sheet_id,
+            repeat,
+            xml: "A!$B$9&amp;1".to_string(),
+        }
+    }
+
+    // The sheet ids are not the positions, as after a sheet was deleted in Excel.
+    #[test]
+    fn only_the_text_of_the_names_given_changes() {
+        let part = |local: &str, global: &str| {
+            format!(
+                r#"<x:workbook xmlns:x="{MAIN}"><x:sheets><x:sheet name="A" sheetId="7"/><x:sheet name="B" sheetId="2"/></x:sheets><x:definedNames><x:definedName name="N" localSheetId="0">A!$A$1</x:definedName><x:definedName name="N" localSheetId="1" hidden="1" comment="c">{local}</x:definedName><x:definedName name="N">{global}</x:definedName></x:definedNames></x:workbook>"#
+            )
+        };
+        let before = part("B!$A$1&amp;2", "A!$C$1");
+        let replaced = |formulas: &[NameFormula]| {
+            String::from_utf8(with_name_formulas(&before, formulas).unwrap()).unwrap()
+        };
+        assert_eq!(
+            replaced(&[name_formula("N", Some(2), 0)]),
+            part("A!$B$9&amp;1", "A!$C$1")
+        );
+        assert_eq!(
+            replaced(&[name_formula("N", None, 0)]),
+            part("B!$A$1&amp;2", "A!$B$9&amp;1")
+        );
+        // The name of a sheet the part does not list was left out of it.
+        assert_eq!(replaced(&[name_formula("N", Some(9), 0)]), before);
+        assert_eq!(
+            replaced(&[name_formula(FILTER_DATABASE, Some(7), 0)]),
+            before
+        );
+        for missing in [
+            name_formula("M", None, 0),
+            name_formula("N", None, 1),
+            name_formula("M", Some(7), 0),
+        ] {
+            assert!(with_name_formulas(&before, &[missing]).is_err());
+        }
+    }
+
+    #[test]
+    fn the_formula_takes_the_place_of_all_a_name_holds() {
+        let name = |element: &str| {
+            format!(
+                r#"<workbook xmlns="{MAIN}"><sheets><sheet name="A" sheetId="1"/></sheets><definedNames>{element}</definedNames></workbook>"#
+            )
+        };
+        for (before, after) in [
+            (
+                r#"<definedName name="N">A!<![CDATA[$A$1]]>:$B$2</definedName>"#,
+                r#"<definedName name="N">A!$B$9&amp;1</definedName>"#,
+            ),
+            (
+                r#"<definedName name="N" comment="a > b"><![CDATA[A!$A$1</definedName>]]><!-- x --></definedName >"#,
+                r#"<definedName name="N" comment="a > b">A!$B$9&amp;1</definedName >"#,
+            ),
+            (
+                r#"<definedName comment='>"' name="N" />"#,
+                r#"<definedName comment='>"' name="N" >A!$B$9&amp;1</definedName>"#,
+            ),
+            (
+                r#"<definedName name="N"></definedName>"#,
+                r#"<definedName name="N">A!$B$9&amp;1</definedName>"#,
+            ),
+        ] {
+            let written = with_name_formulas(&name(before), &[name_formula("N", None, 0)]);
+            assert_eq!(String::from_utf8(written.unwrap()).unwrap(), name(after));
+        }
+    }
+
+    #[test]
+    fn names_a_save_cannot_point_elsewhere_are_told_apart() {
+        let place = |names: &str| {
+            let part = format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:mc="mc"><sheets><sheet name="A" sheetId="1"/></sheets>{names}</workbook>"#
+            );
+            names_place(&roxmltree::Document::parse(&part).unwrap())
+        };
+        let names = r#"<definedNames><definedName name="N">A!$A$1</definedName></definedNames>"#;
+        assert_eq!(place(""), NamesPlace::Found);
+        assert_eq!(place(names), NamesPlace::Found);
+        assert_eq!(
+            place(&format!("<mc:Choice>{names}</mc:Choice>")),
+            NamesPlace::Uncertain
+        );
+        assert_eq!(
+            place(&format!("{names}<mc:Choice>{names}</mc:Choice>")),
+            NamesPlace::Uncertain
+        );
+    }
+
     #[test]
     fn the_package_gives_its_workbook_part_with_the_filter_names() {
         let dir = tempfile::tempdir().unwrap();
         let workbook = format!(r#"<workbook xmlns="{MAIN}"><sheets/></workbook>"#);
         let mut base = package(dir.path(), &[(WORKBOOK_PART, workbook.as_bytes())]);
-        let written = base.workbook_with_filter_names(&[0], NAME_0).unwrap();
+        let written = base.workbook_with_names(&[], Some((&[0], NAME_0))).unwrap();
         assert!(String::from_utf8(written).unwrap().contains(NAME_0));
     }
 

@@ -42,8 +42,8 @@ impl<'a> Model<'a> {
                     let mut column2 = right.column;
 
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -166,8 +166,8 @@ impl<'a> Model<'a> {
                     let mut column2 = right.column;
 
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -290,8 +290,8 @@ impl<'a> Model<'a> {
                     let mut column2 = right.column;
 
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,
@@ -421,8 +421,8 @@ impl<'a> Model<'a> {
                     let mut column2 = right.column;
 
                     if row1 == 1 && row2 == LAST_ROW {
-                        row2 = match self.workbook.worksheet(left.sheet) {
-                            Ok(s) => s.dimension().max_row,
+                        row2 = match self.last_used_row(left.sheet) {
+                            Ok(row) => row,
                             Err(_) => {
                                 return CalcResult::new_error(
                                     Error::ERROR,

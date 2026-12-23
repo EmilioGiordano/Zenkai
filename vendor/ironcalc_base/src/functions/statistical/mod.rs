@@ -4,6 +4,7 @@ mod chisq;
 mod correl;
 mod count_and_average;
 mod covariance;
+mod criteria_arrays;
 mod devsq;
 mod exponential;
 mod fisher;

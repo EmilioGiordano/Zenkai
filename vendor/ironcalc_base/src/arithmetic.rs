@@ -20,6 +20,9 @@ pub(crate) const MAX_TEXT_ARRAY_BYTES: usize = 256 * 1024 * 1024;
 // An element's node plus about what the allocator adds to its text, so a million short texts
 // count for what they hold and not only for their bytes.
 pub(crate) const BYTES_PER_ELEMENT: usize = std::mem::size_of::<ArrayNode>() + 16;
+// The text a function may walk again for every element of an array, a second or a few of work:
+// nothing of it is held, so it may pass what an array holds. Excel has no such limit either.
+pub(crate) const MAX_TEXT_WALKED: usize = 4 * MAX_TEXT_ARRAY_BYTES;
 
 /// Maps an output index `i` back to the source array index, applying Excel's
 /// size-1 broadcasting rule: a length-1 dimension repeats its only element, an
@@ -31,20 +34,6 @@ pub(crate) fn bcast_idx(len: usize, i: usize) -> Option<usize> {
         Some(i)
     } else {
         None
-    }
-}
-
-/// Unify how we map booleans/strings to f64
-fn to_f64(value: &ArrayNode) -> Result<f64, Error> {
-    match value {
-        ArrayNode::Number(f) => Ok(*f),
-        ArrayNode::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
-        ArrayNode::String(s) => match s.parse::<f64>() {
-            Ok(f) => Ok(f),
-            Err(_) => Err(Error::VALUE),
-        },
-        ArrayNode::Error(err) => Err(err.clone()),
-        ArrayNode::Empty => Ok(0.0),
     }
 }
 
@@ -122,6 +111,17 @@ fn joined<'a>(
 }
 
 impl<'a> Model<'a> {
+    // An element of an array as a number, by the same rules as the value of a cell.
+    pub(crate) fn element_to_number(&self, value: &ArrayNode) -> Result<f64, Error> {
+        match value {
+            ArrayNode::Number(f) => Ok(*f),
+            ArrayNode::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            ArrayNode::String(s) => self.cast_number(s).ok_or(Error::VALUE),
+            ArrayNode::Error(err) => Err(err.clone()),
+            ArrayNode::Empty => Ok(0.0),
+        }
+    }
+
     /// Applies `op` element‐wise for arrays/numbers.
     pub(crate) fn handle_arithmetic(
         &mut self,
@@ -173,7 +173,7 @@ impl<'a> Model<'a> {
                 for row in a2 {
                     let mut data_row = Vec::new();
                     for node in row {
-                        match to_f64(&node) {
+                        match self.element_to_number(&node) {
                             Ok(f2) => match op(f1, f2) {
                                 Ok(x) => data_row.push(ArrayNode::Number(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
@@ -196,7 +196,7 @@ impl<'a> Model<'a> {
                 for row in a1 {
                     let mut data_row = Vec::new();
                     for node in row {
-                        match to_f64(&node) {
+                        match self.element_to_number(&node) {
                             Ok(f1) => match op(f1, f2) {
                                 Ok(x) => data_row.push(ArrayNode::Number(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
@@ -233,17 +233,21 @@ impl<'a> Model<'a> {
                         let val2 = row2.and_then(|r| bcast_idx(m2, j).and_then(|cj| r.get(cj)));
 
                         match (val1, val2) {
-                            (Some(v1), Some(v2)) => match (to_f64(v1), to_f64(v2)) {
-                                (Ok(f1), Ok(f2)) => match op(f1, f2) {
-                                    Ok(x) => data_row.push(ArrayNode::Number(x)),
-                                    Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
-                                    Err(Error::VALUE) => {
-                                        data_row.push(ArrayNode::Error(Error::VALUE))
-                                    }
-                                    Err(e) => data_row.push(ArrayNode::Error(e)),
-                                },
-                                (Err(e), _) | (_, Err(e)) => data_row.push(ArrayNode::Error(e)),
-                            },
+                            (Some(v1), Some(v2)) => {
+                                match (self.element_to_number(v1), self.element_to_number(v2)) {
+                                    (Ok(f1), Ok(f2)) => match op(f1, f2) {
+                                        Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                        Err(Error::DIV) => {
+                                            data_row.push(ArrayNode::Error(Error::DIV))
+                                        }
+                                        Err(Error::VALUE) => {
+                                            data_row.push(ArrayNode::Error(Error::VALUE))
+                                        }
+                                        Err(e) => data_row.push(ArrayNode::Error(e)),
+                                    },
+                                    (Err(e), _) | (_, Err(e)) => data_row.push(ArrayNode::Error(e)),
+                                }
+                            }
                             // Mismatched dimensions => #VALUE!
                             _ => data_row.push(ArrayNode::Error(Error::VALUE)),
                         }

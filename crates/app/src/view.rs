@@ -123,6 +123,7 @@ mod notice_card;
 mod notices;
 #[cfg(test)]
 mod open_notice_paths;
+mod palette_names;
 mod pane_focus;
 #[cfg(test)]
 mod pane_focus_edges;
@@ -282,6 +283,8 @@ mod title_bar;
 #[cfg(test)]
 mod title_bar_paths;
 #[cfg(test)]
+mod undo_limit_paths;
+#[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
 mod whole_line_insert_paths;
@@ -303,6 +306,7 @@ use gpui_kit::component::spinner::Spinner;
 use lifecycle::{Lifecycle, Persistence};
 use notice_card::{STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use notices::{Lifetime, Notices, Severity};
+use palette_names::NameCutter;
 use panels::PanelsState;
 use paste_special_dialog::PasteSpecialDialog;
 use search::SearchOverlay;
@@ -667,6 +671,7 @@ impl Workspace {
         });
         let update_reports = cx.observe_global::<crate::updates::Updates>(Self::show_update_report);
         let settings = cx.observe_global_in::<AgentConfig>(window, Self::on_settings_changed);
+        let kept_theme = cx.observe_global_in::<theme::Kept>(window, Self::point_at_kept_theme);
         let space_look = cx.observe_global::<SpaceAppearance>(|this, cx| {
             this.persist_session(cx);
             cx.notify();
@@ -819,6 +824,7 @@ impl Workspace {
                 appearance,
                 activation,
                 settings,
+                kept_theme,
                 space_look,
                 update_reports,
                 quit,
@@ -1101,12 +1107,24 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_palette(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
+    fn render_palette(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let state = self.palette.as_ref()?;
-        let place = PalettePlace::in_window(title_bar::interface_size(window));
+        let place = OverlayPlace {
+            scrim: Some(Calm::of(cx).scrim()),
+            ..OverlayPlace::floating(t!("palette.placeholder"), window)
+        };
         let workspace = cx.entity().downgrade();
+        let mut names = NameCutter::new(place.width, state.focus_handle(cx), window, cx);
+        let toggles = self.palette_toggles(cx);
+        let groups = palette::groups(&self.recent, toggles, |name, action| {
+            names.cut(name, action, window, cx)
+        });
         Some(command_overlay(
-            palette::groups(&self.recent, self.palette_toggles(cx))
+            groups
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
@@ -1121,14 +1139,7 @@ impl Workspace {
                 })
                 .on_cancel(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx)),
             "Palette",
-            OverlayPlace {
-                label: t!("palette.placeholder"),
-                align: OverlayAlign::Center,
-                top: title_bar::PALETTE_TOP,
-                width: place.width,
-                list_height: place.list_height,
-                scrim: Some(Calm::of(cx).scrim()),
-            },
+            place,
             &self.overlay_focus,
             cx,
             || Box::new(ClosePalette),
@@ -3050,7 +3061,7 @@ impl Workspace {
         let keep = internal.clone();
         let queued = self.edit(window, cx, move |wb| match (internal, external) {
             (Some(clip), _) => match targets {
-                Some(targets) => wb.as_one_undo_step(|wb| {
+                Some(targets) => wb.as_one_undo_step_or_nothing(|wb| {
                     targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
                 }),
                 None => {
@@ -4481,6 +4492,7 @@ impl Workspace {
             .child(toolbar::render(
                 toolbar::BarState {
                     style: &self.active_style,
+                    steps_left: self.steps_left(),
                     filtered: self.filter_view().is_some(),
                     painter,
                     side_panels_px: self
@@ -5488,7 +5500,7 @@ impl Render for Workspace {
             // Last, so they open over the dialogs that leave the title bar in reach.
             .children(self.render_palette(window, cx))
             .children(self.render_theme_picker(window, cx))
-            .children(self.render_search(cx))
+            .children(self.render_search(window, cx))
     }
 }
 
@@ -5509,12 +5521,13 @@ struct OverlayPlace {
 }
 
 impl OverlayPlace {
-    fn floating(label: &'static str) -> OverlayPlace {
+    fn floating(label: &'static str, window: &Window) -> OverlayPlace {
+        let place = PalettePlace::in_window(title_bar::interface_size(window));
         OverlayPlace {
             label,
             top: title_bar::PALETTE_TOP,
-            width: title_bar::PALETTE_WIDTH,
-            list_height: title_bar::PALETTE_LIST_HEIGHT,
+            width: place.width,
+            list_height: place.list_height,
             align: OverlayAlign::Center,
             scrim: None,
         }
@@ -5529,7 +5542,7 @@ fn command_overlay(
     focus: &FocusHandle,
     cx: &App,
     close: fn() -> Box<dyn Action>,
-) -> impl IntoElement + use<> {
+) -> Div {
     div()
         .key_context(context)
         .track_focus(focus)

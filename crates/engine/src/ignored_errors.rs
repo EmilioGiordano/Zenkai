@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use zenkai_types::{CellPos, ColIdx, LineOp, Range, RowIdx, SheetId};
 
+use crate::carried_moves::drop_before;
 use crate::error::EngineError;
+use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
 use crate::range_set::{MoveLeft, RangeSet, cut_out, reversed, shifted};
 
@@ -35,6 +37,12 @@ impl SheetIgnores {
             true => &mut self.file,
             false => &mut self.session,
         }
+    }
+
+    fn weigh(&self, weight: &mut Weight) {
+        self.file.weigh(weight);
+        weight.string(&self.carried);
+        self.session.weigh(weight);
     }
 
     fn is_empty(&self) -> bool {
@@ -102,6 +110,23 @@ struct Change {
     id: u32,
     from: usize,
     done: Done,
+}
+
+impl Change {
+    fn weigh(&self, weight: &mut Weight) {
+        match &self.done {
+            Done::Forgot { file, session } => {
+                file.weigh(weight);
+                session.weigh(weight);
+            }
+            Done::Moved { op: _, left } => {
+                left.file.weigh(weight);
+                weight.string(&left.carried);
+                left.session.weigh(weight);
+            }
+            Done::Deleted(held) => held.weigh(weight),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -237,6 +262,21 @@ impl IgnoredNumbers {
         Some(op)
     }
 
+    pub fn can_undo(&self, model_depth: usize) -> bool {
+        self.undo
+            .last()
+            .is_some_and(|op| op.model_depth >= model_depth)
+    }
+
+    // A depth that moved without an undo or redo means the redo side is stale, as in `sync`.
+    pub fn can_redo(&self, model_depth: usize) -> bool {
+        self.model_depth == model_depth
+            && self
+                .redo
+                .last()
+                .is_some_and(|op| op.model_depth <= model_depth)
+    }
+
     // Whether the sheet holds an ignore that writing a cell could forget.
     pub fn holds_any(&self, id: u32) -> bool {
         self.sheets
@@ -253,29 +293,6 @@ impl IgnoredNumbers {
         let (file, session) = (sheet.file.take(cells), sheet.session.take(cells));
         let changed = !file.is_empty();
         self.push_forgotten(id, model_depth, file, session);
-        changed
-    }
-
-    pub fn changes(&self) -> usize {
-        self.done.len()
-    }
-
-    // Gives back the ignores of `cells` forgotten since there were `since` changes.
-    pub fn give_back(&mut self, id: u32, cells: &RangeSet, since: usize) -> bool {
-        let Some(sheet) = self.sheets.get_mut(&id) else {
-            return false;
-        };
-        let mut changed = false;
-        for change in self.done.iter_mut().skip(since) {
-            if change.id == id
-                && let Done::Forgot { file, session } = &mut change.done
-            {
-                let back = file.take(cells);
-                changed |= !back.is_empty();
-                sheet.file = sheet.file.joined(&back);
-                sheet.session = sheet.session.joined(&session.take(cells));
-            }
-        }
         changed
     }
 
@@ -354,6 +371,30 @@ impl IgnoredNumbers {
         }
         rewritten.dedup();
         rewritten
+    }
+
+    // What the step after the depth `from` left here, for its undo or for its redo.
+    pub(crate) fn weigh_step(&self, step: HistoryStep, from: usize, weight: &mut Weight) {
+        let changes = match step {
+            HistoryStep::Undo => &self.done,
+            HistoryStep::Redo => &self.undone,
+        };
+        let own = changes
+            .iter()
+            .rev()
+            .take_while(|change| change.from == from);
+        own.for_each(|change| change.weigh(weight));
+    }
+
+    // Whether an ignore or a change belongs to a step below `bottom`, which the model dropped.
+    pub fn holds_steps_before(&self, bottom: usize) -> bool {
+        self.undo.first().is_some_and(|op| op.model_depth < bottom)
+            || self.done.first().is_some_and(|change| change.from < bottom)
+    }
+
+    pub fn drop_before(&mut self, bottom: usize) {
+        drop_before(&mut self.undo, bottom, |op| op.model_depth);
+        drop_before(&mut self.done, bottom, |change| change.from);
     }
 
     fn next_change(&mut self, step: HistoryStep, model_depth: usize) -> Option<Change> {

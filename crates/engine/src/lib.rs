@@ -7,6 +7,7 @@ mod column_units;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
+mod data_validations;
 mod date_names;
 mod date_system;
 mod day_first_date;
@@ -16,6 +17,7 @@ mod error;
 mod extended_rules;
 mod file;
 mod fill;
+mod filter_criteria;
 mod filtered_clear;
 pub mod find;
 mod fingerprint;
@@ -25,6 +27,7 @@ mod held;
 mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
+mod kept_beside;
 mod model;
 mod note_drawing;
 mod number_text;
@@ -38,6 +41,7 @@ mod paste_operation_tests;
 mod paste_special;
 #[cfg(test)]
 mod paste_special_tests;
+mod per_string;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;
@@ -84,7 +88,9 @@ mod text_to_columns;
 mod text_write;
 mod theme_slots;
 mod trace;
+mod typed_digits;
 mod typed_entry;
+mod undo_limit;
 #[cfg(test)]
 mod used_end_property;
 mod watch;
