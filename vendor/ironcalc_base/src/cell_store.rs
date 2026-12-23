@@ -474,6 +474,28 @@ impl CellStore {
         })
     }
 
+    /// The cells between two corners as (row, column, cell), by row and column. It reads no row
+    /// outside them but those of the block the first one is in.
+    pub(crate) fn iter_between(
+        &self,
+        first: (i32, i32),
+        last: (i32, i32),
+    ) -> impl Iterator<Item = (i32, i32, &Cell)> + '_ {
+        self.blocks[self.block_of(first.0).unwrap_or(0)..]
+            .iter()
+            .flat_map(|block| block.numbers.iter().copied().zip(&block.rows))
+            .skip_while(move |(row, _)| *row < first.0)
+            .take_while(move |(row, _)| *row <= last.0)
+            .flat_map(move |(row, cells)| {
+                let start = cells.columns.partition_point(|column| *column < first.1);
+                cells.columns[start..]
+                    .iter()
+                    .zip(&cells.cells[start..])
+                    .take_while(move |(column, _)| **column <= last.1)
+                    .map(move |(column, cell)| (row, *column, cell))
+            })
+    }
+
     /// Mutable reference to every cell as (row, column, cell), by row and column.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (i32, i32, &mut Cell)> + '_ {
         self.blocks.iter_mut().flat_map(|block| {
@@ -543,6 +565,32 @@ mod tests {
         assert_eq!(store.remove(2, 4), None);
         assert_eq!(store.remove(2, 3), Some(cell(5)));
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn iterating_between_two_corners_gives_the_cells_of_a_whole_pass_in_them() {
+        let mut store = CellStore::new();
+        for row in (3..90).filter(|row| row % 7 != 0) {
+            store.insert_row(row, (1..=6).map(|column| (column * 2, cell(row + column))));
+        }
+        for (first, last) in [
+            ((1, 1), (100, 20)),
+            ((3, 2), (3, 2)),
+            ((14, 3), (41, 9)),
+            ((40, 1), (56, 1)),
+            ((60, 12), (200, 12)),
+            ((95, 1), (99, 9)),
+        ] {
+            let expected: Vec<_> = store
+                .iter()
+                .filter(|(row, column, _)| {
+                    (first.0..=last.0).contains(row) && (first.1..=last.1).contains(column)
+                })
+                .collect();
+            let between: Vec<_> = store.iter_between(first, last).collect();
+            assert_eq!(between, expected, "{first:?} to {last:?}");
+        }
+        assert_eq!(CellStore::new().iter_between((1, 1), (9, 9)).count(), 0);
     }
 
     #[test]
