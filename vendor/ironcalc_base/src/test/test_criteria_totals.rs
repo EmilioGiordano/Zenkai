@@ -93,6 +93,21 @@ fn a_criterion_from_a_cell_keys_a_new_total() {
     edit(&mut model, 21, 1, "north");
 }
 
+// A total takes out and adds the cells a full read would count, whatever small number an
+// edit writes.
+#[test]
+fn totals_of_small_numbers_follow_edits() {
+    let mut model = model();
+    edit(&mut model, 6, 5, "=COUNTIF($B$1:$B$3000,0)");
+    edit(&mut model, 3, 5, "=SUMIF($B$1:$B$3000,0.3,$C$1:$C$3000)");
+    edit(&mut model, 5, 5, "=COUNTIF($B$1:$B$3000,\"<>0\")");
+    edit(&mut model, 6, 5, "=COUNTIF($B$1:$B$3000,\"<=0.3\")");
+    edit(&mut model, 7, 5, "=COUNTIF($B$1:$B$3000,\">0\")");
+    for value in ["0", "1E-20", "=0.1+0.2", "0.3", "-1E-20", "0", "1E-300"] {
+        edit(&mut model, 40, 2, value);
+    }
+}
+
 // The SUMIF is not evaluated while D2 is FALSE, so its kept total misses the edit of C30.
 #[test]
 fn a_total_its_formula_stopped_reading_is_dropped() {
@@ -163,19 +178,62 @@ fn whole_column_ranges_follow_the_used_area() {
 }
 
 #[test]
-fn ranges_of_different_shapes_are_read_every_time() {
+fn a_total_over_ranges_of_different_shapes_is_kept_too() {
     let mut model = model();
     model
-        .set_user_input(0, 8, 5, "=SUMIF($A$1:$A$3000,\"north\",$C$1:$C$10)")
+        .set_user_input(0, 8, 5, "=SUMIF($A$1:$A$3000,\"<>north\",$C$1:$C$10)")
         .unwrap();
     let before = model.get_model().criteria_deltas();
     model.set_user_input(0, 2000, 3, "5").unwrap();
-    // The three totals over C1:C3000; the one over C1:C10 is read again.
-    assert_eq!(model.get_model().criteria_deltas(), before + 3);
+    // The three totals over C1:C3000, and this one, which adds from there too.
+    assert_eq!(model.get_model().criteria_deltas(), before + 4);
     let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
     fresh.evaluate();
     assert_eq!(
         model.get_model().get_cell_value_by_index(0, 8, 5),
         fresh.get_model().get_cell_value_by_index(0, 8, 5)
     );
+}
+
+// A column of totals whose criteria come from a name, a cell, or a reference found when they are
+// evaluated: an edit of the data updates each instead of reading the rows again.
+#[test]
+fn a_column_of_criteria_from_names_and_references_keeps_its_totals() {
+    const FORMULAS: i32 = 60;
+    let mut model = model();
+    model
+        .new_defined_name("Start", None, "Sheet1!$D$3")
+        .unwrap();
+    model.pause_evaluation();
+    model.set_user_input(0, 3, 4, "20").unwrap();
+    for row in 1..=FORMULAS {
+        let criterion = match row % 5 {
+            0 => "\">=\"&Start".to_string(),
+            1 => format!("\">=\"&INDEX($G$1:$G$60,ROWS($G$1:G{row}))"),
+            2 => "\">=\"&INDIRECT(\"G\"&ROW())".to_string(),
+            3 => format!("\">=\"&OFFSET($G$1,{row}-1,0,1,$D$4)"),
+            _ => format!("\">=\"&G{row}"),
+        };
+        model.set_user_input(0, row, 7, &row.to_string()).unwrap();
+        model
+            .set_user_input(0, row, 8, &format!("=COUNTIFS($B$1:$B$3000,{criterion})"))
+            .unwrap();
+    }
+    model.set_user_input(0, 4, 4, "1").unwrap();
+    model.resume_evaluation();
+    model.evaluate();
+    let before = model.get_model().criteria_deltas();
+    edit(&mut model, 10, 2, "61.37");
+    // The formulas over the name share one total.
+    let totals = FORMULAS as u64 / 5 * 4 + 1;
+    assert!(model.get_model().criteria_deltas() >= before + totals);
+    let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+    fresh.evaluate();
+    for row in 1..=FORMULAS {
+        assert_eq!(
+            model.get_formatted_cell_value(0, row, 8),
+            fresh.get_formatted_cell_value(0, row, 8),
+            "row {row}"
+        );
+    }
 }

@@ -306,6 +306,17 @@ fn a_cut_of_table_cells_writes_the_moved_range() {
     assert_eq!(model._get_formula("E1"), "=SUM($V$2:$V$4)");
 }
 
+// The table keeps its cells, so its name still reads what a cut wrote on them.
+#[test]
+fn a_cut_onto_the_table_leaves_structured_references_alone() {
+    let mut model = sales_model();
+    model
+        .move_formulas_reading_cut(&area(30, 2, 1, 3), &area(2, 2, 1, 3))
+        .unwrap();
+    assert_eq!(model._get_formula("D1"), "=SUM(Sales[Qty])");
+    assert_eq!(model._get_formula("E1"), "=SUM(#REF!)");
+}
+
 #[test]
 fn a_moved_formula_keeps_its_structured_reference() {
     let mut model = sales_model();
@@ -482,4 +493,23 @@ fn a_header_or_totals_reference_to_a_table_without_those_rows_is_a_ref_error() {
             Some(formula)
         );
     }
+}
+
+#[test]
+fn criteria_functions_take_one_cell_of_a_table() {
+    let mut model = sales_model();
+    for (row, formula) in [
+        (
+            3,
+            "=SUMIF(Sales[[#This Row],[Item]],\"b\",Sales[[#This Row],[Qty]])",
+        ),
+        (4, "=COUNTIF(Sales[[#Totals],[Qty]],36)"),
+    ] {
+        model
+            .set_user_input(0, row, 13, formula.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+    let shown = |row| model.get_formatted_cell_value(0, row, 13).unwrap();
+    assert_eq!([shown(3), shown(4)], ["12", "1"]);
 }

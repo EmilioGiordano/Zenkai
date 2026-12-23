@@ -27,6 +27,11 @@ impl DateSystem {
         }
     }
 
+    // Excel has no time either past 31 December 9999.
+    pub(crate) fn is_past_last_day(self, day: i64) -> bool {
+        self.to_1900(day) > i64::from(MAXIMUM_DATE_SERIAL_NUMBER)
+    }
+
     // The serials of 1 January of the system's first year to 31 December 9999.
     pub(crate) fn serial_range(self) -> std::ops::RangeInclusive<f64> {
         match self {
@@ -151,6 +156,30 @@ pub(crate) fn excel_serial_to_ymd(serial: i64) -> Option<(i32, u32, u32)> {
         from_excel_date(serial).ok()?
     };
     Some((date.year(), date.month(), date.day()))
+}
+
+/// Splits a serial into its day and the units of time since that day's midnight, both negative
+/// for a negative serial. Excel rounds to the nearest unit first, so a time that rounds to
+/// midnight belongs to the next day.
+pub fn split_serial(value: f64, units_per_second: i64) -> (i64, i64) {
+    let units_per_day = 86_400 * units_per_second;
+    let day = value.trunc() as i64;
+    let units = (value.fract() * units_per_day as f64).round() as i64;
+    if units.abs() < units_per_day {
+        (day, units)
+    } else {
+        (day.saturating_add(units.signum()), 0)
+    }
+}
+
+// The day a serial falls on once rounded to the second. A negative serial has no date, however
+// close to zero it is.
+pub(crate) fn serial_day(value: f64) -> i64 {
+    if value < 0.0 {
+        value.floor() as i64
+    } else {
+        split_serial(value, 1).0
+    }
 }
 
 // Excel names the weekday by the serial alone, so it calls 1900-01-01 (serial 1) a Sunday:

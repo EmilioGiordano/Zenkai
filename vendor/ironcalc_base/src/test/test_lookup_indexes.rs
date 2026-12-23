@@ -409,7 +409,7 @@ fn every_exact_lookup_folds_case_the_same_way() {
 }
 
 #[test]
-fn every_exact_lookup_rounds_numbers_to_15_digits() {
+fn every_exact_lookup_compares_the_exact_number() {
     for function in [
         "VLOOKUP({},A1:B7,2,FALSE)",
         "MATCH({},A1:A7,0)",
@@ -417,7 +417,8 @@ fn every_exact_lookup_rounds_numbers_to_15_digits() {
         "XLOOKUP({},A1:A7,B1:B7)",
     ] {
         for (value, found) in [
-            ("1234567890.12345+0.000001", "6"),
+            ("1234567890.12345", "6"),
+            ("1234567890.12345+0.000001", "#N/A"),
             ("1E-17", "#N/A"),
             ("\"0\"", "#N/A"),
         ] {

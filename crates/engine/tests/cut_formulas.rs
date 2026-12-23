@@ -1,5 +1,6 @@
-// Spec: a cut changes only the references that follow the cells it moves. Every other part of
-// every formula stays as it was, and undo, redo, saving and opening keep it (#704).
+// Spec: a cut changes only the references that follow the cells it moves (#704) and those that
+// read cells it overwrites (#713). Every other part of every formula stays as it was, and undo,
+// redo, saving and opening keep it.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
@@ -34,7 +35,7 @@ fn name((row, col): Place, absolute: bool) -> String {
     format!("{sign}{letter}{sign}{}", row + 1)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Cut {
     first: Place,
     last: Place,
@@ -59,21 +60,103 @@ impl Cut {
             col + self.first.1 - self.target.1,
         ))
     }
+
+    // The range that reads what `range` did, none when only overwritten cells are left.
+    fn after(&self, range: (Place, Place)) -> Option<(Place, Place)> {
+        if *self == self.back_in_place() {
+            return Some(range);
+        }
+        let cells = places(range);
+        let (held, stay): (Vec<Place>, Vec<Place>) =
+            cells.iter().partition(|cell| self.holds(**cell));
+        let landed = held.iter().map(|cell| self.landed(*cell));
+        if stay.is_empty() {
+            return around(landed);
+        }
+        if held.is_empty() {
+            let left = stay.iter().copied().filter(|cell| !self.overwrites(*cell));
+            let runs_past_an_edge = edges(range).any(|(edge, outward)| {
+                places(edge).iter().all(|&(row, col)| {
+                    self.overwrites((row, col))
+                        && self.overwrites((row + outward.0, col + outward.1))
+                })
+            });
+            let left = around(left)?;
+            return Some(if runs_past_an_edge { left } else { range });
+        }
+        let shift = (self.target.0 - self.first.0, self.target.1 - self.first.1);
+        for (edge, outward) in edges(range) {
+            let sideways = if outward.0 == 0 { shift.0 } else { shift.1 };
+            if sideways != 0 || !places(edge).iter().all(|cell| self.holds(*cell)) {
+                continue;
+            }
+            let is_past_this_edge = |(row, col): Place| {
+                let ((top, left), (bottom, right)) = range;
+                match outward {
+                    (-1, _) => row < top,
+                    (1, _) => row > bottom,
+                    (_, -1) => col < left,
+                    _ => col > right,
+                }
+            };
+            let lands_on_it = cells.iter().any(|cell| self.overwrites(*cell));
+            if lands_on_it || landed.clone().any(is_past_this_edge) {
+                return around(landed.chain(stay.iter().copied()));
+            }
+        }
+        Some(range)
+    }
+
+    fn back_in_place(&self) -> Cut {
+        Cut {
+            target: self.first,
+            ..*self
+        }
+    }
+}
+
+fn places((first, last): (Place, Place)) -> Vec<Place> {
+    (first.0..=last.0)
+        .flat_map(|row| (first.1..=last.1).map(move |col| (row, col)))
+        .collect()
+}
+
+fn around(cells: impl Iterator<Item = Place>) -> Option<(Place, Place)> {
+    cells.fold(None, |around, (row, col)| {
+        let (first, last) = around.unwrap_or(((row, col), (row, col)));
+        Some((
+            (first.0.min(row), first.1.min(col)),
+            (last.0.max(row), last.1.max(col)),
+        ))
+    })
+}
+
+// The four edges of a range, each with the step that leaves the range through it.
+fn edges((first, last): (Place, Place)) -> impl Iterator<Item = ((Place, Place), Place)> {
+    [
+        ((first, (first.0, last.1)), (-1, 0)),
+        (((last.0, first.1), last), (1, 0)),
+        ((first, (last.0, first.1)), (0, -1)),
+        (((first.0, last.1), last), (0, 1)),
+    ]
+    .into_iter()
 }
 
 #[derive(Clone, Debug)]
 enum Content {
     Number(i32),
-    Reads(usize, Place, bool),
-    Sums(usize, Place, Place),
+    Reads(usize, Option<Place>, bool),
+    Sums(usize, Option<(Place, Place)>),
 }
+
+const LOST: &str = "#REF!";
 
 impl Content {
     fn text(&self) -> String {
         match *self {
             Content::Number(number) => number.to_string(),
             Content::Reads(shape, cell, absolute) => {
-                let cell = name(cell, absolute);
+                let cell = cell.map_or(LOST.to_string(), |cell| name(cell, absolute));
                 match shape {
                     0 => format!("={cell}*2*50%"),
                     1 => format!("=2*-{cell}"),
@@ -82,8 +165,10 @@ impl Content {
                     _ => format!("=LET(a,{cell},(a+1)*2)"),
                 }
             }
-            Content::Sums(shape, first, last) => {
-                let range = format!("{}:{}", name(first, false), name(last, false));
+            Content::Sums(shape, range) => {
+                let range = range.map_or(LOST.to_string(), |(first, last)| {
+                    format!("{}:{}", name(first, false), name(last, false))
+                });
                 match shape {
                     0 => format!("=SUM({range},{{1,2}})"),
                     1 => format!("=SUM({{1,2;-3,4.5}},{range})"),
@@ -95,13 +180,14 @@ impl Content {
 
     fn after(&self, cut: &Cut) -> Content {
         match *self {
-            Content::Reads(shape, cell, absolute) if cut.holds(cell) => {
-                Content::Reads(shape, cut.landed(cell), absolute)
+            Content::Number(_) => self.clone(),
+            Content::Reads(shape, cell, absolute) => {
+                let cell = cell.and_then(|cell| cut.after((cell, cell)));
+                Content::Reads(shape, cell.map(|(first, _)| first), absolute)
             }
-            Content::Sums(shape, first, last) if cut.holds(first) && cut.holds(last) => {
-                Content::Sums(shape, cut.landed(first), cut.landed(last))
+            Content::Sums(shape, range) => {
+                Content::Sums(shape, range.and_then(|range| cut.after(range)))
             }
-            _ => self.clone(),
         }
     }
 }
@@ -135,11 +221,14 @@ fn corners(a: Place, b: Place) -> (Place, Place) {
 fn content() -> impl Strategy<Value = Content> {
     prop_oneof![
         (-9i32..9).prop_map(Content::Number),
-        (0usize..5, place(SIDE), any::<bool>())
-            .prop_map(|(shape, cell, absolute)| Content::Reads(shape, cell, absolute)),
+        (0usize..5, place(SIDE), any::<bool>()).prop_map(|(shape, cell, absolute)| Content::Reads(
+            shape,
+            Some(cell),
+            absolute
+        )),
         (0usize..3, place(SIDE), place(SIDE)).prop_map(|(shape, a, b)| {
             let (first, (row, col)) = corners(a, b);
-            Content::Sums(shape, first, (row, col + 1))
+            Content::Sums(shape, Some((first, (row, col + 1))))
         }),
     ]
 }
@@ -147,8 +236,8 @@ fn content() -> impl Strategy<Value = Content> {
 fn reads_above(row: i64, content: &Content) -> bool {
     match content {
         Content::Number(_) => true,
-        Content::Reads(_, cell, _) => cell.0 < row,
-        Content::Sums(_, _, last) => last.0 < row,
+        Content::Reads(_, cell, _) => cell.is_some_and(|cell| cell.0 < row),
+        Content::Sums(_, range) => range.is_some_and(|(_, last)| last.0 < row),
     }
 }
 
@@ -220,7 +309,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
-    fn a_cut_changes_only_the_references_it_moves(cells in cells(), cut in cut()) {
+    fn a_cut_changes_only_the_references_it_moves_or_overwrites(cells in cells(), cut in cut()) {
         let mut book = book_with(&cells);
         let before = written(&cells);
         prop_assert_eq!(&inputs(&book), &before);

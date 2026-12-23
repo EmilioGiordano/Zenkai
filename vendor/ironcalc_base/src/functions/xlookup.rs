@@ -2,7 +2,11 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
 use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
-    calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
+    calc_result::CalcResult,
+    expressions::parser::{ArrayNode, Node},
+    expressions::token::Error,
+    model::Model,
+    reference_operand::ReadArgument,
 };
 
 use super::{
@@ -10,10 +14,11 @@ use super::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
-    util::{compare_values, exact_matcher, wildcard_matcher},
+    lookup_and_reference::LookupTable,
+    util::{compare_lookup_values, exact_matcher, wildcard_matcher},
 };
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 enum SearchMode {
     StartAtFirstItem = 1,
     StartAtLastItem = -1,
@@ -21,7 +26,7 @@ enum SearchMode {
     BinarySearchAscending = 2,
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 enum MatchMode {
     ExactMatchSmaller = -1,
     ExactMatch = 0,
@@ -67,7 +72,7 @@ fn linear_search(
                 };
 
                 let value = &array[index];
-                let c = compare_values(value, lookup_value);
+                let c = compare_lookup_values(value, lookup_value);
                 if c == 0 {
                     return Some(index);
                 } else if c == m_mode {
@@ -77,7 +82,7 @@ fn linear_search(
                             found_index = index;
                         }
                         Some(ref p) => {
-                            if compare_values(p, value) == m_mode {
+                            if compare_lookup_values(p, value) == m_mode {
                                 approx = Some(value.clone());
                                 found_index = index;
                             }
@@ -114,43 +119,161 @@ fn linear_search(
     None
 }
 
+// The row or column XLOOKUP searches.
+struct Searched {
+    table: LookupTable,
+    is_row_vector: bool,
+    // Its values, from the first search that reads them.
+    values: Option<Vec<CalcResult>>,
+}
+
 impl<'a> Model<'a> {
     // XLOOKUP returns a reference, as INDEX does: the row (or column) of return_array at the
-    // match, which spills when it holds more than one cell.
+    // match, which spills when it holds more than one cell. An array gives its elements.
     fn xlookup_result(
         &mut self,
-        result_left: CellReferenceIndex,
-        result_right: CellReferenceIndex,
+        returned: &LookupTable,
         is_row_vector: bool,
         offset: i32,
+        cell: CellReferenceIndex,
     ) -> CalcResult {
-        let (left, right) = if is_row_vector {
-            let row = result_left.row + offset;
-            (
-                CellReferenceIndex { row, ..result_left },
-                CellReferenceIndex {
-                    row,
-                    ..result_right
-                },
-            )
+        let (row, column) = if is_row_vector {
+            (offset, 0)
         } else {
-            let column = result_left.column + offset;
-            (
-                CellReferenceIndex {
-                    column,
-                    ..result_left
-                },
-                CellReferenceIndex {
-                    column,
-                    ..result_right
-                },
-            )
+            (0, offset)
         };
-        if left == right {
-            self.evaluate_cell(left)
-        } else {
-            CalcResult::Range { left, right }
+        match returned {
+            LookupTable::Range { left, right } => {
+                let first = CellReferenceIndex {
+                    sheet: left.sheet,
+                    row: left.row + row,
+                    column: left.column + column,
+                };
+                let last = if is_row_vector {
+                    CellReferenceIndex {
+                        row: first.row,
+                        ..*right
+                    }
+                } else {
+                    CellReferenceIndex {
+                        column: first.column,
+                        ..*right
+                    }
+                };
+                CalcResult::Range {
+                    left: first,
+                    right: last,
+                }
+            }
+            LookupTable::Array(array) => {
+                let elements: Vec<Vec<ArrayNode>> = if is_row_vector {
+                    vec![array[row as usize].clone()]
+                } else {
+                    array
+                        .iter()
+                        .map(|line| vec![line[column as usize].clone()])
+                        .collect()
+                };
+                if elements.len() == 1 && elements[0].len() == 1 {
+                    returned.get(self, row, column, cell)
+                } else {
+                    CalcResult::Array(elements)
+                }
+            }
         }
+    }
+
+    // The position of `lookup_value` in the row or column searched.
+    fn xlookup_position(
+        &mut self,
+        lookup_value: &CalcResult,
+        modes: (MatchMode, SearchMode),
+        searched: &mut Searched,
+        cell: CellReferenceIndex,
+    ) -> Result<Option<i32>, CalcResult> {
+        let (match_mode, search_mode) = modes;
+        let from = match search_mode {
+            SearchMode::StartAtFirstItem => Some(SearchFrom::First),
+            SearchMode::StartAtLastItem => Some(SearchFrom::Last),
+            _ => None,
+        };
+        if let (Some(from), MatchMode::ExactMatch, LookupTable::Range { left, .. }) =
+            (from, match_mode, &searched.table)
+        {
+            let vector = if searched.is_row_vector {
+                Vector::down(*left, searched.table.rows())
+            } else {
+                Vector::across(*left, searched.table.columns())
+            };
+            if let Some(found) =
+                self.indexed_position(vector, Wildcards::Literal, lookup_value, from)
+            {
+                return Ok(found.map(|index| index as i32));
+            }
+        }
+        let table = &searched.table;
+        let is_row_vector = searched.is_row_vector;
+        let values = searched.values.get_or_insert_with(|| {
+            if is_row_vector {
+                table.first_column(self, cell)
+            } else {
+                table.first_row(self, cell)
+            }
+        });
+        let array = values.as_slice();
+        let found = match (search_mode, match_mode) {
+            (SearchMode::StartAtFirstItem | SearchMode::StartAtLastItem, _) => {
+                let found = linear_search(lookup_value, array, search_mode, match_mode);
+                return Ok(found.map(|index| index as i32));
+            }
+            (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
+                binary_search_or_greater(lookup_value, array)
+            }
+            (SearchMode::BinarySearchDescending, MatchMode::ExactMatchLarger) => {
+                binary_search_descending_or_greater(lookup_value, array)
+            }
+            (SearchMode::BinarySearchAscending, _) => binary_search_or_smaller(lookup_value, array),
+            (SearchMode::BinarySearchDescending, _) => {
+                binary_search_descending_or_smaller(lookup_value, array)
+            }
+        };
+        match (found, match_mode) {
+            (Some(_), MatchMode::WildcardMatch) => Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Cannot use wildcard in binary search".to_string(),
+            )),
+            (Some(index), MatchMode::ExactMatch) => {
+                let is_equal = exact_matcher(lookup_value)(&array[index as usize]);
+                Ok(is_equal.then_some(index))
+            }
+            (found, _) => Ok(found),
+        }
+    }
+
+    fn xlookup_modes(
+        &mut self,
+        match_mode: &CalcResult,
+        search_mode: &CalcResult,
+        cell: CellReferenceIndex,
+    ) -> Result<(MatchMode, SearchMode), CalcResult> {
+        let unexpected =
+            |error: Error| CalcResult::new_error(error, cell, "Unexpected number".to_string());
+        let match_mode = match self.cast_to_number(match_mode.clone(), cell)?.floor() as i32 {
+            -1 => MatchMode::ExactMatchSmaller,
+            1 => MatchMode::ExactMatchLarger,
+            0 => MatchMode::ExactMatch,
+            2 => MatchMode::WildcardMatch,
+            _ => return Err(unexpected(Error::VALUE)),
+        };
+        let search_mode = match self.cast_to_number(search_mode.clone(), cell)?.floor() as i32 {
+            1 => SearchMode::StartAtFirstItem,
+            -1 => SearchMode::StartAtLastItem,
+            -2 => SearchMode::BinarySearchDescending,
+            2 => SearchMode::BinarySearchAscending,
+            _ => return Err(unexpected(Error::ERROR)),
+        };
+        Ok((match_mode, search_mode))
     }
 
     /// The XLOOKUP function searches a range or an array, and then returns the item corresponding
@@ -181,271 +304,164 @@ impl<'a> Model<'a> {
     ///   * -2 - Perform a binary search that relies on lookup_array being sorted
     ///     in descending order. If not sorted, invalid results will be returned.
     pub(crate) fn fn_xlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        match self.xlookup_reading(args, cell, Self::evaluate_node_in_context) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            result => result,
+        }
+    }
+
+    // What it finds in a range is given as a reference, one cell too.
+    pub(crate) fn xlookup_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if args.len() < 3 || args.len() > 6 {
             return CalcResult::new_args_number_error(cell);
         }
-        let lookup_value = self.evaluate_node_in_context(&args[0], cell);
+        let lookup_value = self.evaluate_lookup_value(&args[0], cell);
         if lookup_value.is_error() {
             return lookup_value;
         }
         // Get optional arguments
-        let if_not_found = if args.len() >= 4 {
-            let v = self.evaluate_node_in_context(&args[3], cell);
-            match v {
-                CalcResult::EmptyArg => CalcResult::Error {
-                    error: Error::NA,
-                    origin: cell,
-                    message: "Not found".to_string(),
-                },
-                _ => v,
-            }
-        } else {
-            // default
-            CalcResult::Error {
-                error: Error::NA,
-                origin: cell,
-                message: "Not found".to_string(),
-            }
-        };
-        let match_mode = if args.len() >= 5 {
-            match self.get_number(&args[4], cell) {
-                Ok(c) => match c.floor() as i32 {
-                    -1 => MatchMode::ExactMatchSmaller,
-                    1 => MatchMode::ExactMatchLarger,
-                    0 => MatchMode::ExactMatch,
-                    2 => MatchMode::WildcardMatch,
-                    _ => {
-                        return CalcResult::Error {
-                            error: Error::VALUE,
-                            origin: cell,
-                            message: "Unexpected number".to_string(),
-                        };
-                    }
-                },
-                Err(s) => return s,
-            }
-        } else {
-            // default
-            MatchMode::ExactMatch
-        };
-        let search_mode = if args.len() == 6 {
-            match self.get_number(&args[5], cell) {
-                Ok(c) => match c.floor() as i32 {
-                    1 => SearchMode::StartAtFirstItem,
-                    -1 => SearchMode::StartAtLastItem,
-                    -2 => SearchMode::BinarySearchDescending,
-                    2 => SearchMode::BinarySearchAscending,
-                    _ => {
-                        return CalcResult::Error {
-                            error: Error::ERROR,
-                            origin: cell,
-                            message: "Unexpected number".to_string(),
-                        };
-                    }
-                },
-                Err(s) => return s,
-            }
-        } else {
-            // default
-            SearchMode::StartAtFirstItem
-        };
-        // lookup_array
-        match self.evaluate_node_in_context(&args[1], cell) {
-            CalcResult::Range { left, right } => {
-                if left.row != right.row && left.column != right.column {
-                    // second argument must be a vector
-                    return CalcResult::Error {
-                        error: Error::ERROR,
-                        origin: cell,
-                        message: "Second argument must be a vector".to_string(),
-                    };
-                }
-                // return array
-                match self.evaluate_node_in_context(&args[2], cell) {
-                    CalcResult::Range {
-                        left: result_left,
-                        right: result_right,
-                    } => {
-                        // A one-cell lookup_array is read down when return_array is one row
-                        // tall, so a table with one row gives that row.
-                        let is_row_vector = if left.row == right.row && left.column == right.column
-                        {
-                            result_left.row == result_right.row
-                        } else {
-                            left.row != right.row
-                        };
-                        let same_length = if is_row_vector {
-                            result_right.row - result_left.row == right.row - left.row
-                        } else {
-                            result_right.column - result_left.column == right.column - left.column
-                        };
-                        if !same_length {
-                            return CalcResult::Error {
-                                error: Error::VALUE,
-                                origin: cell,
-                                message: "Arrays must be of the same size".to_string(),
-                            };
-                        }
-                        let mut row2 = right.row;
-                        let row1 = left.row;
-                        let mut column2 = right.column;
-                        let column1 = left.column;
-
-                        if row1 == 1 && row2 == LAST_ROW {
-                            row2 = match self.workbook.worksheet(left.sheet) {
-                                Ok(s) => s.dimension().max_row,
-                                Err(_) => {
-                                    return CalcResult::new_error(
-                                        Error::ERROR,
-                                        cell,
-                                        format!("Invalid worksheet index: '{}'", left.sheet),
-                                    );
-                                }
-                            };
-                        }
-                        if column1 == 1 && column2 == LAST_COLUMN {
-                            column2 = match self.workbook.worksheet(left.sheet) {
-                                Ok(s) => s.dimension().max_column,
-                                Err(_) => {
-                                    return CalcResult::new_error(
-                                        Error::ERROR,
-                                        cell,
-                                        format!("Invalid worksheet index: '{}'", left.sheet),
-                                    );
-                                }
-                            };
-                        }
-                        let left = CellReferenceIndex {
-                            sheet: left.sheet,
-                            column: column1,
-                            row: row1,
-                        };
-                        let right = CellReferenceIndex {
-                            sheet: left.sheet,
-                            column: column2,
-                            row: row2,
-                        };
-                        match search_mode {
-                            SearchMode::StartAtFirstItem | SearchMode::StartAtLastItem => {
-                                let indexed = if match_mode == MatchMode::ExactMatch {
-                                    let from = if search_mode == SearchMode::StartAtFirstItem {
-                                        SearchFrom::First
-                                    } else {
-                                        SearchFrom::Last
-                                    };
-                                    let vector = if is_row_vector {
-                                        Vector::down(left, row2 - row1 + 1)
-                                    } else {
-                                        Vector::across(left, column2 - column1 + 1)
-                                    };
-                                    self.indexed_position(
-                                        vector,
-                                        Wildcards::Literal,
-                                        &lookup_value,
-                                        from,
-                                    )
-                                } else {
-                                    None
-                                };
-                                let found = match indexed {
-                                    Some(found) => found,
-                                    None => {
-                                        let array =
-                                            &self.prepare_array(&left, &right, is_row_vector);
-                                        linear_search(&lookup_value, array, search_mode, match_mode)
-                                    }
-                                };
-                                match found {
-                                    Some(index) => self.xlookup_result(
-                                        result_left,
-                                        result_right,
-                                        is_row_vector,
-                                        index as i32,
-                                    ),
-                                    None => if_not_found,
-                                }
-                            }
-                            SearchMode::BinarySearchAscending
-                            | SearchMode::BinarySearchDescending => {
-                                let index = if match_mode == MatchMode::ExactMatchLarger {
-                                    if search_mode == SearchMode::BinarySearchAscending {
-                                        binary_search_or_greater(
-                                            &lookup_value,
-                                            &self.prepare_array(&left, &right, is_row_vector),
-                                        )
-                                    } else {
-                                        binary_search_descending_or_greater(
-                                            &lookup_value,
-                                            &self.prepare_array(&left, &right, is_row_vector),
-                                        )
-                                    }
-                                } else if search_mode == SearchMode::BinarySearchAscending {
-                                    binary_search_or_smaller(
-                                        &lookup_value,
-                                        &self.prepare_array(&left, &right, is_row_vector),
-                                    )
-                                } else {
-                                    binary_search_descending_or_smaller(
-                                        &lookup_value,
-                                        &self.prepare_array(&left, &right, is_row_vector),
-                                    )
-                                };
-                                match index {
-                                    None => if_not_found,
-                                    Some(l) => {
-                                        if match_mode == MatchMode::ExactMatch {
-                                            let value = self.evaluate_cell(CellReferenceIndex {
-                                                sheet: left.sheet,
-                                                row: left.row + if is_row_vector { l } else { 0 },
-                                                column: left.column
-                                                    + if is_row_vector { 0 } else { l },
-                                            });
-                                            if exact_matcher(&lookup_value)(&value) {
-                                                self.xlookup_result(
-                                                    result_left,
-                                                    result_right,
-                                                    is_row_vector,
-                                                    l,
-                                                )
-                                            } else {
-                                                if_not_found
-                                            }
-                                        } else if match_mode == MatchMode::ExactMatchSmaller
-                                            || match_mode == MatchMode::ExactMatchLarger
-                                        {
-                                            self.xlookup_result(
-                                                result_left,
-                                                result_right,
-                                                is_row_vector,
-                                                l,
-                                            )
-                                        } else {
-                                            CalcResult::Error {
-                                                error: Error::VALUE,
-                                                origin: cell,
-                                                message: "Cannot use wildcard in binary search"
-                                                    .to_string(),
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    error @ CalcResult::Error { .. } => error,
-                    _ => CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: "Range expected".to_string(),
-                    },
-                }
-            }
-            error @ CalcResult::Error { .. } => error,
-            _ => CalcResult::Error {
-                error: Error::NA,
-                origin: cell,
-                message: "Range expected".to_string(),
+        let default = || CalcResult::new_error(Error::NA, cell, "Not found".to_string());
+        let if_not_found = match args.get(3) {
+            Some(node) => match read(self, node, cell) {
+                CalcResult::EmptyArg => default(),
+                value => value,
             },
+            None => default(),
+        };
+        let mut values = vec![lookup_value];
+        for (position, default) in [(4, 0.0), (5, 1.0)] {
+            let mode = match args.get(position) {
+                Some(node) => self.evaluate_lookup_value(node, cell),
+                None => CalcResult::Number(default),
+            };
+            if mode.is_error() {
+                return mode;
+            }
+            values.push(mode);
         }
+        let (mut searched, returned) = match self.xlookup_arrays(&args[1], &args[2], cell) {
+            Ok(arrays) => arrays,
+            Err(error) => return error,
+        };
+
+        let is_one_lookup = !values.iter().any(CalcResult::is_range_or_array);
+        if !is_one_lookup {
+            values.push(if_not_found.clone());
+        }
+        self.per_criteria(values, cell, |model, values, _| {
+            if values[0].is_error() {
+                return values[0].clone();
+            }
+            let found = model
+                .xlookup_modes(&values[1], &values[2], cell)
+                .and_then(|modes| model.xlookup_position(&values[0], modes, &mut searched, cell));
+            match found {
+                Ok(Some(offset)) => {
+                    let result =
+                        model.xlookup_result(&returned, searched.is_row_vector, offset, cell);
+                    if is_one_lookup {
+                        result
+                    } else {
+                        // Deliberate: with several lookups Excel gives one value for each, the
+                        // first of its row of return_array.
+                        model.first_element(result, cell)
+                    }
+                }
+                Ok(None) => values.get(3).unwrap_or(&if_not_found).clone(),
+                Err(error) => error,
+            }
+        })
+    }
+
+    // lookup_array, cut to the used area when it is a whole column or row, and return_array.
+    fn xlookup_arrays(
+        &mut self,
+        lookup_array: &Node,
+        return_array: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<(Searched, LookupTable), CalcResult> {
+        let table = match self.evaluate_node_in_context(lookup_array, cell) {
+            CalcResult::Range { left, right } => LookupTable::Range { left, right },
+            CalcResult::Array(array) => LookupTable::Array(array),
+            error @ CalcResult::Error { .. } => return Err(error),
+            _ => {
+                return Err(CalcResult::new_error(
+                    Error::NA,
+                    cell,
+                    "Range expected".to_string(),
+                ))
+            }
+        };
+        if table.rows() != 1 && table.columns() != 1 {
+            return Err(CalcResult::new_error(
+                Error::ERROR,
+                cell,
+                "Second argument must be a vector".to_string(),
+            ));
+        }
+        let returned = match self.evaluate_node_in_context(return_array, cell) {
+            CalcResult::Range { left, right } => LookupTable::Range { left, right },
+            CalcResult::Array(array) => LookupTable::Array(array),
+            error @ CalcResult::Error { .. } => return Err(error),
+            _ => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Range expected".to_string(),
+                ))
+            }
+        };
+        // A one-cell lookup_array is read down when return_array is one row tall, so a table
+        // with one row gives that row.
+        let is_row_vector = if table.rows() == 1 && table.columns() == 1 {
+            returned.rows() == 1
+        } else {
+            table.rows() != 1
+        };
+        let same_length = if is_row_vector {
+            returned.rows() == table.rows()
+        } else {
+            returned.columns() == table.columns()
+        };
+        if !same_length {
+            return Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Arrays must be of the same size".to_string(),
+            ));
+        }
+        let table = match table {
+            LookupTable::Range { left, mut right } => {
+                let is_whole_column = left.row == 1 && right.row == LAST_ROW;
+                let is_whole_row = left.column == 1 && right.column == LAST_COLUMN;
+                let invalid_sheet = |_: String| {
+                    CalcResult::new_error(
+                        Error::ERROR,
+                        cell,
+                        format!("Invalid worksheet index: '{}'", left.sheet),
+                    )
+                };
+                if is_whole_column {
+                    right.row = self.last_used_row(left.sheet).map_err(invalid_sheet)?;
+                }
+                if is_whole_row {
+                    let worksheet = self.workbook.worksheet(left.sheet);
+                    right.column = worksheet.map_err(invalid_sheet)?.dimension().max_column;
+                }
+                LookupTable::Range { left, right }
+            }
+            array => array,
+        };
+        let searched = Searched {
+            table,
+            is_row_vector,
+            values: None,
+        };
+        Ok((searched, returned))
     }
 }

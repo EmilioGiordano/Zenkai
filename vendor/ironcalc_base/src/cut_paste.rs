@@ -6,11 +6,13 @@ use crate::{
     cf_types::CfRule,
     expressions::{
         parser::{
-            move_formula::{moved_node, ref_is_in_area, MoveContext},
+            cut_range::{after_cut, AfterCut},
+            move_formula::{moved_node, moved_whole_node, ref_is_in_area, MoveContext},
             static_analysis::run_static_analysis_on_node,
             stringify::{to_english_string, to_rc_format},
             Node,
         },
+        token::Error,
         types::{Area, CellReferenceRC},
         utils,
     },
@@ -186,9 +188,10 @@ struct CutPlan {
 
 impl<'a> Model<'a> {
     /// Points the formulas that read cells of `area` at `target`, where a cut moved them, and
-    /// returns the cells it changed by sheet. A formula that reads none is left alone, and one
-    /// that does keeps its cell's value, style and kind. The cells already pasted in `target`
-    /// are left alone too: pasting them moved their references.
+    /// returns the cells it changed by sheet. What read cells of `target` that are overwritten
+    /// loses them. A formula that reads neither is left alone, and one that does keeps its cell's
+    /// value, style and kind. The cells already pasted in `target` are left alone too: pasting
+    /// them moved their references.
     pub(crate) fn move_formulas_reading_cut(
         &mut self,
         area: &Area,
@@ -305,9 +308,8 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Returns updated formula strings for all defined names whose cell or range
-    /// reference falls entirely inside `area`, after a cut-paste that moves `area`
-    /// to `target`.
+    /// Returns updated formula strings for all defined names of one cell or range that
+    /// `after_cut` changes, after a cut-paste that moves `area` to `target`.
     ///
     /// Returns `(name, scope_sheet_index, old_formula, new_formula)` for each
     /// defined name whose formula changed.
@@ -321,8 +323,6 @@ impl<'a> Model<'a> {
         }
         let row_delta = target.row - area.row;
         let column_delta = target.column - area.column;
-        let sheet_name = utils::quote_name(&self.workbook.worksheet(target.sheet)?.get_name());
-
         let names_with_scope = self.workbook.get_defined_names_with_scope();
         let mut updates = Vec::new();
 
@@ -337,36 +337,47 @@ impl<'a> Model<'a> {
                 continue; // LAMBDA or invalid — skip
             };
 
-            let new_formula = match parsed {
-                common::ParsedReference::CellReference(cell_ref) => {
-                    if !ref_is_in_area(cell_ref.sheet, cell_ref.row, cell_ref.column, area) {
-                        continue;
-                    }
-                    let new_row = cell_ref.row + row_delta;
-                    let new_col = cell_ref.column + column_delta;
-                    let Some(col_str) = utils::number_to_column(new_col) else {
-                        continue;
-                    };
-                    format!("{sheet_name}!${col_str}${new_row}")
-                }
-                common::ParsedReference::Range(left, right) => {
-                    if !ref_is_in_area(left.sheet, left.row, left.column, area)
-                        || !ref_is_in_area(right.sheet, right.row, right.column, area)
-                    {
-                        continue;
-                    }
-                    let new_row1 = left.row + row_delta;
-                    let new_col1 = left.column + column_delta;
-                    let new_row2 = right.row + row_delta;
-                    let new_col2 = right.column + column_delta;
-                    let (Some(col1_str), Some(col2_str)) = (
-                        utils::number_to_column(new_col1),
-                        utils::number_to_column(new_col2),
+            let (first, last, is_cell) = match parsed {
+                common::ParsedReference::CellReference(cell) => (cell, cell, true),
+                common::ParsedReference::Range(left, right) => (left, right, false),
+            };
+            let read = Area {
+                sheet: first.sheet,
+                row: first.row.min(last.row),
+                column: first.column.min(last.column),
+                width: (first.column - last.column).abs() + 1,
+                height: (first.row - last.row).abs() + 1,
+            };
+            let reads = match after_cut(&read, area, target) {
+                AfterCut::Stays => continue,
+                AfterCut::Moves => Some(Area {
+                    sheet: target.sheet,
+                    row: read.row + row_delta,
+                    column: read.column + column_delta,
+                    ..read
+                }),
+                AfterCut::Becomes(reads) => Some(reads),
+                AfterCut::Lost => None,
+            };
+            let new_formula = match reads {
+                Some(reads) => {
+                    let sheet = self.workbook.worksheet(reads.sheet)?.get_name();
+                    let sheet = utils::quote_name(&sheet);
+                    let (Some(first_column), Some(last_column)) = (
+                        utils::number_to_column(reads.column),
+                        utils::number_to_column(reads.column + reads.width - 1),
                     ) else {
                         continue;
                     };
-                    format!("{sheet_name}!${col1_str}${new_row1}:${col2_str}${new_row2}")
+                    let cell = format!("{sheet}!${first_column}${}", reads.row);
+                    if is_cell {
+                        cell
+                    } else {
+                        format!("{cell}:${last_column}${}", reads.row + reads.height - 1)
+                    }
                 }
+                // Excel writes the sheet before it, a form the lexer does not read.
+                None => Error::REF.to_string(),
             };
 
             if new_formula != formula {
@@ -474,7 +485,7 @@ impl<'a> Model<'a> {
                 row_delta,
                 column_delta: col_delta,
             };
-            if let Some(moved) = moved_node(&node, &context) {
+            if let Some(moved) = moved_whole_node(&node, &context) {
                 *formula = format!("{sign}{}", to_english_string(&moved, &cell_ref));
             }
         };

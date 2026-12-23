@@ -11,7 +11,6 @@ use super::title_bar::{self, PickerPlace};
 use super::{OverlayAlign, OverlayPlace, Workspace, command_overlay};
 use crate::actions::CancelThemePicker;
 use crate::calm::Calm;
-use crate::focus_ring;
 use crate::interface_scale::rem_px;
 use crate::theme::{self, KeptTheme, ThemeRow};
 use crate::theme_palettes::Swatch;
@@ -32,11 +31,27 @@ const SWATCH_WIDTH: f32 = 34.0;
 const SWATCH_HEIGHT: f32 = 20.0;
 const SWATCH_ACCENT_WIDTH: f32 = 10.0;
 const FOOTER_HEIGHT: f32 = 34.0;
+// How far a pointer may shake between the press and the release of a click.
+const CLICK_SLOP: Pixels = px(4.0);
 
 pub(super) struct ThemePicker {
     pub(super) state: Entity<CommandState>,
     pub(super) highlighted: Option<ThemeRow>,
-    opened_under: Point<Pixels>,
+    // Where the pointer was when the list last moved under it, until the pointer moves.
+    pointer_rests_at: Option<Point<Pixels>>,
+    press: Option<RowPress>,
+}
+
+#[derive(Clone, Copy)]
+struct RowPress {
+    row: ThemeRow,
+    at: Point<Pixels>,
+}
+
+impl RowPress {
+    fn is_clicked_by_release(self, at: Point<Pixels>) -> bool {
+        (at.x - self.at.x).abs() <= CLICK_SLOP && (at.y - self.at.y).abs() <= CLICK_SLOP
+    }
 }
 
 fn themes(dark: bool) -> impl Iterator<Item = ThemeChoice> {
@@ -82,7 +97,14 @@ impl Workspace {
         // The list only knows its rows once it is given them, so it gets them here to open on
         // the kept one instead of the first.
         drop(RenderOnce::render(
-            theme_command(&state, Some(kept.row), kept, cx),
+            theme_command(
+                &state,
+                Some(kept.row),
+                kept,
+                true,
+                &cx.entity().downgrade(),
+                cx,
+            ),
             window,
             cx,
         ));
@@ -93,24 +115,65 @@ impl Workspace {
         self.theme_picker = Some(ThemePicker {
             state,
             highlighted: Some(kept.row),
-            opened_under: window.mouse_position(),
+            pointer_rests_at: Some(window.mouse_position()),
+            press: None,
         });
         cx.notify();
     }
 
-    // A row that appears under a pointer that has not moved was not pointed at.
-    fn select_theme(&mut self, row: Option<ThemeRow>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = &self.theme_picker else {
-            return;
-        };
-        if picker.opened_under == window.mouse_position() && !focus_ring::keyboard_in_use(cx) {
-            let highlighted = picker.highlighted.and_then(path_of);
-            picker.state.update(cx, |state, cx| {
-                state.set_selected_index(highlighted, window, cx)
-            });
-            return;
+    fn select_theme(&mut self, row: Option<ThemeRow>, window: &Window, cx: &mut Context<Self>) {
+        if window.last_input_was_keyboard() {
+            self.rest_pointer(window, cx);
         }
         self.highlight_theme(row, cx);
+    }
+
+    fn rest_pointer(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(picker) = self.theme_picker.as_mut() {
+            picker.pointer_rests_at = Some(window.mouse_position());
+            cx.notify();
+        }
+    }
+
+    fn move_pointer(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(picker) = self.theme_picker.as_mut() else {
+            return;
+        };
+        if picker.pointer_rests_at != Some(position) {
+            picker.pointer_rests_at = None;
+            cx.notify();
+        }
+    }
+
+    fn press_row(&mut self, press: RowPress) {
+        if let Some(picker) = self.theme_picker.as_mut() {
+            picker.press = Some(press);
+        }
+    }
+
+    // The wheel can put another row, or none, under the pointer between a press and its
+    // release, so the click belongs to the row that was pressed.
+    fn release_row(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let press = self
+            .theme_picker
+            .as_mut()
+            .and_then(|picker| picker.press.take());
+        if let Some(press) = press.filter(|press| press.is_clicked_by_release(at)) {
+            self.keep_theme(press.row, window, cx);
+        }
+    }
+
+    // The settings, the system or a command drew the theme in force over the one being tried.
+    pub(super) fn point_at_kept_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = path_of(theme::kept(cx).row);
+        let Some(picker) = self.theme_picker.as_mut() else {
+            return;
+        };
+        picker.highlighted = picker.state.update(cx, |state, cx| {
+            state.set_selected_index(kept, window, cx);
+            state.selected_index().and_then(row_at)
+        });
+        self.rest_pointer(window, cx);
     }
 
     fn highlight_theme(&mut self, row: Option<ThemeRow>, cx: &mut Context<Self>) {
@@ -173,37 +236,39 @@ impl Workspace {
         let searched = selected.clone();
         let confirmed = selected.clone();
         let list = picker.state.downgrade();
-        let command = theme_command(&picker.state, picker.highlighted, theme::kept(cx), cx)
-            .on_select(move |path, window, cx| {
-                let update =
-                    selected.update(cx, |this, cx| this.select_theme(row_at(path), window, cx));
-                if let Err(error) = update {
-                    tracing::debug!(%error, "workspace dropped");
+        let released = selected.clone();
+        let rests = picker.pointer_rests_at.is_some();
+        let kept = theme::kept(cx);
+        let command = theme_command(
+            &picker.state,
+            picker.highlighted,
+            kept,
+            rests,
+            &selected.clone(),
+            cx,
+        )
+        .on_select(move |path, window, cx| {
+            in_workspace(&selected, cx, |this, cx| {
+                this.select_theme(row_at(path), window, cx)
+            });
+        })
+        // A search that empties the list selects nothing and is not told as a selection, and
+        // neither is one the list filtered while it was being drawn.
+        .on_query(move |_, window, cx| {
+            let Some(list) = list.upgrade() else {
+                return;
+            };
+            let row = list.read(cx).selected_index().and_then(row_at);
+            in_workspace(&searched, cx, |this, cx| this.select_theme(row, window, cx));
+        })
+        .on_confirm(move |path, window, cx| {
+            in_workspace(&confirmed, cx, |this, cx| {
+                if let Some(row) = row_at(path) {
+                    this.keep_theme(row, window, cx);
                 }
-            })
-            // A search that empties the list selects nothing and is not told as a selection, and
-            // neither is one the list filtered while it was being drawn.
-            .on_query(move |_, _, cx| {
-                let Some(list) = list.upgrade() else {
-                    return;
-                };
-                let row = list.read(cx).selected_index().and_then(row_at);
-                let update = searched.update(cx, |this, cx| this.highlight_theme(row, cx));
-                if let Err(error) = update {
-                    tracing::debug!(%error, "workspace dropped");
-                }
-            })
-            .on_confirm(move |path, window, cx| {
-                let update = confirmed.update(cx, |this, cx| {
-                    if let Some(row) = row_at(path) {
-                        this.keep_theme(row, window, cx);
-                    }
-                });
-                if let Err(error) = update {
-                    tracing::debug!(%error, "workspace dropped");
-                }
-            })
-            .on_cancel(|window, cx| window.dispatch_action(Box::new(CancelThemePicker), cx));
+            });
+        })
+        .on_cancel(|window, cx| window.dispatch_action(Box::new(CancelThemePicker), cx));
         let place = OverlayPlace {
             label: t!("theme_picker.label"),
             top: place.top,
@@ -221,8 +286,20 @@ impl Workspace {
                 cx,
                 || Box::new(CancelThemePicker),
             )
+            .on_scroll_wheel(cx.listener(|this, _, window, cx| this.rest_pointer(window, cx)))
+            .child(release_listener(released))
             .into_any_element(),
         )
+    }
+}
+
+fn in_workspace(
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut App,
+    change: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
+) {
+    if let Err(error) = workspace.update(cx, change) {
+        tracing::debug!(%error, "workspace dropped");
     }
 }
 
@@ -230,10 +307,15 @@ fn theme_command(
     state: &Entity<CommandState>,
     highlighted: Option<ThemeRow>,
     kept: KeptTheme,
+    rests: bool,
+    workspace: &WeakEntity<Workspace>,
     cx: &App,
 ) -> Command {
     let calm = Calm::of(cx);
-    let item = |row: ThemeRow| item(RowContent::new(row, highlighted, kept, calm));
+    let item = |row: ThemeRow| {
+        let content = RowContent::new(row, highlighted, kept, calm);
+        item(content, rests, workspace.clone())
+    };
     let group = |dark: bool| {
         let heading = if dark {
             t!("settings.color_mode.dark")
@@ -263,13 +345,65 @@ fn theme_command(
         .footer(move |state, _, _| footer(state, kept.row, kept.theme.name(), &calm))
 }
 
-fn item(content: RowContent) -> CommandItem {
+fn item(content: RowContent, rests: bool, workspace: WeakEntity<Workspace>) -> CommandItem {
     let command = CommandItem::new().label(content.name);
     let command = match content.row {
         ThemeRow::System => command,
         ThemeRow::Fixed(choice) => command.keywords([choice.tag()]),
     };
-    command.child(move |_, _| content.render())
+    command.child(move |_, _| {
+        content
+            .render()
+            .child(cover(content.row, rests, &workspace))
+    })
+}
+
+// The list highlights any row that scrolls under the pointer, so while it rests this blocks it.
+// It is always there: a press and its release can fall on either side of that change.
+fn cover(row: ThemeRow, rests: bool, workspace: &WeakEntity<Workspace>) -> Stateful<Div> {
+    let moved = workspace.clone();
+    let pressed = workspace.clone();
+    let clicked = workspace.clone();
+    div()
+        .id("theme-row-cover")
+        .absolute()
+        .left(rem_px(-ROW_PADDING_X))
+        .right(rem_px(-ROW_PADDING_X))
+        .top(rem_px(-ROW_PADDING_Y))
+        .bottom(rem_px(-ROW_PADDING_Y))
+        .when(rests, |cover| cover.block_mouse_except_scroll())
+        .on_mouse_move(move |event, _, cx| {
+            in_workspace(&moved, cx, |this, cx| this.move_pointer(event.position, cx));
+        })
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            let press = RowPress {
+                row,
+                at: event.position,
+            };
+            in_workspace(&pressed, cx, |this, _| this.press_row(press));
+        })
+        .on_click(move |_, window, cx| {
+            in_workspace(&clicked, cx, |this, cx| this.keep_theme(row, window, cx));
+        })
+}
+
+// Registered on the window: a cover hides the panel from the pointer, and the release can come
+// where there is no row.
+fn release_listener(workspace: WeakEntity<Workspace>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    in_workspace(&workspace, cx, |this, cx| {
+                        this.release_row(event.position, window, cx)
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 #[derive(Clone)]
@@ -329,7 +463,7 @@ impl RowContent {
         parts.join(", ")
     }
 
-    fn render(&self) -> impl IntoElement + use<> {
+    fn render(&self) -> Stateful<Div> {
         let calm = self.calm;
         let height = match self.detail {
             Some(_) => TWO_LINE_HEIGHT,
@@ -345,8 +479,10 @@ impl RowContent {
         } else {
             calm.ink
         };
+        let name = self.name;
         h_flex()
             .id("theme-row")
+            .debug_selector(move || format!("theme-row-{name}"))
             .role(Role::Label)
             // A label is named by its value.
             .aria_value(self.spoken())
@@ -528,9 +664,10 @@ fn footer(
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::IndexPath;
+    use gpui_kit::{point, px};
     use zenkai_agent::preferences::{AppearanceSettings, DarkTheme, LightTheme, ThemeChoice};
 
-    use super::{Calm, FooterKeys, RowContent, path_of, row_at};
+    use super::{Calm, FooterKeys, RowContent, RowPress, path_of, row_at};
     use crate::theme::{KeptTheme, ThemeRow};
 
     #[test]
@@ -542,6 +679,18 @@ mod tests {
         }
         assert_eq!(row_at(IndexPath::new(99).section(1)), None);
         assert_eq!(row_at(IndexPath::new(0).section(3)), None);
+    }
+
+    #[test]
+    fn a_release_clicks_the_pressed_row_unless_the_pointer_was_dragged_away() {
+        let press = RowPress {
+            row: ThemeRow::System,
+            at: point(px(100.0), px(200.0)),
+        };
+        assert!(press.is_clicked_by_release(press.at));
+        assert!(press.is_clicked_by_release(point(px(97.0), px(204.0))));
+        assert!(!press.is_clicked_by_release(point(px(100.0), px(205.0))));
+        assert!(!press.is_clicked_by_release(point(px(90.0), px(200.0))));
     }
 
     #[test]

@@ -19,6 +19,42 @@ pub enum NavigationDirection {
     Down,
 }
 
+#[cfg(test)]
+thread_local! {
+    // The row entries `EntriesInForce` looked at in this thread.
+    pub(crate) static ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The first entry of each row of a sorted slice, the one in force. A file can repeat a row
+/// any number of times, so the repeats are jumped over in steps that double.
+pub(crate) struct EntriesInForce<'a> {
+    rest: &'a [Row],
+}
+
+impl<'a> Iterator for EntriesInForce<'a> {
+    type Item = &'a Row;
+
+    fn next(&mut self) -> Option<&'a Row> {
+        let rows = self.rest;
+        let entry = rows.first()?;
+        let repeats_it = |other: &Row| {
+            #[cfg(test)]
+            ENTRIES_READ.with(|read| read.set(read.get() + 1));
+            other.r == entry.r
+        };
+        let mut reach = 1;
+        while rows.get(reach).is_some_and(repeats_it) {
+            reach *= 2;
+        }
+        // The entry at half the reach repeats the row, or is the first one itself.
+        let known = reach / 2;
+        let within = &rows[known..reach.min(rows.len())];
+        let after = known + within.partition_point(repeats_it);
+        self.rest = &rows[after..];
+        Some(entry)
+    }
+}
+
 impl Worksheet {
     pub fn get_name(&self) -> String {
         self.name.clone()
@@ -391,6 +427,13 @@ impl Worksheet {
         &self.rows[start..end.max(start)]
     }
 
+    /// The entry in force of each of the rows `first` to `last` that has one, in row order.
+    pub(crate) fn row_entries_in_force(&self, first: i32, last: i32) -> EntriesInForce<'_> {
+        EntriesInForce {
+            rest: self.row_entries_in(first, last),
+        }
+    }
+
     fn row_entry_mut(&mut self, row: i32) -> Option<&mut Row> {
         let at = self.row_entry_position(row)?;
         self.rows.get_mut(at)
@@ -409,6 +452,10 @@ impl Worksheet {
             return;
         }
         entries.sort_by_key(|r| r.r);
+        if self.rows.is_empty() {
+            self.rows = entries;
+            return;
+        }
         let rows = std::mem::take(&mut self.rows);
         let mut merged = Vec::with_capacity(rows.len() + entries.len());
         let mut pending = entries.into_iter().peekable();
@@ -736,39 +783,15 @@ impl Worksheet {
             };
         }
 
-        let mut row_range: Option<(i32, i32)> = None;
-        let mut column_range: Option<(i32, i32)> = None;
-
-        for row_index in self.sheet_data.rows() {
-            row_range = if let Some((current_min, current_max)) = row_range {
-                Some((current_min.min(row_index), current_max.max(row_index)))
-            } else {
-                Some((row_index, row_index))
-            };
-
-            for column_index in self.sheet_data.row_columns(row_index) {
-                column_range = if let Some((current_min, current_max)) = column_range {
-                    Some((current_min.min(column_index), current_max.max(column_index)))
-                } else {
-                    Some((column_index, column_index))
-                }
-            }
-        }
-
-        let dimension = if let Some((min_row, max_row)) = row_range {
-            if let Some((min_column, max_column)) = column_range {
-                Some(WorksheetDimension {
-                    min_row,
-                    min_column,
-                    max_row,
-                    max_column,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let rows = self.sheet_data.first_row().zip(self.sheet_data.last_row());
+        let dimension = rows.zip(self.sheet_data.column_bounds()).map(
+            |((min_row, max_row), (min_column, max_column))| WorksheetDimension {
+                min_row,
+                min_column,
+                max_row,
+                max_column,
+            },
+        );
 
         dimension.unwrap_or(WorksheetDimension {
             min_row: 1,

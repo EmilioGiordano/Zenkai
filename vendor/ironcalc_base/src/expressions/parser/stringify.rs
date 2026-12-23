@@ -933,6 +933,7 @@ fn stringify(
             let y = match **right {
                 BooleanKind(_)
                 | NumberKind(_)
+                | UnaryKind { .. }
                 | StringKind(_)
                 | ReferenceKind { .. }
                 | RangeKind { .. }
@@ -958,7 +959,6 @@ fn stringify(
                 | LambdaDefKind { .. }
                 | LambdaCallKind { .. }
                 | ArrayKind(_)
-                | UnaryKind { .. }
                 | ErrorKind(_)
                 | ParseErrorKind { .. }
                 | OpSumKind { .. }
@@ -1038,6 +1038,17 @@ fn stringify(
         DefinedNameKind((name, ..)) => name.to_string(),
         NamedVariableKind { name, id: _ } => name.to_string(),
         UnaryKind { kind, right } => match kind {
+            OpUnary::Plus => format!(
+                "+{}",
+                stringify(
+                    right,
+                    context,
+                    displace_data,
+                    export_to_excel,
+                    locale,
+                    language
+                )
+            ),
             OpUnary::Minus => {
                 let needs_parentheses = match **right {
                     BooleanKind(_)
@@ -1066,7 +1077,17 @@ fn stringify(
                     | ParseErrorKind { .. }
                     | EmptyArgKind => false,
 
-                    OpPowerKind { .. } | OpSumKind { .. } | UnaryKind { .. } => true,
+                    UnaryKind {
+                        kind: OpUnary::Plus | OpUnary::Minus,
+                        ..
+                    } => false,
+
+                    OpPowerKind { .. }
+                    | OpSumKind { .. }
+                    | UnaryKind {
+                        kind: OpUnary::Percentage,
+                        ..
+                    } => true,
                 };
                 if needs_parentheses {
                     format!(
@@ -1108,7 +1129,7 @@ fn stringify(
                 )
             }
         },
-        ErrorKind(kind) => format!("{kind}"),
+        ErrorKind(kind) => kind.to_localized_error_string(language),
         ParseErrorKind { formula, .. } => formula.to_string(),
         EmptyArgKind => "".to_string(),
         ParenthesesKind { child } => format!(
@@ -1267,18 +1288,8 @@ pub(crate) fn rename_sheet_in_node(node: &mut Node, sheet_index: u32, new_name: 
                 *sheet_name = Some(new_name.to_owned());
             }
         }
-        Node::WrongReferenceKind { sheet_name, .. } => {
-            if let Some(name) = sheet_name {
-                if name.to_uppercase() == new_name.to_uppercase() {
-                    *sheet_name = Some(name.to_owned())
-                }
-            }
-        }
-        Node::WrongRangeKind { sheet_name, .. } => {
-            if sheet_name.is_some() {
-                *sheet_name = Some(new_name.to_owned());
-            }
-        }
+        // It reads a sheet that is not there, so not the renamed one.
+        Node::WrongReferenceKind { .. } | Node::WrongRangeKind { .. } => {}
 
         // Go next level
         Node::OpRangeKind { left, right } => {

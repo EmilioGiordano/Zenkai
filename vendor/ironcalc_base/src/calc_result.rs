@@ -46,6 +46,9 @@ impl CalcResult {
     pub fn is_error(&self) -> bool {
         matches!(self, CalcResult::Error { .. })
     }
+    pub(crate) fn is_range_or_array(&self) -> bool {
+        matches!(self, CalcResult::Range { .. } | CalcResult::Array(_))
+    }
 }
 
 impl Ord for CalcResult {
@@ -53,13 +56,7 @@ impl Ord for CalcResult {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (CalcResult::Number(value1), CalcResult::Number(value2)) => {
-                if (value2 - value1).abs() < f64::EPSILON {
-                    return Ordering::Equal;
-                }
-                if value1 < value2 {
-                    return Ordering::Less;
-                }
-                Ordering::Greater
+                value1.partial_cmp(value2).unwrap_or(Ordering::Greater)
             }
             (CalcResult::Number(_value1), CalcResult::String(_value2)) => Ordering::Less,
             (CalcResult::Number(_value1), CalcResult::Boolean(_value2)) => Ordering::Less,

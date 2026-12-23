@@ -5,7 +5,7 @@ use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{Kept, Stamp, Unsupported};
 use zenkai_grid::ViewState;
 use zenkai_i18n::t;
-use zenkai_types::{SheetId, WorkbookId};
+use zenkai_types::{SheetId, SheetZoom, WorkbookId};
 
 use crate::csv_options::{CsvBinding, CsvOptions};
 use crate::document::{Document, FileJob};
@@ -122,6 +122,8 @@ pub struct Hibernation {
 pub struct Rested {
     pub file: FileSeen,
     pub hibernation: Option<Hibernation>,
+    // By sheet position; empty in a link restored from a session, whose file has the say.
+    pub zooms: Vec<SheetZoom>,
 }
 
 pub fn display_name(path: Option<&Path>, untitled: u32) -> String {
@@ -336,6 +338,7 @@ impl Document {
             rested: Some(Box::new(Rested {
                 file: self.file_seen(),
                 hibernation: None,
+                zooms: self.zooms().all(),
             })),
         }
     }
@@ -362,6 +365,7 @@ impl Document {
                     kept,
                     restored: self.restored,
                 }),
+                zooms: self.zooms().all(),
             })),
             ..self.to_link()
         }

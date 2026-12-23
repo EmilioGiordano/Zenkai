@@ -255,7 +255,7 @@ fn a_cut_to_another_sheet_names_the_sheet_each_reference_reads() {
         (
             "SUM(C2:F6)+SUM(B2:D3)",
             true,
-            "SUM(M12:P16)+SUM(Sheet1!B2:D3)",
+            "SUM(M12:P16)+SUM(Sheet1!B2:B3)",
         ),
         ("'My sheet'!C2", true, "'My sheet'!C2"),
         // The formula stays on Sheet1.
@@ -263,7 +263,7 @@ fn a_cut_to_another_sheet_names_the_sheet_each_reference_reads() {
         (
             "SUM(C2:F6)+SUM(B2:D3)",
             false,
-            "SUM('My sheet'!M12:P16)+SUM(B2:D3)",
+            "SUM('My sheet'!M12:P16)+SUM(B2:B3)",
         ),
         ("Sheet1!C2", false, "'My sheet'!M12"),
         ("'My sheet'!C2", false, "'My sheet'!C2"),
