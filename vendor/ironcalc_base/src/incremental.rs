@@ -195,6 +195,11 @@ impl Model<'_> {
                 }
             }
         }
+        if !edited.areas.is_empty() {
+            dependencies
+                .index
+                .make_room_for_runs(|area| self.formulas_in(area).next().is_some());
+        }
         for area in &edited.areas {
             dependencies.index.forget_area(area);
             if matches!(dependencies.tainted, Taint::Cells(_)) {
@@ -470,7 +475,9 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{CellValue, Edits, Model, Recalculation, Taint};
+    use super::{CellArea, CellValue, Edits, Model, Recalculation, Taint};
+    use crate::cell_areas::MAX_AREAS;
+    use crate::expressions::types::Area;
     use crate::UserModel;
 
     #[test]
@@ -514,6 +521,47 @@ mod tests {
             usize::MAX
         ));
         assert!(matches!(rebuilt.tainted, Taint::Cells(_)));
+    }
+
+    #[test]
+    fn fills_that_were_cleared_leave_their_place_to_others() {
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        let area = |column, width, row, height| Area {
+            sheet: 0,
+            row,
+            column,
+            width,
+            height,
+        };
+        let most = MAX_AREAS as i32;
+        let run_areas = |model: &UserModel| {
+            let dependencies = model.get_model().dependencies.as_ref();
+            dependencies.unwrap().index.run_areas()
+        };
+        let fill = |model: &mut UserModel, column| {
+            model.set_user_input(0, 1, column, "=$A1").unwrap();
+            let filled = area(column, 1, 2, 5);
+            assert!(model.fill_formula((1, column), &filled).unwrap());
+            CellArea::of(&filled).unwrap()
+        };
+        for column in 2..most + 2 {
+            fill(&mut model, column);
+        }
+        assert_eq!(run_areas(&model).len(), MAX_AREAS);
+        // All but the first, which has to stay.
+        model
+            .range_clear_contents(&area(3, most - 1, 1, 6))
+            .unwrap();
+        let next = fill(&mut model, most + 2);
+        let first = CellArea::of(&area(2, 1, 2, 5)).unwrap();
+        assert_eq!(run_areas(&model), [first, next]);
+        model.set_user_input(0, 4, 1, "7").unwrap();
+        for column in [2, most + 2] {
+            assert_eq!(
+                model.get_formatted_cell_value(0, 4, column),
+                Ok("7".to_string())
+            );
+        }
     }
 
     // Showing or hiding rows only starts the walk at the formulas calling SUBTOTAL: indexing

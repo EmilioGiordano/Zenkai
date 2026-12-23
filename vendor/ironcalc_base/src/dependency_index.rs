@@ -924,6 +924,19 @@ impl DependencyIndex {
         }
     }
 
+    /// When no other run fits, drops those of areas that `holds_formula` says hold none. Cells
+    /// emptied or written one by one leave their run behind, which only costs its place.
+    pub(crate) fn make_room_for_runs(&mut self, holds_formula: impl Fn(&CellArea) -> bool) {
+        if self.runs.len() >= MAX_AREAS {
+            self.runs.retain(|run| holds_formula(&run.area));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_areas(&self) -> Vec<CellArea> {
+        self.runs.iter().map(|run| run.area).collect()
+    }
+
     /// Before the formulas the cells of `area` hold now are added, whatever they held.
     pub(crate) fn forget_area(&mut self, area: &CellArea) {
         self.runs.retain(|run| !area.covers(&run.area));
