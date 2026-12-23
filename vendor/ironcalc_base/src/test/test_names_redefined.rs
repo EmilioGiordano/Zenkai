@@ -122,3 +122,16 @@ fn a_criterion_built_on_a_redefined_name_takes_the_cell_of_its_row() {
     redefine(&mut model, "Sheet1!$A$1:$A$3");
     assert_eq!(model.get_formatted_cell_value(0, 2, 9).unwrap(), "2");
 }
+
+#[test]
+fn the_functions_that_answer_once_per_element_cut_a_redefined_name() {
+    let mut model = model_with_a_name_of_one_cell();
+    for (column, formula) in [(9, "=ABS(n)"), (10, "=MOD(n,4)"), (11, "=ROUND(n+0.4,0)")] {
+        model.set_user_input(0, 2, column, formula).unwrap();
+        model.set_user_input(0, 5, column, formula).unwrap();
+    }
+    redefine(&mut model, "Sheet1!$A$1:$A$3");
+    let shown = |row, column| model.get_formatted_cell_value(0, row, column).unwrap();
+    assert_eq!([shown(2, 9), shown(2, 10), shown(2, 11)], ["2"; 3]);
+    assert_eq!([shown(5, 9), shown(5, 10), shown(5, 11)], ["#VALUE!"; 3]);
+}

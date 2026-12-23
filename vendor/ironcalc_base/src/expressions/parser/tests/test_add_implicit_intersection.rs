@@ -41,7 +41,7 @@ fn simple_test() {
         ("ATAN2(A1:A10,B1:B10)", "ATAN2(@A1:A10,@B1:B10)"),
         ("ATAN2(A1:A10,A1)", "ATAN2(@A1:A10,A1)"),
         ("SQRT(A1:A10)", "SQRT(@A1:A10)"),
-        ("SQRTPI(A1:A10)", "SQRTPI(@A1:A10)"),
+        ("SQRTPI(A1:A10)", "SQRTPI(A1:A10)"),
         ("POWER(A1:A10,A1)", "POWER(@A1:A10,A1)"),
         ("POWER(A1:A10,B1:B10)", "POWER(@A1:A10,@B1:B10)"),
         ("MAX(A1:A10)", "MAX(A1:A10)"),

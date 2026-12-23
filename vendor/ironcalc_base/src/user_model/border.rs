@@ -121,11 +121,13 @@ impl<'a> UserModel<'a> {
     ) -> Result<(), String> {
         let mut diff_list = Vec::new();
         for row in first_row..=last_row {
-            let old_value = self.model.get_row_style(sheet, row)?;
-            let mut new_value = match &old_value {
-                Some(value) => value.clone(),
-                None => Default::default(),
-            };
+            let old_value = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .row_entry(row)
+                .cloned();
+            let mut new_value = self.model.get_row_style(sheet, row)?.unwrap_or_default();
 
             match border_area.r#type {
                 BorderType::All => {
@@ -207,7 +209,7 @@ impl<'a> UserModel<'a> {
             diff_list.push(Diff::SetRowStyle {
                 sheet,
                 row,
-                old_value: Box::new(old_value),
+                old_value,
                 new_value: Box::new(new_value),
             });
         }
@@ -234,12 +236,12 @@ impl<'a> UserModel<'a> {
             .rows()
             .collect();
         let styled_rows = &self.model.workbook.worksheet(sheet)?.rows.clone();
+        let mut styles = Vec::new();
         for column in first_column..=last_column {
-            let old_value = self.model.get_column_style(sheet, column)?;
-            let mut new_value = match &old_value {
-                Some(value) => value.clone(),
-                None => Default::default(),
-            };
+            let mut new_value = self
+                .model
+                .get_column_style(sheet, column)?
+                .unwrap_or_default();
 
             match border_area.r#type {
                 BorderType::All => {
@@ -329,14 +331,9 @@ impl<'a> UserModel<'a> {
                 )?;
             }
 
-            self.model.set_column_style(sheet, column, &new_value)?;
-            diff_list.push(Diff::SetColumnStyle {
-                sheet,
-                column,
-                old_value: Box::new(old_value),
-                new_value: Box::new(new_value),
-            });
+            styles.push(Some(new_value));
         }
+        diff_list.push(self.set_column_styles(sheet, first_column, styles)?);
         // We need to check the borders of the column to the left and the column to the right
         // We also need to check every non-empty cell in the columns to the left and right
         self.push_diff_list(diff_list);

@@ -51,16 +51,16 @@ fn edited_formulas_and_volatile_ones() {
 }
 
 #[test]
-fn criteria_ranges_are_read_in_the_shape_of_the_sum_range() {
+fn the_range_to_add_is_read_in_the_shape_of_the_criteria_range() {
     let mut model = new_empty_model();
     model._set("A3", "x");
     model._set("B3", "7");
-    model._set("C1", "=SUMIF(A1:A2,\"x\",B1:B3)");
+    model._set("C1", "=SUMIF(A1:A3,\"x\",B1:B2)");
     model.evaluate_indexed();
     assert_eq!(model._get_text("C1"), "7");
-    let edited = set(&mut model, "A3", "y");
+    let edited = set(&mut model, "B3", "9");
     model.evaluate_incremental(&[edited], &[]);
-    assert_eq!(model._get_text("C1"), "0");
+    assert_eq!(model._get_text("C1"), "9");
 }
 
 #[test]

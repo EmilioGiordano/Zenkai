@@ -24,10 +24,9 @@ impl<'a> Model<'a> {
             } => self.index_reference(args, cell),
             node @ Node::DefinedNameKind((name, scope, _)) => {
                 match self.get_parsed_defined_name(name, *scope) {
-                    Ok(Some(ParsedDefinedName::CellReference(reference))) => CalcResult::Range {
-                        left: reference,
-                        right: reference,
-                    },
+                    Ok(Some(ParsedDefinedName::CellReference(reference))) => {
+                        self.reference_range(reference, reference)
+                    }
                     _ => self.evaluate_node_with_reference(node, cell),
                 }
             }
@@ -46,6 +45,12 @@ impl<'a> Model<'a> {
         match node {
             Node::ReferenceKind { .. } | Node::DefinedNameKind(_) => {
                 self.evaluate_reference_operand(node, cell)
+            }
+            Node::NamedVariableKind { id: Some(id), .. } => {
+                match self.variable_cells.get(&(*id as usize)).copied() {
+                    Some(reference) => self.reference_range(reference, reference),
+                    None => self.evaluate_node_in_context(node, cell),
+                }
             }
             Node::FunctionKind { kind, args } => match kind {
                 Function::Index => self.index_reference(args, cell),

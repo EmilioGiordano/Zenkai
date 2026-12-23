@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::binary_search::binary_search_on_array;
+use super::one_value::gives_a_list;
 use super::util::{compare_values, exact_matcher, wildcard_matcher};
 
 mod address_areas;
@@ -237,6 +238,71 @@ fn index_from_array(
     CalcResult::Array(result)
 }
 
+/// What INDEX gives for one position of `source`: a reference where the source is one.
+fn index_in(
+    source: &CalcResult,
+    row_num: usize,
+    col_num: usize,
+    two_arg: bool,
+    cell: CellReferenceIndex,
+) -> CalcResult {
+    match source {
+        CalcResult::Range { left, right } => {
+            let num_rows = (right.row - left.row + 1) as usize;
+            let (row_eff, col_eff) = index_effective_indices(num_rows, row_num, col_num, two_arg);
+            let num_cols = (right.column - left.column + 1) as usize;
+            if row_eff > num_rows || col_eff > num_cols {
+                return CalcResult::Error {
+                    error: Error::REF,
+                    origin: cell,
+                    message: "Wrong reference".to_string(),
+                };
+            }
+            let (row_start, row_end) = if row_eff == 0 {
+                (left.row, right.row)
+            } else {
+                let r = left.row + row_eff as i32 - 1;
+                (r, r)
+            };
+            let (col_start, col_end) = if col_eff == 0 {
+                (left.column, right.column)
+            } else {
+                let c = left.column + col_eff as i32 - 1;
+                (c, c)
+            };
+            CalcResult::Range {
+                left: CellReferenceIndex {
+                    sheet: left.sheet,
+                    row: row_start,
+                    column: col_start,
+                },
+                right: CellReferenceIndex {
+                    sheet: left.sheet,
+                    row: row_end,
+                    column: col_end,
+                },
+            }
+        }
+        CalcResult::Array(arr) => {
+            if arr.is_empty() || arr[0].is_empty() {
+                return CalcResult::Error {
+                    error: Error::REF,
+                    origin: cell,
+                    message: "Empty array".to_string(),
+                };
+            }
+            let (row_eff, col_eff) = index_effective_indices(arr.len(), row_num, col_num, two_arg);
+            index_from_array(arr, row_eff, col_eff, cell)
+        }
+        error @ CalcResult::Error { .. } => error.clone(),
+        _ => CalcResult::Error {
+            error: Error::VALUE,
+            origin: cell,
+            message: "Expecting a Range".to_string(),
+        },
+    }
+}
+
 impl<'a> Model<'a> {
     /// Materializes a value that is expected to be a vector (a single row or a
     /// single column) into a flat list of values. Accepts both range references
@@ -305,7 +371,14 @@ impl<'a> Model<'a> {
     // At the moment IronCalc does not support references with multiple areas,
     // so area_num = 1 (or missing).
     pub(crate) fn fn_index(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        match self.index_reference(args, cell) {
+        if !(2..=4).contains(&args.len()) {
+            return CalcResult::new_args_number_error(cell);
+        }
+        let positions = self.index_positions(args, cell);
+        if positions.iter().any(CalcResult::is_range_or_array) {
+            return self.index_per_position(args, positions, cell);
+        }
+        match self.index_at(args, positions, cell) {
             CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
             result => result,
         }
@@ -321,117 +394,118 @@ impl<'a> Model<'a> {
         if !(2..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
+        let positions = self
+            .index_positions(args, cell)
+            .map(|position| self.single_criterion(position, cell));
+        if positions.iter().any(CalcResult::is_range_or_array) {
+            return CalcResult::new_error(Error::VALUE, cell, "Expecting one value".to_string());
+        }
+        self.index_at(args, positions, cell)
+    }
+
+    // The row, the column and the area, a missing one as an argument left out.
+    fn index_positions(&mut self, args: &[Node], cell: CellReferenceIndex) -> [CalcResult; 3] {
+        std::array::from_fn(|index| match args.get(index + 1) {
+            Some(node) => {
+                let value = self.evaluate_node_in_context(node, cell);
+                if gives_a_list(node) {
+                    value
+                } else {
+                    self.single_criterion(value, cell)
+                }
+            }
+            None => CalcResult::EmptyArg,
+        })
+    }
+
+    fn index_at(
+        &mut self,
+        args: &[Node],
+        positions: [CalcResult; 3],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match self.index_numbers(positions, args.len(), cell) {
+            Ok((row_num, col_num)) => {
+                let source = self.evaluate_node_in_context(&args[0], cell);
+                index_in(&source, row_num, col_num, args.len() == 2, cell)
+            }
+            Err(error) => error,
+        }
+    }
+
+    // INDEX(B1:B9,ROW(1:3)) gives one value for each position, and INDEX(A1:B5,{1,2},0) the first
+    // of each row, as in Excel.
+    fn index_per_position(
+        &mut self,
+        args: &[Node],
+        positions: [CalcResult; 3],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let source = self.evaluate_node_in_context(&args[0], cell);
+        let num_rows = match &source {
+            CalcResult::Range { left, right } => (right.row - left.row + 1) as usize,
+            CalcResult::Array(array) => array.len(),
+            _ => 1,
+        };
+        let two_arg = args.len() == 2;
+        self.lift_values(positions.into(), cell, |model, elements| {
+            let positions =
+                std::array::from_fn(|index| array_node_to_calc_result(elements[index], cell));
+            let result = match model.index_numbers(positions, args.len(), cell) {
+                Ok((row_num, col_num)) => {
+                    let (row, column) =
+                        index_effective_indices(num_rows, row_num, col_num, two_arg);
+                    match index_in(&source, row.max(1), column.max(1), false, cell) {
+                        CalcResult::Range { left, .. } => model.evaluate_cell(left),
+                        result => result,
+                    }
+                }
+                Err(error) => error,
+            };
+            Ok(calc_result_to_array_node(result))
+        })
+    }
+
+    fn index_numbers(
+        &mut self,
+        [row, column, area]: [CalcResult; 3],
+        arg_count: usize,
+        cell: CellReferenceIndex,
+    ) -> Result<(usize, usize), CalcResult> {
         // area_num (4th argument). We only support references with a single area,
         // so anything other than 1 is out of range.
-        if args.len() == 4 {
-            let area_num = match self.get_number(&args[3], cell) {
-                Ok(f) => f.floor() as i64,
-                Err(s) => return s,
-            };
+        if arg_count == 4 {
+            let area_num = self.cast_to_number(area, cell)?.floor() as i64;
             if area_num < 1 {
-                return CalcResult::Error {
+                return Err(CalcResult::Error {
                     error: Error::VALUE,
                     origin: cell,
                     message: "Argument must be >= 1".to_string(),
-                };
+                });
             }
             if area_num != 1 {
-                return CalcResult::Error {
+                return Err(CalcResult::Error {
                     error: Error::REF,
                     origin: cell,
                     message: "Area out of range".to_string(),
-                };
+                });
             }
         }
         // A missing or empty argument evaluates to 0, which means "the whole
         // row/column". A negative index is an error.
-        let row_num = match self.get_number(&args[1], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        if row_num < 0.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Argument must be >= 0".to_string(),
-            };
-        }
-        let two_arg = args.len() == 2;
-        let col_num = if two_arg {
-            0.0
-        } else {
-            match self.get_number(&args[2], cell) {
-                Ok(f) => f,
-                Err(s) => return s,
+        let mut numbers = [0; 2];
+        for (number, position) in numbers.iter_mut().zip([row, column]) {
+            let position = self.cast_to_number(position, cell)?;
+            if position < 0.0 {
+                return Err(CalcResult::Error {
+                    error: Error::VALUE,
+                    origin: cell,
+                    message: "Argument must be >= 0".to_string(),
+                });
             }
-        };
-        if col_num < 0.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Argument must be >= 0".to_string(),
-            };
+            *number = position.floor() as usize;
         }
-        let row_num = row_num.floor() as usize;
-        let col_num = col_num.floor() as usize;
-
-        match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::Range { left, right } => {
-                let num_rows = (right.row - left.row + 1) as usize;
-                let (row_eff, col_eff) =
-                    index_effective_indices(num_rows, row_num, col_num, two_arg);
-                let num_cols = (right.column - left.column + 1) as usize;
-                if row_eff > num_rows || col_eff > num_cols {
-                    return CalcResult::Error {
-                        error: Error::REF,
-                        origin: cell,
-                        message: "Wrong reference".to_string(),
-                    };
-                }
-                let (row_start, row_end) = if row_eff == 0 {
-                    (left.row, right.row)
-                } else {
-                    let r = left.row + row_eff as i32 - 1;
-                    (r, r)
-                };
-                let (col_start, col_end) = if col_eff == 0 {
-                    (left.column, right.column)
-                } else {
-                    let c = left.column + col_eff as i32 - 1;
-                    (c, c)
-                };
-                CalcResult::Range {
-                    left: CellReferenceIndex {
-                        sheet: left.sheet,
-                        row: row_start,
-                        column: col_start,
-                    },
-                    right: CellReferenceIndex {
-                        sheet: left.sheet,
-                        row: row_end,
-                        column: col_end,
-                    },
-                }
-            }
-            CalcResult::Array(arr) => {
-                if arr.is_empty() || arr[0].is_empty() {
-                    return CalcResult::Error {
-                        error: Error::REF,
-                        origin: cell,
-                        message: "Empty array".to_string(),
-                    };
-                }
-                let (row_eff, col_eff) =
-                    index_effective_indices(arr.len(), row_num, col_num, two_arg);
-                index_from_array(&arr, row_eff, col_eff, cell)
-            }
-            error @ CalcResult::Error { .. } => error,
-            _ => CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Expecting a Range".to_string(),
-            },
-        }
+        Ok((numbers[0], numbers[1]))
     }
 
     //     MATCH(lookup_value, lookup_array, [match_type])
@@ -955,18 +1029,37 @@ impl<'a> Model<'a> {
         }
     }
 
+    // What an argument of OFFSET or INDIRECT gives. Deliberate Excel quirk: several positions are
+    // only read as one area for each inside a few functions, see `OneValue::Areas`.
+    fn one_position(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let value = self.evaluate_node_in_context(node, cell);
+        match self.single_criterion(value, cell) {
+            CalcResult::Range { .. } | CalcResult::Array(_) => {
+                CalcResult::new_error(Error::VALUE, cell, "Expecting one value".to_string())
+            }
+            value => value,
+        }
+    }
+
+    fn offset_number(&mut self, node: &Node, cell: CellReferenceIndex) -> Result<f64, CalcResult> {
+        let value = self.one_position(node, cell);
+        self.cast_to_number(value, cell)
+    }
+
     // INDIRECT(ref_text, [a1])
     // Returns the reference specified by 'ref_text'.
     pub(crate) fn fn_indirect(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 2 || args.is_empty() {
             return CalcResult::new_args_number_error(cell);
         }
-        let s = match self.get_string(&args[0], cell) {
+        let text = self.one_position(&args[0], cell);
+        let s = match self.cast_to_string(text, cell) {
             Ok(s) => s,
             Err(err) => return err,
         };
         let a1 = if args.len() == 2 {
-            match self.get_boolean(&args[1], cell) {
+            let a1 = self.one_position(&args[1], cell);
+            match self.cast_to_bool(a1, cell) {
                 Ok(b) => b,
                 Err(err) => return err,
             }
@@ -1117,7 +1210,7 @@ impl<'a> Model<'a> {
             Ok(c) => c,
             Err(s) => return s,
         };
-        let rows = match self.get_number(&args[1], cell) {
+        let rows = match self.offset_number(&args[1], cell) {
             Ok(c) => {
                 if c < 0.0 {
                     c.ceil() as i32
@@ -1127,7 +1220,7 @@ impl<'a> Model<'a> {
             }
             Err(s) => return s,
         };
-        let cols = match self.get_number(&args[2], cell) {
+        let cols = match self.offset_number(&args[2], cell) {
             Ok(c) => {
                 if c < 0.0 {
                     c.ceil() as i32
@@ -1142,7 +1235,7 @@ impl<'a> Model<'a> {
         let width;
         let height;
         if l == 4 {
-            height = match self.get_number(&args[3], cell) {
+            height = match self.offset_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
                         c.ceil() as i32 - 1
@@ -1154,7 +1247,7 @@ impl<'a> Model<'a> {
             };
             width = reference.right.column - reference.left.column;
         } else if l == 5 {
-            height = match self.get_number(&args[3], cell) {
+            height = match self.offset_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
                         c.ceil() as i32 - 1
@@ -1164,7 +1257,7 @@ impl<'a> Model<'a> {
                 }
                 Err(s) => return s,
             };
-            width = match self.get_number(&args[4], cell) {
+            width = match self.offset_number(&args[4], cell) {
                 Ok(c) => {
                     if c < 1.0 {
                         c.ceil() as i32 - 1

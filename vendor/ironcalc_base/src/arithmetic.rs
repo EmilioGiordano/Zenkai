@@ -20,6 +20,9 @@ pub(crate) const MAX_TEXT_ARRAY_BYTES: usize = 256 * 1024 * 1024;
 // An element's node plus about what the allocator adds to its text, so a million short texts
 // count for what they hold and not only for their bytes.
 pub(crate) const BYTES_PER_ELEMENT: usize = std::mem::size_of::<ArrayNode>() + 16;
+// The text a function may walk again for every element of an array, a second or a few of work:
+// nothing of it is held, so it may pass what an array holds. Excel has no such limit either.
+pub(crate) const MAX_TEXT_WALKED: usize = 4 * MAX_TEXT_ARRAY_BYTES;
 
 /// Maps an output index `i` back to the source array index, applying Excel's
 /// size-1 broadcasting rule: a length-1 dimension repeats its only element, an

@@ -7,7 +7,7 @@ use std::vec::Vec;
 use crate::cell_hash::CellHashMap;
 
 use crate::expressions::parser::static_analysis::{
-    is_dynamic_when_typed, run_static_analysis_on_node,
+    gives_one_value, is_dynamic_when_typed, run_static_analysis_on_node,
 };
 use crate::{
     calc_result::{CalcResult, Range},
@@ -225,6 +225,8 @@ pub struct Model<'a> {
     pub(crate) view_id: u32,
     /// A stack of variables used for LET function evaluation. The key is the variable id, and the value is the variable value.
     pub(crate) variable_stack: HashMap<usize, CalcResult>,
+    /// The cell a variable stands for, where `variable_stack` has the value in it.
+    pub(crate) variable_cells: HashMap<usize, CellReferenceIndex>,
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
@@ -315,6 +317,7 @@ impl<'a> Model<'a> {
     }
     pub(crate) fn clear_variable_stack(&mut self) {
         self.variable_stack.clear();
+        self.variable_cells.clear();
         self.last_variable_id = 0;
     }
     pub(crate) fn get_next_lambda_id(&mut self) -> usize {
@@ -588,7 +591,7 @@ impl<'a> Model<'a> {
         Some(self.evaluate_node_in_context(&node, context_index))
     }
 
-    fn reference_range(
+    pub(crate) fn reference_range(
         &mut self,
         left: CellReferenceIndex,
         right: CellReferenceIndex,
@@ -1910,6 +1913,7 @@ impl<'a> Model<'a> {
             tz,
             view_id: 0,
             variable_stack: HashMap::new(),
+            variable_cells: HashMap::new(),
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
@@ -2075,7 +2079,9 @@ impl<'a> Model<'a> {
                     source_sheet_name: &source_sheet_name,
                     row: source.row,
                     column: source.column,
+                    formula_moves: true,
                     area,
+                    target_sheet: target.sheet,
                     target_sheet_name: &target_sheet_name,
                     row_delta: target.row - source.row,
                     column_delta: target.column - source.column,
@@ -3119,7 +3125,7 @@ impl<'a> Model<'a> {
         self.push_shared_formula(sheet, formula.to_string(), parsed_formula, static_result)
     }
 
-    fn push_shared_formula(
+    pub(crate) fn push_shared_formula(
         &mut self,
         sheet: u32,
         s: String,
@@ -3493,7 +3499,7 @@ impl<'a> Model<'a> {
             self.parsed_formulas
                 .get(sheet as usize)
                 .and_then(|formulas| formulas.get(usize::try_from(array.f).ok()?))
-                .is_some_and(|(_, result)| !result.may_spill())
+                .is_some_and(|(node, result)| !result.may_spill() || gives_one_value(node))
         };
         let is_blocked =
             || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
@@ -3722,7 +3728,7 @@ impl<'a> Model<'a> {
     // Returns true if for every array formula in the range, the whole spill is included in the range,
     // false otherwise.
     pub(crate) fn can_clear_range(&self, range: &Area) -> Result<bool, String> {
-        self.arrays_inside(range, range)
+        self.arrays_inside(range, &[range])
     }
 
     pub(crate) fn is_cached_anchor(
@@ -3740,6 +3746,23 @@ impl<'a> Model<'a> {
 
     // Every array of more than one cell with a cached value anchored in `area`, as its range.
     pub(crate) fn cached_arrays_in(&self, area: &Area) -> Result<Vec<Area>, String> {
+        self.arrays_in(area, |array| array.v.is_cached().then_some(array.r))
+    }
+
+    // What to clear so that no array of more than one cell anchored in `area` is left: all of
+    // it, or only the anchor of one that spills again when undo gives it back.
+    pub(crate) fn array_clears_in(&self, area: &Area) -> Result<Vec<Area>, String> {
+        self.arrays_in(area, |array| {
+            let spills_again = array.kind == ArrayKind::Dynamic && !array.v.is_cached();
+            Some(if spills_again { (1, 1) } else { array.r })
+        })
+    }
+
+    fn arrays_in(
+        &self,
+        area: &Area,
+        size: impl Fn(&ArrayFormulaCell) -> Option<(i32, i32)>,
+    ) -> Result<Vec<Area>, String> {
         let data = &self.workbook.worksheet(area.sheet)?.sheet_data;
         let mut arrays = Vec::new();
         for row in area.row..area.row + area.height {
@@ -3750,9 +3773,11 @@ impl<'a> Model<'a> {
                 let Cell::ArrayFormula(array) = cell else {
                     continue;
                 };
-                let (width, height) = array.r;
                 let anchored_inside = column >= area.column && column < area.column + area.width;
-                if anchored_inside && (width, height) != (1, 1) && array.v.is_cached() {
+                if !anchored_inside || array.r == (1, 1) {
+                    continue;
+                }
+                if let Some((width, height)) = size(array) {
                     arrays.push(Area {
                         sheet: area.sheet,
                         row,
@@ -3779,19 +3804,25 @@ impl<'a> Model<'a> {
             .collect())
     }
 
-    // Returns true if every array formula with a cell in `area` lies wholly inside `bounds`.
+    // Returns true if every array formula with a cell in `area` lies wholly inside one of
+    // `bounds`.
     // A cached dynamic array counts as well when a cell other than its anchor is in `area`:
     // clearing its anchor clears it whole, but part of it cannot be cleared.
-    pub(crate) fn arrays_inside(&self, area: &Area, bounds: &Area) -> Result<bool, String> {
+    pub(crate) fn arrays_inside(&self, area: &Area, bounds: &[&Area]) -> Result<bool, String> {
         let sheet = area.sheet;
+        let is_inside = |(row, column): (i32, i32), (width, height): (i32, i32)| {
+            bounds.iter().any(|bounds| {
+                column >= bounds.column
+                    && row >= bounds.row
+                    && column + width <= bounds.column + bounds.width
+                    && row + height <= bounds.row + bounds.height
+            })
+        };
         for row in area.row..area.row + area.height {
             for column in area.column..area.column + area.width {
                 match self.get_cell_structure(sheet, row, column)? {
                     CellStructure::ArrayFormula { range: r } => {
-                        let (width, height) = r;
-                        if column + width > bounds.column + bounds.width
-                            || row + height > bounds.row + bounds.height
-                        {
+                        if !is_inside((row, column), r) {
                             return Ok(false);
                         }
                     }
@@ -3805,13 +3836,7 @@ impl<'a> Model<'a> {
                         anchor: a,
                         range: r,
                     } => {
-                        let (anchor_row, anchor_column) = a;
-                        let (width, height) = r;
-                        if anchor_column < bounds.column
-                            || anchor_row < bounds.row
-                            || anchor_column + width > bounds.column + bounds.width
-                            || anchor_row + height > bounds.row + bounds.height
-                        {
+                        if !is_inside(a, r) {
                             return Ok(false);
                         }
                     }
@@ -4284,7 +4309,8 @@ impl<'a> Model<'a> {
         new_scope: Option<u32>,
         new_formula: &str,
     ) -> Result<(), String> {
-        if !is_valid_identifier(new_name) {
+        // A file can hold names this check refuses, and they have to follow their cells.
+        if new_name != name && !is_valid_identifier(new_name) {
             return Err("Name: Invalid defined name".to_string());
         };
         let name_upper = name.to_uppercase();

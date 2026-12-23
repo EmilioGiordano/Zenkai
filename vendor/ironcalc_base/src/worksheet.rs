@@ -93,11 +93,13 @@ impl Worksheet {
     }
 
     pub fn set_column_style(&mut self, column: i32, style_index: i32) -> Result<(), String> {
-        let width = self
-            .get_actual_column_width(column)
-            .unwrap_or(constants::DEFAULT_COLUMN_WIDTH);
-        let hidden = self.is_column_hidden(column)?;
-        self.set_column_width_and_style(column, width, hidden, Some(style_index))
+        if !is_valid_column_number(column) {
+            return Err(format!("Column number '{column}' is not valid."));
+        }
+        if let Some(cols) = self.plan_column_styles(column, column, &[Some(style_index)]) {
+            self.cols = cols;
+        }
+        Ok(())
     }
 
     pub fn set_row_style(&mut self, row: i32, style_index: i32) -> Result<(), String> {
@@ -132,63 +134,8 @@ impl Worksheet {
         if !is_valid_column_number(column) {
             return Err(format!("Column number '{column}' is not valid."));
         }
-        let cols = &mut self.cols;
-
-        let mut index = 0;
-        let mut split = false;
-        for c in cols.iter_mut() {
-            let min = c.min;
-            let max = c.max;
-            if min <= column && column <= max {
-                //
-                split = true;
-                break;
-            }
-            if column < min {
-                // We passed, there is nothing to delete
-                break;
-            }
-            index += 1;
-        }
-        if split {
-            let min = cols[index].min;
-            let max = cols[index].max;
-            let custom_width = cols[index].custom_width;
-            let width = cols[index].width;
-            let pre = Col {
-                min,
-                max: column - 1,
-                width,
-                custom_width,
-                style: cols[index].style,
-                hidden: cols[index].hidden,
-            };
-            let col = Col {
-                min: column,
-                max: column,
-                width,
-                custom_width,
-                style: None,
-                hidden: false,
-            };
-            let post = Col {
-                min: column + 1,
-                max,
-                width,
-                custom_width,
-                style: cols[index].style,
-                hidden: cols[index].hidden,
-            };
-            cols.remove(index);
-            if column != max {
-                cols.insert(index, post);
-            }
-            if custom_width {
-                cols.insert(index, col);
-            }
-            if column != min {
-                cols.insert(index, pre);
-            }
+        if let Some(cols) = self.plan_column_styles(column, column, &[None]) {
+            self.cols = cols;
         }
         Ok(())
     }
@@ -481,6 +428,19 @@ impl Worksheet {
         self.rows.drain(entries);
     }
 
+    // Only the style is restored. Undo runs in reverse order, so a row with no old entry had
+    // no height or hidden state either, and loses the entry the edit made.
+    pub(crate) fn restore_row_style(&mut self, row: i32, old: Option<&Row>) {
+        let Some(old) = old else {
+            self.remove_row_entry(row);
+            return;
+        };
+        if let Some(entry) = self.row_entry_mut(row) {
+            entry.s = old.s;
+            entry.custom_format = old.custom_format;
+        }
+    }
+
     // Only the height is restored. Undo runs in reverse order, so the entry set_row_height
     // makes here is the one the edit being undone made: a row with no old entry had no
     // style or hidden state, and loses the entry.
@@ -592,7 +552,7 @@ impl Worksheet {
             return Err(format!("Can not set a negative width: {width}"));
         }
         let cols = &mut self.cols;
-        let mut col = Col {
+        let col = Col {
             min: column,
             max: column,
             width: width / constants::COLUMN_WIDTH_FACTOR,
@@ -641,7 +601,6 @@ impl Worksheet {
                 style: cols[index].style,
                 hidden: cols[index].hidden,
             };
-            col.style = cols[index].style;
             cols.remove(index);
             if column != max {
                 cols.insert(index, post);
@@ -781,11 +740,11 @@ impl Worksheet {
                 Some((row_index, row_index))
             };
 
-            for column_index in self.sheet_data.row_columns(row_index) {
+            if let Some((first, last)) = self.sheet_data.column_bounds(row_index) {
                 column_range = if let Some((current_min, current_max)) = column_range {
-                    Some((current_min.min(column_index), current_max.max(column_index)))
+                    Some((current_min.min(first), current_max.max(last)))
                 } else {
-                    Some((column_index, column_index))
+                    Some((first, last))
                 }
             }
         }

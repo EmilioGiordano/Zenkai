@@ -1,5 +1,5 @@
 use crate::{
-    arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
+    arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES, MAX_TEXT_WALKED},
     calc_result::CalcResult,
     cast::calc_result_to_array_node,
     expressions::{
@@ -42,6 +42,24 @@ impl Operand {
             Operand::Value(_) => (1, 1),
             Operand::Array(array) => (array.len(), array.first().map_or(0, Vec::len)),
         }
+    }
+
+    // The text read more than once when a result of `elements` repeats this operand.
+    fn repeated_text(&self, elements: usize) -> usize {
+        let text = |node: &ArrayNode| match node {
+            ArrayNode::String(text) => text.len(),
+            _ => 0,
+        };
+        let (rows, columns) = self.dims();
+        let times = elements / (rows * columns).max(1);
+        if times < 2 {
+            return 0;
+        }
+        let bytes: usize = match self {
+            Operand::Value(node) => text(node),
+            Operand::Array(array) => array.iter().flatten().map(text).sum(),
+        };
+        bytes.saturating_mul(times)
     }
 
     // `None` where the shapes do not fit together.
@@ -205,6 +223,17 @@ impl<'a> Model<'a> {
             if let Some((_, message)) = check_array_size(rows, columns) {
                 return CalcResult::new_error(Error::VALUE, cell, message);
             }
+        }
+
+        let walked = operands.iter().fold(0usize, |total, operand| {
+            total.saturating_add(operand.repeated_text(rows * columns))
+        });
+        if walked > MAX_TEXT_WALKED {
+            return CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                format!("More than {MAX_TEXT_WALKED} bytes of text to read"),
+            );
         }
 
         // Only what the result holds counts: the arguments were limited when they were built.

@@ -1,12 +1,21 @@
+use std::collections::HashMap;
+
+use bitcode::{Decode, Encode};
+
 use crate::{
     cf_types::CfRule,
     expressions::{
-        parser::move_formula::{move_formula, ref_is_in_area, MoveContext},
+        parser::{
+            cut_range::{after_cut, AfterCut},
+            move_formula::{moved_node, moved_whole_node, ref_is_in_area, MoveContext},
+            static_analysis::run_static_analysis_on_node,
+            stringify::{to_english_string, to_rc_format},
+            Node,
+        },
+        token::Error,
         types::{Area, CellReferenceRC},
         utils,
     },
-    language::get_default_language,
-    locale::get_default_locale,
     model::Model,
     utils as common,
 };
@@ -146,117 +155,174 @@ pub(crate) fn cf_sqref_anchor(sqref: &str) -> Option<(i32, i32)> {
     Some((r.row, r.column))
 }
 
+/// A formula cell a cut points at another shared formula of its sheet. They are only ever
+/// added to, so the numbers stay good for undo and redo.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct FormulaChange {
+    pub(crate) row: i32,
+    pub(crate) column: i32,
+    old: i32,
+    new: i32,
+}
+
+impl FormulaChange {
+    pub(crate) fn undone(&self) -> (i32, i32, i32) {
+        (self.row, self.column, self.old)
+    }
+
+    pub(crate) fn redone(&self) -> (i32, i32, i32) {
+        (self.row, self.column, self.new)
+    }
+}
+
+// The formulas a cut changes in one sheet, worked out before anything is written.
+#[derive(Default)]
+struct CutPlan {
+    added: Vec<(String, Node)>,
+    changes: Vec<FormulaChange>,
+}
+
 // ---------------------------------------------------------------------------
 // Model methods
 // ---------------------------------------------------------------------------
 
 impl<'a> Model<'a> {
-    /// Returns updated formula strings for all cells whose formulas reference
-    /// cells inside `area`, excluding cells that are themselves inside `area`.
-    /// Used during cut-paste to propagate the move to external observers.
-    ///
-    /// Returns `(sheet_index, row, column, new_formula_string)` for each cell
-    /// whose formula changed.
-    pub(crate) fn get_external_formula_updates_for_cut(
+    /// Points the formulas that read cells of `area` at `target`, where a cut moved them, and
+    /// returns the cells it changed by sheet. What read cells of `target` that are overwritten
+    /// loses them. A formula that reads neither is left alone, and one that does keeps its cell's
+    /// value, style and kind. The cells already pasted in `target` are left alone too: pasting
+    /// them moved their references.
+    pub(crate) fn move_formulas_reading_cut(
         &mut self,
         area: &Area,
-        target_row: i32,
-        target_column: i32,
-    ) -> Result<Vec<(u32, i32, i32, String)>, String> {
-        let row_delta = target_row - area.row;
-        let column_delta = target_column - area.column;
-        if row_delta == 0 && column_delta == 0 {
+        target: &Area,
+    ) -> Result<Vec<(u32, Vec<FormulaChange>)>, String> {
+        if *target == *area {
             return Ok(vec![]);
         }
-
-        let num_sheets = self.workbook.worksheets.len();
-
-        // Phase 1 – collect formula cells outside the cut area (immutable reads only)
-        let mut candidates: Vec<(u32, i32, i32, String)> = Vec::new();
-        for ws_idx in 0..num_sheets {
-            let ws_idx_u32 = ws_idx as u32;
-            // collect (row, col) pairs first to avoid holding the ws borrow
-            let formula_positions: Vec<(i32, i32)> = {
-                let ws = &self.workbook.worksheets[ws_idx];
-                ws.sheet_data
-                    .iter()
-                    .filter_map(|(row, col, cell)| {
-                        cell.get_formula()?;
-                        // skip cells inside the area being moved
-                        if ws_idx_u32 == area.sheet
-                            && row >= area.row
-                            && row < area.row + area.height
-                            && col >= area.column
-                            && col < area.column + area.width
-                        {
-                            return None;
-                        }
-                        Some((row, col))
-                    })
-                    .collect()
-            };
-            // now collect the user-facing formula strings
-            for (row, col) in formula_positions {
-                let formula_str = self.get_localized_cell_content(ws_idx_u32, row, col)?;
-                candidates.push((ws_idx_u32, row, col, formula_str));
+        let mut moved = Vec::new();
+        for (sheet, index) in (0u32..).zip(0..self.workbook.worksheets.len()) {
+            let plan = self.plan_formulas_reading_cut(sheet, index, area, target)?;
+            for (text, node) in plan.added {
+                let static_result = run_static_analysis_on_node(&node);
+                self.push_shared_formula(sheet, text, node, static_result)?;
+            }
+            if !plan.changes.is_empty() {
+                self.set_formulas(sheet, plan.changes.iter().map(FormulaChange::redone))?;
+                moved.push((sheet, plan.changes));
             }
         }
-
-        // Phase 2 – rewrite references that land inside the moved area
-        let mut updates: Vec<(u32, i32, i32, String)> = Vec::new();
-        for (ws_idx_u32, row, col, formula_str) in candidates {
-            let sheet_name = self.workbook.worksheets[ws_idx_u32 as usize].get_name();
-            let formula_body = match self.formula_without_prefix(&formula_str) {
-                Some(s) => s.to_owned(),
-                None => continue,
-            };
-            let cell_ref = CellReferenceRC {
-                sheet: sheet_name.clone(),
-                row,
-                column: col,
-            };
-            let node = self.parser.parse(&formula_body, &cell_ref);
-            let new_body = move_formula(
-                &node,
-                &MoveContext {
-                    source_sheet_name: &sheet_name,
-                    row,
-                    column: col,
-                    area,
-                    target_sheet_name: &sheet_name,
-                    row_delta,
-                    column_delta,
-                },
-                self.locale,
-                self.language,
-            );
-            let new_formula = format!("={new_body}");
-            if new_formula != formula_str {
-                updates.push((ws_idx_u32, row, col, new_formula));
-            }
-        }
-
-        Ok(updates)
+        Ok(moved)
     }
 
-    /// Returns updated formula strings for all defined names whose cell or range
-    /// reference falls entirely inside `area`, after a cut-paste that moves `area`
-    /// to (`target_row`, `target_column`).
+    fn plan_formulas_reading_cut(
+        &self,
+        sheet: u32,
+        index: usize,
+        area: &Area,
+        target: &Area,
+    ) -> Result<CutPlan, String> {
+        let worksheet = &self.workbook.worksheets[index];
+        let parsed = &self.parsed_formulas[index];
+        let stored = &worksheet.shared_formulas;
+        let mut plan = CutPlan::default();
+        if stored.is_empty() {
+            return Ok(plan);
+        }
+        let sheet_name = worksheet.get_name();
+        let target_sheet_name = self.workbook.worksheet(target.sheet)?.get_name();
+        let mut known: Option<HashMap<&str, i32>> = None;
+        let mut added: HashMap<String, i32> = HashMap::new();
+        for (row, column, cell) in worksheet.sheet_data.iter() {
+            let Some(old) = cell.get_formula() else {
+                continue;
+            };
+            if ref_is_in_area(sheet, row, column, area)
+                || ref_is_in_area(sheet, row, column, target)
+            {
+                continue;
+            }
+            let node = usize::try_from(old).ok().and_then(|old| parsed.get(old));
+            let Some((node, _)) = node else {
+                continue;
+            };
+            let context = MoveContext {
+                source_sheet_name: &sheet_name,
+                row,
+                column,
+                formula_moves: false,
+                area,
+                target_sheet: target.sheet,
+                target_sheet_name: &target_sheet_name,
+                row_delta: target.row - area.row,
+                column_delta: target.column - area.column,
+            };
+            let Some(node) = moved_node(node, &context) else {
+                continue;
+            };
+            let text = to_rc_format(&node);
+            let known = known.get_or_insert_with(|| {
+                let mut known = HashMap::with_capacity(stored.len());
+                for (index, text) in (0..).zip(stored) {
+                    known.entry(text.as_str()).or_insert(index);
+                }
+                known
+            });
+            let new = match known.get(text.as_str()).or_else(|| added.get(&text)) {
+                Some(new) => *new,
+                None => {
+                    let new = i32::try_from(stored.len() + plan.added.len())
+                        .map_err(|_| "Too many formulas in the sheet".to_string())?;
+                    added.insert(text.clone(), new);
+                    plan.added.push((text, node));
+                    new
+                }
+            };
+            plan.changes.push(FormulaChange {
+                row,
+                column,
+                old,
+                new,
+            });
+        }
+        Ok(plan)
+    }
+
+    /// Points each formula cell (row, column) of `sheet` at the shared formula given with it.
+    pub(crate) fn set_formulas(
+        &mut self,
+        sheet: u32,
+        formulas: impl Iterator<Item = (i32, i32, i32)>,
+    ) -> Result<(), String> {
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        let stored = worksheet.shared_formulas.len();
+        for (row, column, formula) in formulas {
+            // A step can come from another client, whose formulas may be numbered otherwise.
+            if !usize::try_from(formula).is_ok_and(|formula| formula < stored) {
+                return Err("Unknown formula in a cut".to_string());
+            }
+            if let Some(cell) = worksheet.cell_mut(row, column) {
+                cell.set_formula(formula);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns updated formula strings for all defined names of one cell or range that
+    /// `after_cut` changes, after a cut-paste that moves `area` to `target`.
     ///
     /// Returns `(name, scope_sheet_index, old_formula, new_formula)` for each
     /// defined name whose formula changed.
     pub(crate) fn get_defined_name_updates_for_cut(
         &self,
         area: &Area,
-        target_row: i32,
-        target_column: i32,
-    ) -> Vec<(String, Option<u32>, String, String)> {
-        let row_delta = target_row - area.row;
-        let column_delta = target_column - area.column;
-        if row_delta == 0 && column_delta == 0 {
-            return vec![];
+        target: &Area,
+    ) -> Result<Vec<(String, Option<u32>, String, String)>, String> {
+        if *target == *area {
+            return Ok(vec![]);
         }
-
+        let row_delta = target.row - area.row;
+        let column_delta = target.column - area.column;
         let names_with_scope = self.workbook.get_defined_names_with_scope();
         let mut updates = Vec::new();
 
@@ -271,42 +337,47 @@ impl<'a> Model<'a> {
                 continue; // LAMBDA or invalid — skip
             };
 
-            let new_formula = match parsed {
-                common::ParsedReference::CellReference(cell_ref) => {
-                    if !ref_is_in_area(cell_ref.sheet, cell_ref.row, cell_ref.column, area) {
-                        continue;
-                    }
-                    let new_row = cell_ref.row + row_delta;
-                    let new_col = cell_ref.column + column_delta;
-                    let sheet_name = utils::quote_name(
-                        &self.workbook.worksheets[cell_ref.sheet as usize].get_name(),
-                    );
-                    let Some(col_str) = utils::number_to_column(new_col) else {
-                        continue;
-                    };
-                    format!("{sheet_name}!${col_str}${new_row}")
-                }
-                common::ParsedReference::Range(left, right) => {
-                    if !ref_is_in_area(left.sheet, left.row, left.column, area)
-                        || !ref_is_in_area(right.sheet, right.row, right.column, area)
-                    {
-                        continue;
-                    }
-                    let new_row1 = left.row + row_delta;
-                    let new_col1 = left.column + column_delta;
-                    let new_row2 = right.row + row_delta;
-                    let new_col2 = right.column + column_delta;
-                    let sheet_name = utils::quote_name(
-                        &self.workbook.worksheets[left.sheet as usize].get_name(),
-                    );
-                    let (Some(col1_str), Some(col2_str)) = (
-                        utils::number_to_column(new_col1),
-                        utils::number_to_column(new_col2),
+            let (first, last, is_cell) = match parsed {
+                common::ParsedReference::CellReference(cell) => (cell, cell, true),
+                common::ParsedReference::Range(left, right) => (left, right, false),
+            };
+            let read = Area {
+                sheet: first.sheet,
+                row: first.row.min(last.row),
+                column: first.column.min(last.column),
+                width: (first.column - last.column).abs() + 1,
+                height: (first.row - last.row).abs() + 1,
+            };
+            let reads = match after_cut(&read, area, target) {
+                AfterCut::Stays => continue,
+                AfterCut::Moves => Some(Area {
+                    sheet: target.sheet,
+                    row: read.row + row_delta,
+                    column: read.column + column_delta,
+                    ..read
+                }),
+                AfterCut::Becomes(reads) => Some(reads),
+                AfterCut::Lost => None,
+            };
+            let new_formula = match reads {
+                Some(reads) => {
+                    let sheet = self.workbook.worksheet(reads.sheet)?.get_name();
+                    let sheet = utils::quote_name(&sheet);
+                    let (Some(first_column), Some(last_column)) = (
+                        utils::number_to_column(reads.column),
+                        utils::number_to_column(reads.column + reads.width - 1),
                     ) else {
                         continue;
                     };
-                    format!("{sheet_name}!${col1_str}${new_row1}:${col2_str}${new_row2}")
+                    let cell = format!("{sheet}!${first_column}${}", reads.row);
+                    if is_cell {
+                        cell
+                    } else {
+                        format!("{cell}:${last_column}${}", reads.row + reads.height - 1)
+                    }
                 }
+                // Excel writes the sheet before it, a form the lexer does not read.
+                None => Error::REF.to_string(),
             };
 
             if new_formula != formula {
@@ -314,7 +385,7 @@ impl<'a> Model<'a> {
             }
         }
 
-        updates
+        Ok(updates)
     }
 
     /// Returns updated range strings and CF rules for all conditional formatting entries
@@ -356,19 +427,18 @@ impl<'a> Model<'a> {
 
             // Use the top-left cell of the CF range as the formula parse anchor.
             let anchor = cf_sqref_anchor(&old_range);
-            let new_rule = if let Some((anchor_row, anchor_col)) = anchor {
+            let mut new_rule = old_rule.clone();
+            if let Some((anchor_row, anchor_col)) = anchor {
                 self.cf_rule_move_formulas(
-                    old_rule.clone(),
+                    &mut new_rule,
                     &sheet_name,
                     anchor_row,
                     anchor_col,
                     area,
                     row_delta,
                     column_delta,
-                )
-            } else {
-                old_rule.clone()
-            };
+                );
+            }
 
             if new_range != old_range || new_rule != old_rule {
                 updates.push((sheet, cf_idx, new_range, new_rule));
@@ -378,22 +448,25 @@ impl<'a> Model<'a> {
         Ok(updates)
     }
 
-    /// Updates formula fields inside a `CfRule` using `move_formula`.
+    /// Points the formulas of a rule at where a cut moves the cells they read. One that reads
+    /// none of them keeps its text.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn cf_rule_move_formulas(
         &mut self,
-        rule: CfRule,
+        rule: &mut CfRule,
         sheet_name: &str,
         anchor_row: i32,
         anchor_col: i32,
         area: &Area,
         row_delta: i32,
         col_delta: i32,
-    ) -> CfRule {
-        let mut move_f = |formula: &str| -> String {
+    ) {
+        let mut move_f = |formula: &mut String| {
             let trimmed = formula.trim();
-            let has_eq = trimmed.starts_with('=');
-            let body = if has_eq { &trimmed[1..] } else { trimmed };
+            let (sign, body) = match trimmed.strip_prefix('=') {
+                Some(body) => ("=", body),
+                None => ("", trimmed),
+            };
             let cell_ref = CellReferenceRC {
                 sheet: sheet_name.to_string(),
                 row: anchor_row,
@@ -401,51 +474,33 @@ impl<'a> Model<'a> {
             };
             // CF formulas are stored internally in English.
             let node = self.parse_internal_formula(body, &cell_ref);
-            let new_body = move_formula(
-                &node,
-                &MoveContext {
-                    source_sheet_name: sheet_name,
-                    row: anchor_row,
-                    column: anchor_col,
-                    area,
-                    target_sheet_name: sheet_name,
-                    row_delta,
-                    column_delta: col_delta,
-                },
-                get_default_locale(),
-                get_default_language(),
-            );
-            if has_eq {
-                format!("={new_body}")
-            } else {
-                new_body
+            let context = MoveContext {
+                source_sheet_name: sheet_name,
+                row: anchor_row,
+                column: anchor_col,
+                formula_moves: ref_is_in_area(area.sheet, anchor_row, anchor_col, area),
+                area,
+                target_sheet: area.sheet,
+                target_sheet_name: sheet_name,
+                row_delta,
+                column_delta: col_delta,
+            };
+            if let Some(moved) = moved_whole_node(&node, &context) {
+                *formula = format!("{sign}{}", to_english_string(&moved, &cell_ref));
             }
         };
 
         match rule {
-            CfRule::Formula {
-                formula,
-                dxf_id,
-                stop_if_true,
-            } => CfRule::Formula {
-                formula: move_f(&formula),
-                dxf_id,
-                stop_if_true,
-            },
+            CfRule::Formula { formula, .. } => move_f(formula),
             CfRule::CellIs {
-                operator,
-                formula,
-                formula2,
-                dxf_id,
-                stop_if_true,
-            } => CfRule::CellIs {
-                operator,
-                formula: move_f(&formula),
-                formula2: formula2.as_deref().map(move_f),
-                dxf_id,
-                stop_if_true,
-            },
-            other => other,
+                formula, formula2, ..
+            } => {
+                move_f(formula);
+                if let Some(formula2) = formula2 {
+                    move_f(formula2);
+                }
+            }
+            _ => {}
         }
     }
 
