@@ -7,7 +7,7 @@ use std::cell::Cell as Counter;
 
 use ironcalc::base::cf_types::{CfRuleInput, ValueOperator};
 use ironcalc::base::expressions::types::Area;
-use ironcalc::base::types::{Dxf, Fill};
+use ironcalc::base::types::{Color, Dxf, Fill};
 use ironcalc::base::{Model, Recalculation, UserModel};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
@@ -71,7 +71,7 @@ fn cell() -> impl Strategy<Value = String> {
 }
 
 fn formula() -> impl Strategy<Value = String> {
-    (cell(), cell(), 0..27u8).prop_map(|(a, b, kind)| match kind {
+    (cell(), cell(), 0..30u8).prop_map(|(a, b, kind)| match kind {
         0..=5 => format!("={a}*2"),
         6..=8 => format!("={a}+{b}"),
         9 => format!("=IF({a}>3,{b},1)"),
@@ -92,6 +92,10 @@ fn formula() -> impl Strategy<Value = String> {
         // Reads past the one cell of its range to add.
         23 => format!("=SUMIF({a}:{b},\">3\",{b})"),
         24 => format!("=LET(x,{a},x+SUM({a}:{b}))"),
+        // The range in the condition outgrows the one it is compared with.
+        25 => format!("=COUNTIF($A$1:$A$60,\">\"&SUM($D$1:{a}))"),
+        26 => format!("=SUMIFS($B$1:$B$60,$A$1:$A$60,\"<\"&SUM({a}:$D$90))"),
+        27 => format!("=MINIFS($B$1:$B$60,$A$1:$A$60,\">\"&COUNT({a}:$D$1))"),
         // Each cell reads the one above it, whatever column it is filled in.
         _ => "above".to_string(),
     })
@@ -192,15 +196,21 @@ fn fill(model: &mut UserModel, filled: &Filled) -> Result<(), String> {
     Ok(())
 }
 
+fn red() -> Dxf {
+    Dxf {
+        fill: Some(Fill {
+            color: Color::Rgb("#FF0000".to_string()),
+        }),
+        ..Dxf::default()
+    }
+}
+
 fn rule() -> CfRuleInput {
     CfRuleInput::CellIs {
         operator: ValueOperator::GreaterThan,
         formula: "$E$30".to_string(),
         formula2: None,
-        format: Dxf {
-            fill: Some(Fill::default()),
-            ..Dxf::default()
-        },
+        format: red(),
         stop_if_true: false,
     }
 }
@@ -312,6 +322,59 @@ fn a_filled_area_holds_what_a_full_evaluation_gives_after_any_edit() {
         Ok(())
     })
     .unwrap();
+}
+
+// Values 1 to 100 in A and B, nothing in D.
+fn hundred_values() -> UserModel<'static> {
+    let mut model = Model::new_empty("book", "en", "UTC", "en").unwrap();
+    for row in 1..=100 {
+        for column in 1..=2 {
+            model
+                .set_user_input(0, row, column, row.to_string())
+                .unwrap();
+        }
+    }
+    model.evaluate();
+    UserModel::from_model(model)
+}
+
+#[test]
+fn a_condition_over_a_range_that_grows_past_the_others_is_recalculated() {
+    for formula in [
+        "=COUNTIF($A$1:$A$100,\">\"&SUM($D$1:$D1))",
+        "=COUNTIFS($A$1:$A$100,\">\"&SUM($D$1:$D1))",
+        "=SUMIF($A$1:$A$100,\">\"&SUM($D$1:$D1))",
+        "=SUMIF($A$1:$A$100,\">\"&SUM($D$1:$D1),$B$1:$B$100)",
+        "=SUMIFS($B$1:$B$100,$A$1:$A$100,\">\"&SUM($D$1:$D1))",
+        "=AVERAGEIF($A$1:$A$100,\">\"&SUM($D$1:$D1))",
+        "=AVERAGEIFS($B$1:$B$100,$A$1:$A$100,\">\"&SUM($D$1:$D1))",
+        "=MINIFS($B$1:$B$100,$A$1:$A$100,\">\"&SUM($D$1:$D1))",
+        "=MAXIFS($B$1:$B$100,$A$1:$A$100,\"<=\"&SUM($D$1:$D1))",
+    ] {
+        let mut model = hundred_values();
+        model.set_user_input(0, 1, 7, formula).unwrap();
+        let target = Area {
+            sheet: 0,
+            row: 2,
+            column: 7,
+            width: 1,
+            height: 399,
+        };
+        assert!(model.fill_formula((1, 7), &target).unwrap());
+        let shown = |model: &UserModel| -> Vec<String> {
+            (1..=400)
+                .map(|row| model.get_formatted_cell_value(0, row, 7).unwrap())
+                .collect()
+        };
+        let before = shown(&model);
+        model.set_user_input(0, 200, 4, "50").unwrap();
+        let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+        fresh.evaluate();
+        let expected = shown(&fresh);
+        assert_eq!(expected[198], before[198], "{formula}");
+        assert_ne!(expected[199], before[199], "{formula}");
+        assert_eq!(shown(&model), expected, "{formula}");
+    }
 }
 
 fn check_random_edits() {

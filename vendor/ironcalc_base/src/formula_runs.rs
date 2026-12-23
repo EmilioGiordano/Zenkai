@@ -252,26 +252,30 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::dependency_index::precedent_rects;
     use crate::expressions::parser::new_parser_english;
     use crate::expressions::types::CellReferenceRC;
 
-    fn run(formula: &str, first: (i32, i32), last: (i32, i32)) -> Option<FormulaRun> {
+    fn parsed(formula: &str, first: (i32, i32)) -> Node {
         let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
         let mut parser = new_parser_english(sheets, Vec::new(), Default::default());
-        let node = parser.parse(
+        parser.parse(
             formula,
             &CellReferenceRC {
                 sheet: "Sheet1".to_string(),
                 row: first.0,
                 column: first.1,
             },
-        );
+        )
+    }
+
+    fn run(formula: &str, first: (i32, i32), last: (i32, i32)) -> Option<FormulaRun> {
         let area = CellArea {
             sheet: 0,
             first,
             last,
         };
-        FormulaRun::new(area, &node)
+        FormulaRun::new(area, &parsed(formula, first))
     }
 
     const FORMULAS: [&str; 8] = [
@@ -284,6 +288,53 @@ mod tests {
         "H10+Sheet2!$A$12",
         "7",
     ];
+
+    // Each cell reads the ranges in the shape of the largest, which past row 60 is another one.
+    const GROWING_CONDITIONS: [&str; 10] = [
+        "COUNTIF($A$1:$A$60,\">\"&SUM($D$1:$D10))",
+        "COUNTIF($A$1:$A$60,\">\"&SUM($D10:$D$90))",
+        "COUNTIFS($A$1:$A$60,\">\"&SUM($D$1:$D10))",
+        "SUMIF($A$1:$A$60,\">\"&SUM($D$1:$D10))",
+        "SUMIF($A$1:$A$60,\">\"&SUM($D$1:$D10),$B$1:$B$60)",
+        "SUMIFS($B$1:$B$60,$A$1:$A$60,\">\"&SUM($D$1:$D10))",
+        "AVERAGEIF($A$1:$A$60,\">\"&SUM($D$1:$D10))",
+        "AVERAGEIFS($B$1:$B$60,$A$1:$A$60,\">\"&SUM($D$1:$D10))",
+        "MINIFS($B$1:$B$60,$A$1:$A$60,\">\"&SUM($D$1:$D10))",
+        "MAXIFS($B$1:$B$60,$A$1:$A$60,\">\"&SUM($D$1:$D10))",
+    ];
+
+    #[test]
+    fn a_run_reads_what_each_of_its_formulas_does() {
+        let (first, last) = ((10, 7), (129, 8));
+        let others = [
+            "COUNTIF($A$1:$A$60,D10)",
+            "COUNTIF(A1:A9,\">\"&SUM(D10:D18))",
+            "SUMIF($A$1:$A$60,D10,$B$1:$B$60)",
+            "SUMIF($A$1:$A$60,D10,$B$1)",
+            "SUMIF($A$1:$A$60,D10,INDEX($B$1:$C$9,1,1))",
+            "SUM(D$1:D10)",
+            "SUM(D$40:D10)",
+            "LET(x,D$1:D10,COUNTIF($A$1:$A$60,SUM(x)))",
+        ];
+        for formula in FORMULAS.iter().chain(&GROWING_CONDITIONS).chain(&others) {
+            let Some(run) = run(formula, first, last) else {
+                continue;
+            };
+            let node = parsed(formula, first);
+            let mut places: Vec<_> = run.places().collect();
+            let mut expected: Vec<_> = run
+                .area
+                .cells()
+                .flat_map(|cell| {
+                    let rects = precedent_rects(&node, cell, cell).unwrap();
+                    rects.into_iter().map(move |rect| (rect, cell))
+                })
+                .collect();
+            places.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(places, expected, "{formula}");
+        }
+    }
 
     #[test]
     fn the_readers_of_an_area_are_the_cells_whose_places_meet_it() {
@@ -386,6 +437,13 @@ mod tests {
             "SUBTOTAL(9,A1:A3)",
         ] {
             assert!(run(formula, (10, 7), (29, 7)).is_none(), "{formula}");
+        }
+        for formula in [
+            "COUNTIF($A$1:$A$60,\">\"&D10)",
+            "SUMIF(A:A,D10,B:B)",
+            "SUMIFS($B$1:$B$60,$A$1:$A$60,D10)",
+        ] {
+            assert!(run(formula, (10, 7), (29, 7)).is_some(), "{formula}");
         }
         assert!(run("A1", (10, 7), (12, 7)).is_none());
         assert!(run("A1", (10, 7), (13, 7)).is_some());

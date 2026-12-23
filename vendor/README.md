@@ -612,8 +612,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   index holds its formula once with what it reads by offset (`FormulaRun`) instead of an
   entry per cell, its dependents are found an area at a time, and inserting or deleting rows
   or columns splits the run only where a formula parts from what it reads. Volatile formulas,
-  SUBTOTAL, references resolved at run time, formulas stored as dynamic arrays, areas under
-  `MIN_AREA_CELLS` and those past `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
+  SUBTOTAL, references resolved at run time, a range widened to the shape of another (as
+  COUNTIF does), formulas stored as dynamic arrays, areas under `MIN_AREA_CELLS` and those past
+  `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
   `src/dependency_index.rs`, `src/incremental.rs`, `src/user_model/recalculation.rs`,
   `src/cell_store.rs` `iter_between`). Depends on the incremental recalculation, on its
   conditional formats by offset, on the line edits that keep the index and on the

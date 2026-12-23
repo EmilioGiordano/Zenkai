@@ -52,6 +52,8 @@ struct References<'a> {
     reads_at_run_time: bool,
     // Leaves hidden rows out, so hiding or showing a row changes its result.
     reads_hidden_rows: bool,
+    // A range was given the shape of a larger one, which another cell can have otherwise.
+    widened: bool,
 }
 
 impl<'a> References<'a> {
@@ -62,6 +64,7 @@ impl<'a> References<'a> {
             volatile: false,
             reads_at_run_time: false,
             reads_hidden_rows: false,
+            widened: false,
         };
         references.visit(node, cell);
         references
@@ -127,6 +130,7 @@ impl<'a> References<'a> {
     fn visit_first_cells(&mut self, node: &'a Node, shape: (i32, i32), cell: CellKey) {
         let first = self.found.len();
         self.visit(node, cell);
+        self.widened |= shape != (0, 0);
         match node.without_parentheses() {
             Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
                 as_ranges(&mut self.found[first..], shape);
@@ -303,7 +307,7 @@ impl<'a> References<'a> {
                     _ => self.visit_all(args, cell),
                 }
                 if reads_ranges_in_sum_range_shape(kind) {
-                    widen_to_largest_shape(&mut self.found[first..]);
+                    self.widened |= widen_to_largest_shape(&mut self.found[first..]);
                 }
                 self.volatile |= is_volatile(kind);
                 self.reads_at_run_time |= reads_at_run_time(kind);
@@ -438,8 +442,10 @@ fn largest_shape(references: &[Reference]) -> (i32, i32) {
     (height, width)
 }
 
-fn widen_to_largest_shape(references: &mut [Reference]) {
+// Whether any was of another shape.
+fn widen_to_largest_shape(references: &mut [Reference]) -> bool {
     let (height, width) = largest_shape(references);
+    let mut widened = false;
     for reference in references.iter_mut() {
         if let Reference::Range {
             first_row,
@@ -449,10 +455,15 @@ fn widen_to_largest_shape(references: &mut [Reference]) {
             ..
         } = reference
         {
-            *last_row = first_row.saturating_add(height);
-            *last_column = first_column.saturating_add(width);
+            let last = (
+                first_row.saturating_add(height),
+                first_column.saturating_add(width),
+            );
+            widened |= last != (*last_row, *last_column);
+            (*last_row, *last_column) = last;
         }
     }
+    widened
 }
 
 // The sheets where hiding or showing a row can change what the formula gives, which no
@@ -632,7 +643,10 @@ fn readers_on_axis(
 
 // The references of a formula parsed for `anchor`, each marked with whether it shifts with
 // the cell the formula is evaluated at. None when the formula is volatile or a reference
-// does something else, such as swapping its ends: the probes at other cells tell.
+// does something else, such as swapping its ends: the probes at other cells tell. A range
+// widened to the shape of another tells nothing of other cells, as either can grow with them.
+// When neither of two cells in a row widens any, every reference is as it is written, and the
+// ends of one both move or both stay: all keep their shape, so no cell widens any.
 pub(crate) fn precedents_by_offset(node: &Node, anchor: CellKey) -> Option<Vec<OffsetPrecedent>> {
     let (sheet, row, column) = anchor;
     let probe = |rows: i32, columns: i32| {
@@ -650,6 +664,8 @@ pub(crate) fn precedents_by_offset(node: &Node, anchor: CellKey) -> Option<Vec<O
     let far = probe(3, 7);
     if base.volatile
         || base.reads_hidden_rows
+        || base.widened
+        || near.widened
         || base.found.len() != near.found.len()
         || base.found.len() != far.found.len()
     {
