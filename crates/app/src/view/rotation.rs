@@ -298,6 +298,7 @@ mod tests {
         runs_in_background, style_to_repeat, was_cancelled,
     };
     use crate::filter::apply::Ended;
+    use crate::whole_history;
 
     fn range(text: &str) -> Range {
         Range::parse_a1(text).unwrap()
@@ -397,6 +398,7 @@ mod tests {
     #[test]
     fn a_cancel_while_the_rotation_writes_takes_the_grown_rows_back_too() {
         let mut book = column_with_text();
+        whole_history::fill(&mut book);
         let before = book.sizes(SHEET);
         let checks = Cell::new(0);
         let cancelled_after_the_write = || {
@@ -413,6 +415,7 @@ mod tests {
         .unwrap();
         assert_eq!(ended, Ended::Undone);
         assert_eq!(book.sizes(SHEET), before);
+        whole_history::assert_whole(&mut book);
     }
 
     #[test]

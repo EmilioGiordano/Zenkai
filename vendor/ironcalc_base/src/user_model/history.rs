@@ -1,12 +1,20 @@
-use std::collections::HashMap;
+mod size;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    mem::size_of,
+};
 
 use bitcode::{Decode, Encode};
+use size::HeapBytes;
 
 use crate::{
     auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
+    cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
     line_edit::LineLosses,
+    sheet_references::SheetLosses,
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
         Worksheet,
@@ -278,6 +286,7 @@ pub(crate) enum Diff {
         sheet: u32,
         old_data: Box<Worksheet>,
         names: crate::new_empty::SheetNames,
+        losses: Box<SheetLosses>,
     },
     SetFrozenRowsCount {
         sheet: u32,
@@ -308,6 +317,7 @@ pub(crate) enum Diff {
         index: u32,
         old_value: String,
         new_value: String,
+        losses: Box<SheetLosses>,
     },
     MoveSheet {
         /// Index of the worksheet before the move.
@@ -536,6 +546,12 @@ pub(crate) enum Diff {
         sheet: u32,
         losses: Box<LineLosses>,
     },
+    // The formulas whose references followed the cells a cut moved, each in a cell that keeps
+    // everything else it holds.
+    SetFormulas {
+        sheet: u32,
+        changes: Vec<FormulaChange>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -648,6 +664,13 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 for (row, column) in entered.positions() {
                     cells.areas.push(cell_area(*sheet, row, column, 1, 1));
                     cells.content.push(cell_area(*sheet, row, column, 1, 1));
+                }
+            }
+            Diff::SetFormulas { sheet, changes } => {
+                for change in changes {
+                    let area = || cell_area(*sheet, change.row, change.column, 1, 1);
+                    cells.areas.push(area());
+                    cells.content.push(area());
                 }
             }
             Diff::CellClearFormatting {
@@ -798,16 +821,175 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
     Some(cells)
 }
 
-#[derive(Default)]
+/// A step of the history with the bytes it holds, counted when it is made.
+#[derive(Encode, Decode)]
+pub(crate) struct Step {
+    pub(crate) diffs: DiffList,
+    bytes: usize,
+    // The bytes the caller keeps outside the history for the step.
+    beside: usize,
+}
+
+// More than a caller keeps for a step, and little enough for the sum of any history read from
+// a dump.
+const MAX_BYTES_BESIDE: usize = u32::MAX as usize;
+
+impl Step {
+    pub(crate) fn new(mut diffs: DiffList) -> Step {
+        diffs.shrink_to_fit();
+        let bytes = size_of::<Step>() + diffs.heap_bytes();
+        Step {
+            diffs,
+            bytes,
+            beside: 0,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.bytes + self.beside
+    }
+}
+
 pub(crate) struct History {
-    pub(crate) undo_stack: Vec<DiffList>,
-    pub(crate) redo_stack: Vec<DiffList>,
+    pub(crate) undo_stack: VecDeque<Step>,
+    pub(crate) redo_stack: Vec<Step>,
+    // The bytes of the steps of both stacks.
+    bytes: usize,
+    limit: usize,
+    // How many steps were dropped from the bottom of the undo stack.
+    dropped: usize,
+    // The last of them, which the newest step dropped. They are freed by the next edit, so
+    // taking the newest step back can still give them back.
+    evicted: VecDeque<Step>,
+    // Whether the newest step was the last to change the history. Only an edit drops steps:
+    // an undo or a redo that leaves the history past the limit waits for the next one.
+    edited: bool,
+}
+
+impl Default for History {
+    fn default() -> History {
+        History {
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            bytes: 0,
+            limit: usize::MAX,
+            dropped: 0,
+            evicted: VecDeque::new(),
+            edited: false,
+        }
+    }
 }
 
 impl History {
+    /// A history read from a dump, which is not trusted with the size of its steps.
+    pub(crate) fn restored(undo: VecDeque<Step>, redo: Vec<Step>, dropped: usize) -> History {
+        let counted = |step: Step| Step {
+            beside: step.beside.min(MAX_BYTES_BESIDE),
+            ..Step::new(step.diffs)
+        };
+        let undo_stack: VecDeque<Step> = undo.into_iter().map(counted).collect();
+        let redo_stack: Vec<Step> = redo.into_iter().map(counted).collect();
+        let bytes = undo_stack.iter().chain(&redo_stack).map(Step::total).sum();
+        History {
+            undo_stack,
+            redo_stack,
+            bytes,
+            dropped,
+            ..History::default()
+        }
+    }
+
     pub fn push(&mut self, diff_list: DiffList) {
-        self.undo_stack.push(diff_list);
-        self.redo_stack = vec![];
+        self.clear_redo();
+        self.free_evicted();
+        let step = Step::new(diff_list);
+        self.bytes += step.total();
+        self.undo_stack.push_back(step);
+        self.edited = true;
+        self.drop_oldest();
+    }
+
+    pub(crate) fn take_undo(&mut self) -> Option<Step> {
+        self.edited = false;
+        self.undo_stack.pop_back()
+    }
+
+    pub(crate) fn take_redo(&mut self) -> Option<Step> {
+        self.edited = false;
+        self.redo_stack.pop()
+    }
+
+    pub(crate) fn clear_redo(&mut self) {
+        for step in std::mem::take(&mut self.redo_stack) {
+            self.bytes -= step.total();
+        }
+    }
+
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.drop_oldest();
+        self.free_evicted();
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub(crate) fn free_evicted(&mut self) {
+        self.evicted = VecDeque::new();
+    }
+
+    /// Gives back the steps the newest one dropped, once it is taken back.
+    pub(crate) fn restore_evicted(&mut self) {
+        while let Some(step) = self.evicted.pop_back() {
+            self.bytes += step.total();
+            self.dropped -= 1;
+            self.undo_stack.push_front(step);
+        }
+    }
+
+    pub(crate) fn weigh_undo(&mut self, beside: usize) {
+        if let Some(step) = self.undo_stack.back_mut() {
+            let beside = beside.min(MAX_BYTES_BESIDE);
+            self.bytes = self.bytes - step.beside + beside;
+            step.beside = beside;
+        }
+        if self.edited {
+            self.drop_oldest();
+        }
+    }
+
+    pub(crate) fn weigh_redo(&mut self, beside: usize) {
+        if let Some(step) = self.redo_stack.last_mut() {
+            let beside = beside.min(MAX_BYTES_BESIDE);
+            self.bytes = self.bytes - step.beside + beside;
+            step.beside = beside;
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    pub(crate) fn forgotten(&self) -> usize {
+        self.dropped - self.evicted.len()
+    }
+
+    /// The step the next undo takes is never dropped, however large, as it can be the one
+    /// just made.
+    fn drop_oldest(&mut self) {
+        while self.bytes > self.limit && self.undo_stack.len() > 1 {
+            let Some(step) = self.undo_stack.pop_front() else {
+                return;
+            };
+            self.bytes -= step.total();
+            self.dropped += 1;
+            self.evicted.push_back(step);
+        }
     }
 
     /// Keeps in the step just undone the formulas of the sheets that undoing it removed.
@@ -817,8 +999,11 @@ impl History {
         };
         for (position, kept) in removed {
             if let Some(Diff::NewSheet { formulas, .. } | Diff::DuplicateSheet { formulas, .. }) =
-                step.get_mut(position)
+                step.diffs.get_mut(position)
             {
+                let (before, after) = (formulas.heap_bytes(), kept.heap_bytes());
+                step.bytes = step.bytes - before + after;
+                self.bytes = self.bytes - before + after;
                 *formulas = kept;
             }
         }

@@ -1,7 +1,10 @@
 use crate::expressions::utils::parse_reference_a1;
-use crate::functions::Function;
+use crate::functions::{
+    one_value::{area_positions, one_value_rule},
+    Function,
+};
 
-use super::Node;
+use super::{structured_reference::any_node, Node};
 
 #[cfg(target_arch = "wasm32")]
 use regex_lite as regex;
@@ -14,10 +17,10 @@ static RANGE_REFERENCE_REGEX: OnceLock<Regex> = OnceLock::new();
 #[allow(clippy::expect_used)]
 fn get_re() -> &'static Regex {
     RANGE_REFERENCE_REGEX
-        .get_or_init(|| Regex::new(r":[A-Z]*[0-9]*$").expect("Regex is known to be valid"))
+        .get_or_init(|| Regex::new(r":\$?[A-Z]*\$?[0-9]*$").expect("Regex is known to be valid"))
 }
 
-fn is_range_reference(s: &str) -> bool {
+pub(crate) fn is_range_reference(s: &str) -> bool {
     get_re().is_match(s)
 }
 
@@ -61,9 +64,116 @@ fn is_range_reference(s: &str) -> bool {
 /// expect a scalar but get a range.
 ///  * A:A => @A:A
 ///  * SIN(A1:D1) => SIN(@A1:D1)
+///  * SUMPRODUCT(SIN(A1:D1)) stays as it is, see [`is_array_argument`]
 ///
 /// Assumes formula return a scalar
 pub fn add_implicit_intersection(node: &mut Node, add: bool) {
+    intersect(node, Context::of_root(add), Names::Unknown);
+}
+
+/// What a name that no defined name has stands for. One a file does not define may turn out to be
+/// a range, and Excel writes a formula where a LET variable may hold one as an array formula.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    Unknown,
+    MaybeVariables,
+}
+
+impl Names {
+    fn inside(self, kind: &Function) -> Self {
+        match kind {
+            Function::Let | Function::Lambda => Names::MaybeVariables,
+            _ => self,
+        }
+    }
+}
+
+/// How Excel reads a node of a plain formula, which depends on the arguments it is in.
+#[derive(Clone, Copy, PartialEq)]
+enum Context {
+    /// One value: a range gives the cell in line with the formula's.
+    Value,
+    /// A reference argument, see [`is_reference_argument`]: a range alone is read whole, but one
+    /// an operator computes on gives one value.
+    Reference,
+    /// A range is read whole, alone or as an operand.
+    Vector,
+    /// An array argument, see [`is_array_argument`]: everything is read whole.
+    Array,
+    /// A reference argument inside an array argument: what an operator computes on is read whole,
+    /// `SUMPRODUCT(MAX((A1:A3=1)*B1:B3))`, but a function takes one cell,
+    /// `SUMPRODUCT(MAX(ABS(@A1:A3)))`.
+    ArrayReference,
+}
+
+impl Context {
+    fn of_root(is_one_value: bool) -> Self {
+        if is_one_value {
+            Context::Value
+        } else {
+            Context::Vector
+        }
+    }
+
+    fn of_argument(self, kind: &Function, index: usize, signatures: &[Signature]) -> Self {
+        match (self, signatures.get(index)) {
+            _ if is_array_argument(kind, index) => Context::Array,
+            // Deliberate Excel quirk: these take one cell of a range to decide even inside
+            // SUMPRODUCT, and give what they would outside of it.
+            _ if gives_an_argument(kind) => match self {
+                _ if is_deciding_argument(kind, index, signatures.len()) => Context::Value,
+                Context::Array | Context::ArrayReference => Context::Reference,
+                context => context,
+            },
+            // Another one: `SUMPRODUCT(VLOOKUP(@A1:A3,A1:B3,2,FALSE))`. MATCH takes all there.
+            _ if matches!(kind, Function::Vlookup | Function::Hlookup) && index == 0 => {
+                Context::Value
+            }
+            // And so do the positions of INDEX, `SUMPRODUCT(INDEX(A1:A9,ABS(@C1:C3)))`.
+            _ if matches!(kind, Function::Index) => Context::Value,
+            // `SUMPRODUCT(MAX(OFFSET(B1,ROW(B1:B3),0)))` reads the three rows.
+            (Context::ArrayReference, _)
+                if matches!(kind, Function::Offset | Function::Indirect) =>
+            {
+                Context::Array
+            }
+            (Context::Array, _) if is_reference_argument(kind, index) => Context::ArrayReference,
+            (Context::Array, _) => Context::Array,
+            // They give `#VALUE!` for a range, `EDATE(C1:C3,1)`, but `EDATE(@C1:C3*1,1)`.
+            (_, Some(Signature::Scalar)) if refuses_a_range(kind, index) => Context::Reference,
+            (_, Some(Signature::Scalar)) => Context::Value,
+            (_, Some(Signature::WholeRange)) => Context::Reference,
+            _ if is_reference_argument(kind, index) => Context::Reference,
+            _ => Context::Vector,
+        }
+    }
+
+    fn of_operand(self) -> Self {
+        match self {
+            Context::Reference => Context::Value,
+            Context::ArrayReference => Context::Array,
+            context => context,
+        }
+    }
+
+    // Whether ROW and COLUMN give one value here, though a range may be read whole. Not in
+    // `SUMPRODUCT(MAX(ROW(A1:A3)))`, where Excel reads the three rows.
+    fn takes_one_result(self) -> bool {
+        matches!(self, Context::Value | Context::Reference)
+    }
+
+    // Under an `@` that is written out, which already gives one value.
+    fn of_kept_intersection(self) -> Self {
+        match self {
+            Context::Array | Context::ArrayReference => self,
+            _ => Context::Vector,
+        }
+    }
+}
+
+// Returns whether an `@` was added where more than one cell could be read, so that the formula
+// means something else without it. INDIRECT("A1") takes one that changes nothing.
+fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -77,18 +187,27 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
         | Node::ArrayKind(_)
         | Node::ReferenceKind { .. }
         | Node::LambdaDefKind { .. }
-        | Node::LambdaCallKind { .. } => {}
+        | Node::LambdaCallKind { .. } => false,
         Node::ImplicitIntersection { child, .. } => {
-            // We need to check wether the II can be automatic or not
-            let mut new_node = child.as_ref().clone();
-            add_implicit_intersection(&mut new_node, add);
-            if matches!(&new_node, Node::ImplicitIntersection { .. }) {
-                *node = new_node
+            if matches!(child.as_ref(), Node::ImplicitIntersection { .. }) {
+                let mut inner = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
+                let changed = intersect(&mut inner, context, names);
+                *node = inner;
+                return changed;
             }
+            intersect(child, context.of_kept_intersection(), names)
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
-        Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            add_implicit_intersection(child, add);
+        Node::ParenthesesKind { child } => intersect(child, context, names),
+        Node::SpillRangeOperator { child } => {
+            if context != Context::Value {
+                return intersect(child, context, names);
+            }
+            *node = Node::ImplicitIntersection {
+                automatic: true,
+                child: Box::new(node.clone()),
+            };
+            true
         }
         Node::RangeKind {
             row1,
@@ -103,7 +222,8 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             absolute_column2,
             structured,
         } => {
-            if add {
+            let is_one_value = context == Context::Value;
+            if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::RangeKind {
@@ -121,9 +241,11 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                     }),
                 };
             }
+            is_one_value
         }
         Node::OpRangeKind { left, right } => {
-            if add {
+            let is_one_value = context == Context::Value;
+            if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(Node::OpRangeKind {
@@ -132,78 +254,111 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                     }),
                 }
             }
+            is_one_value
         }
 
         // operations
-        Node::UnaryKind { right, .. } => add_implicit_intersection(right, add),
+        Node::UnaryKind { right, .. } => intersect(right, context.of_operand(), names),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            add_implicit_intersection(left, add);
-            add_implicit_intersection(right, add);
+            let left_changed = intersect(left, context.of_operand(), names);
+            intersect(right, context.of_operand(), names) || left_changed
         }
 
         Node::DefinedNameKind(v) => {
-            if add {
-                // Not all defined names deserve the II operator
-                // For instance =Sheet1!A1 doesn't need to be intersected
-                if is_range_reference(&v.2) {
-                    *node = Node::ImplicitIntersection {
-                        automatic: true,
-                        child: Box::new(Node::DefinedNameKind(v.to_owned())),
-                    }
-                }
-            }
-        }
-        Node::NamedVariableKind { name, id } => {
-            if add {
+            // Not all defined names deserve the II operator
+            // For instance =Sheet1!A1 doesn't need to be intersected
+            let is_intersected = context == Context::Value && is_range_reference(&v.2);
+            if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::NamedVariableKind {
-                        name: name.clone(),
-                        id: *id,
-                    }),
+                    child: Box::new(Node::DefinedNameKind(v.to_owned())),
                 }
             }
+            is_intersected
         }
-        Node::TableNameKind(_) => {
-            // noop for now
-        }
-        Node::FunctionKind { kind, args } => {
-            let arg_count = args.len();
-            let signature = get_function_args_signature(kind, arg_count);
-            for index in 0..arg_count {
-                if matches!(signature[index], Signature::Scalar)
-                    && matches!(
-                        run_static_analysis_on_node(&args[index]),
-                        StaticResult::Range(_, _)
-                            | StaticResult::SingleCell
-                            | StaticResult::Unknown
-                    )
-                {
-                    add_implicit_intersection(&mut args[index], true);
-                } else {
-                    add_implicit_intersection(&mut args[index], false);
-                }
-            }
-            // There are some function that will never add an automatic II:
-            let new_function = matches!(kind, Function::Let | Function::Lambda);
-            if !new_function
-                && add
-                && matches!(
-                    run_static_analysis_on_node(node),
-                    StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
-                )
-            {
+        Node::NamedVariableKind { .. } => {
+            let is_intersected = context == Context::Value && names == Names::Unknown;
+            if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
                     child: Box::new(node.clone()),
                 }
             }
+            is_intersected
         }
-    };
+        Node::TableNameKind(_) => {
+            // noop for now
+            false
+        }
+        Node::FunctionKind { kind, args } => {
+            let arg_count = args.len();
+            let signature = get_function_args_signature(kind, arg_count);
+            let names = names.inside(kind);
+            let mut changed = false;
+            for index in 0..arg_count {
+                let argument = context.of_argument(kind, index, &signature);
+                changed |= intersect(&mut args[index], argument, names);
+                changed |=
+                    visit_cut_constants(kind, index, argument, &mut args[index], cut_constant);
+            }
+            // ROW and COLUMN give an array out of a reference, which only an array argument reads
+            // whole: SUM(ROW(A1:A3)) is 1 in a plain formula, SUMPRODUCT(ROW(A1:A3)) is 6.
+            if matches!(kind, Function::Row | Function::Column) && context.takes_one_result() {
+                if !static_analysis_on_function(kind, args).may_spill() {
+                    return changed;
+                }
+                *node = Node::ImplicitIntersection {
+                    automatic: true,
+                    child: Box::new(node.clone()),
+                };
+                return true;
+            }
+            // There are some function that will never add an automatic II:
+            let new_function = matches!(kind, Function::Let | Function::Lambda);
+            if new_function || context != Context::Value {
+                return changed;
+            }
+            let result = run_static_analysis_on_node(node);
+            if matches!(
+                result,
+                StaticResult::Range(_, _)
+                    | StaticResult::SingleCell
+                    | StaticResult::OneCellOrMore
+                    | StaticResult::Unknown
+            ) {
+                *node = Node::ImplicitIntersection {
+                    automatic: true,
+                    child: Box::new(node.clone()),
+                };
+                changed |= result != StaticResult::SingleCell;
+            }
+            changed
+        }
+    }
+}
+
+/// Whether a typed formula, with this static result, is stored and saved as a dynamic array: it
+/// may spill, or it would be read back with an `@` that changes it, as `SUM(ABS(A1:A3))` would.
+/// Any other is a plain cell formula.
+pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
+    result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Unknown)
+}
+
+/// `node` with the `@` a plain formula takes, when it has a name of a range that needs one.
+pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
+    let has_range_name = any_node(node, &|node| match node {
+        Node::DefinedNameKind((_, _, formula)) => is_range_reference(formula),
+        _ => false,
+    });
+    if !has_range_name {
+        return None;
+    }
+    let mut cut = node.clone();
+    intersect(&mut cut, Context::Value, Names::Unknown).then_some(cut)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
@@ -220,11 +375,16 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
 /// automatic intersection is added there, so dropping it would change the result
 /// (e.g. `SUM(A1,B1,@J:J)` would become `SUM(A1,B1,J:J)`, scanning the whole
 /// column). This pass removes only the redundant operators, leaving the rest to
-/// be stringified as `_xlfn.SINGLE`.
+/// be stringified as `_xlfn.SINGLE`. Nothing inside an array argument is redundant either
+/// (see [`is_array_argument`]).
 ///
 /// `add` mirrors the flag in `add_implicit_intersection` and must start `true`
 /// (a formula is evaluated in a scalar context).
 pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
+    remove_redundant(node, Context::of_root(add), Names::Unknown);
+}
+
+fn remove_redundant(node: &mut Node, context: Context, names: Names) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -246,44 +406,44 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
         | Node::LambdaDefKind { .. }
         | Node::LambdaCallKind { .. } => {}
         Node::ImplicitIntersection { child, .. } => {
-            if add {
+            if context.takes_one_result() {
                 // Would `add_implicit_intersection` re-insert this operator on
-                // import? Probe the child in a scalar context to find out.
+                // import? Probe the child in the same context to find out.
                 let mut probe = child.as_ref().clone();
-                add_implicit_intersection(&mut probe, true);
+                intersect(&mut probe, context, names);
                 if matches!(probe, Node::ImplicitIntersection { .. }) {
                     // Redundant: drop the operator and keep cleaning the child.
-                    // The child is still in the same (scalar) context, so recurse
-                    // with `add` to also remove any nested redundant operators.
+                    // The child is still in the same context, so recurse
+                    // with `context` to also remove any nested redundant operators.
                     let mut inner = child.as_ref().clone();
-                    remove_redundant_implicit_intersection(&mut inner, add);
+                    remove_redundant(&mut inner, context, names);
                     *node = inner;
                     return;
                 }
             }
             // Meaningful operator: keep it, but still clean any nested ones.
-            remove_redundant_implicit_intersection(child, false);
+            remove_redundant(child, context.of_kept_intersection(), names);
         }
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            remove_redundant_implicit_intersection(child, add);
+            remove_redundant(child, context, names);
         }
-        Node::UnaryKind { right, .. } => remove_redundant_implicit_intersection(right, add),
+        Node::UnaryKind { right, .. } => remove_redundant(right, context.of_operand(), names),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            remove_redundant_implicit_intersection(left, add);
-            remove_redundant_implicit_intersection(right, add);
+            remove_redundant(left, context.of_operand(), names);
+            remove_redundant(right, context.of_operand(), names);
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
+            let names = names.inside(kind);
             for index in 0..arg_count {
-                // Scalar arguments are an intersecting context; vector arguments
-                // (ranges/arrays) are not.
-                let child_add = matches!(signature[index], Signature::Scalar);
-                remove_redundant_implicit_intersection(&mut args[index], child_add);
+                let argument = context.of_argument(kind, index, &signature);
+                visit_cut_constants(kind, index, argument, &mut args[index], remove_constant_cut);
+                remove_redundant(&mut args[index], argument, names);
             }
         }
     };
@@ -301,6 +461,9 @@ pub enum StaticResult {
     // The result of the evaluation is a reference to a single cell. It never spills, but an
     // argument that expects a scalar still takes it through an implicit intersection.
     SingleCell,
+    // The result comes from a reference INDEX, OFFSET or INDIRECT gives when evaluated: one cell
+    // as a rule, but it may be a range.
+    OneCellOrMore,
     // The result of the evaluation is unknown, we cannot guaranty it is a scalar, an array or a range
     Unknown,
     // TODO: What if one of the dimensions is known?
@@ -308,10 +471,76 @@ pub enum StaticResult {
 }
 
 impl StaticResult {
-    /// Whether a typed formula with this result is stored as a dynamic array, which may spill.
-    /// Any other formula is stored, and saved to xlsx, as a plain cell formula.
+    /// Whether a formula with this result may fill other cells.
     pub fn may_spill(&self) -> bool {
         !matches!(self, StaticResult::Scalar | StaticResult::SingleCell)
+    }
+}
+
+/// Whether a formula gives one value whatever its variables hold, which [`StaticResult`] does not
+/// tell: every LET and LAMBDA is Unknown there, and is still stored and saved as a dynamic array.
+pub(crate) fn gives_one_value(node: &Node) -> bool {
+    match node.without_parentheses() {
+        Node::BooleanKind(_)
+        | Node::NumberKind(_)
+        | Node::StringKind(_)
+        | Node::ErrorKind(_)
+        | Node::ReferenceKind { .. } => true,
+        Node::UnaryKind { right, .. } => gives_one_value(right),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => gives_one_value(left) && gives_one_value(right),
+        Node::LambdaCallKind { lambda, .. } => match lambda.as_ref() {
+            Node::LambdaDefKind { body, .. } => gives_one_value(body),
+            _ => false,
+        },
+        Node::FunctionKind { kind, args } => match kind {
+            Function::Let => args.last().is_some_and(gives_one_value),
+            Function::If | Function::Iferror | Function::Ifna => args.iter().all(gives_one_value),
+            Function::Sum
+            | Function::Sumproduct
+            | Function::Average
+            | Function::Count
+            | Function::Counta
+            | Function::Max
+            | Function::Min => true,
+            Function::Sumif
+            | Function::Sumifs
+            | Function::Averageif
+            | Function::Averageifs
+            | Function::Countif
+            | Function::Countifs
+            | Function::Maxifs
+            | Function::Minifs => {
+                static_analysis_on_function(kind, args) == StaticResult::Scalar
+                    && one_value_rule(kind).is_some_and(|rule| {
+                        args.iter()
+                            .enumerate()
+                            .filter(|(index, _)| rule.reads_one_value(kind, *index))
+                            .all(|(_, criterion)| gives_one_value(criterion))
+                    })
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+// Whether the node may be a reference to several cells once evaluated. An operator never is.
+pub(super) fn may_be_a_range(node: &Node) -> bool {
+    match node.without_parentheses() {
+        Node::RangeKind { .. }
+        | Node::OpRangeKind { .. }
+        | Node::DefinedNameKind(_)
+        | Node::TableNameKind(_)
+        | Node::NamedVariableKind { .. }
+        | Node::NamedFunctionKind { .. }
+        | Node::LambdaCallKind { .. }
+        | Node::SpillRangeOperator { .. } => true,
+        Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args).may_spill(),
+        _ => false,
     }
 }
 
@@ -337,8 +566,16 @@ fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
             StaticResult::Array(a2, b2) | StaticResult::Range(a2, b2),
         ) => StaticResult::Array(a1.max(a2), b1.max(b2)),
 
-        (_, StaticResult::Unknown) => StaticResult::Unknown,
-        (StaticResult::Unknown, _) => StaticResult::Unknown,
+        (
+            StaticResult::OneCellOrMore,
+            StaticResult::Scalar | StaticResult::SingleCell | StaticResult::OneCellOrMore,
+        )
+        | (StaticResult::Scalar | StaticResult::SingleCell, StaticResult::OneCellOrMore) => {
+            StaticResult::OneCellOrMore
+        }
+
+        (_, StaticResult::Unknown | StaticResult::OneCellOrMore) => StaticResult::Unknown,
+        (StaticResult::Unknown | StaticResult::OneCellOrMore, _) => StaticResult::Unknown,
     }
 }
 
@@ -354,7 +591,11 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::StringKind(_)
         | Node::ErrorKind(_)
         | Node::EmptyArgKind => StaticResult::Scalar,
-        Node::UnaryKind { right, .. } => run_static_analysis_on_node(right),
+        // A sign or a `%` over a range computes an array from it.
+        Node::UnaryKind { right, .. } => match run_static_analysis_on_node(right) {
+            StaticResult::Range(rows, columns) => StaticResult::Array(rows, columns),
+            result => result,
+        },
         Node::ParseErrorKind { .. } => {
             // StaticResult::Unknown is also valid
             StaticResult::Scalar
@@ -383,8 +624,26 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
             column1,
             row2,
             column2,
+            absolute_row1,
+            absolute_column1,
+            absolute_row2,
+            absolute_column2,
             ..
-        } => StaticResult::Range(row2 - row1, column2 - column1),
+        } => {
+            // Only one end of A$1:A3 moves with the formula, so its size cannot be told from
+            // the node: it counts as more than one cell, which spills when it has to.
+            let size = |start: i32, start_moves: bool, end: i32, end_moves: bool| {
+                if start_moves == end_moves {
+                    end - start
+                } else {
+                    1
+                }
+            };
+            StaticResult::Range(
+                size(*row1, !absolute_row1, *row2, !absolute_row2),
+                size(*column1, !absolute_column1, *column2, !absolute_column2),
+            )
+        }
         Node::OpRangeKind { .. } => {
             // TODO: We could do a bit better here
             StaticResult::Unknown
@@ -399,10 +658,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::CompareKind { left, right, .. } => static_analysis_op_nodes(left, right),
 
         // defined names
-        Node::DefinedNameKind(_) => {
-            // TODO: We could do better if we tracked the defined names
-            StaticResult::Unknown
-        }
+        Node::DefinedNameKind((_, _, formula)) => shape_of_name(formula),
         Node::NamedVariableKind { .. } => StaticResult::Scalar,
         Node::TableNameKind(_) => StaticResult::Unknown,
         Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args),
@@ -419,6 +675,7 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
 fn scalar_arguments(args: &[Node]) -> StaticResult {
     let mut n = 0;
     let mut m = 0;
+    let mut one_cell_or_more = false;
     for arg in args {
         match run_static_analysis_on_node(arg) {
             StaticResult::Scalar | StaticResult::SingleCell => {
@@ -428,13 +685,25 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
                 n = n.max(a);
                 m = m.max(b);
             }
+            StaticResult::OneCellOrMore => one_cell_or_more = true,
             StaticResult::Unknown => return StaticResult::Unknown,
         }
     }
-    if n == 0 && m == 0 {
-        return StaticResult::Scalar;
+    match (n == 0 && m == 0, one_cell_or_more) {
+        (true, false) => StaticResult::Scalar,
+        (true, true) => StaticResult::OneCellOrMore,
+        (false, true) => StaticResult::Unknown,
+        (false, false) => StaticResult::Array(n, m),
     }
-    StaticResult::Array(n, m)
+}
+
+// N and T read the first cell of a range, and every element of an array.
+fn one_value_or_elements(args: &[Node]) -> StaticResult {
+    match args.first().map(run_static_analysis_on_node) {
+        Some(StaticResult::Array(rows, columns)) => StaticResult::Array(rows, columns),
+        Some(result @ (StaticResult::OneCellOrMore | StaticResult::Unknown)) => result,
+        _ => StaticResult::Scalar,
+    }
 }
 
 // We only care if the function can return a range or not
@@ -442,18 +711,151 @@ fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
 }
 
-/// SUMIF spills according to the shape of its criteria argument (`args[1]`); the
-/// criteria_range and sum_range arguments are consumed, not broadcast. A scalar
-/// criterion yields a scalar; a range/array criterion yields an array of the
-/// same dimensions.
-fn sumif_static_result(args: &[Node]) -> StaticResult {
-    match args.get(1) {
-        Some(criteria) => match run_static_analysis_on_node(criteria) {
-            StaticResult::Array(a, b) | StaticResult::Range(a, b) => StaticResult::Array(a, b),
-            StaticResult::Scalar | StaticResult::SingleCell => StaticResult::Scalar,
-            StaticResult::Unknown => StaticResult::Unknown,
-        },
-        None => StaticResult::Scalar,
+// What a name points at, from its formula. A usual one points at one cell: it must not make a
+// formula one that may spill, which drops every value the criteria functions keep.
+fn shape_of_name(formula: &str) -> StaticResult {
+    let formula = formula.strip_prefix('=').unwrap_or(formula);
+    if is_one_cell(formula) {
+        StaticResult::SingleCell
+    } else if is_range_reference(formula) {
+        // Its size is not needed: it counts as more than one cell.
+        StaticResult::Range(1, 1)
+    } else if is_constant(formula) {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Unknown
+    }
+}
+
+fn is_one_cell(formula: &str) -> bool {
+    let (sheet, cell) = formula.rsplit_once('!').unwrap_or(("", formula));
+    let is_one_sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(quoted) => !quoted.contains('\''),
+        None => sheet
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.'),
+    };
+    is_one_sheet && parse_reference_a1(cell).is_some()
+}
+
+fn is_constant(formula: &str) -> bool {
+    let is_text = formula
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .is_some_and(|text| !text.replace("\"\"", "").contains('"'));
+    is_text
+        || formula.parse::<f64>().is_ok_and(f64::is_finite)
+        || formula.eq_ignore_ascii_case("TRUE")
+        || formula.eq_ignore_ascii_case("FALSE")
+}
+
+// The shape of a result with one value for each element of the arguments.
+fn shape_of_elements(arguments: impl Iterator<Item = StaticResult>) -> StaticResult {
+    let (mut rows, mut columns) = (0, 0);
+    for argument in arguments {
+        match argument {
+            StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
+                rows = rows.max(a);
+                columns = columns.max(b);
+            }
+            // Taken for one cell, the usual criterion, or a column of them would drop the kept
+            // totals at every edit. A range it turns out to give still spills, a pass later.
+            StaticResult::Scalar | StaticResult::SingleCell | StaticResult::OneCellOrMore => {}
+            StaticResult::Unknown => return StaticResult::Unknown,
+        }
+    }
+    if rows == 0 && columns == 0 {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Array(rows, columns)
+    }
+}
+
+// The lookup functions give one result for each element of these arguments; the ranges they
+// search are consumed.
+fn lifted_arguments(args: &[Node], positions: &[usize]) -> StaticResult {
+    shape_of_elements(
+        positions
+            .iter()
+            .filter_map(|position| args.get(*position))
+            .map(run_static_analysis_on_node),
+    )
+}
+
+// The functions of the table in `one_value.rs` give one result for each element of the
+// arguments that take one value; some of them refuse a range.
+fn one_value_arguments(kind: &Function, args: &[Node]) -> StaticResult {
+    let Some(rule) = one_value_rule(kind) else {
+        return StaticResult::Scalar;
+    };
+    shape_of_elements(
+        args.iter()
+            .enumerate()
+            .filter(|(index, arg)| {
+                rule.reads_one_value(kind, *index)
+                    && !(rule.refuses_ranges()
+                        && matches!(
+                            arg.without_parentheses(),
+                            Node::OpRangeKind { .. } | Node::SpillRangeOperator { .. }
+                        ))
+            })
+            .map(|(_, arg)| run_static_analysis_on_node(arg))
+            .filter(|shape| !(rule.refuses_ranges() && matches!(shape, StaticResult::Range(_, _)))),
+    )
+}
+
+// How many areas the OFFSET and INDIRECT in the arguments give: one as a rule, so a position of
+// unknown shape does not make a formula one that may spill.
+fn shape_of_areas(args: &[Node]) -> StaticResult {
+    shape_of_elements(
+        args.iter()
+            .filter_map(area_positions)
+            .flat_map(|(_, positions)| positions)
+            .map(run_static_analysis_on_node)
+            .filter(|shape| *shape != StaticResult::Unknown),
+    )
+}
+
+/// SUBTOTAL, SUMIF, COUNTIFS and the functions like them spill according to the shape of their
+/// criteria and to how many areas they read; the ranges are consumed, not broadcast.
+fn areas_and_criteria(kind: &Function, args: &[Node]) -> StaticResult {
+    match (one_value_arguments(kind, args), shape_of_areas(args)) {
+        (StaticResult::Array(rows, columns), StaticResult::Array(a, b)) => {
+            StaticResult::Array(rows.max(a), columns.max(b))
+        }
+        (StaticResult::Scalar, areas) => areas,
+        (criteria, _) => criteria,
+    }
+}
+
+fn first_cells_or_elements(args: &[Node]) -> StaticResult {
+    match shape_of_areas(args) {
+        StaticResult::Scalar => one_value_or_elements(args),
+        areas => areas,
+    }
+}
+
+// VLOOKUP and HLOOKUP read several indexes only for a single lookup value.
+fn static_analysis_table_lookup(args: &[Node]) -> StaticResult {
+    match lifted_arguments(args, &[0]) {
+        StaticResult::Scalar => lifted_arguments(args, &[2]),
+        per_lookup_value => per_lookup_value,
+    }
+}
+
+// ROW and COLUMN give a number for each row or column of the reference; `shape` takes how many
+// there are of both.
+fn numbers_of_reference(args: &[Node], shape: fn(i32, i32) -> (i32, i32)) -> StaticResult {
+    match args.first().map(run_static_analysis_on_node) {
+        Some(StaticResult::Range(rows, columns)) => {
+            let count = |distance: i32| distance.saturating_abs().saturating_add(1);
+            match shape(count(rows), count(columns)) {
+                (1, 1) => StaticResult::Scalar,
+                (rows, columns) => StaticResult::Array(rows, columns),
+            }
+        }
+        Some(result @ (StaticResult::OneCellOrMore | StaticResult::Unknown)) => result,
+        _ => StaticResult::Scalar,
     }
 }
 
@@ -466,7 +868,7 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
         return StaticResult::Scalar;
     }
     if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-        return StaticResult::Unknown;
+        return StaticResult::OneCellOrMore;
     }
     if arg_count == 3 {
         return StaticResult::Scalar;
@@ -474,10 +876,10 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
     match args[3] {
         Node::NumberKind(f) => {
             if f != 1.0 {
-                return StaticResult::Unknown;
+                return StaticResult::OneCellOrMore;
             }
         }
-        _ => return StaticResult::Unknown,
+        _ => return StaticResult::OneCellOrMore,
     };
     if arg_count == 4 {
         return StaticResult::Scalar;
@@ -485,10 +887,10 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
     match args[4] {
         Node::NumberKind(f) => {
             if f != 1.0 {
-                return StaticResult::Unknown;
+                return StaticResult::OneCellOrMore;
             }
         }
-        _ => return StaticResult::Unknown,
+        _ => return StaticResult::OneCellOrMore,
     };
     // Both height and width are explicitly 1, so OFFSET will return a single cell
     StaticResult::Scalar
@@ -500,7 +902,7 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
 // }
 
 // A bare A1 address such as "B2" gives that cell, or #REF! past the sheet. Any other text,
-// a sheet-qualified one included, is left Unknown, as it may name a range.
+// a sheet-qualified one included, may name a range.
 fn static_analysis_indirect(args: &[Node]) -> StaticResult {
     let a1_style = matches!(
         args.get(1).map(Node::without_parentheses),
@@ -512,7 +914,7 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
         {
             StaticResult::SingleCell
         }
-        _ => StaticResult::Unknown,
+        _ => StaticResult::OneCellOrMore,
     }
 }
 
@@ -564,8 +966,8 @@ fn range_spans(node: &Node) -> Option<(Span, Span)> {
     }
 }
 
-// A function can return a range its own analysis calls a scalar (SWITCH, IFS), so only a
-// constant or one cell is sure to be one.
+// A function can return a range its own analysis calls a scalar, so only a constant or one
+// cell is sure to be one.
 fn is_one_cell_or_constant(node: &Node) -> bool {
     matches!(
         node.without_parentheses(),
@@ -588,6 +990,22 @@ fn spans_of(node: &Node) -> Option<(Span, Span)> {
             ))
         }
         node if is_one_cell_or_constant(node) => Some((Span::One, Span::One)),
+        Node::FunctionKind {
+            kind: Function::If,
+            args,
+        } => match args.as_slice() {
+            [condition, value, other]
+                if run_static_analysis_on_node(condition) == StaticResult::Scalar =>
+            {
+                match (range_spans(value), range_spans(other)) {
+                    (Some(spans), Some(others)) => (spans == others).then_some(spans),
+                    (Some(spans), None) if is_one_cell_or_constant(other) => Some(spans),
+                    (None, Some(spans)) if is_one_cell_or_constant(value) => Some(spans),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
         node => range_spans(node),
     }
 }
@@ -602,12 +1020,18 @@ fn is_position(node: &Node) -> bool {
     }
 }
 
-/// INDEX gives the value of one cell unless an index picks a whole row or column of more than
-/// one cell. With only one index, a reference or array of one row takes it as the column.
-/// Anything whose shape the parser cannot know is Unknown.
+/// INDEX gives one value for each of several positions. For a single one it gives the value of one
+/// cell unless an index picks a whole row or column of more than one cell. With only one index, a
+/// reference or array of one row takes it as the column. An IF between two ranges of one shape, or
+/// a range and a single value, has that shape. Anything whose shape the parser cannot know may be
+/// more than one cell.
 fn static_analysis_index(args: &[Node]) -> StaticResult {
+    let per_position = lifted_arguments(args, &[1, 2, 3]);
+    if matches!(per_position, StaticResult::Array(_, _)) {
+        return per_position;
+    }
     let Some((rows, columns)) = args.first().and_then(spans_of) else {
-        return StaticResult::Unknown;
+        return StaticResult::OneCellOrMore;
     };
     let one_cell = match args {
         [_, position] => {
@@ -622,7 +1046,7 @@ fn static_analysis_index(args: &[Node]) -> StaticResult {
     if one_cell {
         StaticResult::Scalar
     } else {
-        StaticResult::Unknown
+        StaticResult::OneCellOrMore
     }
 }
 
@@ -634,6 +1058,11 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
     let Some(return_array) = args.get(2) else {
         return StaticResult::Scalar;
     };
+    // Several lookups give one value for each.
+    let per_lookup = lifted_arguments(args, &[0, 4, 5]);
+    if per_lookup != StaticResult::Scalar && args.get(3).is_none_or(is_one_cell_or_constant) {
+        return per_lookup;
+    }
     if args
         .get(3)
         .is_some_and(|if_not_found| !is_one_cell_or_constant(if_not_found))
@@ -664,6 +1093,9 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
 enum Signature {
     Scalar,
     Vector,
+    // Takes a range without an intersection, for N and T to read its first cell and ISODD and
+    // ISEVEN to refuse it, and an array as a scalar argument does.
+    WholeRange,
     Error,
 }
 
@@ -682,6 +1114,14 @@ fn args_signature_scalars(
 ) -> Vec<Signature> {
     if arg_count >= required_count && arg_count <= required_count + optional_count {
         vec![Signature::Scalar; arg_count]
+    } else {
+        vec![Signature::Error; arg_count]
+    }
+}
+
+fn args_signature_whole_range(arg_count: usize) -> Vec<Signature> {
+    if arg_count == 1 {
+        vec![Signature::WholeRange]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -744,26 +1184,26 @@ fn args_signature_sumif(arg_count: usize) -> Vec<Signature> {
     }
 }
 
-/// SUMIF signature with the criteria argument as a `Vector` instead of a
-/// `Scalar`. This stops a range/array criteria from being collapsed by implicit
-/// intersection, so SUMIF can spill one sum per criterion. (COUNTIF/AVERAGEIF
-/// keep the classic [`args_signature_sumif`], intersecting range criteria.)
-fn args_signature_sumif_spill(arg_count: usize) -> Vec<Signature> {
-    if arg_count == 2 {
-        vec![Signature::Vector, Signature::Vector]
-    } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Vector]
-    } else {
-        vec![Signature::Error; arg_count]
-    }
+// COUNTIFS from 1 and SUMIFS from 2: every other argument is a criterion, which a plain formula
+// intersects as COUNTIF does.
+fn args_signature_ifs(arg_count: usize, first_criterion: usize) -> Vec<Signature> {
+    (0..arg_count)
+        .map(|index| {
+            if index >= first_criterion && (index - first_criterion).is_multiple_of(2) {
+                Signature::Scalar
+            } else {
+                Signature::Vector
+            }
+        })
+        .collect()
 }
 
 fn args_signature_hlookup(arg_count: usize) -> Vec<Signature> {
     if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Scalar]
+        vec![Signature::Scalar, Signature::Vector, Signature::Scalar]
     } else if arg_count == 4 {
         vec![
-            Signature::Vector,
+            Signature::Scalar,
             Signature::Vector,
             Signature::Scalar,
             Signature::Vector,
@@ -792,9 +1232,9 @@ fn args_signature_index(arg_count: usize) -> Vec<Signature> {
 
 fn args_signature_lookup(arg_count: usize) -> Vec<Signature> {
     if arg_count == 2 {
-        vec![Signature::Vector, Signature::Vector]
+        vec![Signature::Scalar, Signature::Vector]
     } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Vector]
+        vec![Signature::Scalar, Signature::Vector, Signature::Vector]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -802,9 +1242,9 @@ fn args_signature_lookup(arg_count: usize) -> Vec<Signature> {
 
 fn args_signature_match(arg_count: usize) -> Vec<Signature> {
     if arg_count == 2 {
-        vec![Signature::Vector, Signature::Vector]
+        vec![Signature::Scalar, Signature::Vector]
     } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Scalar]
+        vec![Signature::Scalar, Signature::Vector, Signature::Scalar]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -833,6 +1273,15 @@ fn args_signature_offset(arg_count: usize) -> Vec<Signature> {
     }
 }
 
+// CELL describes the top left cell of the reference in its second argument.
+fn args_signature_cell(arg_count: usize) -> Vec<Signature> {
+    match arg_count {
+        1 => vec![Signature::Scalar],
+        2 => vec![Signature::Scalar, Signature::Vector],
+        _ => vec![Signature::Error; arg_count],
+    }
+}
+
 fn args_signature_row(arg_count: usize) -> Vec<Signature> {
     if arg_count == 0 {
         vec![]
@@ -848,7 +1297,6 @@ fn args_signature_xlookup(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
     result[1] = Signature::Vector;
     result[2] = Signature::Vector;
     result
@@ -1138,6 +1586,223 @@ fn args_signature_wrapcols(arg_count: usize) -> Vec<Signature> {
     result
 }
 
+/// Whether Excel evaluates the argument at `index` as an array even in a plain formula, so that
+/// nothing inside it is intersected, at any depth: `SUMPRODUCT(ABS(A1:A3))` reads three cells
+/// while `SUM(ABS(A1:A3))` reads one.
+///
+/// These are the arguments of class "array" in the token classes of the Excel file format, plus
+/// those of LOOKUP, INDEX, FREQUENCY and the newer names of the statistical functions, as Excel
+/// 2021 reads them. MATCH is not among them.
+fn is_array_argument(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Sumproduct
+        | Function::Mmult
+        | Function::Mdeterm
+        | Function::Minverse
+        | Function::Transpose
+        | Function::Rows
+        | Function::Columns
+        | Function::Sumx2my2
+        | Function::Sumx2py2
+        | Function::Sumxmy2
+        | Function::Correl
+        | Function::Pearson
+        | Function::Rsq
+        | Function::Slope
+        | Function::Intercept
+        | Function::Steyx
+        | Function::CovarCompat
+        | Function::ChiTestCompat
+        | Function::FTestCompat
+        | Function::ModeCompat
+        | Function::CovarianceP
+        | Function::ChisqTest
+        | Function::FTest
+        | Function::ModeSingl
+        | Function::ModeMult
+        | Function::CovarianceS
+        | Function::Frequency => true,
+        Function::Index | Function::Irr | Function::Mirr => index == 0,
+        Function::Lookup | Function::Forecast | Function::ForecastLinear => index > 0,
+        Function::Prob | Function::TTestCompat | Function::TTest | Function::Filter => index < 2,
+        Function::Xlookup => index == 1 || index == 2,
+        Function::Xmatch => index == 1,
+        Function::Sort | Function::Unique => index == 0,
+        _ => false,
+    }
+}
+
+type VisitConstant = fn(&mut Node) -> bool;
+
+// Deliberate Excel quirk: a plain formula reads one element of an array constant only as a
+// position of INDEX, `SUM(INDEX(A1:B5,@{1,2}+0,0))`, or of an OFFSET whose cells a total reads,
+// `SUM(OFFSET(B1,@{1,2},0))`. Inside `SUMIF(OFFSET(B1,{1,2},0),">0")` it reads them all.
+fn visit_cut_constants(
+    kind: &Function,
+    index: usize,
+    context: Context,
+    argument: &mut Node,
+    visit: VisitConstant,
+) -> bool {
+    if matches!(kind, Function::Index) && index > 0 {
+        visit_operands(argument, visit)
+    } else if context == Context::Reference && is_reference_argument(kind, index) {
+        visit_area_positions(argument, visit)
+    } else {
+        false
+    }
+}
+
+fn visit_area_positions(node: &mut Node, visit: VisitConstant) -> bool {
+    match node {
+        Node::ParenthesesKind { child } => visit_area_positions(child, visit),
+        Node::FunctionKind { kind, args } => {
+            let kind = &*kind;
+            let count = args.len();
+            let mut changed = false;
+            for (index, arg) in args.iter_mut().enumerate() {
+                changed |= match kind {
+                    Function::Offset if index > 0 => visit_operands(arg, visit),
+                    Function::Indirect => visit_operands(arg, visit),
+                    kind if gives_an_argument(kind)
+                        && !is_deciding_argument(kind, index, count) =>
+                    {
+                        visit_area_positions(arg, visit)
+                    }
+                    _ => false,
+                };
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+fn visit_operands(node: &mut Node, visit: VisitConstant) -> bool {
+    match node {
+        Node::ParenthesesKind { child } => visit_operands(child, visit),
+        Node::UnaryKind { right, .. } => visit_operands(right, visit),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            let left_changed = visit_operands(left, visit);
+            visit_operands(right, visit) || left_changed
+        }
+        node => visit(node),
+    }
+}
+
+fn cut_constant(node: &mut Node) -> bool {
+    if !matches!(node, Node::ArrayKind(_)) {
+        return false;
+    }
+    let constant = std::mem::replace(node, Node::EmptyArgKind);
+    *node = Node::ImplicitIntersection {
+        automatic: true,
+        child: Box::new(constant),
+    };
+    true
+}
+
+fn remove_constant_cut(node: &mut Node) -> bool {
+    let constant = match node {
+        Node::ImplicitIntersection { child, .. } if matches!(**child, Node::ArrayKind(_)) => {
+            std::mem::replace(child.as_mut(), Node::EmptyArgKind)
+        }
+        _ => return false,
+    };
+    *node = constant;
+    true
+}
+
+fn refuses_a_range(kind: &Function, index: usize) -> bool {
+    one_value_rule(kind)
+        .is_some_and(|rule| rule.refuses_ranges() && rule.reads_one_value(kind, index))
+}
+
+pub(crate) fn gives_an_argument(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::If
+            | Function::Choose
+            | Function::Iferror
+            | Function::Ifna
+            | Function::Ifs
+            | Function::Switch
+    )
+}
+
+// Whether a function that gives one of its arguments reads this one to choose.
+pub(crate) fn is_deciding_argument(kind: &Function, index: usize, arg_count: usize) -> bool {
+    match kind {
+        Function::Ifs => index.is_multiple_of(2),
+        // A last argument without a pair is what SWITCH gives when nothing matches.
+        Function::Switch => index == 0 || (!index.is_multiple_of(2) && index + 1 < arg_count),
+        _ => index == 0,
+    }
+}
+
+/// Whether the argument at `index` is of class "reference" in the token classes of the Excel file
+/// format: `SUM(A1:A3)` reads three cells but `SUM(A1:A3*B1:B3)`, in a plain formula, one of each.
+/// The newer names of a function are taken as the old ones are.
+fn is_reference_argument(kind: &Function, index: usize) -> bool {
+    match kind {
+        Function::Sum
+        | Function::Product
+        | Function::Sumsq
+        | Function::Max
+        | Function::MaxA
+        | Function::Min
+        | Function::MinA
+        | Function::Count
+        | Function::Counta
+        | Function::Average
+        | Function::Averagea
+        | Function::Avedev
+        | Function::Devsq
+        | Function::Geomean
+        | Function::Harmean
+        | Function::Median
+        | Function::Kurt
+        | Function::Skew
+        | Function::SkewP
+        | Function::Stdev
+        | Function::Stdeva
+        | Function::Stdevpa
+        | Function::StDevP
+        | Function::StDevS
+        | Function::StDevPCompat
+        | Function::VarA
+        | Function::VarpA
+        | Function::VarP
+        | Function::VarS
+        | Function::VarCompat
+        | Function::VarPCompat
+        | Function::Concat
+        | Function::And
+        | Function::Or
+        | Function::Xor => true,
+        Function::Large
+        | Function::Small
+        | Function::Trimmean
+        | Function::PercentileCompat
+        | Function::PercentileExc
+        | Function::PercentileInc
+        | Function::PercentrankCompat
+        | Function::PercentrankExc
+        | Function::PercentrankInc
+        | Function::QuartileCompat
+        | Function::QuartileExc
+        | Function::QuartileInc => index == 0,
+        Function::Match => index == 1,
+        Function::Npv => index > 0,
+        Function::Textjoin => index > 1,
+        _ => false,
+    }
+}
+
 // The signature of the functions should be defined only once
 
 // Given a function and a number of arguments this returns the arguments at each position
@@ -1187,27 +1852,27 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Sqrt => args_signature_scalars(arg_count, 1, 0),
         Function::Sqrtpi => args_signature_scalars(arg_count, 1, 0),
         Function::Sum => vec![Signature::Vector; arg_count],
-        Function::Sumif => args_signature_sumif_spill(arg_count),
-        Function::Sumifs => vec![Signature::Vector; arg_count],
+        Function::Sumif => args_signature_sumif(arg_count),
+        Function::Sumifs => args_signature_ifs(arg_count, 2),
         Function::Tan => args_signature_scalars(arg_count, 1, 0),
         Function::Tanh => args_signature_scalars(arg_count, 1, 0),
         Function::ErrorType => args_signature_scalars(arg_count, 1, 0),
         Function::Isblank => args_signature_scalars(arg_count, 1, 0),
         Function::Iserr => args_signature_scalars(arg_count, 1, 0),
         Function::Iserror => args_signature_scalars(arg_count, 1, 0),
-        Function::Iseven => args_signature_scalars(arg_count, 1, 0),
+        Function::Iseven => args_signature_whole_range(arg_count),
         Function::Isformula => args_signature_scalars(arg_count, 1, 0),
         Function::Islogical => args_signature_scalars(arg_count, 1, 0),
         Function::Isna => args_signature_scalars(arg_count, 1, 0),
         Function::Isnontext => args_signature_scalars(arg_count, 1, 0),
         Function::Isnumber => args_signature_scalars(arg_count, 1, 0),
-        Function::Isodd => args_signature_scalars(arg_count, 1, 0),
+        Function::Isodd => args_signature_whole_range(arg_count),
         Function::Isomitted => args_signature_scalars(arg_count, 1, 0),
         Function::Isref => args_signature_one_vector(arg_count),
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
         Function::Na => args_signature_no_args(arg_count),
         Function::Sheet => args_signature_row(arg_count),
-        Function::Type => args_signature_one_vector(arg_count),
+        Function::Type => args_signature_scalars(arg_count, 1, 0),
         Function::Address => args_signature_address(arg_count),
         Function::Areas => args_signature_one_vector(arg_count),
         Function::Choosecols => args_signature_choosecols(arg_count),
@@ -1269,7 +1934,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Regexextract => args_signature_scalars(arg_count, 2, 1),
         Function::Regexreplace => args_signature_scalars(arg_count, 3, 0),
         Function::Regextest => args_signature_scalars(arg_count, 2, 0),
-        Function::T => args_signature_scalars(arg_count, 1, 0),
+        Function::T => args_signature_whole_range(arg_count),
         Function::Text => args_signature_scalars(arg_count, 2, 0),
         Function::Textafter => args_signature_textafter(arg_count),
         Function::Textbefore => args_signature_textafter(arg_count),
@@ -1282,14 +1947,14 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Avedev => vec![Signature::Vector; arg_count],
         Function::Averagea => vec![Signature::Vector; arg_count],
         Function::Averageif => args_signature_sumif(arg_count),
-        Function::Averageifs => vec![Signature::Vector; arg_count],
+        Function::Averageifs => args_signature_ifs(arg_count, 2),
         Function::Count => vec![Signature::Vector; arg_count],
         Function::Counta => vec![Signature::Vector; arg_count],
         Function::Countblank => vec![Signature::Vector; arg_count],
         Function::Countif => args_signature_sumif(arg_count),
-        Function::Countifs => vec![Signature::Vector; arg_count],
-        Function::Maxifs => vec![Signature::Vector; arg_count],
-        Function::Minifs => vec![Signature::Vector; arg_count],
+        Function::Countifs => args_signature_ifs(arg_count, 1),
+        Function::Maxifs => args_signature_ifs(arg_count, 2),
+        Function::Minifs => args_signature_ifs(arg_count, 2),
         Function::Date => args_signature_scalars(arg_count, 3, 0),
         Function::Datedif => args_signature_scalars(arg_count, 3, 0),
         Function::Datevalue => args_signature_scalars(arg_count, 1, 0),
@@ -1309,8 +1974,8 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Days360 => args_signature_scalars(arg_count, 2, 1),
         Function::Weekday => args_signature_scalars(arg_count, 1, 1),
         Function::Weeknum => args_signature_scalars(arg_count, 1, 1),
-        Function::Workday => args_signature_scalars(arg_count, 2, 1),
-        Function::WorkdayIntl => args_signature_scalars(arg_count, 2, 2),
+        Function::Workday => args_signature_networkdays(arg_count),
+        Function::WorkdayIntl => args_signature_networkdays_intl(arg_count),
         Function::Yearfrac => args_signature_scalars(arg_count, 2, 1),
         Function::Isoweeknum => args_signature_scalars(arg_count, 1, 0),
         Function::Accrint => args_signature_scalars(arg_count, 6, 2),
@@ -1509,9 +2174,9 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::N => args_signature_scalars(arg_count, 1, 0),
+        Function::N => args_signature_whole_range(arg_count),
         Function::Sheets => args_signature_row(arg_count),
-        Function::Cell => args_signature_scalars(arg_count, 1, 1),
+        Function::Cell => args_signature_cell(arg_count),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
         Function::Daverage => vec![Signature::Vector, Signature::Scalar, Signature::Vector],
         Function::Dcount => vec![Signature::Vector, Signature::Scalar, Signature::Vector],
@@ -1800,12 +2465,12 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::If => scalar_arguments(args),
         Function::Iferror => scalar_arguments(args),
         Function::Ifna => scalar_arguments(args),
-        Function::Ifs => not_implemented(args),
+        Function::Ifs => scalar_arguments(args),
         Function::Lambda => StaticResult::Unknown,
         Function::Let => StaticResult::Unknown,
-        Function::Not => StaticResult::Scalar,
+        Function::Not => scalar_arguments(args),
         Function::Or => StaticResult::Scalar,
-        Function::Switch => not_implemented(args),
+        Function::Switch => scalar_arguments(args),
         Function::True => StaticResult::Scalar,
         Function::Xor => StaticResult::Scalar,
         Function::Abs => scalar_arguments(args),
@@ -1817,7 +2482,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Atan2 => scalar_arguments(args),
         Function::Atanh => scalar_arguments(args),
         Function::Choose => scalar_arguments(args),
-        Function::Column => not_implemented(args),
+        Function::Column => numbers_of_reference(args, |_, columns| (1, columns)),
         Function::Columns => not_implemented(args),
         Function::Cos => scalar_arguments(args),
         Function::Cosh => scalar_arguments(args),
@@ -1835,49 +2500,49 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Sin => scalar_arguments(args),
         Function::Sinh => scalar_arguments(args),
         Function::Sqrt => scalar_arguments(args),
-        Function::Sqrtpi => StaticResult::Scalar,
+        Function::Sqrtpi => one_value_arguments(kind, args),
         Function::Sum => StaticResult::Scalar,
-        Function::Sumif => sumif_static_result(args),
-        Function::Sumifs => not_implemented(args),
+        Function::Sumif => areas_and_criteria(kind, args),
+        Function::Sumifs => areas_and_criteria(kind, args),
         Function::Tan => scalar_arguments(args),
         Function::Tanh => scalar_arguments(args),
-        Function::ErrorType => not_implemented(args),
-        Function::Isblank => not_implemented(args),
-        Function::Iserr => not_implemented(args),
-        Function::Iserror => not_implemented(args),
-        Function::Iseven => not_implemented(args),
-        Function::Isformula => not_implemented(args),
-        Function::Islogical => not_implemented(args),
-        Function::Isna => not_implemented(args),
-        Function::Isnontext => not_implemented(args),
-        Function::Isnumber => not_implemented(args),
-        Function::Isodd => not_implemented(args),
+        Function::ErrorType => scalar_arguments(args),
+        Function::Isblank => scalar_arguments(args),
+        Function::Iserr => scalar_arguments(args),
+        Function::Iserror => scalar_arguments(args),
+        Function::Iseven => one_value_or_elements(args),
+        Function::Isformula => scalar_arguments(args),
+        Function::Islogical => scalar_arguments(args),
+        Function::Isna => scalar_arguments(args),
+        Function::Isnontext => scalar_arguments(args),
+        Function::Isnumber => scalar_arguments(args),
+        Function::Isodd => one_value_or_elements(args),
         Function::Isomitted => not_implemented(args),
         Function::Isref => not_implemented(args),
-        Function::Istext => not_implemented(args),
+        Function::Istext => scalar_arguments(args),
         Function::Na => StaticResult::Scalar,
         Function::Sheet => StaticResult::Scalar,
         Function::Type => not_implemented(args),
-        Function::Address => not_implemented(args),
+        Function::Address => one_value_arguments(kind, args),
         Function::Areas => StaticResult::Scalar,
         Function::Choosecols => StaticResult::Unknown,
         Function::Chooserows => StaticResult::Unknown,
         Function::Expand => StaticResult::Unknown,
-        Function::Hlookup => not_implemented(args),
+        Function::Hlookup => static_analysis_table_lookup(args),
         Function::Hstack => StaticResult::Unknown,
         Function::Index => static_analysis_index(args),
         Function::Indirect => static_analysis_indirect(args),
-        Function::Lookup => not_implemented(args),
-        Function::Match => not_implemented(args),
+        Function::Lookup => lifted_arguments(args, &[0]),
+        Function::Match => lifted_arguments(args, &[0, 2]),
         Function::Offset => static_analysis_offset(args),
-        Function::Row => StaticResult::Scalar,
+        Function::Row => numbers_of_reference(args, |rows, _| (rows, 1)),
         Function::Rows => not_implemented(args),
-        Function::Vlookup => not_implemented(args),
+        Function::Vlookup => static_analysis_table_lookup(args),
         Function::Vstack => StaticResult::Unknown,
         Function::Wrapcols => StaticResult::Unknown,
         Function::Wraprows => StaticResult::Unknown,
         Function::Xlookup => static_analysis_xlookup(args),
-        Function::Xmatch => not_implemented(args),
+        Function::Xmatch => lifted_arguments(args, &[0, 2, 3]),
         Function::Trimrange => StaticResult::Unknown,
         Function::Sort => StaticResult::Unknown,
         Function::Sortby => StaticResult::Unknown,
@@ -1899,19 +2564,19 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Randarray => StaticResult::Unknown,
         Function::Textsplit => StaticResult::Unknown,
         Function::Concat => not_implemented(args),
-        Function::Concatenate => not_implemented(args),
-        Function::Exact => not_implemented(args),
-        Function::Find => not_implemented(args),
+        Function::Concatenate => one_value_arguments(kind, args),
+        Function::Exact => scalar_arguments(args),
+        Function::Find => scalar_arguments(args),
         // LEFT/MID/RIGHT broadcast element-wise: an array/range argument yields an array.
         Function::Left => scalar_arguments(args),
-        Function::Len => not_implemented(args),
+        Function::Len => scalar_arguments(args),
         // UPPER/LOWER broadcast element-wise: an array/range argument yields an array.
         Function::Lower => scalar_arguments(args),
         Function::Mid => scalar_arguments(args),
-        Function::Rept => not_implemented(args),
+        Function::Rept => one_value_arguments(kind, args),
         Function::Right => scalar_arguments(args),
-        Function::Search => not_implemented(args),
-        Function::Substitute => not_implemented(args),
+        Function::Search => scalar_arguments(args),
+        Function::Substitute => scalar_arguments(args),
         Function::Regexextract => {
             if args.len() == 3 {
                 StaticResult::Unknown
@@ -1919,188 +2584,188 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
                 not_implemented(args)
             }
         }
-        Function::Regexreplace => not_implemented(args),
-        Function::Regextest => not_implemented(args),
-        Function::T => not_implemented(args),
+        Function::Regexreplace => one_value_arguments(kind, args),
+        Function::Regextest => one_value_arguments(kind, args),
+        Function::T => first_cells_or_elements(args),
         Function::Text => scalar_arguments(args),
-        Function::Textafter => not_implemented(args),
-        Function::Textbefore => not_implemented(args),
+        Function::Textafter => one_value_arguments(kind, args),
+        Function::Textbefore => one_value_arguments(kind, args),
         Function::Textjoin => not_implemented(args),
-        Function::Trim => not_implemented(args),
-        Function::Unicode => not_implemented(args),
-        Function::Unichar => not_implemented(args),
-        Function::Char => not_implemented(args),
-        Function::Clean => not_implemented(args),
-        Function::Code => not_implemented(args),
-        Function::Asc => not_implemented(args),
+        Function::Trim => scalar_arguments(args),
+        Function::Unicode => scalar_arguments(args),
+        Function::Unichar => one_value_arguments(kind, args),
+        Function::Char => one_value_arguments(kind, args),
+        Function::Clean => one_value_arguments(kind, args),
+        Function::Code => one_value_arguments(kind, args),
+        Function::Asc => one_value_arguments(kind, args),
         Function::Arraytotext => not_implemented(args),
-        Function::Dollar => not_implemented(args),
-        Function::Findb => not_implemented(args),
-        Function::Fixed => not_implemented(args),
+        Function::Dollar => one_value_arguments(kind, args),
+        Function::Findb => scalar_arguments(args),
+        Function::Fixed => one_value_arguments(kind, args),
         Function::Leftb => not_implemented(args),
-        Function::Lenb => not_implemented(args),
+        Function::Lenb => scalar_arguments(args),
         Function::Midb => not_implemented(args),
-        Function::Numbervalue => not_implemented(args),
-        Function::Proper => not_implemented(args),
-        Function::Replace => not_implemented(args),
-        Function::Replaceb => not_implemented(args),
+        Function::Numbervalue => one_value_arguments(kind, args),
+        Function::Proper => one_value_arguments(kind, args),
+        Function::Replace => one_value_arguments(kind, args),
+        Function::Replaceb => one_value_arguments(kind, args),
         Function::Rightb => not_implemented(args),
-        Function::Searchb => not_implemented(args),
+        Function::Searchb => scalar_arguments(args),
         Function::Upper => scalar_arguments(args),
-        Function::Value => not_implemented(args),
-        Function::Valuetotext => not_implemented(args),
+        Function::Value => scalar_arguments(args),
+        Function::Valuetotext => one_value_arguments(kind, args),
         Function::Average => not_implemented(args),
         Function::Averagea => not_implemented(args),
         Function::Avedev => not_implemented(args),
-        Function::Averageif => not_implemented(args),
-        Function::Averageifs => not_implemented(args),
+        Function::Averageif => areas_and_criteria(kind, args),
+        Function::Averageifs => areas_and_criteria(kind, args),
         Function::Count => not_implemented(args),
         Function::Counta => not_implemented(args),
-        Function::Countblank => not_implemented(args),
-        Function::Countif => not_implemented(args),
-        Function::Countifs => not_implemented(args),
-        Function::Maxifs => not_implemented(args),
-        Function::Minifs => not_implemented(args),
+        Function::Countblank => areas_and_criteria(kind, args),
+        Function::Countif => areas_and_criteria(kind, args),
+        Function::Countifs => areas_and_criteria(kind, args),
+        Function::Maxifs => areas_and_criteria(kind, args),
+        Function::Minifs => areas_and_criteria(kind, args),
         // DATE broadcasts element-wise: an array/range argument yields an array.
         Function::Date => scalar_arguments(args),
-        Function::Datedif => not_implemented(args),
-        Function::Datevalue => not_implemented(args),
+        Function::Datedif => one_value_arguments(kind, args),
+        Function::Datevalue => one_value_arguments(kind, args),
         Function::Day => scalar_arguments(args),
-        Function::Edate => not_implemented(args),
+        Function::Edate => one_value_arguments(kind, args),
         Function::Month => scalar_arguments(args),
-        Function::Time => not_implemented(args),
-        Function::Timevalue => not_implemented(args),
-        Function::Hour => not_implemented(args),
-        Function::Minute => not_implemented(args),
-        Function::Second => not_implemented(args),
+        Function::Time => one_value_arguments(kind, args),
+        Function::Timevalue => one_value_arguments(kind, args),
+        Function::Hour => one_value_arguments(kind, args),
+        Function::Minute => one_value_arguments(kind, args),
+        Function::Second => one_value_arguments(kind, args),
         Function::Now => not_implemented(args),
         Function::Today => not_implemented(args),
         Function::Year => scalar_arguments(args),
-        Function::Days => not_implemented(args),
-        Function::Days360 => not_implemented(args),
+        Function::Days => one_value_arguments(kind, args),
+        Function::Days360 => one_value_arguments(kind, args),
         Function::Weekday => scalar_arguments(args),
-        Function::Weeknum => not_implemented(args),
-        Function::Workday => not_implemented(args),
-        Function::WorkdayIntl => not_implemented(args),
-        Function::Yearfrac => not_implemented(args),
+        Function::Weeknum => one_value_arguments(kind, args),
+        Function::Workday => one_value_arguments(kind, args),
+        Function::WorkdayIntl => one_value_arguments(kind, args),
+        Function::Yearfrac => one_value_arguments(kind, args),
         Function::Isoweeknum => scalar_arguments(args),
-        Function::Accrint => scalar_arguments(args),
-        Function::Accrintm => scalar_arguments(args),
-        Function::Disc => StaticResult::Scalar,
-        Function::Fvschedule => StaticResult::Scalar,
-        Function::Intrate => StaticResult::Scalar,
-        Function::Pricedisc => StaticResult::Scalar,
-        Function::Pricemat => StaticResult::Scalar,
-        Function::Received => StaticResult::Scalar,
-        Function::Yielddisc => StaticResult::Scalar,
-        Function::Yieldmat => StaticResult::Scalar,
-        Function::Cumipmt => not_implemented(args),
-        Function::Cumprinc => not_implemented(args),
-        Function::Db => not_implemented(args),
-        Function::Ddb => not_implemented(args),
-        Function::Dollarde => not_implemented(args),
-        Function::Dollarfr => not_implemented(args),
-        Function::Effect => not_implemented(args),
-        Function::Fv => not_implemented(args),
-        Function::Ipmt => not_implemented(args),
-        Function::Irr => not_implemented(args),
-        Function::Ispmt => not_implemented(args),
-        Function::Mirr => not_implemented(args),
-        Function::Nominal => not_implemented(args),
-        Function::Nper => not_implemented(args),
-        Function::Npv => not_implemented(args),
-        Function::Pduration => not_implemented(args),
-        Function::Pmt => not_implemented(args),
-        Function::Ppmt => not_implemented(args),
-        Function::Pv => not_implemented(args),
-        Function::Rate => not_implemented(args),
-        Function::Rri => not_implemented(args),
-        Function::Sln => not_implemented(args),
-        Function::Syd => not_implemented(args),
-        Function::Tbilleq => not_implemented(args),
-        Function::Tbillprice => not_implemented(args),
-        Function::Tbillyield => not_implemented(args),
-        Function::Xirr => not_implemented(args),
-        Function::Xnpv => not_implemented(args),
-        Function::Duration => StaticResult::Scalar,
-        Function::Mduration => StaticResult::Scalar,
-        Function::Price => StaticResult::Scalar,
-        Function::Yield => StaticResult::Scalar,
-        Function::Oddfprice => StaticResult::Scalar,
-        Function::Oddfyield => StaticResult::Scalar,
-        Function::Oddlprice => StaticResult::Scalar,
-        Function::Oddlyield => StaticResult::Scalar,
-        Function::Coupdaybs => StaticResult::Scalar,
-        Function::Coupdays => StaticResult::Scalar,
-        Function::Coupdaysnc => StaticResult::Scalar,
-        Function::Coupncd => StaticResult::Scalar,
-        Function::Coupnum => StaticResult::Scalar,
-        Function::Couppcd => StaticResult::Scalar,
-        Function::Amordegrc => StaticResult::Scalar,
-        Function::Amorlinc => StaticResult::Scalar,
-        Function::Vdb => StaticResult::Scalar,
-        Function::Besseli => scalar_arguments(args),
-        Function::Besselj => scalar_arguments(args),
-        Function::Besselk => scalar_arguments(args),
-        Function::Bessely => scalar_arguments(args),
-        Function::Erf => scalar_arguments(args),
-        Function::Erfc => scalar_arguments(args),
+        Function::Accrint => one_value_arguments(kind, args),
+        Function::Accrintm => one_value_arguments(kind, args),
+        Function::Disc => one_value_arguments(kind, args),
+        Function::Fvschedule => one_value_arguments(kind, args),
+        Function::Intrate => one_value_arguments(kind, args),
+        Function::Pricedisc => one_value_arguments(kind, args),
+        Function::Pricemat => one_value_arguments(kind, args),
+        Function::Received => one_value_arguments(kind, args),
+        Function::Yielddisc => one_value_arguments(kind, args),
+        Function::Yieldmat => one_value_arguments(kind, args),
+        Function::Cumipmt => one_value_arguments(kind, args),
+        Function::Cumprinc => one_value_arguments(kind, args),
+        Function::Db => one_value_arguments(kind, args),
+        Function::Ddb => one_value_arguments(kind, args),
+        Function::Dollarde => one_value_arguments(kind, args),
+        Function::Dollarfr => one_value_arguments(kind, args),
+        Function::Effect => one_value_arguments(kind, args),
+        Function::Fv => one_value_arguments(kind, args),
+        Function::Ipmt => one_value_arguments(kind, args),
+        Function::Irr => one_value_arguments(kind, args),
+        Function::Ispmt => one_value_arguments(kind, args),
+        Function::Mirr => one_value_arguments(kind, args),
+        Function::Nominal => one_value_arguments(kind, args),
+        Function::Nper => one_value_arguments(kind, args),
+        Function::Npv => scalar_arguments(args.get(..1).unwrap_or_default()),
+        Function::Pduration => one_value_arguments(kind, args),
+        Function::Pmt => one_value_arguments(kind, args),
+        Function::Ppmt => one_value_arguments(kind, args),
+        Function::Pv => one_value_arguments(kind, args),
+        Function::Rate => one_value_arguments(kind, args),
+        Function::Rri => one_value_arguments(kind, args),
+        Function::Sln => one_value_arguments(kind, args),
+        Function::Syd => one_value_arguments(kind, args),
+        Function::Tbilleq => one_value_arguments(kind, args),
+        Function::Tbillprice => one_value_arguments(kind, args),
+        Function::Tbillyield => one_value_arguments(kind, args),
+        Function::Xirr => one_value_arguments(kind, args),
+        Function::Xnpv => one_value_arguments(kind, args),
+        Function::Duration => one_value_arguments(kind, args),
+        Function::Mduration => one_value_arguments(kind, args),
+        Function::Price => one_value_arguments(kind, args),
+        Function::Yield => one_value_arguments(kind, args),
+        Function::Oddfprice => one_value_arguments(kind, args),
+        Function::Oddfyield => one_value_arguments(kind, args),
+        Function::Oddlprice => one_value_arguments(kind, args),
+        Function::Oddlyield => one_value_arguments(kind, args),
+        Function::Coupdaybs => one_value_arguments(kind, args),
+        Function::Coupdays => one_value_arguments(kind, args),
+        Function::Coupdaysnc => one_value_arguments(kind, args),
+        Function::Coupncd => one_value_arguments(kind, args),
+        Function::Coupnum => one_value_arguments(kind, args),
+        Function::Couppcd => one_value_arguments(kind, args),
+        Function::Amordegrc => one_value_arguments(kind, args),
+        Function::Amorlinc => one_value_arguments(kind, args),
+        Function::Vdb => one_value_arguments(kind, args),
+        Function::Besseli => one_value_arguments(kind, args),
+        Function::Besselj => one_value_arguments(kind, args),
+        Function::Besselk => one_value_arguments(kind, args),
+        Function::Bessely => one_value_arguments(kind, args),
+        Function::Erf => one_value_arguments(kind, args),
+        Function::Erfc => one_value_arguments(kind, args),
         Function::ErfcPrecise => scalar_arguments(args),
         Function::ErfPrecise => scalar_arguments(args),
-        Function::Bin2dec => scalar_arguments(args),
-        Function::Bin2hex => scalar_arguments(args),
-        Function::Bin2oct => scalar_arguments(args),
-        Function::Dec2Bin => scalar_arguments(args),
-        Function::Dec2hex => scalar_arguments(args),
-        Function::Dec2oct => scalar_arguments(args),
-        Function::Hex2bin => scalar_arguments(args),
-        Function::Hex2dec => scalar_arguments(args),
-        Function::Hex2oct => scalar_arguments(args),
-        Function::Oct2bin => scalar_arguments(args),
-        Function::Oct2dec => scalar_arguments(args),
-        Function::Oct2hex => scalar_arguments(args),
+        Function::Bin2dec => one_value_arguments(kind, args),
+        Function::Bin2hex => one_value_arguments(kind, args),
+        Function::Bin2oct => one_value_arguments(kind, args),
+        Function::Dec2Bin => one_value_arguments(kind, args),
+        Function::Dec2hex => one_value_arguments(kind, args),
+        Function::Dec2oct => one_value_arguments(kind, args),
+        Function::Hex2bin => one_value_arguments(kind, args),
+        Function::Hex2dec => one_value_arguments(kind, args),
+        Function::Hex2oct => one_value_arguments(kind, args),
+        Function::Oct2bin => one_value_arguments(kind, args),
+        Function::Oct2dec => one_value_arguments(kind, args),
+        Function::Oct2hex => one_value_arguments(kind, args),
         Function::Bitand => scalar_arguments(args),
         Function::Bitlshift => scalar_arguments(args),
         Function::Bitor => scalar_arguments(args),
         Function::Bitrshift => scalar_arguments(args),
         Function::Bitxor => scalar_arguments(args),
-        Function::Complex => scalar_arguments(args),
-        Function::Imabs => scalar_arguments(args),
-        Function::Imaginary => scalar_arguments(args),
-        Function::Imargument => scalar_arguments(args),
-        Function::Imconjugate => scalar_arguments(args),
-        Function::Imcos => scalar_arguments(args),
+        Function::Complex => one_value_arguments(kind, args),
+        Function::Imabs => one_value_arguments(kind, args),
+        Function::Imaginary => one_value_arguments(kind, args),
+        Function::Imargument => one_value_arguments(kind, args),
+        Function::Imconjugate => one_value_arguments(kind, args),
+        Function::Imcos => one_value_arguments(kind, args),
         Function::Imcosh => scalar_arguments(args),
         Function::Imcot => scalar_arguments(args),
         Function::Imcsc => scalar_arguments(args),
         Function::Imcsch => scalar_arguments(args),
-        Function::Imdiv => scalar_arguments(args),
-        Function::Imexp => scalar_arguments(args),
-        Function::Imln => scalar_arguments(args),
-        Function::Imlog10 => scalar_arguments(args),
-        Function::Imlog2 => scalar_arguments(args),
-        Function::Impower => scalar_arguments(args),
+        Function::Imdiv => one_value_arguments(kind, args),
+        Function::Imexp => one_value_arguments(kind, args),
+        Function::Imln => one_value_arguments(kind, args),
+        Function::Imlog10 => one_value_arguments(kind, args),
+        Function::Imlog2 => one_value_arguments(kind, args),
+        Function::Impower => one_value_arguments(kind, args),
         Function::Improduct => scalar_arguments(args),
-        Function::Imreal => scalar_arguments(args),
+        Function::Imreal => one_value_arguments(kind, args),
         Function::Imsec => scalar_arguments(args),
         Function::Imsech => scalar_arguments(args),
-        Function::Imsin => scalar_arguments(args),
+        Function::Imsin => one_value_arguments(kind, args),
         Function::Imsinh => scalar_arguments(args),
-        Function::Imsqrt => scalar_arguments(args),
-        Function::Imsub => scalar_arguments(args),
+        Function::Imsqrt => one_value_arguments(kind, args),
+        Function::Imsub => one_value_arguments(kind, args),
         Function::Imsum => scalar_arguments(args),
         Function::Imtan => scalar_arguments(args),
-        Function::Convert => not_implemented(args),
-        Function::Delta => not_implemented(args),
-        Function::Gestep => not_implemented(args),
-        Function::Subtotal => not_implemented(args),
+        Function::Convert => one_value_arguments(kind, args),
+        Function::Delta => one_value_arguments(kind, args),
+        Function::Gestep => one_value_arguments(kind, args),
+        Function::Subtotal => areas_and_criteria(kind, args),
         Function::Rand => not_implemented(args),
-        Function::Randbetween => scalar_arguments(args),
-        Function::Eomonth => scalar_arguments(args),
+        Function::Randbetween => one_value_arguments(kind, args),
+        Function::Eomonth => one_value_arguments(kind, args),
         Function::Formulatext => not_implemented(args),
         Function::Geomean => not_implemented(args),
-        Function::Networkdays => not_implemented(args),
-        Function::NetworkdaysIntl => not_implemented(args),
+        Function::Networkdays => one_value_arguments(kind, args),
+        Function::NetworkdaysIntl => one_value_arguments(kind, args),
         Function::Acot => scalar_arguments(args),
         Function::Acoth => scalar_arguments(args),
         Function::Cot => scalar_arguments(args),
@@ -2111,7 +2776,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Sech => scalar_arguments(args),
         Function::Exp => scalar_arguments(args),
         Function::Fact => scalar_arguments(args),
-        Function::Factdouble => scalar_arguments(args),
+        Function::Factdouble => one_value_arguments(kind, args),
         Function::Sign => scalar_arguments(args),
         Function::Radians => scalar_arguments(args),
         Function::Degrees => scalar_arguments(args),
@@ -2126,8 +2791,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::FloorPrecise => scalar_arguments(args),
         Function::IsoCeiling => scalar_arguments(args),
         Function::Mod => scalar_arguments(args),
-        Function::Quotient => scalar_arguments(args),
-        Function::Mround => scalar_arguments(args),
+        Function::Quotient => one_value_arguments(kind, args),
+        Function::Mround => one_value_arguments(kind, args),
         Function::Trunc => scalar_arguments(args),
         Function::Gcd => StaticResult::Scalar,
         Function::Lcm => StaticResult::Scalar,
@@ -2142,10 +2807,10 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Minverse => StaticResult::Unknown,
         Function::Munit => StaticResult::Unknown,
         Function::Multinomial => StaticResult::Scalar,
-        Function::Seriessum => StaticResult::Scalar,
+        Function::Seriessum => one_value_arguments(kind, args),
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
-        Function::N => scalar_arguments(args),
+        Function::N => first_cells_or_elements(args),
         Function::Sheets => StaticResult::Scalar,
         // CELL reads only the first cell of a reference, so it gives a single value.
         Function::Cell => StaticResult::Scalar,
@@ -2162,100 +2827,100 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Dvar => not_implemented(args),
         Function::Dvarp => not_implemented(args),
         Function::Dstdevp => not_implemented(args),
-        Function::BetaDist => StaticResult::Scalar,
-        Function::BetaInv => StaticResult::Scalar,
-        Function::BinomDist => StaticResult::Scalar,
-        Function::BinomDistRange => StaticResult::Scalar,
-        Function::BinomInv => StaticResult::Scalar,
-        Function::ChisqDist => StaticResult::Scalar,
-        Function::ChisqDistRT => StaticResult::Scalar,
-        Function::ChisqInv => StaticResult::Scalar,
-        Function::ChisqInvRT => StaticResult::Scalar,
+        Function::BetaDist => one_value_arguments(kind, args),
+        Function::BetaInv => one_value_arguments(kind, args),
+        Function::BinomDist => one_value_arguments(kind, args),
+        Function::BinomDistRange => one_value_arguments(kind, args),
+        Function::BinomInv => one_value_arguments(kind, args),
+        Function::ChisqDist => one_value_arguments(kind, args),
+        Function::ChisqDistRT => one_value_arguments(kind, args),
+        Function::ChisqInv => one_value_arguments(kind, args),
+        Function::ChisqInvRT => one_value_arguments(kind, args),
         Function::ChisqTest => StaticResult::Scalar,
-        Function::ConfidenceNorm => StaticResult::Scalar,
-        Function::ConfidenceT => StaticResult::Scalar,
+        Function::ConfidenceNorm => one_value_arguments(kind, args),
+        Function::ConfidenceT => one_value_arguments(kind, args),
         Function::CovarianceP => StaticResult::Scalar,
         Function::CovarianceS => StaticResult::Scalar,
         Function::Devsq => StaticResult::Scalar,
-        Function::ExponDist => StaticResult::Scalar,
-        Function::FDist => StaticResult::Scalar,
-        Function::FDistRT => StaticResult::Scalar,
-        Function::FInv => StaticResult::Scalar,
-        Function::FInvRT => StaticResult::Scalar,
+        Function::ExponDist => one_value_arguments(kind, args),
+        Function::FDist => one_value_arguments(kind, args),
+        Function::FDistRT => one_value_arguments(kind, args),
+        Function::FInv => one_value_arguments(kind, args),
+        Function::FInvRT => one_value_arguments(kind, args),
         Function::FTest => StaticResult::Scalar,
-        Function::Fisher => StaticResult::Scalar,
-        Function::FisherInv => StaticResult::Scalar,
-        Function::Gamma => StaticResult::Scalar,
-        Function::GammaDist => StaticResult::Scalar,
-        Function::GammaInv => StaticResult::Scalar,
-        Function::GammaLn => StaticResult::Scalar,
-        Function::GammaLnPrecise => StaticResult::Scalar,
-        Function::HypGeomDist => StaticResult::Scalar,
-        Function::LogNormDist => StaticResult::Scalar,
-        Function::LogNormInv => StaticResult::Scalar,
-        Function::NegbinomDist => StaticResult::Scalar,
-        Function::NormDist => StaticResult::Scalar,
-        Function::NormInv => StaticResult::Scalar,
-        Function::NormSdist => StaticResult::Scalar,
-        Function::NormSInv => StaticResult::Scalar,
+        Function::Fisher => one_value_arguments(kind, args),
+        Function::FisherInv => one_value_arguments(kind, args),
+        Function::Gamma => one_value_arguments(kind, args),
+        Function::GammaDist => one_value_arguments(kind, args),
+        Function::GammaInv => one_value_arguments(kind, args),
+        Function::GammaLn => one_value_arguments(kind, args),
+        Function::GammaLnPrecise => one_value_arguments(kind, args),
+        Function::HypGeomDist => one_value_arguments(kind, args),
+        Function::LogNormDist => one_value_arguments(kind, args),
+        Function::LogNormInv => one_value_arguments(kind, args),
+        Function::NegbinomDist => one_value_arguments(kind, args),
+        Function::NormDist => one_value_arguments(kind, args),
+        Function::NormInv => one_value_arguments(kind, args),
+        Function::NormSdist => one_value_arguments(kind, args),
+        Function::NormSInv => one_value_arguments(kind, args),
         Function::Pearson => StaticResult::Scalar,
-        Function::Phi => StaticResult::Scalar,
-        Function::PoissonDist => StaticResult::Scalar,
-        Function::Standardize => StaticResult::Scalar,
+        Function::Phi => one_value_arguments(kind, args),
+        Function::PoissonDist => one_value_arguments(kind, args),
+        Function::Standardize => one_value_arguments(kind, args),
         Function::Stdev => StaticResult::Scalar,
         Function::StDevP => StaticResult::Scalar,
         Function::StDevS => StaticResult::Scalar,
         Function::Stdeva => StaticResult::Scalar,
         Function::Stdevpa => StaticResult::Scalar,
-        Function::TDist => StaticResult::Scalar,
-        Function::TDist2T => StaticResult::Scalar,
-        Function::TDistRT => StaticResult::Scalar,
-        Function::TInv => StaticResult::Scalar,
-        Function::TInv2T => StaticResult::Scalar,
-        Function::TTest => StaticResult::Scalar,
+        Function::TDist => one_value_arguments(kind, args),
+        Function::TDist2T => one_value_arguments(kind, args),
+        Function::TDistRT => one_value_arguments(kind, args),
+        Function::TInv => one_value_arguments(kind, args),
+        Function::TInv2T => one_value_arguments(kind, args),
+        Function::TTest => one_value_arguments(kind, args),
         Function::VarP => StaticResult::Scalar,
         Function::VarS => StaticResult::Scalar,
         Function::VarpA => StaticResult::Scalar,
         Function::VarA => StaticResult::Scalar,
-        Function::WeibullDist => StaticResult::Scalar,
-        Function::ZTest => StaticResult::Scalar,
-        Function::BetaDistCompat => StaticResult::Scalar,
-        Function::HypGeomDistCompat => StaticResult::Scalar,
-        Function::LogNormDistCompat => StaticResult::Scalar,
-        Function::NegbinomDistCompat => StaticResult::Scalar,
-        Function::NormSDistCompat => StaticResult::Scalar,
-        Function::TDistCompat => StaticResult::Scalar,
-        Function::BetaInvCompat => StaticResult::Scalar,
-        Function::BinomDistCompat => StaticResult::Scalar,
-        Function::ChiDistCompat => StaticResult::Scalar,
-        Function::ChiInvCompat => StaticResult::Scalar,
+        Function::WeibullDist => one_value_arguments(kind, args),
+        Function::ZTest => one_value_arguments(kind, args),
+        Function::BetaDistCompat => one_value_arguments(kind, args),
+        Function::HypGeomDistCompat => one_value_arguments(kind, args),
+        Function::LogNormDistCompat => one_value_arguments(kind, args),
+        Function::NegbinomDistCompat => one_value_arguments(kind, args),
+        Function::NormSDistCompat => one_value_arguments(kind, args),
+        Function::TDistCompat => one_value_arguments(kind, args),
+        Function::BetaInvCompat => one_value_arguments(kind, args),
+        Function::BinomDistCompat => one_value_arguments(kind, args),
+        Function::ChiDistCompat => one_value_arguments(kind, args),
+        Function::ChiInvCompat => one_value_arguments(kind, args),
         Function::ChiTestCompat => StaticResult::Scalar,
-        Function::ConfidenceCompat => StaticResult::Scalar,
+        Function::ConfidenceCompat => one_value_arguments(kind, args),
         Function::CovarCompat => StaticResult::Scalar,
-        Function::CritbinomCompat => StaticResult::Scalar,
-        Function::ExponDistCompat => StaticResult::Scalar,
-        Function::FDistCompat => StaticResult::Scalar,
-        Function::FInvCompat => StaticResult::Scalar,
+        Function::CritbinomCompat => one_value_arguments(kind, args),
+        Function::ExponDistCompat => one_value_arguments(kind, args),
+        Function::FDistCompat => one_value_arguments(kind, args),
+        Function::FInvCompat => one_value_arguments(kind, args),
         Function::FTestCompat => StaticResult::Scalar,
-        Function::GammaDistCompat => StaticResult::Scalar,
-        Function::GammaInvCompat => StaticResult::Scalar,
-        Function::LoginvCompat => StaticResult::Scalar,
+        Function::GammaDistCompat => one_value_arguments(kind, args),
+        Function::GammaInvCompat => one_value_arguments(kind, args),
+        Function::LoginvCompat => one_value_arguments(kind, args),
         Function::ModeCompat => StaticResult::Scalar,
-        Function::NormDistCompat => StaticResult::Scalar,
-        Function::NormInvCompat => StaticResult::Scalar,
-        Function::NormSInvCompat => StaticResult::Scalar,
-        Function::PercentileCompat => StaticResult::Scalar,
-        Function::PercentrankCompat => StaticResult::Scalar,
-        Function::PoissonCompat => StaticResult::Scalar,
-        Function::QuartileCompat => StaticResult::Scalar,
-        Function::RankCompat => StaticResult::Scalar,
+        Function::NormDistCompat => one_value_arguments(kind, args),
+        Function::NormInvCompat => one_value_arguments(kind, args),
+        Function::NormSInvCompat => one_value_arguments(kind, args),
+        Function::PercentileCompat => one_value_arguments(kind, args),
+        Function::PercentrankCompat => one_value_arguments(kind, args),
+        Function::PoissonCompat => one_value_arguments(kind, args),
+        Function::QuartileCompat => one_value_arguments(kind, args),
+        Function::RankCompat => one_value_arguments(kind, args),
         Function::StDevPCompat => StaticResult::Scalar,
-        Function::TInvCompat => StaticResult::Scalar,
-        Function::TTestCompat => StaticResult::Scalar,
+        Function::TInvCompat => one_value_arguments(kind, args),
+        Function::TTestCompat => one_value_arguments(kind, args),
         Function::VarCompat => StaticResult::Scalar,
         Function::VarPCompat => StaticResult::Scalar,
-        Function::WeibullCompat => StaticResult::Scalar,
-        Function::ZTestCompat => StaticResult::Scalar,
+        Function::WeibullCompat => one_value_arguments(kind, args),
+        Function::ZTestCompat => one_value_arguments(kind, args),
         Function::Sumx2my2 => StaticResult::Scalar,
         Function::Sumx2py2 => StaticResult::Scalar,
         Function::Sumxmy2 => StaticResult::Scalar,
@@ -2264,8 +2929,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Intercept => StaticResult::Scalar,
         Function::Slope => StaticResult::Scalar,
         Function::Steyx => StaticResult::Scalar,
-        Function::Forecast => StaticResult::Scalar,
-        Function::ForecastLinear => StaticResult::Scalar,
+        Function::Forecast => one_value_arguments(kind, args),
+        Function::ForecastLinear => one_value_arguments(kind, args),
         Function::ForecastEts => StaticResult::Scalar,
         Function::ForecastEtsConfint => StaticResult::Scalar,
         Function::ForecastEtsSeasonality => StaticResult::Scalar,
@@ -2279,27 +2944,27 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Trend => StaticResult::Unknown,
         // Scalar-returning functions
         Function::ModeSingl => StaticResult::Scalar,
-        Function::PercentileExc => StaticResult::Scalar,
-        Function::PercentileInc => StaticResult::Scalar,
-        Function::PercentrankExc => StaticResult::Scalar,
-        Function::PercentrankInc => StaticResult::Scalar,
-        Function::Permut => StaticResult::Scalar,
-        Function::Permutationa => StaticResult::Scalar,
-        Function::Prob => StaticResult::Scalar,
-        Function::QuartileExc => StaticResult::Scalar,
-        Function::QuartileInc => StaticResult::Scalar,
-        Function::Trimmean => StaticResult::Scalar,
-        Function::Gauss => StaticResult::Scalar,
+        Function::PercentileExc => one_value_arguments(kind, args),
+        Function::PercentileInc => one_value_arguments(kind, args),
+        Function::PercentrankExc => one_value_arguments(kind, args),
+        Function::PercentrankInc => one_value_arguments(kind, args),
+        Function::Permut => one_value_arguments(kind, args),
+        Function::Permutationa => one_value_arguments(kind, args),
+        Function::Prob => one_value_arguments(kind, args),
+        Function::QuartileExc => one_value_arguments(kind, args),
+        Function::QuartileInc => one_value_arguments(kind, args),
+        Function::Trimmean => one_value_arguments(kind, args),
+        Function::Gauss => one_value_arguments(kind, args),
         Function::Harmean => StaticResult::Scalar,
         Function::Kurt => StaticResult::Scalar,
-        Function::Large => StaticResult::Scalar,
+        Function::Large => scalar_arguments(args.get(1..).unwrap_or_default()),
         Function::MaxA => StaticResult::Scalar,
         Function::Median => StaticResult::Scalar,
         Function::MinA => StaticResult::Scalar,
-        Function::RankAvg => StaticResult::Scalar,
-        Function::RankEq => StaticResult::Scalar,
+        Function::RankAvg => one_value_arguments(kind, args),
+        Function::RankEq => one_value_arguments(kind, args),
         Function::Skew => StaticResult::Scalar,
         Function::SkewP => StaticResult::Scalar,
-        Function::Small => StaticResult::Scalar,
+        Function::Small => scalar_arguments(args.get(1..).unwrap_or_default()),
     }
 }

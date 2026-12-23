@@ -920,6 +920,28 @@ fn subtotal_leaves_filtered_rows_out_and_rows_hidden_by_hand_only_from_101_on() 
     assert_eq!(book.cell(SHEET, pos("E1")).text, "10");
 }
 
+// The usual formula that counts, of the rows a filter leaves, those that hold a value.
+#[test]
+fn a_subtotal_per_row_counts_only_the_rows_left() {
+    let mut book = people();
+    for (cell, function) in [("D1", 103), ("E1", 102), ("F1", 3)] {
+        let formula = format!(
+            "=SUMPRODUCT(SUBTOTAL({function},OFFSET(B2,ROW(B2:B7)-ROW(B2),0))*(A2:A7=\"x\"))"
+        );
+        book.set_input(SHEET, pos(cell), &formula).unwrap();
+    }
+    let counts = |book: &Workbook| ["D1", "E1", "F1"].map(|cell| book.cell(SHEET, pos(cell)).text);
+    assert_eq!(counts(&book), ["2", "2", "2"]);
+    book.set_rows_hidden(SHEET, range("A2:A2"), true).unwrap();
+    assert_eq!(counts(&book), ["1", "1", "2"]);
+    book.set_rows_hidden(SHEET, range("A2:A2"), false).unwrap();
+    book.set_column_filter(SHEET, col('B'), shown(&["3", "4"], false))
+        .unwrap();
+    assert_eq!(counts(&book), ["1", "1", "1"]);
+    book.set_column_filter(SHEET, col('B'), None).unwrap();
+    assert_eq!(counts(&book), ["2", "2", "2"]);
+}
+
 #[derive(Clone, Debug)]
 enum FilterOp {
     Set(u32, String),
