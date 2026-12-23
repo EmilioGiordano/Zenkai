@@ -608,6 +608,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `copies_that_share_a_formula_match_each_copy_entered` and
   `copies_that_are_stored_apart_do_not_share_a_formula` in
   `src/test/user_model/test_fill_formula_random.rs`.
+- Redoing a group evaluated between its edits evaluates before a fill whose area a spill
+  still takes, as that evaluation had moved it away; the redo failed there with part of the
+  step done (`src/user_model/undo_redo.rs`). Depends on the `fill_formula` patch above.
+  Test: `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again` in
+  `src/test/user_model/test_fill_formula.rs`.
 - A filled area is recalculated as one: the pending edits keep it as an area, the dependency
   index holds its formula once with what it reads by offset (`FormulaRun`) instead of an
   entry per cell, its dependents are found an area at a time, and inserting or deleting rows
@@ -715,6 +720,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   stable spill costs what it did. Clearing an area leaves a position without a cell as it
   is instead of writing an empty cell there, so deleting a whole spill keeps none of it.
   Stands on its own. Tests: `src/test/user_model/test_spill_leftover_cells.rs`.
+- Overwriting or clearing a dynamic array clears only the cells it still spills into. One
+  written since the last evaluation, as inside a paused edit or on redo, was lost with them
+  (`Worksheet::clear_spill_of` in `src/worksheet.rs`, used in `src/model.rs`). Depends on the
+  patch above. Upstream has the fault. Tests:
+  `an_overwritten_array_leaves_what_was_entered_over_its_spill` and
+  `redo_of_a_group_leaves_what_was_entered_over_a_spill` in the same file.
 - Date serials below 61 carry Excel's 1900 labels: serial 1 is 1/1/1900, 60 the fictitious
   2/29/1900 and 0 is 1/0/1900, in number formats and TEXT, DAY, MONTH, YEAR and WEEKDAY,
   and DATE, DATEVALUE and typed dates give those serials back; a typed date before 1/1/1900
