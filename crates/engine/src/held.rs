@@ -178,7 +178,7 @@ impl Held {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_xlsx_reader::{PartNames, SharedStrings, StyleCounts, StylesShape};
+    use zenkai_xlsx_reader::{NamesPlace, PartNames, SharedStrings, StyleCounts, StylesShape};
 
     use super::*;
 
@@ -200,6 +200,7 @@ mod tests {
                 shape: StylesShape::Appendable,
             },
             part_names: PartNames::Unique,
+            names_place: NamesPlace::Found,
             sheet_links,
         }
     }

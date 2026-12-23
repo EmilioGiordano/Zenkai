@@ -6,12 +6,13 @@ use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
 use ironcalc::export::ValueMetadata;
-use zenkai_xlsx_reader::{PackageLayout, PartNames, SharedStrings};
+use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fingerprint::{
-    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, sheet_print,
+    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, name_formulas,
+    sheet_print,
 };
 use crate::held::Held;
 use crate::save::ModelData;
@@ -120,6 +121,9 @@ pub(crate) struct Contents {
     pub(crate) book: u64,
     // The filter ranges the workbook part names, by sheet position.
     pub(crate) filters: Vec<Option<FilterArea>>,
+    // The formulas of the defined names it holds, as `name_formulas` tells them.
+    pub(crate) names: Vec<u64>,
+    pub(crate) names_place: NamesPlace,
     pub(crate) sheets: Vec<SheetPrint>,
     // The sheet the file opens on. A save that copies the workbook part keeps it.
     pub(crate) selected: usize,
@@ -354,6 +358,8 @@ pub(crate) fn opened(
                 styles,
                 book,
                 filters: filter_areas(data.book),
+                names: name_formulas(data.book),
+                names_place: layout.names_place,
                 sheets,
                 selected: selected_sheet(data.book),
                 metadata: Metadata::Unknown,

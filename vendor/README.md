@@ -1098,6 +1098,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the opposite edit would not give it back, so the bitcode encoding of an undo step changed.
   Needs the patch above that moves cells as they are stored. Tests:
   `crates/engine/tests/line_merges.rs` and `crates/engine/tests/line_edits.rs`.
+- Defined names follow the rows and columns inserted, deleted and moved
+  (`Model::displace_names` in `src/line_edit/names.rs`), where IronCalc left them pointing at
+  the old cells. Only the lines of absolute references change in the text of a name
+  (`src/line_edit/name_text.rs`), so a list of areas and `$A$1:INDEX($A:$A,3)`, which do not
+  parse, follow too, and one over several sheets stays whole. A lost area becomes
+  `Sheet1!#REF!`, as Excel writes it, or `#REF!` in a name with functions, and a name that
+  holds one and calls no function gives `#REF!`. A relative reference is left as it is.
+  Renaming a sheet renames it in the names that do not parse. `LineLosses` keeps the formulas
+  the opposite edit would not give back, so the bitcode encoding of an undo step changed.
+  Needs the patch above that moves cells as they are stored. Tests: in the module,
+  `crates/engine/tests/line_names.rs` and `crates/engine/tests/line_edits.rs`.
+- `LineLosses` also keeps the conditional formats and the column entries that reach the last
+  row or column when an insert leaves them as they were, which the opposite edit would shrink.
+  Needs the patch above that moves cells as they are stored. Test:
+  `crates/engine/tests/line_edits.rs`.
+- `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
+  split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
+  workbook part can write the names that moved. Stands on its own. Test:
+  `crates/engine/tests/line_names.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
@@ -1507,6 +1526,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   not 229; a whole number is returned as it is (`src/functions/math_and_trigonometry/mathematical.rs`).
   Needs the ROUND patch above. Test: `int_gives_the_values_excel_computes` in
   `src/test/test_rounding_excel.rs`.
+- A sheet name goes without quotes only when the lexer can read it that way, so `'R&D'!A1` and
+  `'100%'!A1` keep theirs (`src/expressions/utils/mod.rs`). Stands on its own. Test:
+  `test_quote_name` in the same file.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:

@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
 - Merged cells move, grow and shrink with the rows and columns you insert or delete, as in Excel, and the saved file agrees. Before, the merge stayed in place while its value moved away. A merge left with one cell stops being merged, and undo gives every merge back.
   ([#642](https://github.com/EmilioGiordano/Zenkai/issues/642))
+- Defined names, print areas and print titles follow the rows and columns you insert or delete, as in Excel, so a formula such as `=SUM(Sales)` keeps reading the same data. Before, a name stayed on the old cells and gave a wrong value with no error. A name whose cells are all deleted gives `#REF!`, and undo gives it back.
+  ([#655](https://github.com/EmilioGiordano/Zenkai/issues/655))
+- Undoing the insertion of rows or columns no longer takes the end off a conditional format, or off the widths and formats of columns, that reaches the last row or column of the sheet.
+  ([#690](https://github.com/EmilioGiordano/Zenkai/pull/690))
 - After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
   ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))
 - Undoing the deletion of a sheet gives back its conditional formats, and saving afterwards keeps them in the file.
@@ -42,6 +46,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
+- Formulas and names that read a sheet called `R&D`, `100%` or `Item#1` keep the quotes around its name. Before, `='R&D'!A1` was written as `=R&D!A1`, another formula, in the formula bar and in the saved file.
+  ([#699](https://github.com/EmilioGiordano/Zenkai/issues/699))
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.
   ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
 - ROWS and COLUMNS accept the array another function returns, such as `=ROWS(UNIQUE(C2:C41))`, and single values, instead of giving `#VALUE!`.

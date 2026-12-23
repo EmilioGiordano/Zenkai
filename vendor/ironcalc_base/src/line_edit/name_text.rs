@@ -1,0 +1,214 @@
+//! The references in the text of a defined name, read without parsing it: a name can hold
+//! what the parser does not take, as a list of areas or `$A$1:INDEX($A:$A,3)`.
+
+use crate::expressions::utils::quote_name;
+
+/// A reference as the name writes it, by its place in the text.
+pub(super) struct Written {
+    /// The sheet it names, without quotes.
+    pub(super) sheet: Option<String>,
+    pub(super) start: usize,
+    /// Where the cells start, after the sheet. Nothing is there in `Sheet1!#REF!`.
+    pub(super) cells: usize,
+    pub(super) end: usize,
+}
+
+#[derive(Default)]
+pub(super) struct NameText {
+    /// The references to this workbook, in order.
+    pub(super) references: Vec<Written>,
+    /// Whether the name calls a function.
+    pub(super) calls: bool,
+    /// Whether it holds a `#REF!`.
+    pub(super) lost: bool,
+}
+
+// What the text holds right before the place being read.
+#[derive(PartialEq)]
+enum Before {
+    Word,
+    WordAndColon,
+    Bracket,
+    Other,
+}
+
+const LOST: &str = "#REF!";
+
+fn is_in_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?' | '$')
+}
+
+fn word(text: &str) -> &str {
+    let end = text.find(|c: char| !is_in_word(c)).unwrap_or(text.len());
+    &text[..end]
+}
+
+// The length of what the quote at the start of `text` opens. A doubled quote closes nothing.
+fn quoted(text: &str, quote: char) -> Option<usize> {
+    let mut at = 1;
+    loop {
+        at += text.get(at..)?.find(quote)? + 1;
+        if !text[at..].starts_with(quote) {
+            return Some(at);
+        }
+        at += 1;
+    }
+}
+
+// The length of what the bracket at the start of `text` opens. A `'` escapes what follows it.
+fn bracketed(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            '\'' => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+// Whether a word reads as `$A$1`, or as the `$A` or `$1` a range of whole lines ends with.
+fn is_end(word: &str) -> bool {
+    let word = word.strip_prefix('$').unwrap_or(word);
+    let letters = word.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let row = match &word[letters..] {
+        row if letters == 0 => row,
+        row => row.strip_prefix('$').unwrap_or(row),
+    };
+    letters <= 3 && letters + row.len() > 0 && row.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+// The length of the cell or the range at the start of `text`, 0 if there is none.
+fn cells(text: &str) -> usize {
+    let first = word(text);
+    if !is_end(first) {
+        return 0;
+    }
+    let Some(rest) = text[first.len()..].strip_prefix(':') else {
+        return first.len();
+    };
+    let last = word(rest);
+    // `$A$1:INDEX(...)` and `$A$1:Sheet1!$B$2` join two references instead.
+    if is_end(last) && !rest[last.len()..].starts_with(['(', '!']) {
+        first.len() + 1 + last.len()
+    } else {
+        first.len()
+    }
+}
+
+impl NameText {
+    /// `None` for a text that cannot be read for sure: one that leaves something open, or
+    /// that names several sheets as `Sheet1:Sheet3!$A$1` does.
+    pub(super) fn read(text: &str) -> Option<NameText> {
+        let mut read = NameText::default();
+        let mut before = Before::Other;
+        let mut at = 0;
+        while let Some(c) = text[at..].chars().next() {
+            let rest = &text[at..];
+            if c != '\'' && !is_in_word(c) {
+                (at, before) = match c {
+                    '"' => (at + quoted(rest, c)?, Before::Other),
+                    '[' => (at + bracketed(rest)?, Before::Bracket),
+                    ':' if before == Before::Word => (at + 1, Before::WordAndColon),
+                    '#' if rest.starts_with(LOST) => {
+                        read.lost = true;
+                        // `#REF!$A$1` names cells of a deleted sheet, so none that move.
+                        let after = at + LOST.len();
+                        (after + cells(&text[after..]), Before::Other)
+                    }
+                    '(' => {
+                        read.calls |= text[..at].ends_with(is_in_word);
+                        (at + 1, Before::Other)
+                    }
+                    _ => (at + c.len_utf8(), Before::Other),
+                };
+                continue;
+            }
+            let is_quoted = c == '\'';
+            let name = match is_quoted {
+                true => &rest[..quoted(rest, c)?],
+                false => word(rest),
+            };
+            if rest[name.len()..].starts_with('!') {
+                let sheet = match is_quoted {
+                    true => name[1..name.len() - 1].replace("''", "'"),
+                    false => name.to_string(),
+                };
+                let external = before == Before::Bracket || sheet.contains('[');
+                if !external && (before == Before::WordAndColon || sheet.contains(':')) {
+                    return None;
+                }
+                let start = at;
+                let first = at + name.len() + 1;
+                at = first + cells(&text[first..]);
+                before = Before::Other;
+                if !external {
+                    read.references.push(Written {
+                        sheet: Some(sheet),
+                        start,
+                        cells: first,
+                        end: at,
+                    });
+                }
+                continue;
+            }
+            if is_quoted {
+                return None;
+            }
+            let length = cells(rest);
+            if length > 0 {
+                read.references.push(Written {
+                    sheet: None,
+                    start: at,
+                    cells: at,
+                    end: at + length,
+                });
+            }
+            // A sheet can be called as a cell is, as in `Q1:Q4!$A$1`, but holds no `$` there.
+            before = match name.contains('$') {
+                true => Before::Other,
+                false => Before::Word,
+            };
+            at += length.max(name.len());
+        }
+        Some(read)
+    }
+}
+
+/// Whether a name that does not parse reads a cell that is gone. Inside a function that may
+/// not be what it gives.
+pub(crate) fn reads_lost_cells(formula: &str) -> bool {
+    NameText::read(formula).is_some_and(|name| name.lost && !name.calls)
+}
+
+/// The formula of a name that does not parse once a sheet is called `new`, `None` when it
+/// stays as it is.
+pub(crate) fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
+    let mut renamed = String::new();
+    let mut copied = 0;
+    for reference in NameText::read(formula)?.references {
+        let named = |sheet: &String| sheet.to_uppercase() == old.to_uppercase();
+        if !reference.sheet.as_ref().is_some_and(named) {
+            continue;
+        }
+        renamed.push_str(&formula[copied..reference.start]);
+        renamed.push_str(&quote_name(new));
+        renamed.push('!');
+        copied = reference.cells;
+    }
+    if copied == 0 {
+        return None;
+    }
+    renamed.push_str(&formula[copied..]);
+    Some(renamed)
+}
