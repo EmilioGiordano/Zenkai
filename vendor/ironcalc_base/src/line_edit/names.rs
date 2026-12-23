@@ -14,10 +14,10 @@ use crate::types::DefinedName;
 /// The formula a defined name held, with the place of the name in the workbook's list.
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct LostName {
-    place: u32,
-    name: String,
-    sheet_id: Option<u32>,
-    formula: String,
+    pub(crate) place: u32,
+    pub(crate) name: String,
+    pub(crate) sheet_id: Option<u32>,
+    pub(crate) formula: String,
 }
 
 impl LostName {

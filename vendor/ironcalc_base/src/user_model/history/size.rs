@@ -12,7 +12,7 @@ use crate::{
     cell_store::CellStore,
     cf_types::{CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, Icon, IconThreshold},
     expressions::parser::structured_reference::TableMoves,
-    line_edit::{LineLosses, LostFormula},
+    line_edit::{LineLosses, LostFormula, LostName},
     types::{
         Alignment, ArrayFormulaCell, AutoFilter, Border, BorderItem, CachedValue, Cell, Col, Color,
         Comment, DefinedName, ErrorValue, Fill, FilterColumn, FilterCriteria, Font, FormulaValue,
@@ -602,10 +602,29 @@ impl HeapBytes for LineLosses {
         let LineLosses {
             formulas,
             rules,
+            merges,
+            names,
             columns,
             rows,
         } = self;
-        formulas.heap_bytes() + rules.heap_bytes() + columns.heap_bytes() + rows.heap_bytes()
+        formulas.heap_bytes()
+            + rules.heap_bytes()
+            + merges.heap_bytes()
+            + names.heap_bytes()
+            + columns.heap_bytes()
+            + rows.heap_bytes()
+    }
+}
+
+impl HeapBytes for LostName {
+    fn heap_bytes(&self) -> usize {
+        let LostName {
+            place: _,
+            name,
+            sheet_id: _,
+            formula,
+        } = self;
+        name.heap_bytes() + formula.heap_bytes()
     }
 }
 
