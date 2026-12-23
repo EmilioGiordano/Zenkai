@@ -1534,6 +1534,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the clearing of the pasted area is a step of its own, so redo works over a whole array too. A paste
   that fails later is undone (`src/user_model/clipboard.rs`, `src/model.rs`). Needs the cached arrays
   and the cut patches above. Tests: `src/test/user_model/test_cut_array_formulas.rs`.
+- Undoing a paste keeps no value of a spill cell it landed on, since the anchor may have been written
+  by the same step: only a style of the cell's own is kept, or no cell. A spill cell cleared without
+  its anchor is a `Diff::SetCell`, so undo removes it and evaluates what reads it. Arrays that move as
+  they are keep every cell (`src/user_model/clipboard.rs`, `cell_under_paste` and `clear_pasted_area`;
+  `src/worksheet.rs`, `cell_without_spill`). Needs the patch above that moves arrays whole and the one
+  that removes the cells a spill leaves. Tests: `a_paste_into_*`, `a_text_paste_into_*` and
+  `a_blank_pasted_over_*` in `src/test/user_model/test_spill_leftover_cells.rs`.
 - `Model::update_defined_name` checks a name only when it changes, so one a file brought, such as
   `Área`, can follow its cells (`src/model.rs`). Stands on its own. Test:
   `a_cut_is_followed_by_a_name_this_engine_would_not_accept` in the same file.
