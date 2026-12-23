@@ -734,6 +734,46 @@ fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_p
     );
 }
 
+#[test]
+fn a_paste_of_several_blocks_that_one_refuses_writes_none() {
+    let mut book = book_with(&[
+        ("A1", "Key"),
+        ("A2", "x"),
+        ("A3", "x"),
+        ("A4", "y"),
+        ("B1", "Number"),
+        ("B3", "20"),
+        ("B4", "30"),
+        ("E1", "7"),
+        ("E3", "9"),
+    ]);
+    book.toggle_auto_filter(SHEET, range("A1:B4")).unwrap();
+    let only_x = zenkai_types::ShownValues {
+        values: vec!["x".to_string()],
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, ColIdx::clamped(0), Some(only_x))
+        .unwrap();
+    let (before, depth) = (snapshot(&book), book.undo_depth());
+    // E1 lands on B3 and E3 on B4, which the filter hides.
+    let clip = copy(&mut book, "E1:E3", &[1], false);
+    let special = clip.paste_special(
+        &mut book,
+        SHEET,
+        range("B3"),
+        choice(Content::All, Orientation::AsCopied),
+    );
+    let plain = clip.paste(&mut book, SHEET, cell("B3"));
+    for pasted in [special, plain] {
+        assert!(
+            matches!(&pasted, Err(EngineError::FilteredPaste)),
+            "{pasted:?}"
+        );
+    }
+    assert_eq!(snapshot(&book), before);
+    assert_eq!(book.undo_depth(), depth);
+}
+
 // The cell is copied from D2 (D5 in one test), inside the filtered D2:D9 it is pasted over;
 // rows 4, 6 and 8 are hidden.
 const RUNS_OVER_THE_SOURCE: [&str; 4] = ["D2:D3", "D5", "D7", "D9"];

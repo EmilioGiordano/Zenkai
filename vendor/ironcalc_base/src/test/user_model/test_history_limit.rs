@@ -302,6 +302,26 @@ fn a_step_counts_the_merges_and_names_a_line_edit_lost() {
 }
 
 #[test]
+fn a_step_counts_the_formulas_that_followed_a_cut() {
+    let mut model = typed(&["7"]);
+    let cut = |model: &mut UserModel| {
+        model.set_selected_cell(1, 1).unwrap();
+        let copied = model.copy_to_clipboard().unwrap();
+        model.set_selected_cell(1, 4).unwrap();
+        model
+            .paste_from_clipboard(0, (1, 1, 1, 1), &copied.data, true)
+            .unwrap();
+    };
+    let alone = step_bytes(&mut model, cut);
+    model.undo().unwrap();
+    let readers = (1..=1000).map(|row| (row, 2, "=$A$1+1".to_string()));
+    model.set_user_inputs(0, readers).unwrap();
+    let read = step_bytes(&mut model, cut);
+    // The place of each formula and its two numbers.
+    assert!(read >= alone + 1000 * 16, "{alone} and {read}");
+}
+
+#[test]
 fn a_step_counts_the_references_a_deleted_or_renamed_sheet_had() {
     let edits: [fn(&mut UserModel) -> Result<(), String>; 2] = [
         |model| model.delete_sheet(1),

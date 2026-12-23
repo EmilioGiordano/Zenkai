@@ -1583,6 +1583,48 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
   `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
   `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
+- A formula a cut moves is printed by `stringify`, not by a second printer that wrote `{1,2}` as
+  `{{1;2}}`, `2*50%` as `2*(50%)`, commas between arguments in every locale, booleans in English and
+  optional LAMBDA parameters without their brackets. `moved_node` changes the references in the
+  parsed formula and says whether it changed any
+  (`src/expressions/parser/move_formula.rs`, `stringify.rs`). Needs the structured references and
+  the row and column edits above, for `change_leaves` and `any_node`. Tests:
+  `src/expressions/parser/tests/test_moved_formula_text.rs`.
+- A cut points the formulas that read the cells it moves at their new place without typing them
+  again: `Model::move_formulas_reading_cut` changes only the shared formula of their cells, which
+  keep their value, style and kind, and `Diff::SetFormulas` undoes it. The other formulas and
+  conditional format rules are left alone, and so are the cells just pasted, whose references had
+  moved already (`src/cut_paste.rs`, `src/user_model/clipboard.rs`, `history.rs`, `undo_redo.rs`,
+  `recalculation.rs`). Needs the patch above. Tests: `src/test/user_model/test_cut_formulas.rs`.
+- A cut to another sheet is followed by the formulas and names that read its cells, and the formulas
+  it moves keep reading the other cells of the sheet they left (`src/cut_paste.rs`,
+  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Conditional formats still
+  stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
+  `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
+  `src/test/user_model/test_cut_formulas.rs`.
+- A cut moves an array formula whole, with its kind and size, also onto itself, with the cells it
+  reads and to another sheet. `UserModel::check_arrays_stay_whole` refuses a cut of part of one, and
+  a paste over part of one, before anything is written. The arrays a cut moves are cleared first and
+  the clearing of the pasted area is a step of its own, so redo works over a whole array too. A paste
+  that fails later is undone (`src/user_model/clipboard.rs`, `src/model.rs`). Needs the cached arrays
+  and the cut patches above. Tests: `src/test/user_model/test_cut_array_formulas.rs`.
+- `Model::update_defined_name` checks a name only when it changes, so one a file brought, such as
+  `Área`, can follow its cells (`src/model.rs`). Stands on its own. Test:
+  `a_cut_is_followed_by_a_name_this_engine_would_not_accept` in the same file.
+- What a cut makes of each reference is decided in one place, `after_cut`, as Excel 2021 does: one
+  whose cells all move follows them, one whose cells are all overwritten becomes `#REF!`, a range the
+  target covers past one edge loses those cells, and a range with a whole edge cut goes around
+  what is left and where the edge landed, or keeps what is left when it went to another sheet
+  (`src/expressions/parser/cut_range.rs`, `move_formula.rs`, `src/cut_paste.rs`). Names of one cell or
+  range use it too. Structured references and conditional format formulas change only when all they
+  read moves. Needs the cut patches above. Tests: `src/test/user_model/test_cut_over_cells.rs` and
+  those in `cut_range.rs`, and Excel's answers to 59 cuts in
+  `src/expressions/parser/tests/test_cut_range.rs`.
+- An error in a formula, such as `#REF!`, is written in the language of the model, as the lexer reads
+  it. In English the text did not parse again in a Spanish model, so a formula that held one broke
+  when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
+  `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
+  `src/test/user_model/test_cut_over_cells.rs`.
 
 Zenkai-only, not for upstream:
 

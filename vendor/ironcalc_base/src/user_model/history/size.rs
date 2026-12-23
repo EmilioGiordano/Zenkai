@@ -11,6 +11,7 @@ use crate::{
     auto_filter::{FilterFrames, FlippedRows},
     cell_store::CellStore,
     cf_types::{CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, Icon, IconThreshold},
+    cut_paste::FormulaChange,
     expressions::parser::structured_reference::TableMoves,
     line_edit::{LineLosses, LostFormula, LostName},
     sheet_references::{FormulaRun, LostRuleFormula, SheetLosses},
@@ -58,6 +59,7 @@ holds_nothing!(
     Alignment,
     CellStyleChange,
     Col,
+    FormulaChange,
     FormulaRun,
     Icon,
     LostFormula,
@@ -991,6 +993,7 @@ impl HeapBytes for Diff {
                 table_moves,
             } => formulas.heap_bytes() + table_moves.heap_bytes(),
             Diff::RestoreLineLosses { sheet: _, losses } => losses.heap_bytes(),
+            Diff::SetFormulas { sheet: _, changes } => changes.heap_bytes(),
             Diff::SetColumnWidth {
                 sheet: _,
                 column: _,

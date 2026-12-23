@@ -290,26 +290,31 @@ fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
 #[test]
 fn a_cut_away_from_the_table_leaves_structured_references_alone() {
     let mut model = sales_model();
-    let updates = model
-        .get_external_formula_updates_for_cut(&area(20, 20, 2, 2), 30, 30)
+    let moved = model
+        .move_formulas_reading_cut(&area(20, 20, 2, 2), &area(30, 30, 2, 2))
         .unwrap();
-    assert_eq!(updates, vec![]);
+    assert!(moved.is_empty());
 }
 
 #[test]
 fn a_cut_of_table_cells_writes_the_moved_range() {
     let mut model = sales_model();
-    let updates = model
-        .get_external_formula_updates_for_cut(&area(1, 1, 2, 5), 1, 21)
+    model
+        .move_formulas_reading_cut(&area(1, 1, 2, 5), &area(1, 21, 2, 5))
         .unwrap();
-    let written = |row, column| {
-        updates
-            .iter()
-            .find(|(sheet, r, c, _)| (*sheet, *r, *c) == (0, row, column))
-            .map(|(_, _, _, formula)| formula.as_str())
-    };
-    assert_eq!(written(1, 4), Some("=SUM($V$2:$V$4)"));
-    assert_eq!(written(1, 5), Some("=SUM($V$2:$V$4)"));
+    assert_eq!(model._get_formula("D1"), "=SUM($V$2:$V$4)");
+    assert_eq!(model._get_formula("E1"), "=SUM($V$2:$V$4)");
+}
+
+// The table keeps its cells, so its name still reads what a cut wrote on them.
+#[test]
+fn a_cut_onto_the_table_leaves_structured_references_alone() {
+    let mut model = sales_model();
+    model
+        .move_formulas_reading_cut(&area(30, 2, 1, 3), &area(2, 2, 1, 3))
+        .unwrap();
+    assert_eq!(model._get_formula("D1"), "=SUM(Sales[Qty])");
+    assert_eq!(model._get_formula("E1"), "=SUM(#REF!)");
 }
 
 #[test]

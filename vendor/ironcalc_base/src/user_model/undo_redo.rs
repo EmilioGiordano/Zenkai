@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use crate::{
     cf_types::ConditionalFormatting,
     constants::COLUMN_WIDTH_FACTOR,
+    cut_paste::FormulaChange,
     expressions::types::Area,
     model::KnownFormulas,
     types::{Cell, Style},
@@ -36,6 +37,7 @@ fn keeps_shared_formulas(diff: &Diff) -> bool {
         Diff::SetCellValue { .. }
             | Diff::SetCellValues { .. }
             | Diff::SetArrayValue { .. }
+            | Diff::SetFormulas { .. }
             | Diff::RangeClearContents { .. }
             | Diff::SetCellStyle { .. }
             | Diff::FillStyle { .. }
@@ -703,6 +705,11 @@ impl<'a> UserModel<'a> {
                     needs_evaluation = true;
                     self.restore_formulas(formulas)?;
                 }
+                Diff::SetFormulas { sheet, changes } => {
+                    needs_evaluation = true;
+                    self.model
+                        .set_formulas(*sheet, changes.iter().map(FormulaChange::undone))?;
+                }
                 Diff::RestoreLineLosses { sheet, losses } => {
                     needs_evaluation = true;
                     self.model.restore_line_losses(*sheet, losses)?;
@@ -1345,6 +1352,11 @@ impl<'a> UserModel<'a> {
                 }
                 Diff::RestoreFormulas { table_moves, .. } => {
                     self.model.table_moves = table_moves.clone();
+                }
+                Diff::SetFormulas { sheet, changes } => {
+                    needs_evaluation = true;
+                    self.model
+                        .set_formulas(*sheet, changes.iter().map(FormulaChange::redone))?;
                 }
                 Diff::RestoreLineLosses { .. } => {}
                 Diff::SetLocale {

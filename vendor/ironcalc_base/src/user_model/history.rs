@@ -11,6 +11,7 @@ use size::HeapBytes;
 use crate::{
     auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
+    cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
     line_edit::LineLosses,
     sheet_references::SheetLosses,
@@ -545,6 +546,12 @@ pub(crate) enum Diff {
         sheet: u32,
         losses: Box<LineLosses>,
     },
+    // The formulas whose references followed the cells a cut moved, each in a cell that keeps
+    // everything else it holds.
+    SetFormulas {
+        sheet: u32,
+        changes: Vec<FormulaChange>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -657,6 +664,13 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 for (row, column) in entered.positions() {
                     cells.areas.push(cell_area(*sheet, row, column, 1, 1));
                     cells.content.push(cell_area(*sheet, row, column, 1, 1));
+                }
+            }
+            Diff::SetFormulas { sheet, changes } => {
+                for change in changes {
+                    let area = || cell_area(*sheet, change.row, change.column, 1, 1);
+                    cells.areas.push(area());
+                    cells.content.push(area());
                 }
             }
             Diff::CellClearFormatting {
