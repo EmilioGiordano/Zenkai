@@ -6,15 +6,16 @@ use crate::criteria_totals::TotalKey;
 use crate::exact_sum::ExactSum;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::util::{build_criteria, Criterion};
+use crate::implicit_intersection::implicit_intersection;
 use crate::{
     calc_result::{CalcResult, Range},
-    expressions::parser::{ArrayNode, Node},
+    expressions::parser::Node,
     expressions::token::Error,
     model::Model,
 };
 
-// Totals are kept only for ranges of one shape: the full read takes the others in the
-// shape of the first, which Excel does not do.
+// Totals are kept only for ranges of one shape, which those of SUMIF have once the range to add
+// takes that of the criteria range.
 fn same_shape<'r>(mut ranges: impl Iterator<Item = &'r Range>) -> bool {
     let shape = |range: &Range| {
         (
@@ -28,20 +29,37 @@ fn same_shape<'r>(mut ranges: impl Iterator<Item = &'r Range>) -> bool {
     }
 }
 
-/// Converts a single array element into the equivalent scalar `CalcResult`,
-/// used to feed `build_criteria` from an inline-array criteria argument.
-fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
-    match node {
-        ArrayNode::Number(n) => CalcResult::Number(*n),
-        ArrayNode::Boolean(b) => CalcResult::Boolean(*b),
-        ArrayNode::String(s) => CalcResult::String(s.clone()),
-        ArrayNode::Error(e) => CalcResult::Error {
-            error: e.clone(),
-            origin: cell,
-            message: "".to_string(),
-        },
-        ArrayNode::Empty => CalcResult::EmptyCell,
-    }
+// SUMIF and AVERAGEIF read as many cells as they need; the functions with several criteria
+// refuse ranges of different sizes.
+#[derive(Clone, Copy, PartialEq)]
+enum Sizes {
+    Any,
+    MustMatch,
+}
+
+fn ranges_do_not_fit(cell: CellReferenceIndex) -> CalcResult {
+    CalcResult::new_error(
+        Error::VALUE,
+        cell,
+        "Ranges are of different sizes".to_string(),
+    )
+}
+
+// What COUNTIFS reads, the same for every one of its criteria.
+struct CountAreas {
+    values: Vec<AreaValues>,
+    same_shape: bool,
+    height: i32,
+    width: i32,
+    // The empty cells of an open range past the used area, counted without reading them.
+    cells_past_used_area: f64,
+}
+
+// What SUMIFS and the functions like it read, the same for every one of their criteria.
+struct IfsAreas {
+    sums: AreaValues,
+    values: Vec<AreaValues>,
+    same_shape: bool,
 }
 
 impl<'a> Model<'a> {
@@ -59,10 +77,10 @@ impl<'a> Model<'a> {
     pub(crate) fn fn_averageif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
             let arguments = vec![args[0].clone(), args[0].clone(), args[1].clone()];
-            self.fn_averageifs(&arguments, cell)
+            self.ifs_with_sizes(&arguments, cell, Sizes::Any, Self::average_matching)
         } else if args.len() == 3 {
             let arguments = vec![args[2].clone(), args[0].clone(), args[1].clone()];
-            self.fn_averageifs(&arguments, cell)
+            self.ifs_with_sizes(&arguments, cell, Sizes::Any, Self::average_matching)
         } else {
             CalcResult::new_args_number_error(cell)
         }
@@ -76,43 +94,33 @@ impl<'a> Model<'a> {
         }
 
         let case_count = args_count / 2;
-        // NB: this is a beautiful example of the borrow checker
-        // The order of these two definitions cannot be swapped.
         let mut criteria = Vec::new();
-        let mut fn_criteria = Vec::new();
-        let ranges = &mut Vec::new();
+        let mut ranges = Vec::new();
         for case_index in 0..case_count {
             let criterion = self.evaluate_node_in_context(&args[case_index * 2 + 1], cell);
             criteria.push(criterion);
-            // NB: We cannot do:
-            // fn_criteria.push(build_criteria(&criterion));
-            // because criterion doesn't live long enough
-            let result = self.evaluate_node_in_context(&args[case_index * 2], cell);
-            if result.is_error() {
-                return result;
-            }
-            if let CalcResult::Range { left, right } = result {
-                if left.sheet != right.sheet {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Ranges are in different sheets".to_string(),
-                    );
-                }
-                // TODO test ranges are of the same size as sum_range
-                ranges.push(Range { left, right });
-            } else {
-                return CalcResult::new_error(Error::VALUE, cell, "Expected a range".to_string());
+            match self.criteria_area(&args[case_index * 2], cell) {
+                Ok(range) => ranges.push(range),
+                Err(error) => return error,
             }
         }
-        for criterion in criteria.iter() {
-            fn_criteria.push(build_criteria(
-                criterion,
-                self.locale,
-                self.workbook.settings.date_system,
-            ));
-        }
+        let areas = match self.count_areas(&ranges, cell) {
+            Ok(areas) => areas,
+            Err(error) => return error,
+        };
+        self.per_criteria(criteria, cell, |model, criteria, keep| {
+            if !areas.same_shape {
+                return ranges_do_not_fit(cell);
+            }
+            CalcResult::Number(model.count_matching(&areas, criteria, keep, cell))
+        })
+    }
 
+    fn count_areas(
+        &mut self,
+        ranges: &[Range],
+        cell: CellReferenceIndex,
+    ) -> Result<CountAreas, CalcResult> {
         let first_range = &ranges[0];
         let left_row = first_range.left.row;
         let left_column = first_range.left.column;
@@ -122,11 +130,11 @@ impl<'a> Model<'a> {
         let worksheet = match self.workbook.worksheet(first_range.left.sheet) {
             Ok(s) => s,
             Err(_) => {
-                return CalcResult::new_error(
+                return Err(CalcResult::new_error(
                     Error::ERROR,
                     cell,
                     format!("Invalid worksheet index: '{}'", first_range.left.sheet),
-                )
+                ))
             }
         };
         let open_row = left_row == 1 && right_row == LAST_ROW;
@@ -148,10 +156,15 @@ impl<'a> Model<'a> {
         };
         let height = (last_row - left_row + 1).max(0);
         let width = (last_column - left_column + 1).max(0);
-        let empty_matches = fn_criteria
-            .iter()
-            .all(|fn_criterion| fn_criterion(&CalcResult::EmptyCell));
-
+        let mut cells_past_used_area = 0.0;
+        if open_column && right_column > max_column {
+            cells_past_used_area += f64::from(LAST_COLUMN - max_column) * f64::from(height);
+        }
+        if open_row && right_row > max_row {
+            // In f64: a whole sheet holds more cells than an i32 counts.
+            cells_past_used_area +=
+                f64::from(LAST_ROW - max_row) * f64::from(right_column - left_column + 1);
+        }
         let values: Vec<AreaValues> = ranges
             .iter()
             .map(|range| {
@@ -164,14 +177,42 @@ impl<'a> Model<'a> {
                 )
             })
             .collect();
-        let key = if same_shape(ranges.iter()) {
-            TotalKey::new(&values, &criteria, None)
+        Ok(CountAreas {
+            values,
+            same_shape: same_shape(ranges.iter()),
+            height,
+            width,
+            cells_past_used_area,
+        })
+    }
+
+    fn count_matching(
+        &mut self,
+        areas: &CountAreas,
+        criteria: &[CalcResult],
+        keep: bool,
+        cell: CellReferenceIndex,
+    ) -> f64 {
+        let CountAreas {
+            values,
+            height,
+            width,
+            ..
+        } = areas;
+        let fn_criteria: Vec<Criterion<'_>> = criteria
+            .iter()
+            .map(|criterion| {
+                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
+            })
+            .collect();
+        let key = if keep && areas.same_shape {
+            TotalKey::new(values, criteria, None)
         } else {
             None
         };
         let kept = key
             .as_ref()
-            .and_then(|key| self.kept_total(key, &values, None, cell));
+            .and_then(|key| self.kept_total(key, values, None, cell));
         let mut total = match kept {
             Some(count) => count,
             None => {
@@ -180,17 +221,16 @@ impl<'a> Model<'a> {
                 match self.criterion_cells(&values[0], &criteria[0]) {
                     Some((index, key)) => {
                         for &(row_offset, column_offset) in index.cells(&key) {
-                            if self.criteria_hold(&values, &fn_criteria, row_offset, column_offset)
-                            {
+                            if self.criteria_hold(values, &fn_criteria, row_offset, column_offset) {
                                 count += 1.0;
                             }
                         }
                     }
                     None => {
-                        for row_offset in 0..height {
-                            for column_offset in 0..width {
+                        for row_offset in 0..*height {
+                            for column_offset in 0..*width {
                                 if self.criteria_hold(
-                                    &values,
+                                    values,
                                     &fn_criteria,
                                     row_offset,
                                     column_offset,
@@ -209,14 +249,58 @@ impl<'a> Model<'a> {
                 count
             }
         };
-        if open_column && right_column > max_column && empty_matches {
-            total += f64::from(LAST_COLUMN - max_column) * f64::from(height);
+        let empty_matches = fn_criteria
+            .iter()
+            .all(|fn_criterion| fn_criterion(&CalcResult::EmptyCell));
+        if empty_matches {
+            total += areas.cells_past_used_area;
         }
-        if open_row && right_row > max_row && empty_matches {
-            // In f64: a whole sheet holds more cells than an i32 counts.
-            total += f64::from(LAST_ROW - max_row) * f64::from(right_column - left_column + 1);
+        total
+    }
+
+    // The range an argument gives, one cell as a range of one cell. A value is refused.
+    fn criteria_area(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<Range, CalcResult> {
+        let node = node.without_parentheses();
+        let (node, takes_one_cell) = match node {
+            Node::ImplicitIntersection { child, .. } => (child.as_ref(), true),
+            node => (node, false),
+        };
+        let range = match self.evaluate_argument(node, cell) {
+            CalcResult::Range { left, right } if left.sheet == right.sheet => Range { left, right },
+            CalcResult::Range { .. } => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Ranges are in different sheets".to_string(),
+                ))
+            }
+            error @ CalcResult::Error { .. } => return Err(error),
+            _ => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Expected a range".to_string(),
+                ))
+            }
+        };
+        if !takes_one_cell {
+            return Ok(range);
         }
-        CalcResult::Number(total)
+        match implicit_intersection(&cell, &range) {
+            Some(only) => Ok(Range {
+                left: only,
+                right: only,
+            }),
+            None => Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "No cell of the range is in line with the formula".to_string(),
+            )),
+        }
     }
 
     // The sum range, the criteria ranges and the criteria of SUMIFS and the functions
@@ -230,27 +314,7 @@ impl<'a> Model<'a> {
         if args_count < 3 || args_count.is_multiple_of(2) {
             return Err(CalcResult::new_args_number_error(cell));
         }
-        let arg_0 = self.evaluate_node_in_context(&args[0], cell);
-        if arg_0.is_error() {
-            return Err(arg_0);
-        }
-        let sum_range = if let CalcResult::Range { left, right } = arg_0 {
-            if left.sheet != right.sheet {
-                return Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    "Ranges are in different sheets".to_string(),
-                ));
-            }
-            Range { left, right }
-        } else {
-            return Err(CalcResult::new_error(
-                Error::VALUE,
-                cell,
-                "Expected a range".to_string(),
-            ));
-        };
-
+        let sum_range = self.criteria_area(&args[0], cell)?;
         let case_count = (args_count - 1) / 2;
         let mut criteria = Vec::new();
         let mut ranges = Vec::new();
@@ -258,82 +322,74 @@ impl<'a> Model<'a> {
             let criterion = self.evaluate_node_in_context(&args[case_index * 2], cell);
             // NB: criterion might be an error. That's ok
             criteria.push(criterion);
-            let result = self.evaluate_node_in_context(&args[case_index * 2 - 1], cell);
-            if result.is_error() {
-                return Err(result);
-            }
-            if let CalcResult::Range { left, right } = result {
-                if left.sheet != right.sheet {
-                    return Err(CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Ranges are in different sheets".to_string(),
-                    ));
-                }
-                // TODO test ranges are of the same size as sum_range
-                ranges.push(Range { left, right });
-            } else {
-                return Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    "Expected a range".to_string(),
-                ));
-            }
+            ranges.push(self.criteria_area(&args[case_index * 2 - 1], cell)?);
         }
         Ok((sum_range, ranges, criteria))
     }
 
-    pub(crate) fn apply_ifs<F>(
+    // One result of `total` per criterion, over areas that are found once.
+    fn ifs_per_criteria(
         &mut self,
         args: &[Node],
         cell: CellReferenceIndex,
-        apply: F,
-    ) -> Result<(), CalcResult>
-    where
-        F: FnMut(f64),
-    {
-        let (sum_range, ranges, criteria) = self.ifs_arguments(args, cell)?;
-        let fn_criteria: Vec<Criterion<'_>> = criteria
-            .iter()
-            .map(|criterion| {
-                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
-            })
-            .collect();
-        self.run_ifs(&sum_range, &ranges, &criteria, &fn_criteria, cell, apply)
+        total: fn(&mut Self, &IfsAreas, &[CalcResult], bool, CellReferenceIndex) -> CalcResult,
+    ) -> CalcResult {
+        self.ifs_with_sizes(args, cell, Sizes::MustMatch, total)
     }
 
-    /// SUMIFS, from the kept total when there is one.
-    pub(crate) fn sum_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+    fn ifs_with_sizes(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        sizes: Sizes,
+        total: fn(&mut Self, &IfsAreas, &[CalcResult], bool, CellReferenceIndex) -> CalcResult,
+    ) -> CalcResult {
         let (sum_range, ranges, criteria) = match self.ifs_arguments(args, cell) {
             Ok(arguments) => arguments,
             Err(error) => return error,
         };
-        let fn_criteria: Vec<Criterion<'_>> = criteria
-            .iter()
-            .map(|criterion| {
-                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
-            })
-            .collect();
-        let (sums, values) = match self.ifs_areas(&sum_range, &ranges, cell) {
+        let areas = match self.ifs_areas(&sum_range, &ranges, sizes, cell) {
             Ok(areas) => areas,
             Err(error) => return error,
         };
-        let key = if same_shape(std::iter::once(&sum_range).chain(&ranges)) {
-            TotalKey::new(&values, &criteria, Some(&sums))
+        self.per_criteria(criteria, cell, |model, criteria, keep| {
+            if sizes == Sizes::MustMatch && !areas.same_shape {
+                return ranges_do_not_fit(cell);
+            }
+            total(model, &areas, criteria, keep, cell)
+        })
+    }
+
+    pub(crate) fn sum_if(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_with_sizes(args, cell, Sizes::Any, Self::sum_matching)
+    }
+
+    pub(crate) fn sum_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::sum_matching)
+    }
+
+    // From the kept total when there is one.
+    fn sum_matching(
+        &mut self,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        keep: bool,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let key = if keep && areas.same_shape {
+            TotalKey::new(&areas.values, criteria, Some(&areas.sums))
         } else {
             None
         };
         if let Some(total) = key
             .as_ref()
-            .and_then(|key| self.kept_total(key, &values, Some(&sums), cell))
+            .and_then(|key| self.kept_total(key, &areas.values, Some(&areas.sums), cell))
         {
             return CalcResult::Number(total);
         }
         let misses = self.criteria_ranges.misses;
         let mut total = ExactSum::default();
-        if let Err(error) = self.scan_ifs(&sums, &values, &criteria, &fn_criteria, |value| {
-            total.add(value)
-        }) {
+        if let Err(error) = self.scan_matching(areas, criteria, |value| total.add(value)) {
             return error;
         }
         let value = total.value();
@@ -343,34 +399,65 @@ impl<'a> Model<'a> {
         CalcResult::Number(value)
     }
 
-    /// Walks `sum_range` and applies `apply` to every numeric cell whose parallel
-    /// cell in each criteria range satisfies the matching criterion. `ranges` and
-    /// `fn_criteria` are parallel (one criteria range and one predicate per case).
-    ///
-    /// Shared by [`Model::apply_ifs`] and the array-criteria path of SUMIF.
-    pub(crate) fn run_ifs<F>(
+    // Applies `apply` to every numeric cell of the sum area whose parallel cell in each
+    // criteria area meets its criterion.
+    fn scan_matching(
         &mut self,
-        sum_range: &Range,
-        ranges: &[Range],
+        areas: &IfsAreas,
         criteria: &[CalcResult],
-        fn_criteria: &[Criterion<'_>],
-        cell: CellReferenceIndex,
-        apply: F,
-    ) -> Result<(), CalcResult>
-    where
-        F: FnMut(f64),
-    {
-        let (sums, values) = self.ifs_areas(sum_range, ranges, cell)?;
-        self.scan_ifs(&sums, &values, criteria, fn_criteria, apply)
+        apply: impl FnMut(f64),
+    ) -> Result<(), CalcResult> {
+        let fn_criteria: Vec<Criterion<'_>> = criteria
+            .iter()
+            .map(|criterion| {
+                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
+            })
+            .collect();
+        self.scan_ifs(&areas.sums, &areas.values, criteria, &fn_criteria, apply)
     }
 
-    // The sum area and the criteria areas, all in the shape of the sum range.
+    // SUMIF adds as many cells as its criteria range has, from the first of the range to add:
+    // `SUMIF(A1:A3,2,B1)` reads B1:B3, as in Excel.
+    pub(crate) fn in_shape_of(&mut self, sum_range: &Range, criteria_range: &Range) -> Range {
+        let left = sum_range.left;
+        let rows = criteria_range.right.row - criteria_range.left.row;
+        let columns = criteria_range.right.column - criteria_range.left.column;
+        let mut right = CellReferenceIndex {
+            sheet: left.sheet,
+            row: left.row.saturating_add(rows).min(LAST_ROW),
+            column: left.column.saturating_add(columns).min(LAST_COLUMN),
+        };
+        // Nothing to add past the used area, which a spill may still enlarge.
+        if right.row == LAST_ROW || right.column == LAST_COLUMN {
+            self.spill_reads.record(left, right);
+            if let Ok(worksheet) = self.workbook.worksheet(left.sheet) {
+                let used = worksheet.dimension();
+                right.row = right.row.min(used.max_row).max(left.row);
+                right.column = right.column.min(used.max_column).max(left.column);
+            }
+        }
+        Range { left, right }
+    }
+
+    // The sum area and the criteria areas, all in the shape of the range to add.
     fn ifs_areas(
         &mut self,
         sum_range: &Range,
         ranges: &[Range],
+        sizes: Sizes,
         cell: CellReferenceIndex,
-    ) -> Result<(AreaValues, Vec<AreaValues>), CalcResult> {
+    ) -> Result<IfsAreas, CalcResult> {
+        let mut same_shape = same_shape(std::iter::once(sum_range).chain(ranges));
+        let resized;
+        let sum_range = match ranges.first() {
+            Some(criteria_range) if sizes == Sizes::Any && !same_shape => {
+                resized = self.in_shape_of(sum_range, criteria_range);
+                // Also when it is cut to the used area: the rest of the criteria is not read.
+                same_shape = true;
+                &resized
+            }
+            _ => sum_range,
+        };
         let left_row = sum_range.left.row;
         let left_column = sum_range.left.column;
         let mut right_row = sum_range.right.row;
@@ -416,7 +503,11 @@ impl<'a> Model<'a> {
                 )
             })
             .collect();
-        Ok((sums, values))
+        Ok(IfsAreas {
+            sums,
+            values,
+            same_shape,
+        })
     }
 
     // Whether the cells at an offset of the criteria areas meet their criteria, read in
@@ -494,127 +585,17 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Evaluates `node` and requires it to be a single-sheet range.
-    fn node_to_range(
-        &mut self,
-        node: &Node,
-        cell: CellReferenceIndex,
-    ) -> Result<Range, CalcResult> {
-        let value = self.evaluate_node_in_context(node, cell);
-        if value.is_error() {
-            return Err(value);
-        }
-        if let CalcResult::Range { left, right } = value {
-            if left.sheet != right.sheet {
-                return Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    "Ranges are in different sheets".to_string(),
-                ));
-            }
-            Ok(Range { left, right })
-        } else {
-            Err(CalcResult::new_error(
-                Error::VALUE,
-                cell,
-                "Expected a range".to_string(),
-            ))
-        }
+    pub(crate) fn fn_averageifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::average_matching)
     }
 
-    /// SUMIF where the `criteria` argument may be a single value, a range or an
-    /// array. A scalar criterion yields a single sum; a range or array criterion
-    /// spills one sum per criterion element, preserving the criteria's shape.
-    pub(crate) fn sumif(
+    fn average_matching(
         &mut self,
-        criteria_range: &Node,
-        criteria: &Node,
-        sum_range: &Node,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        _keep: bool,
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        // Collect the criteria into a 2-D grid of scalar values. A scalar
-        // criterion takes the ordinary (non-spilling) SUMIFS path.
-        let criteria_grid: Vec<Vec<CalcResult>> = match self
-            .evaluate_node_in_context(criteria, cell)
-        {
-            CalcResult::Range { left, right } => {
-                if left.sheet != right.sheet {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        "Ranges are in different sheets".to_string(),
-                    );
-                }
-                let mut grid = Vec::new();
-                for r in left.row..=right.row {
-                    let mut row = Vec::new();
-                    for c in left.column..=right.column {
-                        row.push(self.evaluate_cell(CellReferenceIndex {
-                            sheet: left.sheet,
-                            row: r,
-                            column: c,
-                        }));
-                    }
-                    grid.push(row);
-                }
-                grid
-            }
-            CalcResult::Array(array) => array
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|node| array_node_to_calc_result(node, cell))
-                        .collect()
-                })
-                .collect(),
-            _ => {
-                // Single criterion: delegate to SUMIFS, which returns a scalar.
-                let arguments = vec![sum_range.clone(), criteria_range.clone(), criteria.clone()];
-                return self.fn_sumifs(&arguments, cell);
-            }
-        };
-
-        // Range/array criteria: resolve the ranges once, then compute one sum
-        // per criterion and spill the results.
-        let sum_range = match self.node_to_range(sum_range, cell) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        let criteria_range = match self.node_to_range(criteria_range, cell) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-
-        let mut output: Vec<Vec<ArrayNode>> = Vec::with_capacity(criteria_grid.len());
-        for criteria_row in &criteria_grid {
-            let mut out_row: Vec<ArrayNode> = Vec::with_capacity(criteria_row.len());
-            for criterion in criteria_row {
-                let fn_criteria = [build_criteria(
-                    criterion,
-                    self.locale,
-                    self.workbook.settings.date_system,
-                )];
-                let mut total = ExactSum::default();
-                let node = match self.run_ifs(
-                    &sum_range,
-                    std::slice::from_ref(&criteria_range),
-                    std::slice::from_ref(criterion),
-                    &fn_criteria,
-                    cell,
-                    |v| total.add(v),
-                ) {
-                    Ok(()) => ArrayNode::Number(total.value()),
-                    Err(CalcResult::Error { error, .. }) => ArrayNode::Error(error),
-                    Err(_) => ArrayNode::Error(Error::ERROR),
-                };
-                out_row.push(node);
-            }
-            output.push(out_row);
-        }
-        CalcResult::Array(output)
-    }
-
-    pub(crate) fn fn_averageifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut total = 0.0;
         let mut count = 0.0;
 
@@ -622,7 +603,7 @@ impl<'a> Model<'a> {
             total += value;
             count += 1.0;
         };
-        if let Err(e) = self.apply_ifs(args, cell, average) {
+        if let Err(e) = self.scan_matching(areas, criteria, average) {
             return e;
         }
 
@@ -637,9 +618,19 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_minifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::min_matching)
+    }
+
+    fn min_matching(
+        &mut self,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        _keep: bool,
+        _cell: CellReferenceIndex,
+    ) -> CalcResult {
         let mut min = f64::INFINITY;
         let apply_min = |value: f64| min = value.min(min);
-        if let Err(e) = self.apply_ifs(args, cell, apply_min) {
+        if let Err(e) = self.scan_matching(areas, criteria, apply_min) {
             return e;
         }
 
@@ -650,11 +641,22 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_maxifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.ifs_per_criteria(args, cell, Self::max_matching)
+    }
+
+    fn max_matching(
+        &mut self,
+        areas: &IfsAreas,
+        criteria: &[CalcResult],
+        _keep: bool,
+        _cell: CellReferenceIndex,
+    ) -> CalcResult {
         let mut max = -f64::INFINITY;
         let apply_max = |value: f64| max = value.max(max);
-        if let Err(e) = self.apply_ifs(args, cell, apply_max) {
+        if let Err(e) = self.scan_matching(areas, criteria, apply_max) {
             return e;
         }
+
         if max.is_infinite() {
             max = 0.0;
         }

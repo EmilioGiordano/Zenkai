@@ -35,8 +35,10 @@ use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
+use crate::name_cuts::NameCuts;
 use crate::open_budget::ResultText;
 use crate::sheet_references::SheetLosses;
+use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
 
 pub const APPLICATION: &str = "IronCalc Sheets";
@@ -803,11 +805,14 @@ impl<'a> Model<'a> {
             tz,
             view_id: 0,
             variable_stack: HashMap::new(),
+            variable_cells: HashMap::new(),
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             spill_cells: Vec::new(),
-            support: HashMap::new(),
+            late_spills: Vec::new(),
+            spill_reads: SpillReads::default(),
+            name_cuts: NameCuts::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,

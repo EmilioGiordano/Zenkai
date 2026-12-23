@@ -207,6 +207,12 @@ impl CellStore {
         cells.columns.get(at).copied()
     }
 
+    /// The first and last columns of the row with a cell.
+    pub fn column_bounds(&self, row: i32) -> Option<(i32, i32)> {
+        let columns = &self.rows.get(&row)?.columns;
+        Some((*columns.first()?, *columns.last()?))
+    }
+
     /// The highest row, a row with no cells included. It reads every row.
     pub fn last_row(&self) -> Option<i32> {
         self.rows().max()

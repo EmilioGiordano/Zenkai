@@ -620,6 +620,45 @@ enum FailedStep {
 }
 
 impl Workbook {
+    // What filling `range` with `text` from the cell `from` writes in each cell.
+    pub(crate) fn extended_inputs(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        text: &str,
+        range: Range,
+    ) -> Result<Vec<Vec<String>>, EngineError> {
+        // Refused before anything is written, so a huge selection leaves no partial edit.
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        // The typed text is extended, not the cell it would produce, so a date, a percent
+        // or quoted text fills as typed, as in Excel.
+        let source = CellReferenceIndex {
+            sheet: sheet.0,
+            row: row_i32(from.row),
+            column: col_i32(from.col),
+        };
+        self.model.select_without_invalidation(|model| {
+            (range.start.row.get()..=range.end.row.get())
+                .map(|row| {
+                    (range.start.col.get()..=range.end.col.get())
+                        .map(|col| {
+                            let target = CellReferenceIndex {
+                                sheet: sheet.0,
+                                row: row as i32 + 1,
+                                column: i32::from(col) + 1,
+                            };
+                            model
+                                .extend_copied_value(text, &source, &target)
+                                .map_err(rejected)
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+    }
+
     // `rows` into `range` but for the rows a filter hides, as one undo step.
     pub(crate) fn fill_rows(
         &mut self,
@@ -2631,35 +2670,7 @@ impl Engine for Workbook {
         text: &str,
         range: Range,
     ) -> Result<(), EngineError> {
-        // Refused before anything is written, so a huge selection leaves no partial edit.
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::FillTooManyCells);
-        }
-        // The typed text is extended, not the cell it would produce, so a date, a percent
-        // or quoted text fills as typed, as in Excel.
-        let source = CellReferenceIndex {
-            sheet: sheet.0,
-            row: row_i32(from.row),
-            column: col_i32(from.col),
-        };
-        let rows = self.model.select_without_invalidation(|model| {
-            (range.start.row.get()..=range.end.row.get())
-                .map(|row| {
-                    (range.start.col.get()..=range.end.col.get())
-                        .map(|col| {
-                            let target = CellReferenceIndex {
-                                sheet: sheet.0,
-                                row: row as i32 + 1,
-                                column: i32::from(col) + 1,
-                            };
-                            model
-                                .extend_copied_value(text, &source, &target)
-                                .map_err(rejected)
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let rows = self.extended_inputs(sheet, from, text, range)?;
         let skipped = self.skipped_rows(sheet, range)?;
         self.fill_rows(sheet, range, &rows, &skipped)
     }

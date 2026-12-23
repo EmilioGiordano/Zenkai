@@ -590,6 +590,25 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                CalcResult::Array(array) => {
+                    for node in array.into_iter().flatten() {
+                        match node {
+                            ArrayNode::Number(value) => {
+                                seen_value = true;
+                                result *= value;
+                            }
+                            ArrayNode::Error(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                );
+                            }
+                            // Booleans and texts are ignored, as in a range.
+                            _ => {}
+                        }
+                    }
+                }
                 error @ CalcResult::Error { .. } => return error,
                 calc_result => {
                     seen_value = true;
@@ -611,7 +630,7 @@ impl<'a> Model<'a> {
     /// if sum_range is missing then criteria_range will be used.
     ///
     /// The `criteria` argument may be a single value, a range or an array; in the
-    /// latter two cases SUMIF spills one sum per criterion (see [`Model::sumif`]).
+    /// latter two cases SUMIF spills one sum per criterion, as SUMIFS does.
     pub(crate) fn fn_sumif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // When sum_range is missing, criteria_range doubles as the sum_range.
         let (criteria_range, criteria, sum_range) = match args.len() {
@@ -619,7 +638,8 @@ impl<'a> Model<'a> {
             3 => (&args[0], &args[1], &args[2]),
             _ => return CalcResult::new_args_number_error(cell),
         };
-        self.sumif(criteria_range, criteria, sum_range, cell)
+        let arguments = [sum_range.clone(), criteria_range.clone(), criteria.clone()];
+        self.sum_if(&arguments, cell)
     }
 
     /// SUMIFS(sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...)

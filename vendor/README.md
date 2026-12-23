@@ -224,10 +224,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
-  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
-  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
-  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
-  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
+  `ref` turned into about 17 billion inserts (`src/import/worksheets.rs`). The first cap
+  duplicates `crates/xlsx-reader/src/limits.rs`; the two must change together. The second is
+  counted by `ArrayCells` in `ironcalc_base`'s `src/open_budget.rs` for both readers. Stands
+  on its own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
   `test_array_formula_of_exactly_one_million_cells_is_accepted`,
   `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
   `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
@@ -430,8 +431,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   sheet with no formulas (`src/model.rs`, `get_formula_cells`, `collect_spill_cells`,
   `src/incremental.rs`, `build_dependencies`). Stands on its own. Tests:
   `src/test/test_full_evaluation_cells.rs`.
-- `Model::support` recorded only when the workbook has spills (`src/model.rs`,
-  `record_support`).
+- A full evaluation orders a spill before the formulas that read its cells through others,
+  names, OFFSET, INDIRECT, `B1:OFFSET(B1,9,0)` or the size SUMIF gives a range too, not only
+  before the spills that read them directly; it
+  starts again only for a spill that reached cells it did not cover, and records reads only
+  while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
+  `order_grown_spills`). Upstream has the fault. Tests:
+  `src/test/dynamic_evaluation/test_evaluation_order.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is
@@ -549,7 +555,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::fill_formula` writes the formula of one cell over an area by storing the
   same formula index in each cell, instead of printing, parsing and storing a text per
   cell. It leaves the cells alone and returns false when a reference would leave the sheet
-  or invert a range, or the area holds an array or a spill, so the caller fills as text.
+  or invert a range, or the area holds an array or a spill, so the caller fills as text. A
+  dynamic formula that gives one value is filled, and filled over, as a plain one.
   Undo restores the old cells and removes the ones that did not exist; redo reads the
   source cell again (new `Diff::FillFormula`).
   `UserModel::begin_edit_group` and `end_edit_group` join the edits between them into one
@@ -1583,6 +1590,183 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   FIXED shows no minus sign for a number that rounds to zero, and a text past 255 characters is
   `#VALUE!` (`src/functions/text/string_format.rs`). Needs the ROUND patch above. Tests:
   `test_fixed_*` and `test_fixed_and_dollar_*` in `src/test/text_functions/mod.rs`.
+- A minus sign before a range or a `%` after it applies to each of its cells, as the binary
+  operators already do, instead of giving `#N/IMPL!` (`UnaryKind` in `src/model.rs`). Stands on its
+  own. Test: `signs_apply_to_every_cell_of_a_range` in `src/test/test_rows_columns.rs`.
+- `:` takes the reference INDEX or a name gives without reading its cell, and gives the smallest
+  range that holds both sides in any order, so `SUM(C1:INDEX(C:C,4))` works; ROWS and COLUMNS measure
+  INDEX and a name the same way (`src/reference_operand.rs`, called from `src/model.rs` and
+  `src/functions`). Needs the ROWS patch above. Tests: `src/test/test_rows_columns.rs` and
+  `crates/engine/tests/range_arguments_excel.rs`.
+- Every minus of a formula is kept, so `--x` turns text and booleans into numbers and is written
+  back; the parser dropped them in pairs, and `SUMPRODUCT(--(A1:A3>0))` gave 0
+  (`src/expressions/parser/mod.rs`). Past 64 nested signs a run is read as the one or two that give
+  the same value, so a hostile formula cannot nest thousands deep. A sign or a `%` after `^` is
+  written without the parentheses it did not have (`src/expressions/parser/stringify.rs`). Over
+  ranges it needs the minus patch above. Tests: `src/expressions/parser/tests/test_double_minus.rs`
+  and `crates/engine/tests/double_minus.rs`.
+- Arithmetic reads the text of an array element by the same rules as the text of a cell, so `"5%"`,
+  `"1,000"`, dates and spaces around a number work in both, and `inf` and `nan` are never numbers
+  (`src/arithmetic.rs`, `src/cast.rs`). Stands on its own. Test:
+  `a_text_gives_the_same_number_alone_and_inside_an_array` in `crates/engine/tests/double_minus.rs`.
+- COUNT counts the numbers of an array argument, constant or computed, instead of ignoring the array,
+  so `COUNT(A1:A3*1)` no longer gives 0. Booleans, text and errors inside an array do not count
+  (`src/functions/statistical/count_and_average.rs`). Stands on its own. Test:
+  `test_fn_count_only_counts_the_numbers_of_an_array` in `src/test/test_fn_count.rs`.
+- Functions of one value take a range or an array one element at a time, with the shapes broadcast as
+  the operators do and `#N/A` where they do not fit: the IS functions, ISODD, ISEVEN, ERROR.TYPE, NOT,
+  FIND, SEARCH, LEN, TRIM, UNICODE, VALUE, EXACT, SUBSTITUTE and the B forms. They answered for the
+  whole range as if it were one value, or gave `#N/IMPL!`. One shared walk, `Model::lift` in
+  `src/functions/lift.rs`, holds the byte and size limits. TYPE of an array is 64. N and T read the
+  first cell of a range and every element of an array, as in Excel. SUBSTITUTE with two arguments is
+  an error instead of a panic. Needs the text length patch and the array byte budget above. Tests:
+  `src/test/test_one_value_functions_over_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
+- N, T, ISODD and ISEVEN take a range alone without an `@`, but one cell of a range they compute on,
+  so `N(A1:A3*1)` is `N(@A1:A3*1)` in a plain formula (`Signature::WholeRange` in
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches. Test: `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- A range with only one end anchored, such as `$A$1:$A3`, never counts as one cell, so a function over
+  it is stored as a formula that may spill (`src/expressions/parser/static_analysis.rs`). Stands on
+  its own. Test: `a_range_with_one_moving_end_spills` in `src/test/test_typed_formula_kind.rs`.
+- COUNTIF, COUNTIFS, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS and MINIFS give one answer per criterion of a
+  range or an array, as SUMIF did, with several criteria broadcast against each other; they gave 0
+  for the whole array (`src/functions/statistical/criteria_arrays.rs` and `if_ifs.rs`). The areas are
+  found once per call and a repeated criterion is answered once, so `COUNTIF(A:A,A:A)` does not read
+  the column a million times. A plain formula of a file still intersects a range criterion, now also
+  in SUMIF and COUNTIFS, and a name of an anchored range too
+  (`src/expressions/parser/static_analysis.rs`). Needs the array argument patch above. Tests:
+  `src/test/test_criteria_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
+- What a name points at, one cell, a range or a constant, counts wherever the name is, so `ABS(rate)`
+  and `COUNTIFS(A:A,">="&rate)` are plain formulas, as in Excel, and do not drop the kept criteria
+  values as a formula that may spill does (`shape_of_name` in
+  `src/expressions/parser/static_analysis.rs`). Stands on its own. Tests:
+  `a_formula_over_a_name_of_one_cell_is_plain` in `src/test/test_typed_formula_kind.rs` and
+  `names_of_ranges` in `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- A criterion that comes from INDEX, OFFSET or INDIRECT is taken for one value until it gives a range,
+  so a column of them keeps its totals (`StaticResult::OneCellOrMore` in
+  `src/expressions/parser/static_analysis.rs` and `single_criterion` in
+  `src/functions/statistical/criteria_arrays.rs`). Needs the patch for late spills. Tests:
+  `src/test/test_typed_formula_kind.rs` and
+  `a_column_of_criteria_from_names_and_references_keeps_its_totals` in
+  `src/test/test_criteria_totals.rs`.
+- The cells a formula reads through a name count when the spills are put in order, as the ones it
+  names itself do (`record_support` in `src/model.rs`). Stands on its own. Test:
+  `a_spill_into_an_area_being_counted_is_seen_by_every_criterion` in
+  `src/test/test_criteria_arrays.rs`.
+- A plain cell whose formula gives an array holds its first element, as in Excel, instead of `#VALUE!`
+  and a debug assertion (`src/model.rs`). Stands on its own. Test:
+  `a_plain_formula_of_a_file_shows_the_first_element_of_an_array` in
+  `crates/engine/tests/array_arguments.rs`.
+- A sign over a range, and IFS and SWITCH with a range to give, are analysed as arrays, so a typed
+  function of them spills (`src/expressions/parser/static_analysis.rs`). Stands on its own. Tests:
+  `src/test/test_typed_formula_kind.rs` and `src/test/test_one_value_functions_over_arrays.rs`.
+- A plus before a range is kept as `OpUnary::Plus` and makes an array of it, as in Excel, where
+  `ISODD(A1:A3)` is `#VALUE!` and `ISODD(+A1:A3)` answers for every cell; before a single value it is
+  still dropped (`src/expressions/parser/mod.rs`, `src/model.rs` and `src/functions/information`).
+  Needs the array argument patch above. Tests: `a_plus_over_a_range_is_written_back` in
+  `src/expressions/parser/tests/test_double_minus.rs` and
+  `src/test/test_one_value_functions_over_arrays.rs`.
+- MATCH, XMATCH, XLOOKUP, VLOOKUP, HLOOKUP and LOOKUP give one answer per value to look for of a range or
+  an array, and per match type, mode or index; with several values VLOOKUP and HLOOKUP read only the
+  first index and XLOOKUP gives only the first cell of each row, as in Excel. XLOOKUP searches
+  computed arrays. The searched values are read once per call and a single value keeps its index
+  (`src/functions/lookup_and_reference` and `src/functions/xlookup.rs`). Needs the criteria patch
+  above. Test: `src/test/test_lookup_arrays.rs`.
+- PRODUCT, NPV, CONCAT, TEXTJOIN and AVERAGEA read arrays, LARGE and SMALL an array of positions, SWITCH
+  and IFS one element at a time, SUBTOTAL an array of functions and ISFORMULA every cell of a range;
+  SUBTOTAL 2 and 102 and COUNTBLANK refuse a computed array. The averages and MAXA and MINA skip the
+  booleans inside an array, AVERAGEA with them (`src/functions/statistical`, `src/functions/logical`
+  and `src/functions/subtotal.rs`). Needs the array argument patch above. Tests:
+  `src/test/test_aggregates_over_arrays.rs` and `src/test/test_choices_over_arrays.rs`.
+- COUNTIFS, SUMIFS, AVERAGEIFS, MAXIFS and MINIFS are `#VALUE!` over ranges of different sizes, and a
+  criterion whose shape does not fit matches nothing (`src/functions/statistical/if_ifs.rs`). Needs
+  the criteria patch above. Test: `src/test/test_criteria_arrays.rs`.
+- An implicit intersection over an array takes its top left value, as Excel does, instead of giving
+  the whole array, which a plain cell shows as `#VALUE!` (`src/model.rs`). Stands on its own. Test:
+  `an_array_gives_its_top_left_value` in `src/test/test_implicit_intersection.rs`.
+- The xlsx import adds no `@` inside an argument Excel evaluates as an array in a plain formula too,
+  at any depth, so `SUMPRODUCT(ABS(A1:A3))` reads the three cells, and the export keeps an `@` typed
+  there (`is_array_argument` in `src/expressions/parser/static_analysis.rs`). Needs the patch above
+  for `INDEX(ABS(A1:A3),0)` in a plain cell. Tests: `array_arguments_are_never_intersected`,
+  `arguments_beside_an_array_argument_are_intersected`,
+  `an_explicit_intersection_in_an_array_argument_is_kept` and
+  `functions_nested_in_an_array_argument_stay_whole` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- The xlsx import and export follow how Excel 2021 reads each argument of a plain formula (`Context`,
+  `is_reference_argument` and `spans_of` in `src/expressions/parser/static_analysis.rs`): one cell of
+  each operand in `SUM(A1:A3*B1:B3)` and `ABS(A1:A3*2)`; one cell to decide in IF, IFS, SWITCH,
+  CHOOSE, IFERROR and IFNA even inside SUMPRODUCT, and the whole range they give; one lookup value in
+  VLOOKUP, one position in INDEX and one criterion in SUMIF; one cell in
+  `SUMPRODUCT(MIN(ABS(A1:A3)))` though `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
+  A name of a range is read as the range, anchored or not, and `A1#` as one too, so the parser reads
+  back `@A1#` (`src/expressions/parser/mod.rs`). N and T take a range without an `@` and read its
+  first cell (`src/functions/information/mod.rs`).
+  Tests, with the answers of Excel: those that use `check_shown_by_excel` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- CELL takes its second argument as a reference, so `CELL("address",C1:C3)` is read back without an
+  `@` (`args_signature_cell` in `src/expressions/parser/static_analysis.rs`). Stands on its own.
+  Test: `cell_takes_a_reference` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- A typed formula that the xlsx import would change by adding an `@` is stored and saved as a
+  dynamic array, as Excel saves `SUM(ABS(A1:A3))`; any other that gives one value stays plain
+  (`is_dynamic_when_typed` in `src/expressions/parser/static_analysis.rs`). Needs the patches above
+  on the arguments of plain formulas. Tests: `src/test/test_typed_formula_kind.rs`.
+- A dynamic formula that gives one value costs what a plain one does: it is evaluated with the plain
+  formulas, recalculated incrementally, filled by sharing and keeps the lookup indexes
+  (`Model::may_spill` in `src/model.rs`, `src/incremental.rs`, `src/user_model/fill_formula.rs`). One
+  that spills unannounced makes the evaluation run again with its spill first (`late_spills`).
+  Needs the patches above on incremental recalculation, lookup indexes and filling by sharing.
+  Tests: `src/test/test_incremental.rs`, `src/test/test_typed_formula_kind.rs` and
+  `src/test/user_model/test_fill_formula.rs`.
+- ROW and COLUMN give one number per row or column of a range, so `SUM(LARGE(A1:A9,ROW(1:3)))` adds
+  three values; they gave only the first. A plain formula takes the first one unless an array
+  argument reads it, as `SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))` does, and `@ROW(A:A)` never builds the
+  array (`src/functions/lookup_and_reference/mod.rs`, `src/model.rs` and
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches above. Tests:
+  `src/test/test_aggregates_over_arrays.rs` and
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- The functions that take one value answer once per element of a range or an array, so
+  `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
+  arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
+  and by `src/expressions/parser/static_analysis.rs`. The functions of the old Analysis ToolPak
+  refuse a range, as in Excel, and take no `@` before one in a plain formula. INDEX gives one value
+  per position, the first cell of a whole row or column. OFFSET and INDIRECT with several positions
+  give one area each inside SUBTOTAL, N, T, COUNTBLANK and the criteria functions, and the first
+  cell of each inside SUM, MAX, STDEV, NPV and the totals like them, also through IF, CHOOSE or
+  IFERROR; COUNT counts none of those cells, COUNTA all, SUMPRODUCT adds none and AND gives `#N/A`.
+  Anywhere else they give `#VALUE!`. A plain formula cuts an array constant that is a position of
+  INDEX, or of an OFFSET in a total. A single value costs one look at the arguments
+  and at the calls inside them, three deep; a name, INDEX or XLOOKUP there is evaluated to tell.
+  `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for every element, the ranges and
+  arrays that are the same for all included; a range counts for its part inside the used area of
+  the sheet, which `Model::used_end` (`src/range_cells.rs`) finds and SUBTOTAL reads no more than,
+  and the range SUMIF or AVERAGEIF adds in the shape of the criteria range (`cells_added`).
+  Needs the
+  patches above on functions over arrays, criteria and ROW. Tests:
+  `src/test/test_arrays_in_one_value_arguments.rs`.
+- NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a
+  name of one cell gives, as that of a cell named by its address; one of its own still counts
+  (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
+  they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
+  `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
+- A plain formula typed while a name pointed at one cell takes the cell of its row or column once the
+  name points at a range, as Excel does, and stays plain and written without an `@`; it gave an array
+  its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
+  `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
+  formula patches above. Test: `src/test/test_names_redefined.rs`.
+- COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
+  choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
+  its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
+  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`). SUMIF and
+  AVERAGEIF add as many cells as the criteria range has, whatever the size of the range to add, and
+  keep that total. `src/dependency_index.rs` knows those cells, also where a variable of LET or
+  LAMBDA is written as a range, and takes the formula as volatile where only the evaluation tells
+  them. The dependencies need the incremental recalculation patch above. Tests:
+  `src/test/test_criteria_over_one_cell.rs`.
+- A LET or a LAMBDA called where it is written that gives one value whatever its variables hold, a
+  total for example, is recalculated alone after an edit, instead of the whole workbook as for a
+  formula that may spill (`gives_one_value` in `src/expressions/parser/static_analysis.rs`, used by
+  `Model::may_spill`); it is still saved as a dynamic array. Needs the incremental recalculation
+  patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
 - A formula a cut moves is printed by `stringify`, not by a second printer that wrote `{1,2}` as
   `{{1;2}}`, `2*50%` as `2*(50%)`, commas between arguments in every locale, booleans in English and
   optional LAMBDA parameters without their brackets. `moved_node` changes the references in the

@@ -318,6 +318,10 @@ pub(crate) fn unknown_function_name(language: &Language, name: &str) -> String {
     }
 }
 
+// The minus signs a formula may nest. The tree is walked recursively, so past this a run of
+// them is read as the one or two signs that give the same value.
+const MAX_NESTED_MINUSES: usize = 64;
+
 #[derive(Clone)]
 pub struct Parser<'a> {
     lexer: lexer::Lexer<'a>,
@@ -336,6 +340,8 @@ pub struct Parser<'a> {
     /// function/name completion even when the surrounding parse succeeds (`SU`,
     /// `A1+F`) or fails for an unrelated reason (`IF(VLOOK`). See that method.
     trailing_name: Option<(String, usize)>,
+    // The minus signs around the operand being parsed.
+    nested_minuses: usize,
 }
 
 pub fn new_parser_english<'a>(
@@ -372,6 +378,7 @@ impl<'a> Parser<'a> {
             language,
             expecting_here: vec![ExpectedTokens::Other],
             trailing_name: None,
+            nested_minuses: 0,
         }
     }
     pub fn set_lexer_mode(&mut self, mode: lexer::LexerMode) {
@@ -633,20 +640,28 @@ impl<'a> Parser<'a> {
 
     fn parse_power(&mut self) -> Node {
         let mut next_token = self.lexer.peek_token();
-        let mut sign = 1;
+        let mut minuses: usize = 0;
+        let mut has_plus = false;
         while let TokenType::Addition(op) = next_token {
             self.lexer.advance_token();
-            if op == token::OpSum::Minus {
-                sign = -sign;
+            match op {
+                token::OpSum::Minus => minuses += 1,
+                token::OpSum::Add => has_plus = true,
             }
             next_token = self.lexer.peek_token();
         }
 
+        // Two signs are never dropped: `--` turns text and booleans into numbers.
+        if self.nested_minuses + minuses > MAX_NESTED_MINUSES {
+            minuses = minuses.min(2 - minuses % 2);
+        }
+        self.nested_minuses += minuses;
         let mut t = self.parse_range();
+        self.nested_minuses -= minuses;
         if let Node::ParseErrorKind { .. } = t {
             return t;
         }
-        if sign == -1 {
+        for _ in 0..minuses {
             t = Node::UnaryKind {
                 kind: token::OpUnary::Minus,
                 right: Box::new(t),
@@ -660,6 +675,14 @@ impl<'a> Parser<'a> {
                 right: Box::new(t),
             };
             next_token = self.lexer.peek_token();
+        }
+        // A plus makes an array of a range, which ISODD, N and T tell apart; it does nothing to
+        // one value.
+        if has_plus && minuses == 0 && static_analysis::may_be_a_range(&t) {
+            t = Node::UnaryKind {
+                kind: token::OpUnary::Plus,
+                right: Box::new(t),
+            };
         }
         t
     }
@@ -685,30 +708,27 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_implicit(&mut self) -> Node {
-        let next_token = self.lexer.peek_token();
-        if next_token == TokenType::At {
+        let is_intersected = self.lexer.peek_token() == TokenType::At;
+        if is_intersected {
             self.lexer.advance_token();
-            let t = self.parse_primary();
-            if let Node::ParseErrorKind { .. } = t {
-                return t;
-            }
-            return Node::ImplicitIntersection {
+        }
+        let mut node = self.parse_primary();
+        if let Node::ParseErrorKind { .. } = node {
+            return node;
+        }
+        if self.lexer.peek_token() == TokenType::Spill {
+            self.lexer.advance_token();
+            node = Node::SpillRangeOperator {
+                child: Box::new(node),
+            };
+        }
+        if is_intersected {
+            node = Node::ImplicitIntersection {
                 automatic: false,
-                child: Box::new(t),
+                child: Box::new(node),
             };
         }
-        let primary = self.parse_primary();
-        if let Node::ParseErrorKind { .. } = primary {
-            return primary;
-        }
-        let next_token = self.lexer.peek_token();
-        if next_token == TokenType::Spill {
-            self.lexer.advance_token();
-            return Node::SpillRangeOperator {
-                child: Box::new(primary),
-            };
-        }
-        primary
+        node
     }
 
     fn parse_array_row(&mut self) -> Result<Vec<ArrayNode>, Node> {

@@ -142,6 +142,168 @@ fn formula() -> impl Strategy<Value = String> {
         2 => one_cell_reference(),
         2 => array_dimensions(),
         2 => rounded(),
+        2 => array_argument(),
+        2 => range_operands(),
+        3 => one_value_functions(),
+        3 => one_value_arguments(),
+        3 => several_positions(),
+        3 => criteria_arrays(),
+        3 => criteria_over_one_cell(),
+        3 => lookups_and_choices(),
+    ]
+}
+
+// One answer per criterion of a range or an array, over areas small and large enough to keep
+// their totals.
+fn criteria_arrays() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (range(), range()).prop_map(|(a, b)| format!("=SUM(COUNTIF({a},{b}))")),
+        range().prop_map(|r| format!("=SUM(COUNTIF($A$1:$A$1100,{r}))")),
+        range()
+            .prop_map(|r| format!("=SUM(COUNTIFS($A$1:$A$1100,{r},$B$1:$B$1100,{{\"<3\",\"\"}}))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(SUMIFS($B$1:$B$1100,$A$1:$A$1100,{r}),0))")),
+        Just("=SUM(SUMIF($A$1:$A$1100,{\">2\",\"a*\"},$C$1:$C$1100))".to_string()),
+        range().prop_map(|r| format!("=SUM(IFERROR(AVERAGEIF($A$1:$A$1100,{r},$D$1:$D$1100),0))")),
+        range().prop_map(|r| format!(
+            "=SUM(IFERROR(MAXIFS($B$1:$B$6,$A$1:$A$6,{r})-MINIFS($B$1:$B$6,$A$1:$A$6,{r}),0))"
+        )),
+    ]
+}
+
+// One answer per value to look for or to choose by, and aggregates over computed arrays.
+fn lookups_and_choices() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUM(IFERROR(MATCH({r},$A$1:$A$1100,0),0))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(VLOOKUP({r},$A$1:$D$1100,2,FALSE),0))")),
+        range().prop_map(|r| format!(
+            "=CONCAT(IFERROR(XLOOKUP({r},$A$1:$A$6,$D$1:$D$6,\"-\"),\"!\"))"
+        )),
+        range().prop_map(|r| format!("=SUM(IFERROR(LARGE($B$1:$B$6,{r}),0))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(SMALL({r},ROW({r})),0))+SUM(COLUMN({r}))")),
+        range().prop_map(|r| format!("=CONCAT(IFERROR(SWITCH({r},1,\"a\",2,{r},\"z\"),\"!\"))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(IFS({r}>2,{r},{r}<1,1,TRUE,0),0))")),
+        range().prop_map(|r| format!("=PRODUCT(IFERROR({r}*1,1))+NPV(1,IFERROR({r}*1,0))")),
+        range().prop_map(|r| format!("=TEXTJOIN({{\",\",\"-\"}},TRUE,IFERROR({r},\"!\"))")),
+        range()
+            .prop_map(|r| format!("=IFERROR(AVERAGE(IF({r}>1,{r})),0)+IFERROR(AVERAGEA({r}&1),0)")),
+    ]
+}
+
+// Functions of one value over every cell of a range, or over an array computed from it.
+fn one_value_functions() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUMPRODUCT(--ISNUMBER(SEARCH(\"a\",{r})))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(--ISBLANK({r}))+SUMPRODUCT(--ISERROR({r}))")),
+        range().prop_map(|r| format!("=SUM(LEN(IFERROR({r},\"\")))")),
+        range().prop_map(|r| format!("=SUM(--NOT(ISTEXT({r})))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(VALUE({r}),0))+N({r})")),
+        (range(), cell()).prop_map(|(r, a)| format!("=SUMPRODUCT(--ISNUMBER(FIND({a},{r})))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(--ISODD(+{r}),0),N(+{r}))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(LEN(IFS(TRUE,{r})),0))")),
+        range().prop_map(|r| format!("=CONCAT(IFERROR(T({r}),\"!\"),TYPE({r}*1))")),
+    ]
+}
+
+// Arguments of one value that get a range or an array, among others that are read whole.
+fn one_value_arguments() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUMPRODUCT((MOD(ROW({r}),2)=0)*(LEN({r})>0))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(HOUR(ABS({r})/24),1))")),
+        (cell(), range())
+            .prop_map(|(a, r)| format!("=IFERROR(ROUND(VLOOKUP({a},{r},1,FALSE)/3,1),-1)")),
+        (range(), cell()).prop_map(|(r, a)| format!(
+            "=IFERROR(SUM(SUBTOTAL(109,{r},OFFSET({a},{{0;1}},0))),-1)"
+        )),
+        (range(), cell()).prop_map(|(r, a)| format!("=SUM(IFERROR(ROUND({r}*1.115,{a}),0))")),
+        (range(), cell())
+            .prop_map(|(r, a)| format!("=CONCAT(IFERROR(CONCATENATE({r},{a}),\"!\"))")),
+        range().prop_map(|r| format!("=SUM(IFERROR(RANK({r},$B$1:$B$6),0))")),
+        range().prop_map(|r| format!(
+            "=SUM(IFERROR(MROUND(+{r},2),0))+SUM(IFERROR(QUOTIENT({r},2),7))"
+        )),
+        range().prop_map(|r| format!("=CONCAT(IFERROR(REPT(\"a\",{r}),\"!\"))")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=IFERROR(MOD(ABS({a}),ABS({b})+1),9)")),
+        // Spills, so what it fills moves and hides with the rest.
+        cell().prop_map(|a| format!("=IFERROR(POWER({a},{{1;2}}),0)")),
+    ]
+}
+
+// One cell as a range, and a range to add that is read past what the formula names.
+fn criteria_over_one_cell() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (cell(), cell()).prop_map(|(a, b)| format!("=COUNTIF({a},\">2\")+COUNTIF({b},{a})")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=SUMIF({a},\">2\",{b})")),
+        (range(), cell()).prop_map(|(r, a)| format!("=SUMIF({r},\"<5\",{a})")),
+        (cell(), range()).prop_map(|(a, r)| format!("=SUMIF({a},\"<5\",{r})")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=SUMIFS({b},{a},\">1\")+MAXIFS({b},{a},1)")),
+        (range(), cell()).prop_map(|(r, a)| format!(
+            "=IFERROR(AVERAGEIF({r},\">1\",INDEX($A$1:$D$6,MAX(1,MIN(6,{a})),2)),0)"
+        )),
+        range().prop_map(|r| format!("=COUNTIF(INDEX({r},1,1),\">2\")")),
+        range().prop_map(|r| format!("=SUMIF({r},\">2\",OFFSET($B$1,1,0))")),
+        (range(), cell()).prop_map(|(r, a)| format!("=LET(r,{r},SUMIF(r,\">2\",{a}))")),
+        (range(), cell())
+            .prop_map(|(r, a)| format!("=IFERROR(LAMBDA(r,AVERAGEIF(r,\">1\",{a}))({r}),0)")),
+        (range(), range()).prop_map(|(r, s)| format!("=LET(s,{s},SUMIF({r},\"<5\",INDEX(s,1,1)))")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=IFERROR(SUMIF({a}#,\">0\",{b}),0)")),
+        (range(), cell()).prop_map(|(r, a)| format!(
+            "=LET(r,$A$1,s,{r},SUM(LET(r,s,SUMIF(r,{{\">2\",\"<1\"}},{a}))))"
+        )),
+        (cell(), cell()).prop_map(|(a, b)| format!("=IFERROR(LET(r,{a}#,SUMIF(r,\">0\",{b})),0)")),
+        (range(), cell(), cell())
+            .prop_map(|(r, a, b)| format!("=SUMIF({r},\">1\",IF({a}>2,{a},{b}))")),
+        (cell(), cell()).prop_map(|(a, b)| format!("=LET(c,{a},COUNTIF(c,{b}))")),
+    ]
+}
+
+// One value or one area for each position.
+fn several_positions() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUM(IFERROR(INDEX($B$1:$B$6,{r}),0))")),
+        cell().prop_map(|a| format!("=SUM(INDEX($A$1:$D$6,{{1;3}},{{2,4}}))+{a}")),
+        range()
+            .prop_map(|r| format!("=SUMPRODUCT(SUBTOTAL(109,OFFSET($B$1,ROW({r}),0)),ROW({r}))")),
+        cell().prop_map(|a| format!("=SUM(SUMIF(OFFSET({a},{{0;1}},0,2),\">2\"))")),
+        range().prop_map(|r| format!("=SUM(COUNTIF(OFFSET($A$1:$A$6,0,{{0,1}}),{r}))")),
+        range()
+            .prop_map(|r| format!("=MAX(OFFSET($C$1,ROW({r}),0))+SUM(N(OFFSET($A$1,ROW({r}),0)))")),
+        range().prop_map(|r| format!("=COUNT(INDIRECT(\"B\"&ROW({r})))")),
+        range().prop_map(|r| format!("=SUM(OFFSET($A$1,ROW({r}),0,2,2))")),
+        (cell(), range()).prop_map(|(a, r)| format!("=SUM(IF({a}>2,OFFSET($A$1,ROW({r}),0),{r}))")),
+        range().prop_map(|r| format!("=COUNTA(CHOOSE(1,OFFSET($A$1,ROW({r}),0)))")),
+        cell().prop_map(|a| format!("=SUM(OFFSET({a},{{1}},0,2))+COUNT(OFFSET({a},{{0,1}},0))")),
+        range().prop_map(|r| format!("=SUM(COUNTBLANK(OFFSET($A$1,ROW({r}),0,2,2)))")),
+        range().prop_map(|r| format!("=SUM(INDEX($A$1:$D$6,{{1;3}},0))+COUNTA({r})")),
+    ]
+}
+
+// Ranges that end where INDEX or a name points, and signs over whole ranges.
+fn range_operands() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (cell(), cell()).prop_map(|(a, b)| format!(
+            "=SUM({}:INDEX($A$1:$D$6,MAX(1,MIN(6,{b})),2))",
+            a.trim_start_matches("Sheet2!")
+        )),
+        range().prop_map(|r| format!("=SUM(-{r})")),
+        range().prop_map(|r| format!("=SUM({r}%)")),
+        range().prop_map(|r| format!("=SUMPRODUCT(--({r}>2))")),
+        range().prop_map(|r| format!("=COUNT({r}*1)")),
+        cell().prop_map(|a| format!("=--{a}")),
+        range().prop_map(|r| format!("=ROWS(-{r})+COLUMNS(INDEX({r},1,1))+ROWS(total)")),
+    ]
+}
+
+// Arguments evaluated as arrays, over every cell of a range or the one `@` picks.
+fn array_argument() -> impl Strategy<Value = String> {
+    prop_oneof![
+        range().prop_map(|r| format!("=SUMPRODUCT(ABS({r}))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(ABS(@{r}))")),
+        range().prop_map(|r| format!("=MAX(INDEX(ABS({r}),0))")),
+        range().prop_map(|r| format!("=SUMPRODUCT(IF({r}>2,ABS({r}),0))")),
+        // Stored as dynamic arrays, though they give one value.
+        range().prop_map(|r| format!("=SUM(ABS({r}))")),
+        range().prop_map(|r| format!("=SUM({r}*2)")),
+        (range(), cell()).prop_map(|(r, a)| format!("=MAX(ABS({r}))+{a}")),
     ]
 }
 
@@ -759,6 +921,36 @@ fn two_sheets(date_system: DateSystem) -> UserModel<'static> {
     model.workbook.settings.date_system = date_system;
     model.new_sheet();
     UserModel::from_model(model)
+}
+
+// The lookup is evaluated before the spill of the other sheet, and reads it only through A1.
+#[test]
+fn a_spill_reaches_the_formulas_a_lookup_read_before_it() {
+    for (reader, value) in [
+        ("=TEXTJOIN(\",\",FALSE,Sheet2!B1:B6)", "2,,,,,"),
+        ("=CONCAT(Sheet2!B1:B6)", "2"),
+        ("=LARGE(Sheet2!B1:B6,1)", "2"),
+        ("=VLOOKUP(2,Sheet2!B1:B6,1,FALSE)", "2"),
+    ] {
+        let lookup = "=XLOOKUP(C1,$A$1:$A$6,$C$1:$D$6,\"none\")";
+        let mut model = two_sheets(DateSystem::Date1900);
+        for op in [
+            Op::SetScattered(0, vec![(1, 1, reader.to_string())]),
+            Op::Paste(0, 1, 2, vec![vec![lookup.to_string()]]),
+            Op::Paste(1, 1, 1, vec![vec!["=SEQUENCE(1,2)".to_string()]]),
+        ] {
+            assert!(apply(&mut model, &op));
+        }
+        let mut fresh = evaluated_from_scratch(&model);
+        for _ in 0..2 {
+            for model in [&model, &fresh] {
+                let shown = model.get_formatted_cell_value(0, 1, 1).unwrap();
+                assert_eq!(shown, value, "{reader}");
+            }
+            assert_eq!(values(&model), values(&fresh), "{reader}");
+            fresh.evaluate();
+        }
+    }
 }
 
 #[test]

@@ -46,8 +46,8 @@ fn keeps_shared_formulas(diff: &Diff) -> bool {
 }
 
 impl<'a> UserModel<'a> {
-    // Puts back what a cell held before an input was entered in it.
-    fn restore_entered(
+    // Puts back what a cell held before an input or a filled formula was entered in it.
+    pub(super) fn restore_entered(
         &mut self,
         sheet: u32,
         row: i32,

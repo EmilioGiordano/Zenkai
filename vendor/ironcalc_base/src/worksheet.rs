@@ -740,11 +740,11 @@ impl Worksheet {
                 Some((row_index, row_index))
             };
 
-            for column_index in self.sheet_data.row_columns(row_index) {
+            if let Some((first, last)) = self.sheet_data.column_bounds(row_index) {
                 column_range = if let Some((current_min, current_max)) = column_range {
-                    Some((current_min.min(column_index), current_max.max(column_index)))
+                    Some((current_min.min(first), current_max.max(last)))
                 } else {
-                    Some((column_index, column_index))
+                    Some((first, last))
                 }
             }
         }

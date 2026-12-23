@@ -6,7 +6,9 @@ use std::vec::Vec;
 
 use crate::cell_hash::CellHashMap;
 
-use crate::expressions::parser::static_analysis::run_static_analysis_on_node;
+use crate::expressions::parser::static_analysis::{
+    gives_one_value, is_dynamic_when_typed, run_static_analysis_on_node,
+};
 use crate::{
     calc_result::{CalcResult, Range},
     cell::CellValue,
@@ -45,7 +47,9 @@ use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lookup_indexes::LookupIndexes;
+use crate::name_cuts::NameCuts;
 use crate::open_budget::{OpenAllowance, ResultText};
+use crate::spill_reads::SpillReads;
 use crate::{cf_types::CfCellResult, tz::Tz};
 
 #[cfg(any(test, feature = "mock_time"))]
@@ -184,13 +188,6 @@ fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
     }
 }
 
-pub(crate) enum CellOrRange {
-    // (sheet, row, column)
-    Cell((u32, i32, i32)),
-    // (sheet, start_row, start_column, end_row, end_column)
-    Range((u32, i32, i32, i32, i32)),
-}
-
 /// A dynamical IronCalc model.
 ///
 /// Its is composed of a `Workbook`. Everything else are dynamical quantities:
@@ -227,6 +224,8 @@ pub struct Model<'a> {
     pub(crate) view_id: u32,
     /// A stack of variables used for LET function evaluation. The key is the variable id, and the value is the variable value.
     pub(crate) variable_stack: HashMap<usize, CalcResult>,
+    /// The cell a variable stands for, where `variable_stack` has the value in it.
+    pub(crate) variable_cells: HashMap<usize, CellReferenceIndex>,
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
@@ -235,8 +234,11 @@ pub struct Model<'a> {
     pub(crate) last_lambda_id: usize,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
-    /// A dictionary to keep track of which cells or ranges support a given cell.
-    pub(crate) support: HashMap<CellReferenceIndex, Vec<CellOrRange>>,
+    /// The cells left out of `spill_cells` that spilled all the same.
+    pub(crate) late_spills: Vec<CellReferenceIndex>,
+    /// What the formulas that may spill read, to put each after the spills it reads.
+    pub(crate) spill_reads: SpillReads,
+    pub(crate) name_cuts: NameCuts,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
@@ -289,12 +291,19 @@ pub struct CellIndex {
 /// given once stays the answer.
 pub(crate) type UnitsStyles = HashMap<(i32, String), i32>;
 
+/// A shared formula of a sheet, and whether a cell holding it is a dynamic array.
+#[derive(Clone, Copy)]
+pub(crate) struct StoredFormula {
+    pub(crate) index: i32,
+    pub(crate) is_dynamic: bool,
+}
+
 /// Where a sheet has each of its shared formulas, for a caller storing many in it, which
 /// keeps one while nothing else changes the shared formulas. `last` is the one stored last
 /// and `by_text`, all of them by their text, is built when a formula is another one.
 #[derive(Default)]
 pub(crate) struct KnownFormulas {
-    last: i32,
+    last: Option<StoredFormula>,
     by_text: Option<HashMap<String, i32>>,
 }
 
@@ -306,6 +315,7 @@ impl<'a> Model<'a> {
     }
     pub(crate) fn clear_variable_stack(&mut self) {
         self.variable_stack.clear();
+        self.variable_cells.clear();
         self.last_variable_id = 0;
     }
     pub(crate) fn get_next_lambda_id(&mut self) -> usize {
@@ -340,18 +350,12 @@ impl<'a> Model<'a> {
                 if !absolute_column {
                     column1 += cell.column;
                 }
-                CalcResult::Range {
-                    left: CellReferenceIndex {
-                        sheet: *sheet_index,
-                        row: row1,
-                        column: column1,
-                    },
-                    right: CellReferenceIndex {
-                        sheet: *sheet_index,
-                        row: row1,
-                        column: column1,
-                    },
-                }
+                let reference = CellReferenceIndex {
+                    sheet: *sheet_index,
+                    row: row1,
+                    column: column1,
+                };
+                self.reference_range(reference, reference)
             }
             Node::RangeKind {
                 sheet_name: _,
@@ -383,69 +387,35 @@ impl<'a> Model<'a> {
                     column_right += cell.column;
                 }
                 // FIXME: HACK. The parser is currently parsing Sheet3!A1:A10 as Sheet3!A1:(present sheet)!A10
-                CalcResult::Range {
-                    left: CellReferenceIndex {
+                self.reference_range(
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: row_left,
                         column: column_left,
                     },
-                    right: CellReferenceIndex {
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: row_right,
                         column: column_right,
                     },
-                }
+                )
             }
             // `@` over something that is not a reference gives that value, as in a value
             // context; an import adds `@` to any argument that may be one.
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
-            } => self.evaluate_node_with_reference(child, cell),
+            } => match self.first_row_or_column(child, cell) {
+                Some(first) => first,
+                None => self.evaluate_node_with_reference(child, cell),
+            },
             Node::ParenthesesKind { child } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
         }
     }
 
-    fn get_range(&mut self, left: &Node, right: &Node, cell: CellReferenceIndex) -> CalcResult {
-        let left_result = self.evaluate_node_with_reference(left, cell);
-        let right_result = self.evaluate_node_with_reference(right, cell);
-        match (left_result, right_result) {
-            (
-                CalcResult::Range {
-                    left: left1,
-                    right: right1,
-                },
-                CalcResult::Range {
-                    left: left2,
-                    right: right2,
-                },
-            ) => {
-                if left1.row == right1.row
-                    && left1.column == right1.column
-                    && left2.row == right2.row
-                    && left2.column == right2.column
-                {
-                    return CalcResult::Range {
-                        left: left1,
-                        right: right2,
-                    };
-                }
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "Invalid range".to_string(),
-                }
-            }
-            _ => CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Invalid range".to_string(),
-            },
-        }
-    }
-
-    pub(crate) fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
+    /// The formula in an input, which starts with `=`, or with a sign when it is no number.
+    pub fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
         if let Some(stripped) = value.strip_prefix('=') {
             if stripped.is_empty() {
                 None
@@ -619,11 +589,18 @@ impl<'a> Model<'a> {
         Some(self.evaluate_node_in_context(&node, context_index))
     }
 
-    // Only the ordering of spill cells in `evaluate` reads what supports a cell; recording
-    // it for every formula of a workbook without spills costs a vector per formula.
-    fn record_support(&mut self, cell: CellReferenceIndex, support: CellOrRange) {
-        if !self.spill_cells.is_empty() {
-            self.support.entry(cell).or_default().push(support);
+    pub(crate) fn reference_range(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+    ) -> CalcResult {
+        self.spill_reads.record(left, right);
+        CalcResult::Range { left, right }
+    }
+
+    fn record_range(&mut self, result: &CalcResult) {
+        if let CalcResult::Range { left, right } = result {
+            self.spill_reads.record(*left, *right);
         }
     }
 
@@ -658,17 +635,22 @@ impl<'a> Model<'a> {
                 if !absolute_column {
                     column1 += cell.column;
                 }
-                self.record_support(cell, CellOrRange::Cell((*sheet_index, row1, column1)));
-                self.evaluate_cell(CellReferenceIndex {
+                let reference = CellReferenceIndex {
                     sheet: *sheet_index,
                     row: row1,
                     column: column1,
-                })
+                };
+                self.spill_reads.record(reference, reference);
+                self.evaluate_cell(reference)
             }
             WrongReferenceKind { .. } => {
                 CalcResult::new_error(Error::REF, cell, "Wrong reference".to_string())
             }
-            OpRangeKind { left, right } => self.get_range(left, right, cell),
+            OpRangeKind { left, right } => {
+                let result = self.range_between(left, right, cell);
+                self.record_range(&result);
+                result
+            }
             WrongRangeKind { .. } => {
                 CalcResult::new_error(Error::REF, cell, "Wrong range".to_string())
             }
@@ -705,28 +687,18 @@ impl<'a> Model<'a> {
                 } else {
                     *column2 + cell.column
                 };
-                self.record_support(
-                    cell,
-                    CellOrRange::Range((
-                        *sheet_index,
-                        r1.min(r2),
-                        c1.min(c2),
-                        r1.max(r2),
-                        c1.max(c2),
-                    )),
-                );
-                CalcResult::Range {
-                    left: CellReferenceIndex {
+                self.reference_range(
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: r1.min(r2),
                         column: c1.min(c2),
                     },
-                    right: CellReferenceIndex {
+                    CellReferenceIndex {
                         sheet: *sheet_index,
                         row: r1.max(r2),
                         column: c1.max(c2),
                     },
-                }
+                )
             }
             OpConcatenateKind { left, right } => self.handle_concatenate(left, right, cell),
             OpProductKind { kind, left, right } => match kind {
@@ -744,7 +716,12 @@ impl<'a> Model<'a> {
             OpPowerKind { left, right } => {
                 self.handle_arithmetic(left, right, cell, &|f1, f2| Ok(f1.powf(f2)))
             }
-            FunctionKind { kind, args } => self.evaluate_function(kind, args, cell),
+            FunctionKind { kind, args } => {
+                let result = self.evaluate_function(kind, args, cell);
+                // OFFSET and INDIRECT name what they read only here.
+                self.record_range(&result);
+                result
+            }
             NamedFunctionKind { name, args, id } => {
                 let lambda_result = if let Some(var_id) = id {
                     // Bound by LET — look up the variable, which should be a Lambda.
@@ -790,12 +767,12 @@ impl<'a> Model<'a> {
                 if let Ok(Some(parsed_defined_name)) = self.get_parsed_defined_name(name, *scope) {
                     match parsed_defined_name {
                         ParsedDefinedName::CellReference(reference) => {
+                            self.spill_reads.record(reference, reference);
                             self.evaluate_cell(reference)
                         }
-                        ParsedDefinedName::RangeReference(range) => CalcResult::Range {
-                            left: range.left,
-                            right: range.right,
-                        },
+                        ParsedDefinedName::RangeReference(range) => {
+                            self.reference_range(range.left, range.right)
+                        }
                         ParsedDefinedName::LambdaDefinition(param_names, body) => {
                             let lambda_id = self.get_next_lambda_id();
                             self.lambdas.insert(lambda_id, (param_names, body));
@@ -841,18 +818,31 @@ impl<'a> Model<'a> {
                 format!("Variable name \"{name}\" not found."),
             ),
             CompareKind { kind, left, right } => self.handle_comparison(left, right, cell, kind),
-            UnaryKind { kind, right } => {
-                let r = match self.get_number(right, cell) {
-                    Ok(f) => f,
-                    Err(s) => {
-                        return s;
+            UnaryKind { kind, right } => match kind {
+                OpUnary::Plus => match self.evaluate_node_in_context(right, cell) {
+                    CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+                    CalcResult::Range { left, right } if left.sheet != right.sheet => {
+                        CalcResult::new_error(
+                            Error::ERROR,
+                            cell,
+                            "3D ranges are not allowed".to_string(),
+                        )
                     }
-                };
-                match kind {
-                    OpUnary::Minus => CalcResult::Number(-r),
-                    OpUnary::Percentage => CalcResult::Number(r / 100.0),
+                    CalcResult::Range { left, right } => {
+                        match self.evaluate_range(left, right, cell) {
+                            Ok(array) => CalcResult::Array(array),
+                            Err(error) => error,
+                        }
+                    }
+                    value => value,
+                },
+                OpUnary::Minus => {
+                    self.handle_arithmetic(right, &NumberKind(-1.0), cell, &|f, sign| Ok(f * sign))
                 }
-            }
+                OpUnary::Percentage => {
+                    self.handle_arithmetic(right, &NumberKind(100.0), cell, &|f, by| Ok(f / by))
+                }
+            },
             ErrorKind(kind) => CalcResult::new_error(kind.clone(), cell, "".to_string()),
             ParseErrorKind {
                 formula, message, ..
@@ -911,19 +901,33 @@ impl<'a> Model<'a> {
             ImplicitIntersection {
                 automatic: _,
                 child,
-            } => match self.evaluate_node_with_reference(child, cell) {
-                CalcResult::Range { left, right } => {
-                    match implicit_intersection(&cell, &Range { left, right }) {
-                        Some(cell_reference) => self.evaluate_cell(cell_reference),
-                        None => CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            format!("Error with Implicit Intersection in cell {cell:?}"),
-                        ),
-                    }
+            } => {
+                if let Some(first) = self.first_row_or_column(child, cell) {
+                    return first;
                 }
-                _ => self.evaluate_node_in_context(child, cell),
-            },
+                match self.evaluate_node_with_reference(child, cell) {
+                    CalcResult::Range { left, right } => {
+                        match implicit_intersection(&cell, &Range { left, right }) {
+                            Some(cell_reference) => self.evaluate_cell(cell_reference),
+                            None => CalcResult::new_error(
+                                Error::VALUE,
+                                cell,
+                                format!("Error with Implicit Intersection in cell {cell:?}"),
+                            ),
+                        }
+                    }
+                    // Excel takes the top left value of an array, whatever the cell's position.
+                    CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
+                        Some(value) => self.array_node_value(value, cell),
+                        None => CalcResult::new_error(
+                            Error::CALC,
+                            cell,
+                            "Implicit intersection of an empty array".to_string(),
+                        ),
+                    },
+                    _ => self.evaluate_node_in_context(child, cell),
+                }
+            }
             LambdaDefKind { parameters, body } => {
                 let id = self.get_next_lambda_id();
                 self.lambdas.insert(id, (parameters.clone(), *body.clone()));
@@ -947,6 +951,19 @@ impl<'a> Model<'a> {
             return Err("Invalid row".to_string());
         }
         Ok(format!("{}!{}{}", sheet.name, column, cell_reference.row))
+    }
+
+    fn array_node_value(&self, node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
+        match node {
+            ArrayNode::Number(n) => CalcResult::Number(*n),
+            ArrayNode::Boolean(b) => CalcResult::Boolean(*b),
+            ArrayNode::String(s) => CalcResult::String(s.clone()),
+            ArrayNode::Error(error) => {
+                let message = error.to_localized_error_string(self.language);
+                CalcResult::new_error(error.clone(), cell, message)
+            }
+            ArrayNode::Empty => CalcResult::EmptyCell,
+        }
     }
 
     fn get_value_from_array(
@@ -984,8 +1001,11 @@ impl<'a> Model<'a> {
             }
             _ => None,
         };
-        // An array result or an array formula writes, grows, shrinks or clears spill cells.
-        if original_range.is_some() || matches!(result, CalcResult::Array(_)) {
+        // An array result or an array formula of several cells writes, grows, shrinks or clears
+        // spill cells.
+        if original_range.is_some_and(|(_, size)| size != (1, 1))
+            || matches!(result, CalcResult::Array(_))
+        {
             self.criteria_ranges.forget_values();
             self.lookup_indexes.forget();
         }
@@ -1014,6 +1034,9 @@ impl<'a> Model<'a> {
 
             match original_range {
                 Some((true, _)) => {
+                    if (array_width, array_height) != (1, 1) && !self.may_spill(sheet, cell) {
+                        self.late_spills.push(cell_reference);
+                    }
                     if row + array_height - 1 > LAST_ROW || column + array_width - 1 > LAST_COLUMN {
                         return self.set_cells_with_result(
                             cell_reference,
@@ -1145,42 +1168,15 @@ impl<'a> Model<'a> {
                     return Ok(());
                 }
                 None => {
-                    // Scalar formula produced an array at runtime. We only coerce safely
-                    // when the array is 1x1 (the result is genuinely a single value just
-                    // wrapped in an array). For larger arrays, Excel would apply implicit
-                    // intersection (legacy) or, for formulas identified as dynamic/array
-                    // at parse time, auto-spill. In this `original_range == None` path we
-                    // do not have that array/dynamic context, so neither behavior is
-                    // available here; picking [0][0] could silently produce wrong results.
-                    // Emit #VALUE! instead so the divergence is visible.
-                    let coerced = if array_width == 1 && array_height == 1 {
-                        match self.get_value_from_array(array, 1, 1) {
-                            Some(node) => array_node_to_formula_value(node),
-                            None => FormulaValue::error(
-                                Error::VALUE,
-                                "".to_string(),
-                                "Unexpected array result".to_string(),
-                            ),
-                        }
-                    } else {
-                        // Currently unreachable from normal user formulas: static
-                        // analysis wraps array-returning subexpressions in scalar
-                        // contexts in implicit intersection (`@`), which collapses
-                        // them to a single value before they reach the cell. If we
-                        // ever get here, static analysis or implicit-intersection
-                        // insertion has regressed.
-                        debug_assert!(
-                            false,
-                            "Larger-than-1x1 array reached scalar-context cell \
-                             (sheet={sheet}, row={row}, column={column}, \
-                             {array_width}x{array_height}); implicit intersection \
-                             was expected to collapse it.",
-                        );
-                        FormulaValue::error(
+                    // Deliberate: Excel shows the first element of an array in a plain cell, so
+                    // =ISNUMBER(SEARCH({"a","b"},A1)) from a file answers for "a".
+                    let coerced = match self.get_value_from_array(array, 1, 1) {
+                        Some(node) => array_node_to_formula_value(node),
+                        None => FormulaValue::error(
                             Error::VALUE,
                             "".to_string(),
-                            "Array result in scalar context".to_string(),
-                        )
+                            "Unexpected array result".to_string(),
+                        ),
                     };
                     let new_cell = Cell::CellFormula {
                         f: formula,
@@ -1596,10 +1592,14 @@ impl<'a> Model<'a> {
                     }
                 }
                 let original_cell = cell.clone();
+                let mut held = (1, 1);
                 // Clear the pre-existing spill area of a dynamic formula before re-evaluating.
                 // This must happen after the CellState check so that a recursive call from a
                 // spill cell does not wipe out spill cells that were just written.
-                if let Some((width, height)) = original_cell.dynamic_range() {
+                if let Some((width, height)) =
+                    original_cell.dynamic_range().filter(|size| *size != (1, 1))
+                {
+                    held = (width, height);
                     self.criteria_ranges.forget_values();
                     self.lookup_indexes.forget();
                     let ws = match self.workbook.worksheet_mut(cell_reference.sheet) {
@@ -1632,6 +1632,8 @@ impl<'a> Model<'a> {
                                 self.result_text
                                     .replace(|| ws.sheet_data.get(r, c), &Cell::default());
                                 let _ = ws.cell_clear_contents(r, c);
+                            } else {
+                                held = (1, 1);
                             }
                         }
                     }
@@ -1640,6 +1642,11 @@ impl<'a> Model<'a> {
                 self.cells.insert(key, CellState::Evaluating);
                 let formulas = Arc::clone(&self.parsed_formulas[cell_reference.sheet as usize]);
                 let (node, _static_result) = &formulas[f as usize];
+                let cut = match original_cell {
+                    Cell::CellFormula { .. } => self.name_cut(cell_reference.sheet, f, node),
+                    _ => None,
+                };
+                let node = cut.as_deref().unwrap_or(node);
                 let result = self.evaluate_node_in_context(node, cell_reference);
 
                 // At this point a range needs to be transformed into an array
@@ -1692,6 +1699,15 @@ impl<'a> Model<'a> {
                     return CalcResult::new_error(Error::ERROR, cell_reference, e);
                 };
 
+                if original_cell.dynamic_range().is_some() {
+                    let size = self
+                        .fetch_cell(cell_reference)
+                        .and_then(Cell::dynamic_range);
+                    if size.is_some_and(|(width, height)| width > held.0 || height > held.1) {
+                        self.spill_reads.grew(cell_reference);
+                    }
+                }
+
                 // mark cell as evaluated
                 self.cells.insert(key, CellState::Evaluated);
 
@@ -1705,47 +1721,22 @@ impl<'a> Model<'a> {
                         //   * Array formula anchor (CSE/Dynamic): read the stored value,
                         //     which is `#SPILL!` or `#CALC!` instead of the first array
                         //     value when the array could not be written.
-                        //   * Plain scalar formula: 1x1 -> unwrap to the single value;
-                        //     larger -> `#VALUE!`, mirroring `set_cells_with_result`.
+                        //   * Plain formula: the first element.
                         if matches!(original_cell, Cell::ArrayFormula { .. }) {
                             return match self.fetch_cell(cell_reference) {
                                 Some(cell) => self.get_cell_value(cell, cell_reference),
                                 None => CalcResult::EmptyCell,
                             };
                         }
-                        let array_height = a.len();
-                        let array_width = if array_height > 0 { a[0].len() } else { 0 };
-                        if array_width != 1 || array_height != 1 {
-                            // Currently unreachable from normal user formulas: static
-                            // analysis wraps array-returning subexpressions in scalar
-                            // contexts in implicit intersection (`@`), which collapses
-                            // them to a single value before they reach the cell. If we
-                            // ever get here, static analysis or implicit-intersection
-                            // insertion has regressed. Mirrors the assertion in
-                            // `set_cells_with_result` so that the cell value and the
-                            // value observed by in-pass dependents stay consistent.
-                            debug_assert!(
-                                false,
-                                "Larger-than-1x1 array reached scalar-context cell \
-                                 ({cell_reference:?}, {array_width}x{array_height}); \
-                                 implicit intersection was expected to collapse it.",
-                            );
-                            CalcResult::new_error(
+                        match a.first().and_then(|row| row.first()) {
+                            // Stored as 0, as below.
+                            Some(ArrayNode::Empty) => CalcResult::Number(0.0),
+                            Some(node) => self.array_node_value(node, cell_reference),
+                            None => CalcResult::new_error(
                                 Error::VALUE,
                                 cell_reference,
-                                "Array result in scalar context".to_string(),
-                            )
-                        } else {
-                            match a[0][0] {
-                                ArrayNode::Number(n) => CalcResult::Number(n),
-                                ArrayNode::Boolean(b) => CalcResult::Boolean(b),
-                                ArrayNode::String(ref s) => CalcResult::String(s.clone()),
-                                ArrayNode::Error(ref error) => {
-                                    let message = error.to_localized_error_string(self.language);
-                                    CalcResult::new_error(error.clone(), cell_reference, message)
-                                }
-                                ArrayNode::Empty => CalcResult::EmptyCell,
-                            }
+                                "Unexpected array result".to_string(),
+                            ),
                         }
                     }
                     // Stored as 0 by `set_cells_with_result`; a later read of the cell
@@ -1918,11 +1909,14 @@ impl<'a> Model<'a> {
             tz,
             view_id: 0,
             variable_stack: HashMap::new(),
+            variable_cells: HashMap::new(),
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             spill_cells: Vec::new(),
-            support: HashMap::new(),
+            late_spills: Vec::new(),
+            spill_reads: SpillReads::default(),
+            name_cuts: NameCuts::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,
@@ -2816,13 +2810,14 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    // `set_user_input` for a scalar formula that is already stored, so no text is parsed.
+    // `set_user_input` for a formula that gives one value and is already stored, so no text is
+    // parsed.
     pub(crate) fn set_user_formula_index(
         &mut self,
         sheet: u32,
         row: i32,
         column: i32,
-        formula_index: i32,
+        formula: StoredFormula,
         styles: &mut UnitsStyles,
     ) -> Result<(), String> {
         self.prepare_cell_for_user_input(sheet, row, column)?;
@@ -2833,13 +2828,14 @@ impl<'a> Model<'a> {
                 .styles
                 .get_style_without_quote_prefix(style_index)?;
         }
-        self.workbook.worksheet_mut(sheet)?.set_cell_with_formula(
-            row,
-            column,
-            formula_index,
-            style_index,
-        )?;
-        self.apply_formula_units(sheet, row, column, formula_index, style_index, styles)
+        let StoredFormula { index, is_dynamic } = formula;
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        if is_dynamic {
+            worksheet.set_cell_with_dynamic_formula(row, column, index, style_index, 1, 1)?;
+        } else {
+            worksheet.set_cell_with_formula(row, column, index, style_index)?;
+        }
+        self.apply_formula_units(sheet, row, column, index, style_index, styles)
     }
 
     /// Sets an array formula in an area (CSE formula)
@@ -2978,7 +2974,8 @@ impl<'a> Model<'a> {
     }
 
     /// Parses `formula` as written in (`sheet`, `row`, `column`) and adds it to the sheet's
-    /// shared formulas unless it is there already. Returns its index and whether it may spill.
+    /// shared formulas unless it is there already. Returns its index and whether a cell where it
+    /// is typed holds it as a dynamic array.
     pub(crate) fn store_formula(
         &mut self,
         sheet: u32,
@@ -2988,7 +2985,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = static_result.may_spill();
+        let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
         let found = self
             .workbook
             .worksheet(sheet)?
@@ -3015,12 +3012,12 @@ impl<'a> Model<'a> {
             return self.store_formula(sheet, row, column, formula);
         };
         let stored = self.store_formula_known(sheet, row, column, formula, *last, by_text)?;
-        *last = stored.0;
-        Ok(stored)
+        *last = Some(stored);
+        Ok((stored.index, stored.is_dynamic))
     }
 
-    /// As [Model::store_formula], for a caller storing many formulas: the shared formula at
-    /// `hint` is checked first, then `known`, the sheet's shared formulas by text, which is
+    /// As [Model::store_formula], for a caller storing many formulas: `hint`, one it got here
+    /// before, is checked first, then `known`, the sheet's shared formulas by text, which is
     /// built on first use and kept by the caller, instead of scanning them all each time.
     pub(crate) fn store_formula_known(
         &mut self,
@@ -3028,43 +3025,35 @@ impl<'a> Model<'a> {
         row: i32,
         column: i32,
         formula: &str,
-        hint: i32,
+        hint: Option<StoredFormula>,
         known: &mut Option<HashMap<String, i32>>,
-    ) -> Result<(i32, bool), String> {
+    ) -> Result<StoredFormula, String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = static_result.may_spill();
-        let found = {
-            let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
-            if usize::try_from(hint)
-                .ok()
-                .and_then(|at| shared_formulas.get(at))
-                == Some(&s)
-            {
-                Some(hint)
-            } else {
-                let known = known.get_or_insert_with(|| {
-                    let mut known = HashMap::with_capacity(shared_formulas.len());
-                    for (index, text) in shared_formulas.iter().enumerate() {
-                        known.entry(text.clone()).or_insert(index as i32);
-                    }
-                    known
-                });
-                known.get(&s).copied()
+        let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
+        let at_hint = hint.and_then(|hint| shared_formulas.get(usize::try_from(hint.index).ok()?))
+            == Some(&s);
+        if let Some(hint) = hint.filter(|_| at_hint) {
+            return Ok(hint);
+        }
+        let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
+        let known = known.get_or_insert_with(|| {
+            let mut known = HashMap::with_capacity(shared_formulas.len());
+            for (index, text) in (0..).zip(shared_formulas) {
+                known.entry(text.clone()).or_insert(index);
             }
-        };
-        let formula_index = match found {
-            Some(index) => index,
+            known
+        });
+        let index = match known.get(&s) {
+            Some(index) => *index,
             None => {
                 let index =
                     self.push_shared_formula(sheet, s.clone(), parsed_formula, static_result)?;
-                if let Some(known) = known {
-                    known.insert(s, index);
-                }
+                known.insert(s, index);
                 index
             }
         };
-        Ok((formula_index, is_dynamic))
+        Ok(StoredFormula { index, is_dynamic })
     }
 
     // `formula` parsed as written in (`sheet`, `row`, `column`), its static analysis and its
@@ -3494,8 +3483,27 @@ impl<'a> Model<'a> {
         cells
     }
 
-    /// Collects all dynamic-formula anchor cells in natural (sheet, row, column) order
-    /// and stores them in `self.spill_cells`.
+    /// Whether `cell` is a dynamic formula that spills or may do so. One known to give a single
+    /// value, such as `SUM(ABS(A1:A3))`, needs no ordering before the cells that read it: a
+    /// column of them costs what a column of plain formulas does.
+    pub fn may_spill(&self, sheet: u32, cell: &Cell) -> bool {
+        let Cell::ArrayFormula(array) = cell else {
+            return false;
+        };
+        let gives_one_value = || {
+            self.parsed_formulas
+                .get(sheet as usize)
+                .and_then(|formulas| formulas.get(usize::try_from(array.f).ok()?))
+                .is_some_and(|(node, result)| !result.may_spill() || gives_one_value(node))
+        };
+        let is_blocked =
+            || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
+        array.kind == ArrayKind::Dynamic
+            && (array.r != (1, 1) || is_blocked() || !gives_one_value())
+    }
+
+    /// Collects all dynamic-formula anchor cells that may spill in natural (sheet, row, column)
+    /// order and stores them in `self.spill_cells`.
     fn collect_spill_cells(&mut self) {
         let mut spill_cells = Vec::new();
         for (sheet_index, worksheet) in self.workbook.worksheets.iter().enumerate() {
@@ -3505,7 +3513,7 @@ impl<'a> Model<'a> {
             }
             for row in worksheet.sheet_data.rows_sorted() {
                 for (col, cell) in worksheet.sheet_data.row_cells(row) {
-                    if cell.dynamic_range().is_some() && !cell.is_cached_value() {
+                    if self.may_spill(sheet_index as u32, cell) && !cell.is_cached_value() {
                         spill_cells.push(CellReferenceIndex {
                             sheet: sheet_index as u32,
                             row,
@@ -3518,87 +3526,73 @@ impl<'a> Model<'a> {
         self.spill_cells = spill_cells;
     }
 
-    /// Returns all cells in the current spill area of a dynamic-formula anchor,
-    /// including the anchor itself.
-    fn get_spill_area(&self, cell_ref: CellReferenceIndex) -> Vec<CellReferenceIndex> {
-        let ws = match self.workbook.worksheet(cell_ref.sheet) {
-            Ok(ws) => ws,
-            Err(_) => return Vec::new(),
-        };
-        let Some((width, height)) = ws
-            .cell(cell_ref.row, cell_ref.column)
-            .and_then(Cell::dynamic_range)
-        else {
-            return Vec::new();
-        };
-        (cell_ref.row..cell_ref.row + height)
-            .flat_map(|r| {
-                (cell_ref.column..cell_ref.column + width).map(move |c| CellReferenceIndex {
-                    sheet: cell_ref.sheet,
-                    row: r,
-                    column: c,
-                })
+    /// Moves every spill that reached cells already read before the first formula that read one,
+    /// itself or through others. Returns whether any moved.
+    fn order_grown_spills(&mut self) -> bool {
+        let grown = self.spill_reads.take_grown();
+        let moves: Vec<(CellReferenceIndex, CellReferenceIndex)> = grown
+            .into_iter()
+            .filter_map(|anchor| {
+                let size = self.fetch_cell(anchor).and_then(Cell::dynamic_range)?;
+                let place = self.spill_cells.iter().position(|cell| *cell == anchor)?;
+                let reader = self.spill_reads.first_reader(anchor, size)?;
+                (reader < place).then(|| (anchor, self.spill_cells[reader]))
             })
-            .collect()
-    }
-
-    /// Returns true if any position in `positions` falls within a dependency of `cell`.
-    fn position_in_support(
-        &self,
-        cell: CellReferenceIndex,
-        positions: &[CellReferenceIndex],
-    ) -> bool {
-        let deps = match self.support.get(&cell) {
-            Some(d) => d,
-            None => return false,
-        };
-        for dep in deps {
-            match *dep {
-                CellOrRange::Cell((sheet, row, col)) => {
-                    if positions
-                        .iter()
-                        .any(|p| p.sheet == sheet && p.row == row && p.column == col)
-                    {
-                        return true;
-                    }
-                }
-                CellOrRange::Range((sheet, r1, c1, r2, c2)) => {
-                    if positions.iter().any(|p| {
-                        p.sheet == sheet
-                            && p.row >= r1
-                            && p.row <= r2
-                            && p.column >= c1
-                            && p.column <= c2
-                    }) {
-                        return true;
-                    }
-                }
-            }
+            .collect();
+        for (anchor, reader) in &moves {
+            self.spill_cells.retain(|cell| cell != anchor);
+            let place = self.spill_cells.iter().position(|cell| cell == reader);
+            self.spill_cells.insert(place.unwrap_or(0), *anchor);
         }
-        false
+        !moves.is_empty()
     }
 
     /// Evaluates the model using a two-phase algorithm that correctly handles dynamic arrays.
     ///
     /// Phase 1 evaluates all spill-capable cells first (in dependency order), so their spill
-    /// areas are populated before any other cell reads from them.  When a spill cell writes
-    /// into a position that an earlier spill cell depends on, the two cells are reordered and
-    /// the phase restarts.  A restart bound of N*N prevents infinite loops caused by circular
-    /// dependencies between spill cells.
+    /// areas are populated before any other cell reads from them.  When a spill cell reaches
+    /// a position that an earlier spill cell depends on, directly or through other formulas,
+    /// the two cells are reordered and the phase restarts.  A restart bound of N*N prevents
+    /// infinite loops caused by circular dependencies between spill cells.
     ///
     /// Phase 2 evaluates every remaining cell in natural order.  Because all spill areas have
     /// already been written, regular cells always read the correct spill values.
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
         self.dependencies = None;
-        self.circular_hits = 0;
-        self.circular_cells.clear();
         self.last_recalculation = Recalculation::Full;
         self.full_evaluations += 1;
+        self.start_name_cuts();
         self.collect_spill_cells();
+        loop {
+            self.late_spills.clear();
+            self.evaluate_cells();
+            if self.result_text.is_spent() {
+                return;
+            }
+            if self.late_spills.is_empty() {
+                break;
+            }
+            // Cells evaluated before a late spill may have read what was there. Each round
+            // orders at least one more spill, so this ends.
+            let mut known: HashSet<CellReferenceIndex> = self.spill_cells.iter().copied().collect();
+            let ordered = known.len();
+            known.extend(self.late_spills.drain(..));
+            if known.len() == ordered {
+                break;
+            }
+            self.spill_cells = known.into_iter().collect();
+            self.spill_cells
+                .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
+        }
+        self.evaluate_conditional_formatting();
+    }
 
+    fn evaluate_cells(&mut self) {
+        self.circular_hits = 0;
+        self.circular_cells.clear();
         let n = self.spill_cells.len();
-        // Each restart fixes at least one pair; O(N*N) restarts suffice.
+        // A restart keeps what each spill covers, so another one needs a spill that grew again.
         let max_restarts = n * n + 1;
         let mut retry = true;
         let mut restart_count = 0;
@@ -3606,7 +3600,7 @@ impl<'a> Model<'a> {
         while retry && restart_count < max_restarts {
             retry = false;
             self.cells.clear();
-            self.support.clear();
+            self.spill_reads.start();
             self.criteria_ranges.start_full();
             self.lookup_indexes.start();
             self.clear_variable_stack();
@@ -3614,29 +3608,16 @@ impl<'a> Model<'a> {
 
             // Phase 1: evaluate spill cells, correcting their order when needed.
             for i in 0..self.spill_cells.len() {
-                let spill_cell = self.spill_cells[i];
-                self.evaluate_cell(spill_cell);
-
-                // Find every cell position written by this spill (anchor + spill cells).
-                let spill_area = self.get_spill_area(spill_cell);
-
-                // If any of those positions is a dependency of a spill cell that was
-                // evaluated earlier (index j < i), the current cell must come first.
-                for j in 0..i {
-                    let prev = self.spill_cells[j];
-                    if self.position_in_support(prev, &spill_area) {
-                        let moved = self.spill_cells.remove(i);
-                        self.spill_cells.insert(j, moved);
-                        retry = true;
-                        restart_count += 1;
-                        break;
-                    }
-                }
-                if retry {
+                self.spill_reads.set_reader(i);
+                self.evaluate_cell(self.spill_cells[i]);
+                if self.order_grown_spills() {
+                    retry = true;
+                    restart_count += 1;
                     break;
                 }
             }
         }
+        self.spill_reads.finish();
 
         // Phase 2: evaluate everything else; spill cells are already Evaluated and skipped.
         // Fallback when max restarts is exceeded (circular spill dependency).
@@ -3660,10 +3641,6 @@ impl<'a> Model<'a> {
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
-        if self.result_text.is_spent() {
-            return;
-        }
-        self.evaluate_conditional_formatting();
     }
 
     /// Removes the content of every cell in the range but leaves the style.

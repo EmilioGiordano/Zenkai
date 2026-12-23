@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
+use crate::functions::lift::ElementError;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -47,9 +48,6 @@ impl<'a> Model<'a> {
                                 ArrayNode::Number(value) => {
                                     f(value);
                                 }
-                                ArrayNode::Boolean(b) => {
-                                    f(if b { 1.0 } else { 0.0 });
-                                }
                                 ArrayNode::Error(error) => {
                                     return Err(CalcResult::Error {
                                         error,
@@ -57,9 +55,8 @@ impl<'a> Model<'a> {
                                         message: "Error in array".to_string(),
                                     });
                                 }
-                                _ => {
-                                    // ignore non-numeric
-                                }
+                                // As in Excel, a boolean counts only as an argument of its own.
+                                _ => {}
                             }
                         }
                     }
@@ -144,12 +141,6 @@ impl<'a> Model<'a> {
                                 ArrayNode::Number(value) => {
                                     f(value);
                                 }
-                                ArrayNode::Boolean(b) => {
-                                    f(if b { 1.0 } else { 0.0 });
-                                }
-                                ArrayNode::String(_) => {
-                                    f(0.0);
-                                }
                                 ArrayNode::Error(error) => {
                                     return Err(CalcResult::Error {
                                         error,
@@ -157,7 +148,9 @@ impl<'a> Model<'a> {
                                         message: "Error in array".to_string(),
                                     });
                                 }
-                                ArrayNode::Empty => {}
+                                // Excel reads booleans and texts in the cells of a range and
+                                // skips them inside an array.
+                                _ => {}
                             }
                         }
                     }
@@ -294,7 +287,7 @@ impl<'a> Model<'a> {
                     if let Node::ReferenceKind { .. } = arg.without_parentheses() {
                         // Do nothing
                         count += 1.0;
-                    } else if let Ok(t) = s.parse::<f64>() {
+                    } else if let Some(t) = self.cast_number(&s) {
                         sum += t;
                         count += 1.0;
                     } else {
@@ -313,7 +306,28 @@ impl<'a> Model<'a> {
                 }
                 error @ CalcResult::Error { .. } => return error,
                 CalcResult::EmptyCell | CalcResult::EmptyArg => {}
-                CalcResult::Array(_) | CalcResult::Lambda(_) => {
+                CalcResult::Array(array) => {
+                    for node in array.into_iter().flatten() {
+                        match node {
+                            ArrayNode::Number(value) => {
+                                count += 1.0;
+                                sum += value;
+                            }
+                            // As in Excel, a text inside an array is 0, even that of a number,
+                            // and a boolean is skipped, although one in a cell counts.
+                            ArrayNode::String(_) => count += 1.0,
+                            ArrayNode::Error(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                );
+                            }
+                            ArrayNode::Boolean(_) | ArrayNode::Empty => {}
+                        }
+                    }
+                }
+                CalcResult::Lambda(_) => {
                     return CalcResult::Error {
                         error: Error::NIMPL,
                         origin: cell,
@@ -349,7 +363,7 @@ impl<'a> Model<'a> {
                 }
                 CalcResult::String(s)
                     if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. })
-                        && s.parse::<f64>().is_ok() =>
+                        && self.cast_number(&s).is_some() =>
                 {
                     result += 1.0;
                 }
@@ -370,6 +384,15 @@ impl<'a> Model<'a> {
                             }) {
                                 result += 1.0;
                             }
+                        }
+                    }
+                }
+                // Only the numbers of an array count: `TRUE` and `"5"` count as arguments of their
+                // own, as in Excel, but not inside an array.
+                CalcResult::Array(array) => {
+                    for node in array.iter().flatten() {
+                        if matches!(node, ArrayNode::Number(_)) {
+                            result += 1.0;
                         }
                     }
                 }
@@ -460,6 +483,10 @@ impl<'a> Model<'a> {
                             }
                         }
                     }
+                }
+                // Excel counts blanks only in a range and takes no array here.
+                CalcResult::Array(_) => {
+                    return CalcResult::new_error(Error::VALUE, cell, "Range expected".to_string());
                 }
                 _ => {}
             };
@@ -866,19 +893,21 @@ impl<'a> Model<'a> {
         CalcResult::Number(kurt)
     }
 
-    pub(crate) fn fn_large(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+    // The value of LARGE and SMALL at each position `k`, in the order `compare` gives.
+    fn value_at_position(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        compare: fn(&f64, &f64) -> Ordering,
+    ) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
         let values = match self.evaluate_node_in_context(&args[0], cell) {
             CalcResult::Array(array) => match self.values_from_array(array) {
                 Ok(v) => v,
-                Err(e) => {
-                    return CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: format!("Unsupported array argument: {}", e),
-                    }
+                Err(error) => {
+                    return CalcResult::new_error(error, cell, "Error in array".to_string())
                 }
             },
             CalcResult::Range { left, right } => match self.values_from_range(left, right) {
@@ -926,6 +955,7 @@ impl<'a> Model<'a> {
                     };
                 }
             }
+            error @ CalcResult::Error { .. } => return error,
             _ => {
                 return CalcResult::Error {
                     error: Error::NIMPL,
@@ -934,141 +964,32 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        let k = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.trunc(),
-            Err(s) => return s,
-        };
-        if k < 1.0 {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K must be >= 1".to_string(),
-            };
-        }
-        let mut numeric_values: Vec<f64> = values.into_iter().flatten().collect();
-        if numeric_values.is_empty() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "No numeric values for LARGE".to_string(),
-            };
-        }
-        numeric_values.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
-        let k_usize = k as usize;
-        if k_usize > numeric_values.len() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K is larger than the number of data points".to_string(),
-            };
-        }
-        CalcResult::Number(numeric_values[k_usize - 1])
+        let mut numbers: Vec<f64> = values.into_iter().flatten().collect();
+        numbers.sort_by(compare);
+        self.lift(&args[1..], cell, |model, elements| {
+            let k = model.element_to_number(elements[0])?.trunc();
+            if k < 1.0 {
+                return Err(ElementError::new(Error::NUM, "K must be >= 1"));
+            }
+            match numbers.get(k as usize - 1) {
+                Some(number) => Ok(ArrayNode::Number(*number)),
+                None => Err(ElementError::new(
+                    Error::NUM,
+                    "K is larger than the number of data points",
+                )),
+            }
+        })
+    }
+
+    pub(crate) fn fn_large(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.value_at_position(args, cell, |a, b| {
+            b.partial_cmp(a).unwrap_or(Ordering::Equal)
+        })
     }
 
     pub(crate) fn fn_small(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() != 2 {
-            return CalcResult::new_args_number_error(cell);
-        }
-
-        let values = match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::Array(array) => match self.values_from_array(array) {
-                Ok(v) => v,
-                Err(e) => {
-                    return CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: format!("Unsupported array argument: {}", e),
-                    }
-                }
-            },
-            CalcResult::Range { left, right } => match self.values_from_range(left, right) {
-                Ok(v) => v,
-                Err(e) => return e,
-            },
-            CalcResult::Boolean(value) => {
-                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(if value { 1.0 } else { 0.0 })]
-                } else {
-                    return CalcResult::Error {
-                        error: Error::NUM,
-                        origin: cell,
-                        message: "Unsupported argument type".to_string(),
-                    };
-                }
-            }
-            CalcResult::Number(value) => {
-                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(value)]
-                } else {
-                    return CalcResult::Error {
-                        error: Error::NUM,
-                        origin: cell,
-                        message: "Unsupported argument type".to_string(),
-                    };
-                }
-            }
-            CalcResult::String(value) => {
-                if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-                    if let Some(parsed) = self.cast_number(&value) {
-                        vec![Some(parsed)]
-                    } else {
-                        return CalcResult::Error {
-                            error: Error::VALUE,
-                            origin: cell,
-                            message: "Unsupported argument type".to_string(),
-                        };
-                    }
-                } else {
-                    return CalcResult::Error {
-                        error: Error::NUM,
-                        origin: cell,
-                        message: "Unsupported argument type".to_string(),
-                    };
-                }
-            }
-            _ => {
-                return CalcResult::Error {
-                    error: Error::NIMPL,
-                    origin: cell,
-                    message: "Unsupported argument type".to_string(),
-                }
-            }
-        };
-
-        let k = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.trunc(),
-            Err(s) => return s,
-        };
-
-        if k < 1.0 {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K must be >= 1".to_string(),
-            };
-        }
-
-        let mut numeric_values: Vec<f64> = values.into_iter().flatten().collect();
-        if numeric_values.is_empty() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "No numeric values for SMALL".to_string(),
-            };
-        }
-
-        // For SMALL, sort ascending
-        numeric_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-
-        let k_usize = k as usize;
-        if k_usize > numeric_values.len() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K is larger than the number of data points".to_string(),
-            };
-        }
-
-        CalcResult::Number(numeric_values[k_usize - 1])
+        self.value_at_position(args, cell, |a, b| {
+            a.partial_cmp(b).unwrap_or(Ordering::Equal)
+        })
     }
 }

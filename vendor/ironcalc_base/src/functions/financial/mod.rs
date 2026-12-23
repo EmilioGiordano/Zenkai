@@ -810,13 +810,13 @@ impl<'a> Model<'a> {
         if arg_count < 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let rate = match self.get_number(&args[0], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
+        let rate = self.evaluate_node_in_context(&args[0], cell);
+        if rate.is_error() {
+            return rate;
+        }
         let mut values = Vec::new();
         for arg in &args[1..] {
-            match self.evaluate_node_in_context(arg, cell) {
+            match self.evaluate_argument(arg, cell) {
                 CalcResult::Number(value) => values.push(value),
                 CalcResult::Range { left, right } => {
                     if left.sheet != right.sheet {
@@ -872,16 +872,47 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                // As in SUM, a boolean or a text counts as an argument of its own, not in a cell.
+                CalcResult::Boolean(value) => values.push(if value { 1.0 } else { 0.0 }),
+                CalcResult::String(text) => match self.cast_number(&text) {
+                    Some(value) => values.push(value),
+                    None => {
+                        return CalcResult::new_error(
+                            Error::VALUE,
+                            cell,
+                            "Argument cannot be cast into number".to_string(),
+                        )
+                    }
+                },
+                CalcResult::Array(array) => {
+                    for node in array.into_iter().flatten() {
+                        match node {
+                            ArrayNode::Number(value) => values.push(value),
+                            ArrayNode::Error(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                );
+                            }
+                            // Booleans and texts are ignored, as in a range.
+                            _ => {}
+                        }
+                    }
+                }
                 error @ CalcResult::Error { .. } => return error,
                 _ => {
                     // We ignore booleans and strings
                 }
             };
         }
-        match compute_npv(rate, &values) {
-            Ok(f) => CalcResult::Number(f),
-            Err(error) => CalcResult::new_error(error.0, cell, error.1),
-        }
+        self.lift_values(vec![rate], cell, |model, elements| {
+            let rate = model.element_to_number(elements[0])?;
+            match compute_npv(rate, &values) {
+                Ok(value) => Ok(ArrayNode::Number(value)),
+                Err((error, _)) => Err(error.into()),
+            }
+        })
     }
 
     // Returns the internal rate of return for a series of cash flows represented by the numbers

@@ -2,6 +2,7 @@ mod test_add_implicit_intersection;
 mod test_arrays;
 mod test_complex_precedence;
 mod test_cut_range;
+mod test_double_minus;
 mod test_excel_export_lambda_let;
 mod test_general;
 mod test_implicit_intersection;

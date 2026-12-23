@@ -4,7 +4,7 @@ use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     functions::Function,
-    model::Model,
+    model::{Model, ParsedDefinedName},
 };
 
 /// Recursively walks `node`, replacing every `NamedVariableKind { name, id: None }` whose
@@ -93,6 +93,50 @@ pub(super) fn assign_variable_ids(node: &mut Node, target: &str, id: u32) {
 }
 
 impl<'a> Model<'a> {
+    pub(super) fn bind_variable(&mut self, id: usize, node: &Node, cell: CellReferenceIndex) {
+        if let Some(reference) = self.cell_named_by(node, cell) {
+            self.variable_cells.insert(id, reference);
+        }
+        let value = self.evaluate_node_in_context(node, cell);
+        self.variable_stack.insert(id, value);
+    }
+
+    pub(super) fn unbind_variable(&mut self, id: usize) {
+        self.variable_stack.remove(&id);
+        self.variable_cells.remove(&id);
+    }
+
+    fn cell_named_by(&self, node: &Node, cell: CellReferenceIndex) -> Option<CellReferenceIndex> {
+        match node.without_parentheses() {
+            Node::ReferenceKind {
+                sheet_index,
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+                ..
+            } => Some(CellReferenceIndex {
+                sheet: *sheet_index,
+                row: if *absolute_row { *row } else { *row + cell.row },
+                column: if *absolute_column {
+                    *column
+                } else {
+                    *column + cell.column
+                },
+            }),
+            Node::DefinedNameKind((name, scope, _)) => {
+                match self.get_parsed_defined_name(name, *scope) {
+                    Ok(Some(ParsedDefinedName::CellReference(reference))) => Some(reference),
+                    _ => None,
+                }
+            }
+            Node::NamedVariableKind { id: Some(id), .. } => {
+                self.variable_cells.get(&(*id as usize)).copied()
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn fn_let(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // LET requires an odd number of args >= 3: name1, value1, [name2, value2, ...], body
         if args.len() < 3 || args.len().is_multiple_of(2) {
@@ -113,7 +157,7 @@ impl<'a> Model<'a> {
                 _ => {
                     // Remove only the ids introduced by this LET frame.
                     for id in bound_ids {
-                        self.variable_stack.remove(&id);
+                        self.unbind_variable(id);
                     }
                     return CalcResult::new_error(
                         Error::VALUE,
@@ -144,8 +188,7 @@ impl<'a> Model<'a> {
             // Eagerly evaluate the binding value and cache it.
             // CalcResult::Range stores only bounds (no cell data), so range bindings are
             // effectively lazy — values are only read when a consuming function iterates the range.
-            let val = self.evaluate_node_in_context(&cloned[2 * i + 1], cell);
-            self.variable_stack.insert(raw_id, val);
+            self.bind_variable(raw_id, &cloned[2 * i + 1], cell);
         }
 
         // Evaluate the body with all bindings in scope.
@@ -153,7 +196,7 @@ impl<'a> Model<'a> {
 
         // Remove only the ids introduced by this LET frame.
         for id in bound_ids {
-            self.variable_stack.remove(&id);
+            self.unbind_variable(id);
         }
 
         result

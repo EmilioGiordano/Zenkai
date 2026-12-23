@@ -494,3 +494,22 @@ fn a_header_or_totals_reference_to_a_table_without_those_rows_is_a_ref_error() {
         );
     }
 }
+
+#[test]
+fn criteria_functions_take_one_cell_of_a_table() {
+    let mut model = sales_model();
+    for (row, formula) in [
+        (
+            3,
+            "=SUMIF(Sales[[#This Row],[Item]],\"b\",Sales[[#This Row],[Qty]])",
+        ),
+        (4, "=COUNTIF(Sales[[#Totals],[Qty]],36)"),
+    ] {
+        model
+            .set_user_input(0, row, 13, formula.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+    let shown = |row| model.get_formatted_cell_value(0, row, 13).unwrap();
+    assert_eq!([shown(3), shown(4)], ["12", "1"]);
+}

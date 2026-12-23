@@ -85,6 +85,7 @@ mod text_to_columns;
 mod text_write;
 mod theme_slots;
 mod trace;
+mod typed_digits;
 mod typed_entry;
 mod undo_limit;
 #[cfg(test)]
