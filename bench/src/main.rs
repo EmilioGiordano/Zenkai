@@ -23,6 +23,7 @@ mod scale_replace;
 mod scale_rows;
 mod scale_spans;
 mod scale_stage;
+mod scale_totals;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

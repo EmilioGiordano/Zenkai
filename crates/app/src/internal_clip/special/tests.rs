@@ -9,6 +9,7 @@ use super::{Choice, Content, Merges, Paste, Refusal, Written};
 use crate::internal_clip::{CopyOutcome, InternalClip};
 use crate::line_size::Lines;
 use crate::visible_cells::{CopyScope, CopyShape, layout_hiding};
+use crate::whole_history;
 
 const SHEET: SheetId = SheetId(0);
 
@@ -700,6 +701,7 @@ fn multiplying_only_the_visible_rows_is_one_undo_step_and_warns_over_all_of_them
 fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_paste() {
     let mut book = factor_book();
     let clip = copy(&mut book, "B2", &[], false);
+    whole_history::fill(&mut book);
     let before = snapshot(&book);
     let choice = operation_choice(Content::All, Operation::Multiply, Blanks::Paste);
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -722,6 +724,7 @@ fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_p
         "{outcome:?}"
     );
     assert_eq!(snapshot(&book), before);
+    whole_history::assert_whole(&mut book);
     // The next undo takes back the edit before the paste, not a half paste.
     book.undo().unwrap();
     assert!(!book.cell(SHEET, cell("B2")).style.bold);
@@ -729,6 +732,46 @@ fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_p
         inputs(&book, &["D2", "D3", "D4", "D5"]),
         ["49", "19", "7.5", "3.2"]
     );
+}
+
+#[test]
+fn a_paste_of_several_blocks_that_one_refuses_writes_none() {
+    let mut book = book_with(&[
+        ("A1", "Key"),
+        ("A2", "x"),
+        ("A3", "x"),
+        ("A4", "y"),
+        ("B1", "Number"),
+        ("B3", "20"),
+        ("B4", "30"),
+        ("E1", "7"),
+        ("E3", "9"),
+    ]);
+    book.toggle_auto_filter(SHEET, range("A1:B4")).unwrap();
+    let only_x = zenkai_types::ShownValues {
+        values: vec!["x".to_string()],
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, ColIdx::clamped(0), Some(only_x))
+        .unwrap();
+    let (before, depth) = (snapshot(&book), book.undo_depth());
+    // E1 lands on B3 and E3 on B4, which the filter hides.
+    let clip = copy(&mut book, "E1:E3", &[1], false);
+    let special = clip.paste_special(
+        &mut book,
+        SHEET,
+        range("B3"),
+        choice(Content::All, Orientation::AsCopied),
+    );
+    let plain = clip.paste(&mut book, SHEET, cell("B3"));
+    for pasted in [special, plain] {
+        assert!(
+            matches!(&pasted, Err(EngineError::FilteredPaste)),
+            "{pasted:?}"
+        );
+    }
+    assert_eq!(snapshot(&book), before);
+    assert_eq!(book.undo_depth(), depth);
 }
 
 // The cell is copied from D2 (D5 in one test), inside the filtered D2:D9 it is pasted over;

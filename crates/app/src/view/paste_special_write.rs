@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, EngineError, Loss, Workbook};
+use zenkai_engine::{EngineError, Loss, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, WorkbookId};
 
@@ -31,14 +31,25 @@ fn write_of(
     if cancel.load(Ordering::SeqCst) {
         return Ok(Finished::Cancelled);
     }
-    match job
+    let depth = workbook.undo_depth();
+    let written = job
         .clip
-        .write(workbook, job.sheet, &job.runs, job.choice, approved, cancel)
-    {
+        .write(workbook, job.sheet, &job.runs, job.choice, approved, cancel);
+    finished(workbook, depth, written, cancel.load(Ordering::SeqCst))
+}
+
+// A cancel that came while it wrote takes back the step past `depth`, as a cancelled filter
+// does.
+fn finished(
+    workbook: &mut Workbook,
+    depth: usize,
+    written: Result<Written, EngineError>,
+    cancelled: bool,
+) -> Result<Finished, EngineError> {
+    match written {
         Ok(Written::Done { text_left, wrote }) => {
-            // A cancel that came while it wrote takes the paste back, as a cancelled filter does.
-            if wrote && cancel.load(Ordering::SeqCst) {
-                workbook.undo()?;
+            if wrote && cancelled {
+                workbook.take_back_past(depth)?;
                 return Ok(Finished::Cancelled);
             }
             Ok(Finished::Written { text_left })
@@ -166,5 +177,30 @@ impl Workspace {
                 self.open_paste_alert(found, cx);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_engine::{Engine, Workbook};
+    use zenkai_types::{CellPos, SheetId};
+
+    use super::{Finished, Written, finished};
+    use crate::whole_history;
+
+    #[test]
+    fn a_cancel_while_the_paste_is_written_keeps_every_older_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        book.set_input(SheetId(0), CellPos::default(), "pasted")
+            .unwrap();
+        let done = Written::Done {
+            text_left: 0,
+            wrote: true,
+        };
+        let ended = finished(&mut book, depth, Ok(done), true);
+        assert!(matches!(ended, Ok(Finished::Cancelled)));
+        whole_history::assert_whole(&mut book);
     }
 }

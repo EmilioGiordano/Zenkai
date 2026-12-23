@@ -278,6 +278,16 @@ tables, whose calculated columns fill the inserted row:
 `scale-stage reads <file>` times 2,000,000 cells of the first sheet read at random, then as many
 in order, which is what the layout of the cells costs apart from any edit.
 
+What formulas that total a long range cost: over a million numbers in column A it fills
+`=A1/SUM(A:A)` down `--shares` rows and the running sum `=SUM($A$1:A1)` down `--running` rows,
+and prints the time of each fill. Reading the range in every formula, 100 shares and 20,000
+running rows are about 300 million cell reads; 100,000 running rows would be 5 billion, so raise
+it only on a build that shares the totals:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage totals --shares 100 --running 20000
+```
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:

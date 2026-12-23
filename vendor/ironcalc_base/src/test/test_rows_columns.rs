@@ -42,6 +42,9 @@ const EXCEL_VALUES: &[(&str, &str)] = &[
     ("=COLUMNS(IF({TRUE;FALSE},1,2))", "1"),
     ("=COLUMNS((C1:C4))", "1"),
     ("=COLUMNS(C1:C4&\"\")", "1"),
+    ("=ROWS(-C1:C4)", "4"),
+    ("=ROWS(C1:INDEX(C:C,4))", "4"),
+    ("=ROWS(INDEX(F1:F2,1))", "1"),
 ];
 
 #[test]
@@ -64,6 +67,44 @@ fn rows_and_columns_measure_references_arrays_and_scalars() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn signs_apply_to_every_cell_of_a_range() {
+    let mut model = new_empty_model();
+    for row in 1..=3 {
+        model._set(&format!("C{row}"), &row.to_string());
+    }
+    model._set("A1", "=SUM(-C1:C3)");
+    model._set("A2", "=SUM(C1:C3%)");
+    model._set("A3", "=-C2");
+    model._set("E1", "=-C1:C3");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), *"-6");
+    assert_eq!(model._get_text("A2"), *"0.06");
+    assert_eq!(model._get_text("A3"), *"-2");
+    assert_eq!(model._get_text("E3"), *"-3");
+}
+
+#[test]
+fn a_range_ends_where_index_or_a_name_points() {
+    let mut model = new_empty_model();
+    for row in 1..=3 {
+        model._set(&format!("C{row}"), &row.to_string());
+    }
+    model._set("C4", "=1/0");
+    model.new_defined_name("last", None, "Sheet1!$C$4").unwrap();
+    model._set("A1", "=SUM(C1:INDEX(C:C,3))");
+    model._set("A2", "=SUM(C3:INDEX(C:C,1))");
+    model._set("A3", "=ROWS(last)");
+    model._set("A4", "=ROWS(C1:last)");
+    model._set("A5", "=ROWS(C1:INDEX(C1:C3,9))");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), *"6");
+    assert_eq!(model._get_text("A2"), *"6");
+    assert_eq!(model._get_text("A3"), *"1");
+    assert_eq!(model._get_text("A4"), *"4");
+    assert_eq!(model._get_text("A5"), *"#REF!");
 }
 
 // Evaluating the measured cells would make a formula inside its own argument a cycle.

@@ -84,7 +84,7 @@ impl PendingRecalculation {
         }
     }
 
-    pub(crate) fn add_area(&mut self, area: &Area) {
+    fn add_area(&mut self, area: &Area) {
         let columns = area.column..area.column.saturating_add(area.width);
         self.add_cells(
             (area.row..area.row.saturating_add(area.height))
@@ -153,6 +153,11 @@ impl PendingRecalculation {
                     entered
                         .positions()
                         .map(|(row, column)| (*sheet, row, column)),
+                ),
+                Diff::SetFormulas { sheet, changes } => self.add_cells(
+                    changes
+                        .iter()
+                        .map(|change| (*sheet, change.row, change.column)),
                 ),
                 Diff::FillFormula {
                     sheet,
@@ -225,9 +230,8 @@ impl PendingRecalculation {
                 | Diff::SetColumnWidth { .. }
                 | Diff::SetColumnHidden { .. }
                 | Diff::SetRowHeight { .. }
-                | Diff::SetColumnStyle { .. }
+                | Diff::SetColumnStyles { .. }
                 | Diff::SetRowStyle { .. }
-                | Diff::DeleteColumnStyle { .. }
                 | Diff::DeleteRowStyle { .. }
                 | Diff::SetFrozenRowsCount { .. }
                 | Diff::SetFrozenColumnsCount { .. }
