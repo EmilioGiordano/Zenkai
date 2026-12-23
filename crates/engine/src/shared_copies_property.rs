@@ -311,6 +311,15 @@ fn has_cycle(values: &[String]) -> bool {
     values.iter().any(|value| value.contains("#CIRC!"))
 }
 
+fn has_spilling_formula(model: &UserModel) -> bool {
+    let model = model.get_model();
+    (0u32..).zip(&model.workbook.worksheets).any(|(sheet, ws)| {
+        ws.sheet_data
+            .iter()
+            .any(|(_, _, cell)| model.may_spill(sheet, cell))
+    })
+}
+
 fn write(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
     match written {
         Written::Typed(from, text) => book.fill_with(SHEET, *from, text, target),
@@ -348,7 +357,7 @@ fn shares(book: &mut Workbook, written: &Written, target: Range) -> bool {
 
 #[test]
 fn a_shared_formula_leaves_what_writing_each_cell_does() {
-    let shared = Cell::new(0);
+    let (shared, compared, skipped) = (Cell::new(0), Cell::new(0), Cell::new(0));
     let cases = 768;
     let config = Config {
         cases,
@@ -391,8 +400,13 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                     // An array over a cell its size depends on is a cycle, and what one gives
                     // depends on what its cells held when they were evaluated.
                     let (evaluated, kept) = (values(&whole), values(&once.model));
-                    if ![&evaluated, &kept].iter().any(|shown| has_cycle(shown)) {
+                    let is_unrepeatable = has_spilling_formula(&once.model)
+                        && [&evaluated, &kept].iter().any(|shown| has_cycle(shown));
+                    if is_unrepeatable {
+                        skipped.set(skipped.get() + 1);
+                    } else {
                         prop_assert_eq!(evaluated, kept);
+                        compared.set(compared.get() + 1);
                     }
 
                     once.undo().unwrap();
@@ -414,4 +428,10 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
         )
         .unwrap();
     assert!(shared.get() > cases / 2, "only {} shared", shared.get());
+    assert!(
+        compared.get() > cases && compared.get() > 4 * skipped.get(),
+        "{} compared, {} skipped",
+        compared.get(),
+        skipped.get()
+    );
 }
