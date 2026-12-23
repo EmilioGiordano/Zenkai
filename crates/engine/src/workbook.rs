@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
-use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
+use ironcalc::base::expressions::types::Area;
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
     SpillValue, Style, VerticalAlignment,
@@ -41,6 +41,7 @@ use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
+use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
@@ -1319,23 +1320,10 @@ impl Workbook {
                         unformatted.extend(source.map(|source| (source, line)));
                     }
                 }
+                // `prepare_lines` asked before the group opened; the lines do not overlap and
+                // the group pauses evaluation, so no spill can appear since.
                 PreparedLine::Shared { source, line } => {
-                    let from = (row_i32(source.row), col_i32(source.col));
-                    let target = area(sheet, line);
-                    let shared = self
-                        .model
-                        .fill_within(sheet, line, |model| match format {
-                            FilledFormat::OfEachCell => model.fill_formula(from, &target),
-                            FilledFormat::OfSource => model.fill_formula_and_style(from, &target),
-                        })
-                        .map_err(rejected)?;
-                    // `prepare_lines` asked before the group opened; the lines do not
-                    // overlap and the group pauses evaluation, so no spill can appear since.
-                    if !shared {
-                        return Err(rejected(format!(
-                            "the formula of {source} could not be shared over {line}"
-                        )));
-                    }
+                    self.fill_shared(sheet, source, line, format)?;
                 }
             }
         }
@@ -2602,32 +2590,21 @@ impl Engine for Workbook {
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
-        // The typed text is extended, not the cell it would produce, so a date, a percent
-        // or quoted text fills as typed, as in Excel.
-        let source = CellReferenceIndex {
-            sheet: sheet.0,
-            row: row_i32(from.row),
-            column: col_i32(from.col),
-        };
+        if self.share_typed(sheet, from, text, range)? {
+            return Ok(());
+        }
         let texts = tracing::info_span!("fill_texts").entered();
-        let rows = self.model.select_without_invalidation(|model| {
-            (range.start.row.get()..=range.end.row.get())
-                .map(|row| {
-                    (range.start.col.get()..=range.end.col.get())
-                        .map(|col| {
-                            let target = CellReferenceIndex {
-                                sheet: sheet.0,
-                                row: row as i32 + 1,
-                                column: i32::from(col) + 1,
-                            };
-                            model
-                                .extend_copied_value(text, &source, &target)
-                                .map_err(rejected)
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let rows = (0..i64::from(range.rows()))
+            .map(|down| {
+                let row = range.start.row.offset(down);
+                (0..i64::from(range.cols()))
+                    .map(|across| {
+                        let to = CellPos::new(row, range.start.col.offset(across));
+                        self.copied_text(sheet, from, text, to)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         drop(texts);
         let skipped = self.skipped_rows(sheet, range)?;
         self.fill_rows(sheet, range, &rows, &skipped)
@@ -2741,7 +2718,8 @@ impl Engine for Workbook {
             CellPos::new(at.row.offset(height), at.col.offset(width)),
         );
         self.check_paste_rows(sheet, target)?;
-        select(&mut self.model, sheet, Range::single(at))?;
+        self.model
+            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
         self.log_content(sheet, target);
         if cut {
             let corner = |row: i32, col: i32| {
@@ -2755,26 +2733,30 @@ impl Engine for Workbook {
                 Range::new(corner(first_row, first_col), corner(last_row, last_col)),
             );
         }
-        let pasted = self
-            .model
-            .paste_from_clipboard_with_conditional_formats(
+        let write = |model: &mut UserModel<'static>| {
+            model.paste_from_clipboard_with_conditional_formats(
                 source_sheet,
                 source_range,
                 &data,
                 &conditional_formats,
                 cut,
             )
-            .map_err(rejected)
-            .inspect(|()| {
-                if copied.styled {
-                    self.model.count_copy_edit();
-                }
-                // Other cells' formulas that pointed into the cut range were rewritten too,
-                // and none of them is logged.
-                if cut {
-                    self.model.record_unknown();
-                }
-            });
+        };
+        let pasted = if cut {
+            write(&mut self.model)
+        } else {
+            self.model.write_within(sheet, target, write)
+        };
+        let pasted = pasted.map_err(rejected).inspect(|()| {
+            if copied.styled {
+                self.model.count_copy_edit();
+            }
+            // Other cells' formulas that pointed into the cut range were rewritten too,
+            // and none of them is logged.
+            if cut {
+                self.model.record_unknown();
+            }
+        });
         self.settled(pasted)
     }
 
@@ -4222,14 +4204,6 @@ enum PreparedLine {
         line: Range,
         rows: Vec<Vec<String>>,
     },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FilledFormat {
-    // Each cell keeps its own.
-    OfEachCell,
-    // The whole format of the cell the line is filled from.
-    OfSource,
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs

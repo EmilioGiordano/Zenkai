@@ -52,6 +52,7 @@ mod save_sheet;
 mod saved;
 mod series;
 mod series_fill;
+mod shared_copies;
 mod sheet_copy;
 mod sheet_elements;
 mod sheet_notes;
