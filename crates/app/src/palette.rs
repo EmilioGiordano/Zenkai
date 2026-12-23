@@ -8,6 +8,7 @@ use zenkai_grid::{
 };
 
 use crate::actions::*;
+use crate::document::StepsLeft;
 
 pub struct Entry {
     pub label: &'static str,
@@ -22,6 +23,8 @@ pub enum Availability {
     Toggle(Toggle),
     FormatPainterActive,
     PasteSpecialRunning,
+    Undo,
+    Redo,
     Filter(Applies),
     Rotation,
     CancelFill,
@@ -78,6 +81,7 @@ pub struct Toggles {
     pub formula_bar: bool,
     pub format_painter_active: bool,
     pub paste_special_running: bool,
+    pub steps_left: StepsLeft,
     pub filter: FilterCommands,
     pub rotation: RotationCommands,
     pub cancel_fill: bool,
@@ -112,6 +116,8 @@ impl Toggles {
             Availability::Toggle(toggle) => self.row(toggle).enabled,
             Availability::FormatPainterActive => self.format_painter_active,
             Availability::PasteSpecialRunning => self.paste_special_running,
+            Availability::Undo => self.steps_left.undo,
+            Availability::Redo => self.steps_left.redo,
             Availability::Filter(applies) => self.filter.enabled(applies),
             Availability::Rotation => self.rotation.cancel,
             Availability::CancelFill => self.cancel_fill,
@@ -257,6 +263,8 @@ fn command_item(entry: Entry, shortened: Option<SharedString>, toggles: Toggles)
         }
         Availability::FormatPainterActive
         | Availability::PasteSpecialRunning
+        | Availability::Undo
+        | Availability::Redo
         | Availability::Filter(_)
         | Availability::Rotation
         | Availability::CancelFill
@@ -298,8 +306,14 @@ pub fn table() -> Vec<Group> {
         group(
             t!("palette.group.edit"),
             [
-                item(t!("palette.undo"), Undo),
-                item(t!("palette.redo"), Redo),
+                Entry {
+                    availability: Availability::Undo,
+                    ..item(t!("palette.undo"), Undo)
+                },
+                Entry {
+                    availability: Availability::Redo,
+                    ..item(t!("palette.redo"), Redo)
+                },
                 item(t!("palette.copy"), Copy),
                 item(t!("palette.cut"), Cut),
                 item(t!("palette.paste"), Paste),
@@ -660,7 +674,9 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{Applies, Availability, FilterCommands, RotationCommands, Toggle, Toggles, table};
+    use super::{
+        Applies, Availability, FilterCommands, RotationCommands, StepsLeft, Toggle, Toggles, table,
+    };
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
         AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteSheet,
@@ -704,6 +720,10 @@ mod tests {
         formula_bar: true,
         format_painter_active: false,
         paste_special_running: false,
+        steps_left: StepsLeft {
+            undo: true,
+            redo: false,
+        },
         filter: FilterCommands {
             clear_all: false,
             open_list: false,
@@ -715,6 +735,12 @@ mod tests {
     };
 
     #[test]
+    fn undo_and_redo_follow_the_steps_left() {
+        assert!(SHOWN.enabled(Availability::Undo));
+        assert!(!SHOWN.enabled(Availability::Redo));
+    }
+
+    #[test]
     fn what_is_shown_is_checked_and_what_is_hidden_is_not() {
         let mixed = Toggles {
             gridlines: Some(false),
@@ -722,6 +748,7 @@ mod tests {
             formula_bar: false,
             format_painter_active: false,
             paste_special_running: false,
+            steps_left: StepsLeft::default(),
             filter: FilterCommands::default(),
             rotation: RotationCommands::default(),
             cancel_fill: false,
@@ -832,6 +859,7 @@ mod tests {
             formula_bar: false,
             format_painter_active: false,
             paste_special_running: false,
+            steps_left: StepsLeft::default(),
             filter: FilterCommands::default(),
             rotation: RotationCommands::default(),
             cancel_fill: false,

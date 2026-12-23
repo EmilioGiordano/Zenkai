@@ -6,12 +6,13 @@ use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
 use ironcalc::export::ValueMetadata;
-use zenkai_xlsx_reader::{PackageLayout, PartNames, SharedStrings};
+use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fingerprint::{
-    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, sheet_print,
+    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, name_formulas,
+    sheet_print,
 };
 use crate::held::Held;
 use crate::save::ModelData;
@@ -85,7 +86,7 @@ pub(crate) enum Remains {
     TablesOnly,
     // Its elements, without the relationships part or anything pointing into it.
     Unlinked,
-    // Nothing: a whole save wrote the sheet from the model alone.
+    // Only the few a whole save writes too, which wrote the sheet from the model.
     Nothing,
 }
 
@@ -120,6 +121,9 @@ pub(crate) struct Contents {
     pub(crate) book: u64,
     // The filter ranges the workbook part names, by sheet position.
     pub(crate) filters: Vec<Option<FilterArea>>,
+    // The formulas of the defined names it holds, as `name_formulas` tells them.
+    pub(crate) names: Vec<u64>,
+    pub(crate) names_place: NamesPlace,
     pub(crate) sheets: Vec<SheetPrint>,
     // The sheet the file opens on. A save that copies the workbook part keeps it.
     pub(crate) selected: usize,
@@ -136,15 +140,20 @@ pub(crate) struct Contents {
     // The losses `Carried` counted when the file was written: it lacks those, and only
     // later ones are still in it.
     pub(crate) losses_through: u64,
+    // `Carried::deletion` when the file was written. A deleted sheet changes what the others
+    // read, also in what a save copies without reading.
+    pub(crate) deletion: u64,
 }
 
 impl Contents {
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
-    pub(crate) fn held_after_deletes(
+    // `written` is what that save writes of each sheet.
+    pub(crate) fn left_out_whole(
         &self,
         data: ModelData<'_>,
         carried: &Carried,
+        written: &[BTreeSet<Unsupported>],
     ) -> BTreeSet<Unsupported> {
         let mut held = self.held.all();
         let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
@@ -164,7 +173,35 @@ impl Contents {
         if !linking_live.is_empty() && !linking_live.contains(&true) && !live_tables {
             held.remove(&Unsupported::Tables);
         }
+        if !self.loses_validations(data, carried, written) {
+            held.remove(&Unsupported::DataValidation);
+        }
         held
+    }
+
+    // Those of a deleted sheet go with it. What the file holds of a sheet tells what it still
+    // can lose; a sheet added since, as a copy of another, tells it itself.
+    fn loses_validations(
+        &self,
+        data: ModelData<'_>,
+        carried: &Carried,
+        written: &[BTreeSet<Unsupported>],
+    ) -> bool {
+        let kind = Unsupported::DataValidation;
+        let in_file: HashMap<u32, bool> = (0..)
+            .zip(&self.sheet_ids)
+            .filter(|(_, id)| !carried.deleted_since(**id, self.deletion))
+            .map(|(index, id)| (*id, self.held.has_element(index, kind)))
+            .collect();
+        self.held.in_other_parts(kind)
+            || sheet_ids(data.book)
+                .into_iter()
+                .zip(written)
+                .filter(|(_, kinds)| !kinds.contains(&kind))
+                .any(|(id, _)| match in_file.get(&id) {
+                    Some(held) => *held,
+                    None => carried.validations_lost(id),
+                })
     }
 }
 
@@ -354,11 +391,14 @@ pub(crate) fn opened(
                 styles,
                 book,
                 filters: filter_areas(data.book),
+                names: name_formulas(data.book),
+                names_place: layout.names_place,
                 sheets,
                 selected: selected_sheet(data.book),
                 metadata: Metadata::Unknown,
                 held,
                 losses_through: carried.losses(),
+                deletion: carried.deletion(),
             },
             unspliceable: Vec::new(),
         }),

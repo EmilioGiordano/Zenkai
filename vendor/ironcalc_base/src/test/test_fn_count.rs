@@ -66,3 +66,48 @@ fn test_fn_count_minimal() {
     // There are 3 blank cells B4, B5 and B3 that contains the empty string
     assert_eq!(model._get_text("A3"), *"3");
 }
+
+#[test]
+fn test_fn_count_only_counts_the_numbers_of_an_array() {
+    let mut model = new_empty_model();
+    model._set("A1", "1");
+    model._set("A2", "2");
+    model._set("A3", "text");
+    model._set("A4", "TRUE");
+    model._set("A5", "=1/0");
+    for (row, (formula, count)) in (1..).zip([
+        ("=COUNT({1,2;3,4})", "4"),
+        ("=COUNT({1,\"5\",TRUE,\"x\",#N/A})", "1"),
+        ("=COUNT({\"a\",TRUE})", "0"),
+        // On their own, a boolean and the text of a number do count.
+        ("=COUNT(TRUE,\"5\",\"x\")", "2"),
+        ("=COUNT({1,2},3,A1:A5)", "5"),
+        // TRUE*1 is a number, "text"*1 and 1/0 are errors, and the empty A6 is 0.
+        ("=COUNT(A1:A6*1)", "4"),
+        ("=COUNT(A1:A2>1)", "0"),
+        ("=COUNT(--(A1:A2>1))", "2"),
+        ("=COUNT(IF(A1:A2>1,A1:A2))", "1"),
+        ("=COUNT(1/(A1:A2>1))", "1"),
+    ]) {
+        let cell = format!("C{row}");
+        model._set(&cell, formula);
+        model.evaluate();
+        assert_eq!(model._get_text(&cell), count, "{formula}");
+    }
+}
+
+#[test]
+fn test_fn_count_reads_text_as_a_formula_does() {
+    let mut model = new_empty_model();
+    for (row, (formula, count)) in (1..).zip([
+        ("=COUNT(\"inf\")", "0"),
+        ("=COUNT(\"nan\",\"-infinity\")", "0"),
+        ("=COUNT(\"5%\")", "1"),
+        ("=COUNT(\"$5\",\" 7 \",\"\")", "2"),
+    ]) {
+        let cell = format!("C{row}");
+        model._set(&cell, formula);
+        model.evaluate();
+        assert_eq!(model._get_text(&cell), count, "{formula}");
+    }
+}

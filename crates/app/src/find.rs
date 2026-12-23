@@ -11,9 +11,8 @@ pub use bar::{
 pub use rows::{ResultRow, absolute, result_rows};
 use steps::next_index;
 pub use zenkai_engine::find::{
-    Cancelled, Case, Extent, Found, Leftover, LookIn, MAX_MATCHES, MAX_REPLACE_CELLS, Matcher,
-    Matches, Replaced, Scope, Search, SearchOrder, Within, changes_cell, replace_all, replace_one,
-    search,
+    Cancelled, Case, Extent, Found, Leftover, LookIn, MAX_MATCHES, Matcher, Matches, Replaced,
+    Scope, Search, SearchOrder, Within, changes_cell, replace_all, replace_one, search,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

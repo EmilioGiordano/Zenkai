@@ -7,9 +7,9 @@ use crate::{
         types::{Area, CellReferenceRC},
         utils::{is_valid_column_number, is_valid_row},
     },
-    model::{KnownFormulas, UnitsStyles},
+    model::{KnownFormulas, StoredFormula, UnitsStyles},
     types::{ArrayKind, Cell},
-    user_model::history::Diff,
+    user_model::history::{CellStyleChange, Diff, EnteredCells},
     UserModel,
 };
 
@@ -32,6 +32,21 @@ struct Batch {
     heights: HashMap<i32, f64>,
 }
 
+impl Batch {
+    // Joins the inputs entered one after another in a single diff.
+    fn entered(&mut self, sheet: u32, at: (i32, i32), input: &str, old_value: Option<Cell>) {
+        if let Some(Diff::SetCellValues { sheet: last, cells }) = self.diffs.last_mut() {
+            if *last == sheet {
+                cells.push(at, input, old_value);
+                return;
+            }
+        }
+        let mut cells = EnteredCells::default();
+        cells.push(at, input, old_value);
+        self.diffs.push(Diff::SetCellValues { sheet, cells });
+    }
+}
+
 impl UserModel<'_> {
     /// Enters each (`row`, `column`, input) in `sheet`, as one undo step evaluated once. It
     /// stores what [UserModel::set_user_input] does, except that a formula entered over a
@@ -42,13 +57,13 @@ impl UserModel<'_> {
     pub fn set_user_inputs(
         &mut self,
         sheet: u32,
-        inputs: &[(i32, i32, String)],
+        inputs: impl IntoIterator<Item = (i32, i32, String)>,
     ) -> Result<Vec<usize>, String> {
         let mut batch = Batch::default();
         let mut refused = Vec::new();
         let mut entered = Ok(());
-        for (index, (row, column, value)) in inputs.iter().enumerate() {
-            match self.enter_input(sheet, *row, *column, value, &mut batch) {
+        for (index, (row, column, value)) in inputs.into_iter().enumerate() {
+            match self.enter_input(sheet, row, column, &value, &mut batch) {
                 Ok(true) => {}
                 Ok(false) => refused.push(index),
                 Err(error) => {
@@ -59,6 +74,11 @@ impl UserModel<'_> {
         }
         if batch.diffs.is_empty() {
             return entered.map(|()| refused);
+        }
+        for diff in &mut batch.diffs {
+            if let Diff::SetCellValues { cells, .. } = diff {
+                cells.shrink_to_fit();
+            }
         }
         if !batch.heights.is_empty() {
             let heights: Vec<(i32, f64)> = batch.heights.into_iter().collect();
@@ -72,6 +92,60 @@ impl UserModel<'_> {
         self.push_diff_list(batch.diffs);
         self.evaluate_if_not_paused();
         entered.map(|()| refused)
+    }
+
+    /// Gives each (`row`, `column`) of `sheet` the number format `num_fmt`, as one undo step
+    /// that keeps two style indexes per cell. The other styles of each cell are kept.
+    pub fn set_cells_number_format(
+        &mut self,
+        sheet: u32,
+        cells: &[(i32, i32)],
+        num_fmt: &str,
+    ) -> Result<(), String> {
+        let mut formatted: HashMap<i32, i32> = HashMap::new();
+        let mut cell_changes = Vec::with_capacity(cells.len());
+        let (mut first, mut last) = ((i32::MAX, i32::MAX), (0, 0));
+        for &(row, column) in cells {
+            let style = self.model.get_cell_style_index(sheet, row, column)?;
+            let new = match formatted.get(&style) {
+                Some(new) => *new,
+                None => {
+                    let styles = &mut self.model.workbook.styles;
+                    let new = styles.get_style_with_format(style, num_fmt)?;
+                    formatted.insert(style, new);
+                    new
+                }
+            };
+            let worksheet = self.model.workbook.worksheet(sheet)?;
+            let old = worksheet.cell(row, column).map(Cell::get_style);
+            if old == Some(new) {
+                continue;
+            }
+            cell_changes.push(CellStyleChange {
+                row,
+                column,
+                old,
+                new: Some(new),
+            });
+            first = (row.min(first.0), column.min(first.1));
+            last = (row.max(last.0), column.max(last.1));
+        }
+        if cell_changes.is_empty() {
+            return Ok(());
+        }
+        self.apply_paint_format(sheet, None, &[], &cell_changes, false)?;
+        self.push_diff_list(vec![Diff::PaintFormat {
+            sheet,
+            row: first.0,
+            column: first.1,
+            width: last.1 - first.1 + 1,
+            height: last.0 - first.0 + 1,
+            old_cols: None,
+            new_cols: None,
+            row_changes: Vec::new(),
+            cell_changes,
+        }]);
+        Ok(())
     }
 
     // Returns whether the input was entered.
@@ -154,13 +228,7 @@ impl UserModel<'_> {
                     .model
                     .set_user_input(sheet, row, column, value.to_string())?,
             }
-            batch.diffs.push(Diff::SetCellValue {
-                sheet,
-                row,
-                column,
-                new_value: value.to_string(),
-                old_value: Box::new(old_value),
-            });
+            batch.entered(sheet, (row, column), value, old_value);
         }
         let mut style = self.model.get_cell_style_index(sheet, row, column)?;
         if let Some(kept) = kept_style.filter(|kept| *kept != style) {
@@ -209,17 +277,21 @@ impl UserModel<'_> {
         batch: &mut Batch,
     ) -> Result<(), String> {
         let known = Some(&mut batch.formulas);
-        let (index, may_spill) = self
+        let (index, is_dynamic) = self
             .model
             .store_formula_in(sheet, row, column, formula, known)?;
-        if may_spill {
+        if is_dynamic {
             let known = Some(&mut batch.formulas);
             return self
                 .model
                 .set_user_input_knowing(sheet, row, column, value.to_string(), known);
         }
+        let formula = StoredFormula {
+            index,
+            is_dynamic: false,
+        };
         self.model
-            .set_user_formula_index(sheet, row, column, index, &mut batch.units)
+            .set_user_formula_index(sheet, row, column, formula, &mut batch.units)
     }
 
     // By its index: a style given by value would come back from redo without its named style.

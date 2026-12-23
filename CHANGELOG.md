@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Find and replace
 
+- Replace All changes every match, however many, with one undo step, instead of refusing more than 100,000 cells. Cancel stops it while it writes a large sheet and leaves the workbook, its undo and its redo as they were. A replacement too large for memory is refused before anything changes.
+  ([#677](https://github.com/EmilioGiordano/Zenkai/issues/677))
 - In Find and Replace, Tab goes from Find what to Replace with, as in Excel, and Shift+Tab goes back the same way. Before, Tab went to Options and Replace All could replace every match with nothing.
   ([#649](https://github.com/EmilioGiordano/Zenkai/issues/649))
 - Replace All reads only the cells it searches, on several threads, and writes and recalculates them together, so it no longer takes many seconds on a sheet with a million rows. Find and Find All in formulas are faster too.
@@ -17,37 +19,129 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Replace leaves alone the rows a filter hides and the cells an array formula fills, and skips and counts a cell whose formula, date or time it would break. A rewritten formula keeps its number format, and an array formula of one cell stays an array formula.
   ([#662](https://github.com/EmilioGiordano/Zenkai/issues/662))
 
+### Undo and redo
+
+- The undo history of a workbook holds up to about 1 GB, and past that the oldest steps are dropped, so repeating very large edits no longer uses up the memory. The last edit can always be undone, whatever its size.
+  ([#679](https://github.com/EmilioGiordano/Zenkai/issues/679))
+- Undo and Redo show as disabled when there is nothing to undo or redo, and pressing Ctrl+Z then no longer marks a saved workbook as changed.
+  ([#679](https://github.com/EmilioGiordano/Zenkai/issues/679))
+
 ### Rows, columns and sheets
 
+- Inserting or deleting rows and columns, and undoing it, is faster on large sheets: only the formulas the change can affect are calculated again, instead of all of them.
+  ([#651](https://github.com/EmilioGiordano/Zenkai/issues/651))
+- Deleting a sheet turns every reference to it into `#REF!`, as in Excel, in formulas, names and conditional formats and in the saved file. Before, a sheet later added or renamed with the old name was read in its place, with no error. Undo gives everything back.
+  ([#673](https://github.com/EmilioGiordano/Zenkai/issues/673))
+- `#REF!A1` and `#REF!$A$1`, in a formula or a name of a file, read as `#REF!` instead of a formula that cannot be read or `#NAME?`.
+  ([#673](https://github.com/EmilioGiordano/Zenkai/issues/673))
+- Renaming a sheet renames it in the conditional formats and data validations that read it, as in Excel, and deleting it turns them into `#REF!`. Before, conditional formats kept the old name and stopped working. Undo gives them back.
+  ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
+- Saving after adding, deleting, moving or renaming a sheet keeps data validations, which were dropped with a warning. Editing a sheet no longer drops the validations that Excel stores apart because they read another sheet.
+  ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
+- Duplicating a sheet copies its data validations, as in Excel, and its page setup, zoom and outline. A validation that reads its own sheet by name reads the copy.
+  ([#736](https://github.com/EmilioGiordano/Zenkai/issues/736))
+- Undoing the rename of a sheet no longer changes formulas that already named a missing sheet by the new name.
+  ([#714](https://github.com/EmilioGiordano/Zenkai/issues/714))
+- Renaming or copying a sheet no longer changes formulas that read a range of a deleted sheet. Before, `=SUM(Sales!A1:A2)` started to read the renamed sheet, with no error.
+  ([#707](https://github.com/EmilioGiordano/Zenkai/issues/707))
 - Undoing every step after hiding a row, showing it again and formatting the whole row no longer leaves the row hidden.
   ([#657](https://github.com/EmilioGiordano/Zenkai/issues/657))
+- Undoing a format on a whole hidden column, or clearing its formats, no longer shows the column. Its width and the columns grouped with it stay as they were.
+  ([#665](https://github.com/EmilioGiordano/Zenkai/issues/665))
 - Inserting, deleting or moving rows and columns no longer changes the cells it moves. Numbers of more than 15 digits were rounded, and in cells formatted as Text numbers and formulas became text, and undo did not bring them back.
   ([#652](https://github.com/EmilioGiordano/Zenkai/issues/652))
 - Undoing the deletion of rows or columns gives back every formula, range and conditional format that lost a cell, instead of leaving `#REF!`.
   ([#653](https://github.com/EmilioGiordano/Zenkai/issues/653))
 - Deleting the first or last row or column of a range shrinks the range, as in Excel: with row 2 deleted, `=SUM(A2:A5)` becomes `=SUM(A2:A4)` instead of an error. Conditional formats shrink the same way, and one that loses all its cells is removed.
   ([#654](https://github.com/EmilioGiordano/Zenkai/issues/654))
+- Merged cells move, grow and shrink with the rows and columns you insert or delete, as in Excel, and the saved file agrees. Before, the merge stayed in place while its value moved away. A merge left with one cell stops being merged, and undo gives every merge back.
+  ([#642](https://github.com/EmilioGiordano/Zenkai/issues/642))
+- Defined names, print areas and print titles follow the rows and columns you insert or delete, as in Excel, so a formula such as `=SUM(Sales)` keeps reading the same data. Before, a name stayed on the old cells and gave a wrong value with no error. A name whose cells are all deleted gives `#REF!`, and undo gives it back.
+  ([#655](https://github.com/EmilioGiordano/Zenkai/issues/655))
+- Undoing the insertion of rows or columns no longer takes the end off a conditional format, or off the widths and formats of columns, that reaches the last row or column of the sheet.
+  ([#690](https://github.com/EmilioGiordano/Zenkai/pull/690))
 - After undoing past a new or duplicated sheet and redoing it, undoing a later delete, clear or overwrite on that sheet gives back the formulas it held, instead of another formula or none.
   ([#669](https://github.com/EmilioGiordano/Zenkai/pull/669))
 - Undoing the deletion of a sheet gives back its conditional formats, and saving afterwards keeps them in the file.
   ([#671](https://github.com/EmilioGiordano/Zenkai/issues/671))
 - Saving after deleting a sheet that has names of its own, a print area or print titles no longer closes Zenkai. Those names go with the sheet, as in Excel, undo gives them back, and a new sheet never takes them. A formula that uses a workbook name of the deleted sheet shows `#REF!` instead of `#NAME?`.
   ([#672](https://github.com/EmilioGiordano/Zenkai/issues/672))
+- Applying, changing and clearing a filter is much faster on a sheet with a million rows, and so is opening the list of a column's values.
+  ([#460](https://github.com/EmilioGiordano/Zenkai/issues/460))
 
 ### Formulas and functions
 
+- Formulas and names that read a sheet called `R&D`, `100%` or `Item#1` keep the quotes around its name. Before, `='R&D'!A1` was written as `=R&D!A1`, another formula, in the formula bar and in the saved file.
+  ([#699](https://github.com/EmilioGiordano/Zenkai/issues/699))
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.
   ([#646](https://github.com/EmilioGiordano/Zenkai/issues/646))
 - ROWS and COLUMNS accept the array another function returns, such as `=ROWS(UNIQUE(C2:C41))`, and single values, instead of giving `#VALUE!`.
   ([#647](https://github.com/EmilioGiordano/Zenkai/issues/647))
 - DATEDIF with `"md"` matches Excel at month ends, including its zero and negative results: `=DATEDIF(DATE(2000,5,31),DATE(2026,3,1),"md")` gives -2.
   ([#648](https://github.com/EmilioGiordano/Zenkai/issues/648))
+- DATEDIF with `"yd"` matches Excel across leap years and month ends: `=DATEDIF(DATE(2000,1,31),DATE(2026,3,31),"yd")` gives 60 instead of 59.
+  ([#659](https://github.com/EmilioGiordano/Zenkai/issues/659))
 - INT rounds down the decimal number you see, as Excel does: `=INT(2.3*100)` gives 230 instead of 229.
   ([#661](https://github.com/EmilioGiordano/Zenkai/issues/661))
 - MROUND rounds ties the way Excel does: `=MROUND(0.285,0.01)` gives 0.29 instead of 0.28.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
 - FIXED and DOLLAR round the decimal number you see, as Excel does: `=FIXED(1.005,2)` gives 1.01 instead of 1.00, and FIXED shows no minus sign when the result is zero. Very large numbers show 15 digits followed by zeros, and a text longer than 255 characters is `#VALUE!`.
   ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- A range can end where INDEX or a name points, as in `=SUM(C1:INDEX(C:C,4))`, a minus sign or `%` works on a whole range, as in `=SUM(-C1:C4)`, and ROWS and COLUMNS measure a name or an INDEX whose cell holds an error.
+  ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+- Two minus signs in a row work as in Excel: `=SUMPRODUCT(--(A1:A3>0))` counts the matches instead of giving 0, and saving no longer drops them from the formula. Text such as `5%` or `1,000` counts as a number inside an array too.
+  ([#693](https://github.com/EmilioGiordano/Zenkai/issues/693))
+- COUNT counts the numbers of a computed list, as Excel does: `=COUNT(A1:A3*1)` and `=COUNT({1,2,3})` give 3 instead of 0.
+  ([#693](https://github.com/EmilioGiordano/Zenkai/issues/693))
+- Functions that read one value work on whole ranges and lists, as in Excel: `=SUMPRODUCT(--ISNUMBER(SEARCH("x",A1:A9)))` counts the texts that hold an x instead of giving 0. This covers the IS functions, SEARCH, FIND, LEN, TRIM, VALUE, EXACT, SUBSTITUTE, UNICODE, NOT and ERROR.TYPE, and ISODD and ISEVEN over lists: over a range they give `#VALUE!`, as in Excel, unless it has a plus sign, as in `=SUMPRODUCT(--ISODD(+A1:A9))`.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- N and T of a range read its first cell, as in Excel, and TYPE of a computed list gives 64.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- COUNTIF, COUNTIFS, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS and MINIFS accept a list or a range of criteria and give one answer for each, as in Excel: `=SUM(COUNTIF(A1:A9,{"yes","no"}))` counts both instead of giving 0.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- A formula of a file that gives a list in one cell, such as `=ISNUMBER(SEARCH({"a","b"},A1))`, shows its first element, as in Excel, instead of `#VALUE!`.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- MATCH, XMATCH, XLOOKUP, VLOOKUP, HLOOKUP and LOOKUP look for every value of a list or a range and give one answer for each, as in Excel: `=XLOOKUP(A1:A9,D1:D50,E1:E50)` fills nine cells. XLOOKUP also searches lists that a formula computes.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- PRODUCT, NPV, CONCAT, TEXTJOIN and AVERAGEA read lists that a formula computes, LARGE and SMALL take a list of positions, and SWITCH, IFS and ISFORMULA answer for each cell of a range, as in Excel.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- AVERAGE, MEDIAN, MAXA, MINA and the functions like them skip the TRUE and FALSE inside a list, COUNTIFS and SUMIFS refuse ranges of different sizes, and `ISBLANK(IF(TRUE,))` is TRUE, as in Excel.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- ROW and COLUMN number every row or column of a range, as in Excel: `=SUM(LARGE(A1:A9,ROW(1:3)))` adds the three largest values instead of only the largest, also with `ROW(INDIRECT("1:3"))`.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- Many SUM, AVERAGE, MIN, MAX, COUNT or COUNTA formulas over the same long range read it once per recalculation instead of once per formula, so `=A2/SUM(A:A)` filled down a large sheet finishes. A running sum such as `=SUM($A$2:A2)` adds only the new row, and conditional formats that compare with a total of a long range share it too.
+  ([#733](https://github.com/EmilioGiordano/Zenkai/issues/733))
+- NPV ignores the text or TRUE of a cell reached through INDEX, XLOOKUP, a name or a function that picks one, such as IF or CHOOSE, as in Excel: `=NPV(0.1,INDEX(C1:C6,1),B1:B3)` no longer gives `#VALUE!` when C1 holds a text.
+  ([#696](https://github.com/EmilioGiordano/Zenkai/issues/696))
+- More than 250 other functions work on whole ranges and lists instead of giving `#N/IMPL!`, as in Excel: `=SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds every other row. This covers MOD, ROUND, CHAR, PMT, RANK, ADDRESS and the text, date, time, loan and distribution functions. EDATE, WEEKNUM, DEC2BIN and the others of their family take a computed list and, as in Excel, give `#VALUE!` for a range.
+  ([#719](https://github.com/EmilioGiordano/Zenkai/issues/719))
+- INDEX with a list of positions gives one value for each, and SUBTOTAL, SUMIF, COUNTIF, COUNTBLANK, N, T, SUM, MAX and STDEV read an OFFSET or INDIRECT with several positions, as in Excel: `=SUMPRODUCT(SUBTOTAL(103,OFFSET(B2,ROW(B2:B100)-ROW(B2),0))*(C2:C100="x"))` counts the rows a filter shows.
+  ([#719](https://github.com/EmilioGiordano/Zenkai/issues/719))
+- COUNTIF, COUNTIFS, SUMIF, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS and MINIFS accept a single cell as their range, as in Excel: `=COUNTIF(A1,"*urgent*")` gives 1 or 0 instead of `#VALUE!`.
+  ([#737](https://github.com/EmilioGiordano/Zenkai/issues/737))
+- SUMIF and AVERAGEIF add as many cells as the range of the criterion has, as in Excel: `=SUMIF(A1:A3,2,B1)` adds from B1:B3.
+  ([#737](https://github.com/EmilioGiordano/Zenkai/issues/737))
+- A typed number keeps its first 15 digits, as in Excel, also inside a formula: `=ROUND(1.004999999999999,2)` gives 1 before and after saving. Numbers read from a file keep all their digits.
+  ([#660](https://github.com/EmilioGiordano/Zenkai/issues/660))
+
+- Formulas in opened files that work on a whole range inside SUMPRODUCT give the value Excel gives: `=SUMPRODUCT(ABS(A1:A3))` adds the three cells instead of reading one. The same goes for LOOKUP, INDEX, MMULT, ROWS, CORREL and the other functions that take arrays. Where Excel takes only the cell in line with the formula, as in a plain `=SUM(A1:A3*B1:B3)`, Zenkai does too and shows the `@`. IF, IFS, SWITCH, CHOOSE, IFERROR and IFNA decide with that cell and keep the whole range they give, and WORKDAY reads every holiday. Saving keeps the formulas as they were.
+  ([#697](https://github.com/EmilioGiordano/Zenkai/issues/697))
+- Typing a formula that works on a whole range, such as `=SUM(ABS(A1:A3))` or `=SUM(A1:A3*B1:B3)`, saves it as the dynamic array Excel saves, so it gives the same value when the file is opened again. Before, it came back with an `@` and read one cell. A formula an earlier version already saved that way has to be typed again.
+  ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- A formula that reads a spilled range through another formula shows the new values at once when the spill appears or grows, instead of the old ones until the next full recalculation.
+  ([#343](https://github.com/EmilioGiordano/Zenkai/issues/343))
+- When a name that pointed at one cell is changed to a range, the formulas already using it take the cell of their own row or column, or give `#VALUE!` outside of them, as in Excel. The value stays the same when the file is opened again.
+  ([#730](https://github.com/EmilioGiordano/Zenkai/issues/730))
+- Cutting and pasting any cell no longer rewrites the formulas that do not read it. A formula with an array constant such as `{1,2}` was broken, `=2*50%` gained parentheses, a formula in a cell formatted as Text became text, and an array formula that read the cut cells could leave the cut half done and without undo.
+  ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
+- Cells cut to another sheet are followed by the formulas and names that read them, and the formulas cut with them keep reading the sheet they came from, as in Excel. A cut that lands on part of itself no longer makes a formula read itself.
+  ([#704](https://github.com/EmilioGiordano/Zenkai/issues/704))
+- An array formula that is cut moves whole, with its size, also onto part of itself, with the cells it reads or to another sheet, as in Excel. Before, the paste failed with the cut left half done. Cutting part of an array formula, or pasting over part of one, is refused before anything changes, and redoing a paste over a whole one works.
+  ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
+- A paste that repeats a block, skips blanks or comes from cells with hidden rows between them changes nothing when part of it is refused, for example over part of an array formula or over rows a filter hides. Before, what came first stayed pasted.
+  ([#720](https://github.com/EmilioGiordano/Zenkai/issues/720))
+- Formulas and names that read only cells a cut is pasted over show `#REF!`, as in Excel, instead of reading the pasted cells. A range that loses cells past one of its edges gets shorter, and one whose whole first or last rows or columns are cut follows them: after cutting A3:A5 onto A7, `=SUM(A1:A5)` is `=SUM(A1:A9)`. When they are cut to another sheet the range keeps the rest.
+  ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
 
 ### Window and appearance
 

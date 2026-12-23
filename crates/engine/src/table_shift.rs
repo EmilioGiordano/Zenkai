@@ -7,6 +7,7 @@ use ironcalc::base::types::{Workbook, Worksheet};
 use zenkai_types::{LineOp, Range};
 use zenkai_xlsx_reader::SheetTablePart;
 
+use crate::kept_beside::Weight;
 use crate::table_headers::header_matches_at;
 use crate::table_range::{mark_range_conflicts, shift_table_range};
 use crate::table_xml::{
@@ -45,6 +46,34 @@ pub(crate) enum SheetTables {
     // Tables on this sheet could not be parsed or were not read from a patchable file.
     // Once a row or column moves on the sheet, structured references to them are blocked.
     Unmanaged { dropped_by_move: bool },
+}
+
+impl SheetTables {
+    fn list(&self) -> &[CarriedTable] {
+        match self {
+            SheetTables::Tracked(tables) => tables,
+            SheetTables::Unmanaged { .. } => &[],
+        }
+    }
+
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.list().iter().map(|table| &table.xml)
+    }
+
+    pub(crate) fn weigh(&self, weight: &mut Weight) {
+        weight.texts(self.texts());
+        weight.allocation(size_of_val(self.list()));
+        for table in self.list() {
+            for text in [&table.rel_id, &table.part, &table.name] {
+                weight.string(text);
+            }
+            weight.list(&table.columns);
+            table
+                .columns
+                .iter()
+                .for_each(|column| weight.string(column));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

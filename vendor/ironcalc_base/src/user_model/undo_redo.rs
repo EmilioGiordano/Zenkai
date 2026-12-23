@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use crate::{
     cf_types::ConditionalFormatting,
     constants::COLUMN_WIDTH_FACTOR,
+    cut_paste::FormulaChange,
     expressions::types::Area,
+    line_edit::{Axis, LineEdit},
     model::KnownFormulas,
     types::{Cell, Style},
     UserModel,
@@ -17,13 +19,26 @@ use crate::user_model::history::{Diff, DiffList, RemovedFormulas, RowChange};
 // A shorter list looks its formulas up one by one: the index reads every formula of the sheet.
 const DIFFS_WORTH_AN_INDEX: usize = 16;
 
+// How many inputs `diff_list` may enter, a diff of any other kind counting as one.
+fn inputs_in(diff_list: &DiffList) -> usize {
+    diff_list
+        .iter()
+        .map(|diff| match diff {
+            Diff::SetCellValues { cells, .. } => cells.len(),
+            _ => 1,
+        })
+        .sum()
+}
+
 // Whether redoing `diff` leaves the shared formulas of every sheet where they are, except for
 // those it stores through the index redo keeps.
 fn keeps_shared_formulas(diff: &Diff) -> bool {
     matches!(
         diff,
         Diff::SetCellValue { .. }
+            | Diff::SetCellValues { .. }
             | Diff::SetArrayValue { .. }
+            | Diff::SetFormulas { .. }
             | Diff::RangeClearContents { .. }
             | Diff::SetCellStyle { .. }
             | Diff::FillStyle { .. }
@@ -32,14 +47,67 @@ fn keeps_shared_formulas(diff: &Diff) -> bool {
 }
 
 impl<'a> UserModel<'a> {
+    // Puts back what a cell held before an input or a filled formula was entered in it.
+    pub(super) fn restore_entered(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        old_value: &Option<Cell>,
+    ) -> Result<(), String> {
+        // If the current cell is a dynamic ArrayFormula anchor, its
+        // spill cells are not tracked in the diff (they are created
+        // as a side-effect of evaluate()). Clear them now so that
+        // after undo evaluate() re-spills into a clean area.
+        let spill_dims = self
+            .model
+            .workbook
+            .worksheet(sheet)
+            .ok()
+            .and_then(|ws| ws.cell(row, column))
+            .and_then(Cell::dynamic_range);
+        if let Some((w, h)) = spill_dims {
+            let ws = self.model.workbook.worksheet_mut(sheet)?;
+            for r in row..row + h {
+                for c in column..column + w {
+                    if r == row && c == column {
+                        continue;
+                    }
+                    if ws.cell(r, c).and_then(Cell::spill_anchor) == Some((row, column)) {
+                        let _ = ws.cell_clear_spill(r, c);
+                    }
+                }
+            }
+        }
+        match old_value {
+            Some(value) => {
+                self.model.workbook.worksheet_mut(sheet)?.update_cell(
+                    row,
+                    column,
+                    value.clone(),
+                )?;
+            }
+            None => {
+                // There was no cell: remove it, so the number format the
+                // input gave it (5%, a date) goes too and row and column
+                // styles apply again. The spill cells were cleared above.
+                self.model
+                    .workbook
+                    .worksheet_mut(sheet)?
+                    .remove_cell(row, column)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_undo_diff_list(
         &mut self,
         diff_list: &DiffList,
     ) -> Result<RemovedFormulas, String> {
-        self.pending_recalculation.add(diff_list);
         let mut needs_evaluation = false;
         let mut removed = RemovedFormulas::new();
         for (position, diff) in diff_list.iter().enumerate().rev() {
+            self.pending_recalculation.add(std::slice::from_ref(diff));
             match diff {
                 Diff::SetCellValue {
                     sheet,
@@ -49,48 +117,12 @@ impl<'a> UserModel<'a> {
                     old_value,
                 } => {
                     needs_evaluation = true;
-                    // If the current cell is a dynamic ArrayFormula anchor, its
-                    // spill cells are not tracked in the diff (they are created
-                    // as a side-effect of evaluate()). Clear them now so that
-                    // after undo evaluate() re-spills into a clean area.
-                    let spill_dims = self
-                        .model
-                        .workbook
-                        .worksheet(*sheet)
-                        .ok()
-                        .and_then(|ws| ws.cell(*row, *column))
-                        .and_then(Cell::dynamic_range);
-                    if let Some((w, h)) = spill_dims {
-                        let ws = self.model.workbook.worksheet_mut(*sheet)?;
-                        for r in *row..*row + h {
-                            for c in *column..*column + w {
-                                if r == *row && c == *column {
-                                    continue;
-                                }
-                                if ws.cell(r, c).and_then(Cell::spill_anchor)
-                                    == Some((*row, *column))
-                                {
-                                    let _ = ws.cell_clear_spill(r, c);
-                                }
-                            }
-                        }
-                    }
-                    match *old_value.clone() {
-                        Some(value) => {
-                            self.model
-                                .workbook
-                                .worksheet_mut(*sheet)?
-                                .update_cell(*row, *column, value)?;
-                        }
-                        None => {
-                            // There was no cell: remove it, so the number format the
-                            // input gave it (5%, a date) goes too and row and column
-                            // styles apply again. The spill cells were cleared above.
-                            self.model
-                                .workbook
-                                .worksheet_mut(*sheet)?
-                                .remove_cell(*row, *column)?;
-                        }
+                    self.restore_entered(*sheet, *row, *column, old_value)?;
+                }
+                Diff::SetCellValues { sheet, cells } => {
+                    needs_evaluation = true;
+                    for (row, column, old_value) in cells.old_values().rev() {
+                        self.restore_entered(*sheet, row, column, old_value)?;
                     }
                 }
                 Diff::SetCell {
@@ -364,7 +396,7 @@ impl<'a> UserModel<'a> {
                     }
                 }
                 Diff::InsertRows { sheet, row, count } => {
-                    self.model.delete_rows(*sheet, *row, *count)?;
+                    self.shift_lines(&LineEdit::delete(*sheet, Axis::Row, *row, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteRows {
@@ -374,8 +406,13 @@ impl<'a> UserModel<'a> {
                     old_data,
                 } => {
                     needs_evaluation = true;
-                    self.model
-                        .insert_rows(*sheet, *row, old_data.len() as i32)?;
+                    let count = old_data.len() as i32;
+                    self.shift_lines(&LineEdit::insert(*sheet, Axis::Row, *row, count))?;
+                    self.pending_recalculation
+                        .add_cells((*row..).zip(old_data).flat_map(|(row, row_data)| {
+                            let columns = row_data.data.iter().map(|(column, _)| *column);
+                            columns.map(move |column| (*sheet, row, column))
+                        }));
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, row_data) in old_data.iter().enumerate() {
                         if !row_data.stored {
@@ -399,7 +436,7 @@ impl<'a> UserModel<'a> {
                     column,
                     count,
                 } => {
-                    self.model.delete_columns(*sheet, *column, *count)?;
+                    self.shift_lines(&LineEdit::delete(*sheet, Axis::Column, *column, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteColumns {
@@ -409,8 +446,13 @@ impl<'a> UserModel<'a> {
                     old_data,
                 } => {
                     needs_evaluation = true;
-                    self.model
-                        .insert_columns(*sheet, *column, old_data.len() as i32)?;
+                    let count = old_data.len() as i32;
+                    self.shift_lines(&LineEdit::insert(*sheet, Axis::Column, *column, count))?;
+                    self.pending_recalculation
+                        .add_cells((*column..).zip(old_data).flat_map(|(column, column_data)| {
+                            let rows = column_data.data.keys();
+                            rows.map(move |row| (*sheet, *row, column))
+                        }));
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, col_data) in old_data.iter().enumerate() {
                         let c = *column + i as i32;
@@ -438,7 +480,7 @@ impl<'a> UserModel<'a> {
                 Diff::NewSheet { index, .. } => {
                     let worksheet = self.model.workbook.worksheet(*index)?;
                     removed.push((position, worksheet.shared_formulas.clone()));
-                    self.model.delete_sheet(*index)?;
+                    self.model.remove_added_sheet(*index)?;
                     if *index > 0 {
                         self.set_selected_sheet(*index - 1)?;
                     }
@@ -459,15 +501,16 @@ impl<'a> UserModel<'a> {
                         .workbook
                         .defined_names
                         .retain(|dn| dn.sheet_id != Some(new_sheet_id));
-                    self.model.delete_sheet(*new_index)?;
+                    self.model.remove_added_sheet(*new_index)?;
                     self.set_selected_sheet(*source_index)?;
                 }
                 Diff::RenameSheet {
                     index,
                     old_value,
                     new_value: _,
+                    losses,
                 } => {
-                    self.model.rename_sheet_by_index(*index, old_value)?;
+                    self.model.restore_sheet_name(*index, old_value, losses)?;
                 }
                 Diff::MoveSheet {
                     sheet_index,
@@ -606,8 +649,11 @@ impl<'a> UserModel<'a> {
                     sheet,
                     old_data,
                     names,
+                    losses,
                 } => {
                     needs_evaluation = true;
+                    // The step numbers the sheets left without this one.
+                    self.model.put_references_back(losses)?;
                     // Put back whole, so no field of the sheet can be left behind.
                     let mut worksheet = old_data.as_ref().clone();
                     // A step read from bytes may list them in any order.
@@ -616,67 +662,45 @@ impl<'a> UserModel<'a> {
                         .insert_worksheet(*sheet, worksheet, names.clone())?;
                     self.set_selected_sheet(*sheet)?;
                 }
-                Diff::SetColumnStyle {
+                Diff::SetColumnStyles {
                     sheet,
-                    column,
-                    old_value,
-                    new_value: _,
-                } => match old_value.as_ref() {
-                    Some(s) => self.model.set_column_style(*sheet, *column, s)?,
-                    None => {
-                        self.model.delete_column_style(*sheet, *column)?;
-                    }
-                },
+                    first: _,
+                    styles: _,
+                    old,
+                } => self
+                    .model
+                    .workbook
+                    .worksheet_mut(*sheet)?
+                    .cols
+                    .clone_from(old),
                 Diff::SetRowStyle {
                     sheet,
                     row,
                     old_value,
                     new_value: _,
-                } => {
-                    if let Some(s) = old_value.as_ref() {
-                        self.model.set_row_style(*sheet, *row, s)?;
-                    } else {
-                        // The row had no entry, and an earlier step expects none.
-                        self.model
-                            .workbook
-                            .worksheet_mut(*sheet)?
-                            .remove_row_entry(*row);
-                    }
                 }
-                Diff::DeleteColumnStyle {
-                    sheet,
-                    column,
-                    old_value,
-                } => {
-                    if let Some(s) = old_value.as_ref() {
-                        self.model.set_column_style(*sheet, *column, s)?;
-                    } else {
-                        self.model.delete_column_style(*sheet, *column)?;
-                    }
-                }
-                Diff::DeleteRowStyle {
+                | Diff::DeleteRowStyle {
                     sheet,
                     row,
                     old_value,
-                } => {
-                    if let Some(s) = old_value.as_ref() {
-                        self.model.set_row_style(*sheet, *row, s)?;
-                    } else {
-                        self.model.delete_row_style(*sheet, *row)?;
-                    }
-                }
+                } => self
+                    .model
+                    .workbook
+                    .worksheet_mut(*sheet)?
+                    .restore_row_style(*row, old_value.as_ref()),
                 Diff::MoveColumns {
                     sheet,
                     column,
                     column_count,
                     delta,
                 } => {
-                    self.model.move_columns_action(
+                    self.shift_lines(&LineEdit::block(
                         *sheet,
+                        Axis::Column,
                         *column + *delta,
                         *column_count,
                         -*delta,
-                    )?;
+                    ))?;
                     needs_evaluation = true;
                 }
                 Diff::MoveRows {
@@ -685,17 +709,38 @@ impl<'a> UserModel<'a> {
                     row_count,
                     delta,
                 } => {
-                    self.model
-                        .move_rows_action(*sheet, *row + *delta, *row_count, -*delta)?;
+                    self.shift_lines(&LineEdit::block(
+                        *sheet,
+                        Axis::Row,
+                        *row + *delta,
+                        *row_count,
+                        -*delta,
+                    ))?;
                     needs_evaluation = true;
                 }
                 Diff::RestoreFormulas { formulas, .. } => {
                     needs_evaluation = true;
                     self.restore_formulas(formulas)?;
+                    self.pending_recalculation.add_cells(
+                        formulas
+                            .iter()
+                            .map(|kept| (kept.sheet, kept.row, kept.column)),
+                    );
+                }
+                Diff::SetFormulas { sheet, changes } => {
+                    needs_evaluation = true;
+                    self.model
+                        .set_formulas(*sheet, changes.iter().map(FormulaChange::undone))?;
                 }
                 Diff::RestoreLineLosses { sheet, losses } => {
                     needs_evaluation = true;
                     self.model.restore_line_losses(*sheet, losses)?;
+                    self.pending_recalculation.add_cells(
+                        losses
+                            .formulas
+                            .iter()
+                            .map(|lost| (lost.sheet, lost.row, lost.column)),
+                    );
                 }
                 Diff::SetLocale {
                     old_value,
@@ -816,11 +861,11 @@ impl<'a> UserModel<'a> {
 
     /// Applies diff list
     pub(super) fn apply_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
-        self.pending_recalculation.add(diff_list);
         let mut needs_evaluation = false;
         let mut known: Option<HashMap<u32, KnownFormulas>> =
-            (diff_list.len() > DIFFS_WORTH_AN_INDEX).then(HashMap::new);
+            (inputs_in(diff_list) > DIFFS_WORTH_AN_INDEX).then(HashMap::new);
         for diff in diff_list {
+            self.pending_recalculation.add(std::slice::from_ref(diff));
             if !keeps_shared_formulas(diff) {
                 if let Some(known) = &mut known {
                     known.clear();
@@ -842,6 +887,18 @@ impl<'a> UserModel<'a> {
                         new_value.to_string(),
                         known.as_mut().map(|known| known.entry(*sheet).or_default()),
                     )?;
+                }
+                Diff::SetCellValues { sheet, cells } => {
+                    needs_evaluation = true;
+                    for (row, column, input) in cells.inputs() {
+                        self.model.set_user_input_knowing(
+                            *sheet,
+                            row,
+                            column,
+                            input.to_string(),
+                            known.as_mut().map(|known| known.entry(*sheet).or_default()),
+                        )?;
+                    }
                 }
                 Diff::SetCell {
                     sheet,
@@ -1086,7 +1143,7 @@ impl<'a> UserModel<'a> {
                     )?;
                 }
                 Diff::InsertRows { sheet, row, count } => {
-                    self.model.insert_rows(*sheet, *row, *count)?;
+                    self.shift_lines(&LineEdit::insert(*sheet, Axis::Row, *row, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteRows {
@@ -1095,7 +1152,7 @@ impl<'a> UserModel<'a> {
                     count,
                     old_data: _,
                 } => {
-                    self.model.delete_rows(*sheet, *row, *count)?;
+                    self.shift_lines(&LineEdit::delete(*sheet, Axis::Row, *row, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::InsertColumns {
@@ -1103,7 +1160,7 @@ impl<'a> UserModel<'a> {
                     column,
                     count,
                 } => {
-                    self.model.insert_columns(*sheet, *column, *count)?;
+                    self.shift_lines(&LineEdit::insert(*sheet, Axis::Column, *column, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteColumns {
@@ -1112,7 +1169,7 @@ impl<'a> UserModel<'a> {
                     count,
                     old_data: _,
                 } => {
-                    self.model.delete_columns(*sheet, *column, *count)?;
+                    self.shift_lines(&LineEdit::delete(*sheet, Axis::Column, *column, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::SetFrozenRowsCount {
@@ -1157,6 +1214,7 @@ impl<'a> UserModel<'a> {
                     index,
                     old_value: _,
                     new_value,
+                    losses: _,
                 } => {
                     self.model.rename_sheet_by_index(*index, new_value)?;
                 }
@@ -1277,13 +1335,13 @@ impl<'a> UserModel<'a> {
                         .worksheet_mut(*sheet)?
                         .set_cell_style(*row, *column, 0)?;
                 }
-                Diff::SetColumnStyle {
+                Diff::SetColumnStyles {
                     sheet,
-                    column,
-                    old_value: _,
-                    new_value,
+                    first,
+                    styles,
+                    old: _,
                 } => {
-                    self.model.set_column_style(*sheet, *column, new_value)?;
+                    self.apply_column_styles(*sheet, *first, styles)?;
                 }
                 Diff::SetRowStyle {
                     sheet,
@@ -1292,13 +1350,6 @@ impl<'a> UserModel<'a> {
                     new_value,
                 } => {
                     self.model.set_row_style(*sheet, *row, new_value)?;
-                }
-                Diff::DeleteColumnStyle {
-                    sheet,
-                    column,
-                    old_value: _,
-                } => {
-                    self.model.delete_column_style(*sheet, *column)?;
                 }
                 Diff::DeleteRowStyle {
                     sheet,
@@ -1313,8 +1364,13 @@ impl<'a> UserModel<'a> {
                     column_count,
                     delta,
                 } => {
-                    self.model
-                        .move_columns_action(*sheet, *column, *column_count, *delta)?;
+                    self.shift_lines(&LineEdit::block(
+                        *sheet,
+                        Axis::Column,
+                        *column,
+                        *column_count,
+                        *delta,
+                    ))?;
                     needs_evaluation = true;
                 }
                 Diff::MoveRows {
@@ -1323,12 +1379,22 @@ impl<'a> UserModel<'a> {
                     row_count,
                     delta,
                 } => {
-                    self.model
-                        .move_rows_action(*sheet, *row, *row_count, *delta)?;
+                    self.shift_lines(&LineEdit::block(
+                        *sheet,
+                        Axis::Row,
+                        *row,
+                        *row_count,
+                        *delta,
+                    ))?;
                     needs_evaluation = true;
                 }
                 Diff::RestoreFormulas { table_moves, .. } => {
                     self.model.table_moves = table_moves.clone();
+                }
+                Diff::SetFormulas { sheet, changes } => {
+                    needs_evaluation = true;
+                    self.model
+                        .set_formulas(*sheet, changes.iter().map(FormulaChange::redone))?;
                 }
                 Diff::RestoreLineLosses { .. } => {}
                 Diff::SetLocale {

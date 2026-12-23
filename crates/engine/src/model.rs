@@ -1,16 +1,17 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::expressions::types::Area;
-use ironcalc::base::types::Cell;
-use ironcalc::base::{StepCells, UserModel};
+use ironcalc::base::types::{Cell, Worksheet};
+use ironcalc::base::{Model, StepCells, UserModel};
 use zenkai_types::{
     CellPos, ColIdx, ContentSpan, LoggedChange, Range, RowIdx, SheetChange, SheetId,
 };
 
 use crate::error::EngineError;
+use crate::undo_limit::UNDO_HISTORY_BYTES;
 use crate::workbook::{col_i32, row_i32};
 
 // IronCalc computes a sheet's dimension by walking every cell, which on a large sheet
@@ -75,7 +76,7 @@ struct Extent {
     // A dynamic array formula spills on evaluation, adding or removing cells wherever its
     // result reaches, even after an edit on another sheet. IronCalc stores a formula that
     // may return an array as a dynamic anchor as soon as it is entered, so a sheet only
-    // gains one where a cell is written.
+    // gains one where a cell is written. One known to give a single value does not count.
     spills: bool,
 }
 
@@ -92,10 +93,6 @@ pub(crate) type HistoryTake = fn(&mut UserModel<'static>) -> Result<(), String>;
 enum CellChange {
     AddOnly,
     AddOrRemove,
-}
-
-fn is_dynamic(cell: &Cell) -> bool {
-    cell.dynamic_range().is_some()
 }
 
 pub(crate) fn position(row: i32, col: i32) -> CellPos {
@@ -121,19 +118,20 @@ fn step_area(area: &Area) -> Option<(SheetId, Range)> {
 
 // Matches IronCalc's `Worksheet::dimension`: rows without cells still count, but a sheet
 // without any cell ends at A1.
-fn extent_of(sheet_data: &CellStore) -> Extent {
-    let mut last_row = None;
-    let mut last_col = None;
-    let mut spills = false;
-    for row in sheet_data.rows() {
-        last_row = last_row.max(Some(row));
+fn extent_of(model: &Model<'_>, sheet: SheetId, worksheet: &Worksheet) -> Extent {
+    let cells = &worksheet.sheet_data;
+    let last_col = cells.column_bounds().map(|(_, last)| last);
+    Extent {
+        last: cells
+            .last_row()
+            .zip(last_col)
+            .map(|(row, col)| position(row, col)),
+        // A dynamic array is a formula, and a sheet that never held one stores none.
+        spills: !worksheet.shared_formulas.is_empty()
+            && cells
+                .iter()
+                .any(|(_, _, cell)| model.may_spill(sheet.0, cell)),
     }
-    for (_, col, cell) in sheet_data.iter() {
-        last_col = last_col.max(Some(col));
-        spills |= is_dynamic(cell);
-    }
-    let last = last_row.zip(last_col).map(|(row, col)| position(row, col));
-    Extent { last, spills }
 }
 
 // Visits the cells of `sheet_data` inside `area`, walking whichever side is smaller, until
@@ -220,6 +218,7 @@ impl CachedModel {
         // No other model is kept in sync with this one, and the queue would hold every undo
         // step a second time for the life of the workbook.
         model.disable_send_queue();
+        model.limit_history(UNDO_HISTORY_BYTES);
         CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),
@@ -284,15 +283,7 @@ impl CachedModel {
                 .workbook
                 .worksheet(sheet.0)
                 .map_err(|_| EngineError::UnknownSheet(sheet))?;
-            let mut seen = HashSet::with_capacity(ws.rows.len());
-            let mut hidden = Vec::new();
-            for row in &ws.rows {
-                if seen.insert(row.r) && row.hidden {
-                    hidden.push(row.r);
-                }
-            }
-            hidden.sort_unstable();
-            hidden
+            ws.hidden_rows()
         };
         let answer = read(&hidden);
         cache.insert(sheet, hidden);
@@ -379,7 +370,7 @@ impl CachedModel {
             return extent.last.unwrap_or_default();
         }
         let extent = match self.model.get_model().workbook.worksheet(sheet.0) {
-            Ok(ws) => extent_of(&ws.sheet_data),
+            Ok(ws) => extent_of(self.model.get_model(), sheet, ws),
             Err(error) => {
                 tracing::warn!(sheet = sheet.0, %error, "could not read the sheet dimension");
                 return CellPos::default();
@@ -477,6 +468,18 @@ impl CachedModel {
         result
     }
 
+    // What is kept outside the model for its next undo or redo; no cell depends on it.
+    pub(crate) fn weigh_step(&mut self, step: HistoryStep, bytes: usize) {
+        match step {
+            HistoryStep::Undo => self.model.weigh_undo_step(bytes),
+            HistoryStep::Redo => self.model.weigh_redo_step(bytes),
+        }
+    }
+
+    pub(crate) fn free_dropped_steps(&mut self) {
+        self.model.free_dropped_steps();
+    }
+
     // `run` gets the model and the undo or redo to take on it, once, so a caller can wrap
     // the step, for instance to time it. The cells it changes are read before it is taken;
     // a step that failed may have applied in part, so it drops every end.
@@ -539,9 +542,10 @@ impl CachedModel {
     // a full evaluation: an incremental one falls back to a full one whenever a spill
     // could grow, shrink or move. An edit that evaluated nothing in full, `evaluations`
     // being the count before it, left spills alone; no edit may leave evaluation paused.
-    // After a full one every sheet holding a dynamic array is walked again, including one
-    // the edit just gave its first. Every other sheet keeps its end unless the edit changed
-    // cells of it or it is in `rewalk`, as one whose rows or columns it moved.
+    // After a full one every sheet holding a dynamic array that may spill is walked again,
+    // including one the edit just gave its first or one that spilled unannounced. Every other
+    // sheet keeps its end unless the edit changed cells of it or it is in `rewalk`, as one
+    // whose rows or columns it moved.
     fn keep_extents(
         &mut self,
         changed: &[(SheetId, Range)],
@@ -569,7 +573,10 @@ impl CachedModel {
                 };
                 kept.map(|kept| (sheet, kept))
             })
-            .filter(|(_, extent)| spills_unchanged || !extent.spills)
+            .filter(|(sheet, extent)| {
+                let model = self.model.get_model();
+                spills_unchanged || !(extent.spills || model.may_have_spilled(sheet.0))
+            })
             .collect();
         *self.cache_mut() = kept;
     }
@@ -614,19 +621,20 @@ impl CachedModel {
     // this marks as holding spills.
     fn grown(&self, sheet: SheetId, areas: &[Range], extent: Extent) -> Option<Extent> {
         let last = extent.last?;
-        let ws = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        let model = self.model.get_model();
+        let ws = model.workbook.worksheet(sheet.0).ok()?;
         let mut end = last;
-        let mut dynamic = false;
+        let mut may_spill = false;
         for area in areas {
             for_each_within(&ws.sheet_data, *area, |row, col, cell| {
                 let at = position(row, col);
                 end = CellPos::new(end.row.max(at.row), end.col.max(at.col));
-                dynamic |= is_dynamic(cell);
+                may_spill = may_spill || model.may_spill(sheet.0, cell);
             });
         }
         Some(Extent {
             last: Some(end),
-            spills: extent.spills || dynamic,
+            spills: extent.spills || may_spill,
         })
     }
 
@@ -984,6 +992,34 @@ mod tests {
         assert_eq!(last_recalculation(&model), Recalculation::Full);
         assert!(!model.cache().contains_key(&SheetId(0)));
         assert_eq!(model.used_end(SheetId(0)), CellPos::parse_a1("C9").unwrap());
+        assert_cached_ends_match_a_walk(&model);
+    }
+
+    #[test]
+    fn a_dynamic_formula_that_gives_one_value_keeps_the_end_of_its_sheet() {
+        let mut model = two_filled_sheets();
+        type_at(&mut model, 1, "B1", "=SUM(ABS(A1:A2))");
+        model.used_end(SheetId(1));
+        assert!(!model.cache().get(&SheetId(1)).unwrap().spills);
+        type_at(&mut model, 0, "B1", "=SEQUENCE(2)");
+        assert_eq!(last_recalculation(&model), Recalculation::Full);
+        assert!(!model.cache().contains_key(&SheetId(0)));
+        assert!(model.cache().contains_key(&SheetId(1)));
+        assert_cached_ends_match_a_walk(&model);
+    }
+
+    #[test]
+    fn a_choice_that_spills_drops_the_end_of_its_sheet() {
+        let mut model = two_filled_sheets();
+        type_at(
+            &mut model,
+            1,
+            "C1",
+            "=SWITCH(Sheet1!A1,2,Sheet1!A1:A5,SUM(ABS(A1:A2)))",
+        );
+        model.used_end(SheetId(1));
+        type_at(&mut model, 0, "A1", "2");
+        assert_eq!(model.used_end(SheetId(1)), CellPos::parse_a1("C5").unwrap());
         assert_cached_ends_match_a_walk(&model);
     }
 

@@ -28,7 +28,7 @@ pub enum Message {
         cells: usize,
         skipped: usize,
     },
-    TooMany {
+    TooLarge {
         count: usize,
     },
     SearchCancelled,
@@ -59,14 +59,7 @@ impl Message {
                     t!("find.skipped", count = skipped)
                 ),
             ),
-            Message::TooMany { count } => (
-                Tone::Warning,
-                t!(
-                    "find.too_many",
-                    count = count,
-                    limit = zenkai_i18n::number(super::MAX_REPLACE_CELLS as u64)
-                ),
-            ),
+            Message::TooLarge { count } => (Tone::Warning, t!("find.too_large", count = count)),
             Message::SearchCancelled => (Tone::Info, t!("find.search_cancelled").into()),
             Message::ReplaceCancelled => (Tone::Info, t!("find.replace_cancelled").into()),
             Message::ReplaceFailed => (Tone::Warning, t!("find.replace_failed").into()),
@@ -331,12 +324,12 @@ mod tests {
     }
 
     #[test]
-    fn too_many_groups_the_count_like_the_limit() {
-        let (_, text) = Message::TooMany { count: 123_456 }
+    fn a_replace_too_large_for_memory_says_how_many_cells_match() {
+        let (tone, text) = Message::TooLarge { count: 12_345_678 }
             .text(OptionsRow::Collapsed)
             .unwrap();
-        assert!(text.starts_with("123,456 "), "{text}");
-        assert!(text.contains("100,000"), "{text}");
+        assert_eq!(tone, Tone::Warning);
+        assert!(text.starts_with("12,345,678 "), "{text}");
     }
 
     #[test]
