@@ -53,6 +53,8 @@ mod saved;
 mod series;
 mod series_fill;
 mod shared_copies;
+#[cfg(test)]
+mod shared_copies_property;
 mod sheet_copy;
 mod sheet_elements;
 mod sheet_notes;
