@@ -3,7 +3,7 @@
 // Random sheets, sources and areas filled in one pass, against the longer way to the same
 // cells: the formulas entered as text, or the formula and its format filled apart.
 
-use crate::expressions::types::Area;
+use crate::expressions::types::{Area, CellReferenceIndex};
 use crate::expressions::utils::number_to_column;
 use crate::test::user_model::util::new_empty_user_model;
 use crate::types::{Cell, Style};
@@ -242,4 +242,109 @@ fn a_fill_with_its_format_matches_filling_the_formula_and_then_the_format() {
             model.end_edit_group().unwrap();
         },
     );
+}
+
+fn copy_of(model: &mut UserModel, text: &str, source: (i32, i32), target: (i32, i32)) -> String {
+    let at = |(row, column)| CellReferenceIndex {
+        sheet: 0,
+        row,
+        column,
+    };
+    model
+        .extend_copied_value(text, &at(source), &at(target))
+        .unwrap()
+}
+
+#[test]
+fn copies_that_share_a_formula_match_each_copy_entered() {
+    let mut shared = 0;
+    for seed in 1..=CASES {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let state = random.0;
+        let mut one = random.model();
+        let mut other = Random(state).model();
+        let source = (random.up_to(ROWS), random.up_to(COLUMNS));
+        let target = random.area();
+        let text = match random.up_to(8) {
+            1 => "=SEQUENCE(2)".to_string(),
+            2 => random.formula().replace('=', "+"),
+            _ => random.formula(),
+        };
+        if !one.can_share_copies(&text, source, &target).unwrap()
+            || !has_no_text_format(&one, &target)
+        {
+            continue;
+        }
+        shared += 1;
+        one.begin_edit_group().unwrap();
+        other.begin_edit_group().unwrap();
+        for row in target.row..target.row + target.height {
+            for column in target.column..target.column + target.width {
+                let copy = copy_of(&mut other, &text, source, (row, column));
+                other.set_user_input(0, row, column, &copy).unwrap();
+            }
+        }
+        let first = (target.row, target.column);
+        let copy = copy_of(&mut one, &text, source, first);
+        one.set_user_input(0, first.0, first.1, &copy).unwrap();
+        for rest in [
+            Area {
+                column: target.column + 1,
+                width: target.width - 1,
+                height: 1,
+                ..target
+            },
+            Area {
+                row: target.row + 1,
+                height: target.height - 1,
+                ..target
+            },
+        ] {
+            if rest.width > 0 && rest.height > 0 {
+                assert!(one.fill_formula(first, &rest).unwrap(), "seed {seed}");
+            }
+        }
+        one.end_edit_group().unwrap();
+        other.end_edit_group().unwrap();
+        assert_eq!(
+            shown(&one),
+            shown(&other),
+            "seed {seed}, {text} at {source:?}"
+        );
+    }
+    assert!(shared as u64 > CASES / 3, "only {shared} shared");
+}
+
+#[test]
+fn copies_that_are_stored_apart_do_not_share_a_formula() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 9, 5, "=SEQUENCE(2,2)").unwrap();
+    let down = |row, column| Area {
+        sheet: 0,
+        row,
+        column,
+        width: 1,
+        height: 3,
+    };
+    assert!(model
+        .can_share_copies("=A2*2", (2, 3), &down(2, 3))
+        .unwrap());
+    for (text, target) in [
+        ("12", down(2, 3)),
+        ("'=A2", down(2, 3)),
+        // The copy at C1 would read A0.
+        ("=A1*2", down(1, 3)),
+        ("=SEQUENCE(2)", down(2, 3)),
+        ("=SUM(A1:A2", down(2, 3)),
+        ("=nothing+1", down(2, 3)),
+        // On the array, on its spill and past the sheet.
+        ("=A2*2", down(7, 5)),
+        ("=A2*2", down(10, 6)),
+        ("=A2*2", down(crate::constants::LAST_ROW, 3)),
+    ] {
+        assert!(
+            !model.can_share_copies(text, (2, 3), &target).unwrap(),
+            "{text} over {target:?}"
+        );
+    }
 }

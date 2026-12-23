@@ -591,6 +591,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   it starts writing (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch
   above. Test: `can_fill_formula_answers_as_fill_formula_does_and_changes_nothing` in
   `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::can_share_copies` says whether a formula text, copied to every cell of an area,
+  is stored there as one formula, so a caller can enter the first copy and fill the others
+  from it (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch above.
+  Tests: `copies_that_share_a_formula_match_each_copy_entered` and
+  `copies_that_are_stored_apart_do_not_share_a_formula` in
+  `src/test/user_model/test_fill_formula_random.rs`.
 - The full evaluation lists the cells holding a formula instead of every cell, so a
   workbook of millions of values no longer builds a 12-byte index of each one first
   (`src/model.rs`, `get_formula_cells`). Stands on its own. Tests:

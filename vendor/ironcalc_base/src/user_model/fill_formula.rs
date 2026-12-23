@@ -1,6 +1,9 @@
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
-    expressions::{parser::Node, types::Area},
+    expressions::{
+        parser::{static_analysis::run_static_analysis_on_node, Node},
+        types::{Area, CellReferenceRC},
+    },
     formula_styles::FormulaStyles,
     model::Model,
     types::Cell,
@@ -80,6 +83,28 @@ fn is_stored_unchanged_at(node: &Node, row: i32, column: i32) -> bool {
     }
 }
 
+fn is_stored_unchanged_over(node: &Node, area: &Area) -> bool {
+    let last_row = area.row + area.height - 1;
+    let last_column = area.column + area.width - 1;
+    [
+        (area.row, area.column),
+        (area.row, last_column),
+        (last_row, area.column),
+        (last_row, last_column),
+    ]
+    .iter()
+    .all(|(row, column)| is_stored_unchanged_at(node, *row, *column))
+}
+
+fn is_in_sheet(area: &Area) -> bool {
+    area.width > 0
+        && area.height > 0
+        && area.row >= 1
+        && area.column >= 1
+        && area.row.saturating_add(area.height - 1) <= LAST_ROW
+        && area.column.saturating_add(area.width - 1) <= LAST_COLUMN
+}
+
 // An array or a spill in the area is left to the text path.
 fn blocks_sharing(cell: Option<&Cell>) -> bool {
     matches!(cell, Some(Cell::ArrayFormula(_)) | Some(Cell::SpillCell(_)))
@@ -100,18 +125,26 @@ impl Model<'_> {
         if static_result.may_spill() {
             return None;
         }
-        let last_row = target.row + target.height - 1;
-        let last_column = target.column + target.width - 1;
-        let corners = [
-            (target.row, target.column),
-            (target.row, last_column),
-            (last_row, target.column),
-            (last_row, last_column),
-        ];
-        corners
-            .iter()
-            .all(|(row, column)| is_stored_unchanged_at(node, *row, *column))
-            .then_some(*f)
+        is_stored_unchanged_over(node, target).then_some(*f)
+    }
+
+    fn copies_share_formula(
+        &mut self,
+        text: &str,
+        source: (i32, i32),
+        target: &Area,
+    ) -> Result<bool, String> {
+        let Some(formula) = self.formula_without_prefix(text) else {
+            return Ok(false);
+        };
+        let cell_reference = CellReferenceRC {
+            sheet: self.workbook.worksheet(target.sheet)?.get_name(),
+            row: source.0,
+            column: source.1,
+        };
+        let node = self.parser.parse(formula, &cell_reference);
+        Ok(!run_static_analysis_on_node(&node).may_spill()
+            && is_stored_unchanged_over(&node, target))
     }
 }
 
@@ -214,6 +247,21 @@ impl UserModel<'_> {
         Ok(!self.has_array_or_spill(target)?)
     }
 
+    /// Returns whether `text`, entered at `source` and copied to every cell of `target`, is one
+    /// formula that all of them hold as is. Entering its copy in the first cell of `target`
+    /// and filling the others from there with [UserModel::fill_formula] then stores what
+    /// entering each copy does, but in cells formatted as text. `source` may be in `target`.
+    pub fn can_share_copies(
+        &mut self,
+        text: &str,
+        source: (i32, i32),
+        target: &Area,
+    ) -> Result<bool, String> {
+        Ok(is_in_sheet(target)
+            && self.model.copies_share_formula(text, source, target)?
+            && !self.has_array_or_spill(target)?)
+    }
+
     fn has_array_or_spill(&self, area: &Area) -> Result<bool, String> {
         let worksheet = self.model.workbook.worksheet(area.sheet)?;
         Ok(places(area).any(|(row, column)| blocks_sharing(worksheet.cell(row, column))))
@@ -221,13 +269,7 @@ impl UserModel<'_> {
 
     // The formula index every cell of `target` would get, before its cells are looked at.
     fn shareable_index(&self, source: (i32, i32), target: &Area) -> Option<i32> {
-        let fits = target.width > 0
-            && target.height > 0
-            && target.row >= 1
-            && target.column >= 1
-            && target.row.saturating_add(target.height - 1) <= LAST_ROW
-            && target.column.saturating_add(target.width - 1) <= LAST_COLUMN;
-        if !fits {
+        if !is_in_sheet(target) {
             return None;
         }
         let source_inside = (target.row..target.row + target.height).contains(&source.0)
