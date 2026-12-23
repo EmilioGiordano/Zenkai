@@ -25,6 +25,14 @@ use crate::locale::get_default_locale;
 use crate::model::Model;
 use crate::types::{ArrayKind, Cell, Col, Row, Worksheet};
 
+mod merges;
+mod name_text;
+mod names;
+
+pub(crate) use name_text::reads_lost_cells;
+pub use name_text::{with_sheet_lost, with_sheet_renamed};
+pub(crate) use names::LostName;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {
     Row,
@@ -77,6 +85,28 @@ impl LineEdit {
                 delta,
             },
         }
+    }
+
+    // The edit that puts every line left back where it was.
+    fn opposite(&self) -> LineEdit {
+        let change = match self.change {
+            LineChange::Shift(LineMove::Insert { at, count }) => {
+                LineChange::Shift(LineMove::Delete { at, count })
+            }
+            LineChange::Shift(LineMove::Delete { at, count }) => {
+                LineChange::Shift(LineMove::Insert { at, count })
+            }
+            LineChange::Block {
+                first,
+                count,
+                delta,
+            } => LineChange::Block {
+                first: first + delta,
+                count,
+                delta: -delta,
+            },
+        };
+        LineEdit { change, ..*self }
     }
 
     fn limit(&self) -> i32 {
@@ -269,11 +299,14 @@ pub(crate) struct LostFormula {
 }
 
 /// What the opposite edit does not give back: formulas that lost a cell they read or an edge
-/// of a range, and the sheet's rules, columns and rows past the end as they were.
+/// or a name of a range, and the sheet's rules, merged ranges, columns and rows past the end as
+/// they were.
 #[derive(Clone, Default, Encode, Decode)]
 pub(crate) struct LineLosses {
     pub(crate) formulas: Vec<LostFormula>,
     pub(crate) rules: Option<Vec<ConditionalFormatting>>,
+    pub(crate) merges: Option<Vec<String>>,
+    pub(crate) names: Vec<LostName>,
     pub(crate) columns: Option<Vec<Col>>,
     pub(crate) rows: Vec<Row>,
 }
@@ -282,6 +315,8 @@ impl LineLosses {
     pub(crate) fn is_empty(&self) -> bool {
         self.formulas.is_empty()
             && self.rules.is_none()
+            && self.merges.is_none()
+            && self.names.is_empty()
             && self.columns.is_none()
             && self.rows.is_empty()
     }
@@ -317,7 +352,8 @@ fn displace_rule_formula(
     *formula = format!("{sign}{}", to_english_string(&node, landed));
 }
 
-fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
+/// The formulas of a rule, written in English.
+pub(crate) fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
     fn of(cfvo: &mut Cfvo) -> Option<&mut String> {
         match cfvo {
             Cfvo::Formula(formula) => Some(formula),
@@ -512,8 +548,9 @@ impl Worksheet {
 }
 
 impl<'a> Model<'a> {
-    /// Moves the cells of the sheet, what sizes and styles its lines, its conditional
-    /// formats, and every reference to it. An edit that is refused changes nothing.
+    /// Moves the cells of the sheet, what sizes and styles its lines, its merged ranges, its
+    /// conditional formats, and every reference to it, those of the defined names included.
+    /// An edit that is refused changes nothing.
     pub(crate) fn edit_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
         let table_moves = self.table_moves.take();
         edit.check_lines()?;
@@ -521,6 +558,7 @@ impl<'a> Model<'a> {
         if worksheet.has_array_split_by(edit) {
             return Err(edit.array_error());
         }
+        worksheet.check_merges_kept_whole(edit)?;
         if let LineChange::Shift(LineMove::Insert { count, .. }) = edit.change {
             let used = worksheet.dimension();
             let (last, message) = match edit.axis {
@@ -568,12 +606,18 @@ impl<'a> Model<'a> {
         };
         let worksheet = self.workbook.worksheet_mut(edit.sheet)?;
         worksheet.move_cells(edit);
+        losses.merges = worksheet.move_merges(edit);
         match edit.axis {
             Axis::Row => losses.rows = worksheet.move_row_entries(edit),
             Axis::Column => {
                 let cols = worksheet.moved_column_entries(edit);
-                if cols != worksheet.cols {
-                    losses.columns = Some(std::mem::replace(&mut worksheet.cols, cols));
+                let before = std::mem::replace(&mut worksheet.cols, cols);
+                // Columns up to the last one stay as they are when some are inserted among
+                // them, and the opposite edit would take as many off their end.
+                if before != worksheet.cols
+                    || worksheet.moved_column_entries(&edit.opposite()) != before
+                {
+                    losses.columns = Some(before);
                 }
             }
         }
@@ -583,12 +627,20 @@ impl<'a> Model<'a> {
         self.parser.set_locale(get_default_locale());
         self.parser.set_language(get_default_language());
         worksheet.displace_rules(edit, &mut self.parser);
+        let mut given_back = rules == worksheet.conditional_formatting;
+        if given_back && !rules.is_empty() {
+            // The opposite edit shrinks a range to the last line, which this one left alone.
+            worksheet.displace_rules(&edit.opposite(), &mut self.parser);
+            let back = std::mem::replace(&mut worksheet.conditional_formatting, rules.clone());
+            given_back = back == rules;
+        }
         self.parser.set_locale(self.locale);
         self.parser.set_language(self.language);
-        if rules != worksheet.conditional_formatting {
+        if !given_back {
             losses.rules = Some(rules);
         }
 
+        losses.names = self.displace_names(edit)?;
         if let Some(table_moves) = &table_moves {
             self.move_parser_tables(table_moves);
         }
@@ -708,10 +760,13 @@ impl<'a> Model<'a> {
         if let Some(rules) = &losses.rules {
             worksheet.conditional_formatting.clone_from(rules);
         }
+        if let Some(merges) = &losses.merges {
+            worksheet.merge_cells.clone_from(merges);
+        }
         if let Some(columns) = &losses.columns {
             worksheet.cols.clone_from(columns);
         }
         worksheet.insert_row_entries(losses.rows.clone());
-        Ok(())
+        self.restore_names(&losses.names)
     }
 }
