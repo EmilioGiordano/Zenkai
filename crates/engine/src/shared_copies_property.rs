@@ -355,9 +355,39 @@ fn shares(book: &mut Workbook, written: &Written, target: Range) -> bool {
     book.can_share_copies(SHEET, &text, from, target).unwrap()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Steps {
+    OfEachWrite,
+    // As Ctrl+Enter over several areas: one step, taken back whole when a write is refused.
+    OneOpen,
+}
+
+fn write_in_step(
+    book: &mut Workbook,
+    writes: &[(Written, Range)],
+    steps: Steps,
+    mut write: impl FnMut(&mut Workbook, &Written, Range) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let mut write_all = |book: &mut Workbook| {
+        writes
+            .iter()
+            .try_for_each(|(written, target)| write(book, written, *target))
+    };
+    if steps == Steps::OfEachWrite {
+        return write_all(book);
+    }
+    let depth = book.undo_depth();
+    let result = book.as_one_undo_step(write_all);
+    if result.is_err() {
+        book.take_back_past(depth).unwrap();
+    }
+    result
+}
+
 #[test]
 fn a_shared_formula_leaves_what_writing_each_cell_does() {
     let (shared, compared, skipped) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let shared_in_open_step = Cell::new(0);
     let cases = 768;
     let config = Config {
         cases,
@@ -371,8 +401,9 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                 // Most pastes should copy a formula, which few of the cells set hold.
                 prop::collection::vec(formula(), 3),
                 prop::collection::vec((written(), cells()), 1..4),
+                prop::sample::select(vec![Steps::OfEachWrite, Steps::OneOpen]),
             ),
-            |(mut setups, formulas, writes)| {
+            |(mut setups, formulas, writes, steps)| {
                 let sources = writes.iter().map(|(written, _)| match written {
                     Written::Typed(..) => None,
                     Written::Pasted(sheet, from) => Some((*sheet, *from)),
@@ -381,13 +412,26 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                     source.map(|(sheet, from)| Setup::Set(sheet, from, text))
                 }));
                 let (mut once, mut each) = (prepared(&setups), prepared(&setups));
-                for (written, target) in &writes {
-                    let is_shared = shares(&mut once, written, *target);
-                    shared.set(shared.get() + u32::from(is_shared));
+                let writes_in_a_step = match steps {
+                    Steps::OfEachWrite => 1,
+                    Steps::OneOpen => writes.len(),
+                };
+                for writes in writes.chunks(writes_in_a_step) {
+                    let mut all_shared = true;
                     let (before, depth) = (shown(&once), once.undo_depth());
                     prop_assert_eq!(&before, &shown(&each));
-                    let result = write(&mut once, written, *target);
-                    let expected = write_each(&mut each, written, *target);
+                    let result =
+                        write_in_step(&mut once, writes, steps, |book, written, target| {
+                            let is_shared = shares(book, written, target);
+                            all_shared &= is_shared;
+                            shared.set(shared.get() + u32::from(is_shared));
+                            if steps == Steps::OneOpen {
+                                shared_in_open_step
+                                    .set(shared_in_open_step.get() + u32::from(is_shared));
+                            }
+                            write(book, written, target)
+                        });
+                    let expected = write_in_step(&mut each, writes, steps, write_each);
                     prop_assert_eq!(result.is_ok(), expected.is_ok());
                     let after = shown(&once);
                     prop_assert_eq!(&after, &shown(&each));
@@ -415,7 +459,7 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                     prop_assert_eq!(&undone, &shown(&each));
                     // Undoing does not take back what the copy and the step selected, nor, where
                     // each cell is pasted, what one spilled over the next.
-                    if is_shared {
+                    if all_shared {
                         prop_assert_eq!(&undone[1..], &before[1..]);
                     }
                     once.redo().unwrap();
@@ -428,6 +472,11 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
         )
         .unwrap();
     assert!(shared.get() > cases / 2, "only {} shared", shared.get());
+    assert!(
+        shared_in_open_step.get() > cases / 4,
+        "only {} shared in an open step",
+        shared_in_open_step.get()
+    );
     assert!(
         compared.get() > cases / 2 && compared.get() > 2 * skipped.get(),
         "{} compared, {} skipped",
