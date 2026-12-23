@@ -12,7 +12,7 @@ use crate::range_set::RangeSet;
 use crate::row_split::over_listed_rows;
 use crate::workbook::{Engine, Workbook, row_i32};
 
-const CHECK_EVERY: usize = 1024;
+pub(super) const CHECK_EVERY: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cancelled;

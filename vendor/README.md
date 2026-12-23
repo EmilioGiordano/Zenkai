@@ -224,10 +224,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
-  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
-  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
-  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
-  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
+  `ref` turned into about 17 billion inserts (`src/import/worksheets.rs`). The first cap
+  duplicates `crates/xlsx-reader/src/limits.rs`; the two must change together. The second is
+  counted by `ArrayCells` in `ironcalc_base`'s `src/open_budget.rs` for both readers. Stands
+  on its own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
   `test_array_formula_of_exactly_one_million_cells_is_accepted`,
   `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
   `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
@@ -382,6 +383,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   reported instead of stored (`src/user_model/set_inputs.rs`, which also takes the row
   height of an entered text out of `set_user_input`). Needs the incremental recalculation
   and the row entry changes. Tests: `src/test/user_model/test_set_user_inputs.rs`.
+- The step of `UserModel::set_user_inputs` holds its cells in one list and their inputs in one
+  text (`Diff::SetCellValues` and `EnteredCells` in `src/user_model/history.rs`), instead of a
+  diff, a box and a string per cell, and takes its inputs one by one from an iterator, so a
+  caller frees each as it is entered or stops part way (`src/user_model/set_inputs.rs`,
+  `undo_redo.rs`, `recalculation.rs`). Needs `UserModel::set_user_inputs`. Tests:
+  `a_batch_keeps_its_step_through_a_dump` and
+  `a_step_of_many_inputs_reports_every_cell_it_changes` in
+  `src/test/user_model/test_set_user_inputs.rs`.
+- `UserModel::set_cells_number_format` gives scattered cells a number format as one undo step
+  of two style indexes per cell (`src/user_model/set_inputs.rs`). Needs
+  `UserModel::paint_format`. Test:
+  `many_cells_take_a_number_format_and_keep_the_rest_of_their_style` in
+  `src/test/user_model/test_set_user_inputs.rs`.
+- Undo and redo move a step from one list to the other instead of copying it
+  (`src/user_model/common.rs`, `src/user_model/history.rs`). Stands on its own. Covered by the
+  history tests.
+- `UserModel::undo_moves_lines` and `UserModel::redo_moves_lines` tell whether a step moves rows
+  or columns without listing its cells (`src/user_model/common.rs`,
+  `src/user_model/history.rs`). Stands on its own.
 - Redoing a long step finds its formulas in an index of the shared formulas instead of
   scanning them for each cell (`KnownFormulas` in `src/model.rs`, `apply_diff_list` in
   `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:
@@ -411,8 +431,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   sheet with no formulas (`src/model.rs`, `get_formula_cells`, `collect_spill_cells`,
   `src/incremental.rs`, `build_dependencies`). Stands on its own. Tests:
   `src/test/test_full_evaluation_cells.rs`.
-- `Model::support` recorded only when the workbook has spills (`src/model.rs`,
-  `record_support`).
+- A full evaluation orders a spill before the formulas that read its cells through others,
+  names, OFFSET, INDIRECT, `B1:OFFSET(B1,9,0)` or the size SUMIF gives a range too, not only
+  before the spills that read them directly; it
+  starts again only for a spill that reached cells it did not cover, and records reads only
+  while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
+  `order_grown_spills`). Upstream has the fault. Tests:
+  `src/test/dynamic_evaluation/test_evaluation_order.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is
@@ -530,7 +555,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::fill_formula` writes the formula of one cell over an area by storing the
   same formula index in each cell, instead of printing, parsing and storing a text per
   cell. It leaves the cells alone and returns false when a reference would leave the sheet
-  or invert a range, or the area holds an array or a spill, so the caller fills as text.
+  or invert a range, or the area holds an array or a spill, so the caller fills as text. A
+  dynamic formula that gives one value is filled, and filled over, as a plain one.
   Undo restores the old cells and removes the ones that did not exist; redo reads the
   source cell again (new `Diff::FillFormula`).
   `UserModel::begin_edit_group` and `end_edit_group` join the edits between them into one
@@ -717,7 +743,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
   `range_clear_formatting` reads the style of every row entry and data row once per column;
-  a column keeps its width and whether it is hidden, which `delete_column_style` drops.
+  a column keeps its width and whether it is hidden.
   `Worksheet::column_styles` gives the style each column of a range takes from its first
   entry, in one pass. Needs the bulk row and column entry edits (`src/line_entries.rs`,
   `src/user_model/common.rs`). Tests: `clearing_column_styles_*` and `clearing_row_styles_*`
@@ -756,6 +782,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   after undoing a hide (`src/worksheet.rs`, `src/user_model/undo_redo.rs`). Needs the sorted
   row entries patch below. Test: `undoing_a_row_style_or_border_takes_back_the_entry_it_made`
   in `src/test/test_row_entries.rs`.
+- A format or a border on whole columns, and taking it off, is one `Diff::SetColumnStyles`
+  that keeps the column entries the sheet had, instead of one diff with the old style for each
+  column, so undo gives back whether each column is hidden, its width and its group
+  (`src/user_model/column_styles.rs`). `Worksheet::set_column_style` and `delete_column_style`
+  change only the style: the first ignored it inside a group and dropped a width not marked as
+  custom, the second showed a hidden column. The diffs of whole rows keep the old row entry,
+  so undo gives back a style with `customFormat="0"` (`Worksheet::restore_row_style`). The
+  bitcode encoding of the history changes. Needs the bulk row and column entry edits above and
+  the sorted row entries patch below (`src/worksheet.rs`,
+  `src/user_model/{common,border,history,undo_redo,recalculation}.rs`). Tests:
+  `src/test/user_model/test_whole_column_formats.rs`,
+  `undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied` in
+  `src/test/test_row_entries.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
@@ -777,6 +816,26 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   deletion read from bytes, and over a row repeated 20,000 times),
   `src/test/user_model/test_line_entries.rs`.
 
+- Hiding, showing and forgetting scattered rows, which a filter does, walks the row entries
+  and the listed rows together, both in row order, instead of keeping hash sets of the rows:
+  `ListedRows` in `src/auto_filter.rs` (`Worksheet::{remove_row_entries,flip_rows_hidden}`,
+  `AutoFilter::mark_filtered_rows`), `drop_bare_rows` in `src/line_entries.rs`,
+  `insert_row_entries` in `src/worksheet.rs` and `UserModel::set_scattered_rows_hidden` in
+  `src/user_model/common.rs`. `Worksheet::hidden_rows` lists the hidden rows in order. The
+  undo step and its bytes are unchanged. Needs the sorted row entries patch and the
+  AutoFilter patch. Tests: `src/test/user_model/test_scattered_rows.rs` (random entries,
+  repeated and bare ones too, against looking each row up, with undo and redo).
+- SUBTOTAL works out once per range which rows it counts, as runs, instead of asking for
+  every cell whether its row is hidden and by what (`src/functions/subtotal.rs`), and jumps
+  over the repeated entries of a row (`EntriesInForce` in `src/worksheet.rs`). Needs
+  `AutoFilter::filtered_rows` of the AutoFilter patch and the sorted row entries. Tests:
+  `subtotal_counts_the_rows_each_looked_up_on_its_own_would_give` and
+  `subtotal_jumps_over_the_repeated_entries_of_a_row`.
+- `Model::get_formatted_value_of` gives the text of a cell the caller already has, and
+  formatting a value reads its number format without copying the rest of the style
+  (`src/model.rs`, `src/styles.rs`). Independent. Test:
+  `a_cell_already_read_shows_what_its_place_and_whole_style_say` in
+  `src/test/test_number_format.rs`.
 - Undoing the deletion of a sheet puts back the whole `Worksheet` the step kept
   (`Model::insert_worksheet` in `src/new_empty.rs`, `src/user_model/undo_redo.rs`) instead of
   copying its fields one by one into a new sheet, which lost the conditional formats, the
@@ -838,7 +897,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
   alone), `a_keyed_criterion_matches_only_values_with_its_key` in `src/functions/util.rs`,
   the index tests in `src/criteria_ranges.rs`.
-- The evaluation's cell state map and `CellStore` rows hash coordinates with a cheap
+- The evaluation's cell state map hashes coordinates with a cheap
   mixing hasher instead of SipHash (`src/cell_hash.rs`), seeded once per process so a
   file cannot choose coordinates that collide. Stands on its own. Test in the module.
   The criteria indexes key their values with it too, which needs the criteria index patch.
@@ -1059,6 +1118,32 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the cached array moves above, and `carry_tables` and the AutoFilter patch for the
   tables and `LineMove`. Tests: `src/test/test_line_edits.rs`, which compares the edits with
   the former path, and `crates/engine/tests/line_edits.rs` and `line_edits_excel.rs`.
+- Merged ranges follow the rows and columns inserted, deleted and moved
+  (`Worksheet::move_merges` in `src/line_edit/merges.rs`), where IronCalc left them in place.
+  They move and widen as a range in a formula does, one left with a single cell stops being
+  merged, and moving lines that would split one is refused. `LineLosses` keeps the list when
+  the opposite edit would not give it back, so the bitcode encoding of an undo step changed.
+  Needs the patch above that moves cells as they are stored. Tests:
+  `crates/engine/tests/line_merges.rs` and `crates/engine/tests/line_edits.rs`.
+- Defined names follow the rows and columns inserted, deleted and moved
+  (`Model::displace_names` in `src/line_edit/names.rs`), where IronCalc left them pointing at
+  the old cells. Only the lines of absolute references change in the text of a name
+  (`src/line_edit/name_text.rs`), so a list of areas and `$A$1:INDEX($A:$A,3)`, which do not
+  parse, follow too, and one over several sheets stays whole. A lost area becomes
+  `Sheet1!#REF!`, as Excel writes it, or `#REF!` in a name with functions, and a name that
+  holds one and calls no function gives `#REF!`. A relative reference is left as it is.
+  Renaming a sheet renames it in the names that do not parse. `LineLosses` keeps the formulas
+  the opposite edit would not give back, so the bitcode encoding of an undo step changed.
+  Needs the patch above that moves cells as they are stored. Tests: in the module,
+  `crates/engine/tests/line_names.rs` and `crates/engine/tests/line_edits.rs`.
+- `LineLosses` also keeps the conditional formats and the column entries that reach the last
+  row or column when an insert leaves them as they were, which the opposite edit would shrink.
+  Needs the patch above that moves cells as they are stored. Test:
+  `crates/engine/tests/line_edits.rs`.
+- `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
+  split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
+  workbook part can write the names that moved. Stands on its own. Test:
+  `crates/engine/tests/line_names.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
@@ -1066,6 +1151,34 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   undoing a delete, a clear or an overwrite on it gave a cell another formula or none.
   Stands on its own. Tests: `crates/engine/tests/sheet_history.rs` and
   `undo_and_redo_restore_each_sheet_exactly` in `crates/engine/tests/line_edits.rs`.
+- `CellStore` keeps its rows sorted in blocks of up to 1,024 instead of in a hash map, so
+  inserting or deleting rows renumbers the ones below (`CellStore::open_rows` and
+  `close_rows` in `src/cell_store.rs`), `rows` and `iter` come in order, and
+  `Worksheet::dimension` reads the ends of each row instead of every cell
+  (`src/worksheet.rs`). The bitcode encoding of a `CellStore` changed again. Needs the patch
+  above that moves cells as they are stored. Tests: `src/cell_store.rs` (random operations
+  against a map).
+- Inserting or deleting rows or columns works out a formula many cells share once per
+  stretch of cells it changes alike in, and looks for arrays in the same scan
+  (`src/line_plan.rs`). Needs the patch above that moves cells as they are stored. Test:
+  `every_cell_of_a_stretch_changes_alike` in the module, which compares each stretch with
+  its cells one by one, also at the limits of the sheet, and
+  `a_spilled_cell_whose_array_was_overwritten_still_follows_its_rows` in
+  `crates/engine/tests/hostile_files.rs`.
+- After rows or columns are inserted or deleted, only the formulas whose value the edit can
+  change are evaluated, with what reads them: `src/line_plan.rs` tells which,
+  `DependencyIndex::shift` in `src/dependency_index.rs` carries the dependency index along,
+  and `PendingRecalculation::lines_moved` in `src/user_model/recalculation.rs` keeps what was
+  pending. A function takes part once it is listed in `line_plan::reads`; any other is
+  evaluated, and so is one with a range where a function takes one value
+  (`line_plan::takes_one_value`). An array, a spill, a circular reference or a block that moves still evaluates
+  everything. The map of evaluated cells is dropped after a full evaluation
+  (`Model::settled`), as its keys would have to move too. Needs the two patches above and the
+  incremental recalculation. Past `MAX_PENDING_CELLS` pending cells the workbook is
+  evaluated instead. Tests: `src/test/test_line_recalculation.rs`, which compares
+  any history of edits with a full evaluation, and the index carried along with one built
+  again, `src/user_model/recalculation.rs`, `src/test/test_recalculation_fallbacks.rs`
+  and `crates/engine/tests/incremental_recalc.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
@@ -1264,6 +1377,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
   `a_cell_is_conditionally_formatted_where_a_rule_gave_something` in `src/cf_runs.rs`.
+- `UserModel::limit_history` holds the undo and redo steps to a number of bytes: an edit that
+  passes it drops the oldest steps whole, never the one the next undo takes; an undo or a
+  redo drops none. Each step is counted once, when it is made, by walking what it holds (`src/user_model/history/size.rs`),
+  so an edit pays for its own step and not for the history. `UserModel::history_bytes` tells
+  the count, `UserModel::dropped_steps` how many went, and `UserModel::undo_depth` counts them
+  too, so what a caller keeps beside the history stays in its place.
+  `UserModel::weigh_undo_step` and `UserModel::weigh_redo_step` add the bytes a caller keeps
+  there to those of its step. The steps an edit drops are freed by the next one, and until
+  then `UserModel::restore_dropped_steps` gives them back for an edit that is taken back
+  (`UserModel::forgotten_steps` counts the freed ones). `UserModel::free_dropped_steps` frees
+  them sooner, before an edit builds its step. The dump of
+  `UserModel::write_with_history` keeps their number. A new model has no limit
+  (`src/user_model/history.rs`, `src/user_model/common.rs`). Needs the history dump and the
+  `undo_depth` patches. Tests: `src/test/user_model/test_history_limit.rs`.
 - `UserModel::undo_depth` returns how many steps undo can take and `UserModel::clear_redo`
   forgets those redo could take, so a caller that keeps a change outside the history can
   order it among the steps and end the redo side as an edit would
@@ -1464,10 +1591,50 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   start day (`src/functions/date_and_time.rs`). Needs `excel_days_in_month` from the early
   serials patch above. Test: `test_datedif_md_gives_the_values_excel_computes` in
   `src/test/test_datedif_leap_month_end.rs`.
+- DATEDIF with "yd" adds the days from the start month to the month the whole months reach and the
+  "md" days, which counts the start date's year instead of the end date's, as Excel does
+  (`src/functions/date_and_time.rs`). A February of 2100 or another century year after the start
+  year has 29 days there, as in Excel. Needs the "md" patch above. Tests:
+  `test_datedif_yd_gives_the_values_excel_computes` in `src/test/test_datedif_leap_month_end.rs`
+  and `crates/engine/tests/datedif_excel.rs`.
 - INT rounds down the 15 significant digits Excel shows of a number, so `INT(2.3*100)` is 230 and
   not 229; a whole number is returned as it is (`src/functions/math_and_trigonometry/mathematical.rs`).
   Needs the ROUND patch above. Test: `int_gives_the_values_excel_computes` in
   `src/test/test_rounding_excel.rs`.
+- A sheet name goes without quotes only when the lexer can read it that way, so `'R&D'!A1` and
+  `'100%'!A1` keep theirs (`src/expressions/utils/mod.rs`). Stands on its own. Test:
+  `test_quote_name` in the same file.
+- Renaming or duplicating a sheet leaves alone the ranges of a sheet that is not there, instead of
+  pointing them at the renamed one (`src/expressions/parser/stringify.rs`). Stands on its own.
+  Test: `crates/engine/tests/missing_sheet_ranges.rs` in Zenkai.
+- `#REF!` takes the cells written after it, as in `#REF!A1`, which Excel shows for a cell of a
+  deleted sheet (`src/expressions/lexer/mod.rs`, `src/expressions/lexer/ranges.rs`). Stands on
+  its own. Tests: `cells_of_a_lost_sheet_are_read_with_the_error` and
+  `what_follows_an_error_and_is_no_cell_is_read_on_its_own` in
+  `src/expressions/lexer/test/test_ranges.rs`.
+- Deleting a sheet turns the references to it into `#REF!` in formulas, names and conditional
+  formats, as Excel does, instead of leaving them to read any sheet that takes the name later
+  (`src/sheet_references.rs`). The cells are pointed at new formulas and the old ones stay in
+  the list, so undo only keeps which formula each run of cells had (`SheetLosses` in
+  `Diff::DeleteSheet`, so the bitcode encoding of the history changes). Undoing the addition of
+  a sheet removes it without touching what names it (`Model::remove_added_sheet`). Needs the
+  names that follow line edits. Tests: `src/test/user_model/test_sheet_references.rs`,
+  `references_to_a_deleted_sheet_become_errors` in `src/line_edit/name_text.rs` and
+  `any_text_takes_line_edits_renames_and_deletions` in `src/line_edit/names.rs`.
+- Renaming a sheet changes only the cells and names that read it, in the same way, and undo
+  gives those back (`SheetLosses` in `Diff::RenameSheet`). Undo used to rename back, which took
+  along the formulas that already named a missing sheet by the new name. Needs the patch above.
+  Tests: `a_rename_takes_no_formula_of_a_missing_sheet_along_when_undone` and
+  `a_history_read_from_bytes_gives_the_references_back` in
+  `src/test/user_model/test_sheet_references.rs`.
+- Renaming a sheet gives the conditional formats that read it the new name, as Excel does, and undo
+  gives back the text they had (`src/sheet_references.rs`, `src/new_empty.rs`). They kept the old
+  name, on screen and in the file. Needs the patch above. Test:
+  `rules_follow_a_renamed_sheet_and_come_back` in `src/test/user_model/test_sheet_references.rs`.
+- `with_sheet_renamed` and `with_sheet_lost` are public, so a program that keeps formulas the model
+  does not hold, as Zenkai keeps data validations, rewrites them in the same way
+  (`src/line_edit.rs`, `src/lib.rs`). Needs the two sheet patches above. Test:
+  `crates/engine/src/data_validations.rs` in Zenkai.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
@@ -1487,6 +1654,238 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/formatter/format.rs`, `src/functions/date_and_time.rs`). Needs the fractions of a second
   and the 1904 date system patches above. Tests: `src/formatter/test/test_time.rs` and
   `src/test/test_fn_time.rs`, with values computed by Excel.
+- A minus sign before a range or a `%` after it applies to each of its cells, as the binary
+  operators already do, instead of giving `#N/IMPL!` (`UnaryKind` in `src/model.rs`). Stands on its
+  own. Test: `signs_apply_to_every_cell_of_a_range` in `src/test/test_rows_columns.rs`.
+- `:` takes the reference INDEX or a name gives without reading its cell, and gives the smallest
+  range that holds both sides in any order, so `SUM(C1:INDEX(C:C,4))` works; ROWS and COLUMNS measure
+  INDEX and a name the same way (`src/reference_operand.rs`, called from `src/model.rs` and
+  `src/functions`). Needs the ROWS patch above. Tests: `src/test/test_rows_columns.rs` and
+  `crates/engine/tests/range_arguments_excel.rs`.
+- Every minus of a formula is kept, so `--x` turns text and booleans into numbers and is written
+  back; the parser dropped them in pairs, and `SUMPRODUCT(--(A1:A3>0))` gave 0
+  (`src/expressions/parser/mod.rs`). Past 64 nested signs a run is read as the one or two that give
+  the same value, so a hostile formula cannot nest thousands deep. A sign or a `%` after `^` is
+  written without the parentheses it did not have (`src/expressions/parser/stringify.rs`). Over
+  ranges it needs the minus patch above. Tests: `src/expressions/parser/tests/test_double_minus.rs`
+  and `crates/engine/tests/double_minus.rs`.
+- Arithmetic reads the text of an array element by the same rules as the text of a cell, so `"5%"`,
+  `"1,000"`, dates and spaces around a number work in both, and `inf` and `nan` are never numbers
+  (`src/arithmetic.rs`, `src/cast.rs`). Stands on its own. Test:
+  `a_text_gives_the_same_number_alone_and_inside_an_array` in `crates/engine/tests/double_minus.rs`.
+- COUNT counts the numbers of an array argument, constant or computed, instead of ignoring the array,
+  so `COUNT(A1:A3*1)` no longer gives 0. Booleans, text and errors inside an array do not count
+  (`src/functions/statistical/count_and_average.rs`). Stands on its own. Test:
+  `test_fn_count_only_counts_the_numbers_of_an_array` in `src/test/test_fn_count.rs`.
+- Functions of one value take a range or an array one element at a time, with the shapes broadcast as
+  the operators do and `#N/A` where they do not fit: the IS functions, ISODD, ISEVEN, ERROR.TYPE, NOT,
+  FIND, SEARCH, LEN, TRIM, UNICODE, VALUE, EXACT, SUBSTITUTE and the B forms. They answered for the
+  whole range as if it were one value, or gave `#N/IMPL!`. One shared walk, `Model::lift` in
+  `src/functions/lift.rs`, holds the byte and size limits. TYPE of an array is 64. N and T read the
+  first cell of a range and every element of an array, as in Excel. SUBSTITUTE with two arguments is
+  an error instead of a panic. Needs the text length patch and the array byte budget above. Tests:
+  `src/test/test_one_value_functions_over_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
+- N, T, ISODD and ISEVEN take a range alone without an `@`, but one cell of a range they compute on,
+  so `N(A1:A3*1)` is `N(@A1:A3*1)` in a plain formula (`Signature::WholeRange` in
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches. Test: `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- A range with only one end anchored, such as `$A$1:$A3`, never counts as one cell, so a function over
+  it is stored as a formula that may spill (`src/expressions/parser/static_analysis.rs`). Stands on
+  its own. Test: `a_range_with_one_moving_end_spills` in `src/test/test_typed_formula_kind.rs`.
+- COUNTIF, COUNTIFS, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS and MINIFS give one answer per criterion of a
+  range or an array, as SUMIF did, with several criteria broadcast against each other; they gave 0
+  for the whole array (`src/functions/statistical/criteria_arrays.rs` and `if_ifs.rs`). The areas are
+  found once per call and a repeated criterion is answered once, so `COUNTIF(A:A,A:A)` does not read
+  the column a million times. A plain formula of a file still intersects a range criterion, now also
+  in SUMIF and COUNTIFS, and a name of an anchored range too
+  (`src/expressions/parser/static_analysis.rs`). Needs the array argument patch above. Tests:
+  `src/test/test_criteria_arrays.rs` and `crates/engine/tests/array_arguments.rs`.
+- What a name points at, one cell, a range or a constant, counts wherever the name is, so `ABS(rate)`
+  and `COUNTIFS(A:A,">="&rate)` are plain formulas, as in Excel, and do not drop the kept criteria
+  values as a formula that may spill does (`shape_of_name` in
+  `src/expressions/parser/static_analysis.rs`). Stands on its own. Tests:
+  `a_formula_over_a_name_of_one_cell_is_plain` in `src/test/test_typed_formula_kind.rs` and
+  `names_of_ranges` in `src/expressions/parser/tests/test_add_implicit_intersection.rs`.
+- A criterion that comes from INDEX, OFFSET or INDIRECT is taken for one value until it gives a range,
+  so a column of them keeps its totals (`StaticResult::OneCellOrMore` in
+  `src/expressions/parser/static_analysis.rs` and `single_criterion` in
+  `src/functions/statistical/criteria_arrays.rs`). Needs the patch for late spills. Tests:
+  `src/test/test_typed_formula_kind.rs` and
+  `a_column_of_criteria_from_names_and_references_keeps_its_totals` in
+  `src/test/test_criteria_totals.rs`.
+- The cells a formula reads through a name count when the spills are put in order, as the ones it
+  names itself do (`record_support` in `src/model.rs`). Stands on its own. Test:
+  `a_spill_into_an_area_being_counted_is_seen_by_every_criterion` in
+  `src/test/test_criteria_arrays.rs`.
+- A plain cell whose formula gives an array holds its first element, as in Excel, instead of `#VALUE!`
+  and a debug assertion (`src/model.rs`). Stands on its own. Test:
+  `a_plain_formula_of_a_file_shows_the_first_element_of_an_array` in
+  `crates/engine/tests/array_arguments.rs`.
+- A sign over a range, and IFS and SWITCH with a range to give, are analysed as arrays, so a typed
+  function of them spills (`src/expressions/parser/static_analysis.rs`). Stands on its own. Tests:
+  `src/test/test_typed_formula_kind.rs` and `src/test/test_one_value_functions_over_arrays.rs`.
+- A plus before a range is kept as `OpUnary::Plus` and makes an array of it, as in Excel, where
+  `ISODD(A1:A3)` is `#VALUE!` and `ISODD(+A1:A3)` answers for every cell; before a single value it is
+  still dropped (`src/expressions/parser/mod.rs`, `src/model.rs` and `src/functions/information`).
+  Needs the array argument patch above. Tests: `a_plus_over_a_range_is_written_back` in
+  `src/expressions/parser/tests/test_double_minus.rs` and
+  `src/test/test_one_value_functions_over_arrays.rs`.
+- MATCH, XMATCH, XLOOKUP, VLOOKUP, HLOOKUP and LOOKUP give one answer per value to look for of a range or
+  an array, and per match type, mode or index; with several values VLOOKUP and HLOOKUP read only the
+  first index and XLOOKUP gives only the first cell of each row, as in Excel. XLOOKUP searches
+  computed arrays. The searched values are read once per call and a single value keeps its index
+  (`src/functions/lookup_and_reference` and `src/functions/xlookup.rs`). Needs the criteria patch
+  above. Test: `src/test/test_lookup_arrays.rs`.
+- PRODUCT, NPV, CONCAT, TEXTJOIN and AVERAGEA read arrays, LARGE and SMALL an array of positions, SWITCH
+  and IFS one element at a time, SUBTOTAL an array of functions and ISFORMULA every cell of a range;
+  SUBTOTAL 2 and 102 and COUNTBLANK refuse a computed array. The averages and MAXA and MINA skip the
+  booleans inside an array, AVERAGEA with them (`src/functions/statistical`, `src/functions/logical`
+  and `src/functions/subtotal.rs`). Needs the array argument patch above. Tests:
+  `src/test/test_aggregates_over_arrays.rs` and `src/test/test_choices_over_arrays.rs`.
+- COUNTIFS, SUMIFS, AVERAGEIFS, MAXIFS and MINIFS are `#VALUE!` over ranges of different sizes, and a
+  criterion whose shape does not fit matches nothing (`src/functions/statistical/if_ifs.rs`). Needs
+  the criteria patch above. Test: `src/test/test_criteria_arrays.rs`.
+- An implicit intersection over an array takes its top left value, as Excel does, instead of giving
+  the whole array, which a plain cell shows as `#VALUE!` (`src/model.rs`). Stands on its own. Test:
+  `an_array_gives_its_top_left_value` in `src/test/test_implicit_intersection.rs`.
+- The xlsx import adds no `@` inside an argument Excel evaluates as an array in a plain formula too,
+  at any depth, so `SUMPRODUCT(ABS(A1:A3))` reads the three cells, and the export keeps an `@` typed
+  there (`is_array_argument` in `src/expressions/parser/static_analysis.rs`). Needs the patch above
+  for `INDEX(ABS(A1:A3),0)` in a plain cell. Tests: `array_arguments_are_never_intersected`,
+  `arguments_beside_an_array_argument_are_intersected`,
+  `an_explicit_intersection_in_an_array_argument_is_kept` and
+  `functions_nested_in_an_array_argument_stay_whole` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- The xlsx import and export follow how Excel 2021 reads each argument of a plain formula (`Context`,
+  `is_reference_argument` and `spans_of` in `src/expressions/parser/static_analysis.rs`): one cell of
+  each operand in `SUM(A1:A3*B1:B3)` and `ABS(A1:A3*2)`; one cell to decide in IF, IFS, SWITCH,
+  CHOOSE, IFERROR and IFNA even inside SUMPRODUCT, and the whole range they give; one lookup value in
+  VLOOKUP, one position in INDEX and one criterion in SUMIF; one cell in
+  `SUMPRODUCT(MIN(ABS(A1:A3)))` though `SUMPRODUCT(MAX((A1:A3>0)*B1:B3))` reads all; every holiday of WORKDAY. Extends the patch above.
+  A name of a range is read as the range, anchored or not, and `A1#` as one too, so the parser reads
+  back `@A1#` (`src/expressions/parser/mod.rs`). N and T take a range without an `@` and read its
+  first cell (`src/functions/information/mod.rs`).
+  Tests, with the answers of Excel: those that use `check_shown_by_excel` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- CELL takes its second argument as a reference, so `CELL("address",C1:C3)` is read back without an
+  `@` (`args_signature_cell` in `src/expressions/parser/static_analysis.rs`). Stands on its own.
+  Test: `cell_takes_a_reference` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- A typed formula that the xlsx import would change by adding an `@` is stored and saved as a
+  dynamic array, as Excel saves `SUM(ABS(A1:A3))`; any other that gives one value stays plain
+  (`is_dynamic_when_typed` in `src/expressions/parser/static_analysis.rs`). Needs the patches above
+  on the arguments of plain formulas. Tests: `src/test/test_typed_formula_kind.rs`.
+- A dynamic formula that gives one value costs what a plain one does: it is evaluated with the plain
+  formulas, recalculated incrementally, filled by sharing and keeps the lookup indexes
+  (`Model::may_spill` in `src/model.rs`, `src/incremental.rs`, `src/user_model/fill_formula.rs`). One
+  that spills unannounced makes the evaluation run again with its spill first (`late_spills`).
+  Needs the patches above on incremental recalculation, lookup indexes and filling by sharing.
+  Tests: `src/test/test_incremental.rs`, `src/test/test_typed_formula_kind.rs` and
+  `src/test/user_model/test_fill_formula.rs`.
+- ROW and COLUMN give one number per row or column of a range, so `SUM(LARGE(A1:A9,ROW(1:3)))` adds
+  three values; they gave only the first. A plain formula takes the first one unless an array
+  argument reads it, as `SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))` does, and `@ROW(A:A)` never builds the
+  array (`src/functions/lookup_and_reference/mod.rs`, `src/model.rs` and
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches above. Tests:
+  `src/test/test_aggregates_over_arrays.rs` and
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- SUM, AVERAGE, MIN, MAX, COUNT and COUNTA share what they read of a range of 1,024 cells or more
+  during one evaluation, and a range that starts at the same cell and goes further down continues
+  from the last row read, so a running sum reads each row once (`src/range_totals.rs`, the hooks in
+  `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). The numbers are added in the same
+  order, so the results keep their bits. A total is kept only when its cells were all finite and no
+  circular reference was met, and a spill drops them all. The conditional formatting rules share
+  theirs too (`src/cf_runs.rs`). Whole rows, SUBTOTAL and the other aggregates still read every
+  cell. Needs the incremental recalculation and the conditional formatting runs above for their
+  hooks, and the order of spills (`src/spill_reads.rs`), which records the whole range of each reader.
+  Tests: `src/range_totals.rs`, `src/test/test_range_totals.rs`.
+- Functions over whole columns take the last used row from the rows of the sheet, once per
+  evaluation, instead of walking every cell (`Model::last_used_row` in `src/range_totals.rs`).
+  Needs the patch above.
+- The functions that take one value answer once per element of a range or an array, so
+  `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
+  arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
+  and by `src/expressions/parser/static_analysis.rs`. The functions of the old Analysis ToolPak
+  refuse a range, as in Excel, and take no `@` before one in a plain formula. INDEX gives one value
+  per position, the first cell of a whole row or column. OFFSET and INDIRECT with several positions
+  give one area each inside SUBTOTAL, N, T, COUNTBLANK and the criteria functions, and the first
+  cell of each inside SUM, MAX, STDEV, NPV and the totals like them, also through IF, CHOOSE or
+  IFERROR; COUNT counts none of those cells, COUNTA all, SUMPRODUCT adds none and AND gives `#N/A`.
+  Anywhere else they give `#VALUE!`. A plain formula cuts an array constant that is a position of
+  INDEX, or of an OFFSET in a total. A single value costs one look at the arguments
+  and at the calls inside them, three deep; a name, INDEX or XLOOKUP there is evaluated to tell.
+  `MAX_CELLS_READ` and `MAX_TEXT_WALKED` limit what is read again for every element, the ranges and
+  arrays that are the same for all included; a range counts for its part inside the used area of
+  the sheet, which `Model::used_end` (`src/range_cells.rs`) finds and SUBTOTAL reads no more than,
+  and the range SUMIF or AVERAGEIF adds in the shape of the criteria range (`cells_added`).
+  Needs the
+  patches above on functions over arrays, criteria and ROW. Tests:
+  `src/test/test_arrays_in_one_value_arguments.rs`.
+- NPV leaves out the text or boolean of a cell that INDEX, XLOOKUP, a choice such as IF or CHOOSE or a
+  name of one cell gives, as that of a cell named by its address; one of its own still counts
+  (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
+  they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
+  `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
+- A plain formula typed while a name pointed at one cell takes the cell of its row or column once the
+  name points at a range, as Excel does, and stays plain and written without an `@`; it gave an array
+  its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
+  `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
+  formula patches above. Test: `src/test/test_names_redefined.rs`.
+- COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
+  choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
+  its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
+  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`). SUMIF and
+  AVERAGEIF add as many cells as the criteria range has, whatever the size of the range to add, and
+  keep that total. `src/dependency_index.rs` knows those cells, also where a variable of LET or
+  LAMBDA is written as a range, and takes the formula as volatile where only the evaluation tells
+  them. The dependencies need the incremental recalculation patch above. Tests:
+  `src/test/test_criteria_over_one_cell.rs`.
+- A LET or a LAMBDA called where it is written that gives one value whatever its variables hold, a
+  total for example, is recalculated alone after an edit, instead of the whole workbook as for a
+  formula that may spill (`gives_one_value` in `src/expressions/parser/static_analysis.rs`, used by
+  `Model::may_spill`); it is still saved as a dynamic array. Needs the incremental recalculation
+  patch above. Tests: `src/test/test_criteria_over_one_cell.rs`.
+- A formula a cut moves is printed by `stringify`, not by a second printer that wrote `{1,2}` as
+  `{{1;2}}`, `2*50%` as `2*(50%)`, commas between arguments in every locale, booleans in English and
+  optional LAMBDA parameters without their brackets. `moved_node` changes the references in the
+  parsed formula and says whether it changed any
+  (`src/expressions/parser/move_formula.rs`, `stringify.rs`). Needs the structured references and
+  the row and column edits above, for `change_leaves` and `any_node`. Tests:
+  `src/expressions/parser/tests/test_moved_formula_text.rs`.
+- A cut points the formulas that read the cells it moves at their new place without typing them
+  again: `Model::move_formulas_reading_cut` changes only the shared formula of their cells, which
+  keep their value, style and kind, and `Diff::SetFormulas` undoes it. The other formulas and
+  conditional format rules are left alone, and so are the cells just pasted, whose references had
+  moved already (`src/cut_paste.rs`, `src/user_model/clipboard.rs`, `history.rs`, `undo_redo.rs`,
+  `recalculation.rs`). Needs the patch above. Tests: `src/test/user_model/test_cut_formulas.rs`.
+- A cut to another sheet is followed by the formulas and names that read its cells, and the formulas
+  it moves keep reading the other cells of the sheet they left (`src/cut_paste.rs`,
+  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Conditional formats still
+  stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
+  `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
+  `src/test/user_model/test_cut_formulas.rs`.
+- A cut moves an array formula whole, with its kind and size, also onto itself, with the cells it
+  reads and to another sheet. `UserModel::check_arrays_stay_whole` refuses a cut of part of one, and
+  a paste over part of one, before anything is written. The arrays a cut moves are cleared first and
+  the clearing of the pasted area is a step of its own, so redo works over a whole array too. A paste
+  that fails later is undone (`src/user_model/clipboard.rs`, `src/model.rs`). Needs the cached arrays
+  and the cut patches above. Tests: `src/test/user_model/test_cut_array_formulas.rs`.
+- `Model::update_defined_name` checks a name only when it changes, so one a file brought, such as
+  `Área`, can follow its cells (`src/model.rs`). Stands on its own. Test:
+  `a_cut_is_followed_by_a_name_this_engine_would_not_accept` in the same file.
+- What a cut makes of each reference is decided in one place, `after_cut`, as Excel 2021 does: one
+  whose cells all move follows them, one whose cells are all overwritten becomes `#REF!`, a range the
+  target covers past one edge loses those cells, and a range with a whole edge cut goes around
+  what is left and where the edge landed, or keeps what is left when it went to another sheet
+  (`src/expressions/parser/cut_range.rs`, `move_formula.rs`, `src/cut_paste.rs`). Names of one cell or
+  range use it too. Structured references and conditional format formulas change only when all they
+  read moves. Needs the cut patches above. Tests: `src/test/user_model/test_cut_over_cells.rs` and
+  those in `cut_range.rs`, and Excel's answers to 59 cuts in
+  `src/expressions/parser/tests/test_cut_range.rs`.
+- An error in a formula, such as `#REF!`, is written in the language of the model, as the lexer reads
+  it. In English the text did not parse again in a Spanish model, so a formula that held one broke
+  when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
+  `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
+  `src/test/user_model/test_cut_over_cells.rs`.
 
 Zenkai-only, not for upstream:
 

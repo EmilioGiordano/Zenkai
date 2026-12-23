@@ -1,19 +1,24 @@
 use crate::test::util::new_empty_model;
 
+// Computed by Excel 16.0 build 14334.
+const EXCEL_YD_VALUES: &[(&str, &str, &str)] = &[
+    ("2000,1,31", "2026,3,31", "60"),
+    ("2000,1,31", "2025,5,1", "91"),
+    ("2004,1,30", "2026,3,30", "60"),
+    ("1999,12,15", "2026,3,15", "91"),
+    ("2001,1,29", "2024,3,29", "59"),
+    ("2001,2,28", "2024,3,29", "29"),
+    ("2000,2,29", "2026,3,1", "0"),
+    ("2000,2,29", "2026,2,28", "365"),
+    ("2000,2,29", "2000,2,29", "0"),
+    ("1900,1,15", "1901,3,1", "45"),
+    ("2099,5,27", "2100,5,10", "349"),
+    ("2099,5,27", "2110,5,10", "349"),
+];
+
 #[test]
-fn test_datedif_yd_leap_year_edge_cases() {
-    let mut model = new_empty_model();
-
-    // 29 Feb 2020 → 28 Feb 2021   (should be 0 days)
-    model._set("A1", "=DATEDIF(\"29/2/2020\", \"28/2/2021\", \"YD\")");
-
-    // 29 Feb 2020 → 1 Mar 2021    (should be 1 day)
-    model._set("A2", "=DATEDIF(\"29/2/2020\", \"2021-03-01\", \"YD\")");
-
-    model.evaluate();
-
-    assert_eq!(model._get_text("A1"), *"0");
-    assert_eq!(model._get_text("A2"), *"1");
+fn test_datedif_yd_gives_the_values_excel_computes() {
+    assert_datedif("yd", EXCEL_YD_VALUES);
 }
 
 #[test]
@@ -59,17 +64,21 @@ const EXCEL_MD_VALUES: &[(&str, &str, &str)] = &[
 
 #[test]
 fn test_datedif_md_gives_the_values_excel_computes() {
+    assert_datedif("md", EXCEL_MD_VALUES);
+}
+
+fn assert_datedif(unit: &str, values: &[(&str, &str, &str)]) {
     let mut model = new_empty_model();
-    for (index, (start, end, _)) in EXCEL_MD_VALUES.iter().enumerate() {
+    for (index, (start, end, _)) in values.iter().enumerate() {
         model._set(
             &format!("A{}", index + 1),
-            &format!("=DATEDIF(DATE({start}),DATE({end}),\"md\")"),
+            &format!("=DATEDIF(DATE({start}),DATE({end}),\"{unit}\")"),
         );
     }
     model.evaluate();
 
     let mut mismatches = Vec::new();
-    for (index, (start, end, expected)) in EXCEL_MD_VALUES.iter().enumerate() {
+    for (index, (start, end, expected)) in values.iter().enumerate() {
         let text = model._get_text(&format!("A{}", index + 1));
         if text != *expected {
             mismatches.push(format!("{start} to {end}: {text}, Excel {expected}"));

@@ -86,7 +86,7 @@ Checked against `crates/i18n/locales/en.properties` and `es.properties`. **E** =
 | `find.replaced.other` | All done. We made {count} replacements. | Ya está. Hemos hecho {count} reemplazos. | N |
 | `find.skipped.one` | 1 cell could not be replaced. | No se pudo reemplazar 1 celda. | N (appended after the sentence above) |
 | `find.skipped.other` | {count} cells could not be replaced. | No se pudieron reemplazar {count} celdas. | N |
-| `find.too_many` | {count} cells match; Replace All handles up to {limit} at once | {count} celdas coinciden; Reemplazar todo admite hasta {limit} a la vez | E |
+| `find.too_large` | {count} cells match, more than memory allows in one replace. Nothing was changed; replace in a smaller selection. | {count} celdas coinciden, más de las que la memoria permite en un reemplazo. No se cambió nada; reemplaza en una selección más pequeña. | N |
 | `busy.searching` | Searching… | Buscando… | E |
 | `busy.replacing` | Replacing… | Reemplazando… | N |
 | `find.search_cancelled` | Search cancelled. | Búsqueda cancelada. | N |

@@ -54,7 +54,97 @@ fn the_list_of_the_palette_stays_inside_a_short_window() {
     let list = |height| PalettePlace::in_window(size(1280.0, height)).list_height;
     assert_eq!(list(800.0), 420.0);
     assert_eq!(list(300.0), 300.0 - 72.0 - 38.0 - 8.0);
-    assert_eq!(list(60.0), 96.0);
+    assert_eq!(list(182.0), 64.0);
+    assert_eq!(list(60.0), 64.0);
+}
+
+#[gpui_kit::test]
+fn every_list_ends_inside_a_window_190_high(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.resize(800.0, 190.0);
+    for open in [
+        actions::TogglePalette.boxed_clone(),
+        actions::SearchFiles.boxed_clone(),
+        actions::SelectTheme.boxed_clone(),
+    ] {
+        app.dispatch_boxed(open);
+        let panel = drawn(&mut app, "command-overlay");
+        assert!(panel.bottom() <= px(190.0), "{panel:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_file_search_fits_the_window_as_the_palette_does(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.update(|workspace, _| {
+        workspace.recent = (0..20).map(|n| format!("book-{n}.xlsx").into()).collect();
+    });
+    app.dispatch(actions::SearchFiles);
+    let panel = drawn(&mut app, "command-overlay");
+    assert_eq!(panel.origin, point(px(360.0), px(72.0)));
+    assert_eq!(panel.size.width, px(560.0));
+    let search_and_borders = 38.0;
+    let height = f32::from(panel.size.height);
+    assert!(
+        (height - search_and_borders - 420.0).abs() <= 4.0,
+        "{height}"
+    );
+
+    app.resize(420.0, 300.0);
+    let panel = drawn(&mut app, "command-overlay");
+    assert_eq!(panel.origin, point(px(8.0), px(72.0)));
+    assert_eq!(panel.size.width, px(404.0));
+    assert!(panel.bottom() <= px(294.0), "{panel:?}");
+}
+
+#[gpui_kit::test]
+fn a_long_file_name_leaves_its_folder_inside_the_file_search(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    let file = format!("{}.xlsx", "quarterly ".repeat(20));
+    app.update(|workspace, _| {
+        workspace.recent = vec![std::path::Path::new("Regional reports").join(file)];
+    });
+    for width in [1280.0, 420.0] {
+        app.resize(width, 560.0);
+        app.dispatch(actions::SearchFiles);
+        app.type_text("quarterly");
+        let panel = drawn(&mut app, "command-overlay");
+        let folder = drawn(&mut app, "file-hit-detail");
+        assert!(folder.size.width > px(100.0), "{width}: {folder:?}");
+        assert!(
+            folder.right() < panel.right(),
+            "{width}: {folder:?} {panel:?}"
+        );
+        app.press("escape");
+        app.press("escape");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn a_long_command_name_is_cut_before_its_shortcut_and_still_searched_whole(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    for width in [1280.0, 420.0, 320.0] {
+        app.resize(width, 560.0);
+        app.dispatch(actions::TogglePalette);
+        // The end of "Search files, recent files and sheets (replaces Excel's Flash Fill, Ctrl+E)".
+        app.type_text("Excel's Flash Fill, Ctrl+E");
+        let panel = drawn(&mut app, "command-overlay");
+        let shortcut = drawn(&mut app, "kbd:ctrl-e");
+        assert!(
+            shortcut.right() <= panel.right() - px(8.0),
+            "{width}: {shortcut:?} {panel:?}"
+        );
+        assert!(
+            shortcut.left() > panel.center().x,
+            "{width}: {shortcut:?} {panel:?}"
+        );
+        app.press("escape");
+        app.press("escape");
+        assert!(!palette_is_open(&mut app));
+    }
 }
 
 #[gpui_kit::test]
@@ -296,8 +386,8 @@ fn a_tip_of_the_title_bar_never_shows_over_a_list(cx: &mut TestAppContext) {
 
         app.move_mouse_to_center("document-name");
         app.advance(wait);
-        app.move_mouse_to_center(control);
-        app.press("ctrl-shift-p");
+        app.click_center(control);
+        assert!(app.update(|workspace, _| workspace.an_overlay_is_open()));
         app.advance(wait);
         assert!(app.drawn_bounds("title-bar-tip").is_none(), "{control}");
         app.press("escape");

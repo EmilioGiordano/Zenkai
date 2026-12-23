@@ -9,16 +9,16 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::Written;
+use zenkai_xlsx_reader::{NamesPlace, Written};
 
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
 use crate::file::{Unsupported, create_temp, remove_temp};
-use crate::fingerprint::{SheetPrint, book_print, filter_areas};
+use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::save_parts::PartWriter;
-use crate::save_patch::{PatchPlan, Patched, patch_plan, write_patch};
+use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
     Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, Stamp, Strings, same_file,
@@ -27,6 +27,7 @@ use crate::saved::{
 use crate::sheet_copy::copied_sheet;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
+use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::forget_dropped_tables;
 
@@ -116,10 +117,15 @@ struct Fate {
 }
 
 impl Fate {
-    fn full(held: BTreeSet<Unsupported>, lost: BTreeSet<Unsupported>) -> Fate {
+    fn full(
+        left_out: BTreeSet<Unsupported>,
+        lost: BTreeSet<Unsupported>,
+        written: &[BTreeSet<Unsupported>],
+    ) -> Fate {
+        let kept: BTreeSet<Unsupported> = written.iter().flatten().copied().collect();
         Fate {
-            dropped: held.union(&lost).copied().collect(),
-            kept: Vec::new(),
+            dropped: left_out.union(&lost).copied().collect(),
+            kept: kept.into_iter().collect(),
         }
     }
 }
@@ -169,6 +175,7 @@ pub(crate) fn sheet_job(
             .map(|settings| settings.left_in(remains)),
         &sheet.color,
     );
+    let settings = zoomed(settings, carried.zoom(sheet.sheet_id));
     let (sheet, formulas) = copied_sheet(sheet, formulas)?;
     Ok(SheetJob {
         part,
@@ -185,6 +192,14 @@ fn unwritable_restored(data: ModelData<'_>, carried: &Carried) -> BTreeSet<Unsup
         .worksheets
         .iter()
         .flat_map(|sheet| carried.unwritable_restored(sheet, Remains::Nothing))
+        .collect()
+}
+
+fn written_whole(data: ModelData<'_>, carried: &Carried) -> Vec<BTreeSet<Unsupported>> {
+    data.book
+        .worksheets
+        .iter()
+        .map(|sheet| carried.kinds_written_whole(sheet.sheet_id))
         .collect()
 }
 
@@ -251,15 +266,19 @@ fn full_contents(
         sheet_ids: sheet_ids(data.book),
         table_digests: HashMap::new(),
         kept_table_rels: vec![None; sheets.len()],
-        held: Held::written_whole(sheets.len()),
+        held: Held::written_whole(written_whole(data, carried)),
         strings: Strings::Aligned(data.book.shared_strings.len()),
         styles: StylesBase::written(&data.book.styles)?,
         book,
         filters: filter_areas(data.book),
+        names: name_formulas(data.book),
+        names_place: NamesPlace::Found,
         sheets,
+        zooms: sheet_zooms(data.book, carried),
         selected: selected_sheet(data.book),
         metadata: Metadata::Written,
         losses_through: carried.losses(),
+        deletion: carried.deletion(),
     })
 }
 
@@ -289,21 +308,30 @@ fn choose(
         .as_ref()
         .map_or(0, |file| file.contents.losses_through);
     let lost: BTreeSet<Unsupported> = carried.dropped_after(through).collect();
-    let held = match &source {
-        Some(file) => file.contents.held_after_deletes(data, carried),
-        None => opened.iter().copied().collect(),
+    let whole_fate = || {
+        let written = written_whole(data, carried);
+        let left_out = match &source {
+            Some(file) => file.contents.left_out_whole(data, carried, &written),
+            None => {
+                let lost = sheet_ids(data.book)
+                    .into_iter()
+                    .any(|id| carried.validations_lost(id));
+                let validations = lost.then_some(Unsupported::DataValidation);
+                opened.iter().copied().chain(validations).collect()
+            }
+        };
+        let lost = lost
+            .union(&unwritable_restored(data, carried))
+            .copied()
+            .collect();
+        Fate::full(left_out, lost, &written)
     };
-    let base = source.filter(|base| base.same_kind(path));
+    let base = source.clone().filter(|base| base.same_kind(path));
     if base.is_none() && target == SaveTarget::Copy {
         return Ok(Choice {
             chosen: Chosen::Full(full_sheets(data, carried)?),
             adoption: None,
-            fate: Fate::full(
-                held,
-                lost.union(&unwritable_restored(data, carried))
-                    .copied()
-                    .collect(),
-            ),
+            fate: whole_fate(),
         });
     }
     let book = tracing::info_span!("save_book_print").in_scope(|| book_print(data.book))?;
@@ -332,12 +360,7 @@ fn choose(
         None => (
             Chosen::Full(full_sheets(data, carried)?),
             full_contents(data, carried, book, prints)?,
-            Fate::full(
-                held,
-                lost.union(&unwritable_restored(data, carried))
-                    .copied()
-                    .collect(),
-            ),
+            whole_fate(),
         ),
     };
     Ok(Choice {
@@ -437,7 +460,7 @@ fn write_error(path: &Path) -> impl Fn(io::Error) -> EngineError + '_ {
 fn write_plan<W: Write + Seek>(
     plan: Plan,
     writer: W,
-    refused: &mut Option<String>,
+    refused: &mut Refused,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     tracing::info_span!("save_write").in_scope(|| match plan {
         Plan::Full(plan) => write_full(plan, writer),
@@ -449,7 +472,7 @@ fn write_temp(
     plan: Plan,
     file: BufWriter<File>,
     temp: &Path,
-    refused: &mut Option<String>,
+    refused: &mut Refused,
 ) -> Result<Vec<(String, Written)>, EngineError> {
     let (file, written) = write_plan(plan, file, refused)?;
     let file = file
@@ -527,7 +550,7 @@ pub fn write_xlsx_unverified<W: Write + Seek + Send>(
     if let Plan::Patch(plan) = &plan {
         unchanged(Some(&plan.base))?;
     }
-    let (writer, _) = run_with_engine_stack(|| write_plan(plan, writer, &mut None))?;
+    let (writer, _) = run_with_engine_stack(|| write_plan(plan, writer, &mut Refused::default()))?;
     Ok(writer)
 }
 
@@ -552,7 +575,7 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
         Plan::Full(_) => None,
     };
     let base = held.as_deref();
-    let mut refused = None;
+    let mut refused = Refused::default();
     let known = known.as_deref();
     let checked = unchanged(base)
         .and_then(|()| target_unchanged(known, &path))
@@ -573,7 +596,7 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
                 | EngineError::BaseUnusable { .. }
                 | EngineError::VerifyFailed(_)
         );
-        if let (Some(held), Some(part)) = (&held, refused) {
+        if let (Some(held), Some(part)) = (&held, refused.rows) {
             tracing::warn!(%error, %part, "a sheet cannot be spliced; the next save writes it whole");
             slot.refuse_splice(held, part);
         } else if (base.is_some() && base_failed) || matches!(error, EngineError::ChangedOnDisk(_))
@@ -594,7 +617,10 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
         remove_temp(&temp);
         return Err(EngineError::Write { path, source });
     }
-    if let Some(contents) = adoption {
+    if let Some(mut contents) = adoption {
+        if let Some(base) = &held {
+            contents.keep_zooms_of(&base.contents, &refused.zooms);
+        }
         adopt(&slot, &path, contents);
         restored.forget(&seen);
     }
@@ -638,6 +664,48 @@ mod tests {
         assert_eq!(reopened.cell(SheetId(0), b1).text, "6");
         assert!(leftovers.skipped_all());
         leftovers.assert_untouched();
+    }
+
+    // Zenkai writes no such list of views; other tools' files may hold one.
+    fn with_unknown_views(path: &std::path::Path) {
+        use std::io::{Read, Write};
+        let file = std::fs::File::open(path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().to_string();
+            let mut text = String::new();
+            entry.read_to_string(&mut text).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                let data = text.find("<sheetData").unwrap();
+                text.insert_str(data, "<sheetViews/>");
+            }
+            out.start_file(name, zip::write::FileOptions::default())
+                .unwrap();
+            out.write_all(text.as_bytes()).unwrap();
+        }
+        drop(archive);
+        std::fs::write(path, out.finish().unwrap().into_inner()).unwrap();
+    }
+
+    #[test]
+    fn a_zoom_the_file_did_not_take_is_not_remembered_as_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let document = super::SaveTarget::Document;
+        super::save_xlsx(book().save_snapshot(&path, document).unwrap()).unwrap();
+        with_unknown_views(&path);
+        let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
+        let key = book.sheet_key(SheetId(0)).unwrap();
+        let zoom = zenkai_types::SheetZoom::new(150).unwrap();
+        book.set_zoom(key, zoom);
+        let snapshot = book.save_snapshot(&path, document).unwrap();
+        let slot = snapshot.slot.clone();
+        super::save_xlsx(snapshot).unwrap();
+        let file = slot.current().unwrap();
+        assert_eq!(file.contents.zooms, [zenkai_types::SheetZoom::default()]);
+        assert_eq!(book.zoom(SheetId(0)), zoom);
     }
 
     #[test]

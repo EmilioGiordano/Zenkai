@@ -18,6 +18,7 @@ use ironcalc::base::{
 use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::column_units;
+use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
 use crate::edit_profile::{EditProfile, RecalcMode};
@@ -53,7 +54,8 @@ use zenkai_types::{
     BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
     Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language, LineAxis,
     LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange,
-    SheetId, SheetInfo, SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
+    SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues, StyleChange, VAlign,
+    ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -430,6 +432,8 @@ pub struct Workbook {
     pub(crate) last_sheet_change: SheetChangeCause,
     // Shared with what a hibernated workbook keeps, so resting copies nothing.
     pub(crate) ignored: Arc<IgnoredNumbers>,
+    // The undo depth of a command that a later edit may still take back.
+    pub(crate) held_step: Option<usize>,
     pub(crate) number_separators: Separators,
     pub(crate) display_language: Language,
 }
@@ -610,7 +614,52 @@ fn visible_pixels(pixels: f32) -> Result<f64, EngineError> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailedStep {
+    KeepsWritten,
+    TakenBack,
+}
+
 impl Workbook {
+    // What filling `range` with `text` from the cell `from` writes in each cell.
+    pub(crate) fn extended_inputs(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        text: &str,
+        range: Range,
+    ) -> Result<Vec<Vec<String>>, EngineError> {
+        // Refused before anything is written, so a huge selection leaves no partial edit.
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        // The typed text is extended, not the cell it would produce, so a date, a percent
+        // or quoted text fills as typed, as in Excel.
+        let source = CellReferenceIndex {
+            sheet: sheet.0,
+            row: row_i32(from.row),
+            column: col_i32(from.col),
+        };
+        self.model.select_without_invalidation(|model| {
+            (range.start.row.get()..=range.end.row.get())
+                .map(|row| {
+                    (range.start.col.get()..=range.end.col.get())
+                        .map(|col| {
+                            let target = CellReferenceIndex {
+                                sheet: sheet.0,
+                                row: row as i32 + 1,
+                                column: i32::from(col) + 1,
+                            };
+                            model
+                                .extend_copied_value(text, &source, &target)
+                                .map_err(rejected)
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+    }
+
     // `rows` into `range` but for the rows a filter hides, as one undo step.
     pub(crate) fn fill_rows(
         &mut self,
@@ -858,17 +907,14 @@ impl Workbook {
         self.forget_ignores(sheet, &shown);
     }
 
-    // For cells a command forgot and then stopped before writing.
-    pub(crate) fn give_back_ignores(&mut self, sheet: SheetId, cells: &RangeSet, since: usize) {
-        if let Some(id) = self.sheet_key(sheet)
-            && Arc::make_mut(&mut self.ignored).give_back(id, cells, since)
-        {
-            self.write_ignored_xml(id);
-        }
-    }
-
     // Outside an edit group each cell is written by its own step.
     pub(crate) fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
+        if !self
+            .sheet_key(sheet)
+            .is_some_and(|id| self.ignored.holds_any(id))
+        {
+            return;
+        }
         if self.model.is_edit_group_open() {
             let cells = RangeSet::of(cells.iter().copied().map(Range::single));
             self.forget_ignores(sheet, &cells);
@@ -879,19 +925,21 @@ impl Workbook {
         }
     }
 
-    fn settle_ignores(&mut self) {
+    fn settle_step(&mut self) {
         if self.model.is_edit_group_open() {
             return;
         }
         for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
             self.write_ignored_xml(id);
         }
+        self.weigh_step(HistoryStep::Undo);
+        self.forget_dropped_steps();
     }
 
     // Ignores are forgotten before their cells are written, so every command that forgets
     // them ends here: a write that failed or made no step gets them back.
     pub(crate) fn settled<T>(&mut self, written: Result<T, EngineError>) -> Result<T, EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         written
     }
 
@@ -1600,6 +1648,7 @@ impl Workbook {
             opened: Vec::new(),
             last_sheet_change: SheetChangeCause::Command,
             ignored: Arc::default(),
+            held_step: None,
             number_separators: ENGLISH,
             display_language: Language::English,
         })
@@ -1762,7 +1811,12 @@ impl Workbook {
                     .in_scope(|| crate::saved::opened(file, ModelData::of(&model), &carried)),
             );
         }
-        evaluated(model, carried, saved, opened.to_vec())
+        // The sheets tell which validations a save would lose, while they know of any.
+        let told = |kind: &Unsupported| {
+            *kind == Unsupported::DataValidation && carried.knows_validations()
+        };
+        let opened = opened.iter().copied().filter(|kind| !told(kind)).collect();
+        evaluated(model, carried, saved, opened)
     }
 
     pub fn last_sheet_change(&self) -> SheetChangeCause {
@@ -1843,9 +1897,25 @@ impl Workbook {
         }
     }
 
+    pub fn zoom(&self, sheet: SheetId) -> SheetZoom {
+        self.sheet_key(sheet)
+            .map_or_else(SheetZoom::default, |id| self.carried.zoom(id))
+    }
+
+    // As in Excel, a zoom is no edit: undo does not see it and nothing counts it as a change.
+    // The next save writes it. `key` is a sheet's `sheet_key`.
+    pub fn set_zoom(&mut self, key: u32, zoom: SheetZoom) {
+        self.carried.set_zoom(key, zoom);
+    }
+
     // The identity of a sheet that its place in the workbook does not change.
     pub fn sheet_key(&self, sheet: SheetId) -> Option<u32> {
         self.model.sheet_key(sheet.0)
+    }
+
+    fn sheet_name(&self, sheet: SheetId) -> Option<String> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        Some(worksheet.name.clone())
     }
 
     // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
@@ -1875,13 +1945,20 @@ impl Workbook {
         self.log_lines(sheet, op);
         self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
+        self.settle_step();
         Ok(())
     }
 
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
+            // Outside an edit group the move is already the last step of the model.
+            let group_open = self.model.is_edit_group_open();
+            let depth = self
+                .model
+                .undo_depth()
+                .saturating_sub(usize::from(!group_open));
             self.carried
-                .lines_moved(id, op, &self.model.get_model().workbook);
+                .lines_moved(id, op, &self.model.get_model().workbook, depth);
             self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
@@ -1976,6 +2053,7 @@ impl Workbook {
         let depth = self.model.undo_depth();
         // Before the ignored errors, which write into the settings a delete's undo restores.
         self.carried.deletes_replayed(step, depth, replayed);
+        self.carried.sheet_changes_replayed(step, depth, replayed);
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
             if replayed {
                 self.carried.move_replayed(step);
@@ -2077,12 +2155,14 @@ impl Workbook {
         self.model.undo_depth()
     }
 
-    // A cancelled command takes back the step it made, if it made one past `depth`.
+    // A cancelled command takes back the step it made, if it made one past `depth`, and the
+    // history keeps every step it had before the command.
     pub fn take_back_past(&mut self, depth: usize) -> Result<(), EngineError> {
         if self.model.undo_depth() > depth {
             self.undo()?;
             // The edit emptied the redo side, so this only drops the step just taken back.
             self.model.clear_redo();
+            self.model.restore_dropped_steps();
         }
         Ok(())
     }
@@ -2092,6 +2172,23 @@ impl Workbook {
     // step that is open, the edits join it.
     pub fn as_one_undo_step<T>(
         &mut self,
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        self.in_one_step(FailedStep::KeepsWritten, edit)
+    }
+
+    // As `as_one_undo_step`, but an edit that fails is taken back and leaves no step. Inside a
+    // step that is open, that step decides. `edit` must not move rows or columns.
+    pub fn as_one_undo_step_or_nothing<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        self.in_one_step(FailedStep::TakenBack, edit)
+    }
+
+    fn in_one_step<T>(
+        &mut self,
+        failed: FailedStep,
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
         if self.model.is_edit_group_open() {
@@ -2108,12 +2205,20 @@ impl Workbook {
             .map_err(rejected)?;
         self.carried.open_move_step();
         let edited = edit(self);
-        let ended = self
-            .model
-            .edit_keeping_cells(|model| model.end_edit_group())
-            .map_err(rejected);
+        let taken_back = edited.is_err() && failed == FailedStep::TakenBack;
+        let ended = if taken_back {
+            self.model.abandon_edit_group()
+        } else {
+            self.model
+                .edit_keeping_cells(|model| model.end_edit_group())
+        }
+        .map_err(rejected);
         self.carried.close_move_step();
-        self.settle_ignores();
+        self.settle_step();
+        if taken_back {
+            ended?;
+            return edited;
+        }
         let value = edited?;
         ended?;
         Ok(value)
@@ -2132,10 +2237,7 @@ impl Workbook {
         match self.model.sheets_moved_by_undo() {
             None => true,
             Some(sheets) if !sheets.is_empty() => true,
-            Some(_) => self
-                .model
-                .undo_cells()
-                .is_some_and(|cells| !cells.sheets.is_empty()),
+            Some(_) => self.model.undo_moves_lines(),
         }
     }
 
@@ -2143,10 +2245,7 @@ impl Workbook {
         match self.model.sheets_moved_by_redo() {
             None => true,
             Some(sheets) if !sheets.is_empty() => true,
-            Some(_) => self
-                .model
-                .redo_cells()
-                .is_some_and(|cells| !cells.sheets.is_empty()),
+            Some(_) => self.model.redo_moves_lines(),
         }
     }
 
@@ -2164,6 +2263,11 @@ impl Workbook {
         let result = self.model.step(step, run).map_err(rejected);
         Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
+        // The step is on the other side now, and what it holds changed places with the sheets.
+        self.weigh_step(match step {
+            HistoryStep::Undo => HistoryStep::Redo,
+            HistoryStep::Redo => HistoryStep::Undo,
+        });
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
                 HistoryStep::Undo => SheetChangeCause::Undo,
@@ -2578,35 +2682,7 @@ impl Engine for Workbook {
         text: &str,
         range: Range,
     ) -> Result<(), EngineError> {
-        // Refused before anything is written, so a huge selection leaves no partial edit.
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::FillTooManyCells);
-        }
-        // The typed text is extended, not the cell it would produce, so a date, a percent
-        // or quoted text fills as typed, as in Excel.
-        let source = CellReferenceIndex {
-            sheet: sheet.0,
-            row: row_i32(from.row),
-            column: col_i32(from.col),
-        };
-        let rows = self.model.select_without_invalidation(|model| {
-            (range.start.row.get()..=range.end.row.get())
-                .map(|row| {
-                    (range.start.col.get()..=range.end.col.get())
-                        .map(|col| {
-                            let target = CellReferenceIndex {
-                                sheet: sheet.0,
-                                row: row as i32 + 1,
-                                column: i32::from(col) + 1,
-                            };
-                            model
-                                .extend_copied_value(text, &source, &target)
-                                .map_err(rejected)
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let rows = self.extended_inputs(sheet, from, text, range)?;
         let skipped = self.skipped_rows(sheet, range)?;
         self.fill_rows(sheet, range, &rows, &skipped)
     }
@@ -3209,7 +3285,7 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).clear_transient_step();
         if let Some(op) = Arc::make_mut(&mut self.ignored).pop_undo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -3219,7 +3295,7 @@ impl Engine for Workbook {
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).clear_transient_step();
         if let Some(op) = Arc::make_mut(&mut self.ignored).pop_redo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -3806,7 +3882,7 @@ impl Engine for Workbook {
         if flagged.is_empty() {
             return Ok(0);
         }
-        self.settle_ignores();
+        self.settle_step();
         Arc::make_mut(&mut self.ignored).add(
             sheet,
             id,
@@ -3897,29 +3973,54 @@ impl Engine for Workbook {
         self.last_sheet_change = SheetChangeCause::Command;
         self.sync_parser_tables(DroppedTables::Unresolved);
         let count = self.model.get_worksheets_properties().len();
-        Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
+        let added = SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0));
+        // Its key may have been another sheet's, added and undone or deleted before.
+        if let Some(key) = self.sheet_key(added) {
+            self.set_zoom(key, SheetZoom::default());
+        }
+        Ok(added)
     }
 
     // The copy lands right after the source, with formulas that pointed at the source
     // now pointing at the copy, as in Excel.
     fn duplicate_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+        let source = self.sheet_key(sheet).zip(self.sheet_name(sheet));
+        let before = self.sheet_states();
+        let zoom = self.zoom(sheet);
+        let depth = self.model.undo_depth();
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
+        let copy = self
+            .sheet_states()
+            .into_iter()
+            .find(|now| before.iter().all(|sheet| sheet.id != now.id));
+        if let (Some((source, old)), Some(copy)) = (source, copy) {
+            let edit = SheetEdit::Renamed {
+                old: &old,
+                new: &copy.name,
+            };
+            self.carried.sheet_copied(source, copy.id, edit, depth);
+            self.set_zoom(copy.id, zoom);
+        }
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.sync_parser_tables(DroppedTables::Unresolved);
+        self.settle_step();
         Ok(())
     }
 
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError> {
-        let changed = self
-            .model
-            .get_worksheets_properties()
-            .get(sheet.0 as usize)
-            .is_some_and(|props| props.name != name);
+        let old = self.sheet_name(sheet).filter(|old| old != name);
+        let depth = self.model.undo_depth();
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
-        if changed {
+        if let Some(old) = old {
+            let change = SheetEdit::Renamed {
+                old: &old,
+                new: name,
+            };
+            self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
             self.sync_parser_tables(DroppedTables::Unresolved);
+            self.settle_step();
         }
         Ok(())
     }
@@ -3932,6 +4033,7 @@ impl Engine for Workbook {
             ));
         }
         let id = self.sheet_key(sheet);
+        let name = self.sheet_name(sheet);
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
         if let Some(id) = id {
@@ -3941,12 +4043,17 @@ impl Engine for Workbook {
             }
             self.carried.sheet_deleted(id, depth);
         }
+        if let Some(name) = name {
+            let change = SheetEdit::Deleted { name: &name };
+            self.carried.sheet_changed(change, depth);
+        }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.keep_selection_visible();
         self.sync_parser_tables(DroppedTables::Unresolved);
+        self.settle_step();
         Ok(())
     }
 
@@ -4466,6 +4573,7 @@ fn warmed(
         opened,
         last_sheet_change: SheetChangeCause::Command,
         ignored,
+        held_step: None,
         number_separators: ENGLISH,
         display_language: Language::English,
     };

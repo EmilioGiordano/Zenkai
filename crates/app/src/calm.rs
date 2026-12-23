@@ -152,8 +152,6 @@ impl Calm {
                 LINE_CONTRAST.max(ratio(control_border, surface) + HOVER_BORDER_STEP)
             })
         };
-        // The command field is filled with the sheet background. Its icon and label tell what it
-        // is, so its line may be fainter than that of a form control.
         let title_field_text =
             readable(theme.muted_foreground, theme.background, ink, TEXT_CONTRAST);
         let secondary_active = if high_contrast {

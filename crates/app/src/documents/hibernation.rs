@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, SheetId, WorkbookId};
+use zenkai_types::{CellPos, SheetId, SheetZoom, WorkbookId};
 
 use super::test_support::*;
 use super::{Documents, Dumped, Loaded, Provenance};
@@ -44,6 +44,34 @@ fn dump_of(
         kept,
     };
     Some((dumped, dump))
+}
+
+// The recovery copy is what comes back after a restart, so it must have the zoom too.
+#[test]
+fn unsaved_work_whose_copy_misses_a_zoom_waits_for_the_next_copy() {
+    let (mut documents, id, _dir) = with_unsaved_work();
+    let document = documents.get_mut(id).unwrap();
+    assert!(document.recovery_is_current());
+    document.set_zoom(SheetZoom::new(150).unwrap());
+    assert!(!document.recovery_is_current());
+    assert!(document.has_recovery_copy());
+    assert!(!document.can_hibernate());
+    document.recovery_written(document.edit_count());
+    assert!(document.recovery_is_current());
+    assert!(document.can_hibernate());
+}
+
+#[test]
+fn a_recovery_copy_begun_before_a_zoom_is_not_current() {
+    let (mut documents, id, _dir) = with_unsaved_work();
+    let document = documents.get_mut(id).unwrap();
+    let copied = document.zooms().all();
+    document.set_zoom(SheetZoom::new(150).unwrap());
+    document.recovery_written(document.edit_count());
+    document.compare_recovery_zooms(&copied);
+    assert!(!document.recovery_is_current());
+    document.compare_recovery_zooms(&[SheetZoom::new(150).unwrap()]);
+    assert!(document.recovery_is_current());
 }
 
 #[test]
@@ -354,4 +382,42 @@ fn nothing_steps_aside_while_a_workbook_is_being_waited_for() {
     documents.want(other, super::Intent::Switch);
     assert!(!documents.can_step_aside());
     assert_eq!(documents.step_aside_active(), None);
+}
+
+#[test]
+fn a_workbook_that_dropped_steps_rests_and_wakes_at_the_same_place_in_its_history() {
+    let (mut documents, id, dir) = with_unsaved_work();
+    {
+        let mut workbook = documents.get(id).unwrap().workbook_mut().unwrap();
+        workbook.limit_undo_history(1);
+        workbook
+            .set_input(SheetId(0), CellPos::default(), "43")
+            .unwrap();
+    }
+    let (dumped, _) = dump_of(&mut documents, id, &dir).unwrap();
+    assert!(documents.finish_hibernation(id, dumped));
+    let Some(Entry::Link(link)) = documents.entry(id) else {
+        panic!("expected a link");
+    };
+    assert!(link.dirty);
+    let hibernation = link.rested.as_ref().unwrap().hibernation.as_ref().unwrap();
+    let mut woken = Workbook::wake(&hibernation.dump, &hibernation.kept).unwrap();
+    assert_eq!(cell(&woken), "43");
+    for _ in 0..2 {
+        woken.undo().unwrap();
+        assert_eq!(cell(&woken), "42");
+        assert!(!woken.can_undo());
+    }
+
+    let copy = dir.path().join("copy.xlsx");
+    crate::recovery::write(
+        woken
+            .save_snapshot(&copy, zenkai_engine::SaveTarget::Copy)
+            .unwrap(),
+    )
+    .unwrap();
+    let recovered = zenkai_engine::open_xlsx(&copy).unwrap().workbook;
+    assert_eq!(cell(&recovered), "42");
+    woken.redo().unwrap();
+    assert_eq!(cell(&woken), "43");
 }

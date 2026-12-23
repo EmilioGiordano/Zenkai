@@ -18,7 +18,7 @@ const STRINGS: &str = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadshe
 
 // As Excel writes a sheet filtered to Name = x: the rows it hides marked hidden, and row 9,
 // outside the filter, hidden by hand.
-fn excel_sheet(filter: &str) -> String {
+pub(super) fn excel_sheet(filter: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr filterMode="1"/><dimension ref="A1:E9"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData><row r="1" spans="1:5"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="E1"><f>SUBTOTAL(9,C2:C6)</f><v>90</v></c></row><row r="2" spans="1:5"><c r="A2" t="s"><v>3</v></c><c r="B2"><v>1</v></c><c r="C2"><v>10</v></c></row><row r="3" spans="1:5" hidden="1"><c r="A3" t="s"><v>4</v></c><c r="B3"><v>2</v></c><c r="C3"><v>20</v></c></row><row r="4" spans="1:5"><c r="A4" t="s"><v>3</v></c><c r="B4"><v>3</v></c><c r="C4"><v>30</v></c></row><row r="5" spans="1:5" hidden="1"><c r="A5" t="s"><v>5</v></c><c r="B5"><v>4</v></c><c r="C5"><v>40</v></c></row><row r="6" spans="1:5"><c r="A6" t="s"><v>3</v></c><c r="B6"><v>5</v></c><c r="C6"><v>50</v></c></row><row r="9" spans="1:5" hidden="1"><c r="A9"><v>7</v></c></row></sheetData>{filter}<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>"#
     )
@@ -29,9 +29,9 @@ const FILTER_DATABASE: &str = r#"<definedName name="_xlnm._FilterDatabase" local
 const BY_NAME: &str = r#"<autoFilter ref="A1:C6"><filterColumn colId="0"><filters><filter val="x"/></filters></filterColumn></autoFilter>"#;
 
 // Hides rows 3 and 5 too, by a rule only Excel can edit.
-const BY_RULE: &str = r#"<autoFilter ref="A1:C6"><filterColumn colId="2"><customFilters and="1"><customFilter operator="notEqual" val="20"/><customFilter operator="notEqual" val="40"/></customFilters></filterColumn></autoFilter>"#;
+pub(super) const BY_RULE: &str = r#"<autoFilter ref="A1:C6"><filterColumn colId="2"><customFilters and="1"><customFilter operator="notEqual" val="20"/><customFilter operator="notEqual" val="40"/></customFilters></filterColumn></autoFilter>"#;
 
-fn xlsx(sheet: &str) -> Vec<u8> {
+pub(super) fn xlsx(sheet: &str) -> Vec<u8> {
     let parts = [
         (
             "[Content_Types].xml",
@@ -90,7 +90,7 @@ fn row_tag(xml: &str, number: u32) -> &str {
     &xml[start..=end]
 }
 
-fn open(dir: &Path, bytes: &[u8], reader: XlsxReader) -> Workbook {
+pub(super) fn open(dir: &Path, bytes: &[u8], reader: XlsxReader) -> Workbook {
     let path = dir.join("filtered.xlsx");
     std::fs::write(&path, bytes).unwrap();
     let opened = open_xlsx_with(&path, reader).unwrap();
@@ -107,7 +107,7 @@ fn saved(book: &Workbook, dir: &Path) -> Vec<u8> {
     std::fs::read(&path).unwrap()
 }
 
-const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
+pub(super) const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
 
 #[test]
 fn both_readers_read_a_filtered_sheet_alike() {
