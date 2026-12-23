@@ -48,12 +48,14 @@ impl Random {
         match self.up_to(6) {
             1 => format!("{column}:{column}"),
             2 => format!("${column}:${column}"),
-            _ => {
-                let (a, b) = (self.up_to(ROWS), self.up_to(ROWS));
-                let dollar = if self.chance(50) { "$" } else { "" };
-                format!("{column}{dollar}{a}:{column}{dollar}{b}")
-            }
+            _ => self.rows_of(&column),
         }
+    }
+
+    fn rows_of(&mut self, column: &str) -> String {
+        let (a, b) = (self.up_to(ROWS), self.up_to(ROWS));
+        let dollar = if self.chance(50) { "$" } else { "" };
+        format!("{column}{dollar}{a}:{column}{dollar}{b}")
     }
 
     fn content(&mut self) -> String {
@@ -69,6 +71,8 @@ impl Random {
     fn formula(&mut self, from: &str, columns: i32) -> String {
         let (a, b, c) = (self.cell_in(columns), self.cell(), self.cell());
         let (range, other) = (self.column(), self.column());
+        let column = number_to_column(self.up_to(READ_COLUMNS)).unwrap();
+        let cells = self.rows_of(&column);
         let n = self.up_to(9);
         match self.up_to(36) {
             1..=5 => format!("={from}{a}*2"),
@@ -96,11 +100,11 @@ impl Random {
             28 => format!("=SUM(block)+COUNTIF(block,{n})"),
             29 => format!("=COUNTA(block)+ROWS(below)+{from}{a}"),
             30 => "=SUM(below)+1".to_string(),
-            // Evaluated once for each cell of a range.
-            31 => format!("=SUMPRODUCT(IF({from}{range}>2,ABS({from}{range}),{n}))"),
-            32 => format!("=SUMPRODUCT(IFERROR(MATCH({from}{range},{from}{other},0),0))"),
-            33 => format!("=SUMPRODUCT(IFERROR(LARGE({from}{range},{from}{other}),{n}))"),
-            34 => format!("=SUMPRODUCT(LEN({from}{range}))+SUMPRODUCT(ROUND(A{n}:C{n}/3,1))"),
+            // Evaluated once for each cell of a range, never of a whole column.
+            31 => format!("=SUMPRODUCT(IF({from}{cells}>2,ABS({from}{cells}),{n}))"),
+            32 => format!("=SUMPRODUCT(IFERROR(MATCH({from}{cells},{from}{range},0),0))"),
+            33 => format!("=SUMPRODUCT(IFERROR(LARGE({from}{range},{from}{cells}),{n}))"),
+            34 => format!("=SUMPRODUCT(LEN({from}{cells}))+SUMPRODUCT(ROUND(A{n}:C{n}/3,1))"),
             35 => format!("=SUMIF({from}{a},\">2\",{from}{b})+COUNTIF({from}{a},{n})"),
             _ => format!("=SUM(INDEX({from}{range},0))"),
         }
