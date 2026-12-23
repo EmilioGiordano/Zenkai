@@ -241,8 +241,9 @@ impl CellStore {
     }
 
     /// `insert` for a caller writing `room` cells of the row from this one on. When the row is
-    /// full it grows by those and no more, as a million rows with the usual slack would keep
-    /// hundreds of megabytes empty.
+    /// full it grows by those or by an eighth, which a caller filling one column after another
+    /// needs not to move the row for each: a million rows with the usual slack, up to as much
+    /// again, would keep hundreds of megabytes empty.
     pub(crate) fn insert_with_room(
         &mut self,
         row: i32,
@@ -255,6 +256,7 @@ impl CellStore {
             Ok(index) => Some(std::mem::replace(&mut row.cells[index], cell)),
             Err(index) => {
                 if row.cells.len() == row.cells.capacity() {
+                    let room = room.max(row.cells.len() / 8);
                     row.columns.reserve_exact(room);
                     row.cells.reserve_exact(room);
                 }
@@ -543,6 +545,21 @@ mod tests {
         assert_eq!(room_of(&store, 2), (1, 1));
         assert_eq!(store.get(1, 7), Some(&cell(8)));
         assert_eq!(store.get(2, 3), Some(&cell(1)));
+    }
+
+    // As a fill of many columns does, one column after another.
+    #[test]
+    fn a_row_written_a_column_at_a_time_grows_a_few_times() {
+        let mut store = CellStore::new();
+        let (mut growths, mut capacity) = (0, 0);
+        for column in 1..=100 {
+            store.insert_with_room(1, column, cell(column), 1);
+            let cells = &store.row(1).unwrap().cells;
+            growths += u32::from(cells.capacity() != capacity);
+            capacity = cells.capacity();
+            assert!(capacity - cells.len() <= cells.len() / 8, "{capacity}");
+        }
+        assert!(growths < 40, "{growths}");
     }
 
     fn cell(s: i32) -> Cell {

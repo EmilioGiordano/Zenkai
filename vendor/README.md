@@ -589,8 +589,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as one edit and one diff, instead of writing every cell with `fill_formula`, working out a
   number format for each, and writing all of them again with `fill_style`. A fill of either
   kind looks each cell up once to write it, keeps nothing per cell for undo when the area was
-  empty (`HeldCells::Nothing`), grows the vectors of a row by the cells it adds and no more
-  (`CellStore::insert_with_room`), and works out the format a formula takes from the cells it
+  empty (`HeldCells::Nothing`), grows the vectors of a full row by the cells it adds or an
+  eighth (`CellStore::insert_with_room`), and works out the format a formula takes from the cells it
   reads once for each combination of their styles (`src/formula_styles.rs`, `src/units.rs`
   `FormattedCell`). Depends on the `fill_formula`, `fill_style` and `UnitsStyles` patches above
   and on the cell store kept in blocks of rows (`src/user_model/fill_formula.rs`,
