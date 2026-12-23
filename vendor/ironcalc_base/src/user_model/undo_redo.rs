@@ -933,11 +933,14 @@ impl<'a> UserModel<'a> {
                         width: *width,
                         height: *height,
                     };
-                    if self
-                        .write_filled_formula((*source_row, *source_column), &area, *style)?
-                        .is_none()
-                    {
-                        return Err("Cannot fill the formula again".to_string());
+                    let source = (*source_row, *source_column);
+                    if self.write_filled_formula(source, &area, *style)?.is_none() {
+                        // An evaluation between the edits of the step had moved a spill out of
+                        // the area.
+                        self.model.evaluate_indexed();
+                        if self.write_filled_formula(source, &area, *style)?.is_none() {
+                            return Err("Cannot fill the formula again".to_string());
+                        }
                     }
                 }
                 Diff::RemoveDuplicateRows {

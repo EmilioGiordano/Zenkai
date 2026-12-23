@@ -376,6 +376,30 @@ fn a_group_of_edits_is_one_undo_step() {
     assert_eq!(snapshot(&model), after);
 }
 
+// The array gives up its cells when the group is evaluated, before the fill, and redo gets to
+// the fill with them spilled again.
+#[test]
+fn a_fill_over_cells_an_edit_of_its_group_freed_is_done_again() {
+    let mut model = model_with("=A5+B5");
+    model.set_user_input(0, 1, 9, "4").unwrap();
+    model.set_user_input(0, 1, 10, "=SEQUENCE(I1)").unwrap();
+    assert!(!model.fill_formula((5, 6), &area(3, 10, 1, 2)).unwrap());
+    let before = content(&model);
+    model.begin_edit_group().unwrap();
+    model.resume_evaluation();
+    model.set_user_input(0, 1, 9, "2").unwrap();
+    assert!(model.fill_formula((5, 6), &area(3, 10, 1, 2)).unwrap());
+    model.end_edit_group().unwrap();
+    let after = snapshot(&model);
+
+    for _ in 0..2 {
+        model.undo().unwrap();
+        assert_eq!(content(&model), before);
+        model.redo().unwrap();
+        assert_eq!(snapshot(&model), after);
+    }
+}
+
 #[test]
 fn evaluation_is_paused_by_a_pause_or_a_group() {
     let mut model = new_empty_user_model();
