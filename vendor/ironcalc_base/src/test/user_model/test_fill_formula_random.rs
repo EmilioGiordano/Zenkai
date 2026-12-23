@@ -41,7 +41,7 @@ impl Random {
 
     fn formula(&mut self) -> String {
         let (a, b, c) = (self.cell(), self.cell(), self.cell());
-        match self.up_to(12) {
+        match self.up_to(13) {
             1 | 2 => format!("={a}*2"),
             3 => format!("={a}+{b}"),
             4 => format!("={a}*{b}"),
@@ -52,6 +52,8 @@ impl Random {
             9 => format!("=IF({a}>3,{b},{c})"),
             10 => "=TODAY()-TODAY()".to_string(),
             11 => format!("=Sheet2!{a}+{b}"),
+            // Stored as a dynamic array that gives one value.
+            12 => format!("=SUM(ABS({a}:{b}))"),
             _ => format!("={a}&\"x\""),
         }
     }

@@ -309,6 +309,18 @@ fn a_dynamic_formula_that_gives_one_value_is_filled_by_sharing() {
 }
 
 #[test]
+fn a_filled_dynamic_formula_that_gives_one_value_is_recalculated_alone() {
+    let mut model = model_with("=SUM(ABS(A5:B7))");
+    assert!(model.fill_formula((5, 6), &area(6, 6, 1, 8)).unwrap());
+    let full = model.model.full_evaluations();
+    model.set_user_input(0, 9, 1, "-1000").unwrap();
+    assert_eq!(model.model.full_evaluations(), full);
+    let kept = snapshot(&model);
+    model.model.evaluate();
+    assert_eq!(snapshot(&model), kept);
+}
+
+#[test]
 fn a_column_of_formulas_that_give_one_value_is_filled_again_by_sharing() {
     let mut model = model_with("=SUM(ABS(A5:B7))");
     let filled = area(6, 6, 1, 4);

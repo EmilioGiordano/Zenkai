@@ -80,7 +80,7 @@ fn reference() -> impl Strategy<Value = String> {
 }
 
 fn formula() -> impl Strategy<Value = String> {
-    (reference(), reference(), 0..14usize).prop_map(|(a, b, kind)| match kind {
+    (reference(), reference(), 0..15usize).prop_map(|(a, b, kind)| match kind {
         0..=2 => format!("={a}*2"),
         3 => format!("={a}+{b}"),
         4 => format!("+{a}-{b}"),
@@ -93,6 +93,7 @@ fn formula() -> impl Strategy<Value = String> {
         10 => format!("=SUM({a},{b}"),
         11 => format!("=unknown+{a}"),
         12 => "=1+1".to_string(),
+        13 => format!("=SUM(ABS({a}:{b}))"),
         _ => format!("=NOW()-NOW()+{a}"),
     })
 }

@@ -71,7 +71,7 @@ fn cell() -> impl Strategy<Value = String> {
 }
 
 fn formula() -> impl Strategy<Value = String> {
-    (cell(), cell(), 0..24u8).prop_map(|(a, b, kind)| match kind {
+    (cell(), cell(), 0..27u8).prop_map(|(a, b, kind)| match kind {
         0..=5 => format!("={a}*2"),
         6..=8 => format!("={a}+{b}"),
         9 => format!("=IF({a}>3,{b},1)"),
@@ -87,6 +87,11 @@ fn formula() -> impl Strategy<Value = String> {
         19 => format!("=Sheet2!{a}+{b}"),
         20 => "=ROW()".to_string(),
         21 => "=7".to_string(),
+        // Stored as a dynamic array that gives one value.
+        22 => format!("=SUM(ABS({a}:{b}))"),
+        // Reads past the one cell of its range to add.
+        23 => format!("=SUMIF({a}:{b},\">3\",{b})"),
+        24 => format!("=LET(x,{a},x+SUM({a}:{b}))"),
         // Each cell reads the one above it, whatever column it is filled in.
         _ => "above".to_string(),
     })
