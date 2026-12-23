@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::constants::LAST_ROW;
 use crate::expressions::types::Area;
 use crate::test::user_model::util::new_empty_user_model;
+use crate::UserModel;
 
 fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
     Area {
@@ -105,8 +107,20 @@ fn two_fills_then_undo_twice_restore_the_state_before_both() {
     model.undo().unwrap();
     model.undo().unwrap();
     assert_eq!(model.get_cell_style(0, 3, 1).unwrap(), before);
-    assert!(model.model.workbook.worksheet(0).unwrap().cell(2, 1).is_none());
-    assert!(model.model.workbook.worksheet(0).unwrap().cell(4, 1).is_none());
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(2, 1)
+        .is_none());
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(4, 1)
+        .is_none());
 }
 
 #[test]
@@ -123,12 +137,24 @@ fn fills_on_the_undo_and_redo_stacks_survive_the_history_round_trip() {
     let bytes = model.to_bytes_with_history().unwrap();
     let mut restored = crate::UserModel::from_bytes_with_history(&bytes, "en").unwrap();
     assert_eq!(restored.get_cell_style(0, 3, 1).unwrap(), source);
-    assert!(restored.model.workbook.worksheet(0).unwrap().cell(5, 1).is_none());
+    assert!(restored
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(5, 1)
+        .is_none());
     restored.redo().unwrap();
     assert_eq!(restored.get_cell_style(0, 6, 1).unwrap(), source);
     restored.undo().unwrap();
     restored.undo().unwrap();
-    assert!(restored.model.workbook.worksheet(0).unwrap().cell(2, 1).is_none());
+    assert!(restored
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(2, 1)
+        .is_none());
     restored.redo().unwrap();
     assert_eq!(restored.get_cell_style(0, 2, 1).unwrap(), source);
 }
@@ -165,4 +191,41 @@ fn fill_style_index_rejects_a_style_the_workbook_lacks() {
     assert!(model.fill_style_index(count, &area(1, 1, 1, 1)).is_err());
     assert!(model.fill_style_index(-1, &area(1, 1, 1, 1)).is_err());
     assert!(!model.can_undo());
+}
+
+// (1, 5) gets a format of its own and then a spill, in one step whose undo takes the format
+// back while the spill is still there.
+#[test]
+fn undoing_a_format_under_a_new_spill_gives_the_column_format_back() {
+    type Format = fn(&mut UserModel, i32);
+    let filled: Format = |model, italic| {
+        model.fill_style_index(italic, &area(1, 5, 1, 1)).unwrap();
+    };
+    let updated: Format = |model, _| {
+        model
+            .update_range_style(&area(1, 5, 1, 1), "font.i", "true")
+            .unwrap();
+    };
+    for format in [filled, updated] {
+        let mut model = new_empty_user_model();
+        model
+            .update_range_style(&area(1, 5, 1, LAST_ROW), "font.b", "true")
+            .unwrap();
+        model
+            .update_range_style(&area(9, 9, 1, 1), "font.i", "true")
+            .unwrap();
+        let italic = model.model.get_cell_style_index(0, 9, 9).unwrap();
+        model.set_user_input(0, 1, 1, "1").unwrap();
+        model.set_user_input(0, 1, 4, "=SEQUENCE(1,A1)").unwrap();
+        model.begin_edit_group().unwrap();
+        model.resume_evaluation();
+        format(&mut model, italic);
+        model.set_user_input(0, 1, 1, "2").unwrap();
+        assert_eq!(model.get_formatted_cell_value(0, 1, 5), Ok("2".to_string()));
+        model.end_edit_group().unwrap();
+        model.undo().unwrap();
+        assert_eq!(model.get_formatted_cell_value(0, 1, 5), Ok(String::new()));
+        assert!(model.get_cell_style(0, 1, 5).unwrap().font.b);
+        assert!(!model.get_cell_style(0, 1, 5).unwrap().font.i);
+    }
 }

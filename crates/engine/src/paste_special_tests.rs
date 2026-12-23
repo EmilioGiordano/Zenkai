@@ -385,6 +385,32 @@ fn a_paste_refused_after_its_first_cells_takes_them_back() {
     assert_eq!(book.input(SHEET, pos("H1")), "undone");
 }
 
+// D1 spills into E1 before E1 is pasted, and the array over F1:F2 then refuses the third cell.
+#[test]
+fn a_refused_paste_leaves_no_value_of_a_spill_it_took_back() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos("D6"), "=SEQUENCE(1,2)").unwrap();
+    book.model
+        .set_user_array_formula(0, 1, 6, 1, 2, "=SEQUENCE(2)")
+        .unwrap();
+    let (before, end) = (snapshot(&book), book.used_end(SHEET));
+    let copied = book.copy(SHEET, range("D6")).unwrap();
+    let pasted = book.paste_special(
+        SHEET,
+        range("D1:F1"),
+        &copied,
+        PasteContent::All,
+        Orientation::AsCopied,
+        Blanks::Paste,
+    );
+    assert!(
+        matches!(&pasted, Err(EngineError::Rejected(_))),
+        "{pasted:?}"
+    );
+    assert_eq!(snapshot(&book), before);
+    assert_eq!(book.used_end(SHEET), end);
+}
+
 #[test]
 fn a_paste_past_the_sheet_edge_is_refused_and_writes_nothing() {
     let mut book = order_book();

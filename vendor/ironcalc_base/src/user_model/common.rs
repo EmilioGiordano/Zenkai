@@ -283,6 +283,8 @@ pub struct UserModel<'a> {
     pause_evaluation: bool,
     edit_group: Option<EditGroup>,
     pub(crate) pending_recalculation: PendingRecalculation,
+    // The spill cells an undo put back that the next evaluation has to confirm.
+    pub(super) spill_cells_put_back: Vec<(u32, i32, i32)>,
 }
 
 struct EditGroup {
@@ -342,6 +344,7 @@ impl<'a> UserModel<'a> {
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
+            spill_cells_put_back: Vec::new(),
         }
     }
 
@@ -363,6 +366,7 @@ impl<'a> UserModel<'a> {
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
+            spill_cells_put_back: Vec::new(),
         })
     }
 
@@ -379,6 +383,7 @@ impl<'a> UserModel<'a> {
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
+            spill_cells_put_back: Vec::new(),
         })
     }
 
@@ -540,6 +545,7 @@ impl<'a> UserModel<'a> {
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
+            spill_cells_put_back: Vec::new(),
         })
     }
 
@@ -846,6 +852,18 @@ impl<'a> UserModel<'a> {
         if let Some(group) = &mut self.edit_group {
             group.evaluated = true;
         }
+        self.evaluate_pending();
+        let put_back = std::mem::take(&mut self.spill_cells_put_back);
+        let left = self.remove_spill_cells_without_anchor(&put_back, |anchor, (down, across)| {
+            matches!(anchor, Cell::ArrayFormula(array) if across < array.r.0 && down < array.r.1)
+        });
+        if !left.is_empty() {
+            self.pending_recalculation.add_cells(left);
+            self.evaluate_pending();
+        }
+    }
+
+    fn evaluate_pending(&mut self) {
         match std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),

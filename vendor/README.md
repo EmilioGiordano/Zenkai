@@ -1921,6 +1921,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the clearing of the pasted area is a step of its own, so redo works over a whole array too. A paste
   that fails later is undone (`src/user_model/clipboard.rs`, `src/model.rs`). Needs the cached arrays
   and the cut patches above. Tests: `src/test/user_model/test_cut_array_formulas.rs`.
+- A spill cell that an undo puts back goes away unless its anchor is there and, once evaluated, spills
+  into it. In an edit group that evaluates between edits, the value may come from a formula the same
+  group wrote, and it stayed in a cell that had been empty. The value is still put back first, as it
+  decides which of two spills that want a cell gets it (`UserModel::remove_spill_cells_without_anchor`
+  in `src/user_model/undo_redo.rs`, called there and in `UserModel::evaluate`). Needs the patch that
+  removes the cells a spill leaves. Tests: `a_paste_into_*`, `a_text_paste_into_*` and
+  `a_blank_pasted_over_*` in `src/test/user_model/test_spill_leftover_cells.rs`.
+- Undoing a format gives a cell that had no style of its own, and that holds a value by then, the style
+  of its row or column instead of the default one, which hid it once the cell was empty again
+  (`Diff::SetCellStyle` in `src/user_model/undo_redo.rs`, `restore_styles` in
+  `src/user_model/fill_style.rs`). Stands on its own. Test:
+  `undoing_a_format_under_a_new_spill_gives_the_column_format_back` in
+  `src/test/user_model/test_fill_style.rs`.
 - `Model::update_defined_name` checks a name only when it changes, so one a file brought, such as
   `Área`, can follow its cells (`src/model.rs`). Stands on its own. Test:
   `a_cut_is_followed_by_a_name_this_engine_would_not_accept` in the same file.
