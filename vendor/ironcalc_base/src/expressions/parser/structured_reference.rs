@@ -116,7 +116,7 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
 
 // Calls `change` on every node that holds no other. The walk keeps its own stack, as
 // formulas can nest deeply.
-pub(super) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {
+pub(crate) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         match node {
@@ -253,7 +253,7 @@ pub fn may_read_tables(node: &Node, changed: &dyn Fn(&str) -> bool, sheets_gone:
 
 // Whether `found` holds for the node or any node inside it. The walk keeps its own stack,
 // as formulas can nest deeply.
-pub(super) fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
+pub(crate) fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         if found(node) {

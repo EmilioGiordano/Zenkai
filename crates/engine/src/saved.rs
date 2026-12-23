@@ -140,6 +140,9 @@ pub(crate) struct Contents {
     // The losses `Carried` counted when the file was written: it lacks those, and only
     // later ones are still in it.
     pub(crate) losses_through: u64,
+    // `Carried::deletion` when the file was written. A deleted sheet changes what the others
+    // read, also in what a save copies without reading.
+    pub(crate) deletion: u64,
 }
 
 impl Contents {
@@ -365,6 +368,7 @@ pub(crate) fn opened(
                 metadata: Metadata::Unknown,
                 held,
                 losses_through: carried.losses(),
+                deletion: carried.deletion(),
             },
             unspliceable: Vec::new(),
         }),

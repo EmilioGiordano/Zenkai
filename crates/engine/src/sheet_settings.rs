@@ -450,6 +450,7 @@ fn properties_with_tab_color(properties: &str, color: &Color) -> String {
 #[derive(Clone, Debug)]
 struct DeletedSheet {
     id: u32,
+    deletion: u64,
     from: usize,
     held: Option<SheetSettings>,
 }
@@ -462,6 +463,7 @@ pub struct Carried {
     tables: HashMap<u32, SheetTables>,
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
+    deletions: u64,
     taken: Moves,
     deleted_tables_done: Vec<DeletedSheetTables>,
     deleted_tables_undone: Vec<DeletedSheetTables>,
@@ -488,6 +490,7 @@ impl Carried {
             tables,
             deleted: Vec::new(),
             undeleted: Vec::new(),
+            deletions: 0,
             taken: Moves::default(),
             deleted_tables_done: Vec::new(),
             deleted_tables_undone: Vec::new(),
@@ -869,11 +872,19 @@ impl Carried {
     // The step after `model_depth` deleted the sheet `id`.
     pub(crate) fn sheet_deleted(&mut self, id: u32, model_depth: usize) {
         self.undeleted.clear();
+        self.deletions += 1;
         self.deleted.push(DeletedSheet {
             id,
+            deletion: self.deletions,
             from: model_depth,
             held: self.sheets.remove(&id),
         });
+    }
+
+    // Tells apart the workbooks before and after a sheet is deleted, also once another one
+    // took its name, its place and its identity. Undoing the deletion gives the number back.
+    pub(crate) fn deletion(&self) -> u64 {
+        self.deleted.last().map_or(0, |sheet| sheet.deletion)
     }
 
     // The model replayed a step, or failed to, and is now at `model_depth`. A failed

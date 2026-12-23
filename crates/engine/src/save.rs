@@ -262,6 +262,7 @@ fn full_contents(
         selected: selected_sheet(data.book),
         metadata: Metadata::Written,
         losses_through: carried.losses(),
+        deletion: carried.deletion(),
     })
 }
 
