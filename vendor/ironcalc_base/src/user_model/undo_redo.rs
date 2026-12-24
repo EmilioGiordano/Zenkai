@@ -653,6 +653,7 @@ impl<'a> UserModel<'a> {
                     scope,
                     value: _,
                 } => {
+                    needs_evaluation = true;
                     self.model.delete_defined_name(name, *scope)?;
                 }
                 Diff::DeleteDefinedName {
@@ -660,6 +661,7 @@ impl<'a> UserModel<'a> {
                     scope,
                     old_value,
                 } => {
+                    needs_evaluation = true;
                     self.model.restore_defined_name(name, *scope, old_value)?;
                 }
                 Diff::UpdateDefinedName {
@@ -671,6 +673,7 @@ impl<'a> UserModel<'a> {
                     new_formula: _,
                     renamed,
                 } => {
+                    needs_evaluation = true;
                     self.model.replace_defined_name(
                         new_name,
                         *new_scope,
@@ -1371,13 +1374,17 @@ impl<'a> UserModel<'a> {
                     self.model.workbook.theme = *new_value.clone();
                 }
                 Diff::CreateDefinedName { name, scope, value } => {
-                    self.model.restore_defined_name(name, *scope, value)?
+                    needs_evaluation = true;
+                    self.model.restore_defined_name(name, *scope, value)?;
                 }
                 Diff::DeleteDefinedName {
                     name,
                     scope,
                     old_value: _,
-                } => self.model.delete_defined_name(name, *scope)?,
+                } => {
+                    needs_evaluation = true;
+                    self.model.delete_defined_name(name, *scope)?;
+                }
                 Diff::UpdateDefinedName {
                     name,
                     scope,
@@ -1387,6 +1394,7 @@ impl<'a> UserModel<'a> {
                     new_formula,
                     renamed: _,
                 } => {
+                    needs_evaluation = true;
                     self.model.replace_defined_name(
                         name,
                         *scope,
