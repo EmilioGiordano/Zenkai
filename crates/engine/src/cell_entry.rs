@@ -3,21 +3,42 @@
 
 use std::collections::BTreeMap;
 
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{ArrayKind, Cell};
 use zenkai_types::{CellPos, Range, SheetId};
 
 use crate::error::EngineError;
+use crate::model::position;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::typed_entry::exact_input;
-use crate::workbook::{Engine, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, Workbook, area, col_i32, rejected, row_i32};
 
 const GENERAL: &str = "general";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CellEntry {
-    input: String,
-    format: EntryFormat,
+    content: EntryContent,
+    // The format the content is written under: General over a number or a formula with the format
+    // of texts, which written there would be a text.
+    written_under: EntryFormat,
+    shown_under: EntryFormat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EntryContent {
+    Input(String),
+    // The formula of another cell spills here, so there is nothing to write back.
+    Spilled,
+    // The first cell of a formula entered with Ctrl+Shift+Enter, with its columns and rows.
+    Array { formula: String, size: (i32, i32) },
+    // Another cell of the array formula that starts there.
+    ArrayPart(CellPos),
+}
+
+impl Default for EntryContent {
+    fn default() -> EntryContent {
+        EntryContent::Input(String::new())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,31 +46,47 @@ enum EntryFormat {
     #[default]
     General,
     Code(String),
-    // The format of texts over a number or a formula, which written there would be a text.
-    TextOverValue(String),
+}
+
+impl EntryFormat {
+    fn of(code: String) -> EntryFormat {
+        if code == GENERAL {
+            EntryFormat::General
+        } else {
+            EntryFormat::Code(code)
+        }
+    }
+
+    fn code(&self) -> &str {
+        match self {
+            EntryFormat::General => GENERAL,
+            EntryFormat::Code(code) => code,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            EntryFormat::General => 0,
+            EntryFormat::Code(code) => code.len(),
+        }
+    }
 }
 
 impl CellEntry {
     // The bytes of its texts.
     pub fn bytes(&self) -> usize {
-        self.input.len()
-            + match &self.format {
-                EntryFormat::General => 0,
-                EntryFormat::Code(code) | EntryFormat::TextOverValue(code) => code.len(),
-            }
+        let content = match &self.content {
+            EntryContent::Input(text) | EntryContent::Array { formula: text, .. } => text.len(),
+            EntryContent::Spilled | EntryContent::ArrayPart(_) => 0,
+        };
+        content + self.written_under.bytes() + self.shown_under.bytes()
     }
 
-    fn format_to_write(&self) -> &str {
-        match &self.format {
-            EntryFormat::Code(code) => code,
-            EntryFormat::General | EntryFormat::TextOverValue(_) => GENERAL,
-        }
-    }
-
-    fn format_to_leave(&self) -> &str {
-        match &self.format {
-            EntryFormat::Code(code) | EntryFormat::TextOverValue(code) => code,
-            EntryFormat::General => GENERAL,
+    // An empty string for a cell of a spill or of an array formula, which its first cell gives.
+    fn input(&self) -> &str {
+        match &self.content {
+            EntryContent::Input(input) => input,
+            EntryContent::Spilled | EntryContent::Array { .. } | EntryContent::ArrayPart(_) => "",
         }
     }
 }
@@ -57,59 +94,130 @@ impl CellEntry {
 impl From<&str> for CellEntry {
     fn from(input: &str) -> CellEntry {
         CellEntry {
-            input: input.to_string(),
-            format: EntryFormat::General,
+            content: EntryContent::Input(input.to_string()),
+            ..CellEntry::default()
         }
     }
 }
 
 impl Workbook {
     pub fn cell_entry(&self, sheet: SheetId, pos: CellPos) -> CellEntry {
-        let model = self.model.get_model();
-        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
-        let cell = model
-            .workbook
-            .worksheet(sheet.0)
-            .ok()
-            .and_then(|ws| ws.cell(row, col));
-        let input = match cell {
-            Some(Cell::NumberCell { v, .. }) => exact_input(*v),
-            // The input that enters the same text, value or formula in the cell itself.
-            _ => model
-                .extend_to(sheet.0, row, col, row, col)
-                .unwrap_or_default(),
-        };
         let holds_text = matches!(
-            cell,
+            self.stored_cell(sheet, pos),
             None | Some(Cell::EmptyCell { .. } | Cell::SharedString { .. })
         );
-        let format = match self.number_format(sheet, pos) {
-            code if code == GENERAL => EntryFormat::General,
-            code if !holds_text && TargetFormat::of_code(&code) == TargetFormat::Text => {
-                EntryFormat::TextOverValue(code)
-            }
-            code => EntryFormat::Code(code),
+        let code = self.number_format(sheet, pos);
+        let written_under = if !holds_text && TargetFormat::of_code(&code) == TargetFormat::Text {
+            EntryFormat::General
+        } else {
+            EntryFormat::of(code.clone())
         };
-        CellEntry { input, format }
+        CellEntry {
+            content: self.entry_content(sheet, pos),
+            written_under,
+            shown_under: EntryFormat::of(code),
+        }
     }
 
-    // Writes back what `cell_entry` read, as one undo step.
+    // Writes back what `cell_entry` read, as one undo step. An array formula is written whole or
+    // refused, and a refused write changes nothing.
     pub fn restore_entries(
         &mut self,
         sheet: SheetId,
         origin: CellPos,
         rows: &[Vec<CellEntry>],
     ) -> Result<(), EngineError> {
+        let arrays = whole_arrays(origin, rows)?;
+        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let end = CellPos::new(
+            origin.row.offset(rows.len() as i64 - 1),
+            origin.col.offset(width as i64 - 1),
+        );
+        let block = Range::new(origin, end);
         let inputs: Vec<Vec<String>> = rows
             .iter()
-            .map(|row| row.iter().map(|entry| entry.input.clone()).collect())
+            .map(|row| row.iter().map(|entry| entry.input().to_string()).collect())
             .collect();
-        self.as_one_undo_step(|book| {
-            book.give_formats(sheet, origin, rows, CellEntry::format_to_write)?;
+        self.as_one_undo_step_or_nothing(|book| {
+            book.give_formats(sheet, origin, rows, |entry| entry.written_under.code())?;
             book.set_inputs(sheet, origin, &inputs)?;
+            book.enter_arrays(sheet, block, &arrays)?;
             // Entering a formula can give the cell the format of what it reads.
-            book.give_formats(sheet, origin, rows, CellEntry::format_to_leave)
+            book.give_formats(sheet, origin, rows, |entry| entry.shown_under.code())
         })
+    }
+
+    fn stored_cell(&self, sheet: SheetId, pos: CellPos) -> Option<&Cell> {
+        self.model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .ok()?
+            .cell(row_i32(pos.row), col_i32(pos.col))
+    }
+
+    fn entry_content(&self, sheet: SheetId, pos: CellPos) -> EntryContent {
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        // The input that enters the same text, value or formula in the cell itself.
+        let input = || {
+            self.model
+                .get_model()
+                .extend_to(sheet.0, row, col, row, col)
+                .unwrap_or_default()
+        };
+        match self.stored_cell(sheet, pos) {
+            Some(Cell::NumberCell { v, .. }) => EntryContent::Input(exact_input(*v)),
+            Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse => {
+                EntryContent::Array {
+                    formula: input(),
+                    size: array.r,
+                }
+            }
+            Some(Cell::SpillCell(spill)) => {
+                let start = position(spill.a.0, spill.a.1);
+                match self.stored_cell(sheet, start) {
+                    Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse => {
+                        EntryContent::ArrayPart(start)
+                    }
+                    _ => EntryContent::Spilled,
+                }
+            }
+            _ => EntryContent::Input(input()),
+        }
+    }
+
+    // Evaluates once however many arrays there are; `block` holds all of them.
+    fn enter_arrays(
+        &mut self,
+        sheet: SheetId,
+        block: Range,
+        arrays: &[(Range, &str)],
+    ) -> Result<(), EngineError> {
+        if arrays.is_empty() {
+            return Ok(());
+        }
+        self.model
+            .write_within(sheet, block, |model| {
+                let was_paused = model.is_evaluation_paused();
+                model.pause_evaluation();
+                let entered = arrays.iter().try_for_each(|(range, formula)| {
+                    let area = area(sheet, *range);
+                    model.set_user_array_formula(
+                        area.sheet,
+                        area.row,
+                        area.column,
+                        area.width,
+                        area.height,
+                        formula,
+                    )
+                });
+                if !was_paused {
+                    model.resume_evaluation();
+                    model.evaluate();
+                }
+                entered
+            })
+            .map_err(rejected)
     }
 
     fn give_formats(
@@ -146,6 +254,55 @@ impl Workbook {
             .get_style_for_cell(sheet.0, row_i32(pos.row), col_i32(pos.col))
             .map_or_else(|_| GENERAL.to_string(), |style| style.num_fmt)
     }
+}
+
+// The range and formula of each array formula of a block, refused when the block has only a part.
+fn whole_arrays(
+    origin: CellPos,
+    rows: &[Vec<CellEntry>],
+) -> Result<Vec<(Range, &str)>, EngineError> {
+    let content_at = |pos: CellPos| {
+        let down = pos.row.get().checked_sub(origin.row.get())?;
+        let across = pos.col.get().checked_sub(origin.col.get())?;
+        let entry = rows.get(down as usize)?.get(usize::from(across))?;
+        Some(&entry.content)
+    };
+    let mut arrays = Vec::new();
+    let (mut parts, mut parts_of_arrays) = (0_u64, 0_u64);
+    for (down, row) in (0..).zip(rows) {
+        for (across, entry) in (0..).zip(row) {
+            match &entry.content {
+                EntryContent::Input(_) | EntryContent::Spilled => {}
+                EntryContent::ArrayPart(_) => parts += 1,
+                EntryContent::Array { formula, size } => {
+                    let start = CellPos::new(origin.row.offset(down), origin.col.offset(across));
+                    let (width, height) = (i64::from(size.0), i64::from(size.1));
+                    let end =
+                        CellPos::new(start.row.offset(height - 1), start.col.offset(width - 1));
+                    let range = Range::new(start, end);
+                    let part = EntryContent::ArrayPart(start);
+                    if !range
+                        .positions()
+                        .all(|pos| pos == start || content_at(pos) == Some(&part))
+                    {
+                        return Err(part_of_an_array());
+                    }
+                    parts_of_arrays += range.cell_count() - 1;
+                    arrays.push((range, formula.as_str()));
+                }
+            }
+        }
+    }
+    if parts != parts_of_arrays {
+        return Err(part_of_an_array());
+    }
+    Ok(arrays)
+}
+
+fn part_of_an_array() -> EngineError {
+    EngineError::Rejected(
+        "an array formula can only be written back over all its cells".to_string(),
+    )
 }
 
 #[cfg(test)]
