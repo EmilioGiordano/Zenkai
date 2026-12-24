@@ -18,6 +18,8 @@ use support::{external_links, part, refusals};
 
 #[path = "excel_refusals/error_values.rs"]
 mod error_values;
+#[path = "excel_refusals/hostile_links.rs"]
+mod hostile_links;
 
 const MAIN: SheetId = SheetId(0);
 const DATA: SheetId = SheetId(1);
@@ -713,30 +715,6 @@ fn a_formula_that_names_a_link_the_file_does_not_have_gets_one() {
         assert!(link.contains("Otra 'hoja"), "{link}");
         assert_excel_takes(saved);
     }
-}
-
-#[test]
-fn a_link_that_cannot_be_kept_is_told_and_its_formulas_still_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("linked.xlsx");
-    linked_file(&file);
-    replace_part(
-        &file,
-        "xl/externalLinks/_rels/externalLink1.xml.rels",
-        |rels| rels.replace(" TargetMode=\"External\"", ""),
-    );
-    let mut book = open_xlsx(&file).unwrap().workbook;
-    book.set_input(MAIN, at("D1"), "texto").unwrap();
-    let copy = dir.path().join("copy.xlsx");
-    let snapshot = book.save_snapshot(&copy, SaveTarget::Document).unwrap();
-    assert_eq!(snapshot.dropped(), [Unsupported::ExternalLinks]);
-    save_xlsx(snapshot).unwrap();
-    assert_eq!(external_links(&copy).len(), 2);
-    assert_excel_takes(&Saved {
-        way: "not kept",
-        book,
-        file: copy,
-    });
 }
 
 #[test]
