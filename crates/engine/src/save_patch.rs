@@ -12,12 +12,13 @@ use ironcalc::export::{
 };
 use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
-    BasePackage, EndSpaces, FILTER_DATABASE, NameFormula, NamesPlace, SHARED_STRINGS_PART,
-    STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written, is_cannot_splice,
-    normalized_part_name, relationships_part,
+    BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula, NamesPlace, PackageLists,
+    SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written,
+    is_cannot_splice, normalized_part_name, relationships_part,
 };
 
 use crate::error::EngineError;
+use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
 use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
@@ -89,6 +90,8 @@ pub(crate) struct PatchPlan {
     // The notes of the rewritten sheets that moved since the file was written, whose parts
     // are written again with them.
     notes: Vec<Notes>,
+    // The links to other workbooks the formulas name and the file does not list.
+    links: Vec<ExternalLink>,
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -170,8 +173,9 @@ pub(crate) fn patch_plan(
         tracing::info!("a style the file holds changed; the save writes everything");
         return Ok(None);
     }
+    let refused = |index: usize| saved.refused_by_excel.get(index) == Some(&true);
     let changed: Vec<usize> = (0..prints.len())
-        .filter(|&index| prints[index].changed_since(&saved.sheets[index]))
+        .filter(|&index| prints[index].changed_since(&saved.sheets[index]) || refused(index))
         .collect();
     let new_arrays = changed
         .iter()
@@ -256,8 +260,9 @@ pub(crate) fn patch_plan(
     let linked_in_file = kept_tables(data.book, &saved.held);
     let mut sheets = Vec::with_capacity(changed.len());
     let mut notes = Vec::new();
-    let mut whole = BTreeSet::new();
+    let mut whole: BTreeSet<usize> = (0..prints.len()).filter(|&index| refused(index)).collect();
     let mut written_whole = BTreeSet::new();
+    let mut written_errors = Vec::new();
     let mut pending = changed;
     // A sheet that names a table this save unlinks is written whole, also when it did not
     // change: a copy of its rows would name a table the file no longer holds.
@@ -289,6 +294,7 @@ pub(crate) fn patch_plan(
                 }
                 let mut job = row_job(data, carried, index, part, blocks, &prints[index].bounds())?;
                 job.zoom = zoom_edit(data.book, carried, &saved.zooms, index);
+                written_errors.push((index, job.replaced_errors));
                 sheets.push(SheetPatch::Rows(Box::new(job)));
                 continue;
             }
@@ -341,6 +347,7 @@ pub(crate) fn patch_plan(
                 .get_mut(index)
                 .ok_or_else(|| rejected("a changed sheet is not in the saved file"))? =
                 in_file.rewritten(relationships);
+            written_errors.push((index, job.replaced_errors));
             sheets.push(SheetPatch::Whole(Box::new(job)));
             written_whole.insert(index);
         }
@@ -382,6 +389,20 @@ pub(crate) fn patch_plan(
         });
         whole.extend(pending.iter().copied());
     };
+    let mut stored_errors = saved.stored_errors.clone();
+    // A sheet written by rows and then whole is there twice, the last time as it is written.
+    for (index, written) in written_errors {
+        let now = prints[index].replaced_errors();
+        let (Some(in_file), Some(stored)) =
+            (saved.stored_errors.get(index), stored_errors.get_mut(index))
+        else {
+            return Err(rejected("a changed sheet is not in the saved file"));
+        };
+        if in_file.lost_by(written, now) {
+            dropped.insert(Unsupported::ErrorValues);
+        }
+        *stored = in_file.after(written, now);
+    }
     let written: HashSet<String> = sheets.iter().map(|job| job.part().to_string()).collect();
     for (index, part) in saved.worksheets.iter().enumerate() {
         if !written.contains(part)
@@ -421,6 +442,29 @@ pub(crate) fn patch_plan(
         };
         forget_dropped_tables(formulas, data.book, &kept);
     }
+    let mut named_links = NamedLinks::default();
+    named_links.add_names(data.book);
+    for sheet in &sheets {
+        match sheet {
+            SheetPatch::Whole(job) => named_links.add_formulas(&job.formulas),
+            SheetPatch::Rows(job) => named_links.add_formulas(&job.formulas),
+            SheetPatch::Zoom { .. } => {}
+        }
+    }
+    let links = named_links.missing_from(saved.links);
+    if target == SaveTarget::Document {
+        named_links.check_listed(saved.links.saturating_add(links.len()), || {
+            let mut in_cells = NamedLinks::default();
+            for sheet in &sheets {
+                match sheet {
+                    SheetPatch::Whole(job) => job.add_links_in_cells(&mut in_cells),
+                    SheetPatch::Rows(job) => in_cells.add_formulas(&job.formulas),
+                    SheetPatch::Zoom { .. } => {}
+                }
+            }
+            in_cells
+        })?;
+    }
     let name_prints = name_formulas(data.book);
     let names = moved_names(data.book, &saved.names, &name_prints, &kept);
     if !names.is_empty() && saved.names_place == NamesPlace::Uncertain {
@@ -448,6 +492,9 @@ pub(crate) fn patch_plan(
         kept_table_rels,
         losses_through: carried.losses(),
         deletion: saved.deletion,
+        refused_by_excel: vec![false; prints.len()],
+        stored_errors,
+        links: saved.links.saturating_add(links.len()),
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -463,6 +510,7 @@ pub(crate) fn patch_plan(
             tables,
             kept_rels,
             notes,
+            links,
         },
         contents,
         dropped,
@@ -630,6 +678,27 @@ pub(crate) fn write_patch<W: Write + Seek>(
             workbook,
         );
     }
+    let mut linked = Vec::new();
+    if !plan.links.is_empty() {
+        let mut text_of = |part: &str| base.text_of(part, &rewritten).map_err(read_failed);
+        let [workbook, relationships, content_types] = PackageLists::PARTS;
+        let (workbook_name, workbook) = text_of(workbook)?;
+        let (relationships_name, relationships) = text_of(relationships)?;
+        let (types_name, content_types) = text_of(content_types)?;
+        let mut lists = PackageLists {
+            workbook,
+            relationships,
+            content_types,
+        };
+        linked = lists.add_links(plan.links, &names).map_err(read_failed)?;
+        rewritten.insert(workbook_name, lists.workbook.into_bytes());
+        rewritten.insert(relationships_name, lists.relationships.into_bytes());
+        rewritten.insert(types_name, lists.content_types.into_bytes());
+    }
+    match base.core_without_empty_dates() {
+        Ok(core) => rewritten.extend(core),
+        Err(error) => tracing::warn!(%error, "the core properties are copied as they are"),
+    }
     for (rels_part, keep_ids) in &plan.kept_rels {
         let exact = names
             .iter()
@@ -749,6 +818,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
     {
         return Err(base_unusable(saved)(&"a part is missing from it"));
     }
+    for (name, bytes) in linked {
+        parts.start_generated(&name)?;
+        parts.write_all(&bytes).map_err(rejected)?;
+    }
     tracing::info_span!("save_zip_finish").in_scope(|| parts.finish())
 }
 
@@ -805,6 +878,9 @@ mod tests {
                 kept_table_rels: vec![None],
                 losses_through: 0,
                 deletion: 0,
+                refused_by_excel: vec![false],
+                stored_errors: Vec::new(),
+                links: 0,
             },
             unspliceable: Vec::new(),
         };

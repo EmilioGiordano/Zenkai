@@ -1,5 +1,6 @@
 use ironcalc::base::cf_types::{CfRule, CfRuleInput, TextOperator, ValueOperator};
 use ironcalc::base::types::{Border, BorderItem, BorderStyle, Color, Dxf, DxfFont, Fill};
+use ironcalc::export::NumberText;
 use zenkai_types::CellPos;
 
 // Excel's limit for the formula or the text of a rule.
@@ -163,7 +164,7 @@ fn value_formula(typed: &str, field: ValueField) -> Result<String, ValueRefused>
     if let Ok(number) = trimmed.parse::<f64>()
         && number.is_finite()
     {
-        return Ok(number.to_string());
+        return Ok(NumberText(number).to_string());
     }
     if trimmed.eq_ignore_ascii_case("TRUE") || trimmed.eq_ignore_ascii_case("FALSE") {
         return Ok(trimmed.to_ascii_uppercase());
@@ -319,6 +320,8 @@ mod tests {
         assert_eq!(formula("5").unwrap(), "5");
         assert_eq!(formula(" -2.5 ").unwrap(), "-2.5");
         assert_eq!(formula("1e3").unwrap(), "1000");
+        assert_eq!(formula("9.99e307").unwrap(), "9.99E+307");
+        assert_eq!(formula("1e-307").unwrap(), "1E-307");
         assert_eq!(formula("true").unwrap(), "TRUE");
         assert_eq!(formula("abc").unwrap(), "\"abc\"");
         assert_eq!(formula("say \"hi\"").unwrap(), "\"say \"\"hi\"\"\"");

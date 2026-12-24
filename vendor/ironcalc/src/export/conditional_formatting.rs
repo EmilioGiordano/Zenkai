@@ -1,4 +1,4 @@
-use super::escape::escape_xml;
+use super::{escape::escape_xml, number_text::NumberText};
 use ironcalc_base::cf_types::{
     icon_set_icons, CfRule, Cfvo, ConditionalFormatting, Icon, IconThreshold, PeriodType,
     TextOperator, ValueOperator,
@@ -9,9 +9,9 @@ fn cfvo_xml(cfvo: &Cfvo) -> String {
     match cfvo {
         Cfvo::Min => r#"<cfvo type="min"/>"#.to_string(),
         Cfvo::Max => r#"<cfvo type="max"/>"#.to_string(),
-        Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{n}"/>"#),
-        Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{p}"/>"#),
-        Cfvo::Percentile(p) => format!(r#"<cfvo type="percentile" val="{p}"/>"#),
+        Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{}"/>"#, NumberText(*n)),
+        Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{}"/>"#, NumberText(*p)),
+        Cfvo::Percentile(p) => format!(r#"<cfvo type="percentile" val="{}"/>"#, NumberText(*p)),
         Cfvo::Formula(f) => format!(r#"<cfvo type="formula" val="{}"/>"#, escape_xml(f)),
     }
 }
@@ -21,9 +21,11 @@ fn cfvo_with_gte_xml(cfvo: &Cfvo, is_strict: bool) -> String {
     match cfvo {
         Cfvo::Min => format!(r#"<cfvo type="min"{gte}/>"#),
         Cfvo::Max => format!(r#"<cfvo type="max"{gte}/>"#),
-        Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{n}"{gte}/>"#),
-        Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{p}"{gte}/>"#),
-        Cfvo::Percentile(p) => format!(r#"<cfvo type="percentile" val="{p}"{gte}/>"#),
+        Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{}"{gte}/>"#, NumberText(*n)),
+        Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{}"{gte}/>"#, NumberText(*p)),
+        Cfvo::Percentile(p) => {
+            format!(r#"<cfvo type="percentile" val="{}"{gte}/>"#, NumberText(*p))
+        }
         Cfvo::Formula(f) => format!(r#"<cfvo type="formula" val="{}"{gte}/>"#, escape_xml(f)),
     }
 }
@@ -32,10 +34,19 @@ fn cfvo_x14_xml(cfvo: &Cfvo) -> String {
     match cfvo {
         Cfvo::Min => r#"<x14:cfvo type="min"/>"#.to_string(),
         Cfvo::Max => r#"<x14:cfvo type="max"/>"#.to_string(),
-        Cfvo::Number(n) => format!(r#"<x14:cfvo type="num"><xm:f>{n}</xm:f></x14:cfvo>"#),
-        Cfvo::Percent(p) => format!(r#"<x14:cfvo type="percent"><xm:f>{p}</xm:f></x14:cfvo>"#),
+        Cfvo::Number(n) => format!(
+            r#"<x14:cfvo type="num"><xm:f>{}</xm:f></x14:cfvo>"#,
+            NumberText(*n)
+        ),
+        Cfvo::Percent(p) => format!(
+            r#"<x14:cfvo type="percent"><xm:f>{}</xm:f></x14:cfvo>"#,
+            NumberText(*p)
+        ),
         Cfvo::Percentile(p) => {
-            format!(r#"<x14:cfvo type="percentile"><xm:f>{p}</xm:f></x14:cfvo>"#)
+            format!(
+                r#"<x14:cfvo type="percentile"><xm:f>{}</xm:f></x14:cfvo>"#,
+                NumberText(*p)
+            )
         }
         Cfvo::Formula(f) => format!(
             r#"<x14:cfvo type="formula"><xm:f>{}</xm:f></x14:cfvo>"#,
@@ -48,7 +59,9 @@ fn color_xml(color: &Color) -> String {
     match color {
         Color::Rgb(s) => format!(r#"<color rgb="FF{}"/>"#, s.trim_start_matches('#')),
         Color::Theme(idx, tint) if *tint == 0.0 => format!(r#"<color theme="{idx}"/>"#),
-        Color::Theme(idx, tint) => format!(r#"<color theme="{idx}" tint="{tint}"/>"#),
+        Color::Theme(idx, tint) => {
+            format!(r#"<color theme="{idx}" tint="{}"/>"#, NumberText(*tint))
+        }
         Color::None => String::new(),
     }
 }
@@ -57,7 +70,7 @@ fn color_to_hex(color: &Color) -> String {
     match color {
         Color::Rgb(s) => format!(r#"rgb="FF{}""#, s.trim_start_matches('#')),
         Color::Theme(idx, tint) if *tint == 0.0 => format!(r#"theme="{idx}""#),
-        Color::Theme(idx, tint) => format!(r#"theme="{idx}" tint="{tint}""#),
+        Color::Theme(idx, tint) => format!(r#"theme="{idx}" tint="{}""#, NumberText(*tint)),
         Color::None => String::new(),
     }
 }

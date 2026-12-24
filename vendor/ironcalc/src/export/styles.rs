@@ -5,10 +5,10 @@ use crate::export::{
     styles_util::{get_alignment, get_border_xml, get_fill_xml},
 };
 
-use super::{escape::escape_xml, xml_constants::XML_DECLARATION};
+use super::{escape::escape_xml, number_text::NumberText, xml_constants::XML_DECLARATION};
 
 fn get_font_xml(font: &Font) -> String {
-    let size = format!("<sz val=\"{}\"/>", font.sz);
+    let size = format!("<sz val=\"{}\"/>", NumberText(font.sz));
     let color = match &font.color {
         Color::Rgb(s) => format!("<color rgb=\"FF{}\"/>", s.trim_start_matches('#')),
         Color::Theme(idx, tint) => {
