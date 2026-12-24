@@ -211,7 +211,6 @@ impl Workbook {
     }
 
     // Whether the cell has the value, text or formula that a write over `before` left, under any
-    // Whether the cell has the value, text or formula that a write over `before` left, under any
     // format unless the format is all it changed; a cell under a spill, that the same formula
     // spills there. Where the write left a spill that is gone since, the cell is still as written.
     pub fn still_holds(
