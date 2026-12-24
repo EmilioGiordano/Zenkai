@@ -18,7 +18,7 @@ fn at(text: &str) -> CellPos {
 }
 
 // Sheet1 holds Table1 over A2:B5, with Qty 10, 12 and 14, and Sheet2 uses the names.
-fn opened(path: &Path) -> Workbook {
+fn opened_with(path: &Path, names: &[(&str, &str)], formulas: [&str; 3]) -> Workbook {
     let mut source = Source::new();
     let sheet = source.add_worksheet();
     for (row, qty) in (2..).zip([10.0, 12.0, 14.0]) {
@@ -32,16 +32,30 @@ fn opened(path: &Path) -> Workbook {
     let table = Table::new().set_name("Table1").set_columns(&columns);
     sheet.add_table(1, 0, 4, 1, &table).unwrap();
     let uses = source.add_worksheet();
-    for (row, formula) in (0..).zip(["=SUM(quantities)", "=total", "=total*2"]) {
+    for (row, formula) in (0..).zip(formulas) {
         uses.write_formula(row, 0, Formula::new(formula).set_result("0"))
             .unwrap();
     }
-    source.define_name("quantities", "=Table1[Qty]").unwrap();
-    source
-        .define_name("total", "=SUM(Table1[Qty])+Sheet1!$B$5")
-        .unwrap();
+    for (name, formula) in names {
+        source.define_name(*name, &format!("={formula}")).unwrap();
+    }
     source.save(path).unwrap();
     open_xlsx(path).unwrap().workbook
+}
+
+fn opened(path: &Path) -> Workbook {
+    let names = [("quantities", AS_WRITTEN[0]), ("total", AS_WRITTEN[1])];
+    opened_with(path, &names, ["=SUM(quantities)", "=total", "=total*2"])
+}
+
+// The table by its name alone, which reads all its data.
+const WHOLE_AS_WRITTEN: [&str; 3] = ["ROWS(Table1)", "SUM(Table1)+Sheet1!$B$5", "Table1"];
+
+fn opened_whole(path: &Path) -> Workbook {
+    let [height, plus, whole] = WHOLE_AS_WRITTEN;
+    let names = [("height", height), ("plus", plus), ("whole", whole)];
+    let formulas = ["=height", "=plus", "=SUM(whole)*10+COLUMNS(whole)"];
+    opened_with(path, &names, formulas)
 }
 
 fn shown(book: &Workbook) -> [String; 3] {
@@ -72,7 +86,13 @@ fn holds_table(path: &Path) -> bool {
 }
 
 // Saves, checks what the file holds and that it opens with the values shown.
-fn saved(book: &Workbook, path: &Path, target: SaveTarget, table: bool, names: [&str; 2]) {
+fn saved<const N: usize>(
+    book: &Workbook,
+    path: &Path,
+    target: SaveTarget,
+    table: bool,
+    names: [&str; N],
+) {
     save_xlsx(book.save_snapshot(path, target).unwrap()).unwrap();
     assert_eq!(holds_table(path), table);
     assert_eq!(saved_names(path), names);
@@ -175,4 +195,89 @@ fn deleting_the_column_a_name_reads_gives_ref_until_undone() {
     assert_eq!(shown(&book), ["36", "50", "100"]);
     let path = dir.path().join("undone.xlsx");
     saved(&book, &path, SaveTarget::Copy, true, AS_WRITTEN);
+}
+
+#[test]
+fn a_file_that_keeps_the_table_keeps_the_names_of_all_of_it() {
+    for target in TARGETS {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = opened_whole(&dir.path().join("table.xlsx"));
+        assert_eq!(shown(&book), ["3", "50", "362"]);
+        book.set_input(DATA, at("B3"), "20").unwrap();
+        assert_eq!(shown(&book), ["3", "60", "462"]);
+        let path = dir.path().join("saved.xlsx");
+        saved(&book, &path, target, true, WHOLE_AS_WRITTEN);
+
+        // One row above the table and one inside of it. A file keeps the brackets Excel hides.
+        book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
+        assert_eq!(shown(&book), ["3", "60", "462"]);
+        book.insert_rows(DATA, RowIdx::new(4).unwrap(), 1).unwrap();
+        book.set_input(DATA, at("B5"), "1").unwrap();
+        assert_eq!(shown(&book), ["4", "61", "472"]);
+        let path = dir.path().join("grown.xlsx");
+        let [height, _, whole] = WHOLE_AS_WRITTEN;
+        let names = [height, "SUM(Table1[])+Sheet1!$B$7", whole];
+        saved(&book, &path, target, true, names);
+    }
+}
+
+#[test]
+fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
+    let drops: [fn(&mut Workbook); 2] = [
+        |book| book.set_input(DATA, at("B2"), "Renamed").unwrap(),
+        |book| {
+            book.add_sheet().unwrap();
+        },
+    ];
+    for (target, drop_table) in TARGETS
+        .into_iter()
+        .flat_map(|target| drops.map(|d| (target, d)))
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = opened_whole(&dir.path().join("table.xlsx"));
+        drop_table(&mut book);
+        let path = dir.path().join("saved.xlsx");
+        let names = [
+            "ROWS(Sheet1!$A$3:$B$5)",
+            "SUM(Sheet1!$A$3:$B$5)+Sheet1!$B$5",
+            "Sheet1!$A$3:$B$5",
+        ];
+        saved(&book, &path, target, false, names);
+        assert_eq!(shown(&book), ["3", "50", "362"]);
+
+        book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
+        let path = dir.path().join("moved.xlsx");
+        let names = [
+            "ROWS(Sheet1!$A$4:$B$6)",
+            "SUM(Sheet1!$A$4:$B$6)+Sheet1!$B$6",
+            "Sheet1!$A$4:$B$6",
+        ];
+        saved(&book, &path, target, false, names);
+        assert_eq!(shown(&book), ["3", "50", "362"]);
+    }
+}
+
+// The save drops a table that lost a column. Its name alone names no column, so the others stay.
+#[test]
+fn the_names_of_all_of_a_table_keep_the_columns_left_after_one_is_deleted() {
+    for target in TARGETS {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = opened_whole(&dir.path().join("table.xlsx"));
+        book.delete_columns(DATA, at("A1").col, 1).unwrap();
+        assert_eq!(shown(&book), ["3", "50", "361"]);
+        let path = dir.path().join("deleted.xlsx");
+        let names = [
+            "ROWS(Sheet1!$A$3:$A$5)",
+            "SUM(Sheet1!$A$3:$A$5)+Sheet1!$A$5",
+            "Sheet1!$A$3:$A$5",
+        ];
+        saved(&book, &path, target, false, names);
+
+        book.undo().unwrap();
+        assert_eq!(shown(&book), ["3", "50", "362"]);
+        if target == SaveTarget::Copy {
+            let path = dir.path().join("undone.xlsx");
+            saved(&book, &path, target, true, WHOLE_AS_WRITTEN);
+        }
+    }
 }
