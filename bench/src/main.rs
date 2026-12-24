@@ -15,6 +15,7 @@ mod reader;
 mod save_losses;
 mod scale;
 mod scale_cases;
+mod scale_fill;
 mod scale_filter;
 mod scale_hibernate;
 mod scale_memory;
@@ -54,6 +55,7 @@ fn main() -> Result<()> {
         ["coverage"] => print_coverage(),
         ["compat-generate", dir] => compat::generate(Path::new(dir)),
         ["compat", dir, report] => compat::report(Path::new(dir), Path::new(report)),
+        ["strings-file", file] => reader::write_strings_file(Path::new(file)),
         ["reader-probe", reader, file] => reader::probe(reader, Path::new(file)),
         ["reader-bench", file] => reader::bench(Path::new(file), 3),
         ["reader-bench", file, runs] => reader::bench(Path::new(file), runs.parse()?),
@@ -78,7 +80,7 @@ fn main() -> Result<()> {
             scale_cases::DRAWING_PICTURES,
         ),
         _ => bail!(
-            "usage: zenkai-bench generate <dir> | measure <engine> <fixture file> <dir> | coverage | run <dir> [runs] | check <dir> <baseline.csv> <current.csv> [runs] | scale | scale-check <baseline.csv> <current.csv> | scale-stage <stage> ... | scale-drawings <file.xlsx> | compat-generate <dir> | compat <dir> <report.md> | reader-bench <file.xlsx> [runs] | reader-probe <ironcalc|fast> <file.xlsx> | reader-compare <file or dir>..."
+            "usage: zenkai-bench generate <dir> | measure <engine> <fixture file> <dir> | coverage | run <dir> [runs] | check <dir> <baseline.csv> <current.csv> [runs] | scale | scale-check <baseline.csv> <current.csv> | scale-stage <stage> ... | scale-drawings <file.xlsx> | compat-generate <dir> | compat <dir> <report.md> | strings-file <file.xlsx> | reader-bench <file.xlsx> [runs] | reader-probe <ironcalc|fast> <file.xlsx> | reader-compare <file or dir>..."
         ),
     }
 }

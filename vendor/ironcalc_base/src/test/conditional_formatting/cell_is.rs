@@ -3,7 +3,7 @@ use crate::types::Color;
 
 use crate::{
     cf_types::{CfRuleInput, ValueOperator},
-    test::util::new_empty_model,
+    test::util::{edits_of, new_empty_model},
 };
 
 // Desktop CPU core counts across generations (powers of two):
@@ -469,7 +469,7 @@ fn a_cell_kept_only_for_its_style_is_a_blank_after_an_incremental_update() {
         .unwrap()
         .set_cell_style(2, 1, 0)
         .unwrap();
-    model.evaluate_incremental(&[], &[]);
+    model.evaluate_incremental(&edits_of(&[]));
     assert_eq!(
         model.last_recalculation(),
         crate::Recalculation::Incremental

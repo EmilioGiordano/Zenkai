@@ -147,7 +147,7 @@ fn malformed_generated_xml_fails() {
     for malformed in ["<a><b></a>", "<a>", "<a/><b/>", "text"] {
         let mut plan = plan();
         plan.parts
-            .push(("xl/extra.xml".to_string(), malformed.to_string()));
+            .push(("xl/extra.xml".to_string(), malformed.as_bytes().to_vec()));
         rejected_on_verify(written_then_verified(plan, |_| {}));
     }
 }
