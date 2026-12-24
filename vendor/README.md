@@ -1910,6 +1910,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
   `src/test/user_model/test_cut_over_cells.rs`.
+- A LAMBDA that calls itself past 4,096 calls deep gives `#NUM!`, as Excel does when a recursion is
+  too deep, instead of ending the process (`src/lambda_use.rs`). So does a formula that makes more
+  than 16 million LAMBDA calls, and nested calls whose arguments hold more than 2 GB. The counts are
+  of each formula, so what a cell gives does not depend on which is evaluated first. A model with a
+  LAMBDA is evaluated on a thread with a stack of 512 MB, started once per evaluation, and a call
+  that finds less than an eighth of it free gives `#NUM!` too. Stands on its own. Tests:
+  `src/test/test_lambda_limits.rs`.
+- The LAMBDAs a call or a formula defines are dropped when it ends, instead of when the next
+  evaluation starts, so a recursion does not keep a copy of each body (`Model::forget_lambdas` in
+  `src/lambda_use.rs`). Needs the patch above. Test: `nothing_is_left_after_the_error` in the same
+  file.
+- `@` over a value that is not a range or an array evaluates it once and not twice, which doubled the
+  work of a LAMBDA at each call it makes to itself (`src/model.rs`). Stands on its own; its test
+  needs the limits above. Test: `an_implicit_intersection_calls_a_lambda_once` in the same file.
+- LET unbinds its variables when a name is repeated, as it does in its other error (`fn_let` in
+  `src/functions/logical/let.rs`). Stands on its own. Test: `nothing_is_left_after_the_error` in the
+  same file.
 
 Zenkai-only, not for upstream:
 
