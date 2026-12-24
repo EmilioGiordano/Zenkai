@@ -2,9 +2,9 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::TestAppContext;
-use rust_xlsxwriter::{Note, Table, Workbook as Source};
-use zenkai_engine::{SaveTarget, Unsupported, open_xlsx, save_xlsx};
-use zenkai_types::{LineAxis, LineChange};
+use rust_xlsxwriter::{Note, Table, TableColumn, Workbook as Source};
+use zenkai_engine::{Engine, SaveTarget, Unsupported, open_xlsx, save_xlsx};
+use zenkai_types::{CellPos, LineAxis, LineChange};
 
 use super::harness::Harness;
 use crate::actions;
@@ -216,4 +216,45 @@ fn several_whole_lines_around_a_table_survive_a_save_and_reopen_after_undo(
     );
     assert_eq!(again.dropped, []);
     assert_table_at(&mut app, &again, "B5:D7");
+}
+
+// The run in the middle of the span goes first and leaves a plain range, which no longer
+// tells that the next run deletes a column the formula named.
+#[gpui_kit::test]
+fn deleting_the_middle_and_an_end_of_a_table_span_together_gives_ref(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    let headers = ["Quantity", "Tax", "Rate", "Price"];
+    for (col, _) in (0u16..).zip(headers) {
+        sheet.write_number(1, col, 1.0).unwrap();
+        sheet.write_number(2, col, 1.0).unwrap();
+    }
+    let titled: Vec<_> = headers
+        .iter()
+        .map(|header| TableColumn::new().set_header(*header))
+        .collect();
+    let table = Table::new().set_name("Sales").set_columns(&titled);
+    sheet.add_table(0, 0, 2, 3, &table).unwrap();
+    source.save(&path).unwrap();
+
+    let formula = "=SUM(Sales[[Quantity]:[Price]])";
+    let mut app = Harness::open(cx, open_xlsx(&path).unwrap().workbook);
+    app.select("F1");
+    app.commit_to_selection(formula);
+    let shown = |app: &mut Harness<'_>, a1: &str| {
+        let at = CellPos::parse_a1(a1).unwrap();
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, at).text)
+    };
+    assert_eq!(shown(&mut app, "F1"), "8");
+
+    app.select_areas(&[&columns("A"), &columns("C")]);
+    app.dispatch(actions::DeleteColumns);
+    assert_eq!(shown(&mut app, "D1"), "#REF!");
+    app.undo();
+    assert_eq!(app.input("F1"), formula);
+    assert_eq!(shown(&mut app, "F1"), "8");
+    app.dispatch(actions::Redo);
+    assert_eq!(shown(&mut app, "D1"), "#REF!");
 }
