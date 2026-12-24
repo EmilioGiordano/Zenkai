@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -25,6 +25,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
+use crate::fill_moments::{Moments, is_moment};
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
@@ -1153,11 +1154,17 @@ impl Workbook {
         rest: Range,
         lines: Vec<PreparedLine>,
         number_formats: &[(Range, String)],
+        cell_formats: &BTreeMap<String, Vec<(i32, i32)>>,
         format: FilledFormat,
     ) -> Result<(), EngineError> {
         self.in_fill_group(sheet, rest, |book| {
             let unformatted = book.fill_lines_in_group(sheet, lines, format)?;
             book.write_number_formats(sheet, number_formats)?;
+            cell_formats.iter().try_for_each(|(code, cells)| {
+                book.model
+                    .edit_keeping_cells(|model| model.set_cells_number_format(sheet.0, cells, code))
+                    .map_err(rejected)
+            })?;
             unformatted.iter().try_for_each(|(source, line)| {
                 let _span = tracing::info_span!("fill_styles").entered();
                 book.model
@@ -1254,14 +1261,8 @@ impl Workbook {
             .filter_map(|(index, series)| {
                 let index = index as u32;
                 let line = rest_line(index);
-                if let Some(Series::Dates { format, .. }) = series {
+                if let Some(Series::Moments { format, .. }) = series {
                     return Some((line, format.clone()));
-                }
-                if mode == FillMode::Copy
-                    && let Some(format) =
-                        self.copied_date_format(sheet, source_line(source, direction, index))
-                {
-                    return Some((line, format));
                 }
                 source_line(source, direction, index)
                     .all(|pos| self.cell(sheet, pos).style.num_fmt == "@")
@@ -1271,7 +1272,7 @@ impl Workbook {
         // As `fill`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, rest)?;
         let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
-        let number_formats: Vec<(Range, String)> = number_formats
+        let mut number_formats: Vec<(Range, String)> = number_formats
             .into_iter()
             .flat_map(|(line, format)| {
                 crate::auto_filter::lines_around(vec![(None, line)], &skipped)
@@ -1281,17 +1282,47 @@ impl Workbook {
             .collect();
         let styled = self.range_has_style(sheet, source);
         let line_length = i64::from(line_length);
-        let text_at: &TextAt = &|model, pos| {
+        let (first_row, first_col) = (
+            i64::from(source.start.row.get()),
+            i64::from(source.start.col.get()),
+        );
+        let line_and_step = |pos: CellPos| {
             let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
-            let (first_row, first_col) = (
-                i64::from(source.start.row.get()),
-                i64::from(source.start.col.get()),
-            );
-            let (line, step) = if columns {
+            if columns {
                 (col - first_col, row - first_row)
             } else {
                 (row - first_row, col - first_col)
-            };
+            }
+        };
+        let mut cell_formats: BTreeMap<String, Vec<(i32, i32)>> = BTreeMap::new();
+        for (index, _) in (0..).zip(&lines).filter(|(_, series)| series.is_none()) {
+            let formats: Vec<Option<String>> = source_line(source, direction, index)
+                .map(|pos| self.moment_format(sheet, pos))
+                .collect();
+            if formats.iter().all(Option::is_none) {
+                continue;
+            }
+            if let Some(Some(code)) = formats.first()
+                && formats.iter().all(|format| format.as_ref() == Some(code))
+            {
+                let runs =
+                    crate::auto_filter::lines_around(vec![(None, rest_line(index))], &skipped);
+                number_formats.extend(runs.into_iter().map(|(_, run)| (run, code.clone())));
+                continue;
+            }
+            for pos in rest_line(index).positions() {
+                let offset = line_and_step(pos).1.rem_euclid(line_length) as usize;
+                if let Some(code) = &formats[offset]
+                    && !skipped.contains(&pos.row.get())
+                {
+                    let cells = cell_formats.entry(code.clone()).or_default();
+                    cells.push((row_i32(pos.row), col_i32(pos.col)));
+                }
+            }
+        }
+        let text_at: &TextAt = &|model, pos| {
+            let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
+            let (line, step) = line_and_step(pos);
             let series = usize::try_from(line)
                 .ok()
                 .and_then(|line| lines.get(line))
@@ -1323,6 +1354,7 @@ impl Workbook {
             rest,
             prepared,
             &number_formats,
+            &cell_formats,
             FilledFormat::OfEachCell,
         );
         self.settled(filled).inspect(|()| {
@@ -1463,8 +1495,8 @@ impl Workbook {
     }
 
     // What Excel's AutoFill continues along one source line: numbers (two or more, or one
-    // when `mode` asks for a series), dates (one or more, a day apart when alone) and text
-    // ending in a number ("Item 1"). Anything else repeats, and `Copy` repeats everything.
+    // when `mode` asks for a series), dates or times (one or more) and text ending in a number
+    // ("Item 1"). Anything else repeats, and `Copy` repeats everything.
     fn series(
         &self,
         sheet: SheetId,
@@ -1489,21 +1521,11 @@ impl Workbook {
                 .filter(|value| value.is_finite() && value.abs() < 1e290)
         };
         // Dates first: a date loaded from a file may read back as its bare serial.
-        let last_serial = self.date_system().last_serial();
-        let dates = cells
-            .iter()
-            .map(|(_, view)| {
-                // Excel dates run from serial 0 to the serial of 9999-12-31.
-                view.number
-                    .filter(|serial| (0.0..=last_serial).contains(serial))
-                    .filter(|_| is_date_format(&view.style.num_fmt))
-            })
-            .collect::<Option<Vec<f64>>>();
-        if let Some(serials) = dates {
-            return Some(Series::Dates {
-                trend: Trend::fit_or_step(&serials),
+        let views: Vec<&CellView> = cells.iter().map(|(_, view)| view).collect();
+        if let Some(moments) = Moments::of(&views, self.date_system().last_serial()) {
+            return Some(Series::Moments {
+                moments,
                 format: cells[0].1.style.num_fmt.clone(),
-                last_serial,
             });
         }
         if let Some(values) = cells
@@ -1515,14 +1537,17 @@ impl Workbook {
             .collect::<Option<Vec<_>>>()
         {
             return (values.len() >= 2 || mode == FillMode::Series)
-                .then(|| Series::Numbers(Trend::fit_or_step(&values)));
+                .then(|| Series::Numbers(Trend::fit_or_step(&values, 1.0)));
         }
         let parts = cells
             .iter()
             .map(|(input, view)| {
+                // The input of a time ends in a number too.
+                if view.kind != ValueKind::Text {
+                    return None;
+                }
                 split_trailing_number(input).or_else(|| {
-                    let text_digits = view.kind == ValueKind::Text
-                        && view.style.num_fmt == "@"
+                    let text_digits = view.style.num_fmt == "@"
                         && !input.is_empty()
                         && input.len() <= 15
                         && input.bytes().all(|byte| byte.is_ascii_digit());
@@ -1540,20 +1565,15 @@ impl Workbook {
         Some(Series::Text {
             prefix,
             width,
-            trend: Trend::fit_or_step(&numbers),
+            trend: Trend::fit_or_step(&numbers, 1.0),
         })
     }
 
-    // A copied date keeps its date format, which the copied serial alone would lose.
-    fn copied_date_format(
-        &self,
-        sheet: SheetId,
-        line: impl Iterator<Item = CellPos>,
-    ) -> Option<String> {
-        match self.series(sheet, line, FillMode::Auto) {
-            Some(Series::Dates { format, .. }) => Some(format),
-            _ => None,
-        }
+    // A copied date or time keeps its format, which the copied serial alone would lose.
+    fn moment_format(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+        let view = self.cell(sheet, pos);
+        let is_formula = || self.input(sheet, pos).starts_with('=');
+        (view.number.is_some() && is_moment(&view) && !is_formula()).then_some(view.style.num_fmt)
     }
 
     pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -3067,7 +3087,14 @@ impl Engine for Workbook {
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &[], FilledFormat::OfSource);
+        let filled = self.fill_lines(
+            sheet,
+            rest,
+            prepared,
+            &[],
+            &BTreeMap::new(),
+            FilledFormat::OfSource,
+        );
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -4335,7 +4362,7 @@ impl SortKey {
 
 // A least-squares line, as Excel's AutoFill trend: the value at step k is first + slope * k.
 #[derive(Clone, Copy, Debug)]
-struct Trend {
+pub(crate) struct Trend {
     first: f64,
     slope: f64,
 }
@@ -4358,18 +4385,18 @@ impl Trend {
         }
     }
 
-    // A single value counts up by one, as Excel does for a date or "Item 1".
-    fn fit_or_step(values: &[f64]) -> Trend {
+    // A single value counts up by `lone_step`.
+    pub(crate) fn fit_or_step(values: &[f64], lone_step: f64) -> Trend {
         match values {
             [only] => Trend {
                 first: *only,
-                slope: 1.0,
+                slope: lone_step,
             },
             _ => Trend::fit(values),
         }
     }
 
-    fn at(self, step: f64) -> f64 {
+    pub(crate) fn at(self, step: f64) -> f64 {
         self.first + self.slope * step
     }
 }
@@ -4449,10 +4476,9 @@ fn source_line(
 #[derive(Clone, Debug)]
 enum Series {
     Numbers(Trend),
-    Dates {
-        trend: Trend,
+    Moments {
+        moments: Moments,
         format: String,
-        last_serial: f64,
     },
     Text {
         prefix: String,
@@ -4469,11 +4495,9 @@ impl Series {
                 let rounded = (trend.at(step) * 1e12).round() / 1e12;
                 format!("{rounded}")
             }
-            // Written as the serial and given the source's date format afterwards: no typed
-            // text reads back as serial 0, which Excel shows as 1/0/1900.
-            Series::Dates {
-                trend, last_serial, ..
-            } => format!("{}", trend.at(step).round().clamp(0.0, *last_serial)),
+            // Written as the serial and given the source's format afterwards: no typed text
+            // reads back as serial 0, which Excel shows as 1/0/1900.
+            Series::Moments { moments, .. } => moments.at(step).to_string(),
             Series::Text {
                 prefix,
                 width,

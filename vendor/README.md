@@ -2083,6 +2083,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/functions/database.rs`). Needs the patch above and the criteria index patch. Tests:
   `src/test/test_time_criteria.rs`, `src/test/test_criteria_index.rs`, `src/functions/util.rs` and
   `crates/engine/tests/criteria_texts.rs`.
+- A time or two rows after a sign, such as `-10:30` or `-10:300`, are entered as text. They were a
+  formula over those rows, which may read its own cell. This is a choice, not Excel's measured
+  behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
+  `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
+  times. Tests: `src/test/test_signed_times.rs`.
 
 Zenkai-only, not for upstream:
 

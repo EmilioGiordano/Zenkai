@@ -156,10 +156,11 @@ impl Workspace {
             sheet: document.sheet,
             pos: active,
         };
-        let Some(change) = document.review.forget(cell) else {
+        let changes = document.review.forget(cell);
+        if changes.is_empty() {
             return;
-        };
-        self.finish_resolution(resolution, vec![change], window, cx);
+        }
+        self.finish_resolution(resolution, changes, window, cx);
     }
 
     fn resolve_all_review(

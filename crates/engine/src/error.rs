@@ -52,6 +52,8 @@ pub enum EngineError {
     MergedCells(Range),
     #[error("the array in {0} can only move whole")]
     ArrayInRange(Range),
+    #[error("an array formula can only be written back over all its cells")]
+    PartOfArray,
     #[error("the range has too many cells to remove duplicates from at once")]
     DuplicateKeysTooLarge,
     #[error("the painted format would extend past the edge of the sheet")]

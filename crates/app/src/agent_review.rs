@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use zenkai_agent::tools::MAX_GENERATE_BYTES;
-use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_engine::{CellEntry, Engine, EngineError, Workbook};
 use zenkai_types::{CellPos, CellRef, Range, SheetId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,6 +9,10 @@ pub struct CellChange {
     pub cell: CellRef,
     pub old: String,
     pub new: String,
+    // What rejecting the change writes back.
+    pub before: CellEntry,
+    // What the write left, to tell it from what the user changed since.
+    pub after: CellEntry,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +31,13 @@ impl Batch {
     fn bytes(&self) -> usize {
         self.cells
             .iter()
-            .map(|change| change.old.len() + change.new.len())
+            .map(|change| {
+                // The entries repeat the old and new inputs, which count once.
+                change.old.len()
+                    + change.new.len()
+                    + change.before.format_bytes()
+                    + change.after.format_bytes()
+            })
             .sum()
     }
 }
@@ -91,12 +101,8 @@ impl Review {
         agent: String,
         sheet_name: String,
         description: String,
-        changes: Vec<CellChange>,
+        mut cells: Vec<CellChange>,
     ) {
-        let mut cells: Vec<CellChange> = changes
-            .into_iter()
-            .filter(|change| change.old != change.new)
-            .collect();
         if cells.is_empty() {
             return;
         }
@@ -137,13 +143,24 @@ impl Review {
             .collect()
     }
 
-    pub fn forget(&mut self, cell: CellRef) -> Option<CellChange> {
-        let mut removed = None;
+    // Takes the change of `cell` out, with those of the other cells of the array formula that
+    // was there: they can only come back together.
+    pub fn forget(&mut self, cell: CellRef) -> Vec<CellChange> {
+        let mut removed = Vec::new();
         for batch in &mut self.batches {
-            if let Some(index) = batch.cells.iter().position(|change| change.cell == cell) {
-                removed = Some(batch.cells.remove(index));
-                break;
+            let Some(index) = batch.cells.iter().position(|change| change.cell == cell) else {
+                continue;
+            };
+            match shared_array(&batch.cells[index]) {
+                None => removed.push(batch.cells.remove(index)),
+                array => {
+                    removed = batch
+                        .cells
+                        .extract_if(.., |change| shared_array(change) == array)
+                        .collect();
+                }
             }
+            break;
         }
         self.tidy();
         removed
@@ -193,11 +210,9 @@ impl Review {
 
     // Anything that no longer holds what the agent wrote (a hand edit, an undo, a reject)
     // is out of the review.
-    pub fn retain_unchanged(&mut self, input_of: impl Fn(CellRef) -> String) {
+    pub fn retain_unchanged(&mut self, workbook: &Workbook) {
         for batch in &mut self.batches {
-            batch
-                .cells
-                .retain(|change| input_of(change.cell) == change.new);
+            batch.cells.retain(|change| still_written(workbook, change));
         }
         self.tidy();
     }
@@ -209,26 +224,42 @@ impl Review {
     }
 }
 
-pub fn inputs_in(workbook: &Workbook, sheet: SheetId, block: Range) -> Vec<(CellPos, String)> {
+pub struct CellBefore {
+    pos: CellPos,
+    input: String,
+    entry: CellEntry,
+}
+
+pub fn cells_in(workbook: &Workbook, sheet: SheetId, block: Range) -> Vec<CellBefore> {
+    let entries = workbook.cell_entries(sheet, block.positions());
     block
         .positions()
-        .map(|pos| (pos, workbook.input(sheet, pos)))
+        .zip(entries)
+        .map(|(pos, entry)| CellBefore {
+            pos,
+            input: workbook.input(sheet, pos),
+            entry,
+        })
         .collect()
 }
 
 pub fn changes_since(
     workbook: &Workbook,
     sheet: SheetId,
-    before: Vec<(CellPos, String)>,
+    before: Vec<CellBefore>,
 ) -> Vec<CellChange> {
+    let entries = workbook.cell_entries(sheet, before.iter().map(|cell| cell.pos));
     before
         .into_iter()
-        .filter_map(|(pos, old)| {
-            let new = workbook.input(sheet, pos);
-            (old != new).then_some(CellChange {
+        .zip(entries)
+        .filter_map(|(CellBefore { pos, input, entry }, after)| {
+            // A time and its text have the same input.
+            (!after.is_unchanged_from(&entry)).then(|| CellChange {
                 cell: CellRef { sheet, pos },
-                old,
-                new,
+                old: input,
+                new: workbook.input(sheet, pos),
+                before: entry,
+                after,
             })
         })
         .collect()
@@ -237,7 +268,7 @@ pub fn changes_since(
 pub struct RestoreBlock {
     pub sheet: SheetId,
     pub origin: CellPos,
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Vec<CellEntry>>,
 }
 
 impl RestoreBlock {
@@ -246,26 +277,63 @@ impl RestoreBlock {
     }
 }
 
+fn still_written(workbook: &Workbook, change: &CellChange) -> bool {
+    let CellRef { sheet, pos } = change.cell;
+    workbook.still_holds(sheet, pos, &change.after, &change.before)
+}
+
+fn shared_array(change: &CellChange) -> Option<(SheetId, CellPos)> {
+    let start = change.before.shared_array(change.cell.pos)?;
+    Some((change.cell.sheet, start))
+}
+
 // A cell that no longer holds what the agent wrote (changed since by anything the review
-// did not see) is left alone.
+// did not see) is left alone, and one the user formatted since keeps that format. The first
+// error is given once every block that can be written back is.
 pub fn reject_unchanged(
     workbook: &mut Workbook,
     changes: &[CellChange],
 ) -> Result<(), EngineError> {
     let still_written: Vec<CellChange> = changes
         .iter()
-        .filter(|change| workbook.input(change.cell.sheet, change.cell.pos) == change.new)
+        .filter(|change| still_written(workbook, change))
         .cloned()
+        .map(|mut change| {
+            let now = workbook.cell_entry(change.cell.sheet, change.cell.pos);
+            if !now.has_format_of(&change.after) {
+                change.before = change.before.with_format_of(&now);
+            }
+            change
+        })
         .collect();
-    restore_blocks(&still_written)
-        .iter()
-        .try_for_each(|block| workbook.set_inputs(block.sheet, block.origin, &block.rows))
+    let mut outcome = Ok(());
+    for block in restore_blocks(&still_written) {
+        let restored = workbook.restore_entries(block.sheet, block.origin, &block.rows);
+        outcome = outcome.and(restored);
+    }
+    outcome
 }
 
-// The old inputs back as few rectangles as possible, so each is one engine paste and one
-// undo step.
+// The old contents back as few rectangles as possible, so each is one engine paste and one
+// undo step. An array formula is a block of its own, written once the cells around it are back.
 pub fn restore_blocks(changes: &[CellChange]) -> Vec<RestoreBlock> {
-    let mut sorted: Vec<&CellChange> = changes.iter().collect();
+    let mut alone: Vec<&CellChange> = Vec::new();
+    let mut arrays: BTreeMap<_, Vec<&CellChange>> = BTreeMap::new();
+    for change in changes {
+        match shared_array(change) {
+            Some((sheet, start)) => arrays
+                .entry((sheet, start.row, start.col))
+                .or_default()
+                .push(change),
+            None => alone.push(change),
+        }
+    }
+    let mut blocks = rectangles(alone);
+    blocks.extend(arrays.into_values().flat_map(rectangles));
+    blocks
+}
+
+fn rectangles(mut sorted: Vec<&CellChange>) -> Vec<RestoreBlock> {
     sorted.sort_by_key(|change| row_major(change));
     let mut runs: Vec<RestoreBlock> = Vec::new();
     for change in sorted {
@@ -277,11 +345,11 @@ pub fn restore_blocks(changes: &[CellChange]) -> Vec<RestoreBlock> {
                     == u32::from(pos.col.get())
         });
         match extends {
-            Some(run) => run.rows[0].push(change.old.clone()),
+            Some(run) => run.rows[0].push(change.before.clone()),
             None => runs.push(RestoreBlock {
                 sheet: change.cell.sheet,
                 origin: pos,
-                rows: vec![vec![change.old.clone()]],
+                rows: vec![vec![change.before.clone()]],
             }),
         }
     }
@@ -304,7 +372,8 @@ pub fn restore_blocks(changes: &[CellChange]) -> Vec<RestoreBlock> {
 #[cfg(test)]
 mod tests {
     use zenkai_agent::tools::{WriteCells, WriteRequest, plan_write};
-    use zenkai_types::{ColIdx, RowIdx, WorkbookId};
+    use zenkai_engine::YearlessDates;
+    use zenkai_types::{ColIdx, Language, RowIdx, WorkbookId};
 
     use super::*;
 
@@ -322,6 +391,8 @@ mod tests {
             cell: cell(a1),
             old: old.into(),
             new: new.into(),
+            before: old.into(),
+            after: new.into(),
         }
     }
 
@@ -345,14 +416,9 @@ mod tests {
     }
 
     #[test]
-    fn a_write_is_recorded_in_row_major_order_without_unchanged_cells() {
+    fn a_write_is_recorded_in_row_major_order() {
         let mut review = three();
-        review.record(
-            "Codex".into(),
-            "Sales".into(),
-            "Write".into(),
-            vec![change("D9", "same", "same")],
-        );
+        review.record("Codex".into(), "Sales".into(), "Write".into(), Vec::new());
         let batch = review.current().unwrap();
         assert_eq!(batch.agent, "Claude Code");
         let order: Vec<_> = batch.cells().iter().map(|c| c.cell).collect();
@@ -363,7 +429,7 @@ mod tests {
     #[test]
     fn keeping_a_cell_clears_its_mark_and_the_last_one_ends_the_review() {
         let mut review = three();
-        assert!(review.forget(cell("B1")).is_some());
+        assert_eq!(review.forget(cell("B1")).len(), 1);
         assert!(review.find(cell("B1")).is_none());
         assert!(!review.marks(SHEET).contains(&cell("B1").pos));
         review.forget(cell("A1"));
@@ -374,8 +440,8 @@ mod tests {
     #[test]
     fn rejecting_a_cell_hands_back_its_old_input() {
         let mut review = three();
-        let removed = review.forget(cell("A1")).unwrap();
-        assert_eq!((removed.old.as_str(), removed.new.as_str()), ("b", "2"));
+        let removed = review.forget(cell("A1"));
+        assert_eq!(removed, [change("A1", "b", "2")]);
         assert_eq!(review.current().unwrap().cells().len(), 2);
     }
 
@@ -400,14 +466,11 @@ mod tests {
     #[test]
     fn a_hand_edit_or_an_undo_takes_the_cell_out() {
         let mut review = three();
-        let inputs = [("A1", "2"), ("B1", "typed by hand"), ("B3", "a")];
-        review.retain_unchanged(|c| {
-            inputs
-                .iter()
-                .find(|(a1, _)| cell(a1) == c)
-                .map(|(_, input)| (*input).to_string())
-                .unwrap()
-        });
+        let mut workbook = Workbook::new_empty().unwrap();
+        for (a1, input) in [("A1", "2"), ("B1", "typed by hand"), ("B3", "a")] {
+            workbook.set_input(SHEET, cell(a1).pos, input).unwrap();
+        }
+        review.retain_unchanged(&workbook);
         let left: Vec<_> = review
             .current()
             .unwrap()
@@ -457,7 +520,8 @@ mod tests {
         let blocks = restore_blocks(&changes);
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].origin, cell("A1").pos);
-        assert_eq!(blocks[0].rows, vec![vec!["1", "2"], vec!["3", "4"]]);
+        let rows = [["1", "2"], ["3", "4"]].map(|row| row.map(CellEntry::from).to_vec());
+        assert_eq!(blocks[0].rows, rows);
         assert_eq!(blocks[1].origin, cell("D2").pos);
     }
 
@@ -479,7 +543,7 @@ mod tests {
         });
         let plan = plan_write(&request, &workbook.sheets()).unwrap();
         let block = plan.input_block().unwrap();
-        let before = inputs_in(&workbook, sheet.id, block);
+        let before = cells_in(&workbook, sheet.id, block);
         plan.apply(&mut workbook).unwrap();
         let changes = changes_since(&workbook, sheet.id, before);
         assert_eq!(changes.len(), 12);
@@ -509,19 +573,261 @@ mod tests {
             rows,
         });
         let plan = plan_write(&request, &workbook.sheets()).unwrap();
-        let before = inputs_in(&workbook, sheet.id, plan.input_block().unwrap());
+        let before = cells_in(&workbook, sheet.id, plan.input_block().unwrap());
         plan.apply(&mut workbook).unwrap();
         let changes = changes_since(&workbook, sheet.id, before);
         let blocks = restore_blocks(&changes);
         assert_eq!(blocks.len(), 1);
         for block in &blocks {
             workbook
-                .set_inputs(block.sheet, block.origin, &block.rows)
+                .restore_entries(block.sheet, block.origin, &block.rows)
                 .unwrap();
         }
         assert_eq!(workbook.input(sheet.id, cell("B3").pos), "b");
         workbook.undo().unwrap();
         assert_eq!(workbook.input(sheet.id, cell("B3").pos), "y");
+    }
+
+    #[test]
+    fn rejecting_a_write_gives_back_times_dates_percents_and_currencies() {
+        let cells = ["A1", "B1", "C1", "D1", "E1"];
+        let typed = ["10:30", "5/3/2026 10:30", "12%", "$7", "10:30"];
+        for over in ["10:30", "-10:30", "5/3/2026", "12%", "x", ""] {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let sheet = workbook.sheets().remove(0);
+            let dates = YearlessDates {
+                language: Language::Spanish,
+                this_year: 2026,
+            };
+            for (a1, text) in cells.iter().zip(typed) {
+                workbook
+                    .enter_typed(sheet.id, cell(a1).pos, text, dates)
+                    .unwrap();
+            }
+            let read = |book: &Workbook| cells.map(|a1| book.cell(sheet.id, cell(a1).pos));
+            let before = read(&workbook);
+            assert_eq!(before[0].number, Some(0.4375));
+            let request = WriteRequest::WriteCells(WriteCells {
+                workbook: WorkbookId(0),
+                sheet: sheet.name.clone(),
+                start: "A1".into(),
+                rows: vec![vec![over.to_string(); cells.len()]],
+            });
+            let plan = plan_write(&request, &workbook.sheets()).unwrap();
+            let kept = cells_in(&workbook, sheet.id, plan.input_block().unwrap());
+            plan.apply(&mut workbook).unwrap();
+            let changes = changes_since(&workbook, sheet.id, kept);
+            assert!(changes.iter().any(|change| change.cell == cell("A1")));
+            reject_unchanged(&mut workbook, &changes).unwrap();
+            assert_eq!(read(&workbook), before, "{over}");
+            for _reject in restore_blocks(&changes) {
+                workbook.undo().unwrap();
+            }
+            assert_ne!(read(&workbook), before, "{over} written again");
+            workbook.undo().unwrap();
+            assert_eq!(read(&workbook), before, "{over} undone");
+        }
+    }
+
+    fn write_over(workbook: &mut Workbook, start: &str, rows: &[&[&str]]) -> Vec<CellChange> {
+        let rows: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| row.iter().map(|text| (*text).to_string()).collect())
+            .collect();
+        let request = WriteRequest::WriteCells(WriteCells {
+            workbook: WorkbookId(0),
+            sheet: workbook.sheets()[0].name.clone(),
+            start: start.into(),
+            rows,
+        });
+        let plan = plan_write(&request, &workbook.sheets()).unwrap();
+        let kept = cells_in(workbook, SHEET, plan.input_block().unwrap());
+        plan.apply(workbook).unwrap();
+        changes_since(workbook, SHEET, kept)
+    }
+
+    fn shown(workbook: &Workbook, cells: [&str; 3]) -> [String; 3] {
+        cells.map(|a1| workbook.cell(SHEET, cell(a1).pos).text)
+    }
+
+    #[test]
+    fn rejecting_a_write_over_a_spill_leaves_the_formula_spilling() {
+        let writes: [(&str, &[&[&str]]); 3] = [
+            ("A2", &[&["x"]]),
+            ("A1", &[&["x"], &["y"], &["z"]]),
+            ("A1", &[&["x"], &["2"], &["3"]]),
+        ];
+        for (start, rows) in writes {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let spill = cell("A1").pos;
+            workbook.set_input(SHEET, spill, "=SEQUENCE(3)").unwrap();
+            let changes = write_over(&mut workbook, start, rows);
+            assert_eq!(changes.len(), rows.len());
+            reject_unchanged(&mut workbook, &changes).unwrap();
+            assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+            workbook
+                .set_input(SHEET, spill, "=SEQUENCE(3,1,5)")
+                .unwrap();
+            assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["5", "6", "7"]);
+        }
+    }
+
+    // The agent's own formula spilled over the cells: rejecting it first must not forget them.
+    #[test]
+    fn a_cell_under_a_spill_the_agent_wrote_comes_back_after_its_formula() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows = ["7", "8", "9"].map(|text| vec![text.to_string()]);
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3)"], &[""], &[""]]);
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+        for change in changes {
+            reject_unchanged(&mut workbook, &[change]).unwrap();
+        }
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["7", "8", "9"]);
+    }
+
+    #[test]
+    fn rejecting_leaves_the_cells_where_the_formula_of_the_user_spills_now() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows = ["7", "8", "9"].map(|text| vec![text.to_string()]);
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3)"], &[""], &[""]]);
+        let typed = "=SEQUENCE(3,1,100)";
+        workbook.set_input(SHEET, cell("A1").pos, typed).unwrap();
+        reject_unchanged(&mut workbook, &changes).unwrap();
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["100", "101", "102"]);
+    }
+
+    #[test]
+    fn a_cell_where_another_formula_of_the_agent_spills_is_no_change() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook
+            .set_input(SHEET, cell("A1").pos, "=SEQUENCE(3)")
+            .unwrap();
+        let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3,1,5)"], &[""], &[""]]);
+        let changed: Vec<CellRef> = changes.iter().map(|change| change.cell).collect();
+        assert_eq!(changed, [cell("A1")]);
+        reject_unchanged(&mut workbook, &changes).unwrap();
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+    }
+
+    // An agent wrote over A1:B3, where A2:A3 held `=D2:D3*2` entered with Ctrl+Shift+Enter.
+    fn array_written_over() -> (Workbook, Review) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("array.xlsx");
+        let mut file = rust_xlsxwriter::Workbook::new();
+        let sheet = file.add_worksheet();
+        sheet.write_string(0, 0, "title").unwrap();
+        sheet.write_array_formula(1, 0, 2, 0, "{=D2:D3*2}").unwrap();
+        file.save(&path).unwrap();
+        let mut workbook = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+        let rows = ["1", "2"].map(|text| vec![text.to_string()]);
+        workbook.set_inputs(SHEET, cell("D2").pos, &rows).unwrap();
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["title", "2", "4"]);
+        let changes = write_over(&mut workbook, "A1", &[&["x", "x"][..]; 3]);
+        assert_eq!(changes.len(), 6);
+        (workbook, review_of(changes))
+    }
+
+    fn assert_array_is_back(workbook: &mut Workbook) {
+        assert_eq!(shown(workbook, ["A2", "A3", "D2"]), ["2", "4", "1"]);
+        assert!(workbook.set_input(SHEET, cell("A3").pos, "9").is_err());
+    }
+
+    #[test]
+    fn rejecting_all_gives_back_an_array_formula_among_other_cells() {
+        let (mut workbook, mut review) = array_written_over();
+        reject_unchanged(&mut workbook, &review.take_all()).unwrap();
+        assert_array_is_back(&mut workbook);
+        assert_eq!(shown(&workbook, ["A1", "B1", "B3"]), ["title", "", ""]);
+    }
+
+    #[test]
+    fn rejecting_a_cell_of_an_array_formula_gives_back_all_of_it() {
+        for a1 in ["A2", "A3"] {
+            let (mut workbook, mut review) = array_written_over();
+            let changes = review.forget(cell(a1));
+            assert_eq!(changes.len(), 2);
+            reject_unchanged(&mut workbook, &changes).unwrap();
+            assert_array_is_back(&mut workbook);
+            assert_eq!(shown(&workbook, ["A1", "B1", "B2"]), ["x", "x", "x"]);
+            assert_eq!(review.marks(SHEET).len(), 4);
+        }
+    }
+
+    #[test]
+    fn an_array_formula_with_a_cell_the_user_changed_is_refused_and_the_rest_comes_back() {
+        let (mut workbook, mut review) = array_written_over();
+        workbook
+            .set_input(SHEET, cell("A3").pos, "by hand")
+            .unwrap();
+        assert!(reject_unchanged(&mut workbook, &review.take_all()).is_err());
+        assert_eq!(
+            shown(&workbook, ["A1", "A2", "A3"]),
+            ["title", "x", "by hand"]
+        );
+        assert_eq!(shown(&workbook, ["B1", "B2", "B3"]), ["", "", ""]);
+    }
+
+    #[test]
+    fn undoing_a_write_that_spilled_takes_its_cells_out() {
+        for held in ["", "7"] {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let rows = vec![vec![held.to_string()]; 3];
+            workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+            let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3)"], &[""], &[""]]);
+            let mut review = review_of(changes);
+            review.retain_unchanged(&workbook);
+            assert_eq!(review.marks(SHEET).len(), 3);
+            workbook.undo().unwrap();
+            review.retain_unchanged(&workbook);
+            assert!(review.is_empty(), "{held}");
+        }
+    }
+
+    #[test]
+    fn rejecting_a_write_keeps_the_format_the_user_gave_after_it() {
+        for (held, over) in [("3", "5"), ("10:30", "11:30"), ("5/3/2026", "x")] {
+            for (code, kept) in [("$#,##0.00", true), ("0%", true), ("", false)] {
+                let mut workbook = Workbook::new_empty().unwrap();
+                let pos = cell("A1").pos;
+                let dates = YearlessDates {
+                    language: Language::Spanish,
+                    this_year: 2026,
+                };
+                workbook.enter_typed(SHEET, pos, held, dates).unwrap();
+                let before = workbook.cell(SHEET, pos);
+                let mut review = review_of(write_over(&mut workbook, "A1", &[&[over]]));
+                if kept {
+                    workbook
+                        .set_number_format(SHEET, Range::single(pos), code)
+                        .unwrap();
+                }
+                review.retain_unchanged(&workbook);
+                let changes = review.take_all();
+                assert_eq!(changes.len(), 1, "{held} {code}");
+                reject_unchanged(&mut workbook, &changes).unwrap();
+                let restored = workbook.cell(SHEET, pos);
+                assert_eq!(restored.number, before.number, "{held} {code}");
+                let expected = if kept {
+                    code
+                } else {
+                    before.style.num_fmt.as_str()
+                };
+                assert_eq!(restored.style.num_fmt, expected, "{held}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cell_written_with_what_it_held_is_no_change() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows = vec![vec!["a".to_string(), "5".to_string()]];
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        let block = Range::new(cell("A1").pos, cell("B1").pos);
+        let before = cells_in(&workbook, SHEET, block);
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        assert!(changes_since(&workbook, SHEET, before).is_empty());
     }
 
     #[test]
@@ -568,6 +874,8 @@ mod tests {
                     },
                     old: String::new(),
                     new: new.to_string(),
+                    before: CellEntry::default(),
+                    after: new.into(),
                 })
                 .collect()
         };
