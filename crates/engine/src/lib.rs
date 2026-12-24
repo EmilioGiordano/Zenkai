@@ -15,6 +15,7 @@ mod duplicates;
 mod edit_profile;
 mod error;
 mod extended_rules;
+mod external_links;
 mod file;
 mod fill;
 mod filter_criteria;

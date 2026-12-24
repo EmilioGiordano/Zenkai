@@ -7,12 +7,13 @@ use std::sync::Arc;
 use ironcalc::base::Model;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
-use ironcalc::base::types::Worksheet;
+use ironcalc::base::types::{Workbook, Worksheet};
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::{NamesPlace, Written};
+use zenkai_xlsx_reader::{ExternalLink, NamesPlace, PackageLists, Written};
 
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
+use crate::external_links::NamedLinks;
 use crate::file::{Unsupported, create_temp, remove_temp};
 use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
@@ -64,7 +65,7 @@ impl SheetJob {
 // Everything a full save writes, copied out of the model so the file is written without
 // holding the workbook.
 pub(crate) struct FullPlan {
-    parts: Vec<(String, String)>,
+    parts: Vec<(String, Vec<u8>)>,
     sheets: Vec<SheetJob>,
 }
 
@@ -127,6 +128,13 @@ impl Fate {
             dropped: left_out.union(&lost).copied().collect(),
             kept: kept.into_iter().collect(),
         }
+    }
+
+    fn keep(&mut self, kind: Unsupported) {
+        self.dropped.retain(|dropped| *dropped != kind);
+        self.kept.push(kind);
+        self.kept.sort();
+        self.kept.dedup();
     }
 }
 
@@ -228,7 +236,20 @@ fn full_sheets(data: ModelData<'_>, carried: &Carried) -> Result<Vec<SheetJob>, 
         .collect()
 }
 
-fn package_parts(model: &Model<'_>) -> Result<Vec<(String, String)>, EngineError> {
+// The links to other workbooks of a file whose every part is written.
+fn full_links(sheets: &[SheetJob], book: &Workbook, carried: &Carried) -> Vec<ExternalLink> {
+    let mut named = NamedLinks::default();
+    named.add_names(book);
+    for job in sheets {
+        named.add_formulas(&job.formulas);
+    }
+    carried.links().with_missing(&named)
+}
+
+fn package_parts(
+    model: &Model<'_>,
+    links: Vec<ExternalLink>,
+) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
     let sheets: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
     let left_out = model
         .workbook
@@ -242,14 +263,53 @@ fn package_parts(model: &Model<'_>) -> Result<Vec<(String, String)>, EngineError
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))
+    let parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
+    match links.is_empty() {
+        true => Ok(parts
+            .into_iter()
+            .map(|(name, text)| (name, text.into_bytes()))
+            .collect()),
+        false => with_links(parts, links),
+    }
+}
+
+fn with_links(
+    parts: Vec<(String, String)>,
+    links: Vec<ExternalLink>,
+) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
+    let text_of = |part: &str| {
+        parts
+            .iter()
+            .find(|(name, _)| name == part)
+            .map(|(_, text)| text.clone())
+            .ok_or_else(|| rejected(format!("{part} is missing")))
+    };
+    let [workbook, relationships, content_types] = PackageLists::PARTS;
+    let mut lists = PackageLists {
+        workbook: text_of(workbook)?,
+        relationships: text_of(relationships)?,
+        content_types: text_of(content_types)?,
+    };
+    let added = lists.add_links(links, &[]).map_err(rejected)?;
+    let mut listed: HashMap<&str, String> = PackageLists::PARTS
+        .into_iter()
+        .zip([lists.workbook, lists.relationships, lists.content_types])
+        .collect();
+    Ok(parts
+        .into_iter()
+        .map(|(name, text)| {
+            let text = listed.remove(name.as_str()).unwrap_or(text);
+            (name, text.into_bytes())
+        })
+        .chain(added)
+        .collect())
 }
 
 pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
     let data = ModelData::of(model);
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
     Ok(FullPlan {
-        parts: package_parts(model)?,
+        parts: package_parts(model, full_links(&sheets, data.book, carried))?,
         sheets,
     })
 }
@@ -259,14 +319,19 @@ fn full_contents(
     carried: &Carried,
     book: u64,
     sheets: Vec<SheetPrint>,
+    links: usize,
 ) -> Result<Contents, EngineError> {
+    let held = Held::written_whole(written_whole(data, carried));
     Ok(Contents {
         worksheets: (0..sheets.len()).map(full_part).collect(),
         remains: vec![Remains::Nothing; sheets.len()],
         sheet_ids: sheet_ids(data.book),
         table_digests: HashMap::new(),
         kept_table_rels: vec![None; sheets.len()],
-        held: Held::written_whole(written_whole(data, carried)),
+        held: match carried.links().kept() {
+            true => held.with_external_links(),
+            false => held,
+        },
         strings: Strings::Aligned(data.book.shared_strings.len()),
         styles: StylesBase::written(&data.book.styles)?,
         book,
@@ -280,11 +345,12 @@ fn full_contents(
         losses_through: carried.losses(),
         deletion: carried.deletion(),
         refused_by_excel: vec![false; data.book.worksheets.len()],
+        links,
     })
 }
 
 enum Chosen {
-    Full(Vec<SheetJob>),
+    Full(Vec<SheetJob>, Vec<ExternalLink>),
     Patch(PatchPlan),
 }
 
@@ -325,12 +391,18 @@ fn choose(
             .union(&unwritable_restored(data, carried))
             .copied()
             .collect();
-        Fate::full(left_out, lost, &written)
+        let mut fate = Fate::full(left_out, lost, &written);
+        if carried.links().kept() {
+            fate.keep(Unsupported::ExternalLinks);
+        }
+        fate
     };
     let base = source.clone().filter(|base| base.same_kind(path));
     if base.is_none() && target == SaveTarget::Copy {
+        let sheets = full_sheets(data, carried)?;
+        let links = full_links(&sheets, data.book, carried);
         return Ok(Choice {
-            chosen: Chosen::Full(full_sheets(data, carried)?),
+            chosen: Chosen::Full(sheets, links),
             adoption: None,
             fate: whole_fate(),
         });
@@ -358,11 +430,12 @@ fn choose(
             };
             (Chosen::Patch(plan), contents, fate)
         }
-        None => (
-            Chosen::Full(full_sheets(data, carried)?),
-            full_contents(data, carried, book, prints)?,
-            whole_fate(),
-        ),
+        None => {
+            let sheets = full_sheets(data, carried)?;
+            let links = full_links(&sheets, data.book, carried);
+            let contents = full_contents(data, carried, book, prints, links.len())?;
+            (Chosen::Full(sheets, links), contents, whole_fate())
+        }
     };
     Ok(Choice {
         chosen,
@@ -390,8 +463,9 @@ pub(crate) fn snapshot(
     } = run_with_engine_stack(|| choose(path, target, data, carried, slot, opened))?;
     let plan = match chosen {
         Chosen::Patch(plan) => Plan::Patch(plan),
-        Chosen::Full(sheets) => Plan::Full(FullPlan {
-            parts: tracing::info_span!("save_package_parts").in_scope(|| package_parts(model))?,
+        Chosen::Full(sheets, links) => Plan::Full(FullPlan {
+            parts: tracing::info_span!("save_package_parts")
+                .in_scope(|| package_parts(model, links))?,
             sheets,
         }),
     };
@@ -441,7 +515,7 @@ pub(crate) fn write_full<W: Write + Seek>(
     for (name, content) in plan.parts {
         let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
         parts.start_generated(&name)?;
-        parts.write_all(content.as_bytes()).map_err(rejected)?;
+        parts.write_all(&content).map_err(rejected)?;
     }
     for job in plan.sheets {
         let _span = tracing::debug_span!("save_part", kind = "whole", part = %job.part).entered();

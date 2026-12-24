@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use proptest::prelude::*;
 use rust_xlsxwriter::{Formula, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
 #[path = "support/excel_refusals.rs"]
 mod support;
-use support::{part, refusals};
+use support::{external_links, part, refusals};
 
 const MAIN: SheetId = SheetId(0);
 const DATA: SheetId = SheetId(1);
@@ -563,6 +563,225 @@ fn an_author_with_an_ampersand_does_not_break_the_file() {
     std::fs::write(&file, book.to_xlsx().unwrap()).unwrap();
     assert!(part(&file, CORE_PART).contains("<dc:creator>A &amp; B</dc:creator>"));
     assert_eq!(refusals(&file), Vec::<String>::new());
+}
+
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+fn link_xml(sheet: &str) -> String {
+    format!(
+        r#"<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="{RELATIONSHIPS}" r:id="rId1"><sheetNames><sheetName val="{sheet}"/></sheetNames><definedNames><definedName name="Externo" refersTo="='{sheet}'!$B$2"/></definedNames></externalBook></externalLink>"#
+    )
+}
+
+fn link_rels(target: &str) -> String {
+    format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RELATIONSHIPS}/externalLinkPath" Target="{target}.xlsx" TargetMode="External"/></Relationships>"#
+    )
+}
+
+const LINKED: [(&str, &str); 4] = [
+    ("B1", "=[1]Precios!A1"),
+    ("B2", "='[2]Otra hoja'!A1*2"),
+    ("B3", "=[1]!Externo*2"),
+    ("B4", "=SUM(Fuera)"),
+];
+
+// Links to two workbooks, the first in the second part, read by formulas and by a name.
+fn linked_file(path: &Path) {
+    base_file(path);
+    edit_parts(path, |parts| {
+        for (name, text) in parts.iter_mut() {
+            match name.as_str() {
+                "xl/workbook.xml" => {
+                    *text = text.replace(
+                        "</sheets>",
+                        "</sheets><externalReferences><externalReference r:id=\"rId92\"/><externalReference r:id=\"rId91\"/></externalReferences><definedNames><definedName name=\"Fuera\">[1]Precios!$A$1:$A$3</definedName></definedNames>",
+                    );
+                }
+                "xl/_rels/workbook.xml.rels" => {
+                    let links: String = (1..3)
+                        .map(|n| {
+                            format!(
+                                r#"<Relationship Id="rId9{n}" Type="{RELATIONSHIPS}/externalLink" Target="externalLinks/externalLink{n}.xml"/>"#
+                            )
+                        })
+                        .collect();
+                    *text = text.replace("</Relationships>", &format!("{links}</Relationships>"));
+                }
+                "[Content_Types].xml" => {
+                    let types: String = (1..3)
+                        .map(|n| {
+                            format!(
+                                r#"<Override PartName="/xl/externalLinks/externalLink{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/>"#
+                            )
+                        })
+                        .collect();
+                    *text = text.replace("</Types>", &format!("{types}</Types>"));
+                }
+                MAIN_PART => {
+                    for (cell, formula) in LINKED {
+                        let row = &cell[1..];
+                        let formula = &formula[1..];
+                        let end =
+                            format!("</c></row><row r=\"{}\"", row.parse::<u32>().unwrap() + 1);
+                        assert!(text.contains(&end));
+                        *text = text.replace(
+                            &end,
+                            &format!("</c><c r=\"{cell}\"><f>{formula}</f><v>1</v>{end}"),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (n, sheet) in [(1, "Otra hoja"), (2, "Precios")] {
+            parts.push((
+                format!("xl/externalLinks/externalLink{n}.xml"),
+                link_xml(sheet),
+            ));
+            parts.push((
+                format!("xl/externalLinks/_rels/externalLink{n}.xml.rels"),
+                link_rels(sheet),
+            ));
+        }
+    });
+}
+
+fn assert_linked(file: &Path, way: &str) {
+    assert_eq!(refusals(file), Vec::<String>::new(), "{way}");
+    let linked: Vec<(String, String)> = external_links(file);
+    let expected = ["Precios", "Otra hoja"].map(|sheet| (link_xml(sheet), link_rels(sheet)));
+    assert_eq!(linked, expected, "{way}");
+    let workbook = part(file, "xl/workbook.xml");
+    assert!(workbook.contains("[1]Precios"), "{way}: {workbook}");
+}
+
+#[test]
+fn links_to_other_workbooks_go_with_every_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("linked.xlsx");
+    for way in [
+        "edit",
+        "inserted row",
+        "copy with a text",
+        "package",
+        "saved twice",
+    ] {
+        linked_file(&file);
+        let mut book = open_xlsx(&file).unwrap().workbook;
+        for (cell, formula) in LINKED {
+            assert_eq!(book.input(MAIN, at(cell)), formula);
+        }
+        let target = dir.path().join("copy.xlsx");
+        match way {
+            "edit" => book.set_input(MAIN, at("D1"), "5").unwrap(),
+            _ => book.insert_rows(MAIN, RowIdx::clamped(0), 1).unwrap(),
+        }
+        if way == "package" {
+            std::fs::write(&target, book.to_xlsx().unwrap()).unwrap();
+        } else {
+            // The base file has no part for texts, so one makes the save write every part.
+            if way != "edit" && way != "inserted row" {
+                book.set_input(MAIN, at("D1"), "texto").unwrap();
+            }
+            let snapshot = book.save_snapshot(&target, SaveTarget::Document).unwrap();
+            assert_eq!(snapshot.dropped(), [], "{way}");
+            assert_eq!(snapshot.kept(), [Unsupported::ExternalLinks], "{way}");
+            save_xlsx(snapshot).unwrap();
+        }
+        if way == "saved twice" {
+            book.set_input(MAIN, at("D2"), "7").unwrap();
+            save(&book, &target);
+            book.add_sheet().unwrap();
+            save(&book, &target);
+        }
+        assert_linked(&target, way);
+        assert_excel_takes(&Saved {
+            way,
+            book,
+            file: target.clone(),
+        });
+        let mut reopened = open_xlsx(&target).unwrap().workbook;
+        reopened.set_input(DATA, at("D1"), "otro").unwrap();
+        std::fs::write(&target, reopened.to_xlsx().unwrap()).unwrap();
+        assert_linked(&target, way);
+    }
+}
+
+// Excel stores a workbook it was given no path for as a link of its own.
+#[test]
+fn a_formula_that_names_a_link_the_file_does_not_have_gets_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let saves = saved_every_way(dir.path(), |book| {
+        book.set_input(MAIN, at("C1"), "=[2]Datos!A1+1").unwrap();
+        book.set_input(MAIN, at("C2"), "=SUM('[2]Otra ''hoja'!A1:B2)")
+            .unwrap();
+        book.set_input(MAIN, at("C3"), "=\"[7]Datos!A1\"").unwrap();
+    });
+    for saved in &saves {
+        assert_eq!(external_links(&saved.file).len(), 2, "{}", saved.way);
+        let (link, _) = &external_links(&saved.file)[1];
+        assert!(link.contains("<sheetName val=\"Datos\"/>"), "{link}");
+        assert!(link.contains("Otra 'hoja"), "{link}");
+        assert_excel_takes(saved);
+    }
+}
+
+#[test]
+fn a_link_that_cannot_be_kept_is_told_and_its_formulas_still_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("linked.xlsx");
+    linked_file(&file);
+    replace_part(
+        &file,
+        "xl/externalLinks/_rels/externalLink1.xml.rels",
+        |rels| rels.replace(" TargetMode=\"External\"", ""),
+    );
+    let mut book = open_xlsx(&file).unwrap().workbook;
+    book.set_input(MAIN, at("D1"), "texto").unwrap();
+    let copy = dir.path().join("copy.xlsx");
+    let snapshot = book.save_snapshot(&copy, SaveTarget::Document).unwrap();
+    assert_eq!(snapshot.dropped(), [Unsupported::ExternalLinks]);
+    save_xlsx(snapshot).unwrap();
+    assert_eq!(external_links(&copy).len(), 2);
+    assert_excel_takes(&Saved {
+        way: "not kept",
+        book,
+        file: copy,
+    });
+}
+
+#[test]
+fn a_copy_an_earlier_zenkai_saved_without_its_links_is_saved_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("linked.xlsx");
+    linked_file(&file);
+    let book = open_xlsx(&file).unwrap().workbook;
+    std::fs::write(&file, book.to_xlsx().unwrap()).unwrap();
+    edit_parts(&file, |parts| {
+        parts.retain(|(name, _)| !name.starts_with("xl/externalLinks/"));
+        for (_, text) in parts.iter_mut() {
+            for (open, close) in [
+                ("<externalReferences", "</externalReferences>"),
+                ("<Relationship xmlns", "/>"),
+                ("<Override xmlns", "/>"),
+            ] {
+                while let Some(start) = text.find(open) {
+                    let end = start + text[start..].find(close).unwrap() + close.len();
+                    text.replace_range(start..end, "");
+                }
+            }
+        }
+    });
+    assert!(!refusals(&file).is_empty());
+    let mut book = open_xlsx(&file).unwrap().workbook;
+    book.set_input(DATA, at("C1"), "5").unwrap();
+    save(&book, &file);
+    assert_excel_takes(&Saved {
+        way: "old copy",
+        book,
+        file,
+    });
 }
 
 #[derive(Clone, Debug)]

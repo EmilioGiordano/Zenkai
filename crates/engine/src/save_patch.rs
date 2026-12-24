@@ -11,12 +11,13 @@ use ironcalc::export::{
     get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
 use zenkai_xlsx_reader::{
-    BasePackage, FILTER_DATABASE, NameFormula, NamesPlace, SHARED_STRINGS_PART, STYLES_PART,
-    StyleAppendix, ViewZoom, WORKBOOK_PART, Written, is_cannot_splice, normalized_part_name,
-    relationships_part,
+    BasePackage, ExternalLink, FILTER_DATABASE, NameFormula, NamesPlace, PackageLists,
+    SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written,
+    is_cannot_splice, normalized_part_name, relationships_part,
 };
 
 use crate::error::EngineError;
+use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
 use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
@@ -81,6 +82,8 @@ pub(crate) struct PatchPlan {
     // The notes of the rewritten sheets that moved since the file was written, whose parts
     // are written again with them.
     notes: Vec<Notes>,
+    // The links to other workbooks the formulas name and the file does not list.
+    links: Vec<ExternalLink>,
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -402,6 +405,16 @@ pub(crate) fn patch_plan(
         };
         forget_dropped_tables(formulas, data.book, &kept);
     }
+    let mut named_links = NamedLinks::default();
+    named_links.add_names(data.book);
+    for sheet in &sheets {
+        match sheet {
+            SheetPatch::Whole(job) => named_links.add_formulas(&job.formulas),
+            SheetPatch::Rows(job) => named_links.add_formulas(&job.formulas),
+            SheetPatch::Zoom { .. } => {}
+        }
+    }
+    let links = named_links.missing_from(saved.links);
     let name_prints = name_formulas(data.book);
     let names = moved_names(data.book, &saved.names, &name_prints, &kept);
     if !names.is_empty() && saved.names_place == NamesPlace::Uncertain {
@@ -430,6 +443,7 @@ pub(crate) fn patch_plan(
         losses_through: carried.losses(),
         deletion: saved.deletion,
         refused_by_excel: vec![false; prints.len()],
+        links: saved.links.saturating_add(links.len()),
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -443,6 +457,7 @@ pub(crate) fn patch_plan(
             tables,
             kept_rels,
             notes,
+            links,
         },
         contents,
         dropped,
@@ -593,6 +608,23 @@ pub(crate) fn write_patch<W: Write + Seek>(
             workbook,
         );
     }
+    let mut linked = Vec::new();
+    if !plan.links.is_empty() {
+        let mut text_of = |part: &str| base.text_of(part, &rewritten).map_err(read_failed);
+        let [workbook, relationships, content_types] = PackageLists::PARTS;
+        let (workbook_name, workbook) = text_of(workbook)?;
+        let (relationships_name, relationships) = text_of(relationships)?;
+        let (types_name, content_types) = text_of(content_types)?;
+        let mut lists = PackageLists {
+            workbook,
+            relationships,
+            content_types,
+        };
+        linked = lists.add_links(plan.links, &names).map_err(read_failed)?;
+        rewritten.insert(workbook_name, lists.workbook.into_bytes());
+        rewritten.insert(relationships_name, lists.relationships.into_bytes());
+        rewritten.insert(types_name, lists.content_types.into_bytes());
+    }
     match base.core_without_empty_dates() {
         Ok(core) => rewritten.extend(core),
         Err(error) => tracing::warn!(%error, "the core properties are copied as they are"),
@@ -714,6 +746,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
     {
         return Err(base_unusable(saved)(&"a part is missing from it"));
     }
+    for (name, bytes) in linked {
+        parts.start_generated(&name)?;
+        parts.write_all(&bytes).map_err(rejected)?;
+    }
     tracing::info_span!("save_zip_finish").in_scope(|| parts.finish())
 }
 
@@ -770,6 +806,7 @@ mod tests {
                 losses_through: 0,
                 deletion: 0,
                 refused_by_excel: vec![false],
+                links: 0,
             },
             unspliceable: Vec::new(),
         };

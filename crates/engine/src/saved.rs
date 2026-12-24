@@ -10,6 +10,7 @@ use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
+use crate::external_links::names_unlisted;
 use crate::file::Unsupported;
 use crate::fingerprint::{
     FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, name_formulas,
@@ -151,6 +152,8 @@ pub(crate) struct Contents {
     // By position, as `worksheets`: whether the part holds something Excel refuses, which an
     // earlier Zenkai wrote. The next save writes the sheet whole, edited or not.
     pub(crate) refused_by_excel: Vec<bool>,
+    // How many links to other workbooks its workbook part lists.
+    pub(crate) links: usize,
 }
 
 impl Contents {
@@ -363,12 +366,13 @@ pub(crate) struct FileOnDisk<'a> {
 }
 
 // Judged on the formulas the model read, before anything edits them.
-fn refused_by_excel(layout: &PackageLayout, data: ModelData<'_>) -> Vec<bool> {
+fn refused_by_excel(layout: &PackageLayout, data: ModelData<'_>, links: usize) -> Vec<bool> {
     (0..layout.worksheets.len())
         .map(|index| {
             let formulas = data.formulas.get(index);
             let refused_value = layout.refused_values.get(index) == Some(&true);
             refused_value
+                || formulas.is_some_and(|formulas| names_unlisted(data.book, formulas, links))
                 || layout.shared_formulas.get(index).is_some_and(|shared| {
                     shared.iter().any(|&number| {
                         usize::try_from(number)
@@ -408,7 +412,7 @@ pub(crate) fn opened(
         tracing::info!("the sheet parts do not line up; the first save writes everything");
         return None;
     }
-    let refused_by_excel = refused_by_excel(&layout, data);
+    let refused_by_excel = refused_by_excel(&layout, data, carried.links().listed());
     let prints = StylesBase::opened(layout.styles, &data.book.styles).and_then(|styles| {
         let book = book_print(data.book)?;
         Ok((styles, book, sheet_prints(data, carried)?))
@@ -441,6 +445,7 @@ pub(crate) fn opened(
                 losses_through: carried.losses(),
                 deletion: carried.deletion(),
                 refused_by_excel,
+                links: carried.links().listed(),
             },
             unspliceable: Vec::new(),
         }),

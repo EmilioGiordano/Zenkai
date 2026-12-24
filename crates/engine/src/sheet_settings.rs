@@ -19,6 +19,7 @@ use crate::carried_moves::{
 };
 use crate::column_units;
 use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
+use crate::external_links::CarriedLinks;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
@@ -507,9 +508,18 @@ pub struct Carried {
     dropped: BTreeMap<Unsupported, u64>,
     losses: u64,
     moves: HashMap<u32, u64>,
+    links: CarriedLinks,
 }
 
 impl Carried {
+    pub(crate) fn with_links(self, links: CarriedLinks) -> Carried {
+        Carried { links, ..self }
+    }
+
+    pub(crate) fn links(&self) -> &CarriedLinks {
+        &self.links
+    }
+
     #[cfg(test)]
     pub fn new(sheets: HashMap<u32, SheetSettings>) -> Carried {
         Carried::with_tables(sheets, HashMap::new())
@@ -535,6 +545,7 @@ impl Carried {
             dropped: BTreeMap::new(),
             losses: 0,
             moves: HashMap::new(),
+            links: CarriedLinks::default(),
         }
     }
 

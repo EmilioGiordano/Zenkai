@@ -16,12 +16,12 @@ use crate::splice::{ReachingAnchor, RowSpan, ViewZoom, check_zoom, copy_with_zoo
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
 
-const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
-const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
+pub(crate) const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
+pub(crate) const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
 pub const WORKBOOK_PART: &str = "xl/workbook.xml";
 // The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
 pub const FILTER_DATABASE: &str = "_xlnm._FilterDatabase";
-const MAIN_NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(crate) const MAIN_NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 // The file on disk a save copies its unchanged parts from, read under the same caps as
 // an open.
@@ -50,7 +50,7 @@ fn unreadable(error: impl ToString) -> ReadError {
 }
 
 // `text` with each range replaced by its text; the ranges never overlap.
-fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
+pub(crate) fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
     edits.sort_by_key(|(range, _)| range.start);
     let mut kept = Vec::with_capacity(text.len());
     let mut from = 0;
@@ -153,7 +153,7 @@ fn tag_prefix(start_tag: &str) -> Option<&str> {
 
 // The one element of the main namespace named `name`, whatever prefix it is bound to, as a
 // child of `root`. One elsewhere, or a second, leaves no way to tell which a reader takes.
-fn main_child<'a, 'input>(
+pub(crate) fn main_child<'a, 'input>(
     document: &'a roxmltree::Document<'input>,
     name: &str,
 ) -> Result<Option<roxmltree::Node<'a, 'input>>, ReadError> {
@@ -467,6 +467,23 @@ impl BasePackage {
     fn read_text(&mut self, name: &str) -> Result<String, ReadError> {
         let entry = self.archive.by_name(name).map_err(unreadable)?;
         String::from_utf8(read_entry(entry, &self.meter, &self.budgets)?).map_err(unreadable)
+    }
+
+    // The part under its fixed name in the package, as `rewritten` holds it or as it is.
+    pub fn text_of(
+        &mut self,
+        part: &str,
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> Result<(String, String), ReadError> {
+        let name = self.entry_name(part)?;
+        let text = match rewritten.get(&name) {
+            Some(bytes) => String::from_utf8(bytes.clone()).map_err(unreadable)?,
+            None => self.read_text(&name)?,
+        };
+        let text = text
+            .strip_prefix('\u{feff}')
+            .map_or(text.clone(), str::to_string);
+        Ok((name, text))
     }
 
     // The core properties without the dates that say nothing, which Excel refuses the file
