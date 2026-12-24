@@ -542,18 +542,25 @@ mod tests {
         assert_eq!(entry, now);
     }
 
+    // Every other cell of column A, from A1.
+    fn every_other(count: usize) -> impl Iterator<Item = Range> {
+        let rows = (0..).step_by(2).take(count);
+        rows.map(|row| Range::single(CellPos::new(RowIdx::clamped(row), ColIdx::clamped(0))))
+    }
+
     #[test]
-    fn a_write_over_too_many_areas_is_not_logged() {
-        let areas = |count: usize| {
-            let rows = (0..).step_by(2).take(count);
-            rows.map(|row| Range::single(CellPos::new(RowIdx::clamped(row), ColIdx::clamped(0))))
-        };
+    fn a_write_over_many_areas_is_one_move() {
         let mut book = formulas(&[]);
-        let seen = book.moves_seen();
-        book.log_overwritten(SHEET, areas(MAX_OVERWRITTEN_AREAS + 1));
-        assert_eq!(book.moves_seen(), seen);
-        book.log_overwritten(SHEET, areas(MAX_OVERWRITTEN_AREAS));
+        let (key, seen) = (book.sheet_key(SHEET).unwrap(), book.moves_seen());
+        book.log_overwritten(SHEET, every_other(50_000));
         assert_eq!(book.moves_seen(), seen + 1);
+        let follower = book.follower(seen).unwrap();
+        for a1 in ["A1", "A3", "A99999"] {
+            assert_eq!(follower.place(key, at(a1)), Err(Unfollowed::Gone));
+        }
+        for a1 in ["A2", "A99998", "A100001", "B1"] {
+            assert_eq!(follower.place(key, at(a1)), Ok(at(a1)));
+        }
     }
 
     #[test]

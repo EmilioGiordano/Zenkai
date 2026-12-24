@@ -7,7 +7,7 @@ use gpui_kit::{ClipboardItem, Context, TestAppContext, Window};
 use zenkai_agent::tools::{self, ToolCall, ToolRequest, WriteCells, WriteRequest, plan_write};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, Range, SheetId, ShownValues};
 
 use super::agent_calls::{Change, Decision};
 use super::calm_panels_paths::focus_grid;
@@ -656,9 +656,35 @@ const FILLED_ROWS: usize = 300;
 
 // Column A counts from 1, and an agent wrote over C2:C4 what filling `=$A1*2` down would leave.
 fn doubled_by_an_agent(cx: &mut TestAppContext) -> Harness<'_> {
+    doubled_in(cx, counted(FILLED_ROWS))
+}
+
+fn counted(rows: usize) -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
-    let counted: Vec<Vec<String>> = (1..=FILLED_ROWS).map(|n| vec![n.to_string()]).collect();
-    book.set_inputs(SHEET, at("A1"), &counted).unwrap();
+    let numbers: Vec<Vec<String>> = (1..=rows).map(|n| vec![n.to_string()]).collect();
+    book.set_inputs(SHEET, at("A1"), &numbers).unwrap();
+    book
+}
+
+// `counted`, with a filter on column B that hides the rows `hidden` picks.
+fn filtered(rows: usize, hidden: impl Fn(usize) -> bool) -> Workbook {
+    let mut book = counted(rows);
+    let picks: Vec<Vec<String>> = (1..=rows)
+        .map(|row| vec![if hidden(row) { "no" } else { "yes" }.to_string()])
+        .collect();
+    book.set_inputs(SHEET, at("B1"), &picks).unwrap();
+    let list = Range::parse_a1(&format!("A1:B{rows}")).unwrap();
+    book.toggle_auto_filter(SHEET, list).unwrap();
+    let shown = ShownValues {
+        values: ["yes".to_string()].into_iter().collect(),
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, at("B1").col, Some(shown))
+        .unwrap();
+    book
+}
+
+fn doubled_in(cx: &mut TestAppContext, mut book: Workbook) -> Harness<'_> {
     book.set_input(SHEET, at("C1"), "=$A1*2").unwrap();
     let (mut app, mut calls) = opened(cx, book, 1);
     let doubled = ["=$A2*2", "=$A3*2", "=$A4*2"];
@@ -682,6 +708,18 @@ fn dragging_the_fill_handle_over_a_change_settles_it(cx: &mut TestAppContext) {
     let mut app = doubled_by_an_agent(cx);
     app.drag_fill_handle("C1:C1", "C1:C300");
     assert_the_fill_stays(&mut app);
+}
+
+#[gpui_kit::test]
+fn a_fill_between_many_hidden_rows_settles_the_changes_it_writes_over(cx: &mut TestAppContext) {
+    let mut app = doubled_in(cx, filtered(600, |row| row > 4 && row % 2 == 1));
+    app.drag_fill_handle("C1:C1", "C1:C600");
+    assert_eq!(pending(&mut app), 0);
+    reject_all(&mut app);
+    assert_eq!(
+        inputs(&mut app, ["C2", "C4", "C5", "C600"]),
+        ["=$A2*2", "=$A4*2", "", "=$A600*2"]
+    );
 }
 
 #[gpui_kit::test]
