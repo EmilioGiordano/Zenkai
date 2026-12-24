@@ -91,6 +91,11 @@ fn a_variable_hides_the_defined_name_called_like_it() {
             "_xlfn.LET(_xlpm.TWICE,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*3),SUM(_xlpm.TWICE(RATE)))",
         ),
         (
+            "LET(twice,LAMBDA(x,twice(x)),twice(1))",
+            "LET(twice,LAMBDA(x,twice(x)),twice(1))",
+            "_xlfn.LET(_xlpm.twice,_xlfn.LAMBDA(_xlpm.x,twice(_xlpm.x)),_xlpm.twice(1))",
+        ),
+        (
             "LAMBDA(Twice,twice(rate))(TWICE)",
             "LAMBDA(Twice,Twice(rate))(TWICE)",
             "_xlfn.LAMBDA(_xlpm.Twice,_xlpm.Twice(rate))(TWICE)",

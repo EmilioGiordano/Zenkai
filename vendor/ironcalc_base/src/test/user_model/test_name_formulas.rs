@@ -331,3 +331,20 @@ fn a_call_to_a_variable_ignores_case_as_the_name_it_hides_does() {
     }
     assert_eq!(shown(&model), ["3", "5", "2"]);
 }
+
+// So a LAMBDA in a LET does not call itself, which would never end.
+#[test]
+fn the_value_of_a_variable_calls_the_name_the_variable_hides_after_it() {
+    let mut model = with_names();
+    model
+        .new_defined_name("twice", None, "=LAMBDA(x,x*2)")
+        .unwrap();
+    for (row, formula) in (1..).zip([
+        "=LET(twice,LAMBDA(x,twice(x)+1),twice(5))",
+        "=LET(own,LAMBDA(x,own(x)),own(1))",
+        "=LET(own,LAMBDA(x,x+1),LET(own,LAMBDA(x,own(x)*10),own(1)))",
+    ]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["11", "#NAME?", "20"]);
+}
