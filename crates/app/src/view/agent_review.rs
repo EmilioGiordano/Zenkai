@@ -126,13 +126,28 @@ impl Workspace {
         self.sync_review_marks(cx);
     }
 
+    // Find stays open beside the grid while the user works, as in Excel, so it refuses nothing.
+    fn refuse_review_while_typing(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.typing_outside_find(cx) {
+            return false;
+        }
+        let pending = self
+            .documents
+            .active()
+            .is_some_and(|document| !document.review.is_empty());
+        if pending {
+            self.notify(Severity::Warning, t!("notice.review_while_typing"), cx);
+        }
+        true
+    }
+
     pub(super) fn step_review(
         &mut self,
         forward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.typing_in_a_field(cx) {
+        if self.refuse_review_while_typing(cx) {
             return;
         }
         let active = self.grid.read(cx).selection().active;
@@ -166,7 +181,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.typing_in_a_field(cx) {
+        if self.refuse_review_while_typing(cx) {
             return;
         }
         let active = self.grid.read(cx).selection().active;
@@ -197,7 +212,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.typing_in_a_field(cx) {
+        if self.refuse_review_while_typing(cx) {
             return;
         }
         let Some(document) = self.documents.active_mut() else {

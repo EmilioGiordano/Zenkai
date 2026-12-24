@@ -93,6 +93,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 - Reject keeps the pending agent changes when it cannot run, such as during a Goal Seek preview or while a command is running, and says why. Before, they left the review without being put back.
   ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- The buttons and shortcuts of the agent review work while Find and Replace is open, and say why when a cell is being edited. Before, they did nothing.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 - A notice tells how many agent changes can no longer be rejected one by one, because a sort, a cut or an edit made it unsafe or because the review is full. They stay as the agent left them.
   ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 

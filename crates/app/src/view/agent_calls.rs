@@ -706,6 +706,10 @@ impl Workspace {
     }
 
     pub(super) fn typing_in_a_field(&self, cx: &App) -> bool {
+        self.typing_outside_find(cx) || self.find_bar().is_some()
+    }
+
+    pub(super) fn typing_outside_find(&self, cx: &App) -> bool {
         self.user_is_editing(cx)
             || self.rename.is_some()
             || self.go_to.is_some()
@@ -713,10 +717,6 @@ impl Workspace {
             || self.search.is_some()
             || self.generate.is_some()
             || self.sidebar.renaming.is_some()
-            || self
-                .documents
-                .active()
-                .is_some_and(|document| document.find.is_some())
     }
 
     // A bar that asks the user something takes the keyboard only when the user is not
