@@ -34,6 +34,8 @@ mod agent_chip;
 mod agent_files;
 mod agent_review;
 #[cfg(test)]
+mod agent_review_moves;
+#[cfg(test)]
 mod alignment_paths;
 #[cfg(test)]
 mod announced_paths;

@@ -1,0 +1,481 @@
+// Issue 795: the changes of an agent that wait for the user follow their cells, and a reject that
+// cannot run keeps them.
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use gpui_kit::TestAppContext;
+use zenkai_agent::tools::{self, ToolCall, ToolRequest, WriteCells, WriteRequest, plan_write};
+use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_i18n::t;
+use zenkai_types::{CellPos, SheetId};
+
+use super::Severity;
+use super::agent_calls::Change;
+use super::calm_panels_writes::find_and_replace;
+use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
+use super::goal_seek::Session;
+use super::harness::Harness;
+use crate::actions::{
+    ApplyGoalSeek, CloseGoalSeek, Cut, DeleteRows, GoalSeek, InsertColumns, InsertRows,
+    MoveSheetRight, NewSheet, Paste, Redo, SortDescending,
+};
+use crate::agent_review::Review;
+
+const SHEET: SheetId = SheetId(0);
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn column(cells: &[&str]) -> Vec<Vec<String>> {
+    cells.iter().map(|text| vec![(*text).to_string()]).collect()
+}
+
+fn one_two_three() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_inputs(SHEET, at("A1"), &column(&["1", "2", "3"]))
+        .unwrap();
+    book
+}
+
+// The app with `book` open and the calls of `writes` agent writes still to come.
+fn opened(cx: &mut TestAppContext, book: Workbook, writes: usize) -> (Harness<'_>, Vec<ToolCall>) {
+    // The engine runs its edits on a thread of its own and wakes the waiting task from there.
+    cx.executor().allow_parking();
+    let (endpoint, calls) = tools::channel();
+    let received = (0..writes)
+        .map(|_| {
+            let endpoint = endpoint.clone();
+            cx.executor()
+                .spawn(async move { endpoint.call(ToolRequest::ListWorkbooks).await })
+                .detach();
+            cx.run_until_parked();
+            calls.try_recv().expect("the call reached the app")
+        })
+        .collect();
+    (Harness::open(cx, book), received)
+}
+
+fn agent_writes(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, cells: &[&str]) {
+    let (sheet, start, rows) = (sheet.to_string(), start.to_string(), column(cells));
+    app.update_in(|workspace, window, cx| {
+        let document = workspace.documents.active().expect("a workbook is open");
+        let (id, generation) = (document.id, document.generation());
+        let request = WriteRequest::WriteCells(WriteCells {
+            workbook: id,
+            sheet,
+            start,
+            rows,
+        });
+        let plan = plan_write(&request, &document.sheets).expect("a valid write");
+        let change = Change::Write {
+            plan,
+            id,
+            generation,
+        };
+        workspace.ask_for_approval(call, change, window, cx);
+    });
+    app.settle();
+    app.click_center("agent-allow");
+}
+
+// A1:A3 held 1, 2 and 3, and an agent wrote 0 in each.
+fn zeros_over_one_two_three(cx: &mut TestAppContext) -> Harness<'_> {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["0", "0", "0"]);
+    assert_eq!(pending(&mut app), 3);
+    app
+}
+
+fn pending(app: &mut Harness<'_>) -> usize {
+    app.update(|workspace, _| {
+        let review = &workspace.documents.active().unwrap().review;
+        review.current().map_or(0, |batch| batch.cells().len())
+    })
+}
+
+fn reject_all(app: &mut Harness<'_>) {
+    app.update_in_window(|workspace, window, cx| workspace.reject_all_review(window, cx));
+}
+
+fn edit(
+    app: &mut Harness<'_>,
+    change: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
+) {
+    let queued = app.update_in_window(|workspace, window, cx| workspace.edit(window, cx, change));
+    assert!(queued);
+}
+
+fn inputs<const N: usize>(app: &mut Harness<'_>, cells: [&str; N]) -> [String; N] {
+    cells.map(|a1| app.input(a1))
+}
+
+fn undo_depth(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|workbook, _| workbook.undo_depth())
+}
+
+#[gpui_kit::test]
+fn a_change_follows_its_cell_when_rows_are_inserted(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A1:XFD1");
+    app.dispatch(InsertRows);
+    assert_eq!(pending(&mut app), 3);
+    app.click_center("review-reject-all");
+    assert_eq!(
+        inputs(&mut app, ["A1", "A2", "A3", "A4"]),
+        ["", "1", "2", "3"]
+    );
+    assert!(app.drawn_bounds("review-reject-all").is_none());
+}
+
+#[gpui_kit::test]
+fn a_change_follows_its_cell_through_inserts_in_several_areas(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select_areas(&["A1:XFD1", "A3:XFD3"]);
+    app.dispatch(InsertRows);
+    app.select("A1:A1048576");
+    app.dispatch(InsertColumns);
+    reject_all(&mut app);
+    assert_eq!(
+        inputs(&mut app, ["B1", "B2", "B3", "B4", "B5"]),
+        ["", "1", "2", "", "3"]
+    );
+    assert_eq!(pending(&mut app), 0);
+}
+
+#[gpui_kit::test]
+fn a_deleted_cell_leaves_the_review_and_undo_brings_back_what_the_agent_wrote(
+    cx: &mut TestAppContext,
+) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A2:XFD2");
+    app.dispatch(DeleteRows);
+    assert_eq!(pending(&mut app), 2);
+    app.undo();
+    assert_eq!(pending(&mut app), 2);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "0", "3"]);
+}
+
+#[gpui_kit::test]
+fn a_change_follows_the_undo_and_the_redo_of_an_insert(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A1:XFD1");
+    app.dispatch(InsertRows);
+    app.undo();
+    assert_eq!(pending(&mut app), 3);
+    app.dispatch(Redo);
+    assert_eq!(pending(&mut app), 3);
+    app.undo();
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn undoing_the_agent_write_after_an_insert_ends_the_review(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A1:XFD1");
+    app.dispatch(InsertRows);
+    app.undo();
+    app.undo();
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+    assert_eq!(pending(&mut app), 0);
+    app.dispatch(Redo);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["0", "0", "0"]);
+    assert_eq!(pending(&mut app), 0);
+}
+
+#[gpui_kit::test]
+fn a_reject_after_an_insert_is_undone_and_redone(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A1:XFD1");
+    app.dispatch(InsertRows);
+    reject_all(&mut app);
+    app.undo();
+    assert_eq!(inputs(&mut app, ["A2", "A3", "A4"]), ["0", "0", "0"]);
+    app.dispatch(Redo);
+    assert_eq!(inputs(&mut app, ["A2", "A3", "A4"]), ["1", "2", "3"]);
+    assert_eq!(pending(&mut app), 0);
+}
+
+#[gpui_kit::test]
+fn a_formula_comes_back_reading_the_cells_that_moved(cx: &mut TestAppContext) {
+    let mut book = one_two_three();
+    book.set_input(SHEET, at("B2"), "=SUM(A1:A3)*A2").unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "B2", &["=A3+1"]);
+    app.select("A2:XFD2");
+    app.dispatch(InsertRows);
+    assert_eq!(app.input("B3"), "=A4+1");
+    assert_eq!(pending(&mut app), 1);
+    reject_all(&mut app);
+    assert_eq!(app.input("B3"), "=SUM(A1:A4)*A3");
+}
+
+// Sheet2 held `a` where the agent wrote `x`, which Sheet3 holds in the same cell.
+fn a_write_in_the_second_sheet(cx: &mut TestAppContext) -> Harness<'_> {
+    let mut book = one_two_three();
+    for (sheet, text) in [(1, "a"), (2, "x")] {
+        book.add_sheet().unwrap();
+        book.set_input(SheetId(sheet), at("A1"), text).unwrap();
+    }
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet2", "A1", &["x"]);
+    app
+}
+
+fn first_cells(app: &mut Harness<'_>) -> Vec<(String, String)> {
+    app.with_workbook(|workbook, _| {
+        let sheets = workbook.sheets();
+        sheets
+            .iter()
+            .map(|sheet| (sheet.name.clone(), workbook.input(sheet.id, at("A1"))))
+            .collect()
+    })
+}
+
+fn named(cells: &[(&str, &str)]) -> Vec<(String, String)> {
+    cells
+        .iter()
+        .map(|(sheet, text)| ((*sheet).to_string(), (*text).to_string()))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_change_stays_in_its_sheet_when_another_is_deleted(cx: &mut TestAppContext) {
+    let mut app = a_write_in_the_second_sheet(cx);
+    edit(&mut app, |workbook| workbook.delete_sheet(SheetId(0)));
+    assert_eq!(pending(&mut app), 1);
+    reject_all(&mut app);
+    assert_eq!(
+        first_cells(&mut app),
+        named(&[("Sheet2", "a"), ("Sheet3", "x")])
+    );
+}
+
+#[gpui_kit::test]
+fn a_change_stays_in_its_sheet_when_sheets_are_added_moved_copied_and_renamed(
+    cx: &mut TestAppContext,
+) {
+    let mut app = a_write_in_the_second_sheet(cx);
+    app.dispatch(NewSheet);
+    edit(&mut app, |workbook| workbook.duplicate_sheet(SheetId(0)));
+    edit(&mut app, |workbook| {
+        workbook.rename_sheet(SheetId(2), "Costs")
+    });
+    app.update(|workspace, _| workspace.documents.active_mut().unwrap().sheet = SheetId(2));
+    app.dispatch(MoveSheetRight);
+    assert_eq!(pending(&mut app), 1);
+    let sheet_name = app.update(|workspace, _| {
+        let review = &workspace.documents.active().unwrap().review;
+        review.current().map(|batch| batch.sheet_name.clone())
+    });
+    assert_eq!(sheet_name.as_deref(), Some("Costs"));
+    reject_all(&mut app);
+    let cells = first_cells(&mut app);
+    assert!(cells.contains(&("Costs".to_string(), "a".to_string())));
+    assert!(cells.contains(&("Sheet3".to_string(), "x".to_string())));
+    assert_eq!(cells.iter().filter(|(_, text)| text == "a").count(), 1);
+}
+
+#[gpui_kit::test]
+fn the_changes_of_a_deleted_sheet_leave_even_if_undo_brings_it_back(cx: &mut TestAppContext) {
+    let mut app = a_write_in_the_second_sheet(cx);
+    edit(&mut app, |workbook| workbook.delete_sheet(SheetId(1)));
+    assert_eq!(pending(&mut app), 0);
+    app.undo();
+    assert_eq!(pending(&mut app), 0);
+    assert_eq!(first_cells(&mut app)[1].1, "x");
+}
+
+#[gpui_kit::test]
+fn sorted_cells_leave_the_review(cx: &mut TestAppContext) {
+    let mut book = one_two_three();
+    book.set_inputs(SHEET, at("B1"), &column(&["7", "8", "9"]))
+        .unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(
+        &mut app,
+        calls.remove(0),
+        "Sheet1",
+        "A1",
+        &["0", "0", "0", "0"],
+    );
+    app.select("A1:B3");
+    app.update_in_window(|workspace, _, cx| {
+        workspace
+            .grid
+            .update(cx, |grid, cx| grid.select(at("B1"), at("A3"), cx))
+    });
+    app.dispatch(SortDescending);
+    assert_eq!(inputs(&mut app, ["B1", "B2", "B3"]), ["9", "8", "7"]);
+    assert_eq!(pending(&mut app), 1, "A4 was not sorted");
+    reject_all(&mut app);
+    assert_eq!(
+        inputs(&mut app, ["A1", "A2", "A3", "A4"]),
+        ["0", "0", "0", ""]
+    );
+}
+
+#[gpui_kit::test]
+fn cut_and_pasted_cells_leave_the_review(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A1");
+    app.dispatch(Cut);
+    app.select("A3");
+    app.dispatch(Paste);
+    assert_eq!(pending(&mut app), 1);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["", "2", "0"]);
+}
+
+#[gpui_kit::test]
+fn duplicate_rows_removed_leave_the_review(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    edit(&mut app, |workbook| {
+        let range = zenkai_types::Range::parse_a1("A1:A2").unwrap();
+        let removed = workbook.remove_duplicate_rows(
+            SHEET,
+            range,
+            zenkai_engine::HeaderRow::Absent,
+            &[range.start.col],
+        )?;
+        assert_eq!(removed.removed, 1);
+        Ok(())
+    });
+    assert_eq!(pending(&mut app), 1);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["0", "", "3"]);
+}
+
+#[gpui_kit::test]
+fn replaced_cells_leave_the_review(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    agent_writes(
+        &mut app,
+        calls.remove(0),
+        "Sheet1",
+        "A1",
+        &["cat", "dog", "cat"],
+    );
+    find_and_replace(&mut app, "cat", "fox");
+    app.click_center("find-replace-all");
+    assert_eq!(pending(&mut app), 1);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["fox", "2", "fox"]);
+}
+
+#[gpui_kit::test]
+fn two_writes_moved_by_an_insert_are_rejected_one_after_the_other(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 2);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["0", "0"]);
+    app.select("A1:XFD1");
+    app.dispatch(InsertRows);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A3", &["5", "5"]);
+    app.select("A1:XFD1");
+    app.dispatch(InsertRows);
+    assert_eq!(pending(&mut app), 1);
+    reject_all(&mut app);
+    assert_eq!(pending(&mut app), 2);
+    reject_all(&mut app);
+    assert_eq!(
+        inputs(&mut app, ["A2", "A3", "A4", "A5"]),
+        ["", "1", "0", "3"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_reject_during_a_goal_seek_preview_keeps_the_review(cx: &mut TestAppContext) {
+    let mut book = one_two_three();
+    book.set_input(SHEET, at("D1"), "2").unwrap();
+    book.set_input(SHEET, at("E1"), "=D1*3").unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["0"]);
+    app.select("E1");
+    app.dispatch(GoalSeek);
+    app.update_in(|workspace, window, cx| {
+        let Session::Entry(entry) = &workspace.goal_seek else {
+            panic!("the Goal Seek dialog is open");
+        };
+        entry
+            .to
+            .update(cx, |state, cx| state.set_value("12", window, cx));
+        entry
+            .by
+            .update(cx, |state, cx| state.set_value("D1", window, cx));
+    });
+    app.dispatch(ApplyGoalSeek);
+    reject_all(&mut app);
+    assert_eq!(pending(&mut app), 1);
+    let refused = "Finish Goal Seek first: OK keeps the solution, Cancel restores the old values.";
+    assert_eq!(app.notice_severity(refused), Some(Severity::Warning));
+    app.dispatch(CloseGoalSeek);
+    reject_all(&mut app);
+    assert_eq!(app.input("A1"), "1");
+    assert_eq!(pending(&mut app), 0);
+}
+
+#[gpui_kit::test]
+fn a_reject_while_a_command_blocks_editing_keeps_the_review(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.update(|workspace, _| {
+        let document = workspace.documents.active_mut().unwrap();
+        workspace.conversion = Some(Conversion {
+            document: document.id,
+            sheet: document.sheet,
+            slot: ConversionSlot::new(),
+            mark: document.edit_mark(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            request: 0,
+            phase: ConversionPhase::Scanning,
+            kind: ScanKind::Convert,
+        });
+    });
+    app.select("A2");
+    app.update_in_window(|workspace, window, cx| workspace.reject_review_cell(window, cx));
+    reject_all(&mut app);
+    assert_eq!(pending(&mut app), 3);
+    let busy = "Still calculating, try again in a moment.";
+    assert_eq!(app.notice_severity(busy), Some(Severity::Warning));
+    app.update(|workspace, _| workspace.conversion = None);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn a_reject_in_a_read_only_workbook_keeps_the_review(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.update(|workspace, _| workspace.documents.active_mut().unwrap().read_only = true);
+    reject_all(&mut app);
+    assert_eq!(pending(&mut app), 3);
+    assert_eq!(app.input("A1"), "0");
+    let refused = t!("notice.read_only_refused").to_string();
+    assert_eq!(app.notice_severity(&refused), Some(Severity::Warning));
+}
+
+#[gpui_kit::test]
+fn a_reject_pressed_twice_is_one_undo_step(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    let depth = undo_depth(&mut app);
+    app.update_in_window(|workspace, window, cx| {
+        workspace.reject_all_review(window, cx);
+        workspace.reject_all_review(window, cx);
+    });
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+}
+
+#[gpui_kit::test]
+fn a_review_past_its_limit_says_that_the_oldest_changes_are_kept(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 2);
+    app.update(|workspace, _| {
+        workspace.documents.active_mut().unwrap().review = Review::with_budget(4)
+    });
+    let kept = "The oldest agent changes can no longer be rejected one by one.";
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["00"]);
+    assert_eq!(app.notice_severity(kept), None);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A2", &["55"]);
+    assert_eq!(app.notice_severity(kept), Some(Severity::Info));
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), ["0", "2"]);
+}
