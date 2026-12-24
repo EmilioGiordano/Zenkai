@@ -144,6 +144,74 @@ fn editing_a_time_and_pressing_enter_keeps_its_day_and_seconds(cx: &mut TestAppC
     assert_eq!(number_at(&mut app, "A1"), Some(44_730.992_361_3));
 }
 
+fn shown_as(cells: &[(&str, f64, &str)]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (at, value, code) in cells {
+        let pos = CellPos::parse_a1(at).unwrap();
+        book.set_input(SHEET, pos, &value.to_string()).unwrap();
+        book.set_number_format(SHEET, Range::single(pos), code)
+            .unwrap();
+    }
+    book
+}
+
+// A1 and C1 hold 10:30:45 and show `10:30`; B1 holds 18 June 2022 at 23:49 and shows its date.
+fn hidden_parts() -> Workbook {
+    let time = 37_845.0 / 86_400.0;
+    shown_as(&[
+        ("A1", time, "h:mm"),
+        ("B1", 44_730.992_361_111_1, "m/d/yyyy"),
+        ("C1", time, "h:mm"),
+    ])
+}
+
+#[gpui_kit::test]
+fn typing_the_text_a_cell_shows_drops_what_it_hides(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, hidden_parts());
+    assert_eq!(app.input("A1"), "10:30");
+    assert_eq!(app.input("B1"), "6/18/2022");
+    app.select("A1");
+    app.type_text("10:30");
+    app.press("enter");
+    assert_eq!(number_at(&mut app, "A1"), Some(0.4375));
+    app.select("B1");
+    app.type_text("6/18/2022");
+    app.press("enter");
+    assert_eq!(number_at(&mut app, "B1"), Some(44_730.0));
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_of_the_text_a_cell_shows_drops_what_each_cell_hides(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, hidden_parts());
+    for (range, cells, text, value) in [
+        ("A1:B1", ["A1", "B1"], "10:30", 0.4375),
+        ("B1:C1", ["B1", "C1"], "10:30", 0.4375),
+        ("A1:B1", ["A1", "B1"], "6/18/2022", 44_730.0),
+        ("B1:C1", ["B1", "C1"], "6/18/2022", 44_730.0),
+    ] {
+        app.select(range);
+        app.commit_to_selection(text);
+        for at in cells {
+            assert_eq!(number_at(&mut app, at), Some(value), "{text} at {at}");
+        }
+        app.undo();
+    }
+}
+
+#[gpui_kit::test]
+fn typing_a_time_to_the_second_keeps_only_the_fraction_of_that_second(cx: &mut TestAppContext) {
+    let value = 37_845.25 / 86_400.0;
+    let mut app = Harness::open(cx, shown_as(&[("A1", value, "h:mm")]));
+    app.select("A1");
+    app.type_text("10:30:45 AM");
+    app.press("enter");
+    assert_eq!(number_at(&mut app, "A1"), Some(value));
+    app.select("A1");
+    app.type_text("10:30:46 AM");
+    app.press("enter");
+    assert_eq!(number_at(&mut app, "A1"), Some(37_846.0 / 86_400.0));
+}
+
 // Issue 748: a cell that shows `23:49` is edited as its whole date and time.
 #[gpui_kit::test]
 fn the_formula_bar_and_f2_start_from_the_whole_date_and_time(cx: &mut TestAppContext) {
