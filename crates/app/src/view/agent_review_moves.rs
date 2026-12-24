@@ -3,13 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use gpui_kit::{ClipboardItem, TestAppContext};
+use gpui_kit::{ClipboardItem, Context, TestAppContext, Window};
 use zenkai_agent::tools::{self, ToolCall, ToolRequest, WriteCells, WriteRequest, plan_write};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, SheetId};
 
-use super::Severity;
 use super::agent_calls::{Change, Decision};
 use super::calm_panels_paths::focus_grid;
 use super::calm_panels_writes::find_and_replace;
@@ -18,6 +17,7 @@ use super::goal_seek::Session;
 use super::harness::Harness;
 use super::text_columns::Step;
 use super::text_columns_paths::{open_wizard, to_step};
+use super::{Severity, Workspace};
 use crate::actions::{
     ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek, Copy, Cut, DeleteRows,
     DeleteSheet, DuplicateSheet, GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet,
@@ -27,6 +27,7 @@ use crate::actions::{
 use crate::agent_review::Review;
 
 const SHEET: SheetId = SheetId(0);
+const STILL_CALCULATING: &str = "Still calculating, try again in a moment.";
 
 fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
@@ -595,6 +596,50 @@ fn a_paste_after_an_insert_in_the_same_batch_keeps_the_change(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_reject_that_waits_is_not_shown_as_kept(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    edit_running(&mut app);
+    app.update_in_window(|workspace, window, cx| {
+        workspace.reject_all_review(window, cx);
+        workspace.keep_all_review(window, cx);
+        workspace.keep_review_cell(window, cx);
+        let review = &workspace.documents.active().unwrap().review;
+        assert_eq!(review.current().unwrap().cells().len(), 3);
+    });
+    assert_eq!(
+        app.notice_severity(STILL_CALCULATING),
+        Some(Severity::Warning)
+    );
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+    assert_eq!(pending(&mut app), 0);
+}
+
+fn assert_a_cell_is_not_decided_while_its_mark_is_where_it_was(
+    cx: &mut TestAppContext,
+    decide: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+) {
+    let (mut app, _) = an_insert_waiting_above_a_write(cx, 1);
+    select_unsettled(&mut app, "A5", "A5");
+    app.update_in_window(decide);
+    assert_eq!(
+        app.notice_severity(STILL_CALCULATING),
+        Some(Severity::Warning)
+    );
+    assert_eq!(marked(&mut app), ["A6"]);
+    assert_eq!(app.input("A6"), "x");
+}
+
+#[gpui_kit::test]
+fn a_cell_is_not_kept_while_its_mark_is_where_it_was(cx: &mut TestAppContext) {
+    assert_a_cell_is_not_decided_while_its_mark_is_where_it_was(cx, Workspace::keep_review_cell);
+}
+
+#[gpui_kit::test]
+fn a_cell_is_not_rejected_while_its_mark_is_where_it_was(cx: &mut TestAppContext) {
+    assert_a_cell_is_not_decided_while_its_mark_is_where_it_was(cx, Workspace::reject_review_cell);
+}
+
+#[gpui_kit::test]
 fn a_cell_the_user_enters_as_the_agent_left_it_leaves_the_review(cx: &mut TestAppContext) {
     let mut app = zeros_over_one_two_three(cx);
     app.select("A1");
@@ -658,8 +703,10 @@ fn a_reject_while_a_command_blocks_editing_keeps_the_review(cx: &mut TestAppCont
     app.update_in_window(|workspace, window, cx| workspace.reject_review_cell(window, cx));
     reject_all(&mut app);
     assert_eq!(pending(&mut app), 3);
-    let busy = "Still calculating, try again in a moment.";
-    assert_eq!(app.notice_severity(busy), Some(Severity::Warning));
+    assert_eq!(
+        app.notice_severity(STILL_CALCULATING),
+        Some(Severity::Warning)
+    );
     app.update(|workspace, _| workspace.conversion = None);
     reject_all(&mut app);
     assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
