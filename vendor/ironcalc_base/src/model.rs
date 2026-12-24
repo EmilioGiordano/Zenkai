@@ -478,6 +478,25 @@ impl<'a> Model<'a> {
         formula: &str,
         context: &CellReferenceRC,
     ) -> Result<String, String> {
+        // Conditional formats store ranges: Excel refuses a table in them.
+        self.user_formula_to_internal_keeping(formula, context, &|_| false)
+    }
+
+    /// As [`Model::user_formula_to_internal`], for a name, which keeps the tables it reads.
+    pub(crate) fn user_name_to_internal(
+        &mut self,
+        formula: &str,
+        context: &CellReferenceRC,
+    ) -> Result<String, String> {
+        self.user_formula_to_internal_keeping(formula, context, &|_| true)
+    }
+
+    fn user_formula_to_internal_keeping(
+        &mut self,
+        formula: &str,
+        context: &CellReferenceRC,
+        keeps_table: &dyn Fn(&str) -> bool,
+    ) -> Result<String, String> {
         let trimmed = formula.trim();
         let had_equals = trimmed.starts_with('=');
         let body = trimmed.strip_prefix('=').unwrap_or(trimmed);
@@ -490,8 +509,7 @@ impl<'a> Model<'a> {
         if let Node::ParseErrorKind { .. } = node {
             return Err(format!("Invalid formula: '{formula}'"));
         }
-        // Conditional formats store ranges: Excel refuses a table in them.
-        forget_structured_references(&mut node, &|_| false);
+        forget_structured_references(&mut node, keeps_table);
         let english = to_english_string(&node, context);
         Ok(if had_equals {
             format!("={english}")
@@ -4244,7 +4262,7 @@ impl<'a> Model<'a> {
         // Defined-name formulas are stored internally in English so they keep
         // working when the user switches language/locale.
         let context = self.defined_name_context();
-        let internal_formula = self.user_formula_to_internal(formula, &context)?;
+        let internal_formula = self.user_name_to_internal(formula, &context)?;
         self.put_defined_name(name, sheet_id, internal_formula);
         Ok(())
     }
@@ -4390,7 +4408,7 @@ impl<'a> Model<'a> {
     ) -> Result<(), String> {
         // Defined-name formulas are stored internally in English.
         let context = self.defined_name_context();
-        let internal_formula = self.user_formula_to_internal(new_formula, &context)?;
+        let internal_formula = self.user_name_to_internal(new_formula, &context)?;
         self.replace_defined_name(name, scope, new_name, new_scope, internal_formula, None)
             .map(|_| ())
     }
@@ -4628,8 +4646,8 @@ impl<'a> Model<'a> {
     /// without changing `self.workbook.tables`. Formulas store a structured reference as its
     /// text, so the shared formulas whose reading may change with the tables that changed are
     /// parsed again, and defined names too when one holds a formula. Returns those shared
-    /// formulas, `(sheet, indices)`: the cells holding them must be evaluated again, which
-    /// is left to the caller.
+    /// formulas, `(sheet, indices)`, and the ones that use a name when a name may read them:
+    /// the cells holding them must be evaluated again, which is left to the caller.
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) -> Vec<(u32, Vec<i32>)> {
         let old = self.parser.tables();
         if old == &tables {
@@ -4709,7 +4727,11 @@ impl<'a> Model<'a> {
             )
         });
         if has_formula {
+            let names_read_them = self.names_may_read_tables(&is_changed, sheets_gone);
             self.parse_defined_names();
+            if names_read_them {
+                self.add_formulas_using_names(&mut reparsed);
+            }
         }
         reparsed
     }
@@ -4748,9 +4770,9 @@ impl<'a> Model<'a> {
     /// As [Model::set_parser_tables], for a caller that drops tables the formulas still read,
     /// such as after a row or column edit a table could not follow: each formula that names a
     /// table the parser knows and `tables` lacks is first written as the ranges it reads, so
-    /// it keeps reading the same cells. Formulas must have been parsed against the parser's
-    /// current tables at the cells they are in now. The shared formulas returned include
-    /// those the cells now point at.
+    /// it keeps reading the same cells, and so is each defined name. Formulas must have been
+    /// parsed against the parser's current tables at the cells they are in now. The shared
+    /// formulas returned include those the cells now point at.
     pub fn set_parser_tables_keeping_dropped_reads(
         &mut self,
         tables: HashMap<String, Table>,
@@ -4765,6 +4787,7 @@ impl<'a> Model<'a> {
         let mut written = Vec::new();
         if !dropped.is_empty() {
             let keeps = |name: &str| !dropped.iter().any(|gone| gone == name);
+            self.write_ranges_in_names(&keeps);
             for sheet in 0..self.workbook.worksheets.len() {
                 let indices = self.write_ranges_for_tables(sheet, &keeps);
                 if !indices.is_empty() {

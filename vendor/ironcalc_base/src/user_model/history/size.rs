@@ -1011,8 +1011,9 @@ impl HeapBytes for Diff {
             } => moves.heap_bytes() + old_cells.heap_bytes() + empty_rows.heap_bytes(),
             Diff::RestoreFormulas {
                 formulas,
+                names,
                 table_moves,
-            } => formulas.heap_bytes() + table_moves.heap_bytes(),
+            } => formulas.heap_bytes() + names.heap_bytes() + table_moves.heap_bytes(),
             Diff::RestoreLineLosses { sheet: _, losses } => losses.heap_bytes(),
             Diff::SetFormulas { sheet: _, changes } => changes.heap_bytes(),
             Diff::SetColumnWidth {

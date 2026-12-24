@@ -696,7 +696,7 @@ impl<'a> Model<'a> {
             losses.rules = Some(rules);
         }
 
-        losses.names = self.displace_names(edit)?;
+        losses.names = self.displace_names(edit, table_moves.as_ref())?;
         let mut stale = plan.stale;
         if let Some(table_moves) = &table_moves {
             let reparsed = self.move_parser_tables(table_moves);

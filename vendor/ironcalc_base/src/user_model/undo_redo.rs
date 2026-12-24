@@ -765,9 +765,12 @@ impl<'a> UserModel<'a> {
                     ))?;
                     needs_evaluation = true;
                 }
-                Diff::RestoreFormulas { formulas, .. } => {
+                Diff::RestoreFormulas {
+                    formulas, names, ..
+                } => {
                     needs_evaluation = true;
                     self.restore_formulas(formulas)?;
+                    self.model.restore_names(names)?;
                     self.pending_recalculation.add_cells(
                         formulas
                             .iter()

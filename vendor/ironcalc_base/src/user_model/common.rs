@@ -1258,8 +1258,8 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    // The step that gives back, on undo, every formula holding a structured reference as it
-    // is now, before a row or column edit rewrites some of them as ranges.
+    // The step that gives back, on undo, every formula and name holding a structured reference
+    // as it is now, before a row or column edit rewrites some of them as ranges.
     fn structured_formulas(&self) -> Result<Option<Diff>, String> {
         Ok(self.formulas_naming_tables(&|_| true, self.model.table_moves.clone()))
     }
@@ -1274,6 +1274,7 @@ impl<'a> UserModel<'a> {
         if self.model.workbook.tables.is_empty() {
             return None;
         }
+        let kept_names = self.model.names_of_tables(names);
         let mut formulas = Vec::new();
         for (index, worksheet) in self.model.workbook.worksheets.iter().enumerate() {
             let structured: Vec<bool> = self.model.parsed_formulas[index]
@@ -1305,8 +1306,9 @@ impl<'a> UserModel<'a> {
                 }
             }
         }
-        (!formulas.is_empty()).then_some(Diff::RestoreFormulas {
+        (!formulas.is_empty() || !kept_names.is_empty()).then_some(Diff::RestoreFormulas {
             formulas,
+            names: kept_names,
             table_moves,
         })
     }
@@ -3269,7 +3271,7 @@ impl<'a> UserModel<'a> {
             .get_defined_name_formula(name, scope)
             .map_err(|_| "General: Failed to get old name")?;
         let context = self.model.defined_name_context();
-        let internal_formula = self.model.user_formula_to_internal(new_formula, &context)?;
+        let internal_formula = self.model.user_name_to_internal(new_formula, &context)?;
         let renamed = self.model.replace_defined_name(
             name,
             scope,
