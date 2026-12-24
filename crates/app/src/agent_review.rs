@@ -830,6 +830,47 @@ mod tests {
     }
 
     #[test]
+    fn a_change_leaves_when_a_write_elsewhere_spills_over_its_cell() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        for (a1, text) in [
+            ("D1", "1"),
+            ("A1", "=SEQUENCE(D1)"),
+            ("A2", "7"),
+            ("B1", "8"),
+        ] {
+            workbook.set_input(SHEET, cell(a1).pos, text).unwrap();
+        }
+        let mut review = Review::default();
+        for a1 in ["A2", "B1"] {
+            let over = if a1 == "A2" { "" } else { "x" };
+            let changes = write_over(&mut workbook, a1, &[&[over]]);
+            record_now(&mut review, &workbook, changes);
+        }
+        catch_up(&mut review, &workbook);
+        assert_eq!(marked(&review), cells_named(&["A2", "B1"]));
+        workbook.set_input(SHEET, cell("D1").pos, "3").unwrap();
+        catch_up(&mut review, &workbook);
+        assert_eq!(marked(&review), cells_named(&["B1"]));
+    }
+
+    #[test]
+    fn a_change_in_the_areas_written_is_read_again_however_many_they_are() {
+        for writes in [1, MAX_AREAS_COMPARED, MAX_AREAS_COMPARED + 1] {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let changes = write_over(&mut workbook, "A1", &[&["x", "x"]]);
+            let mut review = Review::default();
+            record_now(&mut review, &workbook, changes);
+            catch_up(&mut review, &workbook);
+            for _ in 1..writes {
+                workbook.set_input(SHEET, cell("C9").pos, "1").unwrap();
+            }
+            workbook.set_input(SHEET, cell("B1").pos, "typed").unwrap();
+            catch_up(&mut review, &workbook);
+            assert_eq!(marked(&review), cells_named(&["A1"]), "{writes}");
+        }
+    }
+
+    #[test]
     fn a_hand_edit_or_an_undo_takes_the_cell_out() {
         let mut review = three();
         let mut workbook = Workbook::new_empty().unwrap();
