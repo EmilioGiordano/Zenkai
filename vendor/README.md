@@ -1583,6 +1583,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
   `src/test/test_structured_references.rs`, and Zenkai's
   `crates/engine/src/deleted_table_columns_tests.rs`.
+- SUBTOTAL looks for the rows the filter of a table hides in the tables of the parser instead
+  of in `workbook.tables`, so it follows a table a row or column edit moved
+  (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
+  dropped reads evaluate the SUBTOTAL over a sheet whose filtered tables changed, as if rows
+  had been hidden or shown on it (`sheets_filtered_otherwise` in `src/user_model/common.rs`)
+  (#793). Needs the parser tables patch above. Tests:
+  `subtotal_follows_the_filtered_tables_of_the_parser` in
+  `src/test/user_model/test_scattered_rows.rs`, and Zenkai's
+  `crates/engine/src/subtotal_tables_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
   `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
   pastes those instead of reading the source again, so pasting the copy several times
