@@ -375,13 +375,14 @@ fn read_phases<R: Read + Seek>(
     let part_names = tracing::info_span!("open_part_names").in_scope(|| {
         layout::names_in_order(&mut archive).map(|names| layout::part_names_of(&names))
     })?;
-    let layout = PackageLayout {
+    let mut layout = PackageLayout {
         worksheets: worksheet_paths,
         shared_strings,
         styles,
         part_names,
         names_place: package.names_place,
         sheet_links,
+        shared_formulas: Vec::new(),
     };
     let names = Names {
         sheets: &package.sheet_names,
@@ -401,7 +402,7 @@ fn read_phases<R: Read + Seek>(
     tracing::info_span!("open_fill")
         .in_scope(|| {
             guarded(|| {
-                assemble::fill(&mut workbook, cells, converted)?;
+                layout.shared_formulas = assemble::fill(&mut workbook, cells, converted)?;
                 Ok(workbook)
             })
         })

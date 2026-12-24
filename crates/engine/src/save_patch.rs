@@ -160,8 +160,9 @@ pub(crate) fn patch_plan(
         tracing::info!("a style the file holds changed; the save writes everything");
         return Ok(None);
     }
+    let refused = |index: usize| saved.refused_by_excel.get(index) == Some(&true);
     let changed: Vec<usize> = (0..prints.len())
-        .filter(|&index| prints[index].changed_since(&saved.sheets[index]))
+        .filter(|&index| prints[index].changed_since(&saved.sheets[index]) || refused(index))
         .collect();
     let new_arrays = changed
         .iter()
@@ -236,7 +237,7 @@ pub(crate) fn patch_plan(
     let linked_in_file = kept_tables(data.book, &saved.held);
     let mut sheets = Vec::with_capacity(changed.len());
     let mut notes = Vec::new();
-    let mut whole = BTreeSet::new();
+    let mut whole: BTreeSet<usize> = (0..prints.len()).filter(|&index| refused(index)).collect();
     let mut written_whole = BTreeSet::new();
     let mut pending = changed;
     // A sheet that names a table this save unlinks is written whole, also when it did not
@@ -428,6 +429,7 @@ pub(crate) fn patch_plan(
         kept_table_rels,
         losses_through: carried.losses(),
         deletion: saved.deletion,
+        refused_by_excel: vec![false; prints.len()],
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -763,6 +765,7 @@ mod tests {
                 kept_table_rels: vec![None],
                 losses_through: 0,
                 deletion: 0,
+                refused_by_excel: vec![false],
             },
             unspliceable: Vec::new(),
         };

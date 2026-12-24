@@ -279,6 +279,7 @@ fn full_contents(
         metadata: Metadata::Written,
         losses_through: carried.losses(),
         deletion: carried.deletion(),
+        refused_by_excel: vec![false; data.book.worksheets.len()],
     })
 }
 

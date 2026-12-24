@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
-use ironcalc::export::ValueMetadata;
+use ironcalc::export::{ValueMetadata, excel_never_shares};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
 
@@ -148,6 +148,9 @@ pub(crate) struct Contents {
     // `Carried::deletion` when the file was written. A deleted sheet changes what the others
     // read, also in what a save copies without reading.
     pub(crate) deletion: u64,
+    // By position, as `worksheets`: whether the part holds something Excel refuses, which an
+    // earlier Zenkai wrote. The next save writes the sheet whole, edited or not.
+    pub(crate) refused_by_excel: Vec<bool>,
 }
 
 impl Contents {
@@ -359,6 +362,23 @@ pub(crate) struct FileOnDisk<'a> {
     pub(crate) parts: OpenedParts,
 }
 
+// Judged on the formulas the model read, before anything edits them.
+fn refused_by_excel(layout: &PackageLayout, data: ModelData<'_>) -> Vec<bool> {
+    (0..layout.worksheets.len())
+        .map(|index| {
+            let formulas = data.formulas.get(index);
+            layout.shared_formulas.get(index).is_some_and(|shared| {
+                shared.iter().any(|&number| {
+                    usize::try_from(number)
+                        .ok()
+                        .and_then(|number| formulas?.get(number))
+                        .is_some_and(|(formula, _)| excel_never_shares(formula))
+                })
+            })
+        })
+        .collect()
+}
+
 // When a save could copy from the file: its strings and cell formats line up with the
 // model's, so a rewritten sheet's indexes mean the same there, and each part name is there once, so
 // the part a save rewrites is the one a reader reads. `data` must still hold the values
@@ -386,6 +406,7 @@ pub(crate) fn opened(
         tracing::info!("the sheet parts do not line up; the first save writes everything");
         return None;
     }
+    let refused_by_excel = refused_by_excel(&layout, data);
     let prints = StylesBase::opened(layout.styles, &data.book.styles).and_then(|styles| {
         let book = book_print(data.book)?;
         Ok((styles, book, sheet_prints(data, carried)?))
@@ -417,6 +438,7 @@ pub(crate) fn opened(
                 held,
                 losses_through: carried.losses(),
                 deletion: carried.deletion(),
+                refused_by_excel,
             },
             unspliceable: Vec::new(),
         }),

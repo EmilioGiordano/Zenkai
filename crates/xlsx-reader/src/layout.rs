@@ -20,6 +20,8 @@ pub struct PackageLayout {
     pub names_place: NamesPlace,
     // By position, as `worksheets`.
     pub sheet_links: Vec<SheetLinks>,
+    // By position, the model's number of each formula the part writes as a shared one.
+    pub shared_formulas: Vec<Vec<i32>>,
 }
 
 // A zip may hold two entries of one name. Readers look a name up and get one of them, so

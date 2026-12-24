@@ -218,6 +218,7 @@ mod tests {
             part_names: PartNames::Unique,
             names_place: NamesPlace::Found,
             sheet_links,
+            shared_formulas: Vec::new(),
         }
     }
 

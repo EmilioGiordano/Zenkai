@@ -29,14 +29,12 @@ use ironcalc_base::{
         parser::{
             static_analysis::StaticResult,
             stringify::{to_excel_array_string, to_excel_string},
-            structured_reference::has_structured_reference,
             Node,
         },
         token::Error,
         types::CellReferenceRC,
         utils::number_to_column,
     },
-    has_parse_error,
     types::{
         ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
         StoredValue, Worksheet,
@@ -47,7 +45,7 @@ use ironcalc_base::{
 use crate::export::auto_filter::get_auto_filter_xml;
 use crate::export::conditional_formatting::get_conditional_formatting_xml;
 
-use super::{escape::escape_xml, xml_constants::XML_DECLARATION};
+use super::{escape::escape_xml, shared_formulas::written_in_full, xml_constants::XML_DECLARATION};
 
 enum ExportedFormulaValue<'a> {
     Boolean(bool),
@@ -151,12 +149,10 @@ pub enum SharedFormula {
 // Cells down a column that hold the same formula have it shifted by their row, which
 // is what a shared formula stands for. The first cell of a run of two or more writes the
 // text and the range, the rest only point at it.
-// A formula that did not parse is its raw text, which does not shift with the row, and a
-// formula that names a table is written whole in each cell, as Excel writes it: both are
-// flagged in `written_whole`, indexed by formula.
+// The formulas flagged in `in_full`, indexed by formula, are written in full in each cell.
 fn shared_formula_of(
     worksheet: &Worksheet,
-    written_whole: &[bool],
+    in_full: &[bool],
     row: i32,
     column: i32,
     cell: &Cell,
@@ -168,7 +164,7 @@ fn shared_formula_of(
     };
     if usize::try_from(*f)
         .ok()
-        .and_then(|index| written_whole.get(index))
+        .and_then(|index| in_full.get(index))
         .copied()
         .unwrap_or(false)
     {
@@ -371,9 +367,9 @@ pub fn write_worksheet_xml<W: Write>(
     )?;
 
     let sheet_name = worksheet.get_name();
-    let written_whole: Vec<bool> = parsed_formulas
+    let in_full: Vec<bool> = parsed_formulas
         .iter()
-        .map(|(node, _)| has_parse_error(node) || has_structured_reference(node))
+        .map(|(node, _)| written_in_full(node))
         .collect();
     let mut shared_runs = HashMap::new();
     let mut next_si = 0;
@@ -389,7 +385,7 @@ pub fn write_worksheet_xml<W: Write>(
             |column_index, cell| {
                 shared_formula_of(
                     worksheet,
-                    &written_whole,
+                    &in_full,
                     *row_index,
                     column_index,
                     cell,
