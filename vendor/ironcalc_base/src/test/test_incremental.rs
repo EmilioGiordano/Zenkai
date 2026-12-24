@@ -173,7 +173,7 @@ fn formula_evaluations_counts_each_formula_reached_once() {
     model.evaluate_indexed();
     let counted = model.formula_evaluations();
     let edited = set(&mut model, "A1", "5");
-    model.evaluate_incremental(&[edited], &[]);
+    model.evaluate_incremental(&edits_of(&[edited]));
     assert_eq!(model.formula_evaluations(), counted + 2);
     model.evaluate();
     assert_eq!(model.formula_evaluations(), counted + 5);
