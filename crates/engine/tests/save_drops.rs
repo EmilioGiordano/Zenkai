@@ -749,16 +749,42 @@ fn a_row_inserted_above_a_table_and_a_note_shifts_both() {
     open_xlsx(&again.path).unwrap();
 }
 
-// A column inserted inside a table changes its columns, which the table part does not
-// follow, so the table is dropped and the save says so.
+// As in Excel, a column inserted inside a table is one more of its columns, and a note beside
+// the table moves with it.
 #[test]
-fn inserting_a_column_inside_a_table_drops_its_tables_and_says_so() {
+fn inserting_a_column_inside_a_table_keeps_the_table_and_a_note() {
     let dir = tempfile::tempdir().unwrap();
-    let path = source(dir.path(), with_table);
+    let path = source(dir.path(), |held| {
+        with_table(held);
+        held.insert_note(0, 4, &Note::new("beside")).unwrap();
+    });
+    let original = std::fs::read(&path).unwrap();
     let mut book = open_xlsx(&path).unwrap().workbook;
     book.insert_columns(SheetId(0), ColIdx::clamped(1), 1)
         .unwrap();
     let saved = save(&book, &dir.path().join("inserted-column.xlsx"));
+    assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+    assert_eq!(saved.kept, scan(&saved.bytes));
+    let table = String::from_utf8(part(&saved.bytes, "xl/tables/table1.xml").unwrap()).unwrap();
+    assert!(table.contains(r#"ref="A1:D3""#), "{table}");
+    // The file calls its own columns Column1 to Column3.
+    assert!(table.contains(r#"name="Column4""#), "{table}");
+    let comments = String::from_utf8(part(&saved.bytes, "xl/comments1.xml").unwrap()).unwrap();
+    assert!(comments.contains(r#"ref="F1""#), "{comments}");
+    assert_eq!(part(&saved.bytes, HELD_RELS), part(&original, HELD_RELS));
+    let reopened = open_xlsx(&saved.path).unwrap().workbook;
+    assert_eq!(reopened.input(SheetId(0), pos("B1")), "Column4");
+}
+
+// A table without its header row would name its columns after a row of data, so it is dropped
+// and the save says so.
+#[test]
+fn deleting_the_header_row_of_a_table_drops_its_tables_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), with_table);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_rows(SheetId(0), RowIdx::clamped(0), 1).unwrap();
+    let saved = save(&book, &dir.path().join("deleted-header.xlsx"));
     assert!(
         saved.dropped.contains(&Unsupported::Tables),
         "{:?}",

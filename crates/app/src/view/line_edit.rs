@@ -99,29 +99,32 @@ pub(super) fn copyable_lines(areas: &[Range]) -> Option<LinesCopy> {
 fn apply_runs(
     workbook: &mut Workbook,
     sheet: SheetId,
+    axis: LineAxis,
     runs: &[Lines],
     change: LineChange,
 ) -> Result<(), EngineError> {
-    for run in runs.iter().rev() {
-        match run.axis {
-            LineAxis::Row => {
-                let row = RowIdx::clamped(i64::from(run.first));
-                match change {
-                    LineChange::Insert => workbook.insert_rows(sheet, row, run.count())?,
-                    LineChange::Delete => workbook.delete_rows(sheet, row, run.count())?,
-                }
-            }
-            LineAxis::Column => {
-                let col = ColIdx::clamped(i64::from(run.first));
-                let count = u16::try_from(run.count()).unwrap_or(MAX_COLS);
-                match change {
-                    LineChange::Insert => workbook.insert_columns(sheet, col, count)?,
-                    LineChange::Delete => workbook.delete_columns(sheet, col, count)?,
-                }
-            }
+    let row = |run: &Lines| RowIdx::clamped(i64::from(run.first));
+    let columns = |run: &Lines| {
+        let first = ColIdx::clamped(i64::from(run.first));
+        (first, u16::try_from(run.count()).unwrap_or(MAX_COLS))
+    };
+    let mut last_first = runs.iter().rev();
+    match (axis, change) {
+        (LineAxis::Row, LineChange::Insert) => {
+            last_first.try_for_each(|run| workbook.insert_rows(sheet, row(run), run.count()))
+        }
+        (LineAxis::Row, LineChange::Delete) => {
+            last_first.try_for_each(|run| workbook.delete_rows(sheet, row(run), run.count()))
+        }
+        (LineAxis::Column, LineChange::Insert) => last_first.try_for_each(|run| {
+            let (first, count) = columns(run);
+            workbook.insert_columns(sheet, first, count)
+        }),
+        (LineAxis::Column, LineChange::Delete) => {
+            let runs: Vec<_> = runs.iter().map(columns).collect();
+            workbook.delete_column_runs(sheet, &runs)
         }
     }
-    Ok(())
 }
 
 // What stays selected after an insert: the new blank lines, so an area moves down or right
@@ -200,7 +203,7 @@ impl Workspace {
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
         let queued = self.edit(window, cx, move |wb| {
             in_areas_step(wb, &edit_areas, Budget::Unlimited, |wb| {
-                apply_runs(wb, sheet, &edit_runs, change)
+                apply_runs(wb, sheet, axis, &edit_runs, change)
             })?;
             reached.store(wb.undo_depth(), Ordering::Release);
             ran.store(true, Ordering::Release);

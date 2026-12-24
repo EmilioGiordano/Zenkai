@@ -492,7 +492,7 @@ fn structured_references_typed_after_move_resolve_shifted_and_block_after_drop()
 
     // Fallback drop removes the table from IronCalc's parser so stale refs cannot resolve.
     woken
-        .delete_columns(sheet, ColIdx::new(2).unwrap(), 1)
+        .delete_columns(sheet, ColIdx::new(2).unwrap(), 3)
         .unwrap();
     woken
         .set_input(sheet, pos("A3"), "=SUM(Sales[Price])")
@@ -527,20 +527,65 @@ fn assert_fallback_drops_table(action: impl FnOnce(&mut Workbook, SheetId)) {
     assert!(read_zip_text(&path, "xl/worksheets/_rels/sheet1.xml.rels").is_none());
 }
 
+// Each new column is in the part under a name and an id of its own, and its header cell holds
+// the name.
 #[test]
-fn fallback_column_insert_touching_table_drops_and_reports() {
+fn inserting_columns_inside_a_table_adds_them_to_the_table_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("columns.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.insert_columns(SheetId(0), ColIdx::new(2).unwrap(), 2)
+        .unwrap();
+    assert_eq!(book.input(SheetId(0), pos("C2")), "Column1");
+    assert_eq!(book.input(SheetId(0), pos("D2")), "Column2");
+    let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert_eq!(snap.dropped(), &[]);
+    save_xlsx(snap).unwrap();
+    let xml = read_zip_text(&path, "xl/tables/table1.xml").unwrap();
+    for held in [
+        r#"ref="B2:F6""#,
+        r#"<autoFilter ref="B2:F5"><sortState ref="B3:F5"><sortCondition ref="E3:E5"/>"#,
+        r#"<tableColumns count="5"><tableColumn id="1" name="Item" totalsRowLabel="Total"/><tableColumn id="4" name="Column1"/><tableColumn id="5" name="Column2"/><tableColumn id="2" name="Price""#,
+        "<calculatedColumnFormula>[@Price]*$I$1</calculatedColumnFormula>",
+    ] {
+        assert!(xml.contains(held), "{held} in {xml}");
+    }
+}
+
+#[test]
+fn fallback_column_delete_of_every_table_column_drops_and_reports() {
     assert_fallback_drops_table(|book, sheet| {
-        book.insert_columns(sheet, ColIdx::new(2).unwrap(), 1)
+        book.delete_columns(sheet, ColIdx::new(1).unwrap(), 3)
             .unwrap();
     });
 }
 
+// The part keeps the columns that are left and their formulas, with #REF! where they named the
+// deleted one, as Excel writes them.
 #[test]
-fn fallback_column_delete_touching_table_drops_and_reports() {
-    assert_fallback_drops_table(|book, sheet| {
-        book.delete_columns(sheet, ColIdx::new(1).unwrap(), 1)
-            .unwrap();
-    });
+fn deleting_a_table_column_takes_it_out_of_the_table_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("column.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_columns(SheetId(0), ColIdx::new(2).unwrap(), 1)
+        .unwrap();
+    let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert_eq!(snap.dropped(), &[]);
+    save_xlsx(snap).unwrap();
+    let xml = read_zip_text(&path, "xl/tables/table1.xml").unwrap();
+    for held in [
+        r#"ref="B2:C6""#,
+        r#"<autoFilter ref="B2:C5">"#,
+        r#"<tableColumns count="2"><tableColumn id="1" name="Item" totalsRowLabel="Total"/><tableColumn id="3" name="Total""#,
+        "<calculatedColumnFormula>#REF!*$F$1</calculatedColumnFormula>",
+        "<totalsRowFormula>SUBTOTAL(109,[Total])</totalsRowFormula>",
+    ] {
+        assert!(xml.contains(held), "{held} in {xml}");
+    }
+    assert!(!xml.contains("Price"), "{xml}");
+    assert!(!xml.contains("sortState"), "{xml}");
 }
 
 #[test]
@@ -713,8 +758,8 @@ fn dropping_one_of_two_tables_on_a_sheet_keeps_the_other_shifted() {
     );
 
     let mut book = open_xlsx(&path).unwrap().workbook;
-    // Deleting column B touches Left (dropped) and shifts Right to E2:G6.
-    book.delete_columns(sheet, ColIdx::new(1).unwrap(), 1)
+    // Deleting columns B to D drops Left and shifts Right to C2:E6.
+    book.delete_columns(sheet, ColIdx::new(1).unwrap(), 3)
         .unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
@@ -729,7 +774,7 @@ fn dropping_one_of_two_tables_on_a_sheet_keeps_the_other_shifted() {
         "{sheet_xml}"
     );
     let t2_xml = read_zip_text(&path, "xl/tables/table2.xml").unwrap();
-    assert!(t2_xml.contains(r#"ref="E2:G6""#), "{t2_xml}");
+    assert!(t2_xml.contains(r#"ref="C2:E6""#), "{t2_xml}");
 }
 
 #[test]
@@ -1036,8 +1081,8 @@ fn undoing_the_delete_of_a_table_sheet_saves_the_table() {
     assert_eq!(reopened.cell(SheetId(0), pos("A1")).number, Some(60.0));
 }
 
-// A column inserted inside the table drops it. A formula that still named the table keeps
-// reading the same cells, written as their range, and undo gives back the structured text.
+// A deleted totals row drops the table. A formula that still named the table keeps reading
+// the same cells, written as their range, and undo gives back the structured text.
 #[test]
 fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
     let dir = tempfile::tempdir().unwrap();
@@ -1057,15 +1102,14 @@ fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
     ];
     let dropped = [
         ("A1", "=COUNTA($B$3:$B$5)", 3.0),
-        ("A2", "=SUM($D$3:$D$5)", 60.0),
+        ("A2", "=SUM($C$3:$C$5)", 60.0),
     ];
     for (cell, formula, _) in named {
         book.set_input(sheet, pos(cell), formula).unwrap();
     }
     assert_reads(&book, named);
 
-    book.insert_columns(sheet, ColIdx::new(2).unwrap(), 1)
-        .unwrap();
+    book.delete_rows(sheet, RowIdx::new(5).unwrap(), 1).unwrap();
     assert_reads(&book, dropped);
     book.undo().unwrap();
     assert_reads(&book, named);
@@ -1334,10 +1378,10 @@ fn a_formula_on_another_sheet_keeps_naming_a_table_a_row_edit_moves() {
     assert_reads(&book, 65.0, "B2:D7");
 }
 
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn up_to(&mut self, last: u32) -> u32 {
+    pub(crate) fn up_to(&mut self, last: u32) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -1352,7 +1396,7 @@ impl Random {
         let sheet = SheetId(0);
         let row = RowIdx::new(self.up_to(9) - 1).unwrap();
         let column = ColIdx::new(u16::try_from(self.up_to(7) - 1).unwrap()).unwrap();
-        match self.up_to(12) {
+        match self.up_to(13) {
             1..=3 => book.insert_rows(sheet, row, self.up_to(2)),
             4 | 5 => book.delete_rows(sheet, row, 1),
             6 => book.insert_columns(sheet, column, 1),
@@ -1367,12 +1411,16 @@ impl Random {
                 book.set_input(on, CellPos::new(row, ColIdx::new(8).unwrap()), formula)
             }
             10 | 11 => book.undo(),
+            12 if self.up_to(3) == 1 => {
+                let last = ColIdx::new(column.get() + 2).unwrap();
+                book.delete_column_runs(sheet, &[(column, 1), (last, 1)])
+            }
             _ => book.redo(),
         }
     }
 }
 
-const STRUCTURED: [&str; 8] = [
+const STRUCTURED: [&str; 10] = [
     "=SUM(Sales[Price])",
     "=Sales[[#This Row],[Price]]*2",
     "=SUM(Sales[[#Totals],[Price]])",
@@ -1381,6 +1429,8 @@ const STRUCTURED: [&str; 8] = [
     "=SUM(Sales[[Price]:[Total]])",
     "=MATCH(20,Sales[Price],0)",
     "=ROWS(Sales[#Data])",
+    "=ROWS(Sales[])",
+    "=SUM(Sales[[Item]:[Total]])",
 ];
 
 #[test]

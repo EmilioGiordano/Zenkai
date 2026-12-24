@@ -867,21 +867,25 @@ impl<'a> Model<'a> {
             return;
         };
 
-        for &(r1, c1, r2, c2) in ranges {
-            for row in r1..=r2 {
-                for column in c1..=c2 {
-                    let ctx = CellReferenceIndex { sheet, row, column };
-                    let matches = match self.evaluate_node_in_context(&node, ctx) {
-                        CalcResult::Number(n) => n != 0.0,
-                        CalcResult::Boolean(b) => b,
-                        _ => false,
-                    };
-                    if matches {
-                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
+        // Here too: a rule of a file just opened is not parsed until now.
+        self.with_room_for_lambdas(|model| {
+            for &(r1, c1, r2, c2) in ranges {
+                for row in r1..=r2 {
+                    for column in c1..=c2 {
+                        let ctx = CellReferenceIndex { sheet, row, column };
+                        let matches = match model.evaluate_formula_node(&node, ctx) {
+                            CalcResult::Number(n) => n != 0.0,
+                            CalcResult::Boolean(b) => b,
+                            _ => false,
+                        };
+                        if matches {
+                            let result = CfCellResult::Dxf(dxf_id);
+                            model.record_cf_result(row, column, result, stop_if_true);
+                        }
                     }
                 }
             }
-        }
+        });
     }
 
     fn apply_cf_unique_values(

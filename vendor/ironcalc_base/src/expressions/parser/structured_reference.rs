@@ -4,6 +4,7 @@ use bitcode::{Decode, Encode};
 
 use super::Node;
 use crate::expressions::token::{Error, TableReference, TableSpecifier};
+use crate::types::TableColumn;
 
 /// A structured reference as a formula wrote it, such as `Sales[[#Data],[Qty]]`. The parser
 /// keeps it on the reference or range it resolves to.
@@ -12,6 +13,8 @@ pub struct StructuredReference {
     pub table_name: String,
     pub specifier: Option<TableSpecifier>,
     pub table_reference: Option<TableReference>,
+    /// Whether the table's name alone, as Excel shows `Sales[]`, reads back as this reference.
+    pub reads_alone: bool,
 }
 
 impl StructuredReference {
@@ -21,8 +24,8 @@ impl StructuredReference {
         let table = &self.table_name;
         let bracketed = |column: &str| format!("[{}]", escape_column(column));
         match (&self.specifier, &self.table_reference) {
-            // `Sales[]` reads back as the bare table name, so the same rows are named.
-            (None, None) => format!("{table}[#Data]"),
+            // Excel saves a bare table name with empty brackets and shows it without them.
+            (None, None) => format!("{table}[]"),
             (Some(specifier), None) => format!("{table}[{}]", specifier_text(specifier)),
             // Excel writes a lone column in one pair of brackets unless its name starts or
             // ends with a space.
@@ -53,6 +56,10 @@ impl StructuredReference {
 pub struct TableMoves {
     // By table name in lowercase, as table names are matched without case.
     pub(crate) references: HashMap<String, String>,
+    // The columns after the edit of each table whose own columns it inserts or deletes.
+    pub(crate) columns: HashMap<String, Vec<String>>,
+    // The first and last column of each run the same command deletes in a later edit.
+    pub(crate) deleted_later: Vec<(i32, i32)>,
 }
 
 impl TableMoves {
@@ -61,14 +68,57 @@ impl TableMoves {
         self.references.insert(name.to_lowercase(), reference);
     }
 
+    /// Records that the edit inserts or deletes columns inside the table `name`, which has
+    /// `columns` after it.
+    pub fn set_columns(&mut self, name: &str, columns: Vec<String>) {
+        self.columns.insert(name.to_lowercase(), columns);
+    }
+
+    /// Records that a later edit of the same command deletes `count` columns from `first`, to
+    /// the left of those this edit deletes. This edit may write a reference to a table as a
+    /// range, which no longer tells that it named one of them.
+    pub fn delete_later(&mut self, first: i32, count: i32) {
+        self.deleted_later.push((first, first + count - 1));
+    }
+
+    pub(crate) fn deletes_later(&self, column: i32) -> bool {
+        self.deleted_later
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&column))
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.references.is_empty()
+        self.references.is_empty() && self.deleted_later.is_empty()
+    }
+
+    pub(crate) fn columns(&self, name: &str) -> Option<&Vec<String>> {
+        self.columns.get(&name.to_lowercase())
     }
 
     /// The range the table `name` covers after the edit, if the edit carries it.
     pub fn reference(&self, name: &str) -> Option<&String> {
         self.references.get(&name.to_lowercase())
     }
+}
+
+/// The columns `names`, each as `known` holds it. One it does not hold is a new column.
+pub fn columns_named(known: &[TableColumn], names: &[String]) -> Vec<TableColumn> {
+    let known: HashMap<&str, &TableColumn> = known
+        .iter()
+        .map(|column| (column.name.as_str(), column))
+        .collect();
+    let new = |name: &String| TableColumn {
+        name: name.clone(),
+        ..TableColumn::default()
+    };
+    names
+        .iter()
+        .map(|name| {
+            known
+                .get(name.as_str())
+                .map_or_else(|| new(name), |column| (*column).clone())
+        })
+        .collect()
 }
 
 fn specifier_text(specifier: &TableSpecifier) -> &'static str {

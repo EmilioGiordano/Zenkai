@@ -14,6 +14,8 @@ mod date_names;
 mod date_system;
 mod date_time_text;
 mod day_first_date;
+#[cfg(test)]
+mod deleted_table_columns_tests;
 mod duplicates;
 mod edit_profile;
 mod error;
@@ -21,6 +23,8 @@ mod extended_rules;
 mod external_links;
 mod file;
 mod fill;
+#[cfg(test)]
+mod filled_table_columns_tests;
 mod fill_moments;
 mod filter_criteria;
 mod filtered_clear;
@@ -32,6 +36,8 @@ mod held;
 mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
+#[cfg(test)]
+mod inserted_table_columns_tests;
 mod kept_beside;
 mod model;
 mod note_drawing;
@@ -75,6 +81,9 @@ mod sort_header;
 mod streamed_write;
 mod string_marks;
 mod style_growth;
+#[cfg(test)]
+mod subtotal_tables_tests;
+mod table_columns;
 mod table_fill;
 mod table_formula;
 mod table_formula_scan;
