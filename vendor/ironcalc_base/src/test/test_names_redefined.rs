@@ -65,6 +65,17 @@ fn plain_formulas_cut_a_name_redefined_as_a_range() {
 }
 
 #[test]
+fn plain_formulas_cut_a_name_redefined_as_a_formula_that_gives_a_range() {
+    let mut model = model_with_a_name_of_one_cell();
+    redefine(&mut model, "=OFFSET(Sheet1!$A$1,0,0,3,1)");
+    assert_cut(&model);
+    model.undo().unwrap();
+    assert_one_cell(&model);
+    model.redo().unwrap();
+    assert_cut(&model);
+}
+
+#[test]
 fn an_edit_updates_the_formulas_that_cut_a_redefined_name() {
     let mut model = model_with_a_name_of_one_cell();
     redefine(&mut model, "Sheet1!$A$1:$A$3");

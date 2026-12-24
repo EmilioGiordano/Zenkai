@@ -314,6 +314,22 @@ fn a_formula_that_computes_on_a_name_with_a_formula_is_a_dynamic_array() {
     }
 }
 
+#[test]
+fn a_formula_over_a_name_of_an_error_is_plain() {
+    let mut model = new_empty_model();
+    model.new_defined_name("Missing", None, "=#N/A").unwrap();
+    for (formula, value) in [
+        ("=Missing", "#N/A"),
+        ("=ABS(Missing)", "#N/A"),
+        ("=IFNA(Missing,3)", "3"),
+    ] {
+        model._set("A1", formula);
+        model.evaluate();
+        assert_eq!(model._get_cell("A1").dynamic_range(), None, "{formula}");
+        assert_eq!(model._get_text("A1"), value, "{formula}");
+    }
+}
+
 // What a name points at counts wherever the name is, under a sign, an operator or a function.
 #[test]
 fn a_formula_over_a_name_of_one_cell_is_plain() {
