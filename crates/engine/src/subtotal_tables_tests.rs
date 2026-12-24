@@ -1,0 +1,383 @@
+// SUBTOTAL over a table whose own filter hides rows, after edits that move, drop or rename it.
+#![allow(clippy::unwrap_used)]
+
+use std::io::{Cursor, Read, Write};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+use rust_xlsxwriter::{Table, TableColumn, Workbook as Source};
+use zenkai_types::{CellPos, Range, SheetId};
+
+use crate::file::{Unsupported, open_xlsx, open_xlsx_with};
+use crate::inserted_table_columns_tests::{assert_as_a_full_evaluation, cell};
+use crate::save::{SaveTarget, save_xlsx};
+use crate::table_shift_tests::Random;
+use crate::workbook::{Engine, Workbook};
+use crate::{GoalSeek, XlsxReader};
+
+const READERS: SheetId = SheetId(0);
+const DATA: SheetId = SheetId(1);
+const HEADER_ROW: usize = 2;
+const PLACE: &str = "C3:F8";
+const FUNCTIONS: [u32; 22] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+];
+
+type Edit = fn(&mut Workbook) -> Result<(), crate::EngineError>;
+
+// The table Sales over C3:F8 of Data, whose filter on Kind hides rows 6 and 8, and row 10 below
+// it, hidden by hand. Readers holds every SUBTOTAL over its first and last columns.
+fn filtered_book(path: &Path) -> Workbook {
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Readers").unwrap();
+    let sheet = source.add_worksheet().set_name("Data").unwrap();
+    let rows = [
+        (3, 1, "keep"),
+        (4, 2, "keep"),
+        (5, 4, "drop"),
+        (6, 8, "keep"),
+        (7, 16, "drop"),
+        (9, 100, "below"),
+    ];
+    for (row, quantity, kind) in rows {
+        sheet.write_number(row, 2, quantity).unwrap();
+        sheet.write_string(row, 4, kind).unwrap();
+        sheet.write_number(row, 5, quantity * 10).unwrap();
+        if kind != "keep" {
+            sheet.set_row_hidden(row).unwrap();
+        }
+    }
+    let columns = ["Quantity", "Note", "Kind", "Price"];
+    let columns = columns.map(|name| TableColumn::new().set_header(name));
+    let table = Table::new().set_name("Sales").set_columns(&columns);
+    sheet.add_table(2, 2, 7, 5, &table).unwrap();
+    std::fs::write(path, with_table_filter(source.save_to_buffer().unwrap())).unwrap();
+
+    let mut book = open_xlsx(path).unwrap().workbook;
+    for (row, function) in FUNCTIONS.into_iter().enumerate() {
+        for (column, range) in ["C4:C10", "F4:F10"].into_iter().enumerate() {
+            let formula = format!("=SUBTOTAL({function},Data!{range})");
+            book.set_input(READERS, cell(row, column), &formula)
+                .unwrap();
+        }
+    }
+    book.set_input(READERS, cell(0, 2), "=A9*2").unwrap();
+    book.set_input(READERS, cell(0, 3), "=SUBTOTAL(9,Sales[Price])")
+        .unwrap();
+    book
+}
+
+// rust_xlsxwriter writes no criteria in the filter of a table.
+fn with_table_filter(file: Vec<u8>) -> Vec<u8> {
+    let bare = r#"<autoFilter ref="C3:F8"/>"#;
+    let filter = concat!(
+        r#"<autoFilter ref="C3:F8"><filterColumn colId="2"><filters><filter val="keep"/>"#,
+        r#"</filters></filterColumn></autoFilter>"#
+    );
+    let mut archive = zip::ZipArchive::new(Cursor::new(file)).unwrap();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        if name == "xl/tables/table1.xml" {
+            let text = String::from_utf8(body).unwrap();
+            assert!(text.contains(bare), "{text}");
+            body = text.replacen(bare, filter, 1).into_bytes();
+        }
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(&body).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn shown(book: &Workbook) -> Vec<String> {
+    (0..4)
+        .flat_map(|column| (0..FUNCTIONS.len()).map(move |row| cell(row, column)))
+        .map(|at| book.cell(READERS, at).text)
+        .collect()
+}
+
+fn reader(book: &Workbook, row: usize, column: usize) -> String {
+    book.cell(READERS, cell(row, column)).text
+}
+
+fn assert_reopens_with(book: &Workbook, path: &Path, values: &[String], step: &str) {
+    save_xlsx(book.save_snapshot(path, SaveTarget::Copy).unwrap()).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let reopened = open_xlsx_with(path, reader).unwrap().workbook;
+        assert_eq!(shown(&reopened), values, "{step}, reopened");
+    }
+}
+
+fn hide(book: &mut Workbook, at: CellPos) {
+    book.set_rows_hidden(DATA, Range::single(at), true).unwrap();
+}
+
+#[test]
+fn subtotal_skips_the_filtered_rows_of_a_table_that_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let saved = dir.path().join("saved.xlsx");
+    let edits: [(&str, Edit); 8] = [
+        ("a row above", |book| {
+            book.insert_rows(DATA, cell(0, 0).row, 1)
+        }),
+        ("rows above", |book| {
+            book.insert_rows(DATA, cell(1, 0).row, 9)
+        }),
+        ("no row above", |book| {
+            book.delete_rows(DATA, cell(0, 0).row, 1)
+        }),
+        ("a row inside", |book| {
+            book.insert_rows(DATA, cell(4, 0).row, 1)
+        }),
+        ("a column before", |book| {
+            book.insert_columns(DATA, cell(0, 0).col, 1)
+        }),
+        ("no column before", |book| {
+            book.delete_columns(DATA, cell(0, 0).col, 1)
+        }),
+        ("a column inside", |book| {
+            book.insert_columns(DATA, cell(0, 3).col, 1)
+        }),
+        ("no column inside", |book| {
+            book.delete_columns(DATA, cell(0, 3).col, 1)
+        }),
+    ];
+    for (step, edit) in edits {
+        let mut book = filtered_book(&path);
+        let before = shown(&book);
+        assert_eq!(reader(&book, 8, 0), "111");
+        assert_eq!(reader(&book, 19, 0), "11");
+        assert_eq!(reader(&book, 8, 1), "1110");
+        assert_eq!(reader(&book, 0, 2), "222");
+        assert_eq!(reader(&book, 0, 3), "110");
+
+        edit(&mut book).unwrap();
+        assert_eq!(shown(&book), before, "{step}");
+        assert_as_a_full_evaluation(&book, step);
+        assert_reopens_with(&book, &saved, &before, step);
+        book.undo().unwrap();
+        assert_eq!(shown(&book), before, "{step}, undone");
+        assert_as_a_full_evaluation(&book, step);
+        book.redo().unwrap();
+        assert_eq!(shown(&book), before, "{step}, redone");
+        assert_as_a_full_evaluation(&book, step);
+    }
+}
+
+// Without the table nothing says that its rows were filtered, in the file either.
+#[test]
+fn rows_a_dropped_table_hid_count_as_hidden_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = filtered_book(&dir.path().join("sales.xlsx"));
+    let saved = dir.path().join("saved.xlsx");
+    let before = shown(&book);
+    book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+
+    book.delete_rows(DATA, cell(HEADER_ROW + 1, 0).row, 1)
+        .unwrap();
+    let snapshot = book.save_snapshot(&saved, SaveTarget::Copy).unwrap();
+    assert!(snapshot.dropped().contains(&Unsupported::Tables));
+    let dropped = shown(&book);
+    assert_eq!(reader(&book, 8, 0), "131");
+    assert_eq!(reader(&book, 19, 0), "11");
+    assert_eq!(reader(&book, 0, 2), "262");
+    assert_eq!(reader(&book, 0, 3), "310");
+    assert_as_a_full_evaluation(&book, "dropped");
+    assert_reopens_with(&book, &saved, &dropped, "dropped");
+
+    for _ in 0..2 {
+        book.undo().unwrap();
+        assert_eq!(shown(&book), before, "undone");
+        assert_as_a_full_evaluation(&book, "undone");
+    }
+    book.redo().unwrap();
+    assert_eq!(shown(&book), before, "redone");
+    book.redo().unwrap();
+    assert_eq!(shown(&book), dropped, "redone");
+    assert_as_a_full_evaluation(&book, "redone");
+}
+
+// The criteria go with their column, in the file too, and leave the rows hidden.
+#[test]
+fn rows_hidden_by_the_filter_of_a_deleted_column_count_as_hidden_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = filtered_book(&dir.path().join("sales.xlsx"));
+    let before = shown(&book);
+    book.delete_columns(DATA, cell(0, 4).col, 1).unwrap();
+    let after = shown(&book);
+    assert_eq!(reader(&book, 8, 0), "131");
+    assert_eq!(reader(&book, 19, 0), "11");
+    assert_eq!(reader(&book, 0, 2), "262");
+    assert_eq!(reader(&book, 0, 3), "310");
+    assert_as_a_full_evaluation(&book, "deleted");
+    assert_reopens_with(&book, &dir.path().join("saved.xlsx"), &after, "deleted");
+    book.undo().unwrap();
+    assert_eq!(shown(&book), before, "undone");
+    book.redo().unwrap();
+    assert_eq!(shown(&book), after, "redone");
+    assert_as_a_full_evaluation(&book, "redone");
+}
+
+#[test]
+fn subtotal_follows_the_table_of_a_renamed_copied_or_deleted_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let saved = dir.path().join("saved.xlsx");
+    let edits: [(&str, Edit); 3] = [
+        ("renamed", |book| book.rename_sheet(DATA, "Other")),
+        ("copied", |book| book.duplicate_sheet(DATA)),
+        ("copy moved", |book| {
+            book.duplicate_sheet(DATA)?;
+            book.insert_rows(SheetId(2), cell(0, 0).row, 2)
+        }),
+    ];
+    for (step, edit) in edits {
+        let mut book = filtered_book(&path);
+        let before = shown(&book);
+        let depth = book.undo_depth();
+        book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+        edit(&mut book).unwrap();
+        book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+        assert_eq!(shown(&book), before, "{step}");
+        assert_as_a_full_evaluation(&book, step);
+        assert_reopens_with(&book, &saved, &before, step);
+        let steps = book.undo_depth() - depth;
+        for _ in 0..steps {
+            book.undo().unwrap();
+            assert_eq!(shown(&book), before, "{step}, undone");
+            assert_as_a_full_evaluation(&book, step);
+        }
+        for _ in 0..steps {
+            book.redo().unwrap();
+            assert_eq!(shown(&book), before, "{step}, redone");
+            assert_as_a_full_evaluation(&book, step);
+        }
+    }
+
+    let mut book = filtered_book(&path);
+    let before = shown(&book);
+    book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+    book.delete_sheet(DATA).unwrap();
+    assert_eq!(reader(&book, 8, 0), "#REF!");
+    book.undo().unwrap();
+    assert_eq!(shown(&book), before, "deletion undone");
+    assert_as_a_full_evaluation(&book, "deletion undone");
+}
+
+#[test]
+fn a_sheet_that_takes_the_name_of_a_deleted_one_has_no_filtered_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = filtered_book(&dir.path().join("sales.xlsx"));
+    let before = shown(&book);
+    let depth = book.undo_depth();
+    book.delete_sheet(DATA).unwrap();
+    assert_eq!(book.add_sheet().unwrap(), DATA);
+    book.rename_sheet(DATA, "Data").unwrap();
+    book.set_input(DATA, cell(3, 2), "5").unwrap();
+    book.set_input(DATA, cell(5, 2), "9").unwrap();
+    hide(&mut book, cell(5, 2));
+    book.set_input(READERS, cell(0, 5), "=SUBTOTAL(9,Data!C4:C10)")
+        .unwrap();
+    assert_eq!(reader(&book, 0, 5), "14");
+    while book.undo_depth() > depth {
+        book.undo().unwrap();
+    }
+    assert_eq!(shown(&book), before);
+    assert_as_a_full_evaluation(&book, "undone");
+}
+
+#[test]
+fn a_woken_workbook_follows_the_table_it_moved_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = filtered_book(&dir.path().join("sales.xlsx"));
+    let before = shown(&book);
+    book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+    let dump = dir.path().join("book.zkh");
+    let kept = book.hibernate(&dump).unwrap();
+    let mut woken = Workbook::wake(&dump, &kept).unwrap();
+    assert_eq!(shown(&woken), before, "woken");
+    assert_as_a_full_evaluation(&woken, "woken");
+    woken.undo().unwrap();
+    assert_eq!(shown(&woken), before, "undone");
+    woken.redo().unwrap();
+    assert_eq!(shown(&woken), before, "redone");
+    assert_as_a_full_evaluation(&woken, "redone");
+}
+
+#[test]
+fn goal_seek_reads_a_table_where_it_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = filtered_book(&dir.path().join("sales.xlsx"));
+    book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+    let change = cell(0, 5);
+    book.set_input(READERS, change, "0").unwrap();
+    // 111 and 310 before what the changing cell adds.
+    for (row, read, target) in [
+        (0, "SUBTOTAL(9,Data!C5:C11)", 120.0),
+        (1, "SUM(Sales[Price])", 319.0),
+    ] {
+        let set = cell(row, 6);
+        book.set_input(READERS, set, &format!("=F1+{read}"))
+            .unwrap();
+        let request = GoalSeek {
+            sheet: READERS,
+            set,
+            target,
+            change,
+        };
+        let end = book.goal_seek(request, &AtomicBool::new(false)).unwrap();
+        assert!(end.found, "{read}: {end:?}");
+        assert!((end.input - 9.0).abs() < 0.01, "{read}: {end:?}");
+    }
+}
+
+fn random_edit(random: &mut Random, book: &mut Workbook) -> Result<(), crate::EngineError> {
+    let row = random.up_to(12) as usize - 1;
+    let column = random.up_to(8) as usize - 1;
+    let at = cell(row, column);
+    match random.up_to(16) {
+        1..=3 => book.insert_rows(DATA, at.row, random.up_to(2)),
+        4 | 5 => book.delete_rows(DATA, at.row, 1),
+        6 | 7 => book.insert_columns(DATA, at.col, 1),
+        8 => book.delete_columns(DATA, at.col, 1),
+        9 => book.set_rows_hidden(DATA, Range::single(at), random.up_to(2) == 1),
+        10 => book.rename_sheet(DATA, ["Data", "Other"][random.up_to(2) as usize - 1]),
+        11..=13 => book.undo(),
+        _ => book.redo(),
+    }
+}
+
+#[test]
+fn random_edits_leave_the_subtotals_a_full_evaluation_and_the_saved_file_give() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let saved = dir.path().join("saved.xlsx");
+    let mut random = Random(0x2545_F491_4F6C_DD1D);
+    let (mut incremental, mut moved) = (0, 0);
+    for round in 0..40 {
+        let mut book = filtered_book(&path);
+        assert_eq!(reader(&book, 8, 0), "111");
+        for step in 0..12 {
+            let before = book.model.get_model().full_evaluations();
+            if random_edit(&mut random, &mut book).is_err() {
+                continue;
+            }
+            let name = format!("round {round}, step {step}");
+            let model = book.model.get_model();
+            incremental += i32::from(model.full_evaluations() == before);
+            let table = model.parser_tables().values().next();
+            moved += i32::from(table.is_some_and(|table| table.reference != PLACE));
+            assert_as_a_full_evaluation(&book, &name);
+        }
+        let values = shown(&book);
+        assert_reopens_with(&book, &saved, &values, &format!("round {round}"));
+    }
+    assert!(incremental > 100, "{incremental} incremental");
+    assert!(moved > 100, "{moved} with the table moved");
+}
