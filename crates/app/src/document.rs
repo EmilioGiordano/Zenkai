@@ -1044,13 +1044,24 @@ fn with_snapshot<T: std::fmt::Debug>(
     let started = Instant::now();
     let snapshot = read_shared(shared).save_snapshot(target, kind);
     let locked_ms = started.elapsed().as_millis();
-    let first = snapshot.and_then(&attempt);
+    let mut first = snapshot.and_then(&attempt);
+    // An ordinary edit can leave rows that cannot be copied, one sheet found on each attempt
+    // and written whole by the next, which checks again that the file on disk did not change.
+    let sheets = read_shared(shared).sheets().len();
+    for _ in 0..sheets {
+        let Err(error @ EngineError::RowsNotCopied { .. }) = &first else {
+            break;
+        };
+        tracing::info!(?job, %error, "saving again with that sheet whole");
+        first = read_shared(shared)
+            .save_snapshot(target, kind)
+            .and_then(&attempt);
+    }
     let retry = first
         .as_ref()
         .err()
         .is_some_and(|error| retries_whole(error, target, changed, guard));
-    // The engine forgot the file it copies from, or the one sheet it could not splice, so the
-    // second snapshot writes that whole.
+    // The engine forgot the file it copies from, so this snapshot writes everything.
     let finished = match (retry, first) {
         (true, Err(error)) => {
             tracing::warn!(?job, %error, "the file copied from changed, writing it whole");
