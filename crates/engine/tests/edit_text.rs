@@ -99,7 +99,7 @@ fn what_is_no_date_or_time_is_edited_as_its_input() {
 // 6 July 2022 at 10:30, in cells that show the day and the month in one order or the other.
 #[test]
 fn editing_one_part_changes_only_that_part() {
-    let value = 44_748.4375;
+    let value = 44_748.437_5;
     for code in ["d/m/yyyy h:mm", "m/d/yyyy h:mm", "h:mm"] {
         for (language, text, day, minutes) in [
             (
