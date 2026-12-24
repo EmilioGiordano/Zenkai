@@ -73,13 +73,30 @@ impl EntryFormat {
 }
 
 impl CellEntry {
-    // The bytes of its texts.
-    pub fn bytes(&self) -> usize {
-        let content = match &self.content {
-            EntryContent::Input(text) | EntryContent::Array { formula: text, .. } => text.len(),
-            EntryContent::Spilled | EntryContent::ArrayPart(_) => 0,
-        };
-        content + self.written_under.bytes() + self.shown_under.bytes()
+    // The bytes of its number formats, which a file can make long.
+    pub fn format_bytes(&self) -> usize {
+        self.written_under.bytes() + self.shown_under.bytes()
+    }
+
+    pub fn has_format_of(&self, other: &CellEntry) -> bool {
+        self.shown_under == other.shown_under
+    }
+
+    pub fn with_format_of(self, other: &CellEntry) -> CellEntry {
+        CellEntry {
+            shown_under: other.shown_under.clone(),
+            ..self
+        }
+    }
+
+    // The first cell of the array formula that the entry, read at `pos`, shares with other cells.
+    // Those can only be written back together.
+    pub fn shared_array(&self, pos: CellPos) -> Option<CellPos> {
+        match &self.content {
+            EntryContent::Array { size, .. } if *size != (1, 1) => Some(pos),
+            EntryContent::ArrayPart(start) => Some(*start),
+            _ => None,
+        }
     }
 
     // An empty string for a cell of a spill or of an array formula, which its first cell gives.
@@ -117,6 +134,24 @@ impl Workbook {
             written_under,
             shown_under: EntryFormat::of(code),
         }
+    }
+
+    // Whether the cell has the value, text or formula that a write over `before` left, under any
+    // format. Where the write left a spill that is gone since, the cell is still as written.
+    pub fn still_holds(
+        &self,
+        sheet: SheetId,
+        pos: CellPos,
+        written: &CellEntry,
+        before: &CellEntry,
+    ) -> bool {
+        let content = self.entry_content(sheet, pos);
+        let spill_gone = || {
+            written.content == EntryContent::Spilled
+                && content == EntryContent::default()
+                && content != before.content
+        };
+        content == written.content || spill_gone()
     }
 
     // Writes back what `cell_entry` read, as one undo step. An array formula is written whole or

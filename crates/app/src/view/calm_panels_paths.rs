@@ -42,6 +42,7 @@ pub(super) fn pending_review_over<'a>(cx: &'a mut TestAppContext, a1_now: &str) 
             old: old.to_string(),
             new: new.to_string(),
             before: old.into(),
+            after: new.into(),
         };
         let changes = vec![change("A1", "1", "9"), change("B1", "2", "8")];
         workspace.record_agent_review(write, changes, cx);
