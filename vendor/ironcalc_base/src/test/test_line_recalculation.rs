@@ -76,7 +76,7 @@ impl Random {
         let column = number_to_column(self.up_to(READ_COLUMNS)).unwrap();
         let cells = self.rows_of(&column);
         let n = self.up_to(9);
-        match self.up_to(36) {
+        match self.up_to(43) {
             1..=5 => format!("={from}{a}*2"),
             6 => format!("={from}{a}&\"x\"&{from}{b}"),
             7 | 8 => format!("=SUM({from}{b}:{c})"),
@@ -108,6 +108,13 @@ impl Random {
             33 => format!("=SUMPRODUCT(IFERROR(LARGE({from}{range},{from}{cells}),{n}))"),
             34 => format!("=SUMPRODUCT(LEN({from}{cells}))+SUMPRODUCT(ROUND(A{n}:C{n}/3,1))"),
             35 => format!("=SUMIF({from}{a},\">2\",{from}{b})+COUNTIF({from}{a},{n})"),
+            36 => format!("={from}{a}*rate"),
+            37 => format!("=IF(rate>0,{from}{a},{n})"),
+            38 => format!("={from}{a}*SUM(tot)"),
+            39 => format!("=SUM(beside)+{from}{a}"),
+            40 => "=SUM(shown)".to_string(),
+            41 => "=SUM(moved)*rate".to_string(),
+            42 => format!("=LET(x,block,SUMIF({from}{range},\">2\",x))"),
             _ => format!("=SUM(INDEX({from}{range},0))"),
         }
     }
@@ -123,6 +130,16 @@ impl Random {
         for (name, cells) in [("block", "$B$3:$C$5"), ("below", "$A$4:$A$1048576")] {
             let formula = format!("Sheet1!{cells}");
             model.new_defined_name(name, None, &formula).unwrap();
+        }
+        for (name, formula) in [
+            ("rate", "=0.5"),
+            ("tot", "=SUM(Sheet1!$A$2:$A$6)*rate"),
+            // The cell before the one that uses it.
+            ("beside", "=Sheet1!XFD1*2"),
+            ("shown", "=SUBTOTAL(109,Sheet1!$A$1:$B$9)"),
+            ("moved", "=OFFSET(Sheet1!$A$3,1,0)"),
+        ] {
+            model.new_defined_name(name, None, formula).unwrap();
         }
         for _ in 0..35 {
             let (row, column) = (self.up_to(ROWS), self.up_to(READ_COLUMNS));
