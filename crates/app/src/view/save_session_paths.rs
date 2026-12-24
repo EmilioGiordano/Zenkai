@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::TestAppContext;
-use zenkai_engine::Workbook;
+use zenkai_engine::{Engine, Workbook};
+use zenkai_types::{CellPos, SheetId};
 
 use super::harness::Harness;
 use crate::actions;
@@ -156,4 +157,29 @@ fn saving_a_csv_records_the_tab_clean_and_removes_its_recovery_copy(cx: &mut Tes
 
     assert_recorded_clean(&mut app);
     assert!(!copy.exists());
+}
+
+#[gpui_kit::test]
+fn saving_a_changed_first_formula_of_a_filled_column_asks_nothing(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a temp folder");
+    let mut app = open_book(cx, directory.path());
+    app.select("H1");
+    app.commit_to_selection("=A1+1");
+    app.select("H1:H300");
+    app.dispatch(actions::FillDown);
+    app.dispatch(actions::Save);
+
+    app.select("H1");
+    app.commit_to_selection("=A1+2");
+    app.dispatch(actions::Save);
+
+    app.update(|workspace, _| {
+        let id = workspace.documents.active_id().expect("a workbook is open");
+        assert!(!workspace.documents.get_mut(id).expect("it is loaded").dirty);
+    });
+    let saved = zenkai_engine::open_xlsx(&directory.path().join("book.xlsx"))
+        .expect("the file opens")
+        .workbook;
+    let first = CellPos::parse_a1("H1").expect("a cell");
+    assert_eq!(saved.input(SheetId(0), first), "=A1+2");
 }

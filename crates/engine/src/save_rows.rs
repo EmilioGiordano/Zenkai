@@ -1,7 +1,7 @@
 // A changed sheet whose frame did not change is written by copying the rows of its file
 // part that did not change and writing only the blocks of rows that did. The result
 // means what a whole rewrite would; a part the copy cannot vouch for fails the save with
-// `BaseUnusable` and is written whole by the next save, which still copies the other parts.
+// `RowsNotCopied` and is written whole by the next save, which still copies the other parts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufWriter, Seek, Write};

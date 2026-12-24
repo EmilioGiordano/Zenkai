@@ -28,6 +28,9 @@ pub enum EngineError {
     ChangedOnDisk(PathBuf),
     #[error("{} could not be copied from ({reason}); save again to write it whole", .path.display())]
     BaseUnusable { path: PathBuf, reason: String },
+    // Says nothing about who changed what: an edit to the workbook is enough.
+    #[error("the unchanged rows of a sheet could not be copied from {} ({reason}); save again to write that sheet whole", .path.display())]
+    RowsNotCopied { path: PathBuf, reason: String },
     #[error(
         "a formula names link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct the formula"
     )]

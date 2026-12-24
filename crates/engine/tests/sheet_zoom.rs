@@ -396,7 +396,7 @@ fn a_sheet_written_whole_after_a_refused_splice_keeps_its_zoom() {
         book.set_input(PLAIN, first, "=A1*3").unwrap();
         let refused = save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap());
         assert!(
-            matches!(refused, Err(EngineError::BaseUnusable { .. })),
+            matches!(refused, Err(EngineError::RowsNotCopied { .. })),
             "{refused:?}"
         );
         save(&book, &path);

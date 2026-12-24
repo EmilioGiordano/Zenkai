@@ -13,7 +13,9 @@ use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
-use crate::splice::{ReachingAnchor, RowSpan, ViewZoom, check_zoom, copy_with_zoom, splice_rows};
+use crate::splice::{
+    ReachingAnchor, RowSpan, ViewZoom, check_zoom, copy_with_zoom, is_cannot_splice, splice_rows,
+};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
 
@@ -770,14 +772,20 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        splice_rows(
+        let spliced = splice_rows(
             GuardRead(&mut guard),
             out,
             dimension,
             zoom,
             spans,
             write_span,
-        )
+        );
+        // The checksum is compared at the end of the part, so what a damaged one holds is no
+        // reason to refuse the copy until the rest was read.
+        if spliced.as_ref().is_err_and(is_cannot_splice) {
+            io::copy(&mut GuardRead(&mut guard), &mut io::sink())?;
+        }
+        spliced
     }
 
     // What a save relies on when it writes sheets into this file, read again because a
