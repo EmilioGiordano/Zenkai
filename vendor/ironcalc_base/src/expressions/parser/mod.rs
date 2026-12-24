@@ -808,6 +808,10 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(&mut self) -> Node {
         let next_token = self.lexer.next_token();
+        self.parse_primary_token(next_token)
+    }
+
+    fn parse_primary_token(&mut self, next_token: TokenType) -> Node {
         match next_token {
             TokenType::LeftParenthesis => {
                 let t = self.parse_expr();
@@ -1114,10 +1118,13 @@ impl<'a> Parser<'a> {
                     return Node::DefinedNameKind((name, scope, formula));
                 }
                 let name_lower = name.to_lowercase();
-                for table_name in self.tables.keys() {
-                    if table_name.to_lowercase() == name_lower {
-                        return Node::TableNameKind(name);
-                    }
+                let is_table = |table: &String| table.to_lowercase() == name_lower;
+                if self.tables.keys().any(is_table) {
+                    return self.parse_primary_token(TokenType::StructuredReference {
+                        table_name: name,
+                        specifier: None,
+                        table_reference: None,
+                    });
                 }
                 // xlpm: Excel Lambda Parameter
                 let name = name.trim_start_matches("_xlpm.").to_string();

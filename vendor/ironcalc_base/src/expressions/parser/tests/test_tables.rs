@@ -170,7 +170,6 @@ fn text_a_table_named_like_a_cell_cannot_read_is_kept() {
         column: 5,
     };
     for formula in [
-        "SUM(Tbl1[])",
         "SUM(A1[])",
         "SUM(Tbl1[Missing])",
         "SUM(Other[Qty])",
@@ -235,6 +234,7 @@ fn every_structured_reference_is_written_as_read() {
     assert_written_as_read(
         tables,
         &[
+            "SUM(tblIncome[])",
             "SUM(tblIncome[Jan])",
             "SUM(tblIncome[[Jan]:[Dec]])",
             "SUM(tblIncome[#All])",
@@ -279,7 +279,10 @@ fn column_names_are_escaped_as_excel_writes_them() {
 #[test]
 fn a_table_named_like_a_cell_is_written_as_read() {
     let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
-    assert_written_as_read(tables, &["SUM(Tbl1[Qty])", "SUM(Tbl1[[#Data],[Qty]])"]);
+    assert_written_as_read(
+        tables,
+        &["SUM(Tbl1[])", "SUM(Tbl1[Qty])", "SUM(Tbl1[[#Data],[Qty]])"],
+    );
 }
 
 // Excel ignores the case of table names, column names and special items, and writes the
@@ -353,4 +356,38 @@ fn a_reference_to_rows_the_table_lacks_is_written_as_read() {
             "SUM(tblIncome[[#Headers],[Feb]])",
         ],
     );
+}
+
+// Excel writes a table name typed alone with empty brackets. A name of the workbook that is
+// the same, which a file can hold, is read first.
+#[test]
+fn a_table_name_alone_is_the_data_of_the_table() {
+    let worksheets = vec!["Sheet One".to_string(), "Second Sheet".to_string()];
+    let tables = create_test_table("tblIncome", &["Jan", "Feb"], "A1", 4);
+    let mut parser = new_parser(worksheets.clone(), vec![], tables.clone());
+    for sheet in &worksheets {
+        let cell_reference = CellReferenceRC {
+            sheet: sheet.clone(),
+            row: 2,
+            column: 9,
+        };
+        for typed in ["ROWS(tblIncome)", "ROWS(TBLINCOME)", "ROWS(tblincome[])"] {
+            let t = parser.parse(typed, &cell_reference);
+            assert_eq!(
+                to_english_localized_string(&t, &cell_reference),
+                "ROWS(tblIncome[])",
+                "{sheet}: {typed}"
+            );
+        }
+    }
+
+    let name = ("tblIncome".to_string(), None, "Sheet One!$A$1".to_string());
+    let mut parser = new_parser(worksheets, vec![name], tables);
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 2,
+        column: 9,
+    };
+    let t = parser.parse("tblIncome", &cell_reference);
+    assert!(matches!(t, Node::DefinedNameKind(_)));
 }

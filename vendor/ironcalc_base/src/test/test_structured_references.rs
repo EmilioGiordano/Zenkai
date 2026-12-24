@@ -6,8 +6,8 @@ use crate::types::{Table, TableColumn, TableStyleInfo};
 use crate::UserModel;
 
 // Each formula that names the table next to the range it reads, written out. They sit in
-// columns D and E of rows 1 to 9.
-const PAIRS: [(&str, &str); 9] = [
+// columns D and E of rows 1 to 10.
+const PAIRS: [(&str, &str); 10] = [
     ("=SUM(Sales[Qty])", "=SUM($B$2:$B$4)"),
     ("=SUM(Sales[[#Data],[Qty]])", "=SUM($B$2:$B$4)"),
     ("=SUM(Sales[#Data])", "=SUM($A$2:$B$4)"),
@@ -17,6 +17,7 @@ const PAIRS: [(&str, &str); 9] = [
     ("=SUM(Sales[#Totals])", "=SUM($A$5:$B$5)"),
     ("=SUM(Sales[[#Totals],[Qty]])", "=SUM($B$5)"),
     ("=SUM(Sales[[Item]:[Qty]])", "=SUM($A$2:$B$4)"),
+    ("=SUM(Sales[])", "=SUM($A$2:$B$4)"),
 ];
 
 // The same for the row of the formula, in row 3: F and G, H and I, J and K.
@@ -131,7 +132,7 @@ fn structured_references_are_written_as_read_and_read_their_ranges() {
     let model = sales_model();
     assert_written_as_read(&model, 0, "typed");
     assert_pairs_agree(&model, 0, 0, "typed");
-    let expected = ["36", "36", "36", "72", "2", "1", "36", "36", "36"];
+    let expected = ["36", "36", "36", "72", "2", "1", "36", "36", "36", "36"];
     for (row, value) in (1..).zip(expected) {
         assert_eq!(model._get_text_at(0, row, 4), value, "row {row}");
     }
