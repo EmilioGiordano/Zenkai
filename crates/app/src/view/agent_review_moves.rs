@@ -11,6 +11,7 @@ use zenkai_types::{CellPos, SheetId};
 
 use super::Severity;
 use super::agent_calls::Change;
+use super::calm_panels_paths::focus_grid;
 use super::calm_panels_writes::find_and_replace;
 use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
 use super::goal_seek::Session;
@@ -18,9 +19,10 @@ use super::harness::Harness;
 use super::text_columns::Step;
 use super::text_columns_paths::{open_wizard, to_step};
 use crate::actions::{
-    ApplyGoalSeek, ApplyRemoveDuplicates, CloseGoalSeek, Cut, DeleteRows, DeleteSheet,
-    DuplicateSheet, GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet, Paste, Redo,
-    RemoveDuplicates, RenameSheet, SortDescending, TextToColumnsFinish,
+    ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek, Copy, Cut, DeleteRows,
+    DeleteSheet, DuplicateSheet, GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet,
+    Paste, PasteSpecial, Redo, RejectAllAgentChanges, RemoveDuplicates, RenameSheet,
+    SortDescending, TextToColumnsFinish,
 };
 use crate::agent_review::Review;
 
@@ -417,6 +419,86 @@ fn replaced_cells_leave_the_review(cx: &mut TestAppContext) {
     assert_eq!(pending(&mut app), 1);
     reject_all(&mut app);
     assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["fox", "2", "fox"]);
+}
+
+// Find and Replace stays open after it writes, and its field keeps the keyboard.
+#[gpui_kit::test]
+fn the_review_buttons_work_while_find_is_open(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A1");
+    find_and_replace(&mut app, "none", "x");
+    app.click_center("review-reject");
+    assert_eq!(pending(&mut app), 2);
+    app.click_center("review-next");
+    app.click_center("review-keep");
+    assert_eq!(pending(&mut app), 1);
+    app.click_center("review-reject-all");
+    assert_eq!(pending(&mut app), 0);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "0", "3"]);
+    assert!(app.update(|workspace, _| workspace.find_bar().is_some()));
+}
+
+#[gpui_kit::test]
+fn a_reject_while_a_cell_is_edited_keeps_the_review_and_says_why(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("C1");
+    focus_grid(&mut app);
+    app.press("f2");
+    app.type_text("draft");
+    let refused = t!("notice.review_while_typing");
+    app.click_center("review-reject-all");
+    assert_eq!(app.notice_severity(refused), Some(Severity::Warning));
+    assert_eq!(pending(&mut app), 3);
+    app.press("enter");
+    assert_eq!(app.input("C1"), "draft");
+    app.click_center("review-reject-all");
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn a_review_shortcut_with_nothing_to_review_says_nothing_while_typing(cx: &mut TestAppContext) {
+    let (mut app, _) = opened(cx, one_two_three(), 0);
+    app.select("C1");
+    focus_grid(&mut app);
+    app.press("f2");
+    app.type_text("draft");
+    app.dispatch(RejectAllAgentChanges);
+    assert!(app.notice_texts().is_empty());
+}
+
+#[gpui_kit::test]
+fn cells_under_a_paste_special_leave_the_review_and_the_rest_is_rejected(cx: &mut TestAppContext) {
+    let mut book = one_two_three();
+    book.set_input(SHEET, at("C1"), "8").unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    let zeros = ["0", "0", "0"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &zeros);
+    app.select("C1");
+    app.dispatch(Copy);
+    app.select("A1");
+    app.dispatch(PasteSpecial);
+    app.dispatch(ApplyPasteSpecial);
+    assert_eq!(app.input("A1"), "8");
+    assert_eq!(pending(&mut app), 2);
+    app.click_center("review-reject-all");
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["8", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn cells_cut_with_paste_special_leave_the_review_with_a_notice(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A2");
+    app.dispatch(Cut);
+    app.select("D5");
+    app.dispatch(PasteSpecial);
+    app.dispatch(ApplyPasteSpecial);
+    assert_eq!(pending(&mut app), 2);
+    assert!(says_kept(&mut app, 1));
+    app.click_center("review-reject-all");
+    assert_eq!(
+        inputs(&mut app, ["A1", "A2", "A3", "D5"]),
+        ["1", "", "3", "0"]
+    );
 }
 
 #[gpui_kit::test]
