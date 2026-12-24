@@ -618,7 +618,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   entry per cell, its dependents are found an area at a time, and inserting or deleting rows
   or columns splits the run only where a formula parts from what it reads. Volatile formulas,
   SUBTOTAL, references resolved at run time, a range widened to the shape of another (as
-  COUNTIF does), formulas stored as dynamic arrays, areas under `MIN_AREA_CELLS` and those past
+  COUNTIF does), formulas that may spill, areas under `MIN_AREA_CELLS` and those past
   `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
   `src/dependency_index.rs`, `src/incremental.rs`, `src/user_model/recalculation.rs`,
   `src/cell_store.rs` `iter_between`). Depends on the incremental recalculation, on its
@@ -1956,8 +1956,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
   that cell. A name that reads itself, directly or through others, gives `#NAME?` as in Excel, and
   so do chains of names that nest or multiply past a limit. While a cell uses a name, each name
-  it reads is evaluated once, unless it calls RAND (`src/name_use.rs`). One that does not parse, or has a reference with no sheet, still gives
-  `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
+  it reads is evaluated once, unless it calls RAND (`src/name_use.rs`). One that does not parse,
+  or has a reference with no sheet, still gives `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
   (`src/reference_operand.rs`, `src/functions/information/mod.rs`), a plain formula takes one cell
   of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),
   one that reaches an unknown function through a name keeps the value of the file
@@ -1972,6 +1972,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   patch above. Tests: `renaming_a_name_renames_it_in_the_cells_and_in_the_names_that_read_it` and
   `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
   `src/test/user_model/test_name_formulas.rs`.
+- A formula that uses a name is no longer volatile. The dependency index keeps what a name reads
+  once, as a node of its own that the cells using it read, joined in areas of a column: 20 bytes
+  for each stretch of rows, and one entry for a filled area. A constant name adds nothing, and
+  inserting or deleting lines does not evaluate the cells that use one. What a name with relative
+  references reads is added for each cell. Names are read again after an edit of lines moves
+  their cells. Still volatile: a name that calls a volatile function, reads a table, is a LAMBDA
+  or has a relative reference and more than `MAX_NODES_PER_CELL` nodes, and a formula that passes
+  a name of several cells to SUMIF or its family or uses one with LET or LAMBDA
+  (`src/name_dependencies.rs`, `src/dependency_index.rs`, `src/formula_runs.rs`,
+  `src/incremental.rs`, `src/line_plan.rs`, `src/name_formulas.rs`). Needs the names with formulas
+  and the filled areas above. Tests: `src/test/test_name_dependencies.rs`,
+  `src/test/test_line_recalculation.rs`, in `src/name_dependencies.rs` and Zenkai's
+  `crates/engine/tests/incremental_recalc.rs`.
 
 Zenkai-only, not for upstream:
 
