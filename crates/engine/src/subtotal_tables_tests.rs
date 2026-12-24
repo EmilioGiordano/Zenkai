@@ -5,6 +5,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use ironcalc::base::Model;
 use rust_xlsxwriter::{Table, TableColumn, Workbook as Source};
 use zenkai_types::{CellPos, Range, SheetId};
 
@@ -105,12 +106,70 @@ fn reader(book: &Workbook, row: usize, column: usize) -> String {
     book.cell(READERS, cell(row, column)).text
 }
 
-fn assert_reopens_with(book: &Workbook, path: &Path, values: &[String], step: &str) {
-    save_xlsx(book.save_snapshot(path, SaveTarget::Copy).unwrap()).unwrap();
-    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
-        let reopened = open_xlsx_with(path, reader).unwrap().workbook;
-        assert_eq!(shown(&reopened), values, "{step}, reopened");
+fn part(path: &Path, name: &str) -> String {
+    let file = std::fs::File::open(path).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut text = String::new();
+    let mut entry = archive.by_name(name).unwrap();
+    entry.read_to_string(&mut text).unwrap();
+    text
+}
+
+// What Readers gives when every hidden row was hidden by hand.
+fn shown_without_filters(book: &Workbook) -> Vec<String> {
+    let model = book.model.get_model();
+    let mut unfiltered = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+    let mut tables = model.parser_tables().clone();
+    for table in tables.values_mut() {
+        table.has_filters = false;
     }
+    unfiltered.set_parser_tables(tables);
+    unfiltered.evaluate();
+    (1..=4)
+        .flat_map(|column| (1..=22).map(move |row| (row, column)))
+        .map(|(row, column)| unfiltered.get_formatted_cell_value(0, row, column).unwrap())
+        .collect()
+}
+
+// A save after the list of sheets or their names changed writes no table and says so (#735).
+// Any other holds the table where the workbook has it.
+fn assert_reopens(book: &Workbook, path: &Path, step: &str) -> Workbook {
+    let model = book.model.get_model();
+    let table = model.parser_tables().get("Sales");
+    let sheets = model.workbook.worksheets.iter();
+    let as_in_file = sheets.map(|sheet| &sheet.name).eq(["Readers", "Data"]);
+    let kept = table.filter(|_| as_in_file);
+    let snapshot = book.save_snapshot(path, SaveTarget::Copy).unwrap();
+    let says_so = snapshot.dropped().contains(&Unsupported::Tables);
+    assert_eq!(says_so, kept.is_none(), "{step}");
+    save_xlsx(snapshot).unwrap();
+
+    let linked = part(path, "xl/worksheets/sheet2.xml").contains("<tablePart");
+    assert_eq!(linked, kept.is_some(), "{step}");
+    let values = match kept {
+        Some(table) => {
+            let xml = part(path, "xl/tables/table1.xml");
+            let range = &table.reference;
+            assert_eq!(
+                xml.matches(&format!(r#" ref="{range}""#)).count(),
+                2,
+                "{step}: {xml}"
+            );
+            assert!(
+                xml.contains(&format!(r#"<autoFilter ref="{range}""#)),
+                "{step}: {xml}"
+            );
+            let filtered = xml.contains("<filterColumn");
+            assert_eq!(filtered, table.has_filters, "{step}: {xml}");
+            shown(book)
+        }
+        None => shown_without_filters(book),
+    };
+    let [fast, ironcalc] = [XlsxReader::Fast, XlsxReader::IronCalc]
+        .map(|reader| open_xlsx_with(path, reader).unwrap().workbook);
+    assert_eq!(shown(&fast), values, "{step}, reopened");
+    assert_eq!(shown(&ironcalc), values, "{step}, reopened by IronCalc");
+    fast
 }
 
 fn hide(book: &mut Workbook, at: CellPos) {
@@ -160,7 +219,7 @@ fn subtotal_skips_the_filtered_rows_of_a_table_that_moves() {
         edit(&mut book).unwrap();
         assert_eq!(shown(&book), before, "{step}");
         assert_as_a_full_evaluation(&book, step);
-        assert_reopens_with(&book, &saved, &before, step);
+        assert_eq!(shown(&assert_reopens(&book, &saved, step)), before);
         book.undo().unwrap();
         assert_eq!(shown(&book), before, "{step}, undone");
         assert_as_a_full_evaluation(&book, step);
@@ -189,7 +248,7 @@ fn rows_a_dropped_table_hid_count_as_hidden_by_hand() {
     assert_eq!(reader(&book, 0, 2), "262");
     assert_eq!(reader(&book, 0, 3), "310");
     assert_as_a_full_evaluation(&book, "dropped");
-    assert_reopens_with(&book, &saved, &dropped, "dropped");
+    assert_eq!(shown(&assert_reopens(&book, &saved, "dropped")), dropped);
 
     for _ in 0..2 {
         book.undo().unwrap();
@@ -216,7 +275,8 @@ fn rows_hidden_by_the_filter_of_a_deleted_column_count_as_hidden_by_hand() {
     assert_eq!(reader(&book, 0, 2), "262");
     assert_eq!(reader(&book, 0, 3), "310");
     assert_as_a_full_evaluation(&book, "deleted");
-    assert_reopens_with(&book, &dir.path().join("saved.xlsx"), &after, "deleted");
+    let saved = dir.path().join("saved.xlsx");
+    assert_eq!(shown(&assert_reopens(&book, &saved, "deleted")), after);
     book.undo().unwrap();
     assert_eq!(shown(&book), before, "undone");
     book.redo().unwrap();
@@ -246,7 +306,10 @@ fn subtotal_follows_the_table_of_a_renamed_copied_or_deleted_sheet() {
         book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
         assert_eq!(shown(&book), before, "{step}");
         assert_as_a_full_evaluation(&book, step);
-        assert_reopens_with(&book, &saved, &before, step);
+        let reopened = assert_reopens(&book, &saved, step);
+        assert_eq!(reader(&reopened, 8, 0), "131", "{step}");
+        assert_eq!(reader(&reopened, 19, 0), "11", "{step}");
+        assert_eq!(reader(&reopened, 0, 3), "310", "{step}");
         let steps = book.undo_depth() - depth;
         for _ in 0..steps {
             book.undo().unwrap();
@@ -258,6 +321,10 @@ fn subtotal_follows_the_table_of_a_renamed_copied_or_deleted_sheet() {
             assert_eq!(shown(&book), before, "{step}, redone");
             assert_as_a_full_evaluation(&book, step);
         }
+        for _ in 0..steps {
+            book.undo().unwrap();
+        }
+        assert_eq!(shown(&assert_reopens(&book, &saved, "all undone")), before);
     }
 
     let mut book = filtered_book(&path);
@@ -375,8 +442,7 @@ fn random_edits_leave_the_subtotals_a_full_evaluation_and_the_saved_file_give() 
             moved += i32::from(table.is_some_and(|table| table.reference != PLACE));
             assert_as_a_full_evaluation(&book, &name);
         }
-        let values = shown(&book);
-        assert_reopens_with(&book, &saved, &values, &format!("round {round}"));
+        assert_reopens(&book, &saved, &format!("round {round}"));
     }
     assert!(incremental > 100, "{incremental} incremental");
     assert!(moved > 100, "{moved} with the table moved");
