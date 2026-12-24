@@ -177,7 +177,7 @@ fn a_day_and_month_with_a_time_is_of_the_current_year() {
 #[test]
 fn a_date_with_more_hours_than_a_day_goes_on_to_the_next() {
     let cell = typed("18/06/2022 25:30", Language::Spanish).cell(SHEET, at("A1"));
-    assert_eq!(cell.number, Some(44_731.0625));
+    assert_eq!(cell.number, Some(44_731.062_5));
     assert_eq!(cell.style.num_fmt, "general");
 }
 
