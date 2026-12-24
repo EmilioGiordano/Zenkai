@@ -530,6 +530,9 @@ fn rectangles(mut sorted: Vec<&CellChange>) -> Vec<RestoreBlock> {
 }
 
 #[cfg(test)]
+mod property;
+
+#[cfg(test)]
 mod tests {
     use zenkai_agent::tools::{WriteCells, WriteRequest, plan_write};
     use zenkai_engine::YearlessDates;
