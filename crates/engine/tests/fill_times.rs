@@ -213,6 +213,29 @@ fn a_time_beside_another_kind_of_cell_never_becomes_text() {
 }
 
 #[test]
+fn a_time_or_a_date_repeated_beside_a_text_keeps_its_format() {
+    for mode in [FillMode::Auto, FillMode::Copy] {
+        let mut book = typed(&[("A4", "10:30"), ("A5", "x"), ("A6", "5/3/2026")]);
+        let held = ["A4", "A5", "A6"].map(|a1| book.cell(SHEET, at(a1)));
+        extend(&mut book, "A4:A6", "A4:A12", mode);
+        extend(&mut book, "A4:A6", "A1:A6", mode);
+        for a1 in ["A1", "A7", "A10"] {
+            for (down, held) in (0..).zip(&held) {
+                let first = at(a1);
+                let pos = CellPos::new(first.row.offset(down), first.col);
+                assert_eq!(&book.cell(SHEET, pos), held, "{a1} {down}");
+            }
+        }
+        book.undo().unwrap();
+        assert_eq!(shown(&book, &["A1", "A2", "A3"]), ["", "", ""]);
+        assert_eq!(book.cell(SHEET, at("A1")).style.num_fmt, "general");
+    }
+    let mut book = typed(&[("A1", "10:30"), ("B1", "x")]);
+    extend(&mut book, "A1:B1", "A1:D1", FillMode::Auto);
+    assert_eq!(shown(&book, &["C1", "D1"]), ["10:30", "x"]);
+}
+
+#[test]
 fn a_time_kept_as_text_counts_up_its_last_number() {
     let mut book = Workbook::new_empty().unwrap();
     book.set_number_format(SHEET, range("A1:A3"), "@").unwrap();
