@@ -32,11 +32,10 @@
 use std::collections::HashMap;
 
 use ironcalc_base::expressions::parser::{
-    new_parser_english, stringify::to_excel_string,
-    structured_reference::forget_structured_references,
+    new_parser_english, stringify::to_excel_string, structured_reference::forget_tables_in_name,
 };
 use ironcalc_base::expressions::types::CellReferenceRC;
-use ironcalc_base::types::{DateSystem, DefinedName, SheetState, Workbook};
+use ironcalc_base::types::{DateSystem, DefinedName, SheetState, Table, Workbook};
 
 use super::auto_filter::{get_filter_database_xml, is_filter_database};
 use super::escape::escape_xml;
@@ -52,14 +51,24 @@ pub fn get_defined_name_formulas(
     names: &[&DefinedName],
     keeps_table: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
+    defined_name_formulas(workbook, &workbook.tables, names, keeps_table)
+}
+
+// `tables` may cover other cells than those of the workbook, once a row or column edit moved them.
+fn defined_name_formulas(
+    workbook: &Workbook,
+    tables: &HashMap<String, Table>,
+    names: &[&DefinedName],
+    keeps_table: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     if names.is_empty() {
         return Vec::new();
     }
     let worksheet_names: Vec<String> = workbook.worksheets.iter().map(|s| s.name.clone()).collect();
     let mut parser = new_parser_english(
-        worksheet_names,
+        worksheet_names.clone(),
         workbook.get_defined_names_with_scope(),
-        workbook.tables.clone(),
+        tables.clone(),
     );
     let parse_context = CellReferenceRC {
         sheet: workbook
@@ -76,13 +85,17 @@ pub fn get_defined_name_formulas(
             // A formula that fails to parse stringifies back to itself unchanged.
             let formula_body = name.formula.strip_prefix('=').unwrap_or(&name.formula);
             let mut node = parser.parse(formula_body, &parse_context);
-            forget_structured_references(&mut node, keeps_table);
+            forget_tables_in_name(&mut node, &worksheet_names, keeps_table);
             escape_xml(&to_excel_string(&node, &parse_context)).to_string()
         })
         .collect()
 }
 
-pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> String {
+pub(crate) fn get_workbook_xml(
+    workbook: &Workbook,
+    tables: &HashMap<String, Table>,
+    selected_sheet: u32,
+) -> String {
     // sheets
     // <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
     let mut sheets_str: Vec<String> = vec![];
@@ -140,7 +153,7 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         written_names.push(defined_name);
     }
     // This part goes with no table parts, so a name reads the range a table gave it.
-    let formulas = get_defined_name_formulas(workbook, &written_names, &|_| false);
+    let formulas = defined_name_formulas(workbook, tables, &written_names, &|_| false);
     let mut defined_names_str: Vec<String> = name_attributes
         .iter()
         .zip(formulas)
