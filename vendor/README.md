@@ -349,8 +349,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The A1 lexer reads a name that reads as a cell but is followed by `[`, such as
   `Tbl1[Qty]`, as a structured reference instead of a cell followed by an illegal `[`, so a
   table whose name another application allowed resolves (`src/expressions/lexer/mod.rs`).
-  Anything that is not a full structured reference, such as `Tbl1[]` or `A1[`, is read as
-  before. Stands on its own. Tests: `src/expressions/lexer/test/test_tables.rs` and
+  Anything that is not a full structured reference, such as `A1[`, is read as before. Stands
+  on its own. Tests: `src/expressions/lexer/test/test_tables.rs` and
   `src/expressions/parser/tests/test_tables.rs`.
 - A structured reference whose column name has no closing `]`, such as `tbInfo[Qty`, is an
   illegal token instead of a reference to a column named `Qty`
@@ -397,6 +397,33 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/tests/test_tables.rs` and
   `a_reference_to_rows_the_table_lacks_is_a_ref_error_that_keeps_its_text` in
   `src/test/test_structured_references.rs`.
+- A table name with empty brackets or alone, such as `Sales[]` or `sales`, is the data of the
+  table in any function, as in Excel, instead of `#NAME?`. Files and the internal form hold
+  `Sales[]` and the shown text is `Sales`, unless that reads back as something else: a cell, a
+  column, a boolean of the language or a defined name (`StructuredReference::reads_alone`)
+  (`src/expressions/lexer/structured_references.rs`, `src/expressions/parser/mod.rs`,
+  `structured_reference.rs`, `stringify.rs`) (#763). A defined name of the same name is still
+  read first. The parser no longer makes a `Node::TableNameKind`. Needs the structured
+  references patch above. Tests: `empty_brackets_name_the_whole_table` in
+  `src/expressions/lexer/test/test_tables.rs`, `a_table_name_alone_is_the_data_of_the_table` and
+  `a_table_whose_name_alone_reads_otherwise_keeps_its_brackets` in
+  `src/expressions/parser/tests/test_tables.rs` and
+  `structured_references_are_written_as_read_and_read_their_ranges` in
+  `src/test/test_structured_references.rs`.
+- Deleting a column named at either end of a structured span, such as `Price` in
+  `Sales[[Qty]:[Price]]`, writes `#REF!`, as in Excel, instead of the range that is left,
+  while plain ranges and references that name no column still shrink
+  (`CellMove::loses_named_column` in `src/expressions/parser/displace.rs`) (#763).
+  `TableMoves::delete_later` tells an edit which columns the same command deletes in later
+  ones, as the first may write the reference as a range. A formula that becomes `#REF!` is
+  always evaluated again (`src/line_plan.rs`). Needs `displace.rs` and `carry_tables` below.
+  Test: `deleting_an_end_of_a_span_of_table_columns_gives_ref` in
+  `src/test/test_structured_references.rs`, and Zenkai's
+  `crates/engine/src/deleted_table_columns_tests.rs`.
+- A formula naming a table whose `ref` does not read is a parse error that keeps its text,
+  instead of a panic, and a table never reads outside its `ref`, whatever row counts or columns
+  a file gives it: that is `#REF!` (`src/expressions/parser/mod.rs`). Needs the patch above for
+  rows a table lacks. Tests: `crates/engine/tests/structured_references.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on

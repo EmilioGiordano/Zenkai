@@ -1352,7 +1352,7 @@ impl Random {
         let sheet = SheetId(0);
         let row = RowIdx::new(self.up_to(9) - 1).unwrap();
         let column = ColIdx::new(u16::try_from(self.up_to(7) - 1).unwrap()).unwrap();
-        match self.up_to(12) {
+        match self.up_to(13) {
             1..=3 => book.insert_rows(sheet, row, self.up_to(2)),
             4 | 5 => book.delete_rows(sheet, row, 1),
             6 => book.insert_columns(sheet, column, 1),
@@ -1367,12 +1367,16 @@ impl Random {
                 book.set_input(on, CellPos::new(row, ColIdx::new(8).unwrap()), formula)
             }
             10 | 11 => book.undo(),
+            12 if self.up_to(3) == 1 => {
+                let last = ColIdx::new(column.get() + 2).unwrap();
+                book.delete_column_runs(sheet, &[(column, 1), (last, 1)])
+            }
             _ => book.redo(),
         }
     }
 }
 
-const STRUCTURED: [&str; 8] = [
+const STRUCTURED: [&str; 10] = [
     "=SUM(Sales[Price])",
     "=Sales[[#This Row],[Price]]*2",
     "=SUM(Sales[[#Totals],[Price]])",
@@ -1381,6 +1385,8 @@ const STRUCTURED: [&str; 8] = [
     "=SUM(Sales[[Price]:[Total]])",
     "=MATCH(20,Sales[Price],0)",
     "=ROWS(Sales[#Data])",
+    "=ROWS(Sales[])",
+    "=SUM(Sales[[Item]:[Total]])",
 ];
 
 #[test]
