@@ -933,7 +933,8 @@ impl<'a> Model<'a> {
                             "Implicit intersection of an empty array".to_string(),
                         ),
                     },
-                    _ => self.evaluate_node_in_context(child, cell),
+                    // Not evaluated again: a LAMBDA that calls itself would double it at each call.
+                    value => value,
                 }
             }
             LambdaDefKind { parameters, body } => {
