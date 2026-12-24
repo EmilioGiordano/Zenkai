@@ -29,6 +29,7 @@ use ironcalc_base::{
         parser::{
             static_analysis::StaticResult,
             stringify::{to_excel_array_string, to_excel_string},
+            structured_reference::any_node,
             Node,
         },
         token::Error,
@@ -117,9 +118,11 @@ fn write_plain_number<W: Write>(
 
 // An error Excel has no code for goes as another one, which opening the file replaces with what
 // the formula gives. For a formula whose stored value may be kept instead, no value is written:
-// the other code would be shown as if Excel had computed it.
+// the other code would be shown as if Excel had computed it. What a name holds is not known here,
+// so one counts as if it called a function whose value is kept.
 fn exported_error<'a>(error: &Error, formula: &Node) -> ExportedFormulaValue<'a> {
-    if excel_code(error).is_none() && may_keep_stored_value(formula) {
+    let reads_a_name = || any_node(formula, &|node| matches!(node, Node::DefinedNameKind(_)));
+    if excel_code(error).is_none() && (may_keep_stored_value(formula) || reads_a_name()) {
         return ExportedFormulaValue::Missing;
     }
     ExportedFormulaValue::Error(written_code(error))

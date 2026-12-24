@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
-use ironcalc::base::expressions::parser::structured_reference::TableMoves;
+use ironcalc::base::expressions::parser::structured_reference::{TableMoves, columns_named};
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
@@ -17,6 +17,7 @@ use ironcalc::base::{
 };
 use ironcalc::import::load_from_xlsx_bytes;
 
+use crate::cell_moves::CellMove;
 use crate::column_units;
 use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
@@ -25,12 +26,12 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
+use crate::fill_moments::{Moments, is_moment};
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
-    CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
-    walk_within,
+    CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
 };
 use crate::number_text::{
     Affix, ENGLISH, ParsedNumber, Separators, SkipReason, is_ambiguous_text, parse_number_text,
@@ -48,7 +49,7 @@ use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
-use crate::table_xml::format_table_range;
+use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
@@ -417,9 +418,9 @@ pub enum SheetChangeCause {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct SheetSnapshot {
-    id: u32,
-    name: String,
+pub(crate) struct SheetSnapshot {
+    pub(crate) id: u32,
+    pub(crate) name: String,
     state: ironcalc::base::types::SheetState,
     color: String,
 }
@@ -1154,11 +1155,17 @@ impl Workbook {
         rest: Range,
         lines: Vec<PreparedLine>,
         number_formats: &[(Range, String)],
+        cell_formats: &BTreeMap<String, Vec<(i32, i32)>>,
         format: FilledFormat,
     ) -> Result<(), EngineError> {
         self.in_fill_group(sheet, rest, |book| {
             let unformatted = book.fill_lines_in_group(sheet, lines, format)?;
             book.write_number_formats(sheet, number_formats)?;
+            cell_formats.iter().try_for_each(|(code, cells)| {
+                book.model
+                    .edit_keeping_cells(|model| model.set_cells_number_format(sheet.0, cells, code))
+                    .map_err(rejected)
+            })?;
             unformatted.iter().try_for_each(|(source, line)| {
                 let _span = tracing::info_span!("fill_styles").entered();
                 book.model
@@ -1255,14 +1262,8 @@ impl Workbook {
             .filter_map(|(index, series)| {
                 let index = index as u32;
                 let line = rest_line(index);
-                if let Some(Series::Dates { format, .. }) = series {
+                if let Some(Series::Moments { format, .. }) = series {
                     return Some((line, format.clone()));
-                }
-                if mode == FillMode::Copy
-                    && let Some(format) =
-                        self.copied_date_format(sheet, source_line(source, direction, index))
-                {
-                    return Some((line, format));
                 }
                 source_line(source, direction, index)
                     .all(|pos| self.cell(sheet, pos).style.num_fmt == "@")
@@ -1272,7 +1273,7 @@ impl Workbook {
         // As `fill`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, rest)?;
         let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
-        let number_formats: Vec<(Range, String)> = number_formats
+        let mut number_formats: Vec<(Range, String)> = number_formats
             .into_iter()
             .flat_map(|(line, format)| {
                 crate::auto_filter::lines_around(vec![(None, line)], &skipped)
@@ -1282,17 +1283,47 @@ impl Workbook {
             .collect();
         let styled = self.range_has_style(sheet, source);
         let line_length = i64::from(line_length);
-        let text_at: &TextAt = &|model, pos| {
+        let (first_row, first_col) = (
+            i64::from(source.start.row.get()),
+            i64::from(source.start.col.get()),
+        );
+        let line_and_step = |pos: CellPos| {
             let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
-            let (first_row, first_col) = (
-                i64::from(source.start.row.get()),
-                i64::from(source.start.col.get()),
-            );
-            let (line, step) = if columns {
+            if columns {
                 (col - first_col, row - first_row)
             } else {
                 (row - first_row, col - first_col)
-            };
+            }
+        };
+        let mut cell_formats: BTreeMap<String, Vec<(i32, i32)>> = BTreeMap::new();
+        for (index, _) in (0..).zip(&lines).filter(|(_, series)| series.is_none()) {
+            let formats: Vec<Option<String>> = source_line(source, direction, index)
+                .map(|pos| self.moment_format(sheet, pos))
+                .collect();
+            if formats.iter().all(Option::is_none) {
+                continue;
+            }
+            if let Some(Some(code)) = formats.first()
+                && formats.iter().all(|format| format.as_ref() == Some(code))
+            {
+                let runs =
+                    crate::auto_filter::lines_around(vec![(None, rest_line(index))], &skipped);
+                number_formats.extend(runs.into_iter().map(|(_, run)| (run, code.clone())));
+                continue;
+            }
+            for pos in rest_line(index).positions() {
+                let offset = line_and_step(pos).1.rem_euclid(line_length) as usize;
+                if let Some(code) = &formats[offset]
+                    && !skipped.contains(&pos.row.get())
+                {
+                    let cells = cell_formats.entry(code.clone()).or_default();
+                    cells.push((row_i32(pos.row), col_i32(pos.col)));
+                }
+            }
+        }
+        let text_at: &TextAt = &|model, pos| {
+            let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
+            let (line, step) = line_and_step(pos);
             let series = usize::try_from(line)
                 .ok()
                 .and_then(|line| lines.get(line))
@@ -1324,12 +1355,14 @@ impl Workbook {
             rest,
             prepared,
             &number_formats,
+            &cell_formats,
             FilledFormat::OfEachCell,
         );
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
             }
+            self.log_filled(sheet, rest, &skipped);
         })
     }
 
@@ -1345,6 +1378,12 @@ impl Workbook {
                 })
                 .map_err(rejected)
         })
+    }
+
+    // Only the user fills: an agent enters each of its cells.
+    fn log_filled(&mut self, sheet: SheetId, rest: Range, skipped: &HashSet<u32>) {
+        let written = crate::auto_filter::lines_around(vec![(None, rest)], skipped);
+        self.log_overwritten(sheet, written.into_iter().map(|(_, area)| area));
     }
 
     // The lines still to be given the format of their source.
@@ -1464,8 +1503,8 @@ impl Workbook {
     }
 
     // What Excel's AutoFill continues along one source line: numbers (two or more, or one
-    // when `mode` asks for a series), dates (one or more, a day apart when alone) and text
-    // ending in a number ("Item 1"). Anything else repeats, and `Copy` repeats everything.
+    // when `mode` asks for a series), dates or times (one or more) and text ending in a number
+    // ("Item 1"). Anything else repeats, and `Copy` repeats everything.
     fn series(
         &self,
         sheet: SheetId,
@@ -1490,21 +1529,11 @@ impl Workbook {
                 .filter(|value| value.is_finite() && value.abs() < 1e290)
         };
         // Dates first: a date loaded from a file may read back as its bare serial.
-        let last_serial = self.date_system().last_serial();
-        let dates = cells
-            .iter()
-            .map(|(_, view)| {
-                // Excel dates run from serial 0 to the serial of 9999-12-31.
-                view.number
-                    .filter(|serial| (0.0..=last_serial).contains(serial))
-                    .filter(|_| is_date_format(&view.style.num_fmt))
-            })
-            .collect::<Option<Vec<f64>>>();
-        if let Some(serials) = dates {
-            return Some(Series::Dates {
-                trend: Trend::fit_or_step(&serials),
+        let views: Vec<&CellView> = cells.iter().map(|(_, view)| view).collect();
+        if let Some(moments) = Moments::of(&views, self.date_system().last_serial()) {
+            return Some(Series::Moments {
+                moments,
                 format: cells[0].1.style.num_fmt.clone(),
-                last_serial,
             });
         }
         if let Some(values) = cells
@@ -1516,14 +1545,17 @@ impl Workbook {
             .collect::<Option<Vec<_>>>()
         {
             return (values.len() >= 2 || mode == FillMode::Series)
-                .then(|| Series::Numbers(Trend::fit_or_step(&values)));
+                .then(|| Series::Numbers(Trend::fit_or_step(&values, 1.0)));
         }
         let parts = cells
             .iter()
             .map(|(input, view)| {
+                // The input of a time ends in a number too.
+                if view.kind != ValueKind::Text {
+                    return None;
+                }
                 split_trailing_number(input).or_else(|| {
-                    let text_digits = view.kind == ValueKind::Text
-                        && view.style.num_fmt == "@"
+                    let text_digits = view.style.num_fmt == "@"
                         && !input.is_empty()
                         && input.len() <= 15
                         && input.bytes().all(|byte| byte.is_ascii_digit());
@@ -1541,20 +1573,15 @@ impl Workbook {
         Some(Series::Text {
             prefix,
             width,
-            trend: Trend::fit_or_step(&numbers),
+            trend: Trend::fit_or_step(&numbers, 1.0),
         })
     }
 
-    // A copied date keeps its date format, which the copied serial alone would lose.
-    fn copied_date_format(
-        &self,
-        sheet: SheetId,
-        line: impl Iterator<Item = CellPos>,
-    ) -> Option<String> {
-        match self.series(sheet, line, FillMode::Auto) {
-            Some(Series::Dates { format, .. }) => Some(format),
-            _ => None,
-        }
+    // A copied date or time keeps its format, which the copied serial alone would lose.
+    fn moment_format(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+        let view = self.cell(sheet, pos);
+        let is_formula = || self.input(sheet, pos).starts_with('=');
+        (view.number.is_some() && is_moment(&view) && !is_formula()).then_some(view.style.num_fmt)
     }
 
     pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -1637,6 +1664,7 @@ impl Workbook {
             })
             .map_err(rejected);
         self.settled(written)?;
+        self.log_move(sheet, CellMove::Mixed(range));
         self.model.count_moved_edit();
         if styled {
             self.model.count_copy_edit();
@@ -1829,7 +1857,7 @@ impl Workbook {
         self.last_sheet_change
     }
 
-    fn sheet_states(&self) -> Vec<SheetSnapshot> {
+    pub(crate) fn sheet_states(&self) -> Vec<SheetSnapshot> {
         self.model
             .get_model()
             .workbook
@@ -1947,8 +1975,9 @@ impl Workbook {
         let mut moves = self
             .sheet_key(sheet)
             .and_then(|id| self.carried.sheet_tables(id))
-            .map(|tables| table_moves(tables, op))
+            .map(|tables| table_moves(tables, op, self.display_language))
             .unwrap_or_default();
+        let headers = self.headers_of_new_columns(sheet, op);
         for (first, count) in later {
             moves.delete_later(col_i32(*first), i32::from(*count));
         }
@@ -1963,10 +1992,13 @@ impl Workbook {
             return Err(error);
         }
         self.log_lines(sheet, op);
+        self.log_move(sheet, CellMove::Lines(op));
+        // First, as a table is dropped when its header cells do not hold its columns.
+        let named = self.write_headers(sheet, &headers);
         self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         self.settle_step();
-        Ok(())
+        named
     }
 
     // Deletes several runs of columns, given from left to right and apart from each other, as
@@ -2022,8 +2054,13 @@ impl Workbook {
                 .model
                 .undo_depth()
                 .saturating_sub(usize::from(!group_open));
-            self.carried
-                .lines_moved(id, op, &self.model.get_model().workbook, depth);
+            self.carried.lines_moved(
+                id,
+                op,
+                self.display_language,
+                &self.model.get_model().workbook,
+                depth,
+            );
             self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
@@ -2043,20 +2080,19 @@ impl Workbook {
         for ws in &book.worksheets {
             if let Some(SheetTables::Tracked(list)) = self.carried.sheet_tables(ws.sheet_id) {
                 for table in list {
-                    tracked_by_name.insert(
-                        table.name.to_ascii_lowercase(),
-                        (ws.sheet_id, format_table_range(table.range)),
-                    );
+                    tracked_by_name.insert(table.name.to_ascii_lowercase(), (ws.sheet_id, table));
                 }
             }
         }
         let mut parser_tables = std::collections::HashMap::new();
         for (key, orig) in &book.tables {
-            if let Some((sheet_id, reference)) =
-                tracked_by_name.get(&orig.name.to_ascii_lowercase())
+            if let Some((sheet_id, tracked)) = tracked_by_name.get(&orig.name.to_ascii_lowercase())
             {
                 let mut updated = orig.clone();
-                updated.reference = reference.clone();
+                updated.reference = format_table_range(tracked.range);
+                updated.columns = columns_named(&orig.columns, &tracked.columns);
+                // A deleted column takes its criteria with it.
+                updated.has_filters = orig.has_filters && has_filters(&tracked.xml);
                 if let Some(current_name) = name_by_id.get(sheet_id) {
                     updated.sheet_name = current_name.clone();
                 }
@@ -2274,6 +2310,7 @@ impl Workbook {
             })
             .map_err(rejected)?;
         self.carried.open_move_step();
+        let moves_seen = self.moves_seen();
         let edited = edit(self);
         let taken_back = edited.is_err() && failed == FailedStep::TakenBack;
         let ended = if taken_back {
@@ -2287,6 +2324,7 @@ impl Workbook {
         self.settle_step();
         if taken_back {
             ended?;
+            self.model.forget_moves_after(moves_seen);
             return edited;
         }
         let value = edited?;
@@ -2319,25 +2357,31 @@ impl Workbook {
         }
     }
 
-    fn step_history<T>(
-        &mut self,
-        step: HistoryStep,
-        run: impl FnOnce(&mut UserModel<'static>, HistoryTake) -> Result<T, String>,
-    ) -> Result<T, EngineError> {
+    fn step_history(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
         let had_step = match step {
             HistoryStep::Undo => self.model.can_undo(),
             HistoryStep::Redo => self.model.can_redo(),
         };
         let before = had_step.then(|| self.sheet_states());
+        let cells_moved = self.moves_of_step(step);
         let moved = self.replay_moves(step);
-        let result = self.model.step(step, run).map_err(rejected);
+        let started = Instant::now();
+        let (taken, result) = self.model.take_step(step);
+        let edit = started.elapsed();
         Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
+        // Evaluated only now: the replay leaves the tables SUBTOTAL reads where they were.
+        let started = Instant::now();
+        self.model.finish_step(taken);
+        let recalculation = started.elapsed();
         // The step is on the other side now, and what it holds changed places with the sheets.
         self.weigh_step(match step {
             HistoryStep::Undo => HistoryStep::Redo,
             HistoryStep::Redo => HistoryStep::Undo,
         });
+        if let Some(before) = &before {
+            self.log_step(step, cells_moved.filter(|_| result.is_ok()), before);
+        }
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
                 HistoryStep::Undo => SheetChangeCause::Undo,
@@ -2345,11 +2389,17 @@ impl Workbook {
             };
         }
         self.keep_selection_visible();
-        result
+        result.map_err(rejected)?;
+        Ok(EditProfile {
+            edit,
+            recalculation,
+            mode: recalc_mode(&self.model),
+            warm_used_areas: Duration::ZERO,
+        })
     }
 
     fn step_profiled(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
-        let profile = self.step_history(step, |model, take| profiled(model, take))?;
+        let profile = self.step_history(step)?;
         Ok(self.warmed(profile))
     }
 
@@ -2738,6 +2788,7 @@ impl Engine for Workbook {
             .map_err(engine_error);
         let rows = self.settled(rows)?;
         if rows.removed > 0 {
+            self.log_move(sheet, CellMove::Mixed(range));
             self.model.count_moved_edit();
             if styled {
                 self.model.count_copy_edit();
@@ -2879,17 +2930,15 @@ impl Engine for Workbook {
         self.model
             .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
         self.log_content(sheet, target);
+        let corner = |row: i32, col: i32| {
+            CellPos::new(
+                RowIdx::clamped(i64::from(row) - 1),
+                ColIdx::clamped(i64::from(col) - 1),
+            )
+        };
+        let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
         if cut {
-            let corner = |row: i32, col: i32| {
-                CellPos::new(
-                    RowIdx::clamped(i64::from(row) - 1),
-                    ColIdx::clamped(i64::from(col) - 1),
-                )
-            };
-            self.log_content(
-                SheetId(source_sheet),
-                Range::new(corner(first_row, first_col), corner(last_row, last_col)),
-            );
+            self.log_content(SheetId(source_sheet), source);
         }
         let write = |model: &mut UserModel<'static>| {
             model.paste_from_clipboard_with_conditional_formats(
@@ -2913,6 +2962,9 @@ impl Engine for Workbook {
             // and none of them is logged.
             if cut {
                 self.model.record_unknown();
+                self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+                self.log_overwritten(sheet, [target]);
+                self.log_move(sheet, CellMove::Cut);
             }
         });
         self.settled(pasted)
@@ -3053,11 +3105,19 @@ impl Engine for Workbook {
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &[], FilledFormat::OfSource);
+        let filled = self.fill_lines(
+            sheet,
+            rest,
+            prepared,
+            &[],
+            &BTreeMap::new(),
+            FilledFormat::OfSource,
+        );
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
             }
+            self.log_filled(sheet, rest, &skipped);
         })
     }
 
@@ -3377,7 +3437,7 @@ impl Engine for Workbook {
             self.ignore_replayed(&op);
             return Ok(());
         }
-        self.step_history(HistoryStep::Undo, |model, take| take(model))
+        self.step_history(HistoryStep::Undo).map(|_| ())
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
@@ -3387,7 +3447,7 @@ impl Engine for Workbook {
             self.ignore_replayed(&op);
             return Ok(());
         }
-        self.step_history(HistoryStep::Redo, |model, take| take(model))
+        self.step_history(HistoryStep::Redo).map(|_| ())
     }
 
     fn sizes(&self, sheet: SheetId) -> SheetSizes {
@@ -3761,7 +3821,7 @@ impl Engine for Workbook {
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.edit_lines(sheet, op, |book| {
+        self.insert_columns_into_tables(sheet, op, |book| {
             book.model
                 .insert_columns(sheet.0, col_i32(at), i32::from(count))
                 .map_err(rejected)
@@ -4076,8 +4136,10 @@ impl Engine for Workbook {
 
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError> {
         let old = self.sheet_name(sheet).filter(|old| old != name);
+        let before = self.sheet_states();
         let depth = self.model.undo_depth();
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
+        self.log_sheets_since(&before);
         if let Some(old) = old {
             let change = SheetEdit::Renamed {
                 old: &old,
@@ -4100,8 +4162,10 @@ impl Engine for Workbook {
         }
         let id = self.sheet_key(sheet);
         let name = self.sheet_name(sheet);
+        let before = self.sheet_states();
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
+        self.log_sheets_since(&before);
         if let Some(id) = id {
             self.carried.delete_sheet(id, depth);
             if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
@@ -4321,7 +4385,7 @@ impl SortKey {
 
 // A least-squares line, as Excel's AutoFill trend: the value at step k is first + slope * k.
 #[derive(Clone, Copy, Debug)]
-struct Trend {
+pub(crate) struct Trend {
     first: f64,
     slope: f64,
 }
@@ -4344,18 +4408,18 @@ impl Trend {
         }
     }
 
-    // A single value counts up by one, as Excel does for a date or "Item 1".
-    fn fit_or_step(values: &[f64]) -> Trend {
+    // A single value counts up by `lone_step`.
+    pub(crate) fn fit_or_step(values: &[f64], lone_step: f64) -> Trend {
         match values {
             [only] => Trend {
                 first: *only,
-                slope: 1.0,
+                slope: lone_step,
             },
             _ => Trend::fit(values),
         }
     }
 
-    fn at(self, step: f64) -> f64 {
+    pub(crate) fn at(self, step: f64) -> f64 {
         self.first + self.slope * step
     }
 }
@@ -4435,10 +4499,9 @@ fn source_line(
 #[derive(Clone, Debug)]
 enum Series {
     Numbers(Trend),
-    Dates {
-        trend: Trend,
+    Moments {
+        moments: Moments,
         format: String,
-        last_serial: f64,
     },
     Text {
         prefix: String,
@@ -4455,11 +4518,9 @@ impl Series {
                 let rounded = (trend.at(step) * 1e12).round() / 1e12;
                 format!("{rounded}")
             }
-            // Written as the serial and given the source's date format afterwards: no typed
-            // text reads back as serial 0, which Excel shows as 1/0/1900.
-            Series::Dates {
-                trend, last_serial, ..
-            } => format!("{}", trend.at(step).round().clamp(0.0, *last_serial)),
+            // Written as the serial and given the source's format afterwards: no typed text
+            // reads back as serial 0, which Excel shows as 1/0/1900.
+            Series::Moments { moments, .. } => moments.at(step).to_string(),
             Series::Text {
                 prefix,
                 width,

@@ -2,7 +2,6 @@ use gpui_kit::base::GlobalState;
 use gpui_kit::component::RopeExt;
 use gpui_kit::*;
 use zenkai_i18n::t;
-use zenkai_types::Range;
 
 use super::title_bar::TitleBarFocus;
 use super::{Severity, Workspace, display};
@@ -219,11 +218,7 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return true;
         };
-        let entered = self.commit_text(sheet, pos, text, window, cx);
-        if entered {
-            self.forget_review_range(sheet, Range::single(pos), cx);
-        }
-        entered
+        self.commit_text(sheet, pos, text, window, cx)
     }
 
     // The bar's text is entered as leaving it does; when the workbook would refuse it the

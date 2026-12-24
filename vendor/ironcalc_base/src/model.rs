@@ -19,19 +19,18 @@ use crate::{
             move_formula::{move_formula, MoveContext},
             new_parser_english,
             static_analysis::StaticResult,
-            stringify::{
-                rename_defined_name_in_node, to_english_string, to_localized_string, to_rc_format,
-            },
+            stringify::{to_english_string, to_localized_string, to_rc_format},
             structured_reference::{
                 forget_structured_references, has_structured_reference, may_read_tables, TableMoves,
             },
-            ArrayNode, CompletionContext, NamedVariable, Node, Parser,
+            ArrayNode, CompletionContext, Node, Parser,
         },
         token::{get_error_by_name, Error, OpProduct, OpSum, OpUnary},
         types::*,
         utils::{self, is_valid_column_number, is_valid_identifier, is_valid_row},
     },
     formatter::{
+        clock::is_signed_time_or_rows,
         format::{format_number, format_number_with_date_system, parse_formatted_number},
         lexer::{is_likely_date_number_format, is_likely_percent_number_format},
     },
@@ -46,8 +45,12 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
+use crate::lambda_use::{Lambda, LambdaUse, StoredLambda};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
+use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula, NameKey};
+use crate::name_rename::RenamedTexts;
+use crate::name_use::{NameReading, NameUse};
 use crate::open_budget::{OpenAllowance, ResultText};
 use crate::range_totals::RangeTotals;
 use crate::spill_reads::SpillReads;
@@ -128,10 +131,13 @@ pub(crate) enum ParsedDefinedName {
     /// A Range (`=C4:D6`)
     RangeReference(Range),
     /// `=LAMBDA(params..., body)`
-    LambdaDefinition(Vec<NamedVariable>, Node),
+    LambdaDefinition(Arc<Lambda>),
+    /// A constant or a formula (`=0.21`, `=SUM(Sheet1!$A$1:$A$5)*2`)
+    Formula(Arc<NameFormula>),
     /// A reference to a sheet the workbook lacks, or `=#REF!`
     MissingReference,
-    /// `=SomethingElse`
+    /// A formula that does not parse, that does not tell which cells it reads, that reads its own
+    /// name, directly or through others, or that takes too much to evaluate
     InvalidDefinedNameFormula,
 }
 
@@ -236,9 +242,10 @@ pub struct Model<'a> {
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
-    pub(crate) lambdas: HashMap<usize, (Vec<NamedVariable>, Node)>,
+    pub(crate) lambdas: HashMap<usize, StoredLambda>,
     /// Last lambda id used. It is incremented every time a new lambda is created.
     pub(crate) last_lambda_id: usize,
+    pub(crate) lambda_use: LambdaUse,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
@@ -246,6 +253,9 @@ pub struct Model<'a> {
     /// What the formulas that may spill read, to put each after the spills it reads.
     pub(crate) spill_reads: SpillReads,
     pub(crate) name_cuts: NameCuts,
+    pub(crate) name_use: NameUse,
+    /// The names of `parsed_defined_names`, in order.
+    pub(crate) name_order: Vec<NameKey>,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
@@ -267,6 +277,8 @@ pub struct Model<'a> {
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
     pub(crate) full_evaluations: u64,
+    /// How many times a formula of a cell was evaluated, since the model was created.
+    pub(crate) formula_evaluations: u64,
     /// How many times every conditional formatting rule was evaluated, since the model was
     /// created.
     pub(crate) conditional_formatting_evaluations: u64,
@@ -322,7 +334,7 @@ impl<'a> Model<'a> {
         id
     }
     pub(crate) fn clear_variable_stack(&mut self) {
-        self.variable_stack.clear();
+        self.remove_every_variable();
         self.variable_cells.clear();
         self.last_variable_id = 0;
     }
@@ -422,7 +434,8 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// The formula in an input, which starts with `=`, or with a sign when it is no number.
+    /// The formula in an input, which starts with `=`, or with a sign when it is no number, time
+    /// or two rows.
     pub fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
         if let Some(stripped) = value.strip_prefix('=') {
             if stripped.is_empty() {
@@ -431,7 +444,10 @@ impl<'a> Model<'a> {
                 Some(stripped)
             }
         } else if let Some(stripped) = value.strip_prefix(['+', '-']) {
-            if stripped.is_empty() || self.cast_number(stripped).is_some() {
+            if stripped.is_empty()
+                || self.cast_number(stripped).is_some()
+                || is_signed_time_or_rows(value)
+            {
                 None
             } else {
                 Some(value)
@@ -473,6 +489,25 @@ impl<'a> Model<'a> {
         formula: &str,
         context: &CellReferenceRC,
     ) -> Result<String, String> {
+        // Conditional formats store ranges: Excel refuses a table in them.
+        self.user_formula_to_internal_keeping(formula, context, &|_| false)
+    }
+
+    /// As [`Model::user_formula_to_internal`], for a name, which keeps the tables it reads.
+    pub(crate) fn user_name_to_internal(
+        &mut self,
+        formula: &str,
+        context: &CellReferenceRC,
+    ) -> Result<String, String> {
+        self.user_formula_to_internal_keeping(formula, context, &|_| true)
+    }
+
+    fn user_formula_to_internal_keeping(
+        &mut self,
+        formula: &str,
+        context: &CellReferenceRC,
+        keeps_table: &dyn Fn(&str) -> bool,
+    ) -> Result<String, String> {
         let trimmed = formula.trim();
         let had_equals = trimmed.starts_with('=');
         let body = trimmed.strip_prefix('=').unwrap_or(trimmed);
@@ -485,8 +520,7 @@ impl<'a> Model<'a> {
         if let Node::ParseErrorKind { .. } = node {
             return Err(format!("Invalid formula: '{formula}'"));
         }
-        // Conditional formats store ranges: Excel refuses a table in them.
-        forget_structured_references(&mut node, &|_| false);
+        forget_structured_references(&mut node, keeps_table);
         let english = to_english_string(&node, context);
         Ok(if had_equals {
             format!("={english}")
@@ -594,7 +628,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        Some(self.evaluate_node_in_context(&node, context_index))
+        Some(self.evaluate_formula_node(&node, context_index))
     }
 
     pub(crate) fn reference_range(
@@ -612,7 +646,10 @@ impl<'a> Model<'a> {
         }
     }
 
-    pub(crate) fn evaluate_node_in_context(
+    // Only for `evaluate_node_in_context`. Inline, as both are on the stack at each level of a
+    // formula.
+    #[inline(always)]
+    pub(crate) fn evaluate_node_uncounted(
         &mut self,
         node: &Node,
         cell: CellReferenceIndex,
@@ -745,19 +782,17 @@ impl<'a> Model<'a> {
                     }
                 } else {
                     // Not bound by LET — look up as a defined-name Lambda.
-                    // Prefer sheet-local (current sheet) over global (scope = None),
-                    // matching Excel's name resolution order.
+                    // Prefer sheet-local over global (scope = None), matching Excel's name
+                    // resolution order.
                     let name_lower = name.to_lowercase();
                     let found = self
                         .parsed_defined_names
-                        .get(&(Some(cell.sheet), name_lower.clone()))
+                        .get(&(self.sheet_of_names(cell), name_lower.clone()))
                         .or_else(|| self.parsed_defined_names.get(&(None, name_lower)))
                         .cloned();
                     match found {
-                        Some(ParsedDefinedName::LambdaDefinition(param_names, body)) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
+                        Some(ParsedDefinedName::LambdaDefinition(lambda)) => {
+                            self.add_lambda(lambda)
                         }
                         _ => {
                             return CalcResult::new_error(
@@ -781,10 +816,9 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::RangeReference(range) => {
                             self.reference_range(range.left, range.right)
                         }
-                        ParsedDefinedName::LambdaDefinition(param_names, body) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
+                        ParsedDefinedName::LambdaDefinition(lambda) => self.add_lambda(lambda),
+                        ParsedDefinedName::Formula(formula) => {
+                            self.evaluate_name(&formula, NameReading::Value, cell)
                         }
                         ParsedDefinedName::MissingReference => CalcResult::new_error(
                             Error::REF,
@@ -794,7 +828,9 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::InvalidDefinedNameFormula => CalcResult::new_error(
                             Error::NAME,
                             cell,
-                            format!("Defined name \"{name}\" is not a reference."),
+                            format!(
+                                "Defined name \"{name}\" holds a formula that cannot be evaluated."
+                            ),
                         ),
                     }
                 } else {
@@ -933,14 +969,12 @@ impl<'a> Model<'a> {
                             "Implicit intersection of an empty array".to_string(),
                         ),
                     },
-                    _ => self.evaluate_node_in_context(child, cell),
+                    // Not evaluated again: a LAMBDA that calls itself, or a chain of names, would
+                    // double it at each one.
+                    value => value,
                 }
             }
-            LambdaDefKind { parameters, body } => {
-                let id = self.get_next_lambda_id();
-                self.lambdas.insert(id, (parameters.clone(), *body.clone()));
-                CalcResult::Lambda(id)
-            }
+            LambdaDefKind { parameters, body } => self.define_lambda(parameters, body, cell),
             LambdaCallKind { lambda, args } => {
                 let lambda_result = self.evaluate_node_in_context(lambda, cell);
                 self.call_lambda(lambda_result, args, cell)
@@ -1544,9 +1578,20 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// How many times a formula of a cell was evaluated, since the model was created, so a caller
+    /// can check that an edit evaluates each formula it reaches once.
+    pub fn formula_evaluations(&self) -> u64 {
+        self.formula_evaluations
+    }
+
     // Evaluates a cell and returns the value in the cell
     // FIXME: CalcResult cannot be Array or Range, should we have a different type?
-    pub(crate) fn evaluate_cell(&mut self, cell_reference: CellReferenceIndex) -> CalcResult {
+    // Only for `evaluate_cell`.
+    #[inline(always)]
+    pub(crate) fn evaluate_cell_uncounted(
+        &mut self,
+        cell_reference: CellReferenceIndex,
+    ) -> CalcResult {
         let Some(cell) = self.fetch_cell(cell_reference) else {
             return CalcResult::EmptyCell;
         };
@@ -1611,6 +1656,7 @@ impl<'a> Model<'a> {
                 }
                 let original_cell = cell.clone();
                 let mut held = (1, 1);
+                self.formula_evaluations += 1;
                 // Clear the pre-existing spill area of a dynamic formula before re-evaluating.
                 // This must happen after the CellState check so that a recursive call from a
                 // spill cell does not wipe out spill cells that were just written.
@@ -1666,7 +1712,7 @@ impl<'a> Model<'a> {
                     _ => None,
                 };
                 let node = cut.as_deref().unwrap_or(node);
-                let result = self.evaluate_node_in_context(node, cell_reference);
+                let result = self.evaluate_formula_node(node, cell_reference);
 
                 // At this point a range needs to be transformed into an array
                 let result = if let CalcResult::Range { left, right } = result {
@@ -1933,10 +1979,13 @@ impl<'a> Model<'a> {
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
+            lambda_use: LambdaUse::default(),
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
             name_cuts: NameCuts::default(),
+            name_use: NameUse::default(),
+            name_order: Vec::new(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,
@@ -1948,6 +1997,7 @@ impl<'a> Model<'a> {
             range_totals: RangeTotals::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            formula_evaluations: 0,
             conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
@@ -3253,6 +3303,9 @@ impl<'a> Model<'a> {
         name: &str,
         scope: Option<u32>,
     ) -> Result<Option<ParsedDefinedName>, String> {
+        if let Some(found) = self.parsed_defined_names.get(&(scope, name.to_lowercase())) {
+            return Ok(Some(found.clone()));
+        }
         let name_upper = name.to_uppercase();
 
         for (key, df) in &self.parsed_defined_names {
@@ -3535,7 +3588,11 @@ impl<'a> Model<'a> {
             self.parsed_formulas
                 .get(sheet as usize)
                 .and_then(|formulas| formulas.get(usize::try_from(array.f).ok()?))
-                .is_some_and(|(node, result)| !result.may_spill() || gives_one_value(node))
+                .is_some_and(|(node, result)| {
+                    !result.may_spill()
+                        || gives_one_value(node)
+                        || gives_one_value_by_names(node, &self.parsed_defined_names)
+                })
         };
         let is_blocked =
             || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
@@ -3600,6 +3657,10 @@ impl<'a> Model<'a> {
     /// already been written, regular cells always read the correct spill values.
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
+        self.with_room_for_lambdas(Self::evaluate_every_cell);
+    }
+
+    fn evaluate_every_cell(&mut self) {
         self.dependencies = None;
         self.settled = false;
         self.last_recalculation = Recalculation::Full;
@@ -4212,15 +4273,33 @@ impl<'a> Model<'a> {
         // Defined-name formulas are stored internally in English so they keep
         // working when the user switches language/locale.
         let context = self.defined_name_context();
-        let internal_formula = self.user_formula_to_internal(formula, &context)?;
+        let internal_formula = self.user_name_to_internal(formula, &context)?;
+        self.put_defined_name(name, sheet_id, internal_formula);
+        Ok(())
+    }
+
+    /// Gives back a name that was there, with the formula it held as it was stored.
+    pub(crate) fn restore_defined_name(
+        &mut self,
+        name: &str,
+        scope: Option<u32>,
+        formula: &str,
+    ) -> Result<(), String> {
+        let sheet_id = match scope {
+            Some(index) => Some(self.workbook.worksheet(index)?.sheet_id),
+            None => None,
+        };
+        self.put_defined_name(name, sheet_id, formula.to_string());
+        Ok(())
+    }
+
+    fn put_defined_name(&mut self, name: &str, sheet_id: Option<u32>, formula: String) {
         self.workbook.defined_names.push(DefinedName {
             name: name.to_string(),
-            formula: internal_formula,
+            formula,
             sheet_id,
         });
         self.reset_parsed_structures();
-
-        Ok(())
     }
 
     /// The context used to parse/stringify defined-name formulas. Defined names
@@ -4264,7 +4343,8 @@ impl<'a> Model<'a> {
             }
         }
 
-        // Make sure the formula is valid — accept cell/range references OR a LAMBDA definition.
+        // Make sure the formula is valid — accept cell/range references, a constant, a formula
+        // that names the sheets it reads OR a LAMBDA definition.
         let is_reference =
             common::ParsedReference::parse_reference_formula(None, formula, self.locale, |name| {
                 self.get_sheet_index_by_name(name)
@@ -4272,7 +4352,7 @@ impl<'a> Model<'a> {
             .is_ok();
 
         if !is_reference {
-            // Try the full parser to see if it is a LAMBDA definition.
+            // Try the full parser to see if it is a formula or a LAMBDA definition.
             // Defined-name formulas may carry a leading '='; strip it before parsing.
             use crate::expressions::types::CellReferenceRC;
             let formula_body = formula.strip_prefix('=').unwrap_or(formula);
@@ -4293,7 +4373,11 @@ impl<'a> Model<'a> {
             if let Node::ParseErrorKind { .. } = node {
                 node = self.parse_internal_formula(formula_body, &dummy_ref);
             }
-            if !matches!(node, Node::LambdaDefKind { .. }) {
+            let is_valid = match node.without_parentheses() {
+                Node::LambdaDefKind { .. } => matches!(node, Node::LambdaDefKind { .. }),
+                _ => can_be_a_name(&node),
+            };
+            if !is_valid {
                 return Err("Formula: Invalid defined name formula".to_string());
             }
         }
@@ -4333,6 +4417,25 @@ impl<'a> Model<'a> {
         new_scope: Option<u32>,
         new_formula: &str,
     ) -> Result<(), String> {
+        // Defined-name formulas are stored internally in English.
+        let context = self.defined_name_context();
+        let internal_formula = self.user_name_to_internal(new_formula, &context)?;
+        self.replace_defined_name(name, scope, new_name, new_scope, internal_formula, None)
+            .map(|_| ())
+    }
+
+    /// As [Model::update_defined_name], with the formula as it is stored. Returns what it wrote
+    /// again because it read a name that is renamed, as it was. Undoing a rename gives that as
+    /// `renamed`, to be put back instead.
+    pub(crate) fn replace_defined_name(
+        &mut self,
+        name: &str,
+        scope: Option<u32>,
+        new_name: &str,
+        new_scope: Option<u32>,
+        internal_formula: String,
+        renamed: Option<&RenamedTexts>,
+    ) -> Result<RenamedTexts, String> {
         // A file can hold names this check refuses, and they have to follow their cells.
         if new_name != name && !is_valid_identifier(new_name) {
             return Err("Name: Invalid defined name".to_string());
@@ -4374,41 +4477,29 @@ impl<'a> Model<'a> {
                 index = Some(i);
             }
         }
-        // Defined-name formulas are stored internally in English.
-        let context = self.defined_name_context();
-        let internal_formula = self.user_formula_to_internal(new_formula, &context)?;
         if let Some(i) = index {
-            if let Some(df) = self.workbook.defined_names.get_mut(i) {
-                if new_name != df.name {
-                    // We need to rename the name in every formula:
-
-                    // Parse all formulas with the old name
-                    // All internal formulas are R1C1
-                    self.parser.set_lexer_mode(LexerMode::R1C1);
-                    let worksheets = &mut self.workbook.worksheets;
-                    for worksheet in worksheets {
-                        let cell_reference = CellReferenceRC {
-                            sheet: worksheet.get_name(),
-                            row: 1,
-                            column: 1,
-                        };
-                        let mut formulas = Vec::new();
-                        for formula in &worksheet.shared_formulas {
-                            let mut t = self.parser.parse(formula, &cell_reference);
-                            rename_defined_name_in_node(&mut t, name, scope, new_name);
-                            formulas.push(to_rc_format(&t));
-                        }
-                        worksheet.shared_formulas = formulas;
-                    }
-                    // Se the mode back to A1
-                    self.parser.set_lexer_mode(LexerMode::A1);
+            let is_renamed = self.workbook.defined_names[i].name != new_name;
+            let written = match renamed {
+                Some(renamed) => {
+                    self.undo_rename(renamed)?;
+                    RenamedTexts::default()
                 }
+                None if is_renamed => {
+                    self.check_no_variable_hides(name, scope, new_name)?;
+                    RenamedTexts {
+                        names: self.rename_in_names(i, name, scope, new_name),
+                        formulas: self.rename_in_cells(name, scope, new_name),
+                    }
+                }
+                None => RenamedTexts::default(),
+            };
+            if let Some(df) = self.workbook.defined_names.get_mut(i) {
                 df.name = new_name.to_string();
                 df.sheet_id = new_sheet_id;
                 df.formula = internal_formula;
                 self.reset_parsed_structures();
             }
-            Ok(())
+            Ok(written)
         } else {
             Err("Defined name not found".to_string())
         }
@@ -4565,9 +4656,9 @@ impl<'a> Model<'a> {
     /// Replaces the table definitions the formula parser resolves structured references against
     /// without changing `self.workbook.tables`. Formulas store a structured reference as its
     /// text, so the shared formulas whose reading may change with the tables that changed are
-    /// parsed again, and defined names too when one holds a LAMBDA. Returns those shared
-    /// formulas, `(sheet, indices)`: the cells holding them must be evaluated again, which
-    /// is left to the caller.
+    /// parsed again, and defined names too when one holds a formula. Returns those shared
+    /// formulas, `(sheet, indices)`, and the ones that use a name when a name may read them:
+    /// the cells holding them must be evaluated again, which is left to the caller.
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) -> Vec<(u32, Vec<i32>)> {
         let old = self.parser.tables();
         if old == &tables {
@@ -4638,12 +4729,20 @@ impl<'a> Model<'a> {
         self.parser.set_lexer_mode(LexerMode::A1);
         self.parser.set_locale(locale);
         self.parser.set_language(language);
-        let has_lambda = self
-            .parsed_defined_names
-            .values()
-            .any(|name| matches!(name, ParsedDefinedName::LambdaDefinition(..)));
-        if has_lambda {
+        let has_formula = self.parsed_defined_names.values().any(|name| {
+            matches!(
+                name,
+                ParsedDefinedName::LambdaDefinition(..)
+                    | ParsedDefinedName::Formula(_)
+                    | ParsedDefinedName::InvalidDefinedNameFormula
+            )
+        });
+        if has_formula {
+            let names_read_them = self.names_may_read_tables(&is_changed, sheets_gone);
             self.parse_defined_names();
+            if names_read_them {
+                self.add_formulas_using_names(&mut reparsed);
+            }
         }
         reparsed
     }
@@ -4682,9 +4781,9 @@ impl<'a> Model<'a> {
     /// As [Model::set_parser_tables], for a caller that drops tables the formulas still read,
     /// such as after a row or column edit a table could not follow: each formula that names a
     /// table the parser knows and `tables` lacks is first written as the ranges it reads, so
-    /// it keeps reading the same cells. Formulas must have been parsed against the parser's
-    /// current tables at the cells they are in now. The shared formulas returned include
-    /// those the cells now point at.
+    /// it keeps reading the same cells, and so is each defined name. Formulas must have been
+    /// parsed against the parser's current tables at the cells they are in now. The shared
+    /// formulas returned include those the cells now point at.
     pub fn set_parser_tables_keeping_dropped_reads(
         &mut self,
         tables: HashMap<String, Table>,
@@ -4699,6 +4798,7 @@ impl<'a> Model<'a> {
         let mut written = Vec::new();
         if !dropped.is_empty() {
             let keeps = |name: &str| !dropped.iter().any(|gone| gone == name);
+            self.write_ranges_in_names(&keeps);
             for sheet in 0..self.workbook.worksheets.len() {
                 let indices = self.write_ranges_for_tables(sheet, &keeps);
                 if !indices.is_empty() {
@@ -5081,23 +5181,24 @@ mod tests {
         assert_eq!(model.cells_with_formulas(&reparsed), vec![(0, 1, 1)]);
     }
 
-    // A defined name must be a reference or a LAMBDA, so it cannot name a table: a table
-    // leaving the parser leaves nothing in names to write as ranges.
+    // A file without the table cannot hold a name that reads it by its name.
     #[test]
-    fn test_defined_names_hold_no_table_to_drop() {
+    fn test_defined_names_hold_no_table_that_was_dropped() {
         let mut model = new_empty_model();
         model.set_parser_tables(price_tables_at("C5:C7"));
-        assert!(model
+        model
             .new_defined_name("Named", None, "=Sales[Price]")
-            .is_err());
+            .expect("name of a table");
         model
             .new_defined_name("Prices", None, "Sheet1!$C$6:$C$7")
             .expect("name");
-        let stored = model.workbook.defined_names[0].formula.clone();
+        let stored = model.workbook.defined_names[1].formula.clone();
 
         model.set_parser_tables_keeping_dropped_reads(std::collections::HashMap::new());
-        assert_eq!(model.workbook.defined_names.len(), 1);
-        assert_eq!(model.workbook.defined_names[0].formula, stored);
+        let names = &model.workbook.defined_names;
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0].formula, "=Sheet1!$C$6:$C$7");
+        assert_eq!(names[1].formula, stored);
     }
 
     #[test]

@@ -28,25 +28,43 @@ enum SubTotalMode {
     SkipHidden,
 }
 
+#[cfg(test)]
+thread_local! {
+    // The ranges of tables parsed in this thread.
+    pub(crate) static TABLE_RANGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Model<'a> {
-    fn get_table_for_cell(&self, sheet_index: u32, row: i32, column: i32) -> bool {
-        let worksheet = match self.workbook.worksheet(sheet_index) {
-            Ok(ws) => ws,
-            Err(_) => return false,
-        };
-        for table in self.workbook.tables.values() {
-            if worksheet.name != table.sheet_name {
-                continue;
-            }
-            // (column, row, column, row)
-            if let Ok((column1, row1, column2, row2)) = parse_range(&table.reference) {
-                if ((column >= column1) && (column <= column2)) && ((row >= row1) && (row <= row2))
-                {
-                    return table.has_filters;
-                }
-            }
-        }
-        false
+    // The rows of each table of `sheet_name` over `column` and whether it has filters. The first
+    // that holds a row decides for it: by name, as a file can give tables that overlap and the
+    // parser keeps them in no order.
+    fn tables_over_column(
+        &self,
+        sheet_name: &str,
+        column: i32,
+    ) -> Vec<(RangeInclusive<i32>, bool)> {
+        // Row and column edits move the tables of the parser, not those of the workbook.
+        let mut tables: Vec<(&String, RangeInclusive<i32>, bool)> = self
+            .parser
+            .tables()
+            .iter()
+            .filter(|(_, table)| table.sheet_name == sheet_name)
+            .filter_map(|(name, table)| {
+                #[cfg(test)]
+                TABLE_RANGES_READ.with(|read| read.set(read.get() + 1));
+                let (column1, row1, column2, row2) = parse_range(&table.reference).ok()?;
+                (column1..=column2).contains(&column).then_some((
+                    name,
+                    row1..=row2,
+                    table.has_filters,
+                ))
+            })
+            .collect();
+        tables.sort_unstable_by_key(|(name, _, _)| *name);
+        tables
+            .into_iter()
+            .map(|(_, rows, has_filters)| (rows, has_filters))
+            .collect()
     }
 
     // The rows of `rows` a SUBTOTAL counts for a range starting at `column`, as runs in order,
@@ -69,6 +87,14 @@ impl<'a> Model<'a> {
                 let end = rows.partition_point(|row| *row <= last);
                 &rows[start..end.max(start)]
             }));
+        let mut tables = None;
+        let mut in_filtered_table = |row: i32| {
+            tables
+                .get_or_insert_with(|| self.tables_over_column(&worksheet.name, column))
+                .iter()
+                .find(|(rows, _)| rows.contains(&row))
+                .is_some_and(|(_, has_filters)| *has_filters)
+        };
         let mut runs = Vec::new();
         for entry in worksheet.row_entries_in_force(next, last) {
             if !entry.hidden {
@@ -78,7 +104,7 @@ impl<'a> Model<'a> {
             // hidden row counts as filtered inside a table with filters.
             let left_out = *mode == SubTotalMode::SkipHidden
                 || filtered.contains(entry.r)
-                || self.get_table_for_cell(sheet_index, entry.r, column);
+                || in_filtered_table(entry.r);
             if !left_out {
                 continue;
             }
@@ -134,7 +160,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_node_with_reference(arg, cell) {
+                    match self.evaluate_reference_operand(arg, cell) {
                         CalcResult::String(_) | CalcResult::Boolean(_) => {
                             // Skip
                         }
@@ -390,7 +416,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_node_with_reference(arg, cell) {
+                    match self.evaluate_reference_operand(arg, cell) {
                         CalcResult::EmptyCell | CalcResult::EmptyArg => {
                             // skip
                         }
@@ -467,7 +493,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_node_with_reference(arg, cell) {
+                    match self.evaluate_reference_operand(arg, cell) {
                         CalcResult::Range { left, right } => {
                             if left.sheet != right.sheet {
                                 return CalcResult::new_error(

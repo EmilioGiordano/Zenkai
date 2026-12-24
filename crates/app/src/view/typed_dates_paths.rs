@@ -1,9 +1,10 @@
-use gpui_kit::TestAppContext;
+use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook, YearlessDates};
 use zenkai_types::{CellPos, Language, Range, SheetId, ValueKind};
 
 use super::enter_text;
 use super::harness::Harness;
+use crate::actions;
 
 const SHEET: SheetId = SheetId(0);
 
@@ -241,4 +242,46 @@ fn the_formula_bar_and_f2_start_from_the_whole_date_and_time(cx: &mut TestAppCon
         Some(44_730.0 + 42_540.0 / 86_400.0)
     );
     assert_eq!(app.input("A1"), "11:49");
+}
+
+// Issue 786: dragging the handle and filling down to the data beside it, from a typed time.
+#[gpui_kit::test]
+fn a_typed_time_fills_by_the_hour(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.select("A1");
+    app.type_text("10:30");
+    app.press("enter");
+    app.drag_fill_handle("A1", "A1:A3");
+    assert_eq!(app.input("A3"), "12:30");
+    assert_eq!(number_at(&mut app, "A3"), Some(750.0 / 1_440.0));
+
+    app.select("B1");
+    app.type_text("23:30");
+    app.press("enter");
+    app.select("B1");
+    app.dispatch(actions::FillDownToData);
+    assert_eq!(app.input("B3"), "1:30");
+    assert_eq!(number_at(&mut app, "B3"), Some(1.0 + 90.0 / 1_440.0));
+    assert_eq!(number_at(&mut app, "B4"), None);
+}
+
+#[gpui_kit::test]
+fn a_time_after_a_sign_pasted_from_outside_is_text(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let pasted = "-10:30\t+10:30\n-10:30:15\t-10:300";
+    app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(pasted.to_string())));
+    app.select("A1");
+    app.dispatch(actions::Paste);
+    for (a1, text) in [
+        ("A1", "-10:30"),
+        ("B1", "+10:30"),
+        ("A2", "-10:30:15"),
+        ("B2", "-10:300"),
+    ] {
+        assert_eq!(app.input(a1), text);
+        let kind = app.with_workbook(|workbook, sheet| {
+            workbook.cell(sheet, CellPos::parse_a1(a1).unwrap()).kind
+        });
+        assert_eq!(kind, ValueKind::Text, "{text}");
+    }
 }

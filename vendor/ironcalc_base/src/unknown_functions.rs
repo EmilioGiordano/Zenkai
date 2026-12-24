@@ -1,10 +1,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
-    expressions::parser::{NamedVariable, Node},
+    expressions::parser::{static_analysis::StaticResult, NamedVariable, Node},
     functions::Function,
     language::get_default_language,
     model::{Model, ParsedDefinedName},
+    name_formulas::NameKey,
     types::FormulaValue,
 };
 
@@ -13,7 +14,6 @@ pub(crate) enum UnknownFunctionOpen {
     Preserve,
 }
 
-type NameKey = (Option<u32>, String);
 type ParsedNames = HashMap<NameKey, ParsedDefinedName>;
 
 enum Step<'n> {
@@ -22,14 +22,14 @@ enum Step<'n> {
     PopBound(usize),
 }
 
-// What a formula or a LAMBDA name's body calls: the functions IronCalc does not know, and the
-// LAMBDA names, whose own bodies are walked once each instead of inside every caller.
+// What a formula or the formula of a name calls: the functions IronCalc does not know, and the
+// names that hold a formula or a LAMBDA, walked once each instead of inside every caller.
 // `unparsed` marks a formula IronCalc could not parse: it would only ever give #ERROR!, so
 // the value the file holds is kept, but there is no function name to report.
 #[derive(Default)]
 struct Calls {
     unknown: Vec<String>,
-    lambdas: Vec<NameKey>,
+    names: Vec<NameKey>,
     unparsed: bool,
 }
 
@@ -71,6 +71,17 @@ fn is_lambda(names: &ParsedNames, key: &NameKey) -> bool {
     )
 }
 
+fn formula_of<'n>(
+    names: &'n ParsedNames,
+    key: &NameKey,
+) -> Option<(&'n [NamedVariable], &'n Node)> {
+    match names.get(key)? {
+        ParsedDefinedName::LambdaDefinition(lambda) => Some((&lambda.parameters, &lambda.body)),
+        ParsedDefinedName::Formula(formula) => Some((&[], formula.node())),
+        _ => None,
+    }
+}
+
 fn normalize_unknown_name(name: &str) -> String {
     let upper = name.to_uppercase();
     upper
@@ -95,7 +106,7 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                     let is_bound = id.is_some() || bound.iter().any(|b| *b == name.as_str());
                     if !is_bound {
                         match lambda_key(name, sheet, names) {
-                            Some(key) => calls.lambdas.push(key),
+                            Some(key) => calls.names.push(key),
                             None => calls.unknown.push(normalize_unknown_name(name)),
                         }
                     }
@@ -121,10 +132,10 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                     stack.push(Step::PopBound(depth));
                     stack.push(Step::Visit(&args[2 * pair_count]));
                     for i in (0..pair_count).rev() {
-                        stack.push(Step::Visit(&args[2 * i + 1]));
                         if let Node::NamedVariableKind { name, .. } = &args[2 * i] {
                             stack.push(Step::PushBound(name.as_str()));
                         }
+                        stack.push(Step::Visit(&args[2 * i + 1]));
                     }
                 }
                 Node::FunctionKind {
@@ -181,8 +192,8 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                 }
                 Node::DefinedNameKind((name, scope, _)) => {
                     let key = (*scope, name.to_lowercase());
-                    if is_lambda(names, &key) {
-                        calls.lambdas.push(key);
+                    if formula_of(names, &key).is_some() {
+                        calls.names.push(key);
                     }
                 }
                 Node::ParseErrorKind { .. } => calls.unparsed = true,
@@ -204,14 +215,14 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
     calls
 }
 
-// The LAMBDA names a sheet's formulas reach through any chain of calls, each body walked once,
-// and those among them that reach a function IronCalc does not know.
-struct LambdaReach {
+// The names with a formula a sheet's formulas reach through any chain of calls, each body walked
+// once, and those among them that reach a function IronCalc does not know.
+struct NameReach {
     calls: HashMap<NameKey, Calls>,
     tainted: HashSet<NameKey>,
 }
 
-impl LambdaReach {
+impl NameReach {
     fn of<'k>(roots: impl Iterator<Item = &'k NameKey>, sheet: u32, names: &ParsedNames) -> Self {
         let mut calls: HashMap<NameKey, Calls> = HashMap::new();
         let mut pending: Vec<NameKey> = roots.cloned().collect();
@@ -219,13 +230,13 @@ impl LambdaReach {
             if calls.contains_key(&key) {
                 continue;
             }
-            let Some(ParsedDefinedName::LambdaDefinition(params, body)) = names.get(&key) else {
+            let Some((params, body)) = formula_of(names, &key) else {
                 continue;
             };
             let found = calls_in(body, params, sheet, names);
             pending.extend(
                 found
-                    .lambdas
+                    .names
                     .iter()
                     .filter(|callee| !calls.contains_key(*callee))
                     .cloned(),
@@ -236,7 +247,7 @@ impl LambdaReach {
         {
             let mut callers: HashMap<&NameKey, Vec<&NameKey>> = HashMap::new();
             for (key, found) in &calls {
-                for callee in &found.lambdas {
+                for callee in &found.names {
                     callers.entry(callee).or_default().push(key);
                 }
             }
@@ -251,11 +262,11 @@ impl LambdaReach {
                 }
             }
         }
-        LambdaReach { calls, tainted }
+        NameReach { calls, tainted }
     }
 
     fn keeps_value_of(&self, calls: &Calls) -> bool {
-        calls.keeps_cached_value() || calls.lambdas.iter().any(|key| self.tainted.contains(key))
+        calls.keeps_cached_value() || calls.names.iter().any(|key| self.tainted.contains(key))
     }
 
     fn unknown_reached_from<'k>(
@@ -271,13 +282,71 @@ impl LambdaReach {
             }
             if let Some(found) = self.calls.get(key) {
                 reported.extend(found.unknown.iter().cloned());
-                pending.extend(found.lambdas.iter());
+                pending.extend(found.names.iter());
             }
         }
     }
 }
 
+// What each formula of a sheet calls, and what those calls reach.
+fn calls_of_sheet(
+    parsed: &[(Node, StaticResult)],
+    sheet: u32,
+    names: &ParsedNames,
+) -> (Vec<Calls>, NameReach) {
+    let per_formula: Vec<Calls> = parsed
+        .iter()
+        .map(|(node, _)| calls_in(node, &[], sheet, names))
+        .collect();
+    let reach = NameReach::of(per_formula.iter().flat_map(|c| &c.names), sheet, names);
+    (per_formula, reach)
+}
+
 impl Model<'_> {
+    // The cells that keep a value of the file which their formula now gives by itself, as a name
+    // no longer leads it to a function that is not known. With each array come the cells it fills.
+    pub(crate) fn cells_with_outdated_values(&self) -> Vec<(u32, i32, i32)> {
+        let mut outdated = Vec::new();
+        for ((sheet, worksheet), parsed) in (0u32..)
+            .zip(&self.workbook.worksheets)
+            .zip(&self.parsed_formulas)
+        {
+            let kept: Vec<(i32, i32, i32)> = worksheet
+                .sheet_data
+                .iter()
+                .filter(|(_, _, cell)| cell.is_cached_value())
+                .filter_map(|(row, column, cell)| Some((row, column, cell.get_formula()?)))
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, &self.parsed_defined_names);
+            let released: HashSet<(i32, i32)> = kept
+                .into_iter()
+                .filter(|(_, _, formula)| {
+                    usize::try_from(*formula)
+                        .ok()
+                        .and_then(|formula| per_formula.get(formula))
+                        .is_some_and(|calls| !reach.keeps_value_of(calls))
+                })
+                .map(|(row, column, _)| (row, column))
+                .collect();
+            if released.is_empty() {
+                continue;
+            }
+            outdated.extend(
+                worksheet
+                    .sheet_data
+                    .iter()
+                    .filter(|(row, column, cell)| {
+                        released.contains(&cell.spill_anchor().unwrap_or((*row, *column)))
+                    })
+                    .map(|(row, column, _)| (sheet, row, column)),
+            );
+        }
+        outdated
+    }
+
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
         let names = &self.parsed_defined_names;
@@ -292,11 +361,7 @@ impl Model<'_> {
                 continue;
             }
             let sheet = sheet_index as u32;
-            let per_formula: Vec<Calls> = parsed
-                .iter()
-                .map(|(node, _)| calls_in(node, &[], sheet, names))
-                .collect();
-            let reach = LambdaReach::of(per_formula.iter().flat_map(|c| &c.lambdas), sheet, names);
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, names);
             if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
                 continue;
             }
@@ -322,7 +387,7 @@ impl Model<'_> {
                 };
                 if kept {
                     reported.extend(calls.unknown.iter().cloned());
-                    kept_roots.extend(calls.lambdas.iter());
+                    kept_roots.extend(calls.names.iter());
                 }
             }
             reach.unknown_reached_from(kept_roots.into_iter(), &mut reported);

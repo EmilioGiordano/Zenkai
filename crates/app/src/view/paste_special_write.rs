@@ -86,7 +86,6 @@ impl Workspace {
         let clip = pasting.clip.clone();
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = (!clip.cut).then(|| clip.clone());
-        let cut_source = clip.cut.then_some(clip.range);
         let outcome: Outcome = Arc::default();
         let job_outcome = outcome.clone();
         let job = Job {
@@ -101,16 +100,15 @@ impl Workspace {
                 Ok(finished) => (finished, Ok(())),
                 Err(error) => (Finished::Failed, Err(error)),
             };
+            if matches!(settled, Finished::Written { .. }) {
+                workbook.log_overwritten(job.sheet, job.runs);
+            }
             *job_outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(settled);
             result
         });
         self.clipboard_source = keep;
         if !queued {
             return;
-        }
-        self.forget_review_range(sheet, target, cx);
-        if let Some(source) = cut_source {
-            self.forget_review_range(sheet, source, cx);
         }
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(&[], cx);

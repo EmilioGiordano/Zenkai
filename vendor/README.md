@@ -45,7 +45,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `crates/engine/tests/excel_refusals.rs`.
 - The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
   `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
-  whose stored value the import may keep, so it is evaluated when the file is opened
+  whose stored value the import may keep, which any formula with a name counts as, so it is
+  evaluated when the file is opened
   (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
   the `ironcalc_base` patch. A `#SPILL!` or `#CALC!` that is not a formula stays `#VALUE!`, as
   the rich value parts Excel tells them apart with are not written, so `ERROR.TYPE.xlsx`, which
@@ -432,6 +433,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   whether an edit evaluated in full (`src/incremental.rs`, `src/model.rs`,
   `src/new_empty.rs`). Needs the incremental recalculation. Test:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
+- `Model::formula_evaluations` counts the formulas evaluated since the model was created, so a
+  caller can check that an edit evaluates each one it reaches once and leaves the others alone
+  (`src/model.rs`, `src/new_empty.rs`). Its tests need the incremental recalculation:
+  `formula_evaluations_counts_each_formula_reached_once` and
+  `formula_evaluations_counts_only_those_an_edit_reaches` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
 - `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:
@@ -637,6 +643,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   abandon the group (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs
   the edit group patch above. Test: `rule_changes_in_an_edit_group_evaluate_the_rules_once`
   in `src/test/test_recalculation_fallbacks.rs`.
+- `UserModel::evaluate_if_left_out` evaluates when an edit would have, had evaluation not been
+  paused, so a caller can change the parser tables after an undo or redo and evaluate once,
+  and not at all after one that needs no evaluation (`src/user_model/common.rs`). Needs the
+  edit group patch above. Tests: `an_evaluation_left_out_is_made_up_for_once` in
+  `src/test/user_model/test_evaluation.rs`, `what_needs_no_evaluation_leaves_none_out` in
+  `src/test/test_recalculation_fallbacks.rs`, and Zenkai's
+  `undo_and_redo_evaluate_each_subtotal_once` in `crates/engine/src/subtotal_tables_tests.rs`.
 - `UserModel::fill_formula` remembers, for the whole fill, the style a cell gets from a
   formula's units (by the cell's style and the units' number format), instead of finding
   it for every cell by scanning every cell format, which clones a full style per entry.
@@ -676,7 +689,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   entry per cell, its dependents are found an area at a time, and inserting or deleting rows
   or columns splits the run only where a formula parts from what it reads. Volatile formulas,
   SUBTOTAL, references resolved at run time, a range widened to the shape of another (as
-  COUNTIF does), formulas stored as dynamic arrays, areas under `MIN_AREA_CELLS` and those past
+  COUNTIF does), formulas that may spill, areas under `MIN_AREA_CELLS` and those past
   `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
   `src/dependency_index.rs`, `src/incremental.rs`, `src/user_model/recalculation.rs`,
   `src/cell_store.rs` `iter_between`). Depends on the incremental recalculation, on its
@@ -701,6 +714,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   removes or moves sheets, so a caller tracking row moves need not assume the worst on
   every replay (`src/user_model/history.rs`, `common.rs`). Tests:
   `src/test/user_model/test_sheets_moved.rs`.
+- `UserModel::lines_moved_by_undo` and `lines_moved_by_redo` list the rows and columns the next
+  undo or redo inserts and deletes, in order (`MovedLines`), or `None` when the step moves some
+  elsewhere or also adds, removes or moves sheets, so a caller that keeps the place of a cell
+  can follow it (`src/user_model/history.rs`, `src/user_model/common.rs`). Stands on its own.
+  Tests: `src/test/user_model/test_sheets_moved.rs`.
 - `UserModel::undo_cells` and `UserModel::redo_cells` tell which cells the next undo or
   redo step can change (`StepCells`: cell areas and the sheets whose rows or columns move,
   or `None` for the workbook; size, visibility, style, pane and sheet-setting diffs add
@@ -1648,6 +1666,30 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   wrote. Without moves an edit writes the moved range, as before. Needs the parser tables
   patch above. Tests: `test_row_edit_carrying_a_table_keeps_its_structured_references` and
   `test_row_edit_carrying_no_table_writes_the_moved_range` in `src/model.rs`.
+- `TableMoves::set_columns` hands an edit the columns a carried table is left with, so a
+  column deleted inside it keeps the references to the others and turns those naming it
+  into `#REF!`, in formulas (`displace.rs`) and in defined names (`src/line_edit/names.rs`)
+  (#785). `LostColumns` (`src/line_edit/lost_columns.rs`) takes the lost columns out of a
+  formula kept as text; it is public for the formulas of a table part. The parser reads the
+  table with those columns (`columns_named` in `structured_reference.rs`). Redo hands the
+  moves over also when no cell names a table. Needs the patch above and the `#REF!` one for
+  the ends of a span. Tests: `deleting_a_column_of_a_carried_table_keeps_references_to_the_others`
+  and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
+  `src/test/test_structured_references.rs`, and Zenkai's
+  `crates/engine/src/deleted_table_columns_tests.rs`.
+- SUBTOTAL looks for the rows the filter of a table hides in the tables of the parser instead
+  of in `workbook.tables`, so it follows a table a row or column edit moved
+  (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
+  dropped reads evaluate the SUBTOTAL over a sheet whose filtered tables changed, as if rows
+  had been hidden or shown on it (`sheets_filtered_otherwise` in `src/user_model/common.rs`)
+  (#793). The tables over the column are looked for once per range, not once per hidden row,
+  and where a file gives two that overlap the first by name decides (`tables_over_column`).
+  Needs the parser tables patch above. Tests:
+  `subtotal_follows_the_filtered_tables_of_the_parser`,
+  `subtotal_reads_the_tables_once_for_all_the_rows_they_hide` and
+  `the_first_table_by_name_decides_for_a_row_in_several` in
+  `src/test/user_model/test_scattered_rows.rs`, and Zenkai's
+  `crates/engine/src/subtotal_tables_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
   `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
   pastes those instead of reading the source again, so pasting the copy several times
@@ -2013,6 +2055,95 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
   `src/test/user_model/test_cut_over_cells.rs`.
+- A defined name that holds a constant or a formula, such as `=0.21` or
+  `=SUM(Sheet1!$A$1:$A$5)*2`, is evaluated in the cell that uses it instead of giving `#NAME?`
+  (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
+  that cell. A name that reads itself, directly or through others, gives `#NAME?` as in Excel, and
+  so do chains of names that nest or multiply past a limit. While a cell uses a name, each name
+  it reads is evaluated once, unless it calls RAND, gives a LAMBDA, was refused a LAMBDA call or its
+  value does not fit in `MAX_KEPT_BYTES`.
+  What is evaluated again is counted, in nodes, elements and cells read, and past `MAX_WORK` the
+  use gives `#NAME?` (`src/name_use.rs`, which wraps `evaluate_node_in_context` and
+  `evaluate_cell`). One that does not parse, or has a reference with no sheet, still gives
+  `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
+  (`src/reference_operand.rs`, `src/functions/information/mod.rs`), a plain formula takes one cell
+  of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),
+  one that reaches an unknown function through a name keeps the value of the file
+  (`src/unknown_functions.rs`), and a cut moves the references of the name (`src/cut_paste.rs`).
+  A typed formula that computes on a name that may give several is stored as a dynamic array, as
+  Excel does, also over one that gives one value, but an edit no longer evaluates everything for
+  that one (`Model::may_spill`).
+  Needs the cut, unknown function and name cut patches. Tests: in `src/name_formulas.rs`,
+  `src/test/user_model/test_name_formulas.rs` and `src/test/test_typed_formula_kind.rs`.
+- A variable of a LET or a parameter of a LAMBDA hides the defined name called like it, as in Excel,
+  where the LET gave `#VALUE!` and the LAMBDA did not parse, also when it is called and whatever its
+  case (`src/expressions/parser/hidden_names.rs`). The value of a LET variable does not see the
+  variable, so `LET(f,LAMBDA(x,f(x)),f(1))` gives `#NAME?` where it overflowed the stack
+  (`src/functions/logical/let.rs`, `src/expressions/parser/stringify.rs`,
+  `src/unknown_functions.rs`). Stands on its own. Tests:
+  `a_variable_hides_the_defined_name_called_like_it` in `src/expressions/parser/tests/test_let.rs`
+  and `the_value_of_a_variable_calls_the_name_the_variable_hides_after_it` in
+  `src/test/user_model/test_name_formulas.rs`.
+- Renaming a defined name renames it in the names that read it, and undoing the edit or deletion
+  of a name gives its formula back as it was stored, which was read again in the language of the
+  model (`src/model.rs`, `src/user_model/undo_redo.rs`, `src/user_model/clipboard.rs`). Undoing a
+  rename gives back the text of every formula and name it wrote again, and a rename after which a
+  LET or LAMBDA would read a variable of its own for the name is refused (`src/name_rename.rs`).
+  Needs the two patches above. Tests: those about a rename and
+  `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
+  `src/test/user_model/test_name_formulas.rs`.
+- A formula that uses a name is no longer volatile. The dependency index keeps what a name reads
+  once, as a node of its own that the cells using it read, joined in areas of a column: 20 bytes
+  for each stretch of rows, and one entry for a filled area. A constant name adds nothing, and
+  inserting or deleting lines does not evaluate the cells that use one. What a name with relative
+  references reads is added for each cell. Names are read again after an edit of lines moves
+  their cells. Still volatile: a name that calls a volatile function, reads a table, is a LAMBDA
+  or has a relative reference and more than `MAX_NODES_PER_CELL` nodes, and a formula that passes
+  a name of several cells to SUMIF or its family or uses one with LET or LAMBDA. Undoing or
+  redoing a change of a name builds the index again, which was left to the next edit
+  (`src/name_dependencies.rs`, `src/dependency_index.rs`, `src/formula_runs.rs`,
+  `src/incremental.rs`, `src/line_plan.rs`, `src/name_formulas.rs`,
+  `src/user_model/undo_redo.rs`). Needs the names with formulas and the filled areas above. Tests: `src/test/test_name_dependencies.rs`,
+  `src/test/test_line_recalculation.rs`, in `src/name_dependencies.rs` and Zenkai's
+  `crates/engine/tests/incremental_recalc.rs`.
+- A cell that keeps the value of the file because a name led it to an unknown function is evaluated
+  once an edit of the names leads it to none, directly or through another name, instead of keeping
+  that value for ever and saving it. Undo gives the value back, with every cell of an array
+  (`src/unknown_functions.rs`, `src/types.rs`, `src/user_model/common.rs`,
+  `src/user_model/undo_redo.rs`). Needs the names with a formula patch. Tests:
+  `src/test/user_model/test_released_values.rs`.
+- A defined name that reads a table follows it as the formulas of the cells do: it keeps its text,
+  and is written as the cells it reads, with their sheet, when the parser drops the table, a row or
+  column edit does not carry it, or the sheet is copied, and undo gives the text back
+  (`src/table_names.rs`, `displace_tables` in `src/expressions/parser/displace.rs`,
+  `forget_tables_in_name` in `src/expressions/parser/structured_reference.rs`,
+  `src/line_edit/names.rs`, `src/new_empty.rs`, `src/user_model/`). `Model::set_parser_tables` also
+  returns the formulas that use a name when one may read a table that changed, and
+  `Model::tables_in_names` tells a caller which tables a file has to hold. `ironcalc` exports such a
+  name as the cells the table covers now, not the ones it had on open
+  (`ironcalc/src/export/workbook.rs`). Needs the structured references and the names with a formula
+  patches. Tests: `src/test/user_model/test_names_of_tables.rs` and Zenkai's
+  `crates/engine/tests/names_of_tables.rs`.
+- A LAMBDA that calls itself past 16,380 / (parameters + 1) calls deep, the limit users found in
+  Excel, gives `#NUM!`, as there, instead of ending the process (`src/lambda_use.rs`). So does a
+  formula that makes more than 16 million LAMBDA calls, and one whose nested calls hold more than
+  512 MB in their arguments and in the copy of its body each makes. The LAMBDAs a formula defines
+  count too, called or not, and one that does not fit is not copied. The counts are of each formula,
+  so what a cell gives does not depend on which is evaluated first. A model with a LAMBDA is
+  evaluated on a thread with a stack of 512 MB, or 64 or 16 when that cannot be reserved, started
+  once per evaluation. When less than an eighth is free it goes on in another, up to four at once;
+  past that a call gives `#NUM!`, so a chain of cells that each recurse and use all four gives it or
+  not by where the evaluation starts. Stands on its own. Tests: `src/test/test_lambda_limits.rs`.
+- The LAMBDAs a call or a formula defines are dropped when it ends, instead of when the next
+  evaluation starts, and the ids of its variables are used again (`Model::evaluate_formula_node` in
+  `src/lambda_use.rs`). Needs the patch above. Test: `nothing_is_left_after_the_error` in the same
+  file.
+- `@` over a value that is not a range or an array evaluates it once and not twice, which doubled the
+  work of a LAMBDA at each call it makes to itself (`src/model.rs`). Stands on its own; its test
+  needs the limits above. Test: `an_implicit_intersection_calls_a_lambda_once` in the same file.
+- LET unbinds its variables when a name is repeated, as it does in its other error (`fn_let` in
+  `src/functions/logical/let.rs`). Stands on its own. Test: `nothing_is_left_after_the_error` in the
+  same file.
 - A criterion that writes a time, or a date and a time, such as `10:30` or `>1/1/2020 10:30`, is
   compared as its number, as one that writes a date was, in COUNTIF, SUMIF, the functions like them
   and the database functions. It was compared as text, so it found no time. The reader is strict and
@@ -2029,6 +2160,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/functions/database.rs`). Needs the patch above and the criteria index patch. Tests:
   `src/test/test_time_criteria.rs`, `src/test/test_criteria_index.rs`, `src/functions/util.rs` and
   `crates/engine/tests/criteria_texts.rs`.
+- A time or two rows after a sign, such as `-10:30` or `-10:300`, are entered as text. They were a
+  formula over those rows, which may read its own cell. This is a choice, not Excel's measured
+  behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
+  `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
+  times. Tests: `src/test/test_signed_times.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -13,7 +13,8 @@ use crate::{
     cf_types::CfRule,
     cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
-    line_edit::LineLosses,
+    line_edit::{LineLosses, LostName},
+    name_rename::RenamedTexts,
     sheet_references::SheetLosses,
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
@@ -418,6 +419,7 @@ pub(crate) enum Diff {
         new_name: String,
         new_scope: Option<u32>,
         new_formula: String,
+        renamed: RenamedTexts,
     },
     MoveColumns {
         sheet: u32,
@@ -551,11 +553,12 @@ pub(crate) enum Diff {
         old_cells: Vec<KeptCell>,
         empty_rows: Vec<i32>,
     },
-    // The formulas holding a structured reference before a row or column edit. Undoing the
-    // edit moves their ranges back but cannot tell which were written as a table, so undo
-    // writes these back once the edit is undone. Redo hands the edit the tables it carried.
+    // The formulas and names holding a structured reference before a row or column edit.
+    // Undoing the edit moves their ranges back but cannot tell which were written as a table,
+    // so undo writes these back once the edit is undone. Redo hands the edit the tables it carried.
     RestoreFormulas {
         formulas: Vec<KeptFormula>,
+        names: Vec<LostName>,
         table_moves: Option<TableMoves>,
     },
     // What undoing the row or column edit this step precedes does not give back. Redo has
@@ -626,6 +629,65 @@ pub(crate) fn sheets_moved(list: &DiffList) -> Option<Vec<u32>> {
         }
     }
     Some(sheets)
+}
+
+/// Rows or columns an undo or redo step inserts or deletes. See
+/// [crate::UserModel::lines_moved_by_undo].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovedLines {
+    /// The index of the sheet
+    pub sheet: u32,
+    /// Rows, or else columns
+    pub rows: bool,
+    /// Inserted, or else deleted
+    pub inserted: bool,
+    /// The first row or column
+    pub first: i32,
+    /// How many of them
+    pub count: i32,
+}
+
+// The rows and columns the list inserts or deletes, in its order. `None` when it moves some to
+// another place, or when it also adds, removes or moves sheets, so that an index is ambiguous.
+pub(crate) fn moved_lines(list: &DiffList) -> Option<Vec<MovedLines>> {
+    let mut moved = Vec::new();
+    let mut sheets_change = false;
+    for diff in list {
+        let (sheet, rows, inserted, first, count) = match diff {
+            Diff::InsertRows { sheet, row, count } => (*sheet, true, true, *row, *count),
+            Diff::DeleteRows {
+                sheet, row, count, ..
+            } => (*sheet, true, false, *row, *count),
+            Diff::InsertColumns {
+                sheet,
+                column,
+                count,
+            } => (*sheet, false, true, *column, *count),
+            Diff::DeleteColumns {
+                sheet,
+                column,
+                count,
+                ..
+            } => (*sheet, false, false, *column, *count),
+            Diff::MoveRows { .. } | Diff::MoveColumns { .. } => return None,
+            Diff::NewSheet { .. }
+            | Diff::DuplicateSheet { .. }
+            | Diff::DeleteSheet { .. }
+            | Diff::MoveSheet { .. } => {
+                sheets_change = true;
+                continue;
+            }
+            _ => continue,
+        };
+        moved.push(MovedLines {
+            sheet,
+            rows,
+            inserted,
+            first,
+            count,
+        });
+    }
+    (moved.is_empty() || !sheets_change).then_some(moved)
 }
 
 // Whether the list moves whole rows or columns to another place in their sheet.

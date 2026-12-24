@@ -26,6 +26,6 @@ pub use ui::SelectedView;
 
 pub use clipboard::ClipboardData;
 pub use common::BorderArea;
-pub use history::StepCells;
+pub use history::{MovedLines, StepCells};
 pub use paint_format::PaintFormatError;
 pub use remove_duplicates::{RemoveDuplicatesError, RemovedRows};

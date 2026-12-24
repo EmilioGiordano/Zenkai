@@ -52,6 +52,8 @@ enum Op {
     Filter(u32, i32, Vec<bool>),
     Unfilter(u32),
     DefineName(String),
+    // A name that holds a constant or a formula, which cells and the formula of another read.
+    DefineFormula(&'static str, String),
     AddRule(u32, u8),
     // Sets the range of the sheet's first rule, as clearing the rules of a selection does.
     TrimRule(u32, u8),
@@ -138,6 +140,19 @@ fn formula() -> impl Strategy<Value = String> {
         // Over both sheets at once, hiding rows on either changes it.
         1 => (range(), range()).prop_map(|(a, b)| format!("=SUBTOTAL(109,{a},{b})")),
         2 => Just("=SUM(total)*2".to_string()),
+        2 => prop::sample::select(vec![
+            "=computed",
+            "=SUM(computed)*2",
+            "=computed+A1",
+            "=outer&\"\"",
+            "=COUNTIF(A1:D6,computed)",
+            "=COUNTIFS(total,\">0\",computed,\"<5\")",
+            "=LET(x,total,SUMIF(A1:B6,\">0\",x))",
+            "=B2*rate",
+            "=SUM(near)-SUM(computed)*rate",
+            "=IF(rate<1,SUM(total),near)",
+        ])
+        .prop_map(str::to_string),
         1 => Just("=SUM(A1:T3)".to_string()),
         1 => Just("=SUM(Sheet2!B:B)".to_string()),
         1 => Just("=SUMIF($A$1:$D$300,\">2\",$B$1:$E$300)".to_string()),
@@ -498,6 +513,12 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(s, header, hides)| Op::Filter(s, header, hides)),
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
+        2 => name_formula().prop_map(|formula| Op::DefineFormula("computed", formula)),
+        1 => prop::sample::select(vec!["=0.5", "=2", "=Sheet1!$D$5"])
+            .prop_map(|formula| Op::DefineFormula("rate", formula.to_string())),
+        1 => prop::sample::select(vec!["=Sheet1!XFD1+1", "=Sheet2!A2", "=Sheet1!B1048575*rate"])
+            .prop_map(|formula| Op::DefineFormula("near", formula.to_string())),
+        1 => Just(Op::DefineFormula("outer", "=SUM(computed,total)+1".to_string())),
         2 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::AddRule(s, kind)),
         1 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::TrimRule(s, kind)),
         // Inside the grid, so a removal never takes away the totals beside it.
@@ -773,20 +794,44 @@ fn copy_paste(
     model.paste_from_clipboard(sheet, source_range, &data, cut)
 }
 
+fn name_formula() -> impl Strategy<Value = String> {
+    prop::sample::select(vec![
+        "=0.5",
+        "=\"a\"",
+        "={1,2;3,4}",
+        "=SUM(Sheet1!$A$1:$B$3)*2",
+        "=SUM(Sheet1!$A$1:$A$3*Sheet2!$B$1:$B$3)",
+        "=SUBTOTAL(109,Sheet1!$A$1:$C$6)",
+        "=OFFSET(Sheet1!$A$1,1,0,2,1)",
+        "=IF(Sheet2!$B$2>1,Sheet1!$C$2,total)",
+        "=Sheet1!A1048576*2",
+        "=IF(Sheet1!A1048576>1,Sheet1!$A$1:$A$2,near)",
+        "=SUM(near,rate)",
+        "=rate*2",
+        "=outer+1",
+        "=ROW()+COLUMN()",
+    ])
+    .prop_map(str::to_string)
+}
+
 fn define_name(model: &mut UserModel, range: &str) -> Result<(), String> {
     let formula = if range.contains('!') {
         range.to_string()
     } else {
         format!("Sheet1!{range}")
     };
+    define(model, "total", &formula)
+}
+
+fn define(model: &mut UserModel, name: &str, formula: &str) -> Result<(), String> {
     if model
         .get_defined_name_list()
         .iter()
-        .any(|(name, _, _)| name == "total")
+        .any(|(defined, _, _)| defined == name)
     {
-        model.update_defined_name("total", None, "total", None, &formula)
+        model.update_defined_name(name, None, name, None, formula)
     } else {
-        model.new_defined_name("total", None, &formula)
+        model.new_defined_name(name, None, formula)
     }
 }
 
@@ -871,6 +916,7 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
         Op::Filter(sheet, header, hides) => filter(model, *sheet, *header, hides),
         Op::Unfilter(sheet) => unfilter(model, *sheet),
         Op::DefineName(range) => define_name(model, range),
+        Op::DefineFormula(name, formula) => define(model, name, formula),
         Op::AddRule(sheet, kind) => {
             let (range, rule) = rule(*kind);
             model.add_conditional_formatting(*sheet, range, rule)

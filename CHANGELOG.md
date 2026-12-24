@@ -83,6 +83,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
 - The formula bar and F2 show the whole date and time of a cell, as in Excel and as Find reads it: the short date in the interface language and the time with its seconds, or only the time under one day, such as `6/18/2022  11:49:00 PM` in a cell that shows `23:49`. Editing one part of it no longer swaps the day and the month in a cell that shows them in the other order. Find reads the first day of a workbook with the 1904 date system as `1/1/1904` instead of a time.
   ([#748](https://github.com/EmilioGiordano/Zenkai/issues/748))
+- The fill handle, and a double click on it, continue a time by the hour, two or more times by what separates them, and a date with a time by the day, as in Excel, keeping the format. A date or a time repeated beside other cells keeps its format too. A time filled back past midnight goes on from `23:30`. Before, `10:30` gave the texts `10:31` and `10:32`, and a date lost its time.
+  ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
+- A time after a sign, such as `-10:30` or `+10:30`, stays text when it is pasted, written by an agent or typed. Before, it could become a formula over the rows 10 to 30. Write `=-10:30` for that formula.
+  ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
+- Rejecting a change of an agent gives a cell back its exact value, type and number format, and a formula that fills several cells fills them again. A format you gave the cell after the change stays. Before, a time came back as text, and a date could come back with its day and month swapped.
+  ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
+- Changes an agent wrote and you have not decided on follow their cells when rows, columns or sheets are inserted, deleted, moved, copied, renamed or undone, so Reject puts the old contents back in the right cells. Before, it could write them in other cells. A deleted cell leaves the review.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- Reject keeps the pending agent changes when it cannot run, such as during a Goal Seek preview or while a command is running, and says why. Before, they left the review without being put back.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- The buttons and shortcuts of the agent review work while Find and Replace is open, and say why when a cell is being edited. Before, they did nothing.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- A notice tells how many agent changes can no longer be rejected one by one, because a sort, a cut or an edit made it unsafe or because the review is full. They stay as the agent left them.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- While the workbook is calculating, Keep, Keep all and the Reject of one cell say so and change nothing, as the marks may be about to move. Reject all waits its turn. Before, a change shown as kept could still be put back by an earlier Reject.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 
 ### Formulas and functions
 
@@ -169,8 +185,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#750](https://github.com/EmilioGiordano/Zenkai/issues/750))
 - Formulas and names that read only cells a cut is pasted over show `#REF!`, as in Excel, instead of reading the pasted cells. A range that loses cells past one of its edges gets shorter, and one whose whole first or last rows or columns are cut follows them: after cutting A3:A5 onto A7, `=SUM(A1:A5)` is `=SUM(A1:A9)`. When they are cut to another sheet the range keeps the rest.
   ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
+- A name that holds a constant or a formula, such as `=0.21` or `=SUM(Sheet1!$A$1:$A$5)*2`, gives its value in the cells that use it, as in Excel, and follows the cells it reads. Before, those cells showed `#NAME?` and saved it.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- An edit recalculates only the cells whose names read what changed. Before, every cell that used a name was recalculated after each edit, which was slow with a name used down a long column. A name of several cells is still recalculated at every edit in SUMIF and functions like it, and in formulas with LET or LAMBDA.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A variable of LET or LAMBDA called like a name hides it, as in Excel: with a name `rate`, `=LET(rate,2,rate+1)` gives 3 instead of `#VALUE!`.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A formula that shows `#CIRC!`, `#N/IMPL!` or `#ERROR!` because of a name it uses shows it again when the saved file is opened, instead of keeping `#VALUE!` for good.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A name that reads a table, such as `=Sales[Price]`, keeps its text while the file holds the table, and is saved as the cells it reads once a save drops it, instead of naming a table the file lacks.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A LAMBDA that calls itself without end, or too many times, gives `#NUM!` in its cell, as in Excel, instead of closing the app, whether it is typed, pasted or comes in a file. One that ends can call itself thousands of times. Names that each call the one before twice also end with `#NUM!` instead of calculating forever.
+  ([#784](https://github.com/EmilioGiordano/Zenkai/issues/784))
 - Deleting a column that a table reference names at either end, such as `Price` in `=SUM(Sales[[Quantity]:[Price]])`, gives `#REF!`, as in Excel. Before, the formula went on adding the columns that were left, with no warning. Deleting a column in between only takes it out of the total, and undo gives the formula and the table back.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- Deleting a column of a table keeps the table, in the workbook and in the saved file, with its other columns, and the formulas that name them keep their text. Deleting another column later still gives `#REF!` in the formulas that name it, as in Excel. Before, the first delete turned the table into plain cells and its references into ranges, so a later one left a number.
+  ([#785](https://github.com/EmilioGiordano/Zenkai/issues/785))
+- Inserting columns inside a table makes them part of it, in the workbook and in the saved file, with the headers `Column1`, `Column2` and so on, as in Excel (`Columna1` in Spanish). The formulas that name the table keep their text, and a span such as `Sales[[Quantity]:[Price]]` also reads the columns inserted between its ends. Before, the table was turned into plain cells.
+  ([#785](https://github.com/EmilioGiordano/Zenkai/issues/785))
+- SUBTOTAL leaves out the rows the filter of a table hides also after inserting or deleting rows or columns moves the table, as in Excel. Before, it could count some of them, with no error, until the file was opened again. Goal Seek also reads a moved table where it is now.
+  ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
+- SUBTOTAL over a filtered table is about 4.5 times faster: 10 formulas over 200,000 rows take 0.15 s instead of 0.7 s after an edit.
+  ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
 - A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 - A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.

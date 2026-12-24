@@ -254,8 +254,8 @@ fn shown(app: &mut Harness<'_>, a1: &str) -> String {
     app.with_workbook(|workbook, sheet| workbook.cell(sheet, at).text)
 }
 
-// The run in the middle of the span goes first and leaves a plain range, which no longer
-// tells that the next run deletes a column the formula named.
+// The run in the middle of the span goes first and the next one deletes a column the formula
+// names.
 #[gpui_kit::test]
 fn deleting_the_middle_and_an_end_of_a_table_span_together_gives_ref(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

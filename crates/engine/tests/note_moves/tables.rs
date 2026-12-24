@@ -28,12 +28,8 @@ fn notes() -> Vec<CellPos> {
 const SECOND_TABLE: &str = "xl/tables/table2.xml";
 
 fn opened(dir: &Path) -> Workbook {
-    opened_beside(dir, Beside::Table)
-}
-
-fn opened_beside(dir: &Path, beside: Beside) -> Workbook {
     let source = dir.join("source.xlsx");
-    write_source(&source, &notes(), true, beside);
+    write_source(&source, &notes(), true, Beside::Table);
     open_xlsx(&source).unwrap().workbook
 }
 
@@ -100,7 +96,7 @@ fn assert_both(saved: &Saved, book: &Workbook, reference: &str) {
 }
 
 // Each move against where the table spans after it.
-const CASES: [(Step, &str); 7] = [
+const CASES: [(Step, &str); 10] = [
     (Step::InsertRows(0, 2), "K23:M26"),
     (Step::DeleteRows(0, 1), "K20:M23"),
     // Takes the note above the table with its row.
@@ -110,6 +106,10 @@ const CASES: [(Step, &str); 7] = [
     (Step::DeleteColumns(0, 1), "J21:L24"),
     // Takes the note to the right of the table with its column.
     (Step::DeleteColumns(14, 1), "K21:M24"),
+    // Inside the table, which keeps the columns that are left and takes the new ones.
+    (Step::InsertColumns(11, 1), "K21:N24"),
+    (Step::InsertColumns(12, 2), "K21:O24"),
+    (Step::DeleteColumns(11, 1), "K21:L24"),
 ];
 
 #[test]
@@ -173,13 +173,34 @@ fn a_file_saved_after_a_move_beside_a_table_moves_both_again_once_reopened() {
     assert_eq!(labels(&again, NOTES.len()), labels(&reopened, NOTES.len()));
 }
 
-// Zenkai drops a table whose columns a move changes; the notes' relationships go with the
+// On both sides of the new column, in the table's own cells.
+#[test]
+fn notes_on_table_cells_move_with_a_column_inserted_inside_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    let path = dir.path().join("book.xlsx");
+    let on_the_table = [cell(22, 10), cell(22, 11), cell(23, 12)];
+    write_source(&source, &on_the_table, true, Beside::Table);
+    let mut book = open_xlsx(&source).unwrap().workbook;
+    apply(&mut book, Step::InsertColumns(11, 1));
+    let moved = [cell(22, 10), cell(22, 12), cell(23, 13)].map(Some);
+    assert_eq!(labels(&book, moved.len()), moved);
+    assert_both(&save(&book, &path), &book, "K21:N24");
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(labels(&reopened, moved.len()), moved);
+
+    book.undo().unwrap();
+    assert_eq!(labels(&book, moved.len()), on_the_table.map(Some));
+    assert_both(&save(&book, &path), &book, OPENED);
+}
+
+// Zenkai drops a table that loses its header row; the notes' relationships go with the
 // table's, and the save says so for both.
 #[test]
-fn a_column_inserted_inside_the_table_drops_it_and_reports_the_notes_with_it() {
+fn a_deleted_header_row_drops_the_table_and_reports_the_notes_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut book = opened(dir.path());
-    apply(&mut book, Step::InsertColumns(11, 1));
+    apply(&mut book, Step::DeleteRows(20, 1));
     let saved = save(&book, &dir.path().join("book.xlsx"));
     for kind in [Unsupported::Tables, Unsupported::Comments] {
         assert!(saved.dropped.contains(&kind), "{:?}", saved.dropped);
@@ -219,12 +240,37 @@ fn a_table_the_sheet_does_not_list_keeps_a_move_from_carrying_the_notes() {
     assert!(!stale, "the table part keeps {}", table_ref(&saved.bytes));
 }
 
+#[test]
+fn a_column_inserted_inside_the_second_of_two_tables_keeps_both_and_the_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    write_source(&source, &notes(), true, Beside::TwoTables);
+    let mut book = open_xlsx(&source).unwrap().workbook;
+    let path = dir.path().join("book.xlsx");
+    apply(&mut book, Step::InsertColumns(17, 1));
+    let saved = save(&book, &path);
+    assert_both(&saved, &book, OPENED);
+    assert_eq!(part_ref(&saved.bytes, SECOND_TABLE), "Q21:S24");
+    book.undo().unwrap();
+    let undone = save(&book, &path);
+    assert_both(&undone, &book, OPENED);
+    assert_eq!(part_ref(&undone.bytes, SECOND_TABLE), "Q21:R24");
+}
+
 // One of two tables drops: the one left shifts and keeps its relationship, and the notes go
 // with the dropped table's and the save says so; Undo before a save brings all of them back.
 #[test]
 fn a_move_that_drops_one_of_two_tables_reports_the_notes_and_undo_brings_all_back() {
     let dir = tempfile::tempdir().unwrap();
-    let mut book = opened_beside(dir.path(), Beside::TwoTables);
+    let source = dir.path().join("source.xlsx");
+    write_source(&source, &notes(), true, Beside::TwoTables);
+    let mut parts = entries(&std::fs::read(&source).unwrap());
+    // A query describes the columns of its table in another part, so an insert drops it.
+    edit_part(&mut parts, SECOND_TABLE, |table| {
+        table.replacen("<table ", r#"<table tableType="queryTable" "#, 1)
+    });
+    std::fs::write(&source, zipped(&parts)).unwrap();
+    let mut book = open_xlsx(&source).unwrap().workbook;
     let path = dir.path().join("book.xlsx");
     // Inside the second table, past the first.
     apply(&mut book, Step::InsertColumns(17, 1));
