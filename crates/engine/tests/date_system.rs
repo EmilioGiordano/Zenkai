@@ -210,7 +210,7 @@ fn dates_and_times_are_edited_in_the_1904_system() {
             "3/1/2020  10:30:00",
             42_371.437_5,
         ),
-        ("-1", Language::English, "-1904-01-02", "1/3/1904", 2.0),
+        ("-1", Language::English, "-1", "1/3/1904", 2.0),
     ] {
         let mut book = open(&path, XlsxReader::Fast);
         book.set_input(SHEET, pos(1), value).unwrap();
