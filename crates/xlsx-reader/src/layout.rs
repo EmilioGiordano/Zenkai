@@ -107,31 +107,68 @@ pub(crate) fn shared_strings_layout<R: Read + Seek>(
     })
 }
 
-// Counts <si> start tags across chunk boundaries. Text holds no '<', so every match is
-// a tag, except inside CDATA or a comment, whose presence alone makes the part unaligned:
-// a </sst inside one would also pass for the closing tag a save writes before. The head
-// and the last characters other than white space are kept to check the part can be
-// appended to the way a save does it.
+// Counts <si> start tags and finds the closing </sst> across chunk boundaries, skipping
+// comments and instructions. Text holds no '<', so every other match is a tag, except inside
+// CDATA, whose presence alone makes the part unaligned. The head is kept to find the root.
 #[derive(Default)]
 pub(crate) struct StringScan {
     carry: Vec<u8>,
+    // Where `carry` starts in the part.
+    offset: u64,
+    // Positions before this one belong to markup already matched.
+    resume_at: u64,
+    // The end of the comment or instruction being skipped.
+    skipping: Option<&'static [u8]>,
     items: usize,
     unprefixed_root: bool,
-    hidden_markup: bool,
+    character_data: bool,
     head: Vec<u8>,
-    ending: Vec<u8>,
+    root_end: RootEnd,
+    closing_at: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RootEnd {
+    #[default]
+    Unseen,
+    InTag,
+    Closed,
+    // Something other than white space, comments and instructions came after it.
+    Followed,
+}
+
+// The length of the opening and the closing of a comment or instruction starting `rest`.
+pub(crate) fn skipped_markup(rest: &[u8]) -> Option<(usize, &'static [u8])> {
+    if rest.starts_with(b"<!--") {
+        Some((4, b"-->"))
+    } else if rest.starts_with(b"<?") {
+        Some((2, b"?>"))
+    } else {
+        None
+    }
 }
 
 const LONGEST_PATTERN: usize = 9;
-const ENDING: &[u8] = b"</sst>";
 
 impl StringScan {
     // The number of items, when a save can append to the part: an unprefixed open root
-    // near the start, no character data or comment and </sst> last.
+    // near the start, no character data, and </sst> last but for comments and instructions.
     pub(crate) fn appendable_items(mut self) -> Option<usize> {
         self.finish();
-        let closed = sst_root(&self.head).is_some() && self.ending == ENDING;
-        (self.unprefixed_root && !self.hidden_markup && closed).then_some(self.items)
+        let closed = sst_root(&self.head).is_some()
+            && self.root_end == RootEnd::Closed
+            && self.skipping.is_none();
+        (self.unprefixed_root && !self.character_data && closed).then_some(self.items)
+    }
+
+    // Where the closing tag starts, once one is seen.
+    pub(crate) fn closing_at(&self) -> Option<u64> {
+        (self.root_end != RootEnd::Unseen).then_some(self.closing_at)
+    }
+
+    // How much of the part has been looked at; the rest waits for more bytes.
+    pub(crate) fn scanned_bytes(&self) -> u64 {
+        self.offset
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) {
@@ -139,48 +176,69 @@ impl StringScan {
             .saturating_sub(self.head.len())
             .min(chunk.len());
         self.head.extend_from_slice(&chunk[..wanted]);
-        let mut last: Vec<u8> = chunk
-            .iter()
-            .rev()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .take(ENDING.len())
-            .copied()
-            .collect();
-        last.reverse();
-        self.ending.extend_from_slice(&last);
-        let excess = self.ending.len().saturating_sub(ENDING.len());
-        self.ending.drain(..excess);
         self.scan(chunk);
     }
 
     fn scan(&mut self, chunk: &[u8]) {
         let mut window = std::mem::take(&mut self.carry);
         window.extend_from_slice(chunk);
-        let delimited = |at: usize, name: &[u8]| {
-            window[at..].starts_with(name)
-                && matches!(
-                    window.get(at + name.len()),
-                    Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
-                )
-        };
         let scanned = window.len().saturating_sub(LONGEST_PATTERN);
         for at in 0..scanned {
-            if window[at] != b'<' {
-                continue;
-            }
-            if delimited(at, b"<si") {
-                self.items += 1;
-            } else if delimited(at, b"<sst") {
-                self.unprefixed_root = true;
-            } else if window[at..].starts_with(b"<![CDATA[") || window[at..].starts_with(b"<!--") {
-                self.hidden_markup = true;
+            let position = self.offset + at as u64;
+            if position >= self.resume_at {
+                self.step(&window[at..], position);
             }
         }
+        self.offset += scanned as u64;
         self.carry = window[scanned..].to_vec();
     }
 
+    fn step(&mut self, rest: &[u8], position: u64) {
+        if let Some(end) = self.skipping {
+            if rest.starts_with(end) {
+                self.skipping = None;
+                self.resume_at = position + end.len() as u64;
+            }
+            return;
+        }
+        if let Some((opening, end)) = skipped_markup(rest) {
+            self.skipping = Some(end);
+            self.resume_at = position + opening as u64;
+            if self.root_end == RootEnd::InTag {
+                self.root_end = RootEnd::Followed;
+            }
+            return;
+        }
+        let delimited = |name: &[u8]| {
+            rest.starts_with(name)
+                && matches!(
+                    rest.get(name.len()),
+                    Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
+                )
+        };
+        let space = rest.first().is_some_and(u8::is_ascii_whitespace);
+        match self.root_end {
+            RootEnd::Unseen if rest.starts_with(b"<") => {
+                if delimited(b"<si") {
+                    self.items += 1;
+                } else if delimited(b"<sst") {
+                    self.unprefixed_root = true;
+                } else if delimited(b"</sst") {
+                    self.root_end = RootEnd::InTag;
+                    self.closing_at = position;
+                    self.resume_at = position + 5;
+                } else if rest.starts_with(b"<![CDATA[") {
+                    self.character_data = true;
+                }
+            }
+            RootEnd::InTag if rest.starts_with(b">") => self.root_end = RootEnd::Closed,
+            RootEnd::InTag | RootEnd::Closed if !space => self.root_end = RootEnd::Followed,
+            _ => {}
+        }
+    }
+
     // Flushes the held tail; the padding is no tag, so it adds no match.
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         self.scan(&[b' '; LONGEST_PATTERN]);
     }
 }
@@ -218,7 +276,7 @@ mod tests {
             let scan = scanned(xml, chunk);
             assert_eq!(scan.items, 3, "chunk {chunk}");
             assert!(scan.unprefixed_root);
-            assert!(!scan.hidden_markup);
+            assert!(!scan.character_data);
         }
     }
 
@@ -228,19 +286,7 @@ mod tests {
         assert!(!prefixed.unprefixed_root);
         assert_eq!(prefixed.items, 0);
         let cdata = scanned(r#"<sst><si><t><![CDATA[<si>]]></t></si></sst>"#, 5);
-        assert!(cdata.hidden_markup);
-    }
-
-    #[test]
-    fn a_part_with_a_comment_takes_no_appended_items_whatever_the_chunks() {
-        let xml = "<sst><!-- </sst --><si><t>a b</t></si></sst>";
-        for chunk in 1..xml.len() {
-            assert_eq!(
-                scanned(xml, chunk).appendable_items(),
-                None,
-                "chunk {chunk}"
-            );
-        }
+        assert!(cdata.character_data);
     }
 
     #[test]
@@ -250,10 +296,11 @@ mod tests {
 ";
         for chunk in 1..xml.len() {
             let scan = scanned(xml, chunk);
-            assert_eq!(scan.ending, b"</sst>", "chunk {chunk}");
             assert!(scan.head.starts_with(b"<sst>"));
+            assert_eq!(scan.appendable_items(), Some(1), "chunk {chunk}");
         }
-        assert_ne!(scanned("<sst><si/></sst><!-- -->", 3).ending, b"</sst>");
+        let followed = scanned("<sst><si/></sst><si/>", 3);
+        assert_eq!(followed.appendable_items(), None);
     }
 }
 

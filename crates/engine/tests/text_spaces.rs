@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use proptest::prelude::*;
-use rust_xlsxwriter::{Formula, Workbook as Source};
+use rust_xlsxwriter::{Chart, ChartType, Formula, Workbook as Source};
 use zenkai_engine::{
     Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
@@ -439,4 +439,32 @@ proptest! {
         save(&book, &file);
         check(&texts);
     }
+}
+
+#[test]
+fn a_comment_in_the_strings_part_keeps_the_save_copying_the_charts() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    let file = dir.path().join("book.xlsx");
+    let mut theirs = Source::new();
+    let sheet = theirs.add_worksheet();
+    sheet.write_string(0, 0, "  theirs  ").unwrap();
+    sheet.write_number(1, 0, 5).unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values("Sheet1!$A$2:$A$3");
+    sheet.insert_chart(4, 4, &chart).unwrap();
+    theirs.save(&source).unwrap();
+    let comment = "<!-- </sst -->";
+    with_part_edited(&source, &file, STRINGS_PART, |xml| {
+        xml.replacen("<si>", &format!("{comment}<si>"), 1)
+    });
+
+    let mut book = opened_fast(&file);
+    book.set_input(SHEET, pos(2, 0), "  added ").unwrap();
+    save(&book, &file);
+
+    assert!(part(&file, STRINGS_PART).contains(comment));
+    assert_strings_written(&file, &["  theirs  ", "  added "]);
+    assert!(part(&file, "xl/charts/chart1.xml").contains("Sheet1!$A$2:$A$3"));
+    assert_reopens(&file, &[(pos(0, 0), "  theirs  "), (pos(2, 0), "  added ")]);
 }
