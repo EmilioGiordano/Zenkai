@@ -40,7 +40,7 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::save::{ModelData, SaveSnapshot, SaveTarget};
+use crate::save::{History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
@@ -2106,10 +2106,15 @@ impl Workbook {
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
+        let history = match self.model.undo_depth() {
+            0 => History::Untouched,
+            _ => History::Edited,
+        };
         crate::save::snapshot(
             path,
             target,
             model,
+            history,
             &self.carried,
             &self.saved,
             &self.opened,

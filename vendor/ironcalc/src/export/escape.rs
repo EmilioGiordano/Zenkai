@@ -89,6 +89,16 @@ pub fn escape_xml(s: &'_ str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
+/// The attribute without which Excel trims the white space at the ends of an element's `text`.
+pub(super) fn space_attribute(text: &str) -> &'static str {
+    let is_xml_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    if text.starts_with(is_xml_space) || text.ends_with(is_xml_space) {
+        " xml:space=\"preserve\""
+    } else {
+        ""
+    }
+}
+
 // A simpler function that allocates memory for each replacement
 // fn escape_xml(value: &str) -> String {
 //     value

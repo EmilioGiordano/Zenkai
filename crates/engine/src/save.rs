@@ -9,7 +9,10 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::{ExternalLink, NamesPlace, PackageLists, Written};
+use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
+use zenkai_xlsx_reader::{
+    EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
+};
 
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
@@ -30,6 +33,7 @@ use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
+use crate::string_marks::{MARKS_LEFT_OUT, within_limit};
 use crate::style_growth::StylesBase;
 use crate::table_references::forget_dropped_tables;
 
@@ -83,11 +87,12 @@ impl SheetJob {
 pub(crate) struct FullPlan {
     parts: Vec<(String, Vec<u8>)>,
     sheets: Vec<SheetJob>,
+    strings_limit: u64,
 }
 
 enum Plan {
     Full(FullPlan),
-    Patch(PatchPlan),
+    Patch(Box<PatchPlan>),
 }
 
 pub struct SaveSnapshot {
@@ -116,6 +121,15 @@ impl SaveSnapshot {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_strings_limit(mut self, limit: u64) -> SaveSnapshot {
+        match &mut self.plan {
+            Plan::Full(plan) => plan.strings_limit = limit,
+            Plan::Patch(plan) => plan.strings_limit = limit,
+        }
+        self
     }
 
     // Relative to the workbook's own file, so a copy elsewhere reports what it lacks too.
@@ -365,6 +379,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     Ok(FullPlan {
         parts: package_parts(model, links)?,
         sheets,
+        strings_limit: MAX_WHOLE_PART_BYTES,
     })
 }
 
@@ -390,7 +405,7 @@ fn full_contents(
             true => held.with_external_links(),
             false => held,
         },
-        strings: Strings::Aligned(data.book.shared_strings.len()),
+        strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
         styles: StylesBase::written(&data.book.styles)?,
         book,
         filters: filter_areas(data.book),
@@ -410,7 +425,7 @@ fn full_contents(
 
 enum Chosen {
     Full(Vec<SheetJob>, Vec<ExternalLink>),
-    Patch(PatchPlan),
+    Patch(Box<PatchPlan>),
 }
 
 struct Choice {
@@ -425,6 +440,7 @@ fn choose(
     path: &Path,
     target: SaveTarget,
     data: ModelData<'_>,
+    history: History,
     carried: &Carried,
     slot: &SavedSlot,
     opened: &[Unsupported],
@@ -477,7 +493,7 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, target, book, &prints, data, carried))?,
+            .in_scope(|| patch_plan(base, book, &prints, data, target, history, carried))?,
         None => {
             tracing::info!("no file of the same kind to copy from; the save writes everything");
             None
@@ -493,7 +509,7 @@ fn choose(
                 dropped: dropped.union(&lost).copied().collect(),
                 kept: contents.held.all().into_iter().collect(),
             };
-            (Chosen::Patch(plan), contents, fate)
+            (Chosen::Patch(Box::new(plan)), contents, fate)
         }
         None => {
             let sheets = full_sheets(data, carried)?;
@@ -510,12 +526,21 @@ fn choose(
     })
 }
 
+// Whether the workbook has a step to undo since it was opened or made: the next save then
+// writes an edit, also one that left every sheet as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum History {
+    Untouched,
+    Edited,
+}
+
 // Runs under the workbook's read lock; everything here is proportional to the
 // workbook in memory, never to the file on disk.
 pub(crate) fn snapshot(
     path: &Path,
     target: SaveTarget,
     model: &Model<'_>,
+    history: History,
     carried: &Carried,
     slot: &SavedSlot,
     opened: &[Unsupported],
@@ -526,13 +551,14 @@ pub(crate) fn snapshot(
         chosen,
         adoption,
         fate,
-    } = run_with_engine_stack(|| choose(path, target, data, carried, slot, opened))?;
+    } = run_with_engine_stack(|| choose(path, target, data, history, carried, slot, opened))?;
     let plan = match chosen {
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets, links) => Plan::Full(FullPlan {
             parts: tracing::info_span!("save_package_parts")
                 .in_scope(|| package_parts(model, links))?,
             sheets,
+            strings_limit: MAX_WHOLE_PART_BYTES,
         }),
     };
     Ok(SaveSnapshot {
@@ -578,7 +604,15 @@ pub(crate) fn write_full<W: Write + Seek>(
     writer: W,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     let mut parts = PartWriter::new(writer)?;
-    for (name, content) in plan.parts {
+    for (name, mut content) in plan.parts {
+        if name == SHARED_STRINGS_PART {
+            let marked = content.len();
+            let items = String::from_utf8(content).map_err(rejected)?;
+            content = within_limit(items, 0, plan.strings_limit).into_bytes();
+            if content.len() < marked {
+                tracing::warn!("{MARKS_LEFT_OUT}");
+            }
+        }
         let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
         parts.start_generated(&name)?;
         parts.write_all(&content).map_err(rejected)?;
@@ -605,7 +639,7 @@ fn write_plan<W: Write + Seek>(
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     tracing::info_span!("save_write").in_scope(|| match plan {
         Plan::Full(plan) => write_full(plan, writer),
-        Plan::Patch(plan) => write_patch(plan, writer, refused),
+        Plan::Patch(plan) => write_patch(*plan, writer, refused),
     })
 }
 
@@ -787,6 +821,65 @@ mod tests {
         book.set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         book
+    }
+
+    fn strings_part(path: &std::path::Path) -> String {
+        use std::io::Read;
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut text = String::new();
+        archive
+            .by_name("xl/sharedStrings.xml")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    fn save_within(book: &Workbook, path: &std::path::Path, limit: u64) -> String {
+        let snapshot = book.save_snapshot(path, super::SaveTarget::Document);
+        super::save_xlsx(snapshot.unwrap().with_strings_limit(limit)).unwrap();
+        strings_part(path)
+    }
+
+    const MARKED: &str = "<si><t xml:space=\"preserve\">";
+
+    #[test]
+    fn a_save_leaves_the_marks_out_when_only_they_pass_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        // A workbook never saved, so its save writes every part.
+        let typed = || {
+            let mut book = Workbook::new_empty().unwrap();
+            let a1 = CellPos::parse_a1("A1").unwrap();
+            book.set_input(SheetId(0), a1, "  first  ").unwrap();
+            book
+        };
+
+        // A full write.
+        let marked = save_within(&typed(), &path, u64::MAX);
+        let limit = marked.len() as u64;
+        assert_eq!(save_within(&typed(), &path, limit), marked);
+        let unmarked = save_within(&typed(), &path, limit - 1);
+        assert_eq!(unmarked, marked.replace(MARKED, "<si><t>"));
+
+        // A patch: the marks of the older text are not repaired past the limit.
+        let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
+        let b1 = CellPos::parse_a1("B1").unwrap();
+        book.set_input(SheetId(0), b1, "7").unwrap();
+        let kept = save_within(&book, &path, unmarked.len() as u64);
+        assert_eq!(kept, unmarked);
+
+        // A patch: an appended text goes in without its mark.
+        let added = format!("{MARKED}  second  </t></si>");
+        let c1 = CellPos::parse_a1("C1").unwrap();
+        book.set_input(SheetId(0), c1, "  second  ").unwrap();
+        let limit = (unmarked.len() + added.len() - 1) as u64;
+        let appended = save_within(&book, &path, limit);
+        assert!(
+            appended.contains("<si><t>  second  </t></si>"),
+            "{appended}"
+        );
+        assert!(!appended.contains("uniqueCount"), "{appended}");
     }
 
     #[test]

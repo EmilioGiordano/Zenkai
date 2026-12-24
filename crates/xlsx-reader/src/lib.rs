@@ -4,6 +4,7 @@ mod assemble;
 mod base;
 mod diff;
 mod drawing_cells;
+mod end_spaces;
 mod external_links;
 mod formulas;
 mod layout;
@@ -41,6 +42,7 @@ pub use base::{
     BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
 };
 pub use diff::workbook_differences;
+pub use end_spaces::EndSpaces;
 pub use external_links::{
     ExternalLink, ExternalLinks, MAX_EXTERNAL_LINK_BYTES, MAX_EXTERNAL_LINKS, PackageLists,
     external_links,

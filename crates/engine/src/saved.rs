@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use ironcalc::base::types::Workbook;
 use ironcalc::export::{ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
-use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
+use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
 use crate::external_links::names_unlisted;
@@ -58,7 +58,7 @@ impl Stamp {
 pub(crate) enum Strings {
     Absent,
     // The file's shared strings part holds the model's first `n` strings in order.
-    Aligned(usize),
+    Aligned(usize, EndSpaces),
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.
@@ -411,7 +411,7 @@ pub(crate) fn opened(
 ) -> Option<SavedFile> {
     let strings = match layout.shared_strings {
         SharedStrings::Absent => Strings::Absent,
-        SharedStrings::Aligned(count) => Strings::Aligned(count),
+        SharedStrings::Aligned(count, spaces) => Strings::Aligned(count, spaces),
         SharedStrings::Unaligned => {
             tracing::info!("the shared strings do not line up; the first save writes everything");
             return None;

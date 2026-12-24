@@ -45,6 +45,7 @@ use ironcalc_base::{
 
 use crate::export::auto_filter::get_auto_filter_xml;
 use crate::export::conditional_formatting::get_conditional_formatting_xml;
+use crate::export::escape::space_attribute;
 
 use super::{
     error_codes::{excel_code, is_excel_code, written_code},
@@ -679,10 +680,11 @@ fn write_cell<W: Write>(
                     )
                 }
                 ExportedFormulaValue::Text(v) => {
+                    let space = space_attribute(v);
                     let escaped_v = escape_xml(v);
                     write!(
                         writer,
-                        "<c r=\"{cell_name}\" t=\"str\"{style}>{formula}<v>{escaped_v}</v></c>"
+                        "<c r=\"{cell_name}\" t=\"str\"{style}>{formula}<v{space}>{escaped_v}</v></c>"
                     )
                 }
                 ExportedFormulaValue::Error(code) => {
@@ -721,10 +723,11 @@ fn write_cell<W: Write>(
                     // <c r="C6" t="str" s="5">
                     //   <v>Hello world!</v>
                     // </c>
+                    let space = space_attribute(v);
                     let escaped_v = escape_xml(v);
                     write!(
                         writer,
-                        "<c r=\"{cell_name}\" t=\"str\"{style}><v>{escaped_v}</v></c>"
+                        "<c r=\"{cell_name}\" t=\"str\"{style}><v{space}>{escaped_v}</v></c>"
                     )
                 }
             }
@@ -750,10 +753,11 @@ fn write_cell<W: Write>(
                     )
                 }
                 ExportedFormulaValue::Text(v) => {
+                    let space = space_attribute(v);
                     let escaped_v = escape_xml(v);
                     write!(
                         writer,
-                        r#"<c r="{cell_name}"{style} t="str"{cm}><f t="array" ref="{range}">{formula}</f><v>{escaped_v}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="str"{cm}><f t="array" ref="{range}">{formula}</f><v{space}>{escaped_v}</v></c>"#
                     )
                 }
                 ExportedFormulaValue::Error(code) => {

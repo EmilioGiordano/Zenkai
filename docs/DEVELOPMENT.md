@@ -227,6 +227,7 @@ xlsx readers (IronCalc's and the fast one, which the Settings switch "Fast xlsx 
 `ZENKAI_XLSX_READER=fast` turns on):
 
 ```powershell
+.\target\release\zenkai-bench.exe strings-file strings.xlsx    # a million distinct shared strings, to time their read
 .\target\release\zenkai-bench.exe reader-bench big.xlsx 3        # median read/open time and peak memory of each
 .\target\release\zenkai-bench.exe reader-compare fixtures\compat # field-by-field comparison of both
 $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine --test reader_differential

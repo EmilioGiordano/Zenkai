@@ -223,6 +223,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `ironcalc_base`. Cell references outside the sheet were already an error through
   `parse_reference_a1`. Tests: `test_row_indexes_outside_the_sheet_are_an_error` and
   `test_empty_rows_outside_the_sheet_are_dropped` in `tests/test.rs`.
+- The xlsx export writes `xml:space="preserve"` on a shared string, and on the cached `<v>`
+  of a text result (`t="str"`), that starts or ends with a space, tab or line break, which
+  Excel trims otherwise; other texts are written as before (`src/export/escape.rs`,
+  `src/export/shared_strings.rs`, `src/export/worksheets.rs`). Stands on its own. Tests:
+  `a_shared_string_item_with_white_space_at_an_end_preserves_it` and
+  `text_results_with_white_space_at_an_end_preserve_it` in `src/export/test/test_export.rs`.
 - The xlsx import and export read and write `shrinkToFit` on a cell format's `<alignment>`,
   which both dropped, so a file with it lost it on open and save (`src/import/styles.rs`,
   `src/export/styles_util.rs`; the per-item style writer shares the alignment writer, as does
