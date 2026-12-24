@@ -69,6 +69,13 @@ enum Op {
     },
     // Pastes in one edit group, evaluated once when it ends, as Text to Columns writes.
     GroupedPastes(Vec<(u32, i32, i32, Vec<Vec<String>>)>),
+    // The formula of a cell shared over an area, as Ctrl+D (with the cell's format) and the
+    // fill handle do.
+    Fill {
+        from: (u32, i32, i32),
+        area: (i32, i32, i32, i32),
+        with_style: bool,
+    },
     Undo,
     Redo,
 }
@@ -516,6 +523,12 @@ fn op() -> impl Strategy<Value = Op> {
                 keys,
                 stay,
             }),
+        5 => (
+            (0..SHEETS, 1..=ROWS, 1..=COLUMNS + 1),
+            (1..=ROWS, 1..=COLUMNS + 1, 1..=ROWS, 1..=2),
+            any::<bool>()
+        )
+            .prop_map(|(from, area, with_style)| Op::Fill { from, area, with_style }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
@@ -905,6 +918,26 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
                 height: *height,
             };
             model.reorder_rows(&area, &row_moves(&area, keys, stay))
+        }
+        // One the cells cannot share changes nothing.
+        Op::Fill {
+            from: (sheet, row, column),
+            area: (first_row, first_column, height, width),
+            with_style,
+        } => {
+            let area = Area {
+                sheet: *sheet,
+                row: *first_row,
+                column: *first_column,
+                width: *width,
+                height: *height,
+            };
+            let filled = if *with_style {
+                model.fill_formula_and_style((*row, *column), &area)
+            } else {
+                model.fill_formula((*row, *column), &area)
+            };
+            filled.map(|_| ())
         }
         Op::Undo => model.undo(),
         Op::Redo => model.redo(),

@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem::size_of;
 
 use crate::{
     calc_result::CalcResult,
+    cell_areas::CellSet,
     criteria_ranges::{Area, AreaValues, Slots},
     dependency_index::CellKey,
     exact_sum::{ExactSum, MAX_PARTIALS},
@@ -160,9 +161,9 @@ impl Total {
 
     // A formula that changed is evaluated again and reads the total again if it still
     // needs it. Returns the bytes freed.
-    pub(crate) fn forget_users(&mut self, changed: &HashSet<CellKey>) -> usize {
+    pub(crate) fn forget_users(&mut self, changed: &CellSet) -> usize {
         let before = self.users.len();
-        self.users.retain(|user| !changed.contains(user));
+        self.users.retain(|user| !changed.contains(*user));
         (before - self.users.len()) * USER_BYTES
     }
 

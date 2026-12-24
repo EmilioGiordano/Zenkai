@@ -198,6 +198,58 @@ fn clearing_the_whole_spill_removes_its_cells() {
     assert_eq!(last_row(&model), 1);
 }
 
+// B1 spills over B1:B10 and B5 is emptied and filled again before anything is evaluated, so B1
+// is still known to reach it.
+fn edited_inside_a_spill() -> UserModel<'static> {
+    let mut model = sequence_of_ten();
+    model.pause_evaluation();
+    model.range_clear_contents(&area(5, 2, 1, 1)).unwrap();
+    model.set_user_input(0, 5, 2, "kept").unwrap();
+    model
+}
+
+#[test]
+fn an_overwritten_array_leaves_what_was_entered_over_its_spill() {
+    type Edit = fn(&mut UserModel);
+    let edits: [Edit; 3] = [
+        |model| model.set_user_input(0, 1, 2, "7").unwrap(),
+        |model| model.range_clear_contents(&area(1, 2, 1, 1)).unwrap(),
+        |model| model.range_clear_all(&area(1, 2, 1, 1)).unwrap(),
+    ];
+    for edit in edits {
+        let mut model = edited_inside_a_spill();
+        edit(&mut model);
+        model.resume_evaluation();
+        model.evaluate();
+        assert_eq!(
+            model.get_formatted_cell_value(0, 5, 2),
+            Ok("kept".to_string())
+        );
+        assert_absent(&model, 2..=4, 2);
+        assert_absent(&model, 6..=10, 2);
+    }
+}
+
+#[test]
+fn redo_of_a_group_leaves_what_was_entered_over_a_spill() {
+    let mut model = sequence_of_ten();
+    model.begin_edit_group().unwrap();
+    model.resume_evaluation();
+    for (row, text) in [(5, "kept"), (1, "7")] {
+        model.set_selected_cell(row, 2).unwrap();
+        model.paste_csv_string(&area(row, 2, 1, 1), text).unwrap();
+    }
+    model.end_edit_group().unwrap();
+    model.undo().unwrap();
+    assert_eq!(last_row(&model), 10);
+    model.redo().unwrap();
+    assert_eq!(
+        model.get_formatted_cell_value(0, 5, 2),
+        Ok("kept".to_string())
+    );
+    assert_eq!(last_row(&model), 5);
+}
+
 // Row 1 with a style of its own in (1, 6), and a formula pasted in (1, 4) of an open group,
 // which spills over what the group writes next to it.
 fn group_with_a_pasted_spill() -> (UserModel<'static>, ClipboardData) {
