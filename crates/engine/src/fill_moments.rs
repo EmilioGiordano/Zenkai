@@ -54,7 +54,7 @@ impl Moments {
             Moments::DatesWithTimes { trend, last_serial } => {
                 without_noise(trend.at(step)).clamp(0.0, last_serial)
             }
-            Moments::Times(trend) => without_noise(trend.at(step)),
+            Moments::Times(trend) => not_before_midnight(without_noise(trend.at(step))),
         }
     }
 }
@@ -65,6 +65,15 @@ fn moment_of(view: &CellView) -> Option<Moment> {
         Some(Moment::Date)
     } else {
         Moment::of_code(code)
+    }
+}
+
+// Excel wraps a time that a fill takes below zero, but lets one go past 1; deliberate.
+fn not_before_midnight(time: f64) -> f64 {
+    if time < 0.0 {
+        without_noise(time - time.floor())
+    } else {
+        time
     }
 }
 
@@ -93,5 +102,14 @@ mod tests {
         let finer = 0.4375 + 0.4 / DAY_MILLISECONDS;
         assert_eq!(without_noise(finer), finer);
         assert_eq!(without_noise(f64::MAX), f64::MAX);
+    }
+
+    #[test]
+    fn only_a_time_below_zero_wraps() {
+        assert_eq!(not_before_midnight(-0.25), 0.75);
+        assert_eq!(not_before_midnight(-1.0), 0.0);
+        assert_eq!(not_before_midnight(-2.25), 0.75);
+        assert_eq!(not_before_midnight(0.0), 0.0);
+        assert_eq!(not_before_midnight(1.25), 1.25);
     }
 }
