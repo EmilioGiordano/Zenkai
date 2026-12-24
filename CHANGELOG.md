@@ -159,13 +159,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - Excel opens workbooks where a formula shows `#SPILL!`, `#CALC!`, `#CIRC!`, `#N/IMPL!` or `#ERROR!`. They are saved as `#VALUE!`, the code Excel itself stores, and Zenkai shows its own code again when it opens the file.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
-- Zenkai warns before saving an error value typed or pasted without a formula that a file cannot hold, such as `#SPILL!`, which is saved as `#VALUE!`.
+- Zenkai warns before a save changes an error value that is not the result of a formula, such as a `#SPILL!` pasted as a value or one Excel saved that way, which is saved as `#VALUE!`.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - Very large and very small numbers, such as `1E-307` or `9.99E+307`, are saved with an exponent, as Excel does, instead of hundreds of digits that Excel refuses.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - A workbook with no creation date is saved without one instead of with an empty date that Excel refuses, and one whose author has an `&` in the name can be saved under another name.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
-- A workbook with links to other workbooks keeps them however it is saved. Before, some saves left out the links while the formulas still named them, and Excel refused the copy. A link that cannot be read is lost alone, with a warning, and so are all of them in a workbook with more than 1,024.
+- A workbook with links to other workbooks keeps them however it is saved. Before, some saves left out the links while the formulas still named them, and Excel refused the copy. A link that cannot be read is lost alone, with a warning, and so are all of them in a workbook with more than 1,024. A save stops and says which link when a formula names one past that limit that the file does not have.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 
 ### Window and appearance
