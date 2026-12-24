@@ -1237,8 +1237,10 @@ impl DependencyIndex {
     ) -> Option<CellSet> {
         let mut affected = CellSet::default();
         let mut visits = 0usize;
+        // Kept from cell to cell: a large edit goes through millions.
+        let mut reached = Vec::new();
         loop {
-            let mut reached = Vec::new();
+            reached.clear();
             if let Some(area) = pending_areas.pop() {
                 for part in affected.outside_areas(area) {
                     if affected.insert_area(part) {
