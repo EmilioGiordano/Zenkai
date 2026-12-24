@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
-use crate::fill_moments::Moments;
+use crate::fill_moments::{Moments, is_moment};
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
@@ -1152,11 +1152,17 @@ impl Workbook {
         rest: Range,
         lines: Vec<PreparedLine>,
         number_formats: &[(Range, String)],
+        cell_formats: &BTreeMap<String, Vec<(i32, i32)>>,
         style_sources: &[(CellPos, Range)],
     ) -> Result<(), EngineError> {
         self.in_fill_group(sheet, rest, |book| {
             book.fill_lines_in_group(sheet, lines)?;
             book.write_number_formats(sheet, number_formats)?;
+            cell_formats.iter().try_for_each(|(code, cells)| {
+                book.model
+                    .edit_keeping_cells(|model| model.set_cells_number_format(sheet.0, cells, code))
+                    .map_err(rejected)
+            })?;
             style_sources.iter().try_for_each(|(source, line)| {
                 book.model
                     .write_within(sheet, *line, |model| {
@@ -1254,12 +1260,6 @@ impl Workbook {
                 if let Some(Series::Moments { format, .. }) = series {
                     return Some((line, format.clone()));
                 }
-                if mode == FillMode::Copy
-                    && let Some(format) =
-                        self.copied_moment_format(sheet, source_line(source, direction, index))
-                {
-                    return Some((line, format));
-                }
                 source_line(source, direction, index)
                     .all(|pos| self.cell(sheet, pos).style.num_fmt == "@")
                     .then(|| (line, "@".to_string()))
@@ -1268,7 +1268,7 @@ impl Workbook {
         // As `fill`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, rest)?;
         let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
-        let number_formats: Vec<(Range, String)> = number_formats
+        let mut number_formats: Vec<(Range, String)> = number_formats
             .into_iter()
             .flat_map(|(line, format)| {
                 crate::auto_filter::lines_around(vec![(None, line)], &skipped)
@@ -1278,17 +1278,47 @@ impl Workbook {
             .collect();
         let styled = self.range_has_style(sheet, source);
         let line_length = i64::from(line_length);
-        let text_at: &TextAt = &|model, pos| {
+        let (first_row, first_col) = (
+            i64::from(source.start.row.get()),
+            i64::from(source.start.col.get()),
+        );
+        let line_and_step = |pos: CellPos| {
             let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
-            let (first_row, first_col) = (
-                i64::from(source.start.row.get()),
-                i64::from(source.start.col.get()),
-            );
-            let (line, step) = if columns {
+            if columns {
                 (col - first_col, row - first_row)
             } else {
                 (row - first_row, col - first_col)
-            };
+            }
+        };
+        let mut cell_formats: BTreeMap<String, Vec<(i32, i32)>> = BTreeMap::new();
+        for (index, _) in (0..).zip(&lines).filter(|(_, series)| series.is_none()) {
+            let formats: Vec<Option<String>> = source_line(source, direction, index)
+                .map(|pos| self.moment_format(sheet, pos))
+                .collect();
+            if formats.iter().all(Option::is_none) {
+                continue;
+            }
+            if let Some(Some(code)) = formats.first()
+                && formats.iter().all(|format| format.as_ref() == Some(code))
+            {
+                let runs =
+                    crate::auto_filter::lines_around(vec![(None, rest_line(index))], &skipped);
+                number_formats.extend(runs.into_iter().map(|(_, run)| (run, code.clone())));
+                continue;
+            }
+            for pos in rest_line(index).positions() {
+                let offset = line_and_step(pos).1.rem_euclid(line_length) as usize;
+                if let Some(code) = &formats[offset]
+                    && !skipped.contains(&pos.row.get())
+                {
+                    let cells = cell_formats.entry(code.clone()).or_default();
+                    cells.push((row_i32(pos.row), col_i32(pos.col)));
+                }
+            }
+        }
+        let text_at: &TextAt = &|model, pos| {
+            let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
+            let (line, step) = line_and_step(pos);
             let series = usize::try_from(line)
                 .ok()
                 .and_then(|line| lines.get(line))
@@ -1315,7 +1345,7 @@ impl Workbook {
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &number_formats, &[]);
+        let filled = self.fill_lines(sheet, rest, prepared, &number_formats, &cell_formats, &[]);
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -1534,15 +1564,10 @@ impl Workbook {
     }
 
     // A copied date or time keeps its format, which the copied serial alone would lose.
-    fn copied_moment_format(
-        &self,
-        sheet: SheetId,
-        line: impl Iterator<Item = CellPos>,
-    ) -> Option<String> {
-        match self.series(sheet, line, FillMode::Auto) {
-            Some(Series::Moments { format, .. }) => Some(format),
-            _ => None,
-        }
+    fn moment_format(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+        let view = self.cell(sheet, pos);
+        let is_formula = || self.input(sheet, pos).starts_with('=');
+        (view.number.is_some() && is_moment(&view) && !is_formula()).then_some(view.style.num_fmt)
     }
 
     pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -2961,7 +2986,7 @@ impl Engine for Workbook {
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &[], &style_sources);
+        let filled = self.fill_lines(sheet, rest, prepared, &[], &BTreeMap::new(), &style_sources);
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();

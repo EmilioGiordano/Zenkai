@@ -59,6 +59,10 @@ impl Moments {
     }
 }
 
+pub(crate) fn is_moment(view: &CellView) -> bool {
+    moment_of(view).is_some()
+}
+
 fn moment_of(view: &CellView) -> Option<Moment> {
     let code = &view.style.num_fmt;
     if is_date_format(code) {
