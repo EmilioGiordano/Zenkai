@@ -215,6 +215,7 @@ fn fast_reader_saves_typed_structured_references_as_typed() {
     assert!(has_part(&saved, "xl/tables/table1.xml"));
     for (cell, formula, value) in typed.into_iter().chain([("D1", "SUM(Tbl1[Qty])", "36")]) {
         let element = cell_element(&saved, cell);
+        let formula = formula.replace('"', "&quot;");
         assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
         assert!(element.contains(&format!("<v>{value}</v>")), "{element}");
     }
@@ -526,8 +527,9 @@ fn a_table_name_alone_reads_the_data_in_every_function() {
 
     let saved = dir.path().join("saved.xlsx");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
-    let element = cell_element(&saved, "F2");
-    assert!(element.contains("<f>ROWS(Sales[])</f>"), "{element}");
+    // The first cell of a run of equal formulas is the one that holds the text.
+    let element = cell_element(&saved, "F1");
+    assert!(element.contains(">ROWS(Sales[])</f>"), "{element}");
     let reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
     for sheet in [SHEET, other] {
         for (cell, _, shown, value) in typed {
@@ -556,9 +558,9 @@ fn a_table_name_alone_shrinks_with_its_columns() {
 
 // Opens a table whose part says something no table can, with D1 = SUM(Sales[Qty]) from the
 // file and the same formula and SUM(Sales[]) typed in E1 and E2.
-fn book_with_table_part(reader: XlsxReader, from: &str, to: &str) -> Workbook {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("table.xlsx");
+// The save reads the opened file again, so it lives in the caller's directory.
+fn book_with_table_part(dir: &Path, reader: XlsxReader, from: &str, to: &str) -> Workbook {
+    let path = dir.join("table.xlsx");
     table_book(&path, "Sales");
     let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(&path).unwrap())).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -599,7 +601,8 @@ fn a_table_whose_range_does_not_read_keeps_the_formulas_naming_it() {
             "A0:B4",
         ] {
             let to = format!(r#" ref="{reference}""#);
-            let mut book = book_with_table_part(reader, TABLE_REF, &to);
+            let dir = tempfile::tempdir().unwrap();
+            let mut book = book_with_table_part(dir.path(), reader, TABLE_REF, &to);
             assert_eq!(book.cell(SHEET, at("D1")).text, "36", "{reference}");
             book.insert_rows(SHEET, RowIdx::new(9).unwrap(), 1).unwrap();
             for (cell, formula) in [
@@ -610,7 +613,6 @@ fn a_table_whose_range_does_not_read_keeps_the_formulas_naming_it() {
                 assert_eq!(book.input(SHEET, at(cell)), formula, "{reference}");
             }
 
-            let dir = tempfile::tempdir().unwrap();
             let saved = dir.path().join("saved.xlsx");
             save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
             let element = cell_element(&saved, "D1");
@@ -635,7 +637,8 @@ fn a_table_with_more_rows_or_columns_than_its_range_reads_no_cell_outside_it() {
     ];
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
         for (to, column, whole) in &cases {
-            let book = book_with_table_part(reader, TABLE_REF, to);
+            let dir = tempfile::tempdir().unwrap();
+            let book = book_with_table_part(dir.path(), reader, TABLE_REF, to);
             assert_eq!(book.cell(SHEET, at("E1")).text, *column, "{to}");
             assert_eq!(book.cell(SHEET, at("E2")).text, *whole, "{to}");
             assert_eq!(book.input(SHEET, at("E1")), "=SUM(Sales[Qty])", "{to}");
