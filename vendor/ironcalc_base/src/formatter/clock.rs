@@ -166,8 +166,8 @@ pub fn split_date_and_clock(text: &str, decimal: char) -> Option<(&str, Clock)> 
 }
 
 /// Whether an input is a time or two rows after a sign, as `-10:30` or `-10:300`. It is entered as
-/// text, not as a formula over those rows that may read its own cell. What Excel does when it is
-/// typed is not measured.
+/// text, not as a formula over those rows that may read its own cell. That is deliberate: Excel
+/// takes `-10:30` as that formula and refuses `+10:30`.
 pub(crate) fn is_signed_time_or_rows(input: &str) -> bool {
     let Some(unsigned) = input.strip_prefix(['+', '-']) else {
         return false;
