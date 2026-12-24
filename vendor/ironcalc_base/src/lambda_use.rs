@@ -41,6 +41,7 @@ struct FormulaCalls {
     running: u32,
     depth: usize,
     made: u32,
+    held_bytes: usize,
     // Why a call was refused. Nothing else is called until the first LAMBDA ends, or one that
     // calls itself twice would try again at each level.
     refusal: Option<&'static str>,
@@ -51,7 +52,6 @@ pub(crate) struct LambdaUse {
     // Of the formula being evaluated. A cell it reads has its own, so what a cell gives does not
     // depend on which formula evaluated it.
     formula: FormulaCalls,
-    pub(crate) held_bytes: usize,
     // The address the stack made for LAMBDAs starts at, while the evaluation runs on it.
     stack_start: Option<usize>,
     #[cfg(test)]
@@ -68,7 +68,6 @@ impl Default for LambdaUse {
                 stack_bytes: STACK_BYTES,
             },
             formula: FormulaCalls::default(),
-            held_bytes: 0,
             stack_start: None,
             #[cfg(test)]
             stacks_made: 0,
@@ -88,7 +87,7 @@ impl LambdaUse {
             Some("Too many LAMBDA calls")
         } else if self.formula.depth > self.limits.depth {
             Some("Too many nested LAMBDA calls")
-        } else if self.formula.running > 1 && self.held_bytes > self.limits.held_bytes {
+        } else if self.formula.running > 1 && self.formula.held_bytes > self.limits.held_bytes {
             // The first is given any array, as a LET is.
             Some("The arguments of nested LAMBDA calls are too large")
         } else if self.is_stack_used() {
@@ -248,18 +247,18 @@ impl Model<'_> {
     }
 
     pub(crate) fn set_variable(&mut self, id: usize, value: CalcResult) {
-        self.lambda_use.held_bytes += held_by(&value);
+        self.lambda_use.formula.held_bytes += held_by(&value);
         self.variable_stack.insert(id, value);
     }
 
     pub(crate) fn remove_variable(&mut self, id: usize) {
         if let Some(value) = self.variable_stack.remove(&id) {
-            self.lambda_use.held_bytes -= held_by(&value);
+            self.lambda_use.formula.held_bytes -= held_by(&value);
         }
     }
 
     pub(crate) fn remove_every_variable(&mut self) {
         self.variable_stack.clear();
-        self.lambda_use.held_bytes = 0;
+        self.lambda_use.formula.held_bytes = 0;
     }
 }
