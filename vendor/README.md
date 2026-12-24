@@ -2061,10 +2061,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   references reads is added for each cell. Names are read again after an edit of lines moves
   their cells. Still volatile: a name that calls a volatile function, reads a table, is a LAMBDA
   or has a relative reference and more than `MAX_NODES_PER_CELL` nodes, and a formula that passes
-  a name of several cells to SUMIF or its family or uses one with LET or LAMBDA
+  a name of several cells to SUMIF or its family or uses one with LET or LAMBDA. Undoing or
+  redoing a change of a name builds the index again, which was left to the next edit
   (`src/name_dependencies.rs`, `src/dependency_index.rs`, `src/formula_runs.rs`,
-  `src/incremental.rs`, `src/line_plan.rs`, `src/name_formulas.rs`). Needs the names with formulas
-  and the filled areas above. Tests: `src/test/test_name_dependencies.rs`,
+  `src/incremental.rs`, `src/line_plan.rs`, `src/name_formulas.rs`,
+  `src/user_model/undo_redo.rs`). Needs the names with formulas and the filled areas above. Tests: `src/test/test_name_dependencies.rs`,
   `src/test/test_line_recalculation.rs`, in `src/name_dependencies.rs` and Zenkai's
   `crates/engine/tests/incremental_recalc.rs`.
 - A cell that keeps the value of the file because a name led it to an unknown function is evaluated
