@@ -1593,6 +1593,38 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_follows_the_review_where_its_edits_run() {
+        use crate::agent_review::{Written, cells_in, changes_since};
+        let mut document = document();
+        let (sheet, first) = (SheetId(0), CellPos::default());
+        let written = {
+            let mut book = document.workbook.write().unwrap();
+            let before = cells_in(&book, sheet, Range::single(first));
+            book.set_input(sheet, first, "0").unwrap();
+            let changes = changes_since(&book, sheet, before);
+            Written::now(&book, sheet, changes)
+        };
+        let names = ["agent", "Sheet1", "write"].map(str::to_string);
+        let [agent, sheet_name, description] = names;
+        document
+            .review
+            .record(agent, sheet_name, description, written);
+        document.queue(Box::new(move |book| book.insert_rows(sheet, first.row, 1)));
+        let (shared, edits) = document.take_batch().unwrap();
+        run_batch_serving(&shared, edits, None);
+        assert!(document.review.marks(sheet).contains(&first));
+        assert!(document.finish_batch(document.generation()));
+        assert_eq!(document.finish_review().unwrap().lost, 0);
+        let moved = CellPos::parse_a1("A2").unwrap();
+        assert_eq!(
+            document.review.marks(sheet),
+            std::collections::HashSet::from([moved])
+        );
+        assert!(document.take_batch().is_none());
+        assert!(document.finish_review().is_none());
+    }
+
+    #[test]
     fn reads_and_second_batches_wait_for_the_running_batch() {
         let mut document = document();
         document.queue(noop());

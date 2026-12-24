@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use gpui_kit::TestAppContext;
 use zenkai_agent::tools::{self, ToolCall, ToolRequest, WriteCells, WriteRequest, plan_write};
-use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, SheetId};
 
@@ -15,9 +15,12 @@ use super::calm_panels_writes::find_and_replace;
 use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
 use super::goal_seek::Session;
 use super::harness::Harness;
+use super::text_columns::Step;
+use super::text_columns_paths::{open_wizard, to_step};
 use crate::actions::{
-    ApplyGoalSeek, CloseGoalSeek, Cut, DeleteRows, GoalSeek, InsertColumns, InsertRows,
-    MoveSheetRight, NewSheet, Paste, Redo, SortDescending,
+    ApplyGoalSeek, ApplyRemoveDuplicates, CloseGoalSeek, Cut, DeleteRows, DeleteSheet,
+    DuplicateSheet, GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet, Paste, Redo,
+    RemoveDuplicates, RenameSheet, SortDescending, TextToColumnsFinish,
 };
 use crate::agent_review::Review;
 
@@ -104,14 +107,6 @@ fn reject_all(app: &mut Harness<'_>) {
     app.update_in_window(|workspace, window, cx| workspace.reject_all_review(window, cx));
 }
 
-fn edit(
-    app: &mut Harness<'_>,
-    change: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
-) {
-    let queued = app.update_in_window(|workspace, window, cx| workspace.edit(window, cx, change));
-    assert!(queued);
-}
-
 fn inputs<const N: usize>(app: &mut Harness<'_>, cells: [&str; N]) -> [String; N] {
     cells.map(|a1| app.input(a1))
 }
@@ -157,6 +152,7 @@ fn a_deleted_cell_leaves_the_review_and_undo_brings_back_what_the_agent_wrote(
     app.select("A2:XFD2");
     app.dispatch(DeleteRows);
     assert_eq!(pending(&mut app), 2);
+    assert!(!says_kept(&mut app, 1));
     app.undo();
     assert_eq!(pending(&mut app), 2);
     reject_all(&mut app);
@@ -230,6 +226,14 @@ fn a_write_in_the_second_sheet(cx: &mut TestAppContext) -> Harness<'_> {
     app
 }
 
+fn show_sheet(app: &mut Harness<'_>, name: &str) {
+    let sheets = app.with_workbook(|workbook, _| workbook.sheets());
+    let sheet = sheets.iter().find(|sheet| sheet.name == name).unwrap().id;
+    let shown =
+        app.update_in_window(|workspace, window, cx| workspace.show_sheet(sheet, window, cx));
+    assert!(shown);
+}
+
 fn first_cells(app: &mut Harness<'_>) -> Vec<(String, String)> {
     app.with_workbook(|workbook, _| {
         let sheets = workbook.sheets();
@@ -250,7 +254,8 @@ fn named(cells: &[(&str, &str)]) -> Vec<(String, String)> {
 #[gpui_kit::test]
 fn a_change_stays_in_its_sheet_when_another_is_deleted(cx: &mut TestAppContext) {
     let mut app = a_write_in_the_second_sheet(cx);
-    edit(&mut app, |workbook| workbook.delete_sheet(SheetId(0)));
+    app.dispatch(DeleteSheet);
+    app.answer_prompt(&t!("button.delete"));
     assert_eq!(pending(&mut app), 1);
     reject_all(&mut app);
     assert_eq!(
@@ -265,11 +270,17 @@ fn a_change_stays_in_its_sheet_when_sheets_are_added_moved_copied_and_renamed(
 ) {
     let mut app = a_write_in_the_second_sheet(cx);
     app.dispatch(NewSheet);
-    edit(&mut app, |workbook| workbook.duplicate_sheet(SheetId(0)));
-    edit(&mut app, |workbook| {
-        workbook.rename_sheet(SheetId(2), "Costs")
+    show_sheet(&mut app, "Sheet1");
+    app.dispatch(DuplicateSheet);
+    show_sheet(&mut app, "Sheet2");
+    app.dispatch(RenameSheet);
+    app.update_in(|workspace, window, cx| {
+        let (input, _) = workspace.rename.as_ref().expect("the name is being typed");
+        input
+            .clone()
+            .update(cx, |state, cx| state.set_value("Costs", window, cx));
     });
-    app.update(|workspace, _| workspace.documents.active_mut().unwrap().sheet = SheetId(2));
+    app.press("enter");
     app.dispatch(MoveSheetRight);
     assert_eq!(pending(&mut app), 1);
     let sheet_name = app.update(|workspace, _| {
@@ -279,15 +290,18 @@ fn a_change_stays_in_its_sheet_when_sheets_are_added_moved_copied_and_renamed(
     assert_eq!(sheet_name.as_deref(), Some("Costs"));
     reject_all(&mut app);
     let cells = first_cells(&mut app);
-    assert!(cells.contains(&("Costs".to_string(), "a".to_string())));
-    assert!(cells.contains(&("Sheet3".to_string(), "x".to_string())));
-    assert_eq!(cells.iter().filter(|(_, text)| text == "a").count(), 1);
+    let names: Vec<&str> = cells.iter().map(|(sheet, _)| sheet.as_str()).collect();
+    assert_eq!(names[2..], ["Sheet3", "Costs", "Sheet4"]);
+    assert_eq!(cells[3].1, "a");
+    assert_eq!(cells[2].1, "x");
 }
 
 #[gpui_kit::test]
 fn the_changes_of_a_deleted_sheet_leave_even_if_undo_brings_it_back(cx: &mut TestAppContext) {
     let mut app = a_write_in_the_second_sheet(cx);
-    edit(&mut app, |workbook| workbook.delete_sheet(SheetId(1)));
+    show_sheet(&mut app, "Sheet2");
+    app.dispatch(DeleteSheet);
+    app.answer_prompt(&t!("button.delete"));
     assert_eq!(pending(&mut app), 0);
     app.undo();
     assert_eq!(pending(&mut app), 0);
@@ -316,6 +330,7 @@ fn sorted_cells_leave_the_review(cx: &mut TestAppContext) {
     app.dispatch(SortDescending);
     assert_eq!(inputs(&mut app, ["B1", "B2", "B3"]), ["9", "8", "7"]);
     assert_eq!(pending(&mut app), 1, "A4 was not sorted");
+    assert!(says_kept(&mut app, 3));
     reject_all(&mut app);
     assert_eq!(
         inputs(&mut app, ["A1", "A2", "A3", "A4"]),
@@ -331,27 +346,60 @@ fn cut_and_pasted_cells_leave_the_review(cx: &mut TestAppContext) {
     app.select("A3");
     app.dispatch(Paste);
     assert_eq!(pending(&mut app), 1);
+    assert!(says_kept(&mut app, 1));
     reject_all(&mut app);
     assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["", "2", "0"]);
 }
 
 #[gpui_kit::test]
 fn duplicate_rows_removed_leave_the_review(cx: &mut TestAppContext) {
-    let mut app = zeros_over_one_two_three(cx);
-    edit(&mut app, |workbook| {
-        let range = zenkai_types::Range::parse_a1("A1:A2").unwrap();
-        let removed = workbook.remove_duplicate_rows(
-            SHEET,
-            range,
-            zenkai_engine::HeaderRow::Absent,
-            &[range.start.col],
-        )?;
-        assert_eq!(removed.removed, 1);
-        Ok(())
-    });
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let zeros = ["0", "0", "0", "", "7"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &zeros);
+    assert_eq!(pending(&mut app), 4);
+    app.select("A1:A3");
+    app.dispatch(RemoveDuplicates);
+    app.update_in(|workspace, window, cx| workspace.click_duplicate_headers(false, window, cx));
+    app.dispatch(ApplyRemoveDuplicates);
     assert_eq!(pending(&mut app), 1);
+    assert!(says_kept(&mut app, 3));
     reject_all(&mut app);
-    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["0", "", "3"]);
+    assert_eq!(
+        inputs(&mut app, ["A1", "A2", "A3", "A5"]),
+        ["0", "", "", ""]
+    );
+}
+
+#[gpui_kit::test]
+fn a_cell_split_into_columns_leaves_the_review(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let texts = ["a,b", "c", "d"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &texts);
+    open_wizard(&mut app, "A1:A2");
+    to_step(&mut app, Step::Three);
+    app.dispatch(TextToColumnsFinish);
+    assert_eq!(pending(&mut app), 2);
+    reject_all(&mut app);
+    assert_eq!(
+        inputs(&mut app, ["A1", "B1", "A2", "A3"]),
+        ["a", "b", "2", "3"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_formula_that_cannot_be_followed_leaves_the_review_and_the_app_says_so(
+    cx: &mut TestAppContext,
+) {
+    let mut book = one_two_three();
+    book.set_input(SHEET, at("B1"), "=SUM(A1:A3)").unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "B1", &["0", "0"]);
+    app.select("A3:XFD3");
+    app.dispatch(DeleteRows);
+    assert_eq!(pending(&mut app), 1);
+    assert!(says_kept(&mut app, 1));
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["B1", "B2"]), ["0", ""]);
 }
 
 #[gpui_kit::test]

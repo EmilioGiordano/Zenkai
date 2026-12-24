@@ -445,6 +445,12 @@ impl<'a> Harness<'a> {
             .expect("the test window is open")
     }
 
+    pub(super) fn answer_prompt(&mut self, button: &str) {
+        self.settle();
+        self.cx.simulate_prompt_answer(button);
+        self.settle();
+    }
+
     pub(super) fn undo(&mut self) {
         self.dispatch(Undo);
     }
