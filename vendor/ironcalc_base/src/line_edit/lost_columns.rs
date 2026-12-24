@@ -150,4 +150,27 @@ mod tests {
         }
         assert_eq!(lost.taken_out("[Unit Price]", None), None);
     }
+
+    // `'` tells a column whose name starts with `#` or `@` from the item or the row marker.
+    #[test]
+    fn an_escaped_first_character_belongs_to_the_column_name() {
+        let mut lost = LostColumns::default();
+        let columns = ["#Totals", "@x", "y"].map(String::from);
+        lost.insert("Sales", columns.iter(), &[]);
+        for gone in [
+            "Sales['#Totals]",
+            "Sales[[#All],['#Totals]]",
+            "Sales['@x]",
+            "Sales[@y]",
+        ] {
+            assert_eq!(
+                lost.taken_out(gone, None).as_deref(),
+                Some("#REF!"),
+                "{gone}"
+            );
+        }
+        for kept in ["Sales[#Totals]", "Sales[[#Totals],[Item]]", "Sales[@x]"] {
+            assert_eq!(lost.taken_out(kept, None), None, "{kept}");
+        }
+    }
 }
