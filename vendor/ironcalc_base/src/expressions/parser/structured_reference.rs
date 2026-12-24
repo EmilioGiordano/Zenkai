@@ -53,6 +53,8 @@ impl StructuredReference {
 pub struct TableMoves {
     // By table name in lowercase, as table names are matched without case.
     pub(crate) references: HashMap<String, String>,
+    // The first and last column of each run the same command deletes in a later edit.
+    pub(crate) deleted_later: Vec<(i32, i32)>,
 }
 
 impl TableMoves {
@@ -61,8 +63,21 @@ impl TableMoves {
         self.references.insert(name.to_lowercase(), reference);
     }
 
+    /// Records that a later edit of the same command deletes `count` columns from `first`, to
+    /// the left of those this edit deletes. This edit may write a reference to a table as a
+    /// range, which no longer tells that it named one of them.
+    pub fn delete_later(&mut self, first: i32, count: i32) {
+        self.deleted_later.push((first, first + count - 1));
+    }
+
+    pub(crate) fn deletes_later(&self, column: i32) -> bool {
+        self.deleted_later
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&column))
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.references.is_empty()
+        self.references.is_empty() && self.deleted_later.is_empty()
     }
 
     /// The range the table `name` covers after the edit, if the edit carries it.

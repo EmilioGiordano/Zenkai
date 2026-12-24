@@ -378,8 +378,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `Sales[[Qty]:[Price]]`, writes `#REF!`, as in Excel, instead of the range that is left,
   while plain ranges and references that name no column still shrink
   (`CellMove::loses_named_column` in `src/expressions/parser/displace.rs`) (#763).
-  Needs `displace.rs` below. Test: `deleting_an_end_of_a_span_of_table_columns_gives_ref` in
-  `src/test/test_structured_references.rs`.
+  `TableMoves::delete_later` tells an edit which columns the same command deletes in later
+  ones, as the first may write the reference as a range. A formula that becomes `#REF!` is
+  always evaluated again (`src/line_plan.rs`). Needs `displace.rs` and `carry_tables` below.
+  Test: `deleting_an_end_of_a_span_of_table_columns_gives_ref` in
+  `src/test/test_structured_references.rs`, and Zenkai's
+  `crates/engine/src/deleted_table_columns_tests.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on

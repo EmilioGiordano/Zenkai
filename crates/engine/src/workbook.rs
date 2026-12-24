@@ -1927,12 +1927,26 @@ impl Workbook {
         op: LineOp,
         edit: impl FnOnce(&mut Self) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
-        let moves = self
+        self.edit_lines_before(sheet, op, &[], edit)
+    }
+
+    // As `edit_lines`, for a command that deletes the columns of `later` after this edit.
+    fn edit_lines_before(
+        &mut self,
+        sheet: SheetId,
+        op: LineOp,
+        later: &[(ColIdx, u16)],
+        edit: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let mut moves = self
             .sheet_key(sheet)
             .and_then(|id| self.carried.sheet_tables(id))
             .map(|tables| table_moves(tables, op))
-            .filter(|moves| !moves.is_empty());
-        if let Some(moves) = moves {
+            .unwrap_or_default();
+        for (first, count) in later {
+            moves.delete_later(col_i32(*first), i32::from(*count));
+        }
+        if !moves.is_empty() {
             self.model
                 .edit_keeping_cells(|model| model.carry_tables(moves));
         }
@@ -1947,6 +1961,51 @@ impl Workbook {
         self.shift_ignores(sheet, op);
         self.settle_step();
         Ok(())
+    }
+
+    // Deletes several runs of columns, given from left to right and apart from each other, as
+    // one command: a table reference that names a column of any run becomes #REF!.
+    pub fn delete_column_runs(
+        &mut self,
+        sheet: SheetId,
+        runs: &[(ColIdx, u16)],
+    ) -> Result<(), EngineError> {
+        self.as_one_undo_step(|book| {
+            for (index, (at, count)) in runs.iter().enumerate().rev() {
+                book.delete_columns_before(sheet, *at, *count, &runs[..index])?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_columns_before(
+        &mut self,
+        sheet: SheetId,
+        at: ColIdx,
+        count: u16,
+        later: &[(ColIdx, u16)],
+    ) -> Result<(), EngineError> {
+        let delete = |book: &mut Workbook| {
+            book.model
+                .delete_columns(sheet.0, col_i32(at), i32::from(count))
+                .map_err(rejected)
+        };
+        let op = LineOp {
+            axis: LineAxis::Column,
+            change: LineChange::Delete,
+            at: u32::from(at.get()),
+            count: u32::from(count),
+        };
+        if self.deletes_criteria(sheet, at, count)? {
+            // The filter is applied again only once the tables kept outside the model moved
+            // with the delete, so its failure cannot leave them apart from the parser's.
+            self.as_one_undo_step(|book| {
+                book.edit_lines_before(sheet, op, later, delete)?;
+                book.reapply_filter(sheet)
+            })
+        } else {
+            self.edit_lines_before(sheet, op, later, delete)
+        }
     }
 
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
@@ -3688,27 +3747,7 @@ impl Engine for Workbook {
         at: ColIdx,
         count: u16,
     ) -> Result<(), EngineError> {
-        let delete = |book: &mut Workbook| {
-            book.model
-                .delete_columns(sheet.0, col_i32(at), i32::from(count))
-                .map_err(rejected)
-        };
-        let op = LineOp {
-            axis: LineAxis::Column,
-            change: LineChange::Delete,
-            at: u32::from(at.get()),
-            count: u32::from(count),
-        };
-        if self.deletes_criteria(sheet, at, count)? {
-            // The filter is applied again only once the tables kept outside the model moved
-            // with the delete, so its failure cannot leave them apart from the parser's.
-            self.as_one_undo_step(|book| {
-                book.edit_lines(sheet, op, delete)?;
-                book.reapply_filter(sheet)
-            })
-        } else {
-            self.edit_lines(sheet, op, delete)
-        }
+        self.delete_columns_before(sheet, at, count, &[])
     }
 
     fn merged(&self, sheet: SheetId) -> Vec<Range> {

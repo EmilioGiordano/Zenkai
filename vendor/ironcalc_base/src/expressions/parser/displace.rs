@@ -161,9 +161,12 @@ impl CellMove<'_> {
             .as_ref()
             .is_some_and(|structured| structured.table_reference.is_some());
         names_columns
-            && [first, last]
-                .into_iter()
-                .any(|end| self.columns(true).one(end).is_none())
+            && [first, last].into_iter().any(|end| {
+                let deleted_later = self
+                    .tables
+                    .is_some_and(|tables| tables.deletes_later(end.target(self.from.1)));
+                deleted_later || self.columns(true).one(end).is_none()
+            })
     }
 
     // The reference that takes the place of `node`, and whether it lost something. `None`
