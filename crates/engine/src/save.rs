@@ -29,7 +29,7 @@ use crate::sheet_copy::copied_sheet;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
-use crate::string_marks::within_limit;
+use crate::string_marks::{MARKS_LEFT_OUT, within_limit};
 use crate::style_growth::StylesBase;
 use crate::table_references::forget_dropped_tables;
 
@@ -463,7 +463,11 @@ pub(crate) fn write_full<W: Write + Seek>(
     let mut parts = PartWriter::new(writer)?;
     for (name, mut content) in plan.parts {
         if name == SHARED_STRINGS_PART {
+            let marked = content.len();
             content = within_limit(content, 0, plan.strings_limit);
+            if content.len() < marked {
+                tracing::warn!("{MARKS_LEFT_OUT}");
+            }
         }
         let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
         parts.start_generated(&name)?;

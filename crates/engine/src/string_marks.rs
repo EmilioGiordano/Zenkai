@@ -3,6 +3,9 @@
 
 use zenkai_xlsx_reader::EndSpaces;
 
+pub(crate) const MARKS_LEFT_OUT: &str =
+    "white space marks are left out of the shared strings so that the file still opens";
+
 const ITEM: &str = "<si><t>";
 const MARKED_ITEM: &str = "<si><t xml:space=\"preserve\">";
 

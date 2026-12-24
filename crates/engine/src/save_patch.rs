@@ -31,7 +31,7 @@ use crate::sheet_elements::Relationships;
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
-use crate::string_marks::{repair_within_limit, within_limit};
+use crate::string_marks::{MARKS_LEFT_OUT, repair_within_limit, within_limit};
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
@@ -577,12 +577,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
     if end_spaces != EndSpaces::Marked || !strings_left.is_empty() {
         let size = base.part_size(&strings_part).map_err(read_failed)?;
         let appended = strings_left.len() as u64;
-        end_spaces = repair_within_limit(end_spaces, size, appended, plan.strings_limit);
+        let found = end_spaces;
+        end_spaces = repair_within_limit(found, size, appended, plan.strings_limit);
         strings_left = within_limit(
             strings_left,
             size + end_spaces.marking_bytes(),
             plan.strings_limit,
         );
+        if end_spaces != found || (strings_left.len() as u64) < appended {
+            tracing::warn!("{MARKS_LEFT_OUT}");
+        }
     }
     // Appending and repairing check the count as they copy.
     let mut repair = end_spaces != EndSpaces::Marked;
