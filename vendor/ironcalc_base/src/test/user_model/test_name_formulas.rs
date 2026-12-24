@@ -233,6 +233,69 @@ fn functions_that_take_a_reference_find_the_one_a_name_gives() {
     }
 }
 
+// A name of cells is read as they are, whether it holds their address or a formula that gives it.
+#[test]
+fn every_function_that_takes_a_reference_takes_a_name_for_it() {
+    let mut model = with_names();
+    model.new_sheet().unwrap();
+    for (name, formula) in [
+        ("cell", "=Sheet1!$A$2"),
+        ("picked", "=IF(Sheet1!$A$1>0,Sheet1!$A$2,0)"),
+        ("chosen", "=INDEX(Sheet1!$A$1:$B$2,2,1)"),
+        ("through", "=chosen"),
+        ("column", "=OFFSET(Sheet1!$A$1,0,0,2,1)"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    model.set_user_input(0, 3, 1, "=cell+1").unwrap();
+    model
+        .new_defined_name("computed", None, "=INDEX(Sheet1!$A:$A,3)")
+        .unwrap();
+    let mut row = 1;
+    let mut check = |formula: &str, value: &str| {
+        row += 1;
+        model.set_user_input(1, row, 5, formula).unwrap();
+        let shown = model.get_formatted_cell_value(1, row, 5).unwrap();
+        assert_eq!(shown, value, "{formula}");
+    };
+    for name in ["cell", "picked", "chosen", "through"] {
+        for (formula, value) in [
+            ("=ROW({})", "2"),
+            ("=COLUMN({})", "1"),
+            ("=ROWS({})&COLUMNS({})", "11"),
+            ("=OFFSET({},-1,0)", "10"),
+            ("=CELL(\"row\",{})", "2"),
+            ("=ISREF({})", "TRUE"),
+            ("=AREAS({})", "1"),
+            ("=ISFORMULA({})", "FALSE"),
+            ("=SUBTOTAL(9,{})", "20"),
+            ("=SUBTOTAL(2,{})+SUBTOTAL(3,{})", "2"),
+            ("=SUMIF({},\">10\")", "20"),
+            ("=SUMIF(Sheet1!A2,\">10\",{})", "20"),
+            ("=SUM(SUMIF({},{10,20}))", "20"),
+            ("=SUM(Sheet1!A1:{})", "30"),
+        ] {
+            check(&formula.replace("{}", name), value);
+        }
+    }
+    for (formula, value) in [
+        ("=SUM(ROW(column))", "3"),
+        ("=ROWS(column)&COLUMNS(column)", "21"),
+        ("=SUBTOTAL(9,column)", "30"),
+        ("=SUMIF(column,\">10\")", "20"),
+        ("=SUMIF(Sheet1!A1:A2,\">10\",column)", "20"),
+        ("=ISREF(column)", "TRUE"),
+        ("=ISREF(rate)", "FALSE"),
+        ("=ROW(rate)", "#VALUE!"),
+        ("=ISFORMULA(computed)", "TRUE"),
+        ("=FORMULATEXT(computed)", "=cell+1"),
+        ("=ROW(INDEX(Sheet1!A1:A5,3))", "3"),
+        ("=LET(x,Sheet1!A4,ROW(x))", "4"),
+    ] {
+        check(formula, value);
+    }
+}
+
 // Excel saves `=total` as a dynamic array too, as a name may give several cells.
 #[test]
 fn a_typed_formula_over_a_name_that_gives_one_value_is_recalculated_alone() {
