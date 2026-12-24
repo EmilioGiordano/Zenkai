@@ -89,6 +89,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
 - Rejecting a change of an agent gives a cell back its exact value, type and number format, and a formula that fills several cells fills them again. A format you gave the cell after the change stays. Before, a time came back as text, and a date could come back with its day and month swapped.
   ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
+- Changes an agent wrote and you have not decided on follow their cells when rows, columns or sheets are inserted, deleted, moved, copied, renamed or undone, so Reject puts the old contents back in the right cells. Before, it could write them in other cells. A deleted cell leaves the review.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- Reject keeps the pending agent changes when it cannot run, such as during a Goal Seek preview or while a command is running, and says why. Before, they left the review without being put back.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- A notice tells how many agent changes can no longer be rejected one by one, because a sort, a cut or an edit made it unsafe or because the review is full. They stay as the agent left them.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 
 ### Formulas and functions
 
