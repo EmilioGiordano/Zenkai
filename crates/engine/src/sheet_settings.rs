@@ -22,7 +22,7 @@ use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place};
+use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML};
 use crate::sheet_zoom::zoom_of;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
 
@@ -1378,7 +1378,7 @@ fn print(sheet: Node) -> String {
 fn header_footer_element(node: Node) -> String {
     let mut out = format!("<headerFooter{}>", attributes(node, HEADER_FOOTER));
     for name in HEADER_FOOTER_TEXTS {
-        let Some(text) = child(node, name).and_then(|n| n.text()) else {
+        let Some((section, text)) = child(node, name).and_then(|n| Some((n, n.text()?))) else {
             continue;
         };
         if text.chars().count() > MAX_HEADER_CHARS {
@@ -1388,7 +1388,12 @@ fn header_footer_element(node: Node) -> String {
             );
             continue;
         }
-        out.push_str(&format!("<{name}>{}</{name}>", escape_text(text)));
+        // Without the attribute the file had, Excel trims the white space at the ends.
+        let space = match section.attribute((XML, "space")) {
+            Some("preserve") => " xml:space=\"preserve\"",
+            _ => "",
+        };
+        out.push_str(&format!("<{name}{space}>{}</{name}>", escape_text(text)));
     }
     out.push_str("</headerFooter>");
     out
