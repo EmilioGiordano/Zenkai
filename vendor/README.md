@@ -2022,6 +2022,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the two patches above. Tests: those about a rename and
   `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
   `src/test/user_model/test_name_formulas.rs`.
+- A cell that keeps the value of the file because a name led it to an unknown function is evaluated
+  once an edit of the names leads it to none, directly or through another name, instead of keeping
+  that value for ever and saving it. Undo gives the value back, with every cell of an array
+  (`src/unknown_functions.rs`, `src/types.rs`, `src/user_model/common.rs`,
+  `src/user_model/undo_redo.rs`). Needs the names with a formula patch. Tests:
+  `src/test/user_model/test_released_values.rs`.
 - A defined name that reads a table follows it as the formulas of the cells do: it keeps its text,
   and is written as the cells it reads, with their sheet, when the parser drops the table, a row or
   column edit does not carry it, or the sheet is copied, and undo gives the text back

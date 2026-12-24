@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
-    expressions::parser::{NamedVariable, Node},
+    expressions::parser::{static_analysis::StaticResult, NamedVariable, Node},
     functions::Function,
     language::get_default_language,
     model::{Model, ParsedDefinedName},
@@ -288,7 +288,65 @@ impl NameReach {
     }
 }
 
+// What each formula of a sheet calls, and what those calls reach.
+fn calls_of_sheet(
+    parsed: &[(Node, StaticResult)],
+    sheet: u32,
+    names: &ParsedNames,
+) -> (Vec<Calls>, NameReach) {
+    let per_formula: Vec<Calls> = parsed
+        .iter()
+        .map(|(node, _)| calls_in(node, &[], sheet, names))
+        .collect();
+    let reach = NameReach::of(per_formula.iter().flat_map(|c| &c.names), sheet, names);
+    (per_formula, reach)
+}
+
 impl Model<'_> {
+    // The cells that keep a value of the file which their formula now gives by itself, as a name
+    // no longer leads it to a function that is not known. With each array come the cells it fills.
+    pub(crate) fn cells_with_outdated_values(&self) -> Vec<(u32, i32, i32)> {
+        let mut outdated = Vec::new();
+        for ((sheet, worksheet), parsed) in (0u32..)
+            .zip(&self.workbook.worksheets)
+            .zip(&self.parsed_formulas)
+        {
+            let kept: Vec<(i32, i32, i32)> = worksheet
+                .sheet_data
+                .iter()
+                .filter(|(_, _, cell)| cell.is_cached_value())
+                .filter_map(|(row, column, cell)| Some((row, column, cell.get_formula()?)))
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, &self.parsed_defined_names);
+            let released: HashSet<(i32, i32)> = kept
+                .into_iter()
+                .filter(|(_, _, formula)| {
+                    usize::try_from(*formula)
+                        .ok()
+                        .and_then(|formula| per_formula.get(formula))
+                        .is_some_and(|calls| !reach.keeps_value_of(calls))
+                })
+                .map(|(row, column, _)| (row, column))
+                .collect();
+            if released.is_empty() {
+                continue;
+            }
+            outdated.extend(
+                worksheet
+                    .sheet_data
+                    .iter()
+                    .filter(|(row, column, cell)| {
+                        released.contains(&cell.spill_anchor().unwrap_or((*row, *column)))
+                    })
+                    .map(|(row, column, _)| (sheet, row, column)),
+            );
+        }
+        outdated
+    }
+
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
         let names = &self.parsed_defined_names;
@@ -303,11 +361,7 @@ impl Model<'_> {
                 continue;
             }
             let sheet = sheet_index as u32;
-            let per_formula: Vec<Calls> = parsed
-                .iter()
-                .map(|(node, _)| calls_in(node, &[], sheet, names))
-                .collect();
-            let reach = NameReach::of(per_formula.iter().flat_map(|c| &c.names), sheet, names);
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, names);
             if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
                 continue;
             }

@@ -172,6 +172,18 @@ impl<'a> UserModel<'a> {
                         self.spill_cells_put_back.push((*sheet, *row, *column));
                     }
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    // What the formula there spills now may reach past what the old one filled.
+                    if let Some((width, height)) = worksheet
+                        .cell(*row, *column)
+                        .filter(|cell| !cell.is_cached_value())
+                        .and_then(Cell::dynamic_range)
+                        .filter(|size| *size != (1, 1))
+                    {
+                        self.spill_cells_put_back
+                            .extend((*row..*row + height).flat_map(|row| {
+                                (*column..*column + width).map(move |column| (*sheet, row, column))
+                            }));
+                    }
                     match old_value.as_ref() {
                         Some(cell) => worksheet.update_cell(*row, *column, cell.clone())?,
                         None => worksheet.remove_cell(*row, *column)?,
