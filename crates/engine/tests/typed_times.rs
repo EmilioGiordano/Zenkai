@@ -221,6 +221,16 @@ fn what_is_no_certain_time_stays_text() {
 }
 
 #[test]
+fn a_formula_over_rows_that_look_like_a_time_is_still_a_formula() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, at("B10"), "5").unwrap();
+    let cell = at("A1");
+    book.enter_typed(SHEET, cell, "-SUM(10:30)", dates(Language::English))
+        .unwrap();
+    assert_eq!(book.cell(SHEET, cell).number, Some(-5.0));
+}
+
+#[test]
 fn a_cell_with_a_format_keeps_it() {
     for code in ["h:mm:ss", "[h]:mm", "dd/mm/yyyy", "0.00", "0%", "# ?/?"] {
         let mut book = formatted(code);
@@ -303,7 +313,14 @@ fn ctrl_enter_reads_a_time_as_enter_does_in_every_cell() {
         }
         book
     };
-    for text in ["10:30", "10 PM", "25:30", "6/18/2022 10:30", "10:75"] {
+    for text in [
+        "10:30",
+        "10 PM",
+        "25:30",
+        "6/18/2022 10:30",
+        "10:75",
+        "-10:30",
+    ] {
         let mut filled = prepared();
         let range = Range::parse_a1("A1:A4").unwrap();
         filled

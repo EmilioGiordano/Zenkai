@@ -14,7 +14,7 @@ use crate::error::EngineError;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
-use crate::typed_time::read_time;
+use crate::typed_time::{is_negative_time, read_time};
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
@@ -56,6 +56,9 @@ pub(crate) fn typed_write(
             input: exact_input(time.value),
             format: time.format.filter(|_| target == TargetFormat::General),
         });
+    }
+    if is_negative_time(text, dates.language) {
+        return Some(CellWrite::keeping_format(format!("'{text}")));
     }
     // Excel reads a day and month as a date only in a General or date cell.
     if let Some(date) = read_yearless_date(text, dates).filter(|date| date.fits(days)) {

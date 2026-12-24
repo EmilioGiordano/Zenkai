@@ -202,8 +202,8 @@ fn classify(
             ..
         } = cell;
         let text = match number {
-            Some(number) => Some(number)
-                .filter(|_| !formula && (time || date.is_some()))
+            Some(number) => (!formula && (time || date.is_some()))
+                .then_some(number)
                 .and_then(|number| time_text(&text, number, date, options))
                 .unwrap_or_else(|| edited_number_text(&text, number, formula, date, options)),
             // The result of a formula is not what the user typed, so a text one is made safe
@@ -852,7 +852,7 @@ pub(crate) mod tests {
         let text = |shown, stored, order| time_text(shown, stored, Some(stored), &options(order));
         let day_first = zenkai_formats::DateOrder::DayFirst;
         let month_first = zenkai_formats::DateOrder::MonthFirst;
-        let value = 46_303.4375;
+        let value = 46_303.437_5;
         for (shown, order, expected) in [
             ("8/10/2026 10:30", day_first, "8/10/2026 10:30"),
             ("8/10/2026 10:30", month_first, "2026-10-08 10:30"),
