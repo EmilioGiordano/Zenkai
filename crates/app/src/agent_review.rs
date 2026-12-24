@@ -571,6 +571,97 @@ mod tests {
         }
     }
 
+    fn write_over(workbook: &mut Workbook, start: &str, rows: &[&[&str]]) -> Vec<CellChange> {
+        let rows: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| row.iter().map(|text| (*text).to_string()).collect())
+            .collect();
+        let request = WriteRequest::WriteCells(WriteCells {
+            workbook: WorkbookId(0),
+            sheet: workbook.sheets()[0].name.clone(),
+            start: start.into(),
+            rows,
+        });
+        let plan = plan_write(&request, &workbook.sheets()).unwrap();
+        let kept = cells_in(workbook, SHEET, plan.input_block().unwrap());
+        plan.apply(workbook).unwrap();
+        changes_since(workbook, SHEET, kept)
+    }
+
+    fn shown(workbook: &Workbook, cells: [&str; 3]) -> [String; 3] {
+        cells.map(|a1| workbook.cell(SHEET, cell(a1).pos).text)
+    }
+
+    #[test]
+    fn rejecting_a_write_over_a_spill_leaves_the_formula_spilling() {
+        let writes: [(&str, &[&[&str]]); 3] = [
+            ("A2", &[&["x"]]),
+            ("A1", &[&["x"], &["y"], &["z"]]),
+            ("A1", &[&["x"], &["2"], &["3"]]),
+        ];
+        for (start, rows) in writes {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let spill = cell("A1").pos;
+            workbook.set_input(SHEET, spill, "=SEQUENCE(3)").unwrap();
+            let changes = write_over(&mut workbook, start, rows);
+            assert_eq!(changes.len(), rows.len());
+            reject_unchanged(&mut workbook, &changes).unwrap();
+            assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+            workbook
+                .set_input(SHEET, spill, "=SEQUENCE(3,1,5)")
+                .unwrap();
+            assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["5", "6", "7"]);
+        }
+    }
+
+    // The agent's own formula spilled over the cells: rejecting it first must not forget them.
+    #[test]
+    fn a_cell_under_a_spill_the_agent_wrote_comes_back_after_its_formula() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows = ["7", "8", "9"].map(|text| vec![text.to_string()]);
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3)"], &[""], &[""]]);
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+        for change in changes {
+            reject_unchanged(&mut workbook, &[change]).unwrap();
+        }
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["7", "8", "9"]);
+    }
+
+    #[test]
+    fn rejecting_a_write_keeps_the_format_the_user_gave_after_it() {
+        for (held, over) in [("3", "5"), ("10:30", "11:30"), ("5/3/2026", "x")] {
+            for (code, kept) in [("$#,##0.00", true), ("0%", true), ("", false)] {
+                let mut workbook = Workbook::new_empty().unwrap();
+                let pos = cell("A1").pos;
+                let dates = YearlessDates {
+                    language: Language::Spanish,
+                    this_year: 2026,
+                };
+                workbook.enter_typed(SHEET, pos, held, dates).unwrap();
+                let before = workbook.cell(SHEET, pos);
+                let mut review = review_of(write_over(&mut workbook, "A1", &[&[over]]));
+                if kept {
+                    workbook
+                        .set_number_format(SHEET, Range::single(pos), code)
+                        .unwrap();
+                }
+                review.retain_unchanged(&workbook);
+                let changes = review.take_all();
+                assert_eq!(changes.len(), 1, "{held} {code}");
+                reject_unchanged(&mut workbook, &changes).unwrap();
+                let restored = workbook.cell(SHEET, pos);
+                assert_eq!(restored.number, before.number, "{held} {code}");
+                let expected = if kept {
+                    code
+                } else {
+                    before.style.num_fmt.as_str()
+                };
+                assert_eq!(restored.style.num_fmt, expected, "{held}");
+            }
+        }
+    }
+
     #[test]
     fn a_cell_written_with_what_it_held_is_no_change() {
         let mut workbook = Workbook::new_empty().unwrap();
