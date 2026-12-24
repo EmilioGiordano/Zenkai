@@ -168,6 +168,9 @@ impl Workbook {
         text: &str,
         dates: YearlessDates,
     ) -> Result<(), EngineError> {
+        if let Some(input) = self.typed_back(sheet, pos, text, dates.language) {
+            return self.set_input(sheet, pos, &input);
+        }
         let target = TargetFormat::of_code(&self.cell(sheet, pos).style.num_fmt);
         if let Some(cut) = self.cut_typed_digits(text, target) {
             return self.set_input(sheet, pos, &cut);
@@ -214,7 +217,11 @@ impl Workbook {
         let date = write_in(TargetFormat::Date);
         let fraction = write_in(TargetFormat::Fraction);
         let other = write_in(TargetFormat::Other);
-        if general.is_none() && date.is_none() && fraction.is_none() && other.is_none() {
+        let back = self.typed_back(sheet, from, text, dates.language);
+        let as_typed = [&general, &date, &fraction, &other]
+            .iter()
+            .all(|write| write.is_none());
+        if as_typed && back.is_none() {
             return self.fill_with(sheet, from, text, range);
         }
         if range.cell_count() > MAX_FILL_CELLS {
@@ -231,6 +238,9 @@ impl Workbook {
                     (0..i64::from(range.cols()))
                         .map(|across| {
                             let pos = CellPos::new(row, range.start.col.offset(across));
+                            if let Some(input) = back.as_ref().filter(|_| pos == from) {
+                                return input.clone();
+                            }
                             let write = match targets.at(ws, pos) {
                                 TargetFormat::General => general.as_ref(),
                                 TargetFormat::Date => date.as_ref(),
@@ -297,7 +307,32 @@ impl Workbook {
             .unwrap_or_else(|| self.input(sheet, pos))
     }
 
+    // The input that leaves a date or a time as it is when `text` is the one editing it starts
+    // from, which can leave out its day or its seconds, or name the day before the month.
+    fn typed_back(
+        &self,
+        sheet: SheetId,
+        pos: CellPos,
+        text: &str,
+        language: Language,
+    ) -> Option<String> {
+        let (value, code) = self.number_and_format(sheet, pos)?;
+        let same = TargetFormat::of_code(&code) == TargetFormat::Date
+            && self.edit_text(sheet, pos, language) == text;
+        same.then(|| exact_input(value))
+    }
+
     fn short_date(&self, sheet: SheetId, pos: CellPos, language: Language) -> Option<String> {
+        let (value, code) = self.number_and_format(sheet, pos)?;
+        // Serial 0 shows as Excel's 1/0/1900, which reads back as text.
+        if value < 1.0 || !is_date_only(&code) {
+            return None;
+        }
+        shown_as(value, short_date_code(language), self.date_system())
+    }
+
+    // `None` for anything but a number, and for one in a cell with an apostrophe.
+    fn number_and_format(&self, sheet: SheetId, pos: CellPos) -> Option<(f64, String)> {
         let model = self.model.get_model();
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
         let ws = model.workbook.worksheet(sheet.0).ok()?;
@@ -305,11 +340,7 @@ impl Workbook {
             return None;
         };
         let style = model.get_style_for_cell(sheet.0, row, col).ok()?;
-        // Serial 0 shows as Excel's 1/0/1900, which reads back as text.
-        if style.quote_prefix || *v < 1.0 || !is_date_only(&style.num_fmt) {
-            return None;
-        }
-        shown_as(*v, short_date_code(language), self.date_system())
+        (!style.quote_prefix).then_some((*v, style.num_fmt))
     }
 }
 
