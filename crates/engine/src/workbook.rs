@@ -47,7 +47,7 @@ use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
-use crate::table_xml::format_table_range;
+use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
@@ -2056,6 +2056,8 @@ impl Workbook {
                 let mut updated = orig.clone();
                 updated.reference = format_table_range(tracked.range);
                 updated.columns = columns_named(&orig.columns, &tracked.columns);
+                // A deleted column takes its criteria with it.
+                updated.has_filters = orig.has_filters && has_filters(&tracked.xml);
                 if let Some(current_name) = name_by_id.get(sheet_id) {
                     updated.sheet_name = current_name.clone();
                 }
