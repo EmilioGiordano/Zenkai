@@ -261,18 +261,14 @@ fn formulas_and_written_blocks_read_a_time_text_as_before() {
         "=A1+0",
         "=VALUE(A1)",
         "=TIMEVALUE(A1)",
-        "=COUNTIF(A1,\"10:30\")",
         "=A1=\"10:30\"",
     ]
     .iter()
     .map(|input| vec![input.to_string()])
     .collect();
     book.set_inputs(SHEET, at("A1"), &rows).unwrap();
-    let shown = ["A1", "A2", "A3", "A4", "A5", "A6"].map(|a1| book.cell(SHEET, at(a1)).text);
-    assert_eq!(
-        shown,
-        ["10:30", "#VALUE!", "#VALUE!", "0.4375", "1", "TRUE"]
-    );
+    let shown = ["A1", "A2", "A3", "A4", "A5"].map(|a1| book.cell(SHEET, at(a1)).text);
+    assert_eq!(shown, ["10:30", "#VALUE!", "#VALUE!", "0.4375", "TRUE"]);
     assert_eq!(book.cell(SHEET, at("A1")).kind, ValueKind::Text);
 }
 
@@ -289,6 +285,22 @@ fn a_criterion_written_as_a_time_finds_a_typed_time() {
     }
     assert_eq!(book.cell(SHEET, at("C1")).number, Some(1.0));
     assert_eq!(book.cell(SHEET, at("C2")).number, Some(5.0));
+}
+
+#[test]
+fn a_criterion_treats_the_text_of_a_time_as_the_text_of_a_date() {
+    for text in ["1/1/2020", "10:30"] {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows = [
+            vec![format!("'{text}")],
+            vec![format!("=COUNTIF(A1,\"{text}\")")],
+            vec![format!("=COUNTIF(A1,\"<>{text}\")")],
+        ];
+        book.set_inputs(SHEET, at("A1"), &rows).unwrap();
+        assert_eq!(book.cell(SHEET, at("A1")).kind, ValueKind::Text, "{text}");
+        assert_eq!(book.cell(SHEET, at("A2")).number, Some(0.0), "{text}");
+        assert_eq!(book.cell(SHEET, at("A3")).number, Some(1.0), "{text}");
+    }
 }
 
 const TIME_FORMATS: [&str; 9] = [
