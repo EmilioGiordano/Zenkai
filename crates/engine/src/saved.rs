@@ -5,17 +5,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
-use ironcalc::export::ValueMetadata;
+use ironcalc::export::{ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
-use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
+use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
+use crate::external_links::names_unlisted;
 use crate::file::Unsupported;
 use crate::fingerprint::{
     FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, name_formulas,
     sheet_print,
 };
 use crate::held::Held;
+use crate::replaced_errors::StoredErrors;
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
@@ -56,7 +58,7 @@ impl Stamp {
 pub(crate) enum Strings {
     Absent,
     // The file's shared strings part holds the model's first `n` strings in order.
-    Aligned(usize),
+    Aligned(usize, EndSpaces),
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.
@@ -148,9 +150,22 @@ pub(crate) struct Contents {
     // `Carried::deletion` when the file was written. A deleted sheet changes what the others
     // read, also in what a save copies without reading.
     pub(crate) deletion: u64,
+    // By position, as `worksheets`: whether the part holds something Excel refuses, which an
+    // earlier Zenkai wrote. The next save writes the sheet whole, edited or not.
+    pub(crate) refused_by_excel: Vec<bool>,
+    // By position, as `worksheets`.
+    pub(crate) stored_errors: Vec<StoredErrors>,
+    // How many links to other workbooks its workbook part lists.
+    pub(crate) links: usize,
 }
 
 impl Contents {
+    // By the sheet's own id, as the sheets may have moved. A sheet the file lacks has none.
+    pub(crate) fn stored_errors_of(&self, sheet_id: u32) -> Option<StoredErrors> {
+        let index = self.sheet_ids.iter().position(|id| *id == sheet_id)?;
+        self.stored_errors.get(index).copied()
+    }
+
     // For the sheets in `parts`, whose zoom could not be written over that of `file`.
     pub(crate) fn keep_zooms_of(&mut self, file: &Contents, parts: &[String]) {
         for (index, part) in self.worksheets.iter().enumerate() {
@@ -359,6 +374,28 @@ pub(crate) struct FileOnDisk<'a> {
     pub(crate) parts: OpenedParts,
 }
 
+// Judged on the formulas the model read, before anything edits them. Only what Excel is known
+// to refuse counts: a sheet it may have written itself stays as it is, though a save never
+// shares all it finds shared.
+fn refused_by_excel(layout: &PackageLayout, data: ModelData<'_>, links: usize) -> Vec<bool> {
+    (0..layout.worksheets.len())
+        .map(|index| {
+            let formulas = data.formulas.get(index);
+            let refused_value = layout.refused_values.get(index) == Some(&true);
+            refused_value
+                || formulas.is_some_and(|formulas| names_unlisted(data.book, formulas, links))
+                || layout.shared_formulas.get(index).is_some_and(|shared| {
+                    shared.iter().any(|&number| {
+                        usize::try_from(number)
+                            .ok()
+                            .and_then(|number| formulas?.get(number))
+                            .is_some_and(|(formula, _)| names_a_sheet(formula))
+                    })
+                })
+        })
+        .collect()
+}
+
 // When a save could copy from the file: its strings and cell formats line up with the
 // model's, so a rewritten sheet's indexes mean the same there, and each part name is there once, so
 // the part a save rewrites is the one a reader reads. `data` must still hold the values
@@ -374,7 +411,7 @@ pub(crate) fn opened(
 ) -> Option<SavedFile> {
     let strings = match layout.shared_strings {
         SharedStrings::Absent => Strings::Absent,
-        SharedStrings::Aligned(count) => Strings::Aligned(count),
+        SharedStrings::Aligned(count, spaces) => Strings::Aligned(count, spaces),
         SharedStrings::Unaligned => {
             tracing::info!("the shared strings do not line up; the first save writes everything");
             return None;
@@ -386,6 +423,7 @@ pub(crate) fn opened(
         tracing::info!("the sheet parts do not line up; the first save writes everything");
         return None;
     }
+    let refused_by_excel = refused_by_excel(&layout, data, carried.links().listed());
     let prints = StylesBase::opened(layout.styles, &data.book.styles).and_then(|styles| {
         let book = book_print(data.book)?;
         Ok((styles, book, sheet_prints(data, carried)?))
@@ -410,6 +448,10 @@ pub(crate) fn opened(
                 filters: filter_areas(data.book),
                 names: name_formulas(data.book),
                 names_place: layout.names_place,
+                stored_errors: sheets
+                    .iter()
+                    .map(|print| StoredErrors::read(print.replaced_errors()))
+                    .collect(),
                 sheets,
                 zooms: sheet_zooms(data.book, carried),
                 selected: selected_sheet(data.book),
@@ -417,6 +459,8 @@ pub(crate) fn opened(
                 held,
                 losses_through: carried.losses(),
                 deletion: carried.deletion(),
+                refused_by_excel,
+                links: carried.links().listed(),
             },
             unspliceable: Vec::new(),
         }),

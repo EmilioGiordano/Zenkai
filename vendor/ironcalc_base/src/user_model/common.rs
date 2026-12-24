@@ -870,14 +870,9 @@ impl<'a> UserModel<'a> {
         );
         self.model.with_room_for_lambdas(|model| match &pending {
             PendingRecalculation::Workbook => model.evaluate_indexed(),
-            PendingRecalculation::Cells(edits) => {
-                model.evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden);
-            }
+            PendingRecalculation::Cells(edits) => model.evaluate_incremental(edits),
             PendingRecalculation::CellsAndRules(edits) => {
-                model.evaluate_incremental_with_every_rule(
-                    &edits.cells,
-                    &edits.sheets_with_rows_shown_or_hidden,
-                );
+                model.evaluate_incremental_with_every_rule(edits);
             }
         });
     }

@@ -251,9 +251,9 @@ pub fn may_read_tables(node: &Node, changed: &dyn Fn(&str) -> bool, sheets_gone:
     })
 }
 
-// Whether `found` holds for the node or any node inside it. The walk keeps its own stack,
-// as formulas can nest deeply.
-pub(crate) fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
+/// Whether `found` holds for the node or any node inside it. The walk keeps its own stack,
+/// as formulas can nest deeply.
+pub fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         if found(node) {
