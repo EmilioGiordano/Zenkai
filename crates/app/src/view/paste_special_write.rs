@@ -100,6 +100,9 @@ impl Workspace {
                 Ok(finished) => (finished, Ok(())),
                 Err(error) => (Finished::Failed, Err(error)),
             };
+            if matches!(settled, Finished::Written { .. }) {
+                workbook.log_overwritten(job.sheet, job.runs);
+            }
             *job_outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(settled);
             result
         });
@@ -107,7 +110,6 @@ impl Workspace {
         if !queued {
             return;
         }
-        self.forget_review_range(sheet, target, cx);
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(&[], cx);
             grid.select(target.start, target.end, cx);

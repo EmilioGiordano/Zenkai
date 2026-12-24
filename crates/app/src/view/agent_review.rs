@@ -2,6 +2,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_agent::tools::{shown_entry, shown_text};
+use zenkai_engine::{EngineError, Workbook};
 use zenkai_grid::PENDING_COLOR;
 use zenkai_i18n::t;
 use zenkai_types::{CellRef, Range, SheetId, WorkbookId};
@@ -110,20 +111,21 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn forget_review_range(
+    // An edit of what the user enters or pastes, which settles the changes of agents in `areas`:
+    // those of the cells that are there when it runs, which edits before it may have moved.
+    pub(super) fn edit_over(
         &mut self,
         sheet: SheetId,
-        range: Range,
+        areas: Vec<Range>,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.documents.active_mut() else {
-            return;
-        };
-        if document.review.is_empty() {
-            return;
-        }
-        document.review.forget_in(sheet, range);
-        self.sync_review_marks(cx);
+        edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
+    ) -> bool {
+        self.edit(window, cx, move |workbook| {
+            edit(workbook)?;
+            workbook.log_overwritten(sheet, areas);
+            Ok(())
+        })
     }
 
     // Find stays open beside the grid while the user works, as in Excel, so it refuses nothing.

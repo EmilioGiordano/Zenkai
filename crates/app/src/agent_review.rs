@@ -46,6 +46,8 @@ impl Written {
             Ok((key, sheet, follower)) => {
                 let same_index = self.cells.first().is_none_or(|c| c.cell.sheet == sheet);
                 if follower.is_still() && same_index {
+                    self.retain(|change| follower.place(key, change.cell.pos).is_ok());
+                    self.moves_seen = workbook.moves_seen();
                     return 0;
                 }
                 for change in self.cells.iter() {
@@ -62,6 +64,18 @@ impl Written {
         self.cells = Arc::new(kept);
         self.moves_seen = workbook.moves_seen();
         lost
+    }
+
+    // The cells are shared with the review on screen, so the list is copied only to drop some.
+    fn retain(&mut self, stays: impl Fn(&CellChange) -> bool) {
+        if !self.cells.iter().all(|change| stays(change)) {
+            Arc::make_mut(&mut self.cells).retain(|change| stays(change));
+        }
+    }
+
+    // Whether the places of both are those of one moment, so they can be compared.
+    fn is_placed_as(&self, other: &Written) -> bool {
+        self.sheet == other.sheet && self.moves_seen == other.moves_seen
     }
 
     fn follower(&self, workbook: &Workbook) -> Result<(u32, SheetId, Follower), Unfollowed> {
@@ -110,7 +124,8 @@ impl Batch {
     // out, wherever its cell is now. The number of changes that could not be followed.
     fn catch_up(&mut self, workbook: &Workbook) -> usize {
         let lost = self.written.follow_cells(workbook);
-        Arc::make_mut(&mut self.written.cells).retain(|change| still_written(workbook, change));
+        self.written
+            .retain(|change| still_written(workbook, change));
         let sheet = self
             .written
             .sheet
@@ -181,7 +196,22 @@ impl FollowUp {
             .iter_mut()
             .map(|batch| batch.catch_up(workbook))
             .sum();
+        keep_newest(&mut self.batches);
         self
+    }
+}
+
+// Two writes recorded with their places at different moments may be over the same cell.
+fn keep_newest(batches: &mut [Batch]) {
+    let Some((newest, older)) = batches.split_last_mut() else {
+        return;
+    };
+    let mut taken: HashSet<CellRef> = HashSet::new();
+    let mut newer: &Batch = newest;
+    for batch in older.iter_mut().rev() {
+        taken.extend(newer.cells().iter().map(|change| change.cell));
+        batch.written.retain(|change| !taken.contains(&change.cell));
+        newer = batch;
     }
 }
 
@@ -226,7 +256,8 @@ impl Review {
         Some(self.cursor.min(batch.cells().len().saturating_sub(1)) + 1)
     }
 
-    // The number of the oldest changes that left to make room for these.
+    // The number of the oldest changes that left to make room for these. An older change whose
+    // place may be from before a move is left for the follow-up, which knows where its cell is.
     pub fn record(
         &mut self,
         agent: String,
@@ -239,7 +270,7 @@ impl Review {
         }
         Arc::make_mut(&mut written.cells).sort_by_key(|change| row_major(change));
         let again: HashSet<CellRef> = written.cells.iter().map(|change| change.cell).collect();
-        self.take_out(|change| again.contains(&change.cell));
+        self.take_out(|older, change| older.is_placed_as(&written) && again.contains(&change.cell));
         self.batches.push(Batch {
             agent,
             sheet_name,
@@ -300,7 +331,7 @@ impl Review {
             return;
         };
         let kept: HashSet<CellRef> = kept.cells().iter().map(|change| change.cell).collect();
-        self.take_out(|change| kept.contains(&change.cell));
+        self.take_out(|_, change| kept.contains(&change.cell));
     }
 
     pub fn keep_all(&mut self) {
@@ -317,13 +348,13 @@ impl Review {
         Some(cells[self.cursor.min(cells.len() - 1)].cell)
     }
 
-    pub fn forget_in(&mut self, sheet: SheetId, range: Range) {
-        self.take_out(|change| change.cell.sheet == sheet && range.contains(change.cell.pos));
-    }
-
-    fn take_out(&mut self, leaves: impl Fn(&CellChange) -> bool) {
+    fn take_out(&mut self, leaves: impl Fn(&Written, &CellChange) -> bool) {
         for batch in &mut self.batches {
-            Arc::make_mut(&mut batch.written.cells).retain(|change| !leaves(change));
+            let written = &batch.written;
+            if written.cells.iter().any(|change| leaves(written, change)) {
+                let stays = written.cells.iter().filter(|c| !leaves(written, c));
+                batch.written.cells = Arc::new(stays.cloned().collect());
+            }
         }
         self.version += 1;
         self.tidy();
