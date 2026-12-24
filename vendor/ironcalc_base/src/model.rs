@@ -25,7 +25,7 @@ use crate::{
             structured_reference::{
                 forget_structured_references, has_structured_reference, may_read_tables, TableMoves,
             },
-            ArrayNode, CompletionContext, NamedVariable, Node, Parser,
+            ArrayNode, CompletionContext, Node, Parser,
         },
         token::{get_error_by_name, Error, OpProduct, OpSum, OpUnary},
         types::*,
@@ -46,7 +46,7 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
-use crate::lambda_use::LambdaUse;
+use crate::lambda_use::{Lambda, LambdaUse};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::open_budget::{OpenAllowance, ResultText};
@@ -129,7 +129,7 @@ pub(crate) enum ParsedDefinedName {
     /// A Range (`=C4:D6`)
     RangeReference(Range),
     /// `=LAMBDA(params..., body)`
-    LambdaDefinition(Vec<NamedVariable>, Node),
+    LambdaDefinition(Arc<Lambda>),
     /// A reference to a sheet the workbook lacks, or `=#REF!`
     MissingReference,
     /// `=SomethingElse`
@@ -237,7 +237,7 @@ pub struct Model<'a> {
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
-    pub(crate) lambdas: HashMap<usize, (Vec<NamedVariable>, Node)>,
+    pub(crate) lambdas: HashMap<usize, Arc<Lambda>>,
     /// Last lambda id used. It is incremented every time a new lambda is created.
     pub(crate) last_lambda_id: usize,
     pub(crate) lambda_use: LambdaUse,
@@ -756,10 +756,8 @@ impl<'a> Model<'a> {
                         .or_else(|| self.parsed_defined_names.get(&(None, name_lower)))
                         .cloned();
                     match found {
-                        Some(ParsedDefinedName::LambdaDefinition(param_names, body)) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
+                        Some(ParsedDefinedName::LambdaDefinition(lambda)) => {
+                            self.add_lambda(lambda)
                         }
                         _ => {
                             return CalcResult::new_error(
@@ -783,11 +781,7 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::RangeReference(range) => {
                             self.reference_range(range.left, range.right)
                         }
-                        ParsedDefinedName::LambdaDefinition(param_names, body) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
-                        }
+                        ParsedDefinedName::LambdaDefinition(lambda) => self.add_lambda(lambda),
                         ParsedDefinedName::MissingReference => CalcResult::new_error(
                             Error::REF,
                             cell,
@@ -940,9 +934,7 @@ impl<'a> Model<'a> {
                 }
             }
             LambdaDefKind { parameters, body } => {
-                let id = self.get_next_lambda_id();
-                self.lambdas.insert(id, (parameters.clone(), *body.clone()));
-                CalcResult::Lambda(id)
+                self.add_lambda(Arc::new(Lambda::new(parameters.clone(), *body.clone())))
             }
             LambdaCallKind { lambda, args } => {
                 let lambda_result = self.evaluate_node_in_context(lambda, cell);

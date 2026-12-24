@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::{
     calc_result::CalcResult,
     expressions::{
@@ -5,6 +7,7 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
+    lambda_use::Lambda,
     model::Model,
 };
 
@@ -22,9 +25,9 @@ impl<'a> Model<'a> {
         if let Some(error) = self.refused_lambda_call(cell) {
             return error;
         }
-        let (parameters, body) = match lambda_result {
+        let lambda = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
-                Some(l) => l.clone(),
+                Some(lambda) => Arc::clone(lambda),
                 None => {
                     return CalcResult::new_error(
                         Error::NAME,
@@ -37,14 +40,14 @@ impl<'a> Model<'a> {
             _ => return CalcResult::new_error(Error::VALUE, cell, "Expected a LAMBDA".to_string()),
         };
 
-        if let Err(e) = check_arg_count(&parameters, call_args.len(), cell) {
+        if let Err(e) = check_arg_count(&lambda.parameters, call_args.len(), cell) {
             return e;
         }
 
-        let mut patched_body = body;
-        let mut bound_ids: Vec<usize> = Vec::with_capacity(parameters.len());
+        let mut patched_body = lambda.body.clone();
+        let mut bound_ids: Vec<usize> = Vec::with_capacity(lambda.parameters.len());
 
-        for param in &parameters {
+        for param in &lambda.parameters {
             let raw_id = self.get_next_variable_id();
             assign_variable_ids(&mut patched_body, &param.name, raw_id as u32);
             bound_ids.push(raw_id);
@@ -59,7 +62,7 @@ impl<'a> Model<'a> {
             }
         }
 
-        let result = self.evaluate_lambda_body(&patched_body, parameters.len(), cell);
+        let result = self.evaluate_lambda_body(&patched_body, lambda.parameters.len(), cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);
@@ -79,9 +82,9 @@ impl<'a> Model<'a> {
         if let Some(error) = self.refused_lambda_call(cell) {
             return error;
         }
-        let (parameters, body) = match lambda_result {
+        let lambda = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
-                Some(l) => l.clone(),
+                Some(lambda) => Arc::clone(lambda),
                 None => {
                     return CalcResult::new_error(
                         Error::NAME,
@@ -94,14 +97,14 @@ impl<'a> Model<'a> {
             _ => return CalcResult::new_error(Error::VALUE, cell, "Expected a LAMBDA".to_string()),
         };
 
-        if let Err(e) = check_arg_count(&parameters, values.len(), cell) {
+        if let Err(e) = check_arg_count(&lambda.parameters, values.len(), cell) {
             return e;
         }
 
-        let mut patched_body = body;
-        let mut bound_ids: Vec<usize> = Vec::with_capacity(parameters.len());
+        let mut patched_body = lambda.body.clone();
+        let mut bound_ids: Vec<usize> = Vec::with_capacity(lambda.parameters.len());
 
-        for param in &parameters {
+        for param in &lambda.parameters {
             let raw_id = self.get_next_variable_id();
             assign_variable_ids(&mut patched_body, &param.name, raw_id as u32);
             bound_ids.push(raw_id);
@@ -116,7 +119,7 @@ impl<'a> Model<'a> {
             self.set_variable(*raw_id, val);
         }
 
-        let result = self.evaluate_lambda_body(&patched_body, parameters.len(), cell);
+        let result = self.evaluate_lambda_body(&patched_body, lambda.parameters.len(), cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);
@@ -154,9 +157,7 @@ impl<'a> Model<'a> {
             })
             .collect();
 
-        let id = self.get_next_lambda_id();
-        self.lambdas.insert(id, (parameters, body));
-        CalcResult::Lambda(id)
+        self.add_lambda(Arc::new(Lambda::new(parameters, body)))
     }
 }
 

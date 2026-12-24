@@ -33,7 +33,7 @@ use crate::{
 
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
-use crate::lambda_use::LambdaUse;
+use crate::lambda_use::{Lambda, LambdaUse};
 use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
@@ -237,7 +237,9 @@ impl<'a> Model<'a> {
                 // user's active language.
                 match self.parse_internal_formula(formula_body, &dummy_ref) {
                     Node::LambdaDefKind { parameters, body } => {
-                        ParsedDefinedName::LambdaDefinition(parameters, *body)
+                        ParsedDefinedName::LambdaDefinition(Arc::new(Lambda::new(
+                            parameters, *body,
+                        )))
                     }
                     Node::WrongReferenceKind { .. }
                     | Node::WrongRangeKind { .. }

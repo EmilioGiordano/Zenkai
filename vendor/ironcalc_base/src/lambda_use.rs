@@ -1,12 +1,12 @@
 //! What the LAMBDA calls of a formula may use. One that calls itself too many times gives `#NUM!`,
 //! as in Excel, instead of running out of stack, of time or of memory.
 
-use std::{mem::size_of, panic::resume_unwind, thread};
+use std::{mem::size_of, panic::resume_unwind, sync::Arc, thread};
 
 use crate::{
     calc_result::CalcResult,
     expressions::{
-        parser::{ArrayNode, Node},
+        parser::{ArrayNode, NamedVariable, Node},
         token::Error,
         types::CellReferenceIndex,
     },
@@ -28,6 +28,18 @@ const MAX_HELD_BYTES: usize = 512 * 1024 * 1024;
 /// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
 /// without optimizations: there is room for 56 KB in each of 8,190.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
+
+/// `LAMBDA(parameters, body)`
+pub(crate) struct Lambda {
+    pub(crate) parameters: Vec<NamedVariable>,
+    pub(crate) body: Node,
+}
+
+impl Lambda {
+    pub(crate) fn new(parameters: Vec<NamedVariable>, body: Node) -> Lambda {
+        Lambda { parameters, body }
+    }
+}
 
 pub(crate) struct LambdaLimits {
     pub(crate) depth: usize,
@@ -231,6 +243,12 @@ impl Model<'_> {
             Ok(value) => Some(value),
             Err(panic) => resume_unwind(panic),
         }
+    }
+
+    pub(crate) fn add_lambda(&mut self, lambda: Arc<Lambda>) -> CalcResult {
+        let id = self.get_next_lambda_id();
+        self.lambdas.insert(id, lambda);
+        CalcResult::Lambda(id)
     }
 
     // Those defined since `first`, which nothing can call once what defined them ended.
