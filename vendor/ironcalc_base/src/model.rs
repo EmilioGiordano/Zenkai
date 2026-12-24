@@ -132,12 +132,10 @@ pub(crate) enum ParsedDefinedName {
     LambdaDefinition(Vec<NamedVariable>, Node),
     /// A constant or a formula (`=0.21`, `=SUM(Sheet1!$A$1:$A$5)*2`)
     Formula(Arc<NameFormula>),
-    /// A formula that reads its own name, directly or through others
-    Circular,
     /// A reference to a sheet the workbook lacks, or `=#REF!`
     MissingReference,
-    /// A formula that does not parse, that does not tell which cells it reads, or that takes
-    /// too much to evaluate
+    /// A formula that does not parse, that does not tell which cells it reads, that reads its own
+    /// name, directly or through others, or that takes too much to evaluate
     InvalidDefinedNameFormula,
 }
 
@@ -795,11 +793,6 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::Formula(formula) => {
                             self.evaluate_node_in_context(&formula.read_from(cell), cell)
                         }
-                        ParsedDefinedName::Circular => CalcResult::new_error(
-                            Error::CIRC,
-                            cell,
-                            format!("Defined name \"{name}\" refers to itself."),
-                        ),
                         ParsedDefinedName::MissingReference => CalcResult::new_error(
                             Error::REF,
                             cell,
@@ -808,7 +801,9 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::InvalidDefinedNameFormula => CalcResult::new_error(
                             Error::NAME,
                             cell,
-                            format!("Defined name \"{name}\" holds a formula that cannot be read."),
+                            format!(
+                                "Defined name \"{name}\" holds a formula that cannot be evaluated."
+                            ),
                         ),
                     }
                 } else {

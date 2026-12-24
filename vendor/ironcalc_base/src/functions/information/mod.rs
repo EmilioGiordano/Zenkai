@@ -284,7 +284,6 @@ impl<'a> Model<'a> {
                         }
                         ParsedDefinedName::MissingReference
                         | ParsedDefinedName::InvalidDefinedNameFormula
-                        | ParsedDefinedName::Circular
                         | ParsedDefinedName::Formula(_)
                         | ParsedDefinedName::LambdaDefinition(..) => {
                             return CalcResult::Error {
@@ -383,7 +382,6 @@ impl<'a> Model<'a> {
                         ),
                         ParsedDefinedName::MissingReference
                         | ParsedDefinedName::InvalidDefinedNameFormula
-                        | ParsedDefinedName::Circular
                         | ParsedDefinedName::Formula(_)
                         | ParsedDefinedName::LambdaDefinition(..) => CalcResult::Error {
                             error: Error::REF,

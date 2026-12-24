@@ -267,9 +267,9 @@ fn reads_of<'n>(
     reads
 }
 
-/// Settles the names whose formula cannot be evaluated: one that reads itself, directly or
-/// through others, is circular, and one that takes too much through the names it reads is left as
-/// a formula that cannot be read. It depends only on the definitions, never on the order the cells
+/// Leaves as formulas that cannot be evaluated the names that read themselves, directly or through
+/// others, for which Excel gives `#NAME?` and no circular reference, and those that take too much
+/// through the names they read. It depends only on the definitions, never on the order the cells
 /// are evaluated in.
 pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedName>) {
     if !names
@@ -285,7 +285,7 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
         let first = group[0];
         let reads_itself = reads[first].names.iter().any(|(read, _)| *read == first);
         if group.len() > 1 || reads_itself {
-            settle(names, &keys, &group, ParsedDefinedName::Circular);
+            refuse(names, &keys, &group);
             continue;
         }
         let Reads {
@@ -306,23 +306,17 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
             .is_some_and(|key| matches!(names.get(key), Some(ParsedDefinedName::Formula(_))));
         let takes_too_much = cost.nodes > MAX_NODES || cost.nesting > MAX_NESTING;
         if is_formula && takes_too_much && !read.is_empty() {
-            let refused = ParsedDefinedName::InvalidDefinedNameFormula;
-            settle(names, &keys, &group, refused);
+            refuse(names, &keys, &group);
         } else {
             costs[first] = cost;
         }
     }
 }
 
-fn settle(
-    names: &mut HashMap<NameKey, ParsedDefinedName>,
-    keys: &[NameKey],
-    group: &[usize],
-    settled: ParsedDefinedName,
-) {
+fn refuse(names: &mut HashMap<NameKey, ParsedDefinedName>, keys: &[NameKey], group: &[usize]) {
     for key in group.iter().filter_map(|place| keys.get(*place)) {
         if let Some(name @ ParsedDefinedName::Formula(_)) = names.get_mut(key) {
-            *name = settled.clone();
+            *name = ParsedDefinedName::InvalidDefinedNameFormula;
         }
     }
 }
@@ -454,14 +448,14 @@ mod tests {
     }
 
     #[test]
-    fn a_long_chain_that_closes_on_itself_is_circular() {
+    fn a_long_chain_that_closes_on_itself_is_not_evaluated() {
         let mut model = chain(500, "{}+1");
         model.workbook.defined_names[0].formula = "n_499".to_string();
         model.reset_parsed_structures();
         for name in ["n_0", "n_250", "n_499"] {
             assert!(matches!(
                 model.get_parsed_defined_name(name, None),
-                Ok(Some(ParsedDefinedName::Circular))
+                Ok(Some(ParsedDefinedName::InvalidDefinedNameFormula))
             ));
         }
     }

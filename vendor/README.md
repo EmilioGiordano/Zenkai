@@ -1913,8 +1913,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A defined name that holds a constant or a formula, such as `=0.21` or
   `=SUM(Sheet1!$A$1:$A$5)*2`, is evaluated in the cell that uses it instead of giving `#NAME?`
   (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
-  that cell, a name that reads itself gives `#CIRC!`, and chains of names that nest or multiply
-  past a limit give `#NAME?`. One that does not parse, or has a reference with no sheet, still gives
+  that cell. A name that reads itself, directly or through others, gives `#NAME?` as in Excel, and
+  so do chains of names that nest or multiply past a limit. One that does not parse, or has a reference with no sheet, still gives
   `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
   (`src/reference_operand.rs`, `src/functions/information/mod.rs`), a plain formula takes one cell
   of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),

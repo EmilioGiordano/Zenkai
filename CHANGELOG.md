@@ -152,7 +152,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#750](https://github.com/EmilioGiordano/Zenkai/issues/750))
 - Formulas and names that read only cells a cut is pasted over show `#REF!`, as in Excel, instead of reading the pasted cells. A range that loses cells past one of its edges gets shorter, and one whose whole first or last rows or columns are cut follows them: after cutting A3:A5 onto A7, `=SUM(A1:A5)` is `=SUM(A1:A9)`. When they are cut to another sheet the range keeps the rest.
   ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
-- A name that holds a constant or a formula, such as `=0.21` or `=SUM(Sheet1!$A$1:$A$5)*2`, gives its value in the cells that use it, as in Excel, and follows the cells it reads. Before, those cells showed `#NAME?` and saved it. A name that reads itself gives `#CIRC!`.
+- A name that holds a constant or a formula, such as `=0.21` or `=SUM(Sheet1!$A$1:$A$5)*2`, gives its value in the cells that use it, as in Excel, and follows the cells it reads. Before, those cells showed `#NAME?` and saved it.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 
 ### Window and appearance

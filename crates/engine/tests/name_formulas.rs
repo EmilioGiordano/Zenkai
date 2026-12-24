@@ -38,6 +38,7 @@ const NAMES: &[(&str, &str)] = &[
 // Each formula with its value, and the one it has once Sheet1!A1 goes from 1 to 11.
 const FORMULAS: &[(&str, &str, &str)] = &[
     ("=Sheet1!A1*rate", "0.21", "2.31"),
+    ("=100*rate", "21", "21"),
     ("=negative", "-5", "-5"),
     ("=percent*100", "21", "21"),
     ("=text&\"c\"", "a \"b\"c", "a \"b\"c"),
@@ -46,6 +47,7 @@ const FORMULAS: &[(&str, &str, &str)] = &[
     ("=IFNA(missing,3)", "3", "3"),
     ("=SUM(list)", "6", "6"),
     ("=list", "1", "1"),
+    ("=ABS(list)", "1", "1"),
     ("=total", "30", "50"),
     ("=total+1", "31", "51"),
     ("=nested", "6.3", "10.5"),
@@ -271,7 +273,7 @@ fn deleting_the_sheet_a_name_reads_gives_ref_until_undone() {
 }
 
 #[test]
-fn a_name_that_reads_itself_gives_the_circular_error() {
+fn a_name_that_reads_itself_gives_name_and_one_that_reads_its_cell_is_circular() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("circular.xlsx");
     let names = [
@@ -292,7 +294,7 @@ fn a_name_that_reads_itself_gives_the_circular_error() {
     ];
     let mut book = opened(&names, &formulas, &path);
     let expected = [
-        "#CIRC!", "#CIRC!", "#CIRC!", "#CIRC!", "7", "#CIRC!", "#CIRC!", "#NAME?",
+        "#NAME?", "#NAME?", "#NAME?", "#NAME?", "7", "#NAME?", "#CIRC!", "#NAME?",
     ];
     assert_eq!(shown(&book, 8), expected);
     book.set_input(DATA, pos("A1"), "2").unwrap();
@@ -332,7 +334,7 @@ fn names_that_chain_or_multiply_without_end_neither_hang_nor_overflow() {
     assert_eq!(opens_soon(&singles, &["=n_63"]), ["1"]);
     let all: Vec<String> = (0..40).map(|index| format!("n_{index}")).collect();
     let everyone = chain(40, &|_| all.join("+"));
-    assert_eq!(opens_soon(&everyone, &["=n_1"]), ["#CIRC!"]);
+    assert_eq!(opens_soon(&everyone, &["=n_1"]), ["#NAME?"]);
 }
 
 // Written as cell A1 reads it, so the row above is the last one of the sheet.
