@@ -304,8 +304,7 @@ const TIME_FORMATS: [&str; 9] = [
 ];
 
 proptest! {
-    // F2 then Enter, with Enter or with Ctrl+Enter: the text can leave out the date, the
-    // seconds or the order of day and month, and none of them may change.
+    // F2 then Enter, or Ctrl+Enter: the text leaves out the fractions of a second, which stay.
     #[test]
     fn typing_back_the_edit_text_keeps_the_exact_value(
         value in prop_oneof![0.0..1.0_f64, 0.0..60_000.0_f64],

@@ -130,16 +130,47 @@ fn a_time_typed_anywhere_is_a_number(cx: &mut TestAppContext) {
     assert_eq!(number_at(&mut app, "C2"), Some(1.0625));
 }
 
-// The editor starts from `23:49`, which names neither the day nor the seconds of the cell.
+// The value has a fraction of a second, which the editor does not show.
 #[gpui_kit::test]
 fn editing_a_time_and_pressing_enter_keeps_its_day_and_seconds(cx: &mut TestAppContext) {
     let mut book = Workbook::new_empty().unwrap();
-    book.set_input(SHEET, a1(), "44730.99251157407").unwrap();
+    book.set_input(SHEET, a1(), "44730.9923613").unwrap();
     book.set_number_format(SHEET, Range::single(a1()), "h:mm")
         .unwrap();
     let mut app = Harness::open(cx, book);
     app.select("A1");
     app.press("f2");
     app.press("enter");
-    assert_eq!(number_at(&mut app, "A1"), Some(44_730.992_511_574_07));
+    assert_eq!(number_at(&mut app, "A1"), Some(44_730.992_361_3));
+}
+
+// Issue 748: a cell that shows `23:49` is edited as its whole date and time.
+#[gpui_kit::test]
+fn the_formula_bar_and_f2_start_from_the_whole_date_and_time(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, a1(), "44730.9923611111").unwrap();
+    book.set_number_format(SHEET, Range::single(a1()), "h:mm")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("A1");
+    let whole = "6/18/2022  11:49:00 PM";
+    assert_eq!(
+        app.update(|workspace, _| workspace.active_input.to_string()),
+        whole
+    );
+    app.press("f2");
+    let editor = app.update(|workspace, cx| {
+        let grid = workspace.grid.read(cx);
+        grid.editor().map(|editor| editor.text.clone())
+    });
+    assert_eq!(editor.as_deref(), Some(whole));
+    app.press("backspace");
+    app.press("backspace");
+    app.type_text("AM");
+    app.press("enter");
+    assert_eq!(
+        number_at(&mut app, "A1"),
+        Some(44_730.0 + 42_540.0 / 86_400.0)
+    );
+    assert_eq!(app.input("A1"), "11:49");
 }

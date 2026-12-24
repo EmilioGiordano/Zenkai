@@ -187,6 +187,44 @@ fn replacing_a_date_with_the_first_of_1904_never_writes_a_negative_serial() {
 }
 
 #[test]
+fn dates_and_times_are_edited_in_the_1904_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = written(dir.path(), "mac.xlsx", &package(DATE1904));
+    let dates = |language| YearlessDates {
+        language,
+        this_year: 2026,
+    };
+    for (value, language, text, edited, expected) in [
+        ("0", Language::English, "1/1/1904", "1/3/1904", 2.0),
+        (
+            "0.4375",
+            Language::Spanish,
+            "1/1/1904  10:30:00",
+            "3/1/1904  10:30:00",
+            2.4375,
+        ),
+        (
+            "42369.4375",
+            Language::Spanish,
+            "1/1/2020  10:30:00",
+            "3/1/2020  10:30:00",
+            42_371.4375,
+        ),
+        ("-1", Language::English, "-1904-01-02", "1/3/1904", 2.0),
+    ] {
+        let mut book = open(&path, XlsxReader::Fast);
+        book.set_input(SHEET, pos(1), value).unwrap();
+        assert_eq!(book.edit_text(SHEET, pos(1), language), text);
+        book.enter_typed(SHEET, pos(1), text, dates(language))
+            .unwrap();
+        assert_eq!(book.cell(SHEET, pos(1)).number, value.parse().ok());
+        book.enter_typed(SHEET, pos(1), edited, dates(language))
+            .unwrap();
+        assert_eq!(book.cell(SHEET, pos(1)).number, Some(expected), "{edited}");
+    }
+}
+
+#[test]
 fn a_1900_workbook_reads_and_saves_as_before() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = package("");
