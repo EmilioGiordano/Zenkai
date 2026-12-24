@@ -334,6 +334,41 @@ fn names_that_chain_or_multiply_without_end_neither_hang_nor_overflow() {
     );
     let singles = chain(64, &|index| format!("_xlfn.SINGLE(n_{})", index - 1));
     assert_eq!(opens_soon(&singles, &["=n_63"]), ["1"]);
+    let once = "SUM(_xlfn.RANK.EQ({1,1,1,1,1,1,1,1},n_{}))";
+    let twice = "SUM(_xlfn.SINGLE(n_{}))";
+    let eight = "SUM(_xlfn.MAP({1,1,1,1,1,1,1,1},_xlfn.LAMBDA(_xlpm.x,_xlpm.x*n_{})))";
+    let added = "_xlfn.REDUCE(0,{1,1,1,1,1,1,1,1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,_xlpm.a+n_{}))";
+    let sixteen = "SUM(_xlfn.MAKEARRAY(4,4,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,n_{})))";
+    let counted = "SUM(COUNTIF(Sheet1!$A$1:$A$5,IF({1,1,1,1},n_{})))";
+    let found = "IFERROR(SUM(IFNA(VLOOKUP({1,1,1,1},Sheet1!$A$1:$B$5,n_{},FALSE),n_{})),n_{})";
+    for (formula, value) in [
+        (once, None),
+        (twice, Some("1^12")),
+        (eight, Some("8^12")),
+        (added, Some("8^12")),
+        (sixteen, Some("16^12")),
+        (counted, None),
+        (found, None),
+    ] {
+        let names = chain(13, &|index| formula.replace("{}", &(index - 1).to_string()));
+        match value {
+            Some(value) => {
+                let is_right = format!("=n_12={value}");
+                assert_eq!(opens_soon(&names, &[&is_right]), ["TRUE"], "{formula}");
+            }
+            None => {
+                opens_soon(&names, &["=n_12"]);
+            }
+        }
+    }
+    let mut missed = chain(64, &|index| twice.replace("{}", &(index - 1).to_string()));
+    missed[0].1 = "Sheet1!$F$900:$F$901".to_string();
+    opens_soon(&missed, &["=n_63"]);
+    let caught = "IFERROR(SUM(_xlfn.MAP({1,1,1,1,1,1,1,1},_xlfn.LAMBDA(_xlpm.x,n_{}))),1)";
+    let mut random = chain(13, &|index| caught.replace("{}", &(index - 1).to_string()));
+    random[0].1 = "RAND()".to_string();
+    assert_eq!(opens_soon(&random, &["=n_12"]), ["#NAME?"]);
+
     let all: Vec<String> = (0..40).map(|index| format!("n_{index}")).collect();
     let everyone = chain(40, &|_| all.join("+"));
     assert_eq!(opens_soon(&everyone, &["=n_1"]), ["#NAME?"]);

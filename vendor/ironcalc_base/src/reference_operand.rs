@@ -4,6 +4,7 @@ use crate::{
     functions::Function,
     implicit_intersection::implicit_intersection,
     model::{Model, ParsedDefinedName},
+    name_use::NameReading,
 };
 
 /// How a function that gives one of its arguments reads the one it gives.
@@ -28,7 +29,7 @@ impl<'a> Model<'a> {
                         self.reference_range(reference, reference)
                     }
                     Ok(Some(ParsedDefinedName::Formula(formula))) => {
-                        self.evaluate_reference_operand(&formula.read_from(cell), cell)
+                        self.evaluate_name(&formula, NameReading::Reference, cell)
                     }
                     _ => self.evaluate_node_with_reference(node, cell),
                 }

@@ -37,6 +37,7 @@ use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::name_formulas::refuse_endless_names;
+use crate::name_use::NameUse;
 use crate::open_budget::ResultText;
 use crate::range_totals::RangeTotals;
 use crate::sheet_references::SheetLosses;
@@ -820,6 +821,7 @@ impl<'a> Model<'a> {
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
             name_cuts: NameCuts::default(),
+            name_use: NameUse::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,

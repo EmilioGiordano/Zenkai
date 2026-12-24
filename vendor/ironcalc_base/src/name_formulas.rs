@@ -14,6 +14,7 @@ use crate::{
         },
         types::{CellReferenceIndex, CellReferenceRC},
     },
+    functions::Function,
     model::{Model, ParsedDefinedName},
     types::DefinedName,
 };
@@ -24,15 +25,17 @@ pub(crate) type NameKey = (Option<u32>, String);
 // read other names may reach as deep as one formula alone already does.
 const MAX_NESTING: usize = 4_096;
 
-// The nodes evaluated for one use of a name, those of the names it reads included. Names that
-// read the one before twice double it each time: 17 of them are about this, 64 would never end.
-const MAX_NODES: usize = 100_000;
+/// The nodes evaluated for one use of a name, those of the names it reads included. Names that
+/// read the one before twice double it each time: 17 of them are about this, 64 would never end.
+pub(crate) const MAX_NODES: usize = 100_000;
 
 pub(crate) struct NameFormula {
     node: Node,
     is_relative: bool,
-    // Known once the names it reads are, in `refuse_endless_names`.
+    // These are known once the names it reads are, in `refuse_endless_names`.
     gives_one_value: bool,
+    is_random: bool,
+    nodes: usize,
 }
 
 impl NameFormula {
@@ -46,6 +49,8 @@ impl NameFormula {
             node,
             is_relative,
             gives_one_value: false,
+            is_random: false,
+            nodes: 0,
         })
     }
 
@@ -55,6 +60,16 @@ impl NameFormula {
 
     pub(crate) fn is_relative(&self) -> bool {
         self.is_relative
+    }
+
+    /// Whether each evaluation may give another value, by RAND or a name that calls it.
+    pub(crate) fn is_random(&self) -> bool {
+        self.is_random
+    }
+
+    /// The nodes of its formula, without those of the names it reads.
+    pub(crate) fn nodes(&self) -> usize {
+        self.nodes
     }
 
     /// The formula as `cell` reads it.
@@ -268,6 +283,7 @@ struct Reads {
     nodes: usize,
     nesting: usize,
     names: Vec<(usize, usize)>,
+    is_random: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -299,6 +315,10 @@ fn reads_of<'n>(
             Node::NamedFunctionKind { name, id: None, .. } => {
                 reads.names.push((place_of_call(name), nesting));
             }
+            Node::FunctionKind {
+                kind: Function::Rand | Function::Randbetween | Function::Randarray,
+                ..
+            } => reads.is_random = true,
             _ => {}
         }
         push_children(node, &mut |child| pending.push((child, nesting + 1)));
@@ -320,8 +340,18 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
     let keys: Vec<NameKey> = names.keys().cloned().collect();
     let reads = names_read(names, &keys);
     let mut costs = vec![ONE_NODE; reads.len()];
+    let mut are_random = vec![false; reads.len()];
     for group in groups_that_read_each_other(&reads) {
         let first = group[0];
+        let is_random = group.iter().any(|name| {
+            let Reads {
+                is_random, names, ..
+            } = &reads[*name];
+            *is_random || names.iter().any(|(read, _)| are_random[*read])
+        });
+        for name in &group {
+            are_random[*name] = is_random;
+        }
         let reads_itself = reads[first].names.iter().any(|(read, _)| *read == first);
         if group.len() > 1 || reads_itself {
             refuse(names, &keys, &group);
@@ -331,6 +361,7 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
             nodes,
             nesting,
             names: read,
+            ..
         } = &reads[first];
         let mut cost = Cost {
             nodes: *nodes,
@@ -349,13 +380,18 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
         } else {
             costs[first] = cost;
             if let Some(key) = keys.get(first) {
-                learn_values_given(names, key);
+                learn_values_given(names, key, *nodes, is_random);
             }
         }
     }
 }
 
-fn learn_values_given(names: &mut HashMap<NameKey, ParsedDefinedName>, key: &NameKey) {
+fn learn_values_given(
+    names: &mut HashMap<NameKey, ParsedDefinedName>,
+    key: &NameKey,
+    nodes: usize,
+    is_random: bool,
+) {
     let gives_one_value = match names.get(key) {
         Some(ParsedDefinedName::Formula(formula)) => {
             is_one_value(&formula.node) || gives_one_value_by_names(&formula.node, names)
@@ -365,6 +401,8 @@ fn learn_values_given(names: &mut HashMap<NameKey, ParsedDefinedName>, key: &Nam
     if let Some(ParsedDefinedName::Formula(formula)) = names.get_mut(key) {
         if let Some(formula) = Arc::get_mut(formula) {
             formula.gives_one_value = gives_one_value;
+            formula.is_random = is_random;
+            formula.nodes = nodes;
         }
     }
 }
