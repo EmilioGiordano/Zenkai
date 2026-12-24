@@ -6,7 +6,8 @@ use std::path::Path;
 use rust_xlsxwriter::{Table, TableColumn, Workbook as Source};
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
-use crate::file::open_xlsx;
+use crate::XlsxReader;
+use crate::file::{open_xlsx, open_xlsx_with};
 use crate::save::{SaveTarget, save_xlsx};
 use crate::workbook::{Engine, Workbook};
 
@@ -216,6 +217,95 @@ fn every_choice_of_deleted_table_columns_reads_what_excel_reads() {
         assert_reads(&reopened, &[], "undone and reopened");
         assert_eq!(table_reference(&reopened).as_deref(), Some("A1:E4"));
     }
+}
+
+// Each formula names the table with the text it was typed with until a column it names goes.
+fn assert_text_kept(book: &Workbook, typed: &[String], deleted: &[usize], step: &str) {
+    let moved_to = FORMULA_COLUMN - deleted.len();
+    for (row, (formula, reads)) in FORMULAS.iter().enumerate() {
+        if !formula.contains("Sales") || expected(row, reads, deleted) == "#REF!" {
+            continue;
+        }
+        for (sheet, column) in [(TABLE_SHEET, moved_to), (OTHER_SHEET, FORMULA_COLUMN)] {
+            assert_eq!(
+                book.input(sheet, cell(row, column)),
+                typed[row],
+                "{step}, without {deleted:?}, sheet {}",
+                sheet.0
+            );
+        }
+    }
+}
+
+// Deleting Middle and then Price gave `=SUM($B$2:$B$4)` and a number where Excel gives #REF!.
+#[test]
+fn columns_deleted_by_several_commands_read_what_excel_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let saved = dir.path().join("saved.xlsx");
+    let columns = 0..HEADERS.len();
+    for (first, second) in columns
+        .clone()
+        .flat_map(|a| columns.clone().map(move |b| (a, b)))
+    {
+        if first == second {
+            continue;
+        }
+        let mut book = sales_book(&path);
+        let typed = inputs(&book);
+        let texts: Vec<String> = (0..FORMULAS.len())
+            .map(|row| book.input(OTHER_SHEET, cell(row, FORMULA_COLUMN)))
+            .collect();
+        delete(&mut book, &[first]);
+        assert_reads(&book, &[first], "first deleted");
+        assert_text_kept(&book, &texts, &[first], "first deleted");
+        let after_first = inputs(&book);
+
+        delete(&mut book, &[second - usize::from(first < second)]);
+        let deleted = [first.min(second), first.max(second)];
+        let assert_deleted = |book: &Workbook, step: &str| {
+            assert_reads(book, &deleted, step);
+            assert_text_kept(book, &texts, &deleted, step);
+        };
+        assert_deleted(&book, "both deleted");
+        assert_as_a_full_evaluation(&book, "both deleted");
+
+        let snapshot = book.save_snapshot(&saved, SaveTarget::Copy).unwrap();
+        assert_eq!(snapshot.dropped(), &[]);
+        save_xlsx(snapshot).unwrap();
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let reopened = open_xlsx_with(&saved, reader).unwrap().workbook;
+            assert_deleted(&reopened, "reopened");
+        }
+
+        book.undo().unwrap();
+        assert_eq!(inputs(&book), after_first);
+        assert_reads(&book, &[first], "second undone");
+        book.undo().unwrap();
+        assert_eq!(inputs(&book), typed);
+        assert_reads(&book, &[], "both undone");
+        assert_as_a_full_evaluation(&book, "both undone");
+        book.redo().unwrap();
+        book.redo().unwrap();
+        assert_deleted(&book, "redone");
+        assert_as_a_full_evaluation(&book, "redone");
+    }
+}
+
+// Rows added to a table that lost a column still belong to it.
+#[test]
+fn a_table_that_lost_a_column_still_grows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = sales_book(&dir.path().join("sales.xlsx"));
+    delete(&mut book, &[2]);
+    book.insert_rows(TABLE_SHEET, RowIdx::new(1).unwrap(), 1)
+        .unwrap();
+    let price = CellPos::parse_a1("D2").unwrap();
+    book.set_input(TABLE_SHEET, price, "5").unwrap();
+    let reader = cell(0, FORMULA_COLUMN);
+    assert_eq!(book.input(OTHER_SHEET, reader), FORMULAS[0].0);
+    assert_eq!(book.cell(OTHER_SHEET, reader).text, "6611");
+    assert_eq!(table_reference(&book).as_deref(), Some("A1:D5"));
 }
 
 // The formulas a table column calculates name columns of their own row.
