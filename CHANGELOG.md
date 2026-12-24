@@ -71,6 +71,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Applying, changing and clearing a filter is much faster on a sheet with a million rows, and so is opening the list of a column's values.
   ([#460](https://github.com/EmilioGiordano/Zenkai/issues/460))
 
+### Editing and fill
+
+- A time typed in a cell is a number with a time format, as in Excel, so it can be added, compared and sorted: `10:30` shows as `h:mm`, `10:30:15` with seconds, `10:30 PM` or `10 PM` with AM/PM, `25:30` as hours past a day, `10:30.5` as minutes and seconds, and a full date can have its time after it. A cell that already has a format keeps it, and one formatted as Text keeps the text. Before, all of them were stored as text. Editing a date or a time and pressing Enter without a change keeps its exact value.
+  ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
+
 ### Formulas and functions
 
 - Formulas and names that read a sheet called `R&D`, `100%` or `Item#1` keep the quotes around its name. Before, `='R&D'!A1` was written as `=R&D!A1`, another formula, in the formula bar and in the saved file.
