@@ -6,7 +6,7 @@ use crate::Model;
 
 const ROWS: i32 = 1100;
 
-const KEYS: [&str; 39] = [
+const KEYS: [&str; 45] = [
     "apple",
     "APPLE",
     "Apple",
@@ -46,6 +46,12 @@ const KEYS: [&str; 39] = [
     "'1/1/2020",
     "'43831",
     "' 3",
+    "'10:30 ",
+    "'5/3/2026",
+    "'5/3/2026 ",
+    "=DATE(2026,5,3)",
+    "'5-3-2026",
+    "'inf",
 ];
 const AMOUNTS: [&str; 7] = [
     "0.1",
@@ -57,7 +63,7 @@ const AMOUNTS: [&str; 7] = [
     "=1/0",
 ];
 const SECOND: [&str; 6] = ["a", "b", "1", "2", "3", "A"];
-const CRITERIA: [&str; 42] = [
+const CRITERIA: [&str; 47] = [
     "\"apple\"",
     "\"=APPLE\"",
     "3",
@@ -100,6 +106,11 @@ const CRITERIA: [&str; 42] = [
     "\">=10:30\"",
     "\"25:30\"",
     "\"1/1/2020 10:30\"",
+    "\"10:30 \"",
+    "\"5/3/2026\"",
+    "\"5/3/2026 \"",
+    "\"inf\"",
+    "\" 3\"",
 ];
 const SECOND_CRITERIA: [&str; 5] = ["\"a\"", "1", "\">1\"", "\"b\"", "3"];
 
