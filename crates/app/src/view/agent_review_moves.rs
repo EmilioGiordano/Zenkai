@@ -20,8 +20,8 @@ use super::text_columns_paths::{open_wizard, to_step};
 use super::{Severity, Workspace};
 use crate::actions::{
     ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek, Copy, Cut, DeleteRows,
-    DeleteSheet, DuplicateSheet, GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet,
-    Paste, PasteSpecial, Redo, RejectAllAgentChanges, RemoveDuplicates, RenameSheet,
+    DeleteSheet, DuplicateSheet, FillDown, GoalSeek, InsertColumns, InsertRows, MoveSheetRight,
+    NewSheet, Paste, PasteSpecial, Redo, RejectAllAgentChanges, RemoveDuplicates, RenameSheet,
     SortDescending, TextToColumnsFinish,
 };
 use crate::agent_review::Review;
@@ -649,6 +649,87 @@ fn a_cell_the_user_enters_as_the_agent_left_it_leaves_the_review(cx: &mut TestAp
     app.select("A2");
     app.commit_to_selection("0");
     assert_eq!(marked(&mut app), ["A3"]);
+}
+
+// More rows than the 256 cells that the engine keeps as one area.
+const FILLED_ROWS: usize = 300;
+
+// Column A counts from 1, and an agent wrote over C2:C4 what filling `=$A1*2` down would leave.
+fn doubled_by_an_agent(cx: &mut TestAppContext) -> Harness<'_> {
+    let mut book = Workbook::new_empty().unwrap();
+    let counted: Vec<Vec<String>> = (1..=FILLED_ROWS).map(|n| vec![n.to_string()]).collect();
+    book.set_inputs(SHEET, at("A1"), &counted).unwrap();
+    book.set_input(SHEET, at("C1"), "=$A1*2").unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    let doubled = ["=$A2*2", "=$A3*2", "=$A4*2"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "C2", &doubled);
+    assert_eq!(marked(&mut app), ["C2", "C3", "C4"]);
+    app
+}
+
+fn assert_the_fill_stays(app: &mut Harness<'_>) {
+    assert_eq!(pending(app), 0);
+    assert!(!says_kept(app, 3));
+    reject_all(app);
+    assert_eq!(
+        inputs(app, ["C2", "C4", "C300"]),
+        ["=$A2*2", "=$A4*2", "=$A300*2"]
+    );
+}
+
+#[gpui_kit::test]
+fn dragging_the_fill_handle_over_a_change_settles_it(cx: &mut TestAppContext) {
+    let mut app = doubled_by_an_agent(cx);
+    app.drag_fill_handle("C1:C1", "C1:C300");
+    assert_the_fill_stays(&mut app);
+}
+
+#[gpui_kit::test]
+fn filling_down_over_a_change_settles_it(cx: &mut TestAppContext) {
+    let mut app = doubled_by_an_agent(cx);
+    app.select("C1:C300");
+    app.dispatch(FillDown);
+    assert_the_fill_stays(&mut app);
+}
+
+#[gpui_kit::test]
+fn entering_a_formula_in_every_selected_cell_settles_their_changes(cx: &mut TestAppContext) {
+    let mut app = doubled_by_an_agent(cx);
+    app.select("C1:C300");
+    app.commit_to_selection("=$A1*2");
+    assert_the_fill_stays(&mut app);
+}
+
+#[gpui_kit::test]
+fn a_change_above_a_fill_stays_in_the_review(cx: &mut TestAppContext) {
+    let mut app = doubled_by_an_agent(cx);
+    app.drag_fill_handle("C3:C3", "C3:C300");
+    assert_eq!(marked(&mut app), ["C2", "C3"]);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["C2", "C3", "C4"]), ["", "", "=$A4*2"]);
+}
+
+#[gpui_kit::test]
+fn an_agent_column_over_a_filled_one_is_recorded_cell_by_cell(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    app.select("C1:C300");
+    app.commit_to_selection("=$A1*2");
+    // The same as the fill left in every tenth row.
+    let written: Vec<String> = (1..=FILLED_ROWS)
+        .map(|row| format!("=$A{row}*{}", if row % 10 == 0 { 2 } else { 3 }))
+        .collect();
+    let written: Vec<&str> = written.iter().map(String::as_str).collect();
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "C1", &written);
+    assert_eq!(pending(&mut app), FILLED_ROWS - FILLED_ROWS / 10);
+    app.select("A1:XFD1");
+    app.dispatch(InsertRows);
+    assert_eq!(pending(&mut app), FILLED_ROWS - FILLED_ROWS / 10);
+    reject_all(&mut app);
+    assert_eq!(pending(&mut app), 0);
+    assert_eq!(
+        inputs(&mut app, ["C1", "C2", "C11", "C301"]),
+        ["", "=$A2*2", "=$A11*2", "=$A301*2"]
+    );
 }
 
 #[gpui_kit::test]
