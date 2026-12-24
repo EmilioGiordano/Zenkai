@@ -62,6 +62,20 @@ impl SheetJob {
             .as_ref()
             .map_or(Relationships::Dropped, |s| s.elements.relationships())
     }
+
+    pub(crate) fn add_links_in_cells(&self, named: &mut NamedLinks) {
+        let used: HashSet<i32> = self
+            .sheet
+            .sheet_data
+            .iter()
+            .filter_map(|(_, _, cell)| cell.get_formula())
+            .collect();
+        for (index, formula) in (0..).zip(&self.formulas) {
+            if used.contains(&index) {
+                named.add_formulas(std::slice::from_ref(formula));
+            }
+        }
+    }
 }
 
 // Everything a full save writes, copied out of the model so the file is written without
@@ -259,14 +273,30 @@ fn loses_error_values(sheets: &[SheetJob], source: Option<&SavedFile>) -> bool {
     })
 }
 
-// The links to other workbooks of a file whose every part is written.
-fn full_links(sheets: &[SheetJob], book: &Workbook, carried: &Carried) -> Vec<ExternalLink> {
+// The links to other workbooks of a file whose every part is written. Only Zenkai reads a copy
+// for recovery, so one is written even if Excel would refuse it.
+fn full_links(
+    sheets: &[SheetJob],
+    book: &Workbook,
+    carried: &Carried,
+    target: SaveTarget,
+) -> Result<Vec<ExternalLink>, EngineError> {
     let mut named = NamedLinks::default();
     named.add_names(book);
     for job in sheets {
         named.add_formulas(&job.formulas);
     }
-    carried.links().with_missing(&named)
+    let links = carried.links().with_missing(&named);
+    if target == SaveTarget::Document {
+        named.check_listed(links.len(), || {
+            let mut in_cells = NamedLinks::default();
+            for job in sheets {
+                job.add_links_in_cells(&mut in_cells);
+            }
+            in_cells
+        })?;
+    }
+    Ok(links)
 }
 
 fn package_parts(
@@ -331,8 +361,9 @@ fn with_links(
 pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
     let data = ModelData::of(model);
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
+    let links = full_links(&sheets, data.book, carried, SaveTarget::Document)?;
     Ok(FullPlan {
-        parts: package_parts(model, full_links(&sheets, data.book, carried))?,
+        parts: package_parts(model, links)?,
         sheets,
     })
 }
@@ -434,7 +465,7 @@ fn choose(
     let base = source.clone().filter(|base| base.same_kind(path));
     if base.is_none() && target == SaveTarget::Copy {
         let sheets = full_sheets(data, carried)?;
-        let links = full_links(&sheets, data.book, carried);
+        let links = full_links(&sheets, data.book, carried, target)?;
         return Ok(Choice {
             fate: whole_fate(&sheets),
             chosen: Chosen::Full(sheets, links),
@@ -446,7 +477,7 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, book, &prints, data, carried))?,
+            .in_scope(|| patch_plan(base, target, book, &prints, data, carried))?,
         None => {
             tracing::info!("no file of the same kind to copy from; the save writes everything");
             None
@@ -466,7 +497,7 @@ fn choose(
         }
         None => {
             let sheets = full_sheets(data, carried)?;
-            let links = full_links(&sheets, data.book, carried);
+            let links = full_links(&sheets, data.book, carried, target)?;
             let contents = full_contents(data, carried, book, prints, links.len())?;
             let fate = whole_fate(&sheets);
             (Chosen::Full(sheets, links), contents, fate)

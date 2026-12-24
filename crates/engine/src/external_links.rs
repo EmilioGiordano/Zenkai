@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use ironcalc::base::new_empty::APPLICATION;
 use ironcalc::base::types::Workbook;
 use zenkai_xlsx_reader::{ExternalLink, ExternalLinks, MAX_EXTERNAL_LINKS};
 
+use crate::error::EngineError;
 use crate::table_xml_edit::escape_xml_text;
 
 // Read with the workbook and kept in memory, so a save that writes every part has them even
@@ -51,7 +53,7 @@ impl CarriedLinks {
             .zip(&self.0.parts)
             .map(|(number, link)| match link {
                 Some(link) => link.clone(),
-                None => link_to_unknown(number, named.0.get(&number)),
+                None => link_to_unknown(number, named.sheets.get(&number)),
             })
             .collect();
         links.extend(named.missing_from(links.len()));
@@ -59,9 +61,13 @@ impl CarriedLinks {
     }
 }
 
-// The links the formulas name, by number, with the sheets they read of each.
 #[derive(Debug, Default)]
-pub(crate) struct NamedLinks(BTreeMap<usize, BTreeSet<String>>);
+pub(crate) struct NamedLinks {
+    // The links the formulas name, by number, with the sheets they read of each.
+    sheets: BTreeMap<usize, BTreeSet<String>>,
+    // The largest number past the limit that a formula names.
+    past_limit: Option<usize>,
+}
 
 impl NamedLinks {
     pub(crate) fn add_formulas(&mut self, formulas: &[(Node, StaticResult)]) {
@@ -71,7 +77,7 @@ impl NamedLinks {
     }
 
     fn add_formula(&mut self, formula: &Node) {
-        let found = std::cell::RefCell::new(Vec::new());
+        let found = RefCell::new(Vec::new());
         any_node(formula, &|node| {
             match node {
                 Node::ReferenceKind {
@@ -98,6 +104,9 @@ impl NamedLinks {
             false
         });
         for (number, sheet) in found.into_inner() {
+            if number > MAX_EXTERNAL_LINKS {
+                self.past_limit = self.past_limit.max(Some(number));
+            }
             self.add(number, &sheet);
         }
     }
@@ -111,12 +120,12 @@ impl NamedLinks {
     }
 
     fn add(&mut self, number: usize, sheet: &str) {
-        // Excel numbers links from 1. A number past the limit was made up, and a part for each
-        // up to it could fill the disk.
+        // Excel numbers links from 1. A part for each up to a number past the limit could fill
+        // the disk; `check_listed` stops the save instead.
         if number == 0 || number > MAX_EXTERNAL_LINKS {
             return;
         }
-        let sheets = self.0.entry(number).or_default();
+        let sheets = self.sheets.entry(number).or_default();
         // `[1]First:Last!A1` reads both, and `[1]!Name` none.
         sheets.extend(
             sheet
@@ -127,14 +136,37 @@ impl NamedLinks {
     }
 
     fn last(&self) -> usize {
-        self.0.last_key_value().map_or(0, |(number, _)| *number)
+        self.sheets
+            .last_key_value()
+            .map_or(0, |(number, _)| *number)
+    }
+
+    fn unlisted(&self, listed: usize) -> Option<usize> {
+        self.past_limit.filter(|number| *number > listed)
+    }
+
+    // `listed` is how many links the written file has. A sheet keeps the formulas an undo may
+    // bring back, which the file does not get, so `in_cells` gives the links of the ones that
+    // are written; it walks their cells, only once a formula names a link past the limit.
+    pub(crate) fn check_listed(
+        &self,
+        listed: usize,
+        in_cells: impl FnOnce() -> NamedLinks,
+    ) -> Result<(), EngineError> {
+        if self.unlisted(listed).is_none() {
+            return Ok(());
+        }
+        match in_cells().unlisted(listed) {
+            Some(number) => Err(EngineError::UnlistedLink(number)),
+            None => Ok(()),
+        }
     }
 
     // Excel refuses a file for a formula that names a link it does not have. Where a link
     // points cannot be told from the formula, so Excel asks for it, as for any lost workbook.
     pub(crate) fn missing_from(&self, there: usize) -> Vec<ExternalLink> {
         (there.saturating_add(1)..=self.last())
-            .map(|number| link_to_unknown(number, self.0.get(&number)))
+            .map(|number| link_to_unknown(number, self.sheets.get(&number)))
             .collect()
     }
 }
@@ -143,6 +175,19 @@ impl NamedLinks {
 fn link_of(sheet: &str) -> Option<(usize, String)> {
     let (number, sheet) = sheet.strip_prefix('[')?.split_once(']')?;
     Some((number.parse().ok()?, sheet.to_string()))
+}
+
+// The sheet named in `rest`, the text after `[1]`: up to a `!`, and quoted with the number when
+// it holds anything else. Without it `[1]` is a column of a table, as in `[1]*2`.
+fn sheet_after(rest: &str, quoted: bool) -> Option<String> {
+    if quoted {
+        let (sheet, _) = rest.split_once("'!")?;
+        return Some(sheet.replace("''", "'"));
+    }
+    let (sheet, _) = rest.split_once('!')?;
+    let whole =
+        !sheet.contains(|c: char| c.is_whitespace() || "+-*/^&=<>(),;{}[]\"'%@#".contains(c));
+    whole.then(|| sheet.to_string())
 }
 
 // For a formula kept as it was written. A bracket after a name is of a table.
@@ -166,10 +211,9 @@ fn links_in_text(formula: &str) -> Vec<(usize, String)> {
             && !in_text
             && !of_a_table
             && let Some((number, rest)) = link_of(&formula[at..])
+            && let Some(sheet) = sheet_after(&rest, before == '\'')
         {
-            let sheet = rest.split_once('!').map_or("", |(sheet, _)| sheet);
-            let sheet = sheet.strip_suffix('\'').unwrap_or(sheet);
-            links.push((number, sheet.replace("''", "'")));
+            links.push((number, sheet));
         }
         before = c;
     }
@@ -244,6 +288,12 @@ mod tests {
         );
         assert_eq!(found("Tabla[1]+Tabla[[1]:[2]]"), []);
         assert_eq!(found("\"[1]Datos!A1\"&[Libro.xlsx]Hoja!A1"), []);
+        assert_eq!(found("[2024]*2+Datos!A1"), []);
+        assert_eq!(found("[@[2024]]+[2024]"), []);
+        assert_eq!(
+            found("SUM([4]Ene:Mar!A1,'[5]A!B'!A1)"),
+            [(4, "Ene:Mar".to_string()), (5, "A!B".to_string())]
+        );
     }
 
     #[test]

@@ -21,7 +21,9 @@ use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
 use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
-use crate::save::{ModelData, SHEET_BUFFER_BYTES, SheetJob, rejected, sheet_job, write_sheet};
+use crate::save::{
+    ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job, write_sheet,
+};
 use crate::save_parts::PartWriter;
 use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings, sheet_ids};
@@ -145,6 +147,7 @@ pub(crate) struct Patched {
 // lack the metadata part.
 pub(crate) fn patch_plan(
     base: Arc<SavedFile>,
+    target: SaveTarget,
     book: u64,
     prints: &[SheetPrint],
     data: ModelData<'_>,
@@ -432,6 +435,19 @@ pub(crate) fn patch_plan(
         }
     }
     let links = named_links.missing_from(saved.links);
+    if target == SaveTarget::Document {
+        named_links.check_listed(saved.links.saturating_add(links.len()), || {
+            let mut in_cells = NamedLinks::default();
+            for sheet in &sheets {
+                match sheet {
+                    SheetPatch::Whole(job) => job.add_links_in_cells(&mut in_cells),
+                    SheetPatch::Rows(job) => in_cells.add_formulas(&job.formulas),
+                    SheetPatch::Zoom { .. } => {}
+                }
+            }
+            in_cells
+        })?;
+    }
     let name_prints = name_formulas(data.book);
     let names = moved_names(data.book, &saved.names, &name_prints, &kept);
     if !names.is_empty() && saved.names_place == NamesPlace::Uncertain {
@@ -782,7 +798,7 @@ mod tests {
     use crate::error::EngineError;
     use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
-    use crate::save::ModelData;
+    use crate::save::{ModelData, SaveTarget};
     use crate::saved::{
         Contents, Metadata, Remains, SavedFile, Stamp, Strings, sheet_ids, sheet_prints,
     };
@@ -830,9 +846,14 @@ mod tests {
             unspliceable: Vec::new(),
         };
         let prints = sheet_prints(data, &carried).unwrap();
-        let Err(EngineError::Rejected(reason)) =
-            patch_plan(Arc::new(base), book, &prints, data, &carried)
-        else {
+        let Err(EngineError::Rejected(reason)) = patch_plan(
+            Arc::new(base),
+            SaveTarget::Document,
+            book,
+            &prints,
+            data,
+            &carried,
+        ) else {
             panic!("a plan for a sheet the saved file lacks was not rejected");
         };
         assert!(reason.contains("not in the saved file"), "{reason}");
