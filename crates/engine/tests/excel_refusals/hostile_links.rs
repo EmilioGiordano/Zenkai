@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use zenkai_engine::{Engine, SaveTarget, Unsupported, open_xlsx, save_xlsx};
+use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, open_xlsx, save_xlsx};
 
 use super::support::{external_links, refusals};
 use super::{
@@ -125,4 +125,54 @@ fn a_list_of_links_past_the_limit_is_lost_and_told_without_following_it() {
         assert_eq!(external_links(&copy).len(), listed, "{count}");
         assert_eq!(refusals(&copy), Vec::<String>::new(), "{count}");
     }
+}
+
+// Excel would refuse the file, and a part for each number up to it could fill the disk. A copy
+// for recovery is only read by Zenkai, so it is written.
+#[test]
+fn a_formula_that_names_a_link_past_the_limit_stops_the_save_and_says_which() {
+    for way in ["rows", "sheet", "package"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("linked.xlsx");
+        linked_file(&file);
+        let before = std::fs::read(&file).unwrap();
+        let mut book = open_xlsx(&file).unwrap().workbook;
+        book.set_input(MAIN, at("D1"), "=[5000]Datos!A1+1").unwrap();
+        match way {
+            "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
+            // The base file has no part for texts, so one makes the save write every part.
+            "package" => book.set_input(MAIN, at("D2"), "texto").unwrap(),
+            _ => {}
+        }
+        let refused = book.save_snapshot(&file, SaveTarget::Document);
+        assert!(
+            matches!(refused, Err(EngineError::UnlistedLink(5000))),
+            "{way}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let copy = dir.path().join("copy.xlsx");
+        save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+        let reopened = open_xlsx(&copy).unwrap().workbook;
+        assert_eq!(reopened.input(MAIN, at("D1")), "=[5000]Datos!A1+1");
+
+        book.set_input(MAIN, at("D1"), "=[2]Datos!A1+1").unwrap();
+        save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
+        assert_eq!(refusals(&file), Vec::<String>::new(), "{way}");
+    }
+}
+
+#[test]
+fn a_formula_may_name_a_link_past_the_limit_while_the_file_lists_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("linked.xlsx");
+    file_with_links(&file, 1_025);
+    let mut book = open_xlsx(&file).unwrap().workbook;
+    book.set_input(MAIN, at("D1"), "=[1025]Precios!A1").unwrap();
+    // A column of a table that is not known, not a link.
+    book.set_input(MAIN, at("D2"), "=[2024]*2").unwrap();
+    save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
+    assert_eq!(external_links(&file).len(), 1_025);
+    book.set_input(MAIN, at("D3"), "texto").unwrap();
+    let whole = book.save_snapshot(&file, SaveTarget::Document);
+    assert!(matches!(whole, Err(EngineError::UnlistedLink(1_025))));
 }
