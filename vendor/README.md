@@ -368,8 +368,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A table name with empty brackets or alone, such as `Sales[]` or `sales`, is the data of the
   table in any function, as in Excel, instead of `#NAME?`, and is written `Sales[]`
   (`src/expressions/lexer/structured_references.rs`, `src/expressions/parser/mod.rs`,
-  `structured_reference.rs`) (#763). A defined name of the same name is still read first. The parser no longer makes a `Node::TableNameKind`. Needs
-  the structured references patch above. Tests: `empty_brackets_name_the_whole_table` in
+  `structured_reference.rs`) (#763). A defined name of the same name is still read first. The
+  parser no longer makes a `Node::TableNameKind`. Needs the structured references patch above. Tests: `empty_brackets_name_the_whole_table` in
   `src/expressions/lexer/test/test_tables.rs`, `a_table_name_alone_is_the_data_of_the_table`
   in `src/expressions/parser/tests/test_tables.rs` and
   `structured_references_are_written_as_read_and_read_their_ranges` in
