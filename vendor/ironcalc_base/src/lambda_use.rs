@@ -29,8 +29,8 @@ const MAX_HELD_BYTES: usize = 512 * 1024 * 1024;
 /// without optimizations: there is room for 56 KB in each of 8,190.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
-/// How many of them may be in use at once, 2 GB in all. One is enough for any formula in a release
-/// build, but not for a long chain of cells that each recurse and read the next one.
+/// How many of them may be in use at once, 2 GB in all. One may not be enough for a long chain of
+/// cells that each recurse and read the next one.
 const MAX_STACKS: usize = 4;
 
 /// Tried in turn when that much cannot be reserved. The room left is measured, so a recursion gives
