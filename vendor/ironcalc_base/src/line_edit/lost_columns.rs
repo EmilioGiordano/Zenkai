@@ -86,25 +86,38 @@ impl LostColumns {
     }
 }
 
-// The columns and the special items such as `#Totals` that the brackets of a structured
-// reference hold, in lowercase.
+// The columns that the brackets of a structured reference name, in lowercase, without the
+// special items such as `#Totals`.
 fn columns_in(inside: &str) -> Vec<String> {
-    let mut items = Vec::new();
+    let mut columns = Vec::new();
     let mut item = String::new();
+    let mut is_column = true;
+    let mut nested = false;
     let mut chars = inside.chars();
     while let Some(c) = chars.next() {
         match c {
-            '[' => item.clear(),
-            ']' => items.push(std::mem::take(&mut item).to_lowercase()),
+            '[' => {
+                item.clear();
+                is_column = true;
+                nested = true;
+            }
+            ']' => {
+                let column = std::mem::take(&mut item);
+                if is_column {
+                    columns.push(column.to_lowercase());
+                }
+            }
             '\'' => item.extend(chars.next()),
+            '#' if item.is_empty() => is_column = false,
+            // `Sales[@Price]` reads the formula's own row.
+            '@' if item.is_empty() && !nested => {}
             _ => item.push(c),
         }
     }
-    if items.is_empty() {
-        // `Sales[Price]`, or `Sales[@Price]` for the formula's own row.
-        items.push(item.strip_prefix('@').unwrap_or(&item).to_lowercase());
+    if !nested && is_column {
+        columns.push(item.to_lowercase());
     }
-    items
+    columns
 }
 
 #[cfg(test)]
