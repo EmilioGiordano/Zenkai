@@ -2023,8 +2023,6 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
   that cell. A name that reads itself, directly or through others, gives `#NAME?` as in Excel, and
   so do chains of names that nest or multiply past a limit. While a cell uses a name, each name
-  it reads is evaluated once, unless it calls RAND (`src/name_use.rs`). One that does not parse,
-  or has a reference with no sheet, still gives `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
   it reads is evaluated once, unless it calls RAND or its value does not fit in `MAX_KEPT_BYTES`.
   What is evaluated again is counted, in nodes, elements and cells read, and past `MAX_WORK` the
   use gives `#NAME?` (`src/name_use.rs`, which wraps `evaluate_node_in_context` and
