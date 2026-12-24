@@ -480,6 +480,25 @@ impl<'a> Model<'a> {
         formula: &str,
         context: &CellReferenceRC,
     ) -> Result<String, String> {
+        // Conditional formats store ranges: Excel refuses a table in them.
+        self.user_formula_to_internal_keeping(formula, context, &|_| false)
+    }
+
+    /// As [`Model::user_formula_to_internal`], for a name, which keeps the tables it reads.
+    pub(crate) fn user_name_to_internal(
+        &mut self,
+        formula: &str,
+        context: &CellReferenceRC,
+    ) -> Result<String, String> {
+        self.user_formula_to_internal_keeping(formula, context, &|_| true)
+    }
+
+    fn user_formula_to_internal_keeping(
+        &mut self,
+        formula: &str,
+        context: &CellReferenceRC,
+        keeps_table: &dyn Fn(&str) -> bool,
+    ) -> Result<String, String> {
         let trimmed = formula.trim();
         let had_equals = trimmed.starts_with('=');
         let body = trimmed.strip_prefix('=').unwrap_or(trimmed);
@@ -492,8 +511,7 @@ impl<'a> Model<'a> {
         if let Node::ParseErrorKind { .. } = node {
             return Err(format!("Invalid formula: '{formula}'"));
         }
-        // Conditional formats store ranges: Excel refuses a table in them.
-        forget_structured_references(&mut node, &|_| false);
+        forget_structured_references(&mut node, keeps_table);
         let english = to_english_string(&node, context);
         Ok(if had_equals {
             format!("={english}")
@@ -4243,7 +4261,7 @@ impl<'a> Model<'a> {
         // Defined-name formulas are stored internally in English so they keep
         // working when the user switches language/locale.
         let context = self.defined_name_context();
-        let internal_formula = self.user_formula_to_internal(formula, &context)?;
+        let internal_formula = self.user_name_to_internal(formula, &context)?;
         self.put_defined_name(name, sheet_id, internal_formula);
         Ok(())
     }
@@ -4343,7 +4361,11 @@ impl<'a> Model<'a> {
             if let Node::ParseErrorKind { .. } = node {
                 node = self.parse_internal_formula(formula_body, &dummy_ref);
             }
-            if !matches!(node, Node::LambdaDefKind { .. }) && !can_be_a_name(&node) {
+            let is_valid = match node.without_parentheses() {
+                Node::LambdaDefKind { .. } => matches!(node, Node::LambdaDefKind { .. }),
+                _ => can_be_a_name(&node),
+            };
+            if !is_valid {
                 return Err("Formula: Invalid defined name formula".to_string());
             }
         }
@@ -4385,7 +4407,7 @@ impl<'a> Model<'a> {
     ) -> Result<(), String> {
         // Defined-name formulas are stored internally in English.
         let context = self.defined_name_context();
-        let internal_formula = self.user_formula_to_internal(new_formula, &context)?;
+        let internal_formula = self.user_name_to_internal(new_formula, &context)?;
         self.replace_defined_name(name, scope, new_name, new_scope, internal_formula, None)
             .map(|_| ())
     }
@@ -4623,8 +4645,8 @@ impl<'a> Model<'a> {
     /// without changing `self.workbook.tables`. Formulas store a structured reference as its
     /// text, so the shared formulas whose reading may change with the tables that changed are
     /// parsed again, and defined names too when one holds a formula. Returns those shared
-    /// formulas, `(sheet, indices)`: the cells holding them must be evaluated again, which
-    /// is left to the caller.
+    /// formulas, `(sheet, indices)`, and the ones that use a name when a name may read them:
+    /// the cells holding them must be evaluated again, which is left to the caller.
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) -> Vec<(u32, Vec<i32>)> {
         let old = self.parser.tables();
         if old == &tables {
@@ -4704,7 +4726,11 @@ impl<'a> Model<'a> {
             )
         });
         if has_formula {
+            let names_read_them = self.names_may_read_tables(&is_changed, sheets_gone);
             self.parse_defined_names();
+            if names_read_them {
+                self.add_formulas_using_names(&mut reparsed);
+            }
         }
         reparsed
     }
@@ -4743,9 +4769,9 @@ impl<'a> Model<'a> {
     /// As [Model::set_parser_tables], for a caller that drops tables the formulas still read,
     /// such as after a row or column edit a table could not follow: each formula that names a
     /// table the parser knows and `tables` lacks is first written as the ranges it reads, so
-    /// it keeps reading the same cells. Formulas must have been parsed against the parser's
-    /// current tables at the cells they are in now. The shared formulas returned include
-    /// those the cells now point at.
+    /// it keeps reading the same cells, and so is each defined name. Formulas must have been
+    /// parsed against the parser's current tables at the cells they are in now. The shared
+    /// formulas returned include those the cells now point at.
     pub fn set_parser_tables_keeping_dropped_reads(
         &mut self,
         tables: HashMap<String, Table>,
@@ -4760,6 +4786,7 @@ impl<'a> Model<'a> {
         let mut written = Vec::new();
         if !dropped.is_empty() {
             let keeps = |name: &str| !dropped.iter().any(|gone| gone == name);
+            self.write_ranges_in_names(&keeps);
             for sheet in 0..self.workbook.worksheets.len() {
                 let indices = self.write_ranges_for_tables(sheet, &keeps);
                 if !indices.is_empty() {
@@ -5142,23 +5169,24 @@ mod tests {
         assert_eq!(model.cells_with_formulas(&reparsed), vec![(0, 1, 1)]);
     }
 
-    // A defined name must be a reference or a LAMBDA, so it cannot name a table: a table
-    // leaving the parser leaves nothing in names to write as ranges.
+    // A file without the table cannot hold a name that reads it by its name.
     #[test]
-    fn test_defined_names_hold_no_table_to_drop() {
+    fn test_defined_names_hold_no_table_that_was_dropped() {
         let mut model = new_empty_model();
         model.set_parser_tables(price_tables_at("C5:C7"));
-        assert!(model
+        model
             .new_defined_name("Named", None, "=Sales[Price]")
-            .is_err());
+            .expect("name of a table");
         model
             .new_defined_name("Prices", None, "Sheet1!$C$6:$C$7")
             .expect("name");
-        let stored = model.workbook.defined_names[0].formula.clone();
+        let stored = model.workbook.defined_names[1].formula.clone();
 
         model.set_parser_tables_keeping_dropped_reads(std::collections::HashMap::new());
-        assert_eq!(model.workbook.defined_names.len(), 1);
-        assert_eq!(model.workbook.defined_names[0].formula, stored);
+        let names = &model.workbook.defined_names;
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0].formula, "=Sheet1!$C$6:$C$7");
+        assert_eq!(names[1].formula, stored);
     }
 
     #[test]

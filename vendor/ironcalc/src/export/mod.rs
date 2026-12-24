@@ -122,7 +122,11 @@ pub fn get_package_parts(model: &Model) -> Result<Vec<(String, String)>, XlsxErr
         ),
         (
             "xl/workbook.xml".to_string(),
-            workbook::get_workbook_xml(workbook, get_selected_sheet(workbook)),
+            workbook::get_workbook_xml(
+                workbook,
+                model.parser_tables(),
+                get_selected_sheet(workbook),
+            ),
         ),
         (
             "xl/metadata.xml".to_string(),

@@ -29,7 +29,7 @@ use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
-use crate::table_references::forget_dropped_tables;
+use crate::table_references::{forget_dropped_tables, kept_tables};
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -294,11 +294,12 @@ struct Choice {
 }
 
 // `opened` is what the workbook's file held when it was opened, for when the engine knows
-// nothing newer about it.
+// nothing newer about it, and `tables_in_names` the tables the defined names read.
 fn choose(
     path: &Path,
     target: SaveTarget,
     data: ModelData<'_>,
+    tables_in_names: &BTreeSet<String>,
     carried: &Carried,
     slot: &SavedSlot,
     opened: &[Unsupported],
@@ -339,7 +340,19 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, book, &prints, data, carried))?,
+            .in_scope(|| patch_plan(base, book, &prints, data, carried))?
+            .filter(|patched| {
+                // A patch copies the names whose text is the same, and Excel repairs a file
+                // with a name that reads a table it lacks.
+                let kept = kept_tables(data.book, &patched.contents.held);
+                let holds_them = tables_in_names.is_subset(&kept);
+                if !holds_them {
+                    tracing::info!(
+                        "a name reads a table the file loses; the save writes everything"
+                    );
+                }
+                holds_them
+            }),
         None => {
             tracing::info!("no file of the same kind to copy from; the save writes everything");
             None
@@ -382,11 +395,14 @@ pub(crate) fn snapshot(
 ) -> Result<SaveSnapshot, EngineError> {
     let _span = tracing::info_span!("save_snapshot").entered();
     let data = ModelData::of(model);
+    let tables_in_names = model.tables_in_names();
     let Choice {
         chosen,
         adoption,
         fate,
-    } = run_with_engine_stack(|| choose(path, target, data, carried, slot, opened))?;
+    } = run_with_engine_stack(|| {
+        choose(path, target, data, &tables_in_names, carried, slot, opened)
+    })?;
     let plan = match chosen {
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets) => Plan::Full(FullPlan {

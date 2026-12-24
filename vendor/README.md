@@ -2002,6 +2002,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and the filled areas above. Tests: `src/test/test_name_dependencies.rs`,
   `src/test/test_line_recalculation.rs`, in `src/name_dependencies.rs` and Zenkai's
   `crates/engine/tests/incremental_recalc.rs`.
+- A defined name that reads a table follows it as the formulas of the cells do: it keeps its text,
+  and is written as the cells it reads, with their sheet, when the parser drops the table, a row or
+  column edit does not carry it, or the sheet is copied, and undo gives the text back
+  (`src/table_names.rs`, `displace_tables` in `src/expressions/parser/displace.rs`,
+  `forget_tables_in_name` in `src/expressions/parser/structured_reference.rs`,
+  `src/line_edit/names.rs`, `src/new_empty.rs`, `src/user_model/`). `Model::set_parser_tables` also
+  returns the formulas that use a name when one may read a table that changed, and
+  `Model::tables_in_names` tells a caller which tables a file has to hold. `ironcalc` exports such a
+  name as the cells the table covers now, not the ones it had on open
+  (`ironcalc/src/export/workbook.rs`). Needs the structured references and the names with a formula
+  patches. Tests: `src/test/user_model/test_names_of_tables.rs` and Zenkai's
+  `crates/engine/tests/names_of_tables.rs`.
 
 Zenkai-only, not for upstream:
 

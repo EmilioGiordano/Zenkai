@@ -114,6 +114,37 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
     });
 }
 
+/// Gives a leaf that names no sheet the one it reads: outside of a cell there is none to take.
+pub(crate) fn name_sheet_of(leaf: &mut Node, sheets: &[String]) {
+    let (Node::ReferenceKind {
+        sheet_name,
+        sheet_index,
+        ..
+    }
+    | Node::RangeKind {
+        sheet_name,
+        sheet_index,
+        ..
+    }) = leaf
+    else {
+        return;
+    };
+    if sheet_name.is_none() {
+        *sheet_name = sheets.get(*sheet_index as usize).cloned();
+    }
+}
+
+/// As [`forget_structured_references`] for the formula of a defined name, where a range tells
+/// its sheet. `sheets` are the names of those of the workbook.
+pub fn forget_tables_in_name(node: &mut Node, sheets: &[String], keeps: &dyn Fn(&str) -> bool) {
+    change_leaves(node, &mut |leaf| {
+        if names_table(leaf, &|table| !keeps(table)) {
+            name_sheet_of(leaf, sheets);
+        }
+    });
+    forget_structured_references(node, keeps);
+}
+
 // Calls `change` on every node that holds no other. The walk keeps its own stack, as
 // formulas can nest deeply.
 pub(crate) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {

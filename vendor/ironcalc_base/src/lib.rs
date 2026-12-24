@@ -85,6 +85,7 @@ mod reference_operand;
 mod sheet_references;
 mod spill_reads;
 mod styles;
+mod table_names;
 mod text_limit;
 mod trace;
 mod tz;

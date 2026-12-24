@@ -15,7 +15,7 @@ use crate::{
             stringify::{
                 rename_sheet_in_node, to_english_string, to_localized_string, to_rc_format,
             },
-            structured_reference::forget_structured_references,
+            structured_reference::{forget_structured_references, forget_tables_in_name},
             Node, Parser,
         },
         token::Error,
@@ -484,6 +484,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
+        let sheets = self.workbook.get_worksheet_names();
         // The tables of the source stay with it, so the copy reads its own cells instead.
         let tables = &self.workbook.tables;
         let keeps = |table_name: &str| {
@@ -519,6 +520,13 @@ impl<'a> Model<'a> {
         let mut ordered: Vec<&DefinedName> = defined_names.iter().collect();
         ordered.sort_by_key(|dn| dn.sheet_id != Some(source_sheet_id));
         let mut new_defined_names: Vec<DefinedName> = Vec::new();
+        let source_tables: HashSet<String> = self
+            .workbook
+            .tables
+            .iter()
+            .filter(|(_, table)| table.sheet_name == source_name)
+            .map(|(name, _)| name.clone())
+            .collect();
         for defined_name in ordered {
             let is_local_to_source = defined_name.sheet_id == Some(source_sheet_id);
             let is_global = defined_name.sheet_id.is_none();
@@ -545,6 +553,7 @@ impl<'a> Model<'a> {
                 .unwrap_or(&defined_name.formula);
             let mut node = self.parse_internal_formula(body, &context);
             let before = to_english_string(&node, &context);
+            forget_tables_in_name(&mut node, &sheets, &|table| !source_tables.contains(table));
             rename_sheet_in_node(&mut node, source_index, &new_name);
             let after = to_english_string(&node, &context);
 
