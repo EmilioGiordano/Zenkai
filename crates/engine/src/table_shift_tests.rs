@@ -1081,8 +1081,8 @@ fn undoing_the_delete_of_a_table_sheet_saves_the_table() {
     assert_eq!(reopened.cell(SheetId(0), pos("A1")).number, Some(60.0));
 }
 
-// A column inserted inside the table drops it. A formula that still named the table keeps
-// reading the same cells, written as their range, and undo gives back the structured text.
+// A deleted totals row drops the table. A formula that still named the table keeps reading
+// the same cells, written as their range, and undo gives back the structured text.
 #[test]
 fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
     let dir = tempfile::tempdir().unwrap();
@@ -1109,7 +1109,6 @@ fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
     }
     assert_reads(&book, named);
 
-    // The totals row goes, which drops the table.
     book.delete_rows(sheet, RowIdx::new(5).unwrap(), 1).unwrap();
     assert_reads(&book, dropped);
     book.undo().unwrap();
