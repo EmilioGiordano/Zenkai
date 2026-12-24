@@ -237,11 +237,11 @@ fn the_copy_of_a_sheet_reads_its_own_cells_through_its_names() {
         .filter(|name| name.sheet_id == Some(copy))
         .map(|name| (name.name.clone(), name.formula.replace('=', "")))
         .collect();
-    let on_copy = "'Sheet1 (2)'!$C$6:$C$7";
+    let on_copy = "'Sheet1 (1)'!$C$6:$C$7";
     let expected = [
         ("local", format!("SUM({on_copy})")),
         ("prices", on_copy.to_string()),
-        ("total", format!("SUM({on_copy})+'Sheet1 (2)'!$C$8")),
+        ("total", format!("SUM({on_copy})+'Sheet1 (1)'!$C$8")),
     ];
     assert_eq!(
         of_copy,
