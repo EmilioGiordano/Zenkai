@@ -29,8 +29,7 @@ use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
-    CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
-    walk_within,
+    CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
 };
 use crate::number_text::{
     Affix, ENGLISH, ParsedNumber, Separators, SkipReason, is_ambiguous_text, parse_number_text,
@@ -2315,20 +2314,22 @@ impl Workbook {
         }
     }
 
-    fn step_history<T>(
-        &mut self,
-        step: HistoryStep,
-        run: impl FnOnce(&mut UserModel<'static>, HistoryTake) -> Result<T, String>,
-    ) -> Result<T, EngineError> {
+    fn step_history(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
         let had_step = match step {
             HistoryStep::Undo => self.model.can_undo(),
             HistoryStep::Redo => self.model.can_redo(),
         };
         let before = had_step.then(|| self.sheet_states());
         let moved = self.replay_moves(step);
-        let result = self.model.step(step, run).map_err(rejected);
+        let started = Instant::now();
+        let (taken, result) = self.model.take_step(step);
+        let edit = started.elapsed();
         Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
+        // Evaluated only now: the replay leaves the tables SUBTOTAL reads where they were.
+        let started = Instant::now();
+        self.model.finish_step(taken);
+        let recalculation = started.elapsed();
         // The step is on the other side now, and what it holds changed places with the sheets.
         self.weigh_step(match step {
             HistoryStep::Undo => HistoryStep::Redo,
@@ -2341,11 +2342,17 @@ impl Workbook {
             };
         }
         self.keep_selection_visible();
-        result
+        result.map_err(rejected)?;
+        Ok(EditProfile {
+            edit,
+            recalculation,
+            mode: recalc_mode(&self.model),
+            warm_used_areas: Duration::ZERO,
+        })
     }
 
     fn step_profiled(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
-        let profile = self.step_history(step, |model, take| profiled(model, take))?;
+        let profile = self.step_history(step)?;
         Ok(self.warmed(profile))
     }
 
@@ -3357,7 +3364,7 @@ impl Engine for Workbook {
             self.ignore_replayed(&op);
             return Ok(());
         }
-        self.step_history(HistoryStep::Undo, |model, take| take(model))
+        self.step_history(HistoryStep::Undo).map(|_| ())
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
@@ -3367,7 +3374,7 @@ impl Engine for Workbook {
             self.ignore_replayed(&op);
             return Ok(());
         }
-        self.step_history(HistoryStep::Redo, |model, take| take(model))
+        self.step_history(HistoryStep::Redo).map(|_| ())
     }
 
     fn sizes(&self, sheet: SheetId) -> SheetSizes {

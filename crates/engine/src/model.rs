@@ -86,7 +86,14 @@ pub(crate) enum HistoryStep {
     Redo,
 }
 
-pub(crate) type HistoryTake = fn(&mut UserModel<'static>) -> Result<(), String>;
+// An undo or redo taken and not evaluated yet. `reach` is what it may have changed, or `None`
+// when that may be anything.
+#[must_use]
+pub(crate) struct TakenStep {
+    reach: Option<StepCells>,
+    evaluations: u64,
+    was_paused: bool,
+}
 
 // What an edit may do to the cells inside the areas it reports.
 #[derive(Clone, Copy)]
@@ -480,20 +487,17 @@ impl CachedModel {
         self.model.free_dropped_steps();
     }
 
-    // `run` gets the model and the undo or redo to take on it, once, so a caller can wrap
-    // the step, for instance to time it. The cells it changes are read before it is taken;
-    // a step that failed may have applied in part, so it drops every end.
-    pub(crate) fn step<T>(
-        &mut self,
-        step: HistoryStep,
-        run: impl FnOnce(&mut UserModel<'static>, HistoryTake) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let (reach, take) = match step {
-            HistoryStep::Undo => (self.model.undo_cells(), UserModel::undo as HistoryTake),
-            HistoryStep::Redo => (self.model.redo_cells(), UserModel::redo as HistoryTake),
-        };
+    // Takes the next undo or redo and leaves evaluating it to `finish_step`, which must follow
+    // also when it fails, so the caller can put the tables of the parser in place in between.
+    // The cells it changes are read before it is taken.
+    pub(crate) fn take_step(&mut self, step: HistoryStep) -> (TakenStep, Result<(), String>) {
         let evaluations = self.full_evaluations();
-        let result = run(&mut self.model, take);
+        let was_paused = self.model.is_evaluation_paused();
+        self.model.pause_evaluation();
+        let (reach, result) = match step {
+            HistoryStep::Undo => (self.model.undo_cells(), self.model.undo()),
+            HistoryStep::Redo => (self.model.redo_cells(), self.model.redo()),
+        };
         self.line_styles
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
@@ -502,18 +506,34 @@ impl CachedModel {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        match (reach, &result) {
-            (
-                Some(StepCells {
-                    areas,
-                    sheets,
-                    content,
-                }),
-                Ok(_),
-            ) => {
+        let taken = TakenStep {
+            // A step that failed may have applied in part.
+            reach: reach.filter(|_| result.is_ok()),
+            evaluations,
+            was_paused,
+        };
+        (taken, result)
+    }
+
+    pub(crate) fn finish_step(&mut self, taken: TakenStep) {
+        if !taken.was_paused {
+            self.model.resume_evaluation();
+            self.model.evaluate_if_left_out();
+        }
+        match taken.reach {
+            Some(StepCells {
+                areas,
+                sheets,
+                content,
+            }) => {
                 let changed: Vec<(SheetId, Range)> = areas.iter().filter_map(step_area).collect();
                 let rebuilt: Vec<SheetId> = sheets.iter().copied().map(SheetId).collect();
-                self.keep_extents(&changed, CellChange::AddOrRemove, &rebuilt, evaluations);
+                self.keep_extents(
+                    &changed,
+                    CellChange::AddOrRemove,
+                    &rebuilt,
+                    taken.evaluations,
+                );
                 for (sheet, range) in content.iter().filter_map(step_area) {
                     match self.sheet_key(sheet.0) {
                         Some(key) => {
@@ -526,12 +546,11 @@ impl CachedModel {
                     self.record_unknown();
                 }
             }
-            _ => {
+            None => {
                 self.cache_mut().clear();
                 self.record_unknown();
             }
         }
-        result
     }
 
     fn full_evaluations(&self) -> u64 {
@@ -830,16 +849,18 @@ mod tests {
         );
     }
 
+    fn step(model: &mut CachedModel, step: HistoryStep) {
+        let (taken, result) = model.take_step(step);
+        model.finish_step(taken);
+        result.unwrap();
+    }
+
     fn undo(model: &mut CachedModel) {
-        model
-            .step(HistoryStep::Undo, |model, take| take(model))
-            .unwrap();
+        step(model, HistoryStep::Undo);
     }
 
     fn redo(model: &mut CachedModel) {
-        model
-            .step(HistoryStep::Redo, |model, take| take(model))
-            .unwrap();
+        step(model, HistoryStep::Redo);
     }
 
     fn assert_cached_ends_match_a_walk(model: &CachedModel) {
