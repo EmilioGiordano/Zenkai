@@ -4,6 +4,7 @@ mod assemble;
 mod base;
 mod diff;
 mod drawing_cells;
+mod external_links;
 mod formulas;
 mod layout;
 pub mod limits;
@@ -40,6 +41,10 @@ pub use base::{
     BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
 };
 pub use diff::workbook_differences;
+pub use external_links::{
+    ExternalLink, ExternalLinks, MAX_EXTERNAL_LINK_BYTES, MAX_EXTERNAL_LINKS, PackageLists,
+    external_links,
+};
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
 pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
@@ -375,13 +380,15 @@ fn read_phases<R: Read + Seek>(
     let part_names = tracing::info_span!("open_part_names").in_scope(|| {
         layout::names_in_order(&mut archive).map(|names| layout::part_names_of(&names))
     })?;
-    let layout = PackageLayout {
+    let mut layout = PackageLayout {
         worksheets: worksheet_paths,
         shared_strings,
         styles,
         part_names,
         names_place: package.names_place,
         sheet_links,
+        shared_formulas: Vec::new(),
+        refused_values: cells.iter().map(|cells| cells.refused_value).collect(),
     };
     let names = Names {
         sheets: &package.sheet_names,
@@ -401,7 +408,7 @@ fn read_phases<R: Read + Seek>(
     tracing::info_span!("open_fill")
         .in_scope(|| {
             guarded(|| {
-                assemble::fill(&mut workbook, cells, converted)?;
+                layout.shared_formulas = assemble::fill(&mut workbook, cells, converted)?;
                 Ok(workbook)
             })
         })

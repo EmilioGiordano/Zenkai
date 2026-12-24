@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write};
 
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
+use ironcalc::export::NumberText;
 use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp, SheetZoom};
 
@@ -18,6 +19,7 @@ use crate::carried_moves::{
 };
 use crate::column_units;
 use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
+use crate::external_links::CarriedLinks;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
@@ -298,7 +300,7 @@ impl SheetSettings {
             .format_attribute("baseColWidth")
             .and_then(|base| base.parse().ok())
             .unwrap_or(8.0);
-        column_units::default_stored_width(base).to_string()
+        NumberText(column_units::default_stored_width(base)).to_string()
     }
 
     fn format_attribute(&self, name: &str) -> Option<&str> {
@@ -335,7 +337,7 @@ impl SheetSettings {
             return self;
         }
         let written = |name: &str, set: Option<f64>| match set {
-            Some(value) => Some(value.to_string()),
+            Some(value) => Some(NumberText(value).to_string()),
             None => self.format_attribute(name).map(str::to_string),
         };
         let custom_height = sizes
@@ -506,9 +508,18 @@ pub struct Carried {
     dropped: BTreeMap<Unsupported, u64>,
     losses: u64,
     moves: HashMap<u32, u64>,
+    links: CarriedLinks,
 }
 
 impl Carried {
+    pub(crate) fn with_links(self, links: CarriedLinks) -> Carried {
+        Carried { links, ..self }
+    }
+
+    pub(crate) fn links(&self) -> &CarriedLinks {
+        &self.links
+    }
+
     #[cfg(test)]
     pub fn new(sheets: HashMap<u32, SheetSettings>) -> Carried {
         Carried::with_tables(sheets, HashMap::new())
@@ -534,6 +545,7 @@ impl Carried {
             dropped: BTreeMap::new(),
             losses: 0,
             moves: HashMap::new(),
+            links: CarriedLinks::default(),
         }
     }
 
