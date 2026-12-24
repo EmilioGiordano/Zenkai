@@ -294,8 +294,7 @@ fn a_call_pays_for_every_text_of_its_body() {
     let sum = |text: &str| {
         let mut model = new_empty_model();
         model.lambda_use.limits.held_bytes = 1_000_000;
-        let formula =
-            format!("=LET(f,LAMBDA(g,n,IF(n=0,0,IF(FALSE,{text},n+g(g,n-1)))),f(f,50))");
+        let formula = format!("=LET(f,LAMBDA(g,n,IF(n=0,0,IF(FALSE,{text},n+g(g,n-1)))),f(f,50))");
         text_of(&mut model, &formula)
     };
     for (before, after) in [
