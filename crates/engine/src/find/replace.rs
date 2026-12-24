@@ -10,6 +10,7 @@ use super::scan::{self, Cancelled};
 use super::text::{CellText, Holds};
 use super::{Found, Matcher, Matches, Scope, Search};
 use crate::date_system::DateSystem;
+use crate::date_time_text::Parts;
 use crate::error::EngineError;
 use crate::text_convert::TargetFormat;
 use crate::typed_entry::{CellWrite, exact_input, typed_write};
@@ -100,8 +101,8 @@ impl Replacer<'_> {
         match &cell.holds {
             Holds::Array => None,
             _ if text.is_empty() => Some(CellWrite::keeping_format(text)),
-            Holds::Time => None,
-            Holds::DateAndTime { after, time } => {
+            Holds::Moment(Parts::Time) => None,
+            Holds::Moment(Parts::DateAndTime { after, time }) => {
                 let date = text.strip_suffix(after.as_str())?;
                 let (value, format) = self.number(date.to_string())?;
                 let is_date = format.is_some_and(|code| is_likely_date_number_format(&code));
@@ -112,9 +113,11 @@ impl Replacer<'_> {
             // Kept as a formula even in a cell formatted as text, as Excel does.
             Holds::Formula if text.starts_with('=') => Some(CellWrite::keeping_format(text)),
             Holds::Formula | Holds::Constant => Some(self.typed(text, cell.format)),
-            Holds::Date if text.starts_with('=') => Some(CellWrite::keeping_format(text)),
+            Holds::Moment(Parts::Date) if text.starts_with('=') => {
+                Some(CellWrite::keeping_format(text))
+            }
             // Excel leaves a date it cannot read back as text; a date never becomes text here.
-            Holds::Date => self.number(text).map(|(value, _)| number_input(value)),
+            Holds::Moment(Parts::Date) => self.number(text).map(|(value, _)| number_input(value)),
         }
     }
 

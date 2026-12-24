@@ -4,9 +4,9 @@
 use zenkai_types::Language;
 
 use crate::date_system::DateSystem;
+use crate::date_time_text::short_date_code;
 use crate::day_first_date::{DayFirst, read_day_first};
 use crate::text_numbers::{CalendarDate, read_typed_date};
-use crate::typed_entry::short_date_code;
 use crate::yearless_date::small_number;
 
 const DAY_MILLISECONDS: f64 = 86_400_000.0;

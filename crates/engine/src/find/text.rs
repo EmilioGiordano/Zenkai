@@ -4,8 +4,7 @@
 use std::borrow::Cow;
 
 use ironcalc::base::Model;
-use ironcalc::base::formatter::dates::split_serial;
-use ironcalc::base::formatter::lexer::{Lexer, Token, is_likely_percent_number_format};
+use ironcalc::base::formatter::lexer::is_likely_percent_number_format;
 use ironcalc::base::language::get_default_language;
 use ironcalc::base::locale::get_default_locale;
 use ironcalc::base::number_format::{get_num_fmt_str, to_excel_precision_str};
@@ -13,12 +12,9 @@ use ironcalc::base::types::{ArrayKind, Cell};
 use zenkai_types::{Language, SheetId};
 
 use crate::date_system::DateSystem;
+use crate::date_time_text::{Moment, Parts, date_time_text};
 use crate::text_convert::TargetFormat;
-use crate::typed_entry::{short_date_code, shown_as};
 use crate::workbook::Workbook;
-
-// Excel puts two spaces between the date and the time of a cell.
-const DATE_TIME_GAP: &str = "  ";
 
 pub(super) struct CellText<'a> {
     pub(super) text: Cow<'a, str>,
@@ -34,16 +30,12 @@ pub(super) enum Holds {
     Formula,
     // The formula of an array over several cells, none of which changes alone.
     Array,
-    Date,
-    // What follows the date in the text, and what the value adds to that date: a part of the
-    // day, or a little less than nothing when the clock rounds up to midnight.
-    DateAndTime { after: String, time: f64 },
-    Time,
+    Moment(Parts),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reads {
-    Date,
+    Moment(Moment),
     Percent,
     AsStored,
 }
@@ -59,27 +51,6 @@ const UNSTYLED: StyleReading = StyleReading {
     quoted: false,
     format: TargetFormat::Other,
 };
-
-pub(crate) fn shows_a_date_or_time(code: &str) -> bool {
-    let mut lexer = Lexer::new(code);
-    loop {
-        match lexer.next_token() {
-            Token::EOF => return false,
-            Token::Hour
-            | Token::HourPadded
-            | Token::Second
-            | Token::SecondPadded
-            | Token::ElapsedHour
-            | Token::ElapsedHourPadded
-            | Token::ElapsedMinute
-            | Token::ElapsedMinutePadded
-            | Token::ElapsedSecond
-            | Token::ElapsedSecondPadded => return true,
-            token if token.is_date() => return true,
-            _ => {}
-        }
-    }
-}
 
 // The styles are read once for the whole sheet, not once per cell.
 pub(super) struct TextReader<'a> {
@@ -100,8 +71,8 @@ impl<'a> TextReader<'a> {
             .map(|xf| {
                 let code = get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts);
                 StyleReading {
-                    reads: if shows_a_date_or_time(code) {
-                        Reads::Date
+                    reads: if let Some(moment) = Moment::of_code(code) {
+                        Reads::Moment(moment)
                     } else if is_likely_percent_number_format(code) {
                         Reads::Percent
                     } else {
@@ -169,42 +140,16 @@ impl<'a> TextReader<'a> {
     }
 
     fn number(&self, value: f64, reads: Reads) -> (Cow<'a, str>, Holds) {
-        let dated = match reads {
-            Reads::Date => self.dated(value),
-            Reads::Percent | Reads::AsStored => None,
+        if let Reads::Moment(moment) = reads
+            && let Some((text, parts)) = date_time_text(value, moment, self.language, self.days)
+        {
+            return (Cow::Owned(text), Holds::Moment(parts));
+        }
+        let text = match reads {
+            Reads::Percent => format!("{}%", to_excel_precision_str(value * 100.0)),
+            Reads::Moment(_) | Reads::AsStored => to_excel_precision_str(value),
         };
-        let (text, holds) = dated.unwrap_or_else(|| {
-            let text = match reads {
-                Reads::Percent => format!("{}%", to_excel_precision_str(value * 100.0)),
-                Reads::Date | Reads::AsStored => to_excel_precision_str(value),
-            };
-            (text, Holds::Constant)
-        });
-        (Cow::Owned(text), holds)
-    }
-
-    // `None` for a number that is no date, such as a negative one, which reads as a number.
-    fn dated(&self, value: f64) -> Option<(String, Holds)> {
-        if value < 0.0 {
-            return None;
-        }
-        let clock = match self.language {
-            Language::English => "h:mm:ss AM/PM",
-            Language::Spanish => "h:mm:ss",
-        };
-        // The clock can round to the next midnight, and the date beside it is that day's.
-        let (day, _) = split_serial(value, 1);
-        if day == 0 {
-            return Some((shown_as(value, clock, self.days)?, Holds::Time));
-        }
-        let day = day as f64;
-        let date = shown_as(day, short_date_code(self.language), self.days)?;
-        let time = value - day;
-        if time == 0.0 {
-            return Some((date, Holds::Date));
-        }
-        let after = format!("{DATE_TIME_GAP}{}", shown_as(value, clock, self.days)?);
-        Some((format!("{date}{after}"), Holds::DateAndTime { after, time }))
+        (Cow::Owned(text), Holds::Constant)
     }
 }
 
