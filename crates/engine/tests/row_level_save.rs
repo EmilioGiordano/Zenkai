@@ -414,6 +414,34 @@ fn replace_part(file: &Path, name: &str, edit: impl Fn(String) -> String) {
     std::fs::write(file, bytes).unwrap();
 }
 
+// Only the checksum of the part is wrong, so nothing tells before its end.
+fn damaged_checksum_keeping_stamp(file: &Path, name: &str) {
+    let modified = std::fs::metadata(file).unwrap().modified().unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
+    let header = archive.by_name(name).unwrap().central_header_start();
+    drop(archive);
+    let checksum = usize::try_from(header).unwrap() + 16;
+    let mut bytes = std::fs::read(file).unwrap();
+    bytes[checksum] ^= 1;
+    std::fs::write(file, bytes).unwrap();
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
+fn a_damaged_sheet_is_an_unusable_file_also_when_its_rows_cannot_be_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let document = dir.path().join("book.xlsx");
+    let mut book = zenkai_base(&document);
+    book.set_input(SheetId(0), pos(0, 2), "=A1*3").unwrap();
+    damaged_checksum_keeping_stamp(&document, ROWS_PART);
+    let refused = save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap());
+    assert!(
+        matches!(refused, Err(EngineError::BaseUnusable { .. })),
+        "{refused:?}"
+    );
+}
+
 // The reader takes a row numbered only by its cells; the copy, which cannot place it, refuses.
 #[test]
 fn rows_the_copy_cannot_read_fail_once_then_are_written_whole() {
