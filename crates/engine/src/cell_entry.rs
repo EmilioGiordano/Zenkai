@@ -1,7 +1,8 @@
 // What a cell held, kept so that it can be written back later with the same value, type and
 // number format, where its input alone would come back as a text or another date.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use ironcalc::base::types::{ArrayKind, Cell};
 use zenkai_types::{CellPos, Range, SheetId};
@@ -28,12 +29,21 @@ pub struct CellEntry {
 enum EntryContent {
     Input(String),
     // The formula of another cell spills here, so there is nothing to write back.
-    Spilled,
+    Spilled(Spill),
     // The first cell of a formula entered with Ctrl+Shift+Enter, with its columns and rows.
     Array { formula: String, size: (i32, i32) },
     // Another cell of the array formula that starts there.
     ArrayPart(CellPos),
 }
+
+// Where the formula that spills over a cell is, and its text, which the cells of one read share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Spill {
+    anchor: CellPos,
+    formula: Arc<str>,
+}
+
+type SpillFormulas = HashMap<CellPos, Arc<str>>;
 
 impl Default for EntryContent {
     fn default() -> EntryContent {
@@ -107,6 +117,17 @@ impl CellEntry {
         CellEntry { content, ..self }
     }
 
+    // A cell under a spill holds nothing of its own, so another formula there is no change.
+    pub fn is_unchanged_from(&self, before: &CellEntry) -> bool {
+        let both_spilled = matches!(
+            (&self.content, &before.content),
+            (EntryContent::Spilled(_), EntryContent::Spilled(_))
+        );
+        (both_spilled || self.content == before.content)
+            && self.written_under == before.written_under
+            && self.shown_under == before.shown_under
+    }
+
     // The first cell of the array formula that the entry, read at `pos`, shares with other cells.
     // Those can only be written back together.
     pub fn shared_array(&self, pos: CellPos) -> Option<CellPos> {
@@ -121,7 +142,9 @@ impl CellEntry {
     fn input(&self) -> &str {
         match &self.content {
             EntryContent::Input(input) => input,
-            EntryContent::Spilled | EntryContent::Array { .. } | EntryContent::ArrayPart(_) => "",
+            EntryContent::Spilled(_) | EntryContent::Array { .. } | EntryContent::ArrayPart(_) => {
+                ""
+            }
         }
     }
 }
@@ -137,6 +160,23 @@ impl From<&str> for CellEntry {
 
 impl Workbook {
     pub fn cell_entry(&self, sheet: SheetId, pos: CellPos) -> CellEntry {
+        self.read_entry(sheet, pos, &mut SpillFormulas::new())
+    }
+
+    // The entry of each cell, reading once the formula that spills over many.
+    pub fn cell_entries(
+        &self,
+        sheet: SheetId,
+        cells: impl IntoIterator<Item = CellPos>,
+    ) -> Vec<CellEntry> {
+        let mut spills = SpillFormulas::new();
+        cells
+            .into_iter()
+            .map(|pos| self.read_entry(sheet, pos, &mut spills))
+            .collect()
+    }
+
+    fn read_entry(&self, sheet: SheetId, pos: CellPos, spills: &mut SpillFormulas) -> CellEntry {
         let holds_text = matches!(
             self.stored_cell(sheet, pos),
             None | Some(Cell::EmptyCell { .. } | Cell::SharedString { .. })
@@ -148,15 +188,16 @@ impl Workbook {
             EntryFormat::of(code.clone())
         };
         CellEntry {
-            content: self.entry_content(sheet, pos),
+            content: self.entry_content(sheet, pos, spills),
             written_under,
             shown_under: EntryFormat::of(code),
         }
     }
 
     // Whether the cell has the value, text or formula that a write over `before` left, under any
-    // format unless the format is all it changed. Where the write left a spill that is gone
-    // since, the cell is still as written.
+    // Whether the cell has the value, text or formula that a write over `before` left, under any
+    // format unless the format is all it changed; a cell under a spill, that the same formula
+    // spills there. Where the write left a spill that is gone since, the cell is still as written.
     pub fn still_holds(
         &self,
         sheet: SheetId,
@@ -167,9 +208,9 @@ impl Workbook {
         if written.content == before.content {
             return self.cell_entry(sheet, pos) == *written;
         }
-        let content = self.entry_content(sheet, pos);
+        let content = self.entry_content(sheet, pos, &mut SpillFormulas::new());
         let spill_gone = || {
-            written.content == EntryContent::Spilled
+            matches!(written.content, EntryContent::Spilled(_))
                 && content == EntryContent::default()
                 && content != before.content
         };
@@ -213,20 +254,26 @@ impl Workbook {
             .cell(row_i32(pos.row), col_i32(pos.col))
     }
 
-    fn entry_content(&self, sheet: SheetId, pos: CellPos) -> EntryContent {
+    // The input that enters the same text, value or formula in the cell itself.
+    fn same_input(&self, sheet: SheetId, pos: CellPos) -> String {
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
-        // The input that enters the same text, value or formula in the cell itself.
-        let input = || {
-            self.model
-                .get_model()
-                .extend_to(sheet.0, row, col, row, col)
-                .unwrap_or_default()
-        };
+        self.model
+            .get_model()
+            .extend_to(sheet.0, row, col, row, col)
+            .unwrap_or_default()
+    }
+
+    fn entry_content(
+        &self,
+        sheet: SheetId,
+        pos: CellPos,
+        spills: &mut SpillFormulas,
+    ) -> EntryContent {
         match self.stored_cell(sheet, pos) {
             Some(Cell::NumberCell { v, .. }) => EntryContent::Input(exact_input(*v)),
             Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse => {
                 EntryContent::Array {
-                    formula: input(),
+                    formula: self.same_input(sheet, pos),
                     size: array.r,
                 }
             }
@@ -236,10 +283,16 @@ impl Workbook {
                     Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse => {
                         EntryContent::ArrayPart(start)
                     }
-                    _ => EntryContent::Spilled,
+                    _ => EntryContent::Spilled(Spill {
+                        anchor: start,
+                        formula: spills
+                            .entry(start)
+                            .or_insert_with(|| self.same_input(sheet, start).into())
+                            .clone(),
+                    }),
                 }
             }
-            _ => EntryContent::Input(input()),
+            _ => EntryContent::Input(self.same_input(sheet, pos)),
         }
     }
 
@@ -329,7 +382,7 @@ fn whole_arrays(
     for (down, row) in (0..).zip(rows) {
         for (across, entry) in (0..).zip(row) {
             match &entry.content {
-                EntryContent::Input(_) | EntryContent::Spilled => {}
+                EntryContent::Input(_) | EntryContent::Spilled(_) => {}
                 EntryContent::ArrayPart(_) => parts += 1,
                 EntryContent::Array { formula, size } => {
                     let start = CellPos::new(origin.row.offset(down), origin.col.offset(across));
@@ -342,7 +395,7 @@ fn whole_arrays(
                         .positions()
                         .all(|pos| pos == start || content_at(pos) == Some(&part))
                     {
-                        return Err(part_of_an_array());
+                        return Err(EngineError::PartOfArray);
                     }
                     parts_of_arrays += range.cell_count() - 1;
                     arrays.push((range, formula.as_str()));
@@ -351,15 +404,9 @@ fn whole_arrays(
         }
     }
     if parts != parts_of_arrays {
-        return Err(part_of_an_array());
+        return Err(EngineError::PartOfArray);
     }
     Ok(arrays)
-}
-
-fn part_of_an_array() -> EngineError {
-    EngineError::Rejected(
-        "an array formula can only be written back over all its cells".to_string(),
-    )
 }
 
 #[cfg(test)]

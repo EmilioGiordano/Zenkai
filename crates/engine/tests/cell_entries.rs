@@ -160,6 +160,22 @@ fn a_cell_of_a_spill_is_not_the_value_it_shows() {
     assert_eq!(spilled[3], written[3]);
 }
 
+#[test]
+fn a_spilled_cell_is_as_written_only_while_the_same_formula_spills_there() {
+    let mut book = a_spill();
+    let before = CellEntry::from("8");
+    let written = book.cell_entry(SHEET, at("A2"));
+    let holds = |book: &mut Workbook, a1: &str, text: &str| {
+        book.set_input(SHEET, at(a1), text).unwrap();
+        book.still_holds(SHEET, at("A2"), &written, &before)
+    };
+    assert!(holds(&mut book, "D1", "1"));
+    assert!(!holds(&mut book, "A1", "=SEQUENCE(3,1,100)"));
+    assert!(holds(&mut book, "A1", "=SEQUENCE(3)"));
+    assert!(holds(&mut book, "A1", "x"), "the spill is gone");
+    assert!(!holds(&mut book, "A2", "=SEQUENCE(3)"));
+}
+
 proptest! {
     #[test]
     fn any_number_comes_back_exactly(
