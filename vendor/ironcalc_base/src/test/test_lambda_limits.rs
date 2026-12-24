@@ -417,12 +417,15 @@ fn a_formula_pays_for_the_lambdas_no_one_calls() {
             "=IFERROR(LAMBDA(y,many+many+many)(1),5)+ISERROR(given)",
         );
         model._set("A3", "=LAMBDA(x,x+1)(6)");
+        // An argument is evaluated before the call it is for starts.
+        model._set("A4", "=IFERROR(LAMBDA(y,1)(many+many+many),5)");
         model.evaluate();
         let start = &given[..20];
         assert_eq!(model._get_text("A1"), "#NUM!", "{start}");
         assert_eq!(model._get_text("A2"), "5", "{start}");
         assert_eq!(model._get_text("B9"), "1", "{start}");
         assert_eq!(model._get_text("A3"), "7", "{start}");
+        assert_eq!(model._get_text("A4"), "#NUM!", "{start}");
     }
 }
 

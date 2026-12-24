@@ -172,7 +172,8 @@ impl LambdaUse {
         self.formula.running -= 1;
         self.formula.depth -= lambda.parameters.len() + 1;
         self.formula.held_bytes -= lambda.body_bytes;
-        if self.formula.running == 0 && self.formula.made <= self.limits.calls {
+        let is_kept = self.formula.is_definition_refused || self.formula.made > self.limits.calls;
+        if self.formula.running == 0 && !is_kept {
             self.formula.refusal = None;
         }
     }
