@@ -401,6 +401,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   whether an edit evaluated in full (`src/incremental.rs`, `src/model.rs`,
   `src/new_empty.rs`). Needs the incremental recalculation. Test:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
+- `Model::formula_evaluations` counts the formulas evaluated since the model was created, so a
+  caller can check that an edit evaluates each one it reaches once (`src/model.rs`,
+  `src/new_empty.rs`). Its test needs the incremental recalculation:
+  `formula_evaluations_counts_each_formula_reached_once` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
 - `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:

@@ -267,6 +267,8 @@ pub struct Model<'a> {
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
     pub(crate) full_evaluations: u64,
+    /// How many times a formula of a cell was evaluated, since the model was created.
+    pub(crate) formula_evaluations: u64,
     /// How many times every conditional formatting rule was evaluated, since the model was
     /// created.
     pub(crate) conditional_formatting_evaluations: u64,
@@ -1544,6 +1546,12 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// How many times a formula of a cell was evaluated, since the model was created, so a caller
+    /// can check that an edit evaluates each formula it reaches once.
+    pub fn formula_evaluations(&self) -> u64 {
+        self.formula_evaluations
+    }
+
     // Evaluates a cell and returns the value in the cell
     // FIXME: CalcResult cannot be Array or Range, should we have a different type?
     pub(crate) fn evaluate_cell(&mut self, cell_reference: CellReferenceIndex) -> CalcResult {
@@ -1611,6 +1619,7 @@ impl<'a> Model<'a> {
                 }
                 let original_cell = cell.clone();
                 let mut held = (1, 1);
+                self.formula_evaluations += 1;
                 // Clear the pre-existing spill area of a dynamic formula before re-evaluating.
                 // This must happen after the CellState check so that a recursive call from a
                 // spill cell does not wipe out spill cells that were just written.
@@ -1948,6 +1957,7 @@ impl<'a> Model<'a> {
             range_totals: RangeTotals::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            formula_evaluations: 0,
             conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
