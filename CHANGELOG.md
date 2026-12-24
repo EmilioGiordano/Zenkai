@@ -152,6 +152,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#750](https://github.com/EmilioGiordano/Zenkai/issues/750))
 - Formulas and names that read only cells a cut is pasted over show `#REF!`, as in Excel, instead of reading the pasted cells. A range that loses cells past one of its edges gets shorter, and one whose whole first or last rows or columns are cut follows them: after cutting A3:A5 onto A7, `=SUM(A1:A5)` is `=SUM(A1:A9)`. When they are cut to another sheet the range keeps the rest.
   ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
+- A LAMBDA that calls itself without end, or too many times, gives `#NUM!` in its cell, as in Excel, instead of closing the app, whether it is typed, pasted or comes in a file. One that ends can call itself thousands of times. Names that each call the one before twice also end with `#NUM!` instead of calculating forever.
+  ([#784](https://github.com/EmilioGiordano/Zenkai/issues/784))
 
 ### Window and appearance
 
