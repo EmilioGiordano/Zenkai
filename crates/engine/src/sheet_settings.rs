@@ -24,6 +24,7 @@ use crate::model::HistoryStep;
 use crate::saved::Remains;
 use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place};
 use crate::sheet_zoom::zoom_of;
+use crate::table_columns::lost_columns;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
 
 const MAX_ROW: u32 = 1_048_576;
@@ -676,6 +677,7 @@ impl Carried {
             .map(|ws| ws.name.as_str())
             .unwrap_or_default();
         let mut lost: Vec<Unsupported> = Vec::new();
+        let lost_columns = lost_columns(self.tables.get(&sheet_id), op);
         let mut taken_tables: Vec<(u32, Option<SheetTables>)> = Vec::new();
         let mut table_outcomes: HashMap<u32, (bool, bool, Vec<String>)> = HashMap::new();
         for ws in &book.worksheets {
@@ -684,7 +686,7 @@ impl Carried {
             if id == sheet_id {
                 if let Some(entry) = self.tables.get_mut(&id) {
                     let before = (!held).then(|| entry.clone());
-                    let outcome = move_same_sheet(entry, op, ws, book, &all_sheets);
+                    let outcome = move_same_sheet(entry, op, &lost_columns, ws, book, &all_sheets);
                     if outcome.changed
                         && let Some(before) = before
                     {
@@ -711,7 +713,8 @@ impl Carried {
                 }
             } else if let Some(entry) = self.tables.get_mut(&id) {
                 let before = (!held).then(|| entry.clone());
-                let outcome = move_other_sheet(entry, op, &ws.name, moved_name, &all_sheets);
+                let outcome =
+                    move_other_sheet(entry, op, &lost_columns, &ws.name, moved_name, &all_sheets);
                 if outcome.changed
                     && let Some(before) = before
                 {

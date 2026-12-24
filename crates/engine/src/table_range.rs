@@ -189,20 +189,11 @@ pub(crate) fn shift_table_range(
             }
         }
         (LineAxis::Column, LineChange::Delete) => {
-            let del_first = op.at;
-            let del_last = op.at.saturating_add(op.count).saturating_sub(1);
-            if del_last < c1 {
-                let nc1 = c1.checked_sub(op.count)?;
-                let nc2 = c2.checked_sub(op.count)?;
-                Some(Range::new(
-                    CellPos::new(range.start.row, ColIdx::new(u16::try_from(nc1).ok()?)?),
-                    CellPos::new(range.end.row, ColIdx::new(u16::try_from(nc2).ok()?)?),
-                ))
-            } else if del_first > c2 {
-                Some(range)
-            } else {
-                None
-            }
+            let (nc1, nc2) = shift_span(c1, c2, op.at, op.count, op.change, max_cols)?;
+            Some(Range::new(
+                CellPos::new(range.start.row, ColIdx::new(u16::try_from(nc1).ok()?)?),
+                CellPos::new(range.end.row, ColIdx::new(u16::try_from(nc2).ok()?)?),
+            ))
         }
     }
 }
@@ -486,14 +477,35 @@ mod tests {
             shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Delete, 5, 2)),
             Some(base)
         );
-        assert_eq!(
-            shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Delete, 2, 1)),
-            None
-        );
-        assert_eq!(
-            shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Delete, 4, 1)),
-            None
-        );
+        for (at, count, left) in [
+            (2, 1, "C2:D5"),
+            (3, 1, "C2:D5"),
+            (4, 1, "C2:D5"),
+            (1, 2, "B2:C5"),
+            (3, 5, "C2:C5"),
+        ] {
+            assert_eq!(
+                shift_table_range(
+                    base,
+                    1,
+                    0,
+                    op(LineAxis::Column, LineChange::Delete, at, count)
+                ),
+                Some(r(left)),
+                "{count} columns from {at}"
+            );
+        }
+        for (at, count) in [(2, 3), (0, 9)] {
+            assert_eq!(
+                shift_table_range(
+                    base,
+                    1,
+                    0,
+                    op(LineAxis::Column, LineChange::Delete, at, count)
+                ),
+                None
+            );
+        }
     }
 
     #[test]

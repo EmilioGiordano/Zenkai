@@ -67,6 +67,7 @@ mod shown_cells;
 mod sort_header;
 mod streamed_write;
 mod style_growth;
+mod table_columns;
 mod table_fill;
 mod table_formula;
 mod table_formula_scan;

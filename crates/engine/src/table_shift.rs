@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+use ironcalc::base::LostColumns;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
 use zenkai_types::{LineOp, Range};
 use zenkai_xlsx_reader::SheetTablePart;
 
 use crate::kept_beside::Weight;
+use crate::table_columns::{columns_after, edit_columns, formulas_without};
 use crate::table_headers::header_matches_at;
 use crate::table_range::{mark_range_conflicts, shift_table_range};
 use crate::table_xml::{
@@ -150,8 +152,7 @@ pub(crate) fn build_sheet_tables(
 
 // The tables of the edited sheet that `op` moves or resizes, with the range each covers
 // after it, known before the edit runs. A table the checks after the edit drop is still in:
-// formulas naming it are then written as the ranges it covered there. A column inserted or
-// deleted inside a table is left out, as the table's columns would no longer match it.
+// formulas naming it are then written as the ranges it covered there.
 pub(crate) fn table_moves(state: &SheetTables, op: LineOp) -> TableMoves {
     let mut moves = TableMoves::default();
     let SheetTables::Tracked(tables) = state else {
@@ -161,17 +162,21 @@ pub(crate) fn table_moves(state: &SheetTables, op: LineOp) -> TableMoves {
         if let Some(range) =
             shift_table_range(table.range, table.header_rows, table.totals_rows, op)
             && range != table.range
-            && range.cols() == table.range.cols()
         {
             moves.insert(&table.name, format_table_range(range));
+            if let Some(columns) = columns_after(&table.columns, table.range, op) {
+                moves.set_columns(&table.name, columns);
+            }
         }
     }
     moves
 }
 
+// `lost` holds the columns the edit deletes from the tables of its sheet.
 pub(crate) fn move_same_sheet(
     state: &mut SheetTables,
     op: LineOp,
+    lost: &LostColumns,
     sheet: &Worksheet,
     book: &Workbook,
     all_sheets: &[String],
@@ -196,11 +201,18 @@ pub(crate) fn move_same_sheet(
             let mut dropped_any = false;
             let mut changed = false;
             for table in tables.iter() {
+                let columns = columns_after(&table.columns, table.range, op);
+                let without_lost = formulas_without(&table.xml, &table.name, lost);
+                let xml = without_lost.as_deref().unwrap_or(&table.xml);
                 let shifted =
                     shift_table_range(table.range, table.header_rows, table.totals_rows, op)
                         .and_then(|new_range| {
+                            let edited = match columns {
+                                Some(_) => Some(edit_columns(xml, table.range, new_range, op)?),
+                                None => None,
+                            };
                             let new_xml = rewrite_table_same_sheet(
-                                &table.xml,
+                                edited.as_deref().unwrap_or(xml),
                                 &table.parsed(),
                                 new_range,
                                 op,
@@ -219,6 +231,7 @@ pub(crate) fn move_same_sheet(
                             range: new_range,
                             digest: new_digest,
                             xml: Arc::from(new_xml),
+                            columns: columns.unwrap_or_else(|| table.columns.clone()),
                             ..table.clone()
                         }));
                     }
@@ -270,6 +283,7 @@ pub(crate) fn move_same_sheet(
 pub(crate) fn move_other_sheet(
     state: &mut SheetTables,
     op: LineOp,
+    lost: &LostColumns,
     table_sheet: &str,
     moved_sheet: &str,
     all_sheets: &[String],
@@ -292,7 +306,10 @@ pub(crate) fn move_other_sheet(
     let mut changed = false;
     let mut dropped_any = false;
     for table in tables.iter() {
-        match rewrite_table_other_sheet(&table.xml, op, table_sheet, moved_sheet, all_sheets) {
+        let without_lost = formulas_without(&table.xml, &table.name, lost);
+        let xml = without_lost.as_deref().unwrap_or(&table.xml);
+        let shifted = rewrite_table_other_sheet(xml, op, table_sheet, moved_sheet, all_sheets);
+        match shifted.map(|new_xml| new_xml.or(without_lost)) {
             Some(Some(new_xml)) => {
                 changed = true;
                 let new_digest = xml_digest(&new_xml);

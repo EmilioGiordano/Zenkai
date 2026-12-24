@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
-use ironcalc::base::expressions::parser::structured_reference::TableMoves;
+use ironcalc::base::expressions::parser::structured_reference::{TableMoves, columns_named};
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
@@ -2037,20 +2037,17 @@ impl Workbook {
         for ws in &book.worksheets {
             if let Some(SheetTables::Tracked(list)) = self.carried.sheet_tables(ws.sheet_id) {
                 for table in list {
-                    tracked_by_name.insert(
-                        table.name.to_ascii_lowercase(),
-                        (ws.sheet_id, format_table_range(table.range)),
-                    );
+                    tracked_by_name.insert(table.name.to_ascii_lowercase(), (ws.sheet_id, table));
                 }
             }
         }
         let mut parser_tables = std::collections::HashMap::new();
         for (key, orig) in &book.tables {
-            if let Some((sheet_id, reference)) =
-                tracked_by_name.get(&orig.name.to_ascii_lowercase())
+            if let Some((sheet_id, tracked)) = tracked_by_name.get(&orig.name.to_ascii_lowercase())
             {
                 let mut updated = orig.clone();
-                updated.reference = reference.clone();
+                updated.reference = format_table_range(tracked.range);
+                updated.columns = columns_named(&orig.columns, &tracked.columns);
                 if let Some(current_name) = name_by_id.get(sheet_id) {
                     updated.sheet_name = current_name.clone();
                 }
