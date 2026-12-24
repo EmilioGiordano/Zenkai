@@ -26,7 +26,7 @@ const MAX_CALLS: u32 = 16 * 1_048_576;
 const MAX_HELD_BYTES: usize = 512 * 1024 * 1024;
 
 /// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
-/// without optimizations: there is room for 57 KB in each of 8,190.
+/// without optimizations: there is room for 56 KB in each of 8,190.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
 pub(crate) struct LambdaLimits {
