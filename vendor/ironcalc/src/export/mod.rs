@@ -35,7 +35,7 @@ use ironcalc_base::{get_milliseconds_since_epoch, Model};
 pub use self::auto_filter::get_filter_database_xml;
 pub use self::error_codes::excel_code;
 pub use self::number_text::NumberText;
-pub use self::shared_formulas::excel_never_shares;
+pub use self::shared_formulas::names_a_sheet;
 pub use self::shared_strings::get_shared_string_item_xml;
 pub use self::styles::{get_style_items_xml, StyleItemCounts, StyleItems};
 pub use self::workbook::get_defined_name_formulas;

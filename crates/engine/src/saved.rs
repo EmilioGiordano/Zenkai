@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
-use ironcalc::export::{ValueMetadata, excel_never_shares};
+use ironcalc::export::{ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{NamesPlace, PackageLayout, PartNames, SharedStrings};
 
@@ -376,7 +376,9 @@ pub(crate) struct FileOnDisk<'a> {
     pub(crate) parts: OpenedParts,
 }
 
-// Judged on the formulas the model read, before anything edits them.
+// Judged on the formulas the model read, before anything edits them. Only what Excel is known
+// to refuse counts: a sheet it may have written itself stays as it is, though a save never
+// shares all it finds shared.
 fn refused_by_excel(layout: &PackageLayout, data: ModelData<'_>, links: usize) -> Vec<bool> {
     (0..layout.worksheets.len())
         .map(|index| {
@@ -389,7 +391,7 @@ fn refused_by_excel(layout: &PackageLayout, data: ModelData<'_>, links: usize) -
                         usize::try_from(number)
                             .ok()
                             .and_then(|number| formulas?.get(number))
-                            .is_some_and(|(formula, _)| excel_never_shares(formula))
+                            .is_some_and(|(formula, _)| names_a_sheet(formula))
                     })
                 })
         })
