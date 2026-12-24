@@ -19,10 +19,10 @@ use super::text_columns::Step;
 use super::text_columns_paths::{open_wizard, to_step};
 use super::{Severity, Workspace};
 use crate::actions::{
-    ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek, Copy, Cut, DeleteRows,
-    DeleteSheet, DuplicateSheet, FillDown, GoalSeek, InsertColumns, InsertRows, MoveSheetRight,
-    NewSheet, Paste, PasteSpecial, Redo, RejectAllAgentChanges, RemoveDuplicates, RenameSheet,
-    SortDescending, TextToColumnsFinish,
+    ApplyFillSeries, ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek,
+    ConfirmFillSeries, Copy, Cut, DeleteRows, DeleteSheet, DuplicateSheet, FillDown, FillSeries,
+    GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet, Paste, PasteSpecial, Redo,
+    RejectAllAgentChanges, RemoveDuplicates, RenameSheet, SortDescending, TextToColumnsFinish,
 };
 use crate::agent_review::Review;
 
@@ -720,6 +720,34 @@ fn a_fill_between_many_hidden_rows_settles_the_changes_it_writes_over(cx: &mut T
         inputs(&mut app, ["C2", "C4", "C5", "C600"]),
         ["=$A2*2", "=$A4*2", "", "=$A600*2"]
     );
+}
+
+#[gpui_kit::test]
+fn a_change_in_a_row_that_a_fill_skips_stays_in_the_review(cx: &mut TestAppContext) {
+    let mut app = doubled_in(cx, filtered(FILLED_ROWS, |row| row == 3));
+    app.drag_fill_handle("C1:C1", "C1:C300");
+    assert_eq!(marked(&mut app), ["C3"]);
+    reject_all(&mut app);
+    assert_eq!(
+        inputs(&mut app, ["C2", "C3", "C4"]),
+        ["=$A2*2", "", "=$A4*2"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_series_over_a_change_settles_it(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, at("C1"), "1").unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "C2", &["2", "3", "4"]);
+    assert_eq!(marked(&mut app), ["C2", "C3", "C4"]);
+    app.select("C1:C300");
+    app.dispatch(FillSeries);
+    app.dispatch(ApplyFillSeries);
+    app.dispatch(ConfirmFillSeries);
+    assert_eq!(pending(&mut app), 0);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["C2", "C4", "C300"]), ["2", "4", "300"]);
 }
 
 #[gpui_kit::test]
