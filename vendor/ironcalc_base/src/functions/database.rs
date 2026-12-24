@@ -6,8 +6,8 @@ use crate::{
 };
 
 use super::util::{
-    compare_values, from_wildcard_to_regex, parse_date_time_criterion, result_is_equal_to_number,
-    result_matches_regex,
+    compare_values, criterion_number, from_wildcard_to_regex, result_is_equal_to_number,
+    result_is_equal_to_string, result_matches_regex,
 };
 
 impl<'a> Model<'a> {
@@ -769,7 +769,7 @@ impl<'a> Model<'a> {
         let criteria_number = parse_formatted_number(&criteria, &[], self.locale, date_system)
             .ok()
             .map(|(number, _)| number)
-            .or_else(|| parse_date_time_criterion(&criteria, self.locale, date_system));
+            .or_else(|| criterion_number(&criteria, self.locale, date_system));
 
         match op {
             ">" | ">=" | "<" | "<=" => {
@@ -829,6 +829,13 @@ impl<'a> Model<'a> {
                 compare_values(&lhs, &rhs) != 0
             }
             _ => {
+                // The same text always matches, whatever is read in it.
+                if let CalcResult::String(s) = crit_cell {
+                    let written = s.strip_prefix('=').unwrap_or(s);
+                    if result_is_equal_to_string(db_val, &written.to_lowercase()) {
+                        return true;
+                    }
+                }
                 // equality. For strings, support wildcards (*, ?)
                 if let Some(n) = criteria_number {
                     // numeric equals

@@ -895,7 +895,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
   spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
-  `criterion_key` and `value_keys` in `src/functions/util.rs`,
+  `criterion_keys` and `value_keys` in `src/functions/util.rs`,
   `src/functions/statistical/if_ifs.rs`). Needs the per-evaluation criteria ranges. Tests:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
   alone), `a_keyed_criterion_matches_only_values_with_its_key` in `src/functions/util.rs`,
@@ -1260,7 +1260,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a date is returned (a 1904 serial is the 1900 serial of the same day minus 1462, and no
   1904 serial is negative, so a negative one stays out of range). Number formats
   (`format_number_with_date_system`; `format_number` keeps the 1900 system), TEXT, typed
-  dates, VALUE, text coerced to a number, criteria (`build_criteria` and `criterion_key` take
+  dates, VALUE, text coerced to a number, criteria (`build_criteria` and `criterion_keys` take
   the date system), every date function, the financial functions that count on a calendar
   (bonds, ACCRINT, AMORLINC, AMORDEGRC, TBILL*, XNPV, XIRR), and time period rules of conditional
   formatting read it. As in Excel, a negative date or time of the 1904 system shows its size
@@ -1914,15 +1914,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   compared as its number, as one that writes a date was, in COUNTIF, SUMIF, the functions like them
   and the database functions. It was compared as text, so it found no time. The reader is strict and
   `24:00` is a whole day, unlike in `parse_time_string`; Zenkai reads typed times with it too
-  (`src/formatter/clock.rs`, `parse_date_time_criterion` in `src/functions/util.rs`,
+  (`src/formatter/clock.rs`, `criterion_number` in `src/functions/util.rs`,
   `src/functions/database.rs`). `parse_date` allocates nothing until its format is asked for
   (`src/formatter/format.rs`). Needs the date system patch. Tests: `src/test/test_time_criteria.rs`.
 - A criterion that is a number, a date or a time matches by equality a text that reads as it, as in
   Excel, where only a text that parses as a plain number did, and none in the database functions.
-  `<>` still counts every text, and `<` and `>` none (`text_as_number` and `value_keys` in
-  `src/functions/util.rs`, `src/criteria_ranges.rs`, `src/functions/database.rs`). Needs the patch
-  above and the criteria index patch. Tests: `src/test/test_time_criteria.rs`,
-  `src/test/test_criteria_index.rs` and `src/functions/util.rs`.
+  `<>` still counts every text, and `<` and `>` none. A text always matches itself, whatever is
+  read in it, and one such as `5/3/2026`, whose day and month could be swapped, matches nothing
+  else. A criterion has up to two keys in the index (`text_as_number`, `criterion_keys` and
+  `value_keys` in `src/functions/util.rs`, `src/criteria_ranges.rs`,
+  `src/functions/database.rs`). Needs the patch above and the criteria index patch. Tests:
+  `src/test/test_time_criteria.rs`, `src/test/test_criteria_index.rs`, `src/functions/util.rs` and
+  `crates/engine/tests/criteria_texts.rs`.
 
 Zenkai-only, not for upstream:
 

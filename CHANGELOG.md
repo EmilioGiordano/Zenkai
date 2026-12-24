@@ -75,7 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A time typed in a cell is a number with a time format, as in Excel, so it can be added, compared and sorted: `10:30`, `10:30:15`, `10:30 PM`, `25:30`, or a date with its time. A cell that already has a format keeps it, and one formatted as Text keeps the text. Before, all of them were stored as text.
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
-- COUNTIF, SUMIF and the functions like them read a time in a criterion, such as `">10:30"`. One that asks for an equal number, date or time also finds the cells that hold it as text, as in Excel.
+- COUNTIF, SUMIF and the functions like them read a time in a criterion, such as `">10:30"`. One that asks for an equal number, date or time also finds the cells that hold it as text, as in Excel. A date held as text whose day and month could be swapped, such as `5/3/2026`, is found only by the same text.
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
 - Editing a date or a time and pressing Enter without a change keeps its exact value, with the seconds the cell does not show.
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))

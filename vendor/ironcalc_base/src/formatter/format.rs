@@ -741,6 +741,8 @@ fn parse_year(year_str: &str) -> Option<(i32, &'static str)> {
 
 pub(crate) struct ParsedDate {
     pub(crate) serial: i32,
+    /// Whether it is another date with its day and month the other way round.
+    pub(crate) reads_two_ways: bool,
     separator: char,
     // The format codes of its parts, in the order they were written.
     codes: [&'static str; 3],
@@ -810,6 +812,7 @@ pub(crate) fn parse_date(
     }
     // A date before the first day of the workbook's system stays text, as in Excel.
     let serial = date_to_serial_number(day, month, year).ok()?;
+    let month_is_number = month_str.len() <= 2;
     let codes = if is_iso_date {
         ["yyyy", month_code, day_code]
     } else if day_first {
@@ -819,6 +822,7 @@ pub(crate) fn parse_date(
     };
     Some(ParsedDate {
         serial: date_system.from_1900(serial as i64)? as i32,
+        reads_two_ways: !is_iso_date && month_is_number && day <= 12 && day != month,
         separator,
         codes,
     })

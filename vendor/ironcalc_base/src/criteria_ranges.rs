@@ -9,7 +9,7 @@ use crate::{
     criteria_totals::{Total, TotalKey},
     dependency_index::CellKey,
     expressions::types::CellReferenceIndex,
-    functions::util::{criterion_key, value_keys, MatchKey},
+    functions::util::{criterion_keys, value_keys, MatchKey},
     locale::Locale,
     model::{CellState, Model},
     types::{Cell, DateSystem},
@@ -99,9 +99,24 @@ impl CriteriaIndex {
         Some((CriteriaIndex { cells }, bytes))
     }
 
-    /// The (row, column) offsets of the cells holding `key`, in the order of a full read.
-    pub(crate) fn cells(&self, key: &MatchKey) -> &[(i32, i32)] {
-        self.cells.get(key).map_or(&[], Vec::as_slice)
+    /// The (row, column) offsets of the cells holding any of `keys`, each once and in the order
+    /// of a full read.
+    pub(crate) fn cells(&self, keys: &[Option<MatchKey>; 2]) -> Cow<'_, [(i32, i32)]> {
+        let [first, second] = keys.each_ref().map(|key| {
+            let cells = key.as_ref().and_then(|key| self.cells.get(key));
+            cells.map_or(&[][..], Vec::as_slice)
+        });
+        if second.is_empty() {
+            return Cow::Borrowed(first);
+        }
+        if first.is_empty() {
+            return Cow::Borrowed(second);
+        }
+        let mut both = [first, second].concat();
+        // Two sorted runs, which a stable sort only merges.
+        both.sort();
+        both.dedup();
+        Cow::Owned(both)
     }
 }
 
@@ -378,14 +393,17 @@ impl Model<'_> {
         &mut self,
         values: &AreaValues,
         criterion: &CalcResult,
-    ) -> Option<(Arc<CriteriaIndex>, MatchKey)> {
+    ) -> Option<(Arc<CriteriaIndex>, [Option<MatchKey>; 2])> {
         let date_system = self.workbook.settings.date_system;
-        let key = criterion_key(criterion, self.locale, date_system)?;
+        let keys = criterion_keys(criterion, self.locale, date_system);
+        if keys == [None, None] {
+            return None;
+        }
         let slots = values.kept.as_ref()?;
         let index = self
             .criteria_ranges
             .index(values.area, slots, self.locale, date_system)?;
-        Some((index, key))
+        Some((index, keys))
     }
 
     pub(crate) fn area_value<'v>(
@@ -549,8 +567,8 @@ mod tests {
             .map(|_| {
                 model
                     .criterion_cells(&values, &criterion)
-                    .map(|(index, key)| {
-                        let cells = index.cells(&key);
+                    .map(|(index, keys)| {
+                        let cells = index.cells(&keys);
                         assert!(cells
                             .iter()
                             .all(|&(row, column)| row % 2 == 0 && column == 0));
@@ -625,10 +643,10 @@ mod tests {
         let before = model.criteria_ranges.bytes_left;
         let criterion = CalcResult::Number(3.0);
         assert!(model.criterion_cells(&values, &criterion).is_none());
-        let (index, key) = model.criterion_cells(&values, &criterion).unwrap();
-        assert_eq!(key, MatchKey::Number(3f64.to_bits()));
+        let (index, keys) = model.criterion_cells(&values, &criterion).unwrap();
+        assert_eq!(keys, [Some(MatchKey::Number(3f64.to_bits())), None]);
         let threes = (1..=1024).filter(|row| row % 7 + 2 == 3).count();
-        assert_eq!(index.cells(&key).len(), threes);
+        assert_eq!(index.cells(&keys).len(), threes);
         assert!(model.criteria_ranges.bytes_left < before);
         drop(values);
         model.criteria_ranges.finish();
