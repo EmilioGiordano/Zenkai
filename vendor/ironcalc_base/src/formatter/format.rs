@@ -1,6 +1,7 @@
 use crate::{locale::Locale, number_format::to_precision, types::DateSystem};
 
 use super::{
+    clock::{read_clock, split_date_and_clock},
     dates::{date_to_serial_number, excel_serial_to_ymd, excel_serial_weekday, split_serial},
     parser::{ParsePart, Parser, TextToken},
 };
@@ -782,6 +783,17 @@ pub(crate) fn parse_date(
     locale: &Locale,
     date_system: DateSystem,
 ) -> Option<ParsedDate> {
+    // TODO: A bit hacky, but works for now
+    let day_first = locale.dates.date_formats.short.starts_with('d');
+    parse_date_ordered(value, day_first, locale, date_system)
+}
+
+fn parse_date_ordered(
+    value: &str,
+    day_first: bool,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> Option<ParsedDate> {
     let separator = ['/', '-', '.']
         .into_iter()
         .find(|separator| value.contains(*separator))?;
@@ -795,8 +807,6 @@ pub(crate) fn parse_date(
     if is_iso_date && !(numeric(parts[1]) && numeric(parts[2])) {
         return None;
     }
-    // TODO: A bit hacky, but works for now
-    let day_first = locale.dates.date_formats.short.starts_with('d');
     let [day_str, month_str, year_str] = match parts {
         // ISO date  yyyy-mm-dd
         [year, month, day] if is_iso_date => [day, month, year],
@@ -826,6 +836,37 @@ pub(crate) fn parse_date(
         separator,
         codes,
     })
+}
+
+/// Whether an input is a time, a date or both after a sign, as `-10:30` or `+5/3/2026`. Excel
+/// enters it as text; the engine would read a formula over the rows 10 to 30 or a division.
+///
+/// The day and the month can be in any order, so that no locale reads a formula.
+pub(crate) fn is_signed_date_or_time(
+    value: &str,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> bool {
+    let Some(unsigned) = value.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    let unsigned = unsigned.trim_start_matches(' ');
+    let is_date = |text: &str| {
+        [true, false]
+            .into_iter()
+            .any(|day_first| parse_date_ordered(text, day_first, locale, date_system).is_some())
+    };
+    let is_time = |decimal| {
+        read_clock(unsigned, decimal).is_some()
+            || split_date_and_clock(unsigned, decimal).is_some_and(|(date, _)| is_date(date))
+    };
+    is_date(unsigned) || is_time('.') || is_time(',') || is_row_range(unsigned)
+}
+
+fn is_row_range(text: &str) -> bool {
+    let is_row = |row: &str| !row.is_empty() && row.bytes().all(|b| b.is_ascii_digit());
+    text.split_once(':')
+        .is_some_and(|(first, last)| is_row(first) && is_row(last))
 }
 
 /// Parses a formatted number, returning the numeric value together with the format

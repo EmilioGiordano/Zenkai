@@ -32,7 +32,10 @@ use crate::{
         utils::{self, is_valid_column_number, is_valid_identifier, is_valid_row},
     },
     formatter::{
-        format::{format_number, format_number_with_date_system, parse_formatted_number},
+        format::{
+            format_number, format_number_with_date_system, is_signed_date_or_time,
+            parse_formatted_number,
+        },
         lexer::{is_likely_date_number_format, is_likely_percent_number_format},
     },
     implicit_intersection::implicit_intersection,
@@ -422,7 +425,12 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// The formula in an input, which starts with `=`, or with a sign when it is no number.
+    fn is_signed_date_or_time(&self, value: &str) -> bool {
+        is_signed_date_or_time(value, self.locale, self.workbook.settings.date_system)
+    }
+
+    /// The formula in an input, which starts with `=`, or with a sign when it is no number, date
+    /// or time.
     pub fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
         if let Some(stripped) = value.strip_prefix('=') {
             if stripped.is_empty() {
@@ -431,7 +439,10 @@ impl<'a> Model<'a> {
                 Some(stripped)
             }
         } else if let Some(stripped) = value.strip_prefix(['+', '-']) {
-            if stripped.is_empty() || self.cast_number(stripped).is_some() {
+            if stripped.is_empty()
+                || self.cast_number(stripped).is_some()
+                || self.is_signed_date_or_time(value)
+            {
                 None
             } else {
                 Some(value)
@@ -2708,13 +2719,7 @@ impl<'a> Model<'a> {
                 )?;
             } else {
                 //  We try to parse as number
-                let (currencies, currencies_len) = self.currencies();
-                if let Ok((v, number_format)) = parse_formatted_number(
-                    &value,
-                    &currencies[..currencies_len],
-                    self.locale,
-                    self.workbook.settings.date_system,
-                ) {
+                if let Some((v, number_format)) = self.entered_number(&value) {
                     if let Some(num_fmt) = number_format {
                         // Should not apply the format in the following cases:
                         // - we assign a date to already date-formatted cell
@@ -2786,6 +2791,9 @@ impl<'a> Model<'a> {
     /// The number `value` is stored as when it is entered in a cell that is not formatted as
     /// text, with the number format it brings, or `None` when it is stored as something else.
     pub fn entered_number(&self, value: &str) -> Option<(f64, Option<String>)> {
+        if self.is_signed_date_or_time(value) {
+            return None;
+        }
         let (currencies, len) = self.currencies();
         parse_formatted_number(
             value,
