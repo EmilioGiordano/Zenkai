@@ -316,6 +316,35 @@ fn opens_soon(names: &[(String, String)], formulas: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn a_large_array_or_column_read_through_names_gives_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = [
+        ("whole", "SUM(Sheet2!$C:$C)"),
+        ("jittered", "SUM(Sheet2!$C:$C)+RAND()*0"),
+        ("next", "jittered+1"),
+        ("both", "next+jittered"),
+        ("list", "_xlfn.SEQUENCE(1000000)+RAND()*0"),
+        ("lists", "SUM(list)+SUM(list)"),
+        ("noise", "RAND()"),
+        (
+            "noisy",
+            "SUM(_xlfn.MAP(_xlfn.SEQUENCE(200000),_xlfn.LAMBDA(_xlpm.x,_xlpm.x*noise)))",
+        ),
+    ];
+    let formulas = [
+        "=whole=500000500000",
+        "=jittered=500000500000",
+        "=both=1000001000001",
+        "=lists=1000001000000",
+        "=noisy>0",
+    ];
+    let mut book = opened(&names, &formulas, &dir.path().join("large.xlsx"));
+    book.set_input(USES, pos("C1"), "=SEQUENCE(1000000)")
+        .unwrap();
+    assert_eq!(shown(&book, formulas.len()), ["TRUE"; 5]);
+}
+
+#[test]
 fn names_that_chain_or_multiply_without_end_neither_hang_nor_overflow() {
     let chain = |count: usize, formula: &dyn Fn(usize) -> String| -> Vec<(String, String)> {
         std::iter::once(("n_0".to_string(), "1".to_string()))

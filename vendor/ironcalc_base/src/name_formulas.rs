@@ -30,7 +30,7 @@ const MAX_NESTING: usize = 4_096;
 
 /// The nodes evaluated for one use of a name, those of the names it reads included. Names that
 /// read the one before twice double it each time: 17 of them are about this, 64 would never end.
-pub(crate) const MAX_NODES: usize = 100_000;
+const MAX_NODES: usize = 100_000;
 
 pub(crate) struct NameFormula {
     node: Node,
@@ -40,7 +40,6 @@ pub(crate) struct NameFormula {
     // These are known once the names it reads are, in `refuse_endless_names`.
     gives_one_value: bool,
     traits: Traits,
-    nodes: usize,
     nodes_with_names: usize,
 }
 
@@ -120,7 +119,6 @@ impl NameFormula {
             reads_table,
             gives_one_value: false,
             traits: Traits::default(),
-            nodes: 0,
             nodes_with_names: 0,
         })
     }
@@ -160,11 +158,6 @@ impl NameFormula {
 
     pub(crate) fn nodes_with_names(&self) -> usize {
         self.nodes_with_names
-    }
-
-    /// The nodes of its formula, without those of the names it reads.
-    pub(crate) fn nodes(&self) -> usize {
-        self.nodes
     }
 
     /// The formula as `cell` reads it.
@@ -487,7 +480,7 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
         } else {
             costs[first] = cost;
             if let Some(key) = keys.get(first) {
-                learn_what_it_does(names, key, *nodes, cost.nodes, shared);
+                learn_what_it_does(names, key, cost.nodes, shared);
             }
         }
     }
@@ -496,7 +489,6 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
 fn learn_what_it_does(
     names: &mut HashMap<NameKey, ParsedDefinedName>,
     key: &NameKey,
-    nodes: usize,
     nodes_with_names: usize,
     traits: Traits,
 ) {
@@ -510,7 +502,6 @@ fn learn_what_it_does(
         if let Some(formula) = Arc::get_mut(formula) {
             formula.gives_one_value = gives_one_value;
             formula.traits = traits;
-            formula.nodes = nodes;
             formula.nodes_with_names = nodes_with_names;
         }
     }

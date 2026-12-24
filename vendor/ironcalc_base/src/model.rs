@@ -621,7 +621,10 @@ impl<'a> Model<'a> {
         }
     }
 
-    pub(crate) fn evaluate_node_in_context(
+    // Only for `evaluate_node_in_context`. Inline, as both are on the stack at each level of a
+    // formula.
+    #[inline(always)]
+    pub(crate) fn evaluate_node_uncounted(
         &mut self,
         node: &Node,
         cell: CellReferenceIndex,
@@ -1562,7 +1565,12 @@ impl<'a> Model<'a> {
 
     // Evaluates a cell and returns the value in the cell
     // FIXME: CalcResult cannot be Array or Range, should we have a different type?
-    pub(crate) fn evaluate_cell(&mut self, cell_reference: CellReferenceIndex) -> CalcResult {
+    // Only for `evaluate_cell`.
+    #[inline(always)]
+    pub(crate) fn evaluate_cell_uncounted(
+        &mut self,
+        cell_reference: CellReferenceIndex,
+    ) -> CalcResult {
         let Some(cell) = self.fetch_cell(cell_reference) else {
             return CalcResult::EmptyCell;
         };
