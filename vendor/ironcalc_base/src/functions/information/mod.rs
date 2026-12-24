@@ -162,6 +162,10 @@ impl<'a> Model<'a> {
                 CalcResult::Boolean(true)
             }
             Node::FunctionKind { kind, args: _ } => CalcResult::Boolean(kind.returns_reference()),
+            name @ Node::DefinedNameKind(_) => CalcResult::Boolean(matches!(
+                self.evaluate_reference_operand(name, cell),
+                CalcResult::Range { .. }
+            )),
             _ => CalcResult::Boolean(false),
         }
     }
@@ -179,8 +183,7 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if let CalcResult::Range { left, right } = self.evaluate_node_with_reference(&args[0], cell)
-        {
+        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell) {
             if left.sheet != right.sheet {
                 return CalcResult::Error {
                     error: Error::ERROR,
@@ -417,7 +420,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let reference = if arg_count == 2 {
-            match self.evaluate_node_with_reference(&args[1], cell) {
+            match self.evaluate_reference_operand(&args[1], cell) {
                 CalcResult::Range { left, right: _ } => {
                     // we just take the left cell of the range
                     left

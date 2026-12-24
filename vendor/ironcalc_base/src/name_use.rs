@@ -149,7 +149,7 @@ impl Model<'_> {
         let node = formula.read_from(cell);
         let value = match reading {
             NameReading::Value => self.evaluate_node_in_context(&node, cell),
-            NameReading::Reference => self.evaluate_reference_operand(&node, cell),
+            NameReading::Reference => self.evaluate_argument(&node, cell),
         };
         self.name_use.scope = outer;
         value
