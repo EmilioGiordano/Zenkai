@@ -392,6 +392,40 @@ fn a_formula_pays_for_the_lambdas_its_calls_return() {
     assert_eq!(model._get_text("A60"), "#NUM!");
 }
 
+// Each read of the name `given` copies its LAMBDA, whose body or parameters are long, and no call
+// is made. B9 is evaluated in the middle of A1, and fits by itself.
+#[test]
+fn a_formula_pays_for_the_lambdas_no_one_calls() {
+    let numbers = format!("{{{}1}}", "1,".repeat(999));
+    let parameters: Vec<String> = (0..100)
+        .map(|n| format!("{}_{n}", "z".repeat(240)))
+        .collect();
+    for given in [
+        format!("=IF(TRUE,LAMBDA(x,{numbers}),0)"),
+        format!("=IF(RAND()<2,LAMBDA(x,{numbers}),0)"),
+        format!("=IF(TRUE,LAMBDA({},1),0)", parameters.join(",")),
+    ] {
+        let mut model = new_empty_model();
+        model.lambda_use.limits.held_bytes = 10_000 * size_of::<ArrayNode>();
+        let twenty_times = format!("={}0", "ISERROR(given)+".repeat(20));
+        define(&mut model, &[("given", &given), ("many", &twenty_times)]);
+        model._set("A1", "=many+many+many+B9");
+        model._set("B9", "=ISERROR(given)+1");
+        // What a call defines is dropped with it, so the name is read again after the error.
+        model._set(
+            "A2",
+            "=IFERROR(LAMBDA(y,many+many+many)(1),5)+ISERROR(given)",
+        );
+        model._set("A3", "=LAMBDA(x,x+1)(6)");
+        model.evaluate();
+        let start = &given[..20];
+        assert_eq!(model._get_text("A1"), "#NUM!", "{start}");
+        assert_eq!(model._get_text("A2"), "5", "{start}");
+        assert_eq!(model._get_text("B9"), "1", "{start}");
+        assert_eq!(model._get_text("A3"), "7", "{start}");
+    }
+}
+
 // More than the addresses a process has.
 #[cfg(target_pointer_width = "64")]
 #[test]
