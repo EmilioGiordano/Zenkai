@@ -11,8 +11,11 @@ const EXCEL_ERRORS: [&str; 7] = [
 // Seventeen digits, the sign, the point and an exponent of three digits.
 const LONGEST_NUMBER: usize = "-1.2345678901234567E-308".len();
 
-pub fn part(file: &Path, name: &str) -> String {
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
+fn archive(file: &Path) -> zip::ZipArchive<std::fs::File> {
+    zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap()
+}
+
+fn part_in(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> String {
     let mut text = String::new();
     archive
         .by_name(name)
@@ -22,9 +25,12 @@ pub fn part(file: &Path, name: &str) -> String {
     text
 }
 
+pub fn part(file: &Path, name: &str) -> String {
+    part_in(&mut archive(file), name)
+}
+
 fn worksheet_parts(file: &Path) -> Vec<String> {
-    let archive = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
-    archive
+    archive(file)
         .file_names()
         .filter(|name| name.starts_with("xl/worksheets/sheet"))
         .map(str::to_string)
@@ -58,11 +64,12 @@ fn refused_shared(formula: &str) -> bool {
 
 // The links to other workbooks in the order formulas name them, each with its relationships.
 pub fn external_links(file: &Path) -> Vec<(String, String)> {
-    let workbook = part(file, "xl/workbook.xml");
+    let mut package = archive(file);
+    let workbook = part_in(&mut package, "xl/workbook.xml");
     let workbook = roxmltree::Document::parse(&workbook).unwrap();
-    let rels = part(file, "xl/_rels/workbook.xml.rels");
+    let rels = part_in(&mut package, "xl/_rels/workbook.xml.rels");
     let rels = roxmltree::Document::parse(&rels).unwrap();
-    let types = part(file, "[Content_Types].xml");
+    let types = part_in(&mut package, "[Content_Types].xml");
     workbook
         .descendants()
         .filter(|node| node.has_tag_name("externalReference"))
@@ -80,8 +87,8 @@ pub fn external_links(file: &Path) -> Vec<(String, String)> {
             let name = target.rsplit('/').next().unwrap();
             assert!(types.contains(&format!("/xl/externalLinks/{name}\"")));
             (
-                part(file, &format!("xl/externalLinks/{name}")),
-                part(file, &format!("xl/externalLinks/_rels/{name}.rels")),
+                part_in(&mut package, &format!("xl/externalLinks/{name}")),
+                part_in(&mut package, &format!("xl/externalLinks/_rels/{name}.rels")),
             )
         })
         .collect()
