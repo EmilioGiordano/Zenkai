@@ -14,7 +14,7 @@ use crate::{
     line_edit::{LineEdit, LostName},
     model::{Model, ParsedDefinedName},
     name_formulas::with_text_of,
-    types::{DefinedName, Table},
+    types::DefinedName,
 };
 
 // The tables a formula that does not parse may name: the word before each bracket.
