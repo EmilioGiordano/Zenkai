@@ -74,6 +74,7 @@ mod incremental;
 mod lookup_indexes;
 mod model;
 mod name_cuts;
+mod name_dependencies;
 mod name_formulas;
 mod name_use;
 pub mod open_budget;

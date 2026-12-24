@@ -186,10 +186,15 @@ impl Model<'_> {
             self.evaluate_indexed();
             return None;
         }
+        if dependencies.index.read_changed_names(self.names_read())
+            && matches!(dependencies.tainted, Taint::Cells(_))
+        {
+            dependencies.tainted = Taint::Unknown;
+        }
         for &cell in &edited.cells {
             dependencies.index.forget_flags(cell);
             if let Some(node) = self.formula_node(cell) {
-                dependencies.index.add(cell, node);
+                dependencies.index.add(cell, node, self.names_read());
                 if matches!(dependencies.tainted, Taint::Cells(_)) {
                     dependencies.tainted = Taint::Unknown;
                 }
@@ -206,12 +211,13 @@ impl Model<'_> {
                 dependencies.tainted = Taint::Unknown;
             }
             let shared = self.formula_shared_over(area);
-            if shared.is_some_and(|node| dependencies.index.add_run(*area, node)) {
+            let names = self.names_read();
+            if shared.is_some_and(|node| dependencies.index.add_run(*area, node, names)) {
                 continue;
             }
             for cell in self.formulas_in(area) {
                 if let Some(node) = self.formula_node(cell) {
-                    dependencies.index.add(cell, node);
+                    dependencies.index.add(cell, node, names);
                 }
             }
         }
@@ -322,7 +328,7 @@ impl Model<'_> {
             for (row, column, cell) in worksheet.sheet_data.iter() {
                 let key = (sheet, row, column);
                 if let Some(node) = self.formula_node(key) {
-                    index.add(key, node);
+                    index.add(key, node, self.names_read());
                 }
                 if !cell.is_cached_value() && self.may_spill(sheet, cell) {
                     if let Some(size) = cell.dynamic_range() {

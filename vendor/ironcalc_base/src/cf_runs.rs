@@ -11,6 +11,7 @@ use crate::{
         SheetsRead,
     },
     expressions::{parser::Node, types::CellReferenceRC},
+    name_dependencies::Names,
     types::Cell,
     Model,
 };
@@ -635,7 +636,7 @@ impl Model<'_> {
                 (bottom.max(row), right.max(column))
             });
         let key = (sheet, anchor.0, anchor.1);
-        if let Some(precedents) = precedents_by_offset(&node, key) {
+        if let Some(precedents) = precedents_by_offset(&node, key, Names::untold()) {
             let shift = (far.0 - anchor.0, far.1 - anchor.1);
             let rects = precedents
                 .iter()
@@ -647,7 +648,7 @@ impl Model<'_> {
                 hidden_rows,
             );
         }
-        match precedent_rects(&node, key, (sheet, far.0, far.1)) {
+        match precedent_rects(&node, key, (sheet, far.0, far.1), Names::untold()) {
             Some(rects) => (reads_of(rects), None, hidden_rows),
             None => (Reads::Always, None, hidden_rows),
         }
@@ -669,7 +670,7 @@ impl Model<'_> {
                 (Some(one), Some(other)) if one == other => Some(one),
                 _ => Some(SheetsRead::Any),
             };
-            match precedent_rects(&node, (sheet, 1, 1), (sheet, 1, 1)) {
+            match precedent_rects(&node, (sheet, 1, 1), (sheet, 1, 1), Names::untold()) {
                 Some(found) => rects.extend(found),
                 None => return (Reads::Always, None),
             }

@@ -8,6 +8,7 @@ use crate::{
         utils::{is_valid_column_number, is_valid_row},
     },
     model::{Model, ParsedDefinedName},
+    name_dependencies::Names,
     types::Cell,
     user_model::{recalculation::PendingRecalculation, UserModel},
 };
@@ -49,7 +50,7 @@ fn resolve_coord(absolute: bool, value: i32, origin: i32) -> i32 {
 }
 
 fn analyze_formula(node: &Node, target: CellKey) -> FormulaFilter {
-    let Some(precedents) = precedents_by_offset(node, (target.0, 1, 1)) else {
+    let Some(precedents) = precedents_by_offset(node, (target.0, 1, 1), Names::untold()) else {
         return FormulaFilter::AlwaysCheck;
     };
     let mut boxes = Vec::new();

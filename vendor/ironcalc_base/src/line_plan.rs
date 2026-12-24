@@ -18,6 +18,7 @@ use crate::expressions::parser::Node;
 use crate::functions::Function;
 use crate::line_edit::{Axis, LineEdit, LostFormula};
 use crate::model::Model;
+use crate::name_dependencies::Names;
 use crate::types::{Cell, FormulaValue};
 
 // The formulas an edit changes in one sheet.
@@ -89,6 +90,7 @@ enum Seen {
 struct SheetPlanner<'m> {
     edit: &'m LineEdit,
     tables: Option<&'m TableMoves>,
+    names: Names<'m>,
     sheet: u32,
     formulas: &'m [String],
     plan: FormulaPlan,
@@ -195,11 +197,11 @@ impl SheetPlanner<'_> {
     // Whether the formula gives the same value after the edit in every cell from `first` to
     // `last`, provided the cells it reads keep theirs.
     fn is_steady(&self, node: &Node, first: (i32, i32), last: (i32, i32)) -> bool {
-        if !ignores_position(node) {
+        if !ignores_position(node, self.names) {
             return false;
         }
         let key = |(row, column): (i32, i32)| (self.sheet, row, column);
-        precedent_rects(node, key(first), key(last)).is_some_and(|rects| {
+        precedent_rects(node, key(first), key(last), self.names).is_some_and(|rects| {
             rects.iter().all(|&(sheet, row1, column1, row2, column2)| {
                 sheet != self.edit.sheet
                     || match self.edit.axis {
@@ -442,7 +444,7 @@ fn takes_one_value(kind: &Function, index: usize) -> bool {
 
 // Whether the formula gives the same value wherever it is, as long as what it reads holds the
 // same. A range outside a function that takes it whole is read at the row or column of the cell.
-fn ignores_position(node: &Node) -> bool {
+fn ignores_position<'n>(node: &'n Node, names: Names<'n>) -> bool {
     let mut pending = vec![(node, Reads::Values)];
     while let Some((node, taken)) = pending.pop() {
         match node {
@@ -477,6 +479,10 @@ fn ignores_position(node: &Node) -> bool {
                     }
                 }));
             }
+            Node::DefinedNameKind((name, scope, _)) => match names.constant(name, *scope) {
+                Some(formula) => pending.push((formula.node(), taken)),
+                None => return false,
+            },
             Node::OpRangeKind { .. }
             | Node::NamedFunctionKind { .. }
             | Node::LambdaDefKind { .. }
@@ -484,7 +490,6 @@ fn ignores_position(node: &Node) -> bool {
             | Node::ImplicitIntersection { .. }
             | Node::SpillRangeOperator { .. }
             | Node::ArrayKind(_)
-            | Node::DefinedNameKind(_)
             | Node::TableNameKind(_)
             | Node::NamedVariableKind { .. }
             | Node::WrongReferenceKind { .. }
@@ -527,6 +532,7 @@ impl Model<'_> {
             let mut planner = SheetPlanner {
                 edit,
                 tables,
+                names: self.names_read(),
                 sheet,
                 formulas: &worksheet.shared_formulas,
                 plan: FormulaPlan::default(),
@@ -722,7 +728,10 @@ mod tests {
             ("ABS(A3)", "ABS(A3:A5)"),
         ] {
             let mut is_steady = |text: &str| {
-                ignores_position(&parser.parse(&format!("SUMPRODUCT({text})"), &anchor))
+                ignores_position(
+                    &parser.parse(&format!("SUMPRODUCT({text})"), &anchor),
+                    Names::untold(),
+                )
             };
             assert!(is_steady(one), "{one}");
             assert!(!is_steady(several), "{several}");
