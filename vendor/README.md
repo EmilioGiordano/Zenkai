@@ -1599,8 +1599,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
   dropped reads evaluate the SUBTOTAL over a sheet whose filtered tables changed, as if rows
   had been hidden or shown on it (`sheets_filtered_otherwise` in `src/user_model/common.rs`)
-  (#793). Needs the parser tables patch above. Tests:
-  `subtotal_follows_the_filtered_tables_of_the_parser` in
+  (#793). The tables over the column are looked for once per range, not once per hidden row,
+  and where a file gives two that overlap the first by name decides (`tables_over_column`).
+  Needs the parser tables patch above. Tests:
+  `subtotal_follows_the_filtered_tables_of_the_parser`,
+  `subtotal_reads_the_tables_once_for_all_the_rows_they_hide` and
+  `the_first_table_by_name_decides_for_a_row_in_several` in
   `src/test/user_model/test_scattered_rows.rs`, and Zenkai's
   `crates/engine/src/subtotal_tables_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
