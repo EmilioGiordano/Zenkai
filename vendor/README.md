@@ -1648,6 +1648,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   wrote. Without moves an edit writes the moved range, as before. Needs the parser tables
   patch above. Tests: `test_row_edit_carrying_a_table_keeps_its_structured_references` and
   `test_row_edit_carrying_no_table_writes_the_moved_range` in `src/model.rs`.
+- `TableMoves::set_columns` hands an edit the columns a carried table is left with, so a
+  column deleted inside it keeps the references to the others and turns those naming it
+  into `#REF!`, in formulas (`displace.rs`) and in defined names (`src/line_edit/names.rs`)
+  (#785). `LostColumns` (`src/line_edit/lost_columns.rs`) takes the lost columns out of a
+  formula kept as text; it is public for the formulas of a table part. The parser reads the
+  table with those columns (`columns_named` in `structured_reference.rs`). Redo hands the
+  moves over also when no cell names a table. Needs the patch above and the `#REF!` one for
+  the ends of a span. Tests: `deleting_a_column_of_a_carried_table_keeps_references_to_the_others`
+  and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
+  `src/test/test_structured_references.rs`, and Zenkai's
+  `crates/engine/src/deleted_table_columns_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
   `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
   pastes those instead of reading the source again, so pasting the copy several times

@@ -4,6 +4,7 @@ use bitcode::{Decode, Encode};
 
 use super::Node;
 use crate::expressions::token::{Error, TableReference, TableSpecifier};
+use crate::types::TableColumn;
 
 /// A structured reference as a formula wrote it, such as `Sales[[#Data],[Qty]]`. The parser
 /// keeps it on the reference or range it resolves to.
@@ -55,6 +56,8 @@ impl StructuredReference {
 pub struct TableMoves {
     // By table name in lowercase, as table names are matched without case.
     pub(crate) references: HashMap<String, String>,
+    // The columns after the edit of each table whose own columns it inserts or deletes.
+    pub(crate) columns: HashMap<String, Vec<String>>,
     // The first and last column of each run the same command deletes in a later edit.
     pub(crate) deleted_later: Vec<(i32, i32)>,
 }
@@ -63,6 +66,12 @@ impl TableMoves {
     /// Records that the edit carries the table `name` to `reference`, such as `B2:D9`.
     pub fn insert(&mut self, name: &str, reference: String) {
         self.references.insert(name.to_lowercase(), reference);
+    }
+
+    /// Records that the edit inserts or deletes columns inside the table `name`, which has
+    /// `columns` after it.
+    pub fn set_columns(&mut self, name: &str, columns: Vec<String>) {
+        self.columns.insert(name.to_lowercase(), columns);
     }
 
     /// Records that a later edit of the same command deletes `count` columns from `first`, to
@@ -82,10 +91,34 @@ impl TableMoves {
         self.references.is_empty() && self.deleted_later.is_empty()
     }
 
+    pub(crate) fn columns(&self, name: &str) -> Option<&Vec<String>> {
+        self.columns.get(&name.to_lowercase())
+    }
+
     /// The range the table `name` covers after the edit, if the edit carries it.
     pub fn reference(&self, name: &str) -> Option<&String> {
         self.references.get(&name.to_lowercase())
     }
+}
+
+/// The columns `names`, each as `known` holds it. One it does not hold is a new column.
+pub fn columns_named(known: &[TableColumn], names: &[String]) -> Vec<TableColumn> {
+    let known: HashMap<&str, &TableColumn> = known
+        .iter()
+        .map(|column| (column.name.as_str(), column))
+        .collect();
+    let new = |name: &String| TableColumn {
+        name: name.clone(),
+        ..TableColumn::default()
+    };
+    names
+        .iter()
+        .map(|name| {
+            known
+                .get(name.as_str())
+                .map_or_else(|| new(name), |column| (*column).clone())
+        })
+        .collect()
 }
 
 fn specifier_text(specifier: &TableSpecifier) -> &'static str {

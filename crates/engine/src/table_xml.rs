@@ -238,6 +238,9 @@ fn shift_table_data_subrange(
     new_range: Range,
     op: LineOp,
 ) -> Option<Range> {
+    if op.axis == LineAxis::Column {
+        return shift_subrange(old, op);
+    }
     let old_data_first = parsed.range.start.row.get() + parsed.header_rows;
     let old_data_last = parsed.range.end.row.get().checked_sub(parsed.totals_rows)?;
     if old.start.row.get() == old_data_first
@@ -247,14 +250,9 @@ fn shift_table_data_subrange(
     {
         let new_data_first = RowIdx::new(new_range.start.row.get() + parsed.header_rows)?;
         let new_data_last = RowIdx::new(new_range.end.row.get().checked_sub(parsed.totals_rows)?)?;
-        let col_offset =
-            i64::from(new_range.start.col.get()) - i64::from(parsed.range.start.col.get());
-        let start_col =
-            ColIdx::new(u16::try_from(i64::from(old.start.col.get()) + col_offset).ok()?)?;
-        let end_col = ColIdx::new(u16::try_from(i64::from(old.end.col.get()) + col_offset).ok()?)?;
         return Some(Range::new(
-            CellPos::new(new_data_first, start_col),
-            CellPos::new(new_data_last, end_col),
+            CellPos::new(new_data_first, old.start.col),
+            CellPos::new(new_data_last, old.end.col),
         ));
     }
     shift_subrange(old, op)

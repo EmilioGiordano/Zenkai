@@ -1301,7 +1301,11 @@ impl<'a> UserModel<'a> {
                 }
             }
         }
-        (!formulas.is_empty()).then_some(Diff::RestoreFormulas {
+        // Redo needs the columns of the tables also when only a defined name reads them.
+        let renames_columns = table_moves
+            .as_ref()
+            .is_some_and(|moves| !moves.columns.is_empty());
+        (renames_columns || !formulas.is_empty()).then_some(Diff::RestoreFormulas {
             formulas,
             table_moves,
         })
