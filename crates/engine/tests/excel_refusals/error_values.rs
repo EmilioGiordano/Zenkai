@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 
 use super::support::part;
-use super::{DATA, MAIN, MAIN_PART, at, base_file, file_with_cells, type_own_codes};
+use super::{DATA, MAIN, MAIN_PART, at, base_file, edit_parts, file_with_cells, type_own_codes};
 
 const LOST: [Unsupported; 1] = [Unsupported::ErrorValues];
 const OWN: [&str; 5] = ["#CIRC!", "#SPILL!", "#CALC!", "#N/IMPL!", "#ERROR!"];
@@ -149,4 +149,121 @@ fn a_code_the_file_holds_is_told_by_the_save_that_changes_it() {
     assert_eq!(told(&book, &file, "rows"), LOST);
     assert!(part(&file, MAIN_PART).contains(r##"<c r="B1" t="e"><v>#VALUE!</v></c>"##));
     assert_eq!(told(&book, &file, "rows"), []);
+}
+
+// Excel's own way to keep #CALC! and #SPILL!, a code newer than the engine, and a date, which
+// the engine does not read: all are in the file, and each is lost once its cell is written.
+const ONLY_IN_THE_FILE: [&str; 4] = [
+    r#"t="e" vm="1"><v>#VALUE!</v>"#,
+    r#"t="e" vm="2"><v>#VALUE!</v>"#,
+    r#"t="e"><v>#FIELD!</v>"#,
+    r#"t="d"><v>2026-12-24</v>"#,
+];
+
+// One such cell in row 20 and one in row 150.
+fn file_with_stored(path: &Path, stored: &str) {
+    file_with_cells(path, |row| match row {
+        20 | 150 => format!(r#"<c r="B{row}" {stored}</c>"#),
+        _ => String::new(),
+    });
+    edit_parts(path, |parts| {
+        for (name, text) in parts.iter_mut() {
+            let (close, added) = match name.as_str() {
+                "xl/_rels/workbook.xml.rels" => (
+                    "</Relationships>",
+                    r#"<Relationship Id="rIdMeta" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>"#,
+                ),
+                "[Content_Types].xml" => (
+                    "</Types>",
+                    r#"<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/>"#,
+                ),
+                _ => continue,
+            };
+            *text = text.replace(close, &format!("{added}{close}"));
+        }
+        parts.push((
+            "xl/metadata.xml".to_string(),
+            r#"<metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><metadataTypes count="1"><metadataType name="XLRICHVALUE" minSupportedVersion="120000"/></metadataTypes><valueMetadata count="2"><bk><rc t="1" v="0"/></bk><bk><rc t="1" v="1"/></bk></valueMetadata></metadata>"#.to_string(),
+        ));
+    });
+}
+
+fn has_stored(file: &Path, row: u32, stored: &str) -> bool {
+    part(file, MAIN_PART).contains(&format!(r#"<c r="B{row}" {stored}</c>"#))
+}
+
+#[test]
+fn a_value_only_the_file_holds_is_not_told_while_its_cell_is_copied() {
+    type Edit = fn(&mut Workbook);
+    let edits: [(&str, Edit); 3] = [
+        ("no edit", |_| {}),
+        ("another row", |book| {
+            book.set_input(MAIN, at("C80"), "5").unwrap();
+        }),
+        ("another sheet", |book| {
+            book.set_input(DATA, at("C1"), "5").unwrap();
+        }),
+    ];
+    for stored in ONLY_IN_THE_FILE {
+        for (name, edit) in edits {
+            for target in ["book.xlsx", "saved as.xlsx"] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("book.xlsx");
+                file_with_stored(&file, stored);
+                let mut book = open_xlsx(&file).unwrap().workbook;
+                edit(&mut book);
+                let target = dir.path().join(target);
+                assert_eq!(told(&book, &target, "rows"), [], "{stored} {name}");
+                for row in [20, 150] {
+                    assert!(has_stored(&target, row, stored), "{stored} {name} {row}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_value_only_the_file_holds_is_told_by_the_save_that_writes_its_cell() {
+    for stored in ONLY_IN_THE_FILE {
+        for way in ["rows", "sheet", "package", "recovery copy"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("book.xlsx");
+            file_with_stored(&file, stored);
+            let mut book = open_xlsx(&file).unwrap().workbook;
+            match way {
+                "rows" => book.set_input(MAIN, at("C150"), "5").unwrap(),
+                "package" => book.set_input(MAIN, at("C150"), "texto").unwrap(),
+                _ => book.set_frozen(MAIN, 1, 0).unwrap(),
+            }
+            assert_eq!(told(&book, &file, way), LOST, "{stored} {way}");
+            match way {
+                "rows" => {
+                    assert!(!has_stored(&file, 150, stored), "{stored}");
+                    assert!(has_stored(&file, 20, stored), "{stored}");
+                    book.set_input(MAIN, at("C80"), "5").unwrap();
+                    assert_eq!(told(&book, &file, way), [], "{stored}: neither is written");
+                    book.set_input(MAIN, at("C20"), "5").unwrap();
+                    assert_eq!(told(&book, &file, way), LOST, "{stored}: the one left");
+                }
+                // The file is as it was, so its own save still has to tell.
+                "recovery copy" => assert_eq!(told(&book, &file, "sheet"), LOST, "{stored}"),
+                _ => {
+                    book.set_input(MAIN, at("C20"), "5").unwrap();
+                    assert_eq!(told(&book, &file, way), [], "{stored} {way}: once");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_error_value_pasted_over_one_only_the_file_holds_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    file_with_stored(&file, ONLY_IN_THE_FILE[1]);
+    let mut book = open_xlsx(&file).unwrap().workbook;
+    book.set_input(MAIN, at("B150"), "7").unwrap();
+    assert_eq!(told(&book, &file, "rows"), [], "the user replaced it");
+    book.undo().unwrap();
+    assert_eq!(told(&book, &file, "rows"), LOST, "the file has it no more");
 }
