@@ -19,9 +19,7 @@ use crate::{
             move_formula::{move_formula, MoveContext},
             new_parser_english,
             static_analysis::StaticResult,
-            stringify::{
-                rename_defined_name_in_node, to_english_string, to_localized_string, to_rc_format,
-            },
+            stringify::{to_english_string, to_localized_string, to_rc_format},
             structured_reference::{
                 forget_structured_references, has_structured_reference, may_read_tables, TableMoves,
             },
@@ -46,10 +44,10 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
-use crate::line_edit::LostName;
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula};
+use crate::name_rename::RenamedTexts;
 use crate::name_use::{NameReading, NameUse};
 use crate::open_budget::{OpenAllowance, ResultText};
 use crate::range_totals::RangeTotals;
@@ -4393,9 +4391,9 @@ impl<'a> Model<'a> {
             .map(|_| ())
     }
 
-    /// As [Model::update_defined_name], with the formula as it is stored. Returns the names it
-    /// wrote again because they read one that is renamed, as they were. Undoing a rename gives
-    /// those as `rewritten`, to be put back instead.
+    /// As [Model::update_defined_name], with the formula as it is stored. Returns what it wrote
+    /// again because it read a name that is renamed, as it was. Undoing a rename gives that as
+    /// `renamed`, to be put back instead.
     pub(crate) fn replace_defined_name(
         &mut self,
         name: &str,
@@ -4403,8 +4401,8 @@ impl<'a> Model<'a> {
         new_name: &str,
         new_scope: Option<u32>,
         internal_formula: String,
-        rewritten: Option<&[LostName]>,
-    ) -> Result<Vec<LostName>, String> {
+        renamed: Option<&RenamedTexts>,
+    ) -> Result<RenamedTexts, String> {
         // A file can hold names this check refuses, and they have to follow their cells.
         if new_name != name && !is_valid_identifier(new_name) {
             return Err("Name: Invalid defined name".to_string());
@@ -4447,51 +4445,28 @@ impl<'a> Model<'a> {
             }
         }
         if let Some(i) = index {
-            let renamed_in = match rewritten {
-                Some(rewritten) => {
-                    self.put_names_back(rewritten)?;
-                    Vec::new()
+            let is_renamed = self.workbook.defined_names[i].name != new_name;
+            let written = match renamed {
+                Some(renamed) => {
+                    self.undo_rename(renamed)?;
+                    RenamedTexts::default()
                 }
-                None if new_name != name => self.rename_in_names(i, name, scope, new_name),
-                None => Vec::new(),
+                None if is_renamed => {
+                    self.check_no_variable_hides(name, scope, new_name)?;
+                    RenamedTexts {
+                        names: self.rename_in_names(i, name, scope, new_name),
+                        formulas: self.rename_in_cells(name, scope, new_name),
+                    }
+                }
+                None => RenamedTexts::default(),
             };
             if let Some(df) = self.workbook.defined_names.get_mut(i) {
-                if new_name != df.name {
-                    // We need to rename the name in every formula:
-
-                    // Parse all formulas with the old name
-                    // All internal formulas are R1C1, in English
-                    let locale = self.locale;
-                    let language = self.language;
-                    self.parser.set_locale(get_default_locale());
-                    self.parser.set_language(get_default_language());
-                    self.parser.set_lexer_mode(LexerMode::R1C1);
-                    let worksheets = &mut self.workbook.worksheets;
-                    for worksheet in worksheets {
-                        let cell_reference = CellReferenceRC {
-                            sheet: worksheet.get_name(),
-                            row: 1,
-                            column: 1,
-                        };
-                        let mut formulas = Vec::new();
-                        for formula in &worksheet.shared_formulas {
-                            let mut t = self.parser.parse(formula, &cell_reference);
-                            rename_defined_name_in_node(&mut t, name, scope, new_name);
-                            formulas.push(to_rc_format(&t));
-                        }
-                        worksheet.shared_formulas = formulas;
-                    }
-                    // Se the mode back to A1
-                    self.parser.set_lexer_mode(LexerMode::A1);
-                    self.parser.set_locale(locale);
-                    self.parser.set_language(language);
-                }
                 df.name = new_name.to_string();
                 df.sheet_id = new_sheet_id;
                 df.formula = internal_formula;
                 self.reset_parsed_structures();
             }
-            Ok(renamed_in)
+            Ok(written)
         } else {
             Err("Defined name not found".to_string())
         }

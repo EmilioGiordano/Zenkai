@@ -72,6 +72,7 @@ mod lookup_indexes;
 mod model;
 mod name_cuts;
 mod name_formulas;
+mod name_rename;
 mod name_use;
 pub mod open_budget;
 mod range_cells;

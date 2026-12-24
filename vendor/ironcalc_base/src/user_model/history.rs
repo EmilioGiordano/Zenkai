@@ -13,7 +13,8 @@ use crate::{
     cf_types::CfRule,
     cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
-    line_edit::{LineLosses, LostName},
+    line_edit::LineLosses,
+    name_rename::RenamedTexts,
     sheet_references::SheetLosses,
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
@@ -400,8 +401,7 @@ pub(crate) enum Diff {
         new_name: String,
         new_scope: Option<u32>,
         new_formula: String,
-        // The names a rename wrote again, as they were.
-        rewritten: Vec<LostName>,
+        renamed: RenamedTexts,
     },
     MoveColumns {
         sheet: u32,
