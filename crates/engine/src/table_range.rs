@@ -447,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn column_changes_shift_left_ignore_right_and_fallback_when_touching() {
+    fn column_changes_shift_left_ignore_right_and_resize_inside() {
         let base = r("C2:E5");
         assert_eq!(
             shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Insert, 0, 2)),
@@ -463,12 +463,23 @@ mod tests {
         );
         assert_eq!(
             shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Insert, 3, 1)),
-            None
+            Some(r("C2:F5"))
         );
         assert_eq!(
-            shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Insert, 4, 1)),
-            None
+            shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Insert, 4, 2)),
+            Some(r("C2:G5"))
         );
+        for (at, count) in [(1, 16_380), (4, 16_380)] {
+            assert_eq!(
+                shift_table_range(
+                    base,
+                    1,
+                    0,
+                    op(LineAxis::Column, LineChange::Insert, at, count)
+                ),
+                None
+            );
+        }
         assert_eq!(
             shift_table_range(base, 1, 0, op(LineAxis::Column, LineChange::Delete, 0, 2)),
             Some(r("A2:C5"))

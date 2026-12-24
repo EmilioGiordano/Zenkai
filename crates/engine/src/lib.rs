@@ -34,6 +34,8 @@ mod model;
 mod note_drawing;
 mod number_text;
 #[cfg(test)]
+mod inserted_table_columns_tests;
+#[cfg(test)]
 mod paint_format_tests;
 #[cfg(test)]
 mod paste_conditional_format_tests;

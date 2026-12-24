@@ -527,12 +527,30 @@ fn assert_fallback_drops_table(action: impl FnOnce(&mut Workbook, SheetId)) {
     assert!(read_zip_text(&path, "xl/worksheets/_rels/sheet1.xml.rels").is_none());
 }
 
+// Each new column is in the part under a name and an id of its own, and its header cell holds
+// the name.
 #[test]
-fn fallback_column_insert_touching_table_drops_and_reports() {
-    assert_fallback_drops_table(|book, sheet| {
-        book.insert_columns(sheet, ColIdx::new(2).unwrap(), 1)
-            .unwrap();
-    });
+fn inserting_columns_inside_a_table_adds_them_to_the_table_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("columns.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.insert_columns(SheetId(0), ColIdx::new(2).unwrap(), 2)
+        .unwrap();
+    assert_eq!(book.input(SheetId(0), pos("C2")), "Column1");
+    assert_eq!(book.input(SheetId(0), pos("D2")), "Column2");
+    let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert_eq!(snap.dropped(), &[]);
+    save_xlsx(snap).unwrap();
+    let xml = read_zip_text(&path, "xl/tables/table1.xml").unwrap();
+    for held in [
+        r#"ref="B2:F6""#,
+        r#"<autoFilter ref="B2:F5"><sortState ref="B3:F5"><sortCondition ref="E3:E5"/>"#,
+        r#"<tableColumns count="5"><tableColumn id="1" name="Item" totalsRowLabel="Total"/><tableColumn id="4" name="Column1"/><tableColumn id="5" name="Column2"/><tableColumn id="2" name="Price""#,
+        "<calculatedColumnFormula>[@Price]*$I$1</calculatedColumnFormula>",
+    ] {
+        assert!(xml.contains(held), "{held} in {xml}");
+    }
 }
 
 #[test]
@@ -1084,15 +1102,15 @@ fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
     ];
     let dropped = [
         ("A1", "=COUNTA($B$3:$B$5)", 3.0),
-        ("A2", "=SUM($D$3:$D$5)", 60.0),
+        ("A2", "=SUM($C$3:$C$5)", 60.0),
     ];
     for (cell, formula, _) in named {
         book.set_input(sheet, pos(cell), formula).unwrap();
     }
     assert_reads(&book, named);
 
-    book.insert_columns(sheet, ColIdx::new(2).unwrap(), 1)
-        .unwrap();
+    // The totals row goes, which drops the table.
+    book.delete_rows(sheet, RowIdx::new(5).unwrap(), 1).unwrap();
     assert_reads(&book, dropped);
     book.undo().unwrap();
     assert_reads(&book, named);
