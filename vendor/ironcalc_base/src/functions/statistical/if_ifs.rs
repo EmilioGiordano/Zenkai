@@ -221,8 +221,8 @@ impl<'a> Model<'a> {
                 let misses = self.criteria_ranges.misses;
                 let mut count = 0.0;
                 match self.criterion_cells(&values[0], &criteria[0]) {
-                    Some((index, key)) => {
-                        for &(row_offset, column_offset) in index.cells(&key) {
+                    Some((index, keys)) => {
+                        for &(row_offset, column_offset) in index.cells(&keys).iter() {
                             if self.criteria_hold(values, &fn_criteria, row_offset, column_offset) {
                                 count += 1.0;
                             }
@@ -567,8 +567,8 @@ impl<'a> Model<'a> {
             _ => None,
         };
         match indexed {
-            Some((index, key)) => {
-                for &(row_offset, column_offset) in index.cells(&key) {
+            Some((index, keys)) => {
+                for &(row_offset, column_offset) in index.cells(&keys).iter() {
                     if self.criteria_hold(values, fn_criteria, row_offset, column_offset) {
                         self.apply_sum(sums, row_offset, column_offset, &mut apply)?;
                     }

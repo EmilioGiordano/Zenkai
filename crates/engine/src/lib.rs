@@ -10,6 +10,7 @@ mod content_cells_property;
 mod data_validations;
 mod date_names;
 mod date_system;
+mod date_time_text;
 mod day_first_date;
 mod duplicates;
 mod edit_profile;
@@ -98,6 +99,7 @@ mod theme_slots;
 mod trace;
 mod typed_digits;
 mod typed_entry;
+mod typed_time;
 mod undo_limit;
 #[cfg(test)]
 mod used_end_property;
@@ -141,6 +143,7 @@ pub use text_preview::PreviewRow;
 pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use trace::DirectDependents;
+pub use typed_time::clock_text;
 pub use workbook::{
     Copied, Engine, MAX_FILL_CELLS, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook,
     format_preview, is_date_format, tiled_extent, tiled_range,
