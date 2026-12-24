@@ -155,7 +155,7 @@ fn a_date_keeps_the_time_beside_it_exactly() {
     }
 }
 
-// Excel reads the new time; Zenkai cannot read one back, so it leaves the cell and says so.
+// Excel reads the new time; Zenkai leaves the cell and says so.
 #[test]
 fn a_replacement_that_changes_the_time_skips_the_cell() {
     for language in [ENGLISH, SPANISH] {

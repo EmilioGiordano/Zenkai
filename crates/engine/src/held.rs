@@ -138,6 +138,11 @@ impl Held {
         }
     }
 
+    pub(crate) fn with_external_links(mut self) -> Held {
+        self.book.insert(Unsupported::ExternalLinks);
+        self
+    }
+
     pub(crate) fn in_other_parts(&self, kind: Unsupported) -> bool {
         self.book.contains(&kind)
     }
@@ -218,6 +223,8 @@ mod tests {
             part_names: PartNames::Unique,
             names_place: NamesPlace::Found,
             sheet_links,
+            shared_formulas: Vec::new(),
+            refused_values: Vec::new(),
         }
     }
 

@@ -10,6 +10,7 @@ mod content_cells_property;
 mod data_validations;
 mod date_names;
 mod date_system;
+mod date_time_text;
 mod day_first_date;
 #[cfg(test)]
 mod deleted_table_columns_tests;
@@ -17,6 +18,7 @@ mod duplicates;
 mod edit_profile;
 mod error;
 mod extended_rules;
+mod external_links;
 mod file;
 mod fill;
 mod filter_criteria;
@@ -51,6 +53,7 @@ mod preflight;
 mod ragged_inputs;
 mod range_set;
 mod rectangles;
+mod replaced_errors;
 mod row_split;
 mod save;
 mod save_parts;
@@ -60,6 +63,9 @@ mod save_sheet;
 mod saved;
 mod series;
 mod series_fill;
+mod shared_copies;
+#[cfg(test)]
+mod shared_copies_property;
 mod sheet_copy;
 mod sheet_elements;
 mod sheet_notes;
@@ -68,6 +74,7 @@ mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 mod streamed_write;
+mod string_marks;
 mod style_growth;
 mod table_columns;
 mod table_fill;
@@ -95,6 +102,7 @@ mod theme_slots;
 mod trace;
 mod typed_digits;
 mod typed_entry;
+mod typed_time;
 mod undo_limit;
 #[cfg(test)]
 mod used_end_property;
@@ -138,6 +146,7 @@ pub use text_preview::PreviewRow;
 pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use trace::DirectDependents;
+pub use typed_time::clock_text;
 pub use workbook::{
     Copied, Engine, MAX_FILL_CELLS, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook,
     format_preview, is_date_format, tiled_extent, tiled_range,

@@ -284,6 +284,56 @@ fn a_cut_spill_pasted_over_a_spill_gives_the_formats_back() {
     });
 }
 
+// Whether each area holds a spill or not, the texts of the cells are entered one by one or as
+// one shared formula, and undo has to give the same back.
+const TYPED_OVER: [&[&str]; 5] = [
+    &["E1:E3"],
+    &["D1:F2"],
+    // Emptied by the first area, which takes what the size of the spill is read from.
+    &["K1:K2", "D2:F2", "E1:F1"],
+    &["K1:K2", "E1:F6"],
+    &["E1:E3", "D1:D4"],
+];
+
+fn type_over(book: &mut Workbook, areas: &[&str]) {
+    book.as_one_undo_step(|book| {
+        areas
+            .iter()
+            .try_for_each(|area| book.fill_with(SHEET, at("A1"), "=$A6*0+1", range(area)))
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_formula_typed_over_a_spill_gives_the_spill_and_the_formats_back() {
+    let cells = [("K1", "3"), ("D1", "=SEQUENCE(1,MAX(1,MIN(3,K1)))")];
+    for areas in TYPED_OVER {
+        for formats in column_row_and_cell_formats() {
+            assert_undone_in(formatted(&cells, &formats), |book| type_over(book, areas));
+        }
+    }
+}
+
+#[test]
+fn a_formula_filled_over_a_spill_gives_the_spill_and_the_formats_back() {
+    let cells = [
+        ("K1", "3"),
+        ("D3", "=SEQUENCE(1,MAX(1,MIN(3,K1)))"),
+        ("E1", "=$A6*0+1"),
+        ("D6", "=$A6*0+1"),
+    ];
+    for formats in column_row_and_cell_formats() {
+        let filled = || formatted(&cells, &formats);
+        assert_undone_in(filled(), |book| {
+            book.fill(SHEET, range("E1:E5"), true).unwrap();
+        });
+        assert_undone_in(filled(), |book| {
+            book.fill(SHEET, range("D6:F6"), false).unwrap();
+        });
+        assert_undone_in(filled(), |book| paste(book, &plain("D6", "E2:F5")));
+    }
+}
+
 // D2 and E1 both want E2, and D2 has it because it was typed first.
 const TWO_SPILLS_FOR_E2: [(&str, &str); 2] = [("D2", "=SEQUENCE(1,3)"), ("E1", "=SEQUENCE(3)")];
 

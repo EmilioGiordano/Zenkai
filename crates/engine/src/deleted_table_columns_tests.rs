@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use rust_xlsxwriter::{Table, TableColumn, Workbook as Source};
-use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use crate::XlsxReader;
 use crate::file::{open_xlsx, open_xlsx_with};
@@ -339,4 +339,85 @@ fn a_formula_reading_a_lost_column_is_evaluated_again() {
     assert_eq!(book.cell(OTHER_SHEET, reader).text, "lost");
     book.undo().unwrap();
     assert_eq!(book.cell(OTHER_SHEET, reader).text, "6666");
+}
+
+// Enough rows for the engine to keep each filled column as one area.
+const FILLED_ROWS: u32 = 600;
+
+fn filled_book(path: &Path) -> Workbook {
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for row in 1..=FILLED_ROWS {
+        for column in 0..5 {
+            sheet
+                .write_number(row, column, f64::from(row * (u32::from(column) + 1)))
+                .unwrap();
+        }
+    }
+    let columns: Vec<TableColumn> = HEADERS
+        .iter()
+        .map(|header| TableColumn::new().set_header(*header))
+        .collect();
+    let table = Table::new().set_name("Sales").set_columns(&columns);
+    sheet.add_table(0, 0, FILLED_ROWS, 4, &table).unwrap();
+    source.save(path).unwrap();
+
+    let mut book = open_xlsx(path).unwrap().workbook;
+    for (column, formula) in [
+        ("G", "=Sales[[#This Row],[Price]]*2"),
+        ("H", "=SUM(Sales[[#This Row],[Quantity]:[Price]])"),
+        ("I", "=G2+1"),
+        ("J", "=C2*2"),
+        ("K", "=SUM(Sales[Price])+B2"),
+    ] {
+        let first = CellPos::parse_a1(&format!("{column}2")).unwrap();
+        let last = FILLED_ROWS + 1;
+        let range = Range::parse_a1(&format!("{column}2:{column}{last}")).unwrap();
+        book.set_input(TABLE_SHEET, first, formula).unwrap();
+        book.fill(TABLE_SHEET, range, true).unwrap();
+    }
+    book
+}
+
+fn row_texts(book: &Workbook, row: u32, columns: &str) -> Vec<String> {
+    columns
+        .chars()
+        .map(|column| {
+            let at = CellPos::parse_a1(&format!("{column}{row}")).unwrap();
+            book.cell(TABLE_SHEET, at).text
+        })
+        .collect()
+}
+
+#[test]
+fn filled_formulas_lose_a_deleted_table_column_and_get_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = filled_book(&dir.path().join("filled.xlsx"));
+    let total = 5 * FILLED_ROWS * (FILLED_ROWS + 1) / 2;
+    let row = 301;
+    let filled = ["3000", "4200", "3001", "1800", &(total + 600).to_string()];
+    assert_eq!(row_texts(&book, row, "GHIJK"), filled);
+    assert_as_a_full_evaluation(&book, "filled");
+
+    for step in ["deleted", "deleted again"] {
+        if step == "deleted" {
+            delete(&mut book, &[4]);
+        } else {
+            book.redo().unwrap();
+        }
+        assert_eq!(
+            row_texts(&book, row, "FGHIJ"),
+            ["#REF!", "#REF!", "#REF!", "1800", "#REF!"],
+            "{step}"
+        );
+        assert_as_a_full_evaluation(&book, step);
+        book.undo().unwrap();
+        assert_eq!(row_texts(&book, row, "GHIJK"), filled, "{step}, undone");
+        assert_as_a_full_evaluation(&book, "undone");
+    }
+
+    let price = CellPos::parse_a1("E301").unwrap();
+    book.set_input(TABLE_SHEET, price, "0").unwrap();
+    assert_eq!(row_texts(&book, row, "GHI"), ["0", "2700", "1"]);
+    assert_as_a_full_evaluation(&book, "edited after the undo");
 }

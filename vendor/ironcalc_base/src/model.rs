@@ -2541,18 +2541,10 @@ impl<'a> Model<'a> {
             }
             CellStructure::DynamicFormula { range } => {
                 // clear the spill of the dynamic formula
-                let (width, height) = range;
                 let ws = self.workbook.worksheet_mut(sheet)?;
-                for r in row..row + height {
-                    for c in column..column + width {
-                        // We ignore errors here
-                        if r == row && c == column {
-                            let _ = ws.cell_clear_contents(r, c);
-                        } else {
-                            let _ = ws.cell_clear_spill(r, c);
-                        }
-                    }
-                }
+                ws.clear_spill_of((row, column), range);
+                // We ignore errors here
+                let _ = ws.cell_clear_contents(row, column);
             }
             CellStructure::SpillArray { .. } => {
                 return Err("Cannot write in a cell that is part of an array formula".to_string());
@@ -2568,7 +2560,6 @@ impl<'a> Model<'a> {
                 // We can write in it but we need to clear the spill and reset the anchor
                 // to an unevaluated dynamic formula so it will re-spill on next evaluate().
                 let (anchor_row, anchor_column) = anchor;
-                let (width, height) = range;
                 let ws = self.workbook.worksheet_mut(sheet)?;
                 // Extract formula index and style from the anchor before mutating
                 let (formula_index, anchor_style) = {
@@ -2589,15 +2580,7 @@ impl<'a> Model<'a> {
                     1,
                     1,
                 )?;
-                for r in anchor_row..anchor_row + height {
-                    for c in anchor_column..anchor_column + width {
-                        if r == anchor_row && c == anchor_column {
-                            continue;
-                        }
-                        // We ignore errors here
-                        let _ = ws.cell_clear_spill(r, c);
-                    }
-                }
+                ws.clear_spill_of(anchor, range);
             }
         };
         Ok(())
@@ -2807,28 +2790,57 @@ impl<'a> Model<'a> {
         styles: &mut UnitsStyles,
     ) -> Result<(), String> {
         let cell = CellReferenceIndex { sheet, row, column };
-        let (parsed_formula, _static_result) =
-            &self.parsed_formulas[sheet as usize][formula_index as usize];
-        if let Some(units) = self.compute_node_units(parsed_formula, &cell) {
-            let key = (style_index, units.get_num_fmt());
-            let new_style_index = match styles.get(&key) {
-                Some(index) => *index,
-                None => {
-                    let with_format = self
-                        .workbook
-                        .styles
-                        .get_style_with_format(style_index, &key.1)?;
-                    let style = self.workbook.styles.get_style(with_format)?;
-                    let index = self.workbook.styles.get_style_index_or_create(&style);
-                    styles.insert(key, index);
-                    index
-                }
-            };
+        let new_style_index = self.style_with_units(&cell, formula_index, style_index, styles)?;
+        if new_style_index != style_index {
             self.workbook
                 .worksheet_mut(sheet)?
                 .set_cell_style(row, column, new_style_index)?;
         }
         Ok(())
+    }
+
+    // `style_index` with the number format the formula inherits from the cells it reads.
+    fn style_with_units(
+        &mut self,
+        cell: &CellReferenceIndex,
+        formula_index: i32,
+        style_index: i32,
+        styles: &mut UnitsStyles,
+    ) -> Result<i32, String> {
+        let (parsed_formula, _static_result) =
+            &self.parsed_formulas[cell.sheet as usize][formula_index as usize];
+        let Some(units) = self.compute_node_units(parsed_formula, cell) else {
+            return Ok(style_index);
+        };
+        let key = (style_index, units.get_num_fmt());
+        if let Some(index) = styles.get(&key) {
+            return Ok(*index);
+        }
+        let with_format = self
+            .workbook
+            .styles
+            .get_style_with_format(style_index, &key.1)?;
+        let style = self.workbook.styles.get_style(with_format)?;
+        let index = self.workbook.styles.get_style_index_or_create(&style);
+        styles.insert(key, index);
+        Ok(index)
+    }
+
+    /// The style a cell with the style `style_index` gets when the formula is written in it.
+    pub(crate) fn style_with_formula(
+        &mut self,
+        cell: &CellReferenceIndex,
+        formula_index: i32,
+        mut style_index: i32,
+        styles: &mut UnitsStyles,
+    ) -> Result<i32, String> {
+        if self.workbook.styles.style_is_quote_prefix(style_index) {
+            style_index = self
+                .workbook
+                .styles
+                .get_style_without_quote_prefix(style_index)?;
+        }
+        self.style_with_units(cell, formula_index, style_index, styles)
     }
 
     // `set_user_input` for a formula that gives one value and is already stored, so no text is
@@ -3722,16 +3734,8 @@ impl<'a> Model<'a> {
                 let structure = ws.get_cell_structure(row, column)?;
                 match structure {
                     CellStructure::DynamicFormula { range } => {
-                        let (width, height) = range;
-                        for r in row..row + height {
-                            for c in column..column + width {
-                                if r == row && c == column {
-                                    let _ = ws.cell_clear_contents(r, c);
-                                } else {
-                                    let _ = ws.cell_clear_spill(r, c);
-                                }
-                            }
-                        }
+                        ws.clear_spill_of((row, column), range);
+                        let _ = ws.cell_clear_contents(row, column);
                     }
                     CellStructure::ArrayFormula { range, .. } => {
                         let (width, height) = range;
@@ -3913,28 +3917,20 @@ impl<'a> Model<'a> {
         let worksheet = self.workbook.worksheet_mut(area.sheet)?;
 
         let sheet_data = &mut worksheet.sheet_data;
-        let mut cells_to_clear = Vec::new();
+        let mut spills_to_clear = Vec::new();
         for row in area.row..area.row + area.height {
             if sheet_data.has_row(row) {
                 for column in area.column..area.column + area.width {
                     // If it is part of a dynamic array we need to clear the spill
-                    if let Some((width, height)) =
-                        sheet_data.get(row, column).and_then(Cell::dynamic_range)
-                    {
-                        // clear the spill of the dynamic formula
-                        for r in row..row + height {
-                            for c in column..column + width {
-                                cells_to_clear.push((r, c));
-                            }
-                        }
+                    if let Some(size) = sheet_data.get(row, column).and_then(Cell::dynamic_range) {
+                        spills_to_clear.push(((row, column), size));
                     }
                     sheet_data.remove(row, column);
                 }
             }
         }
-        for (row, column) in cells_to_clear {
-            // we ignore errors here because the cell might have already been cleared as part of an array formula
-            let _ = worksheet.cell_clear_spill(row, column);
+        for (anchor, size) in spills_to_clear {
+            worksheet.clear_spill_of(anchor, size);
         }
         Ok(())
     }

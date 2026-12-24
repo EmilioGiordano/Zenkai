@@ -7,6 +7,7 @@ use std::path::Path;
 use ironcalc::import::{PartEntries, relationship_part_name};
 
 use crate::ReadError;
+use crate::end_spaces::EndSpaces;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
@@ -16,12 +17,12 @@ use crate::splice::{ReachingAnchor, RowSpan, ViewZoom, check_zoom, copy_with_zoo
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
 
-const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
-const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
+pub(crate) const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
+pub(crate) const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
 pub const WORKBOOK_PART: &str = "xl/workbook.xml";
 // The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
 pub const FILTER_DATABASE: &str = "_xlnm._FilterDatabase";
-const MAIN_NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(crate) const MAIN_NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 // The file on disk a save copies its unchanged parts from, read under the same caps as
 // an open.
@@ -50,7 +51,7 @@ fn unreadable(error: impl ToString) -> ReadError {
 }
 
 // `text` with each range replaced by its text; the ranges never overlap.
-fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
+pub(crate) fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
     edits.sort_by_key(|(range, _)| range.start);
     let mut kept = Vec::with_capacity(text.len());
     let mut from = 0;
@@ -68,6 +69,8 @@ fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
 const ROOT_PEEK_BYTES: u64 = 4096;
 // The importer reads these by name, whatever relationship names them.
 const DOCUMENT_PROPERTIES_PARTS: [&str; 2] = ["docProps/core.xml", "docProps/app.xml"];
+
+const DUBLIN_CORE_TERMS: &str = "http://purl.org/dc/terms/";
 
 // The part, in lowercase, a relationship of `source` names; None when it names none.
 fn named_part(source: &str, relationship: &roxmltree::Node) -> Option<String> {
@@ -151,7 +154,7 @@ fn tag_prefix(start_tag: &str) -> Option<&str> {
 
 // The one element of the main namespace named `name`, whatever prefix it is bound to, as a
 // child of `root`. One elsewhere, or a second, leaves no way to tell which a reader takes.
-fn main_child<'a, 'input>(
+pub(crate) fn main_child<'a, 'input>(
     document: &'a roxmltree::Document<'input>,
     name: &str,
 ) -> Result<Option<roxmltree::Node<'a, 'input>>, ReadError> {
@@ -467,6 +470,47 @@ impl BasePackage {
         String::from_utf8(read_entry(entry, &self.meter, &self.budgets)?).map_err(unreadable)
     }
 
+    // The part under its fixed name in the package, as `rewritten` holds it or as it is.
+    pub fn text_of(
+        &mut self,
+        part: &str,
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> Result<(String, String), ReadError> {
+        let name = self.entry_name(part)?;
+        let text = match rewritten.get(&name) {
+            Some(bytes) => String::from_utf8(bytes.clone()).map_err(unreadable)?,
+            None => self.read_text(&name)?,
+        };
+        let text = text
+            .strip_prefix('\u{feff}')
+            .map_or(text.clone(), str::to_string);
+        Ok((name, text))
+    }
+
+    // The core properties without the dates that say nothing, which Excel refuses the file
+    // for. None when it holds no such date.
+    pub fn core_without_empty_dates(&mut self) -> Result<Option<(String, Vec<u8>)>, ReadError> {
+        let name = self.entry_name(DOCUMENT_PROPERTIES_PARTS[0])?;
+        if !self.part_names()?.contains(&name) {
+            return Ok(None);
+        }
+        let text = self.read_text(&name)?;
+        let document = roxmltree::Document::parse(&text).map_err(unreadable)?;
+        let empty: Vec<Range<usize>> = document
+            .descendants()
+            .filter(|node| {
+                node.tag_name().namespace() == Some(DUBLIN_CORE_TERMS)
+                    && ["created", "modified"].contains(&node.tag_name().name())
+                    && node.text().is_none_or(|text| text.trim().is_empty())
+            })
+            .map(|node| node.range())
+            .collect();
+        if empty.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((name, without_ranges(&text, empty))))
+    }
+
     // A part a calcChain relationship names is left out only when it is a calculation chain
     // and nothing else needs it: a hostile file can point that relationship at any part.
     pub fn calc_chain(&mut self) -> Result<Option<CalcChain>, ReadError> {
@@ -656,12 +700,19 @@ impl BasePackage {
         Ok(without_ranges(text, removed))
     }
 
+    // The bytes of the part once inflated, as the archive declares them.
+    pub fn part_size(&mut self, name: &str) -> Result<u64, ReadError> {
+        Ok(self.archive.by_name(name).map_err(unreadable)?.size())
+    }
+
     // The shared strings part with `appended`, whole <si> elements, before </sst>. The
-    // open checked the part can take them (`SharedStrings::Aligned`).
+    // open checked the part can take them (`SharedStrings::Aligned`). Nothing appended
+    // keeps the counts; `EndSpaces::Unmarked` marks the texts Excel would trim.
     pub fn copy_shared_strings(
         &mut self,
         expected: usize,
         appended: &[u8],
+        spaces: EndSpaces,
         out: &mut impl Write,
     ) -> io::Result<()> {
         let name = self
@@ -669,7 +720,7 @@ impl BasePackage {
             .map_err(io::Error::other)?;
         let entry = self.archive.by_name(&name).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream(entry, &self.meter, &name);
-        copy_appended(&mut guard, expected, appended, out)
+        copy_appended(&mut guard, expected, appended, spaces, out)
     }
 
     // The styles part with the elements of `appendix` added to the lists they belong to.
@@ -989,10 +1040,13 @@ mod tests {
         let sst = br#"<?xml version="1.0"?><sst xmlns="m" count="1" uniqueCount="1"><si><t>a</t></si></sst>"#;
         let mut base = package(dir.path(), &[(SHARED_STRINGS_PART, sst), ("x.bin", b"raw")]);
         let mut out = Vec::new();
-        base.copy_shared_strings(1, b"<si><t>b</t></si>", &mut out)
+        base.copy_shared_strings(1, b"<si><t>b</t></si>", EndSpaces::Marked, &mut out)
             .unwrap();
         assert_eq!(base.shared_string_count().unwrap(), Some(1));
-        assert!(base.copy_shared_strings(2, b"", &mut Vec::new()).is_err());
+        assert!(
+            base.copy_shared_strings(2, b"", EndSpaces::Marked, &mut Vec::new())
+                .is_err()
+        );
         assert_eq!(
             String::from_utf8(out).unwrap(),
             r#"<?xml version="1.0"?><sst xmlns="m"><si><t>a</t></si><si><t>b</t></si></sst>"#

@@ -40,8 +40,9 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::save::{ModelData, SaveSnapshot, SaveTarget};
+use crate::save::{History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
+use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
@@ -50,6 +51,7 @@ use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::format_table_range;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
+use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
     BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
     Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language, LineAxis,
@@ -1111,6 +1113,7 @@ impl Workbook {
         text_at: &TextAt,
         watch: &mut Watch,
     ) -> Result<Vec<PreparedLine>, EngineError> {
+        let _span = tracing::info_span!("fill_prepare").entered();
         let prepared = lines
             .into_iter()
             .map(|(source, line)| {
@@ -1133,7 +1136,7 @@ impl Workbook {
                     None => {
                         let model = self.model.get_model();
                         let rows = line_rows(model, line, text_at, || watch.tick(1))?;
-                        Ok(PreparedLine::Texts { line, rows })
+                        Ok(PreparedLine::Texts { source, line, rows })
                     }
                 }
             })
@@ -1151,12 +1154,13 @@ impl Workbook {
         rest: Range,
         lines: Vec<PreparedLine>,
         number_formats: &[(Range, String)],
-        style_sources: &[(CellPos, Range)],
+        format: FilledFormat,
     ) -> Result<(), EngineError> {
         self.in_fill_group(sheet, rest, |book| {
-            book.fill_lines_in_group(sheet, lines)?;
+            let unformatted = book.fill_lines_in_group(sheet, lines, format)?;
             book.write_number_formats(sheet, number_formats)?;
-            style_sources.iter().try_for_each(|(source, line)| {
+            unformatted.iter().try_for_each(|(source, line)| {
+                let _span = tracing::info_span!("fill_styles").entered();
                 book.model
                     .write_within(sheet, *line, |model| {
                         model.fill_style(
@@ -1180,11 +1184,12 @@ impl Workbook {
             select(model, sheet, rest)?;
             model.begin_edit_group().map_err(rejected)
         })?;
-        let filled = write(self);
-        let ended = self
-            .model
-            .edit_keeping_cells(|model| model.end_edit_group())
-            .map_err(rejected);
+        let filled = tracing::info_span!("fill_write").in_scope(|| write(self));
+        let ended = tracing::info_span!("fill_recalculate").in_scope(|| {
+            self.model
+                .edit_keeping_cells(|model| model.end_edit_group())
+                .map_err(rejected)
+        });
         filled?;
         ended?;
         self.model
@@ -1314,7 +1319,13 @@ impl Workbook {
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &number_formats, &[]);
+        let filled = self.fill_lines(
+            sheet,
+            rest,
+            prepared,
+            &number_formats,
+            FilledFormat::OfEachCell,
+        );
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -1336,35 +1347,30 @@ impl Workbook {
         })
     }
 
+    // The lines still to be given the format of their source.
     fn fill_lines_in_group(
         &mut self,
         sheet: SheetId,
         lines: Vec<PreparedLine>,
-    ) -> Result<(), EngineError> {
+        format: FilledFormat,
+    ) -> Result<Vec<(CellPos, Range)>, EngineError> {
+        let mut unformatted = Vec::new();
         for prepared in lines {
             match prepared {
-                PreparedLine::Texts { line, rows } => self.set_inputs(sheet, line.start, &rows)?,
-                PreparedLine::Shared { source, line } => {
-                    let shared = self
-                        .model
-                        .write_within(sheet, line, |model| {
-                            model.fill_formula(
-                                (row_i32(source.row), col_i32(source.col)),
-                                &area(sheet, line),
-                            )
-                        })
-                        .map_err(rejected)?;
-                    // `prepare_lines` asked before the group opened; the lines do not
-                    // overlap and the group pauses evaluation, so no spill can appear since.
-                    if !shared {
-                        return Err(rejected(format!(
-                            "the formula of {source} could not be shared over {line}"
-                        )));
+                PreparedLine::Texts { source, line, rows } => {
+                    self.set_inputs(sheet, line.start, &rows)?;
+                    if format == FilledFormat::OfSource {
+                        unformatted.extend(source.map(|source| (source, line)));
                     }
+                }
+                // `prepare_lines` asked before the group opened; the lines do not overlap and
+                // the group pauses evaluation, so no spill can appear since.
+                PreparedLine::Shared { source, line } => {
+                    self.fill_shared(sheet, source, line, format)?;
                 }
             }
         }
-        Ok(())
+        Ok(unformatted)
     }
 
     // Up to MAX_STYLED_CELLS the range is styled as selected, so a cell typed into later
@@ -1793,8 +1799,7 @@ impl Workbook {
     // them, so a sheet whose stored values were stale is written again by the next save.
     pub(crate) fn from_file(
         book: ironcalc::base::types::Workbook,
-        settings: Vec<SheetSettings>,
-        tables: Vec<Option<Vec<zenkai_xlsx_reader::SheetTablePart>>>,
+        beside: ReadBeside,
         file: Option<FileOnDisk<'_>>,
         known: Option<KnownFile>,
         opened: &[Unsupported],
@@ -1802,7 +1807,8 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried = carried_by_position(&model, settings, tables);
+        let carried =
+            carried_by_position(&model, beside.settings, beside.tables).with_links(beside.links);
         let saved = SavedSlot::default();
         saved.set_known(known);
         if let Some(file) = file {
@@ -2169,10 +2175,15 @@ impl Workbook {
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
+        let history = match self.model.undo_depth() {
+            0 => History::Untouched,
+            _ => History::Edited,
+        };
         crate::save::snapshot(
             path,
             target,
             model,
+            history,
             &self.carried,
             &self.saved,
             &self.opened,
@@ -2231,9 +2242,9 @@ impl Workbook {
         Ok(())
     }
 
-    // `edit` must not fill or extend: a fill opens its own undo step. It may move rows or
-    // columns; what those moves took is folded into the one entry of the step. Inside a
-    // step that is open, the edits join it.
+    // `edit` must not call `fill` or `extend`, which open their own undo step; `fill_with`
+    // joins the open one. It may move rows or columns; what those moves took is folded into
+    // the one entry of the step. Inside a step that is open, the edits join it.
     pub fn as_one_undo_step<T>(
         &mut self,
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
@@ -2645,6 +2656,7 @@ impl Engine for Workbook {
             let own_group = model.begin_edit_group().is_ok();
             let was_paused = model.is_evaluation_paused();
             model.pause_evaluation();
+            let writing = tracing::info_span!("inputs_write").entered();
             let mut written = plan.tail.iter().try_for_each(|pos| {
                 model
                     .range_clear_contents(&Area {
@@ -2665,6 +2677,8 @@ impl Engine for Workbook {
             if written.is_ok() {
                 written = select(model, sheet, target);
             }
+            drop(writing);
+            let _span = tracing::info_span!("inputs_recalculate").entered();
             let ended = if own_group {
                 model.end_edit_group().map_err(rejected)
             } else {
@@ -2746,7 +2760,15 @@ impl Engine for Workbook {
         text: &str,
         range: Range,
     ) -> Result<(), EngineError> {
-        let rows = self.extended_inputs(sheet, from, text, range)?;
+        // Refused before anything is written, so a huge selection leaves no partial edit.
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        if self.share_typed(sheet, from, text, range)? {
+            return Ok(());
+        }
+        let rows = tracing::info_span!("fill_texts")
+            .in_scope(|| self.extended_inputs(sheet, from, text, range))?;
         let skipped = self.skipped_rows(sheet, range)?;
         self.fill_rows(sheet, range, &rows, &skipped)
     }
@@ -2859,7 +2881,8 @@ impl Engine for Workbook {
             CellPos::new(at.row.offset(height), at.col.offset(width)),
         );
         self.check_paste_rows(sheet, target)?;
-        select(&mut self.model, sheet, Range::single(at))?;
+        self.model
+            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
         self.log_content(sheet, target);
         if cut {
             let corner = |row: i32, col: i32| {
@@ -2873,26 +2896,30 @@ impl Engine for Workbook {
                 Range::new(corner(first_row, first_col), corner(last_row, last_col)),
             );
         }
-        let pasted = self
-            .model
-            .paste_from_clipboard_with_conditional_formats(
+        let write = |model: &mut UserModel<'static>| {
+            model.paste_from_clipboard_with_conditional_formats(
                 source_sheet,
                 source_range,
                 &data,
                 &conditional_formats,
                 cut,
             )
-            .map_err(rejected)
-            .inspect(|()| {
-                if copied.styled {
-                    self.model.count_copy_edit();
-                }
-                // Other cells' formulas that pointed into the cut range were rewritten too,
-                // and none of them is logged.
-                if cut {
-                    self.model.record_unknown();
-                }
-            });
+        };
+        let pasted = if cut {
+            write(&mut self.model)
+        } else {
+            self.model.write_within(sheet, target, write)
+        };
+        let pasted = pasted.map_err(rejected).inspect(|()| {
+            if copied.styled {
+                self.model.count_copy_edit();
+            }
+            // Other cells' formulas that pointed into the cut range were rewritten too,
+            // and none of them is logged.
+            if cut {
+                self.model.record_unknown();
+            }
+        });
         self.settled(pasted)
     }
 
@@ -3031,7 +3058,7 @@ impl Engine for Workbook {
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared, &[], &style_sources);
+        let filled = self.fill_lines(sheet, rest, prepared, &[], FilledFormat::OfSource);
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -4342,8 +4369,15 @@ impl Trend {
 type TextAt<'a> = dyn Fn(&Model, CellPos) -> Result<String, EngineError> + 'a;
 
 enum PreparedLine {
-    Shared { source: CellPos, line: Range },
-    Texts { line: Range, rows: Vec<Vec<String>> },
+    Shared {
+        source: CellPos,
+        line: Range,
+    },
+    Texts {
+        source: Option<CellPos>,
+        line: Range,
+        rows: Vec<Vec<String>>,
+    },
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs

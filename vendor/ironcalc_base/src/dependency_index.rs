@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
+    cell_areas::{CellArea, CellSet, MAX_AREAS},
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::parser::{static_analysis::is_deciding_argument, Node},
+    formula_runs::{FormulaRun, ShiftedRun},
     functions::Function,
     line_edit::{Axis, LineEdit},
 };
@@ -50,6 +52,8 @@ struct References<'a> {
     reads_at_run_time: bool,
     // Leaves hidden rows out, so hiding or showing a row changes its result.
     reads_hidden_rows: bool,
+    // A range was given the shape of a larger one, which another cell can have otherwise.
+    widened: bool,
 }
 
 impl<'a> References<'a> {
@@ -60,6 +64,7 @@ impl<'a> References<'a> {
             volatile: false,
             reads_at_run_time: false,
             reads_hidden_rows: false,
+            widened: false,
         };
         references.visit(node, cell);
         references
@@ -125,6 +130,7 @@ impl<'a> References<'a> {
     fn visit_first_cells(&mut self, node: &'a Node, shape: (i32, i32), cell: CellKey) {
         let first = self.found.len();
         self.visit(node, cell);
+        self.widened |= shape != (0, 0);
         match node.without_parentheses() {
             Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
                 as_ranges(&mut self.found[first..], shape);
@@ -301,7 +307,7 @@ impl<'a> References<'a> {
                     _ => self.visit_all(args, cell),
                 }
                 if reads_ranges_in_sum_range_shape(kind) {
-                    widen_to_largest_shape(&mut self.found[first..]);
+                    self.widened |= widen_to_largest_shape(&mut self.found[first..]);
                 }
                 self.volatile |= is_volatile(kind);
                 self.reads_at_run_time |= reads_at_run_time(kind);
@@ -436,8 +442,10 @@ fn largest_shape(references: &[Reference]) -> (i32, i32) {
     (height, width)
 }
 
-fn widen_to_largest_shape(references: &mut [Reference]) {
+// Whether any was of another shape.
+fn widen_to_largest_shape(references: &mut [Reference]) -> bool {
     let (height, width) = largest_shape(references);
+    let mut widened = false;
     for reference in references.iter_mut() {
         if let Reference::Range {
             first_row,
@@ -447,10 +455,15 @@ fn widen_to_largest_shape(references: &mut [Reference]) {
             ..
         } = reference
         {
-            *last_row = first_row.saturating_add(height);
-            *last_column = first_column.saturating_add(width);
+            let last = (
+                first_row.saturating_add(height),
+                first_column.saturating_add(width),
+            );
+            widened |= last != (*last_row, *last_column);
+            (*last_row, *last_column) = last;
         }
     }
+    widened
 }
 
 // The sheets where hiding or showing a row can change what the formula gives, which no
@@ -509,6 +522,7 @@ pub(crate) fn precedent_rects(
 
 // A reference of a formula evaluated at many cells, as it lands for the anchor cell and
 // whether it shifts with the row and with the column of the cell the formula is at.
+#[derive(Clone)]
 pub(crate) struct OffsetPrecedent {
     rect: PrecedentRect,
     moves_with_row: bool,
@@ -537,20 +551,68 @@ impl OffsetPrecedent {
         )
     }
 
+    // The box this reference covers for the cell `rows` and `columns` away from the anchor cell.
+    pub(crate) fn at(&self, (rows, columns): (i32, i32)) -> PrecedentRect {
+        let (sheet, row1, column1, row2, column2) = self.rect;
+        let rows = if self.moves_with_row { rows } else { 0 };
+        let columns = if self.moves_with_column { columns } else { 0 };
+        (
+            sheet,
+            row1.saturating_add(rows),
+            column1.saturating_add(columns),
+            row2.saturating_add(rows),
+            column2.saturating_add(columns),
+        )
+    }
+
+    pub(crate) fn moves_along(&self, axis: Axis) -> bool {
+        match axis {
+            Axis::Row => self.moves_with_row,
+            Axis::Column => self.moves_with_column,
+        }
+    }
+
+    pub(crate) fn with_rect(&self, rect: PrecedentRect) -> OffsetPrecedent {
+        OffsetPrecedent {
+            rect,
+            ..self.clone()
+        }
+    }
+
     // The box of cells, as (first row, first column, last row, last column), whose formula
     // reads `cell` through this reference, or None when none does.
     pub(crate) fn readers_of(
         &self,
         (sheet, row, column): CellKey,
+        anchor: (i32, i32),
+    ) -> Option<(i32, i32, i32, i32)> {
+        let read = CellArea {
+            sheet,
+            first: (row, column),
+            last: (row, column),
+        };
+        self.readers_of_area(&read, anchor)
+    }
+
+    // The same for the cells whose formula reads any cell of `read`.
+    pub(crate) fn readers_of_area(
+        &self,
+        read: &CellArea,
         (anchor_row, anchor_column): (i32, i32),
     ) -> Option<(i32, i32, i32, i32)> {
         let (rect_sheet, row1, column1, row2, column2) = self.rect;
-        if rect_sheet != sheet {
+        if rect_sheet != read.sheet {
             return None;
         }
-        let rows = readers_on_axis(row, row1, row2, anchor_row, self.moves_with_row)?;
+        let rows = readers_on_axis(
+            (read.first.0, read.last.0),
+            row1,
+            row2,
+            anchor_row,
+            self.moves_with_row,
+        )?;
         let columns = readers_on_axis(
-            column,
+            (read.first.1, read.last.1),
             column1,
             column2,
             anchor_column,
@@ -561,7 +623,7 @@ impl OffsetPrecedent {
 }
 
 fn readers_on_axis(
-    position: i32,
+    (from, to): (i32, i32),
     first: i32,
     last: i32,
     anchor: i32,
@@ -569,10 +631,10 @@ fn readers_on_axis(
 ) -> Option<(i32, i32)> {
     if moves {
         Some((
-            position.saturating_sub(last).saturating_add(anchor),
-            position.saturating_sub(first).saturating_add(anchor),
+            from.saturating_sub(last).saturating_add(anchor),
+            to.saturating_sub(first).saturating_add(anchor),
         ))
-    } else if (first..=last).contains(&position) {
+    } else if first <= to && from <= last {
         Some((i32::MIN, i32::MAX))
     } else {
         None
@@ -581,7 +643,10 @@ fn readers_on_axis(
 
 // The references of a formula parsed for `anchor`, each marked with whether it shifts with
 // the cell the formula is evaluated at. None when the formula is volatile or a reference
-// does something else, such as swapping its ends: the probes at other cells tell.
+// does something else, such as swapping its ends: the probes at other cells tell. A range
+// widened to the shape of another tells nothing of other cells, as either can grow with them.
+// When neither of two cells in a row widens any, every reference is as it is written, and the
+// ends of one both move or both stay: all keep their shape, so no cell widens any.
 pub(crate) fn precedents_by_offset(node: &Node, anchor: CellKey) -> Option<Vec<OffsetPrecedent>> {
     let (sheet, row, column) = anchor;
     let probe = |rows: i32, columns: i32| {
@@ -597,7 +662,12 @@ pub(crate) fn precedents_by_offset(node: &Node, anchor: CellKey) -> Option<Vec<O
     let base = probe(0, 0);
     let near = probe(1, 1);
     let far = probe(3, 7);
-    if base.volatile || base.found.len() != near.found.len() || base.found.len() != far.found.len()
+    if base.volatile
+        || base.reads_hidden_rows
+        || base.widened
+        || near.widened
+        || base.found.len() != near.found.len()
+        || base.found.len() != far.found.len()
     {
         return None;
     }
@@ -644,7 +714,7 @@ pub(crate) fn precedents_by_offset(node: &Node, anchor: CellKey) -> Option<Vec<O
     Some(precedents)
 }
 
-// Finds the intervals containing a row in logarithmic time plus the number of matches.
+// Finds the intervals with any of some rows in logarithmic time plus the number of matches.
 struct RowIntervals<T> {
     // Sorted by first row. `max_last_row[mid]` holds the largest last row in the slice
     // that `mid` is the middle of, as in an implicit balanced search tree.
@@ -702,25 +772,31 @@ impl<T: Copy + Ord> RowIntervals<T> {
         max
     }
 
-    fn for_each_containing(&self, row: i32, visit: &mut impl FnMut(T)) {
-        self.visit_containing(0, self.intervals.len(), row, visit);
+    fn for_each_meeting(&self, rows: (i32, i32), visit: &mut impl FnMut(T)) {
+        self.visit_meeting(0, self.intervals.len(), rows, visit);
     }
 
-    fn visit_containing(&self, start: usize, end: usize, row: i32, visit: &mut impl FnMut(T)) {
+    fn visit_meeting(
+        &self,
+        start: usize,
+        end: usize,
+        rows @ (from, to): (i32, i32),
+        visit: &mut impl FnMut(T),
+    ) {
         if start >= end {
             return;
         }
         let middle = start + (end - start) / 2;
-        if self.max_last_row[middle] < row {
+        if self.max_last_row[middle] < from {
             return;
         }
-        self.visit_containing(start, middle, row, visit);
+        self.visit_meeting(start, middle, rows, visit);
         let (first_row, last_row, item) = self.intervals[middle];
-        if first_row <= row {
-            if row <= last_row {
+        if first_row <= to {
+            if from <= last_row {
                 visit(item);
             }
-            self.visit_containing(middle + 1, end, row, visit);
+            self.visit_meeting(middle + 1, end, rows, visit);
         }
     }
 }
@@ -748,11 +824,20 @@ impl SheetsRead {
     }
 }
 
+// Who reads a cell: one formula or a block of them.
+enum Reader {
+    Cell(CellKey),
+    Area(CellArea),
+}
+
 // Entries of a formula that changed since the index was built stay until the next full
 // evaluation rebuilds it: a stale entry only makes a recalculation do needless work.
 pub(crate) struct DependencyIndex {
     columns: HashMap<(u32, i32), ColumnDependents>,
     wide_ranges: HashMap<u32, RowIntervals<(i32, i32, CellKey)>>,
+    // Formulas filled over many cells, not kept in the columns. At most `MAX_AREAS`, as every
+    // cell followed looks at all of them.
+    runs: Vec<FormulaRun>,
     volatile: HashSet<CellKey>,
     reads_at_run_time: HashSet<CellKey>,
     hidden_row_readers: HashMap<CellKey, SheetsRead>,
@@ -765,6 +850,7 @@ impl DependencyIndex {
         DependencyIndex {
             columns: HashMap::new(),
             wide_ranges: HashMap::new(),
+            runs: Vec::new(),
             volatile: HashSet::new(),
             reads_at_run_time: HashSet::new(),
             hidden_row_readers: HashMap::new(),
@@ -798,38 +884,66 @@ impl DependencyIndex {
             self.hidden_row_readers.insert(formula, sheets);
         }
         for reference in references.found {
-            match reference {
-                Reference::Cell((sheet, row, column)) => {
-                    self.column(sheet, column).cells.push((row, formula));
-                }
-                Reference::Range {
-                    sheet,
-                    first_row,
-                    first_column,
-                    last_row,
-                    last_column,
-                } if last_column.saturating_sub(first_column) < MAX_INDEXED_COLUMNS => {
-                    for column in first_column..=last_column {
-                        self.column(sheet, column)
-                            .ranges
-                            .push(first_row, last_row, formula);
-                    }
-                }
-                Reference::Range {
-                    sheet,
-                    first_row,
-                    first_column,
-                    last_row,
-                    last_column,
-                } => {
-                    self.unsorted_sheets.insert(sheet);
-                    self.wide_ranges
-                        .entry(sheet)
-                        .or_insert_with(RowIntervals::new)
-                        .push(first_row, last_row, (first_column, last_column, formula));
-                }
-            }
+            self.add_place(bounds(&reference), formula);
         }
+    }
+
+    fn add_place(&mut self, rect: PrecedentRect, formula: CellKey) {
+        let (sheet, first_row, first_column, last_row, last_column) = rect;
+        if (first_row, first_column) == (last_row, last_column) {
+            self.column(sheet, first_column)
+                .cells
+                .push((first_row, formula));
+        } else if last_column.saturating_sub(first_column) < MAX_INDEXED_COLUMNS {
+            for column in first_column..=last_column {
+                self.column(sheet, column)
+                    .ranges
+                    .push(first_row, last_row, formula);
+            }
+        } else {
+            self.unsorted_sheets.insert(sheet);
+            self.wide_ranges
+                .entry(sheet)
+                .or_insert_with(RowIntervals::new)
+                .push(first_row, last_row, (first_column, last_column, formula));
+        }
+    }
+
+    /// Adds the formula `node` of every cell of `area` as one. False when each of them has to
+    /// be added on its own.
+    pub(crate) fn add_run(&mut self, area: CellArea, node: &Node) -> bool {
+        if self.runs.len() >= MAX_AREAS {
+            return false;
+        }
+        match FormulaRun::new(area, node) {
+            Some(run) => {
+                self.runs.push(run);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// When no other run fits, drops those of areas that `holds_formula` says hold none. Cells
+    /// emptied or written one by one leave their run behind, which only costs its place.
+    pub(crate) fn make_room_for_runs(&mut self, holds_formula: impl Fn(&CellArea) -> bool) {
+        if self.runs.len() >= MAX_AREAS {
+            self.runs.retain(|run| holds_formula(&run.area));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_areas(&self) -> Vec<CellArea> {
+        self.runs.iter().map(|run| run.area).collect()
+    }
+
+    /// Before the formulas the cells of `area` hold now are added, whatever they held.
+    pub(crate) fn forget_area(&mut self, area: &CellArea) {
+        self.runs.retain(|run| !area.covers(&run.area));
+        self.volatile.retain(|cell| !area.contains(*cell));
+        self.reads_at_run_time.retain(|cell| !area.contains(*cell));
+        self.hidden_row_readers
+            .retain(|cell, _| !area.contains(*cell));
     }
 
     pub(crate) fn forget_flags(&mut self, formula: CellKey) {
@@ -915,38 +1029,66 @@ impl DependencyIndex {
             .into_iter()
             .filter_map(|(formula, sheets)| Some((moved(formula)?, sheets)))
             .collect();
+
+        for run in std::mem::take(&mut self.runs) {
+            let ShiftedRun { runs, apart } = run.shifted(edit);
+            for run in runs {
+                if self.runs.len() < MAX_AREAS {
+                    self.runs.push(run);
+                } else {
+                    self.add_apart(run.places());
+                }
+            }
+            self.add_apart(apart);
+        }
+        self.sort();
+    }
+
+    fn add_apart(&mut self, places: impl IntoIterator<Item = (PrecedentRect, CellKey)>) {
+        for (rect, formula) in places {
+            self.add_place(rect, formula);
+        }
+    }
+
+    // Every entry, those of a run one by one.
+    #[cfg(test)]
+    fn entries(&self) -> HashSet<String> {
+        let mut entries = HashSet::new();
+        for (key, dependents) in &self.columns {
+            for cell in &dependents.cells {
+                entries.insert(format!("column {key:?}: {cell:?}"));
+            }
+            for range in &dependents.ranges.intervals {
+                entries.insert(format!("column {key:?}: {range:?}"));
+            }
+        }
+        for (sheet, ranges) in &self.wide_ranges {
+            for range in &ranges.intervals {
+                entries.insert(format!("sheet {sheet}: {range:?}"));
+            }
+        }
+        for formula in &self.volatile {
+            entries.insert(format!("volatile {formula:?}"));
+        }
+        for formula in &self.reads_at_run_time {
+            entries.insert(format!("reads at run time {formula:?}"));
+        }
+        for reader in &self.hidden_row_readers {
+            entries.insert(format!("reads hidden rows {reader:?}"));
+        }
+        for run in &self.runs {
+            let mut each = DependencyIndex::new();
+            each.add_apart(run.places());
+            entries.extend(each.entries());
+        }
+        entries
     }
 
     #[cfg(test)]
     pub(crate) fn missing_from(&self, whole: &DependencyIndex) -> Vec<String> {
-        let entries = |index: &DependencyIndex| {
-            let mut entries = HashSet::new();
-            for (key, dependents) in &index.columns {
-                for cell in &dependents.cells {
-                    entries.insert(format!("column {key:?}: {cell:?}"));
-                }
-                for range in &dependents.ranges.intervals {
-                    entries.insert(format!("column {key:?}: {range:?}"));
-                }
-            }
-            for (sheet, ranges) in &index.wide_ranges {
-                for range in &ranges.intervals {
-                    entries.insert(format!("sheet {sheet}: {range:?}"));
-                }
-            }
-            for formula in &index.volatile {
-                entries.insert(format!("volatile {formula:?}"));
-            }
-            for formula in &index.reads_at_run_time {
-                entries.insert(format!("reads at run time {formula:?}"));
-            }
-            for reader in &index.hidden_row_readers {
-                entries.insert(format!("reads hidden rows {reader:?}"));
-            }
-            entries
-        };
-        let kept = entries(self);
-        let mut missing: Vec<String> = entries(whole)
+        let kept = self.entries();
+        let mut missing: Vec<String> = whole
+            .entries()
             .into_iter()
             .filter(|entry| !kept.contains(entry))
             .collect();
@@ -980,33 +1122,45 @@ impl DependencyIndex {
         }
     }
 
-    // Returns the entries examined, including wide ranges over other columns of the row.
-    fn for_each_dependent(
-        &self,
-        (sheet, row, column): CellKey,
-        visit: &mut impl FnMut(CellKey),
-    ) -> usize {
+    // Visits who reads any cell of `read`, more than once when it reads several, and returns the
+    // entries examined, including wide ranges over other columns of the rows.
+    fn for_each_reader(&self, read: &CellArea, visit: &mut impl FnMut(Reader)) -> usize {
+        let CellArea { sheet, first, last } = *read;
+        let rows = (first.0, last.0);
         let mut examined = 0;
-        if let Some(dependents) = self.columns.get(&(sheet, column)) {
-            let start = dependents.cells.partition_point(|(r, _)| *r < row);
+        let mut in_column = |dependents: &ColumnDependents| {
+            let start = dependents.cells.partition_point(|(row, _)| *row < rows.0);
             for (_, formula) in dependents.cells[start..]
                 .iter()
-                .take_while(|(r, _)| *r == row)
+                .take_while(|(row, _)| *row <= rows.1)
             {
                 examined += 1;
-                visit(*formula);
+                visit(Reader::Cell(*formula));
             }
-            dependents.ranges.for_each_containing(row, &mut |formula| {
+            dependents.ranges.for_each_meeting(rows, &mut |formula| {
                 examined += 1;
-                visit(formula);
+                visit(Reader::Cell(formula));
             });
+        };
+        for column in first.1..=last.1 {
+            if let Some(dependents) = self.columns.get(&(sheet, column)) {
+                in_column(dependents);
+            }
         }
         if let Some(wide) = self.wide_ranges.get(&sheet) {
-            wide.for_each_containing(row, &mut |(first_column, last_column, formula)| {
+            wide.for_each_meeting(rows, &mut |(first_column, last_column, formula)| {
                 examined += 1;
-                if (first_column..=last_column).contains(&column) {
-                    visit(formula);
+                if first_column <= last.1 && first.1 <= last_column {
+                    visit(Reader::Cell(formula));
                 }
+            });
+        }
+        for readers in self.runs.iter().flat_map(|run| run.readers_of(read)) {
+            examined += 1;
+            visit(if readers.first == readers.last {
+                Reader::Cell((readers.sheet, readers.first.0, readers.first.1))
+            } else {
+                Reader::Area(readers)
             });
         }
         examined
@@ -1018,13 +1172,26 @@ impl DependencyIndex {
 
     pub(crate) fn direct_dependents_on_sheet(
         &self,
-        target: CellKey,
+        (target_sheet, row, column): CellKey,
         sheet: u32,
         visit: &mut impl FnMut((i32, i32)),
     ) {
-        self.for_each_dependent(target, &mut |(dep_sheet, row, column)| {
-            if dep_sheet == sheet {
-                visit((row, column));
+        let target = CellArea {
+            sheet: target_sheet,
+            first: (row, column),
+            last: (row, column),
+        };
+        self.for_each_reader(&target, &mut |reader| match reader {
+            Reader::Cell((dep_sheet, row, column)) => {
+                if dep_sheet == sheet {
+                    visit((row, column));
+                }
+            }
+            Reader::Area(area) => {
+                if area.sheet == sheet {
+                    area.cells()
+                        .for_each(|(_, row, column)| visit((row, column)));
+                }
             }
         });
         for &(dep_sheet, row, column) in &self.reads_at_run_time {
@@ -1041,8 +1208,9 @@ impl DependencyIndex {
     pub(crate) fn affected_by(
         &self,
         edited: &[CellKey],
+        edited_areas: &[CellArea],
         sheets_with_rows_shown_or_hidden: &[u32],
-    ) -> Option<HashSet<CellKey>> {
+    ) -> Option<CellSet> {
         let mut start: Vec<CellKey> = edited.iter().chain(&self.volatile).copied().collect();
         if !sheets_with_rows_shown_or_hidden.is_empty() {
             start.extend(
@@ -1052,36 +1220,61 @@ impl DependencyIndex {
                     .map(|(formula, _)| *formula),
             );
         }
-        self.reach(start, usize::MAX)
+        self.reach(start, edited_areas.to_vec(), usize::MAX)
     }
 
     // The cells and everything that reads them, directly or not; volatile formulas only
     // when they read one. `None` when more than `max_cells` are reached or the walk is too long.
-    pub(crate) fn dependents_of(
-        &self,
-        cells: &[CellKey],
-        max_cells: usize,
-    ) -> Option<HashSet<CellKey>> {
-        self.reach(cells.to_vec(), max_cells)
+    pub(crate) fn dependents_of(&self, cells: &[CellKey], max_cells: usize) -> Option<CellSet> {
+        self.reach(cells.to_vec(), Vec::new(), max_cells)
     }
 
-    fn reach(&self, mut pending: Vec<CellKey>, max_cells: usize) -> Option<HashSet<CellKey>> {
-        let mut affected = HashSet::new();
+    fn reach(
+        &self,
+        mut pending: Vec<CellKey>,
+        mut pending_areas: Vec<CellArea>,
+        max_cells: usize,
+    ) -> Option<CellSet> {
+        let mut affected = CellSet::default();
         let mut visits = 0usize;
-        while let Some(cell) = pending.pop() {
-            if !affected.insert(cell) {
-                continue;
-            }
-            visits += self.for_each_dependent(cell, &mut |formula| {
-                if !affected.contains(&formula) {
-                    pending.push(formula);
+        // Kept from cell to cell: a large edit goes through millions.
+        let mut reached = Vec::new();
+        loop {
+            reached.clear();
+            if let Some(area) = pending_areas.pop() {
+                for part in affected.outside_areas(area) {
+                    if affected.insert_area(part) {
+                        reached.push(part);
+                    } else {
+                        visits += part.count();
+                        pending.extend(part.cells());
+                    }
                 }
-            });
+            } else if let Some((sheet, row, column)) = pending.pop() {
+                if affected.insert((sheet, row, column)) {
+                    reached.push(CellArea {
+                        sheet,
+                        first: (row, column),
+                        last: (row, column),
+                    });
+                }
+            } else {
+                return Some(affected);
+            }
+            for area in &reached {
+                visits += self.for_each_reader(area, &mut |reader| match reader {
+                    Reader::Cell(cell) => {
+                        if !affected.contains(cell) {
+                            pending.push(cell);
+                        }
+                    }
+                    Reader::Area(area) => pending_areas.push(area),
+                });
+            }
             if visits > MAX_DEPENDENT_VISITS || affected.len() > max_cells {
                 return None;
             }
         }
-        Some(affected)
     }
 }
 
@@ -1163,7 +1356,9 @@ mod tests {
         index.add((0, i32::MAX, i32::MAX), &reference);
         index.add((0, i32::MAX, i32::MAX), &sumif);
         index.sort();
-        assert!(index.affected_by(&[(0, i32::MAX, i32::MAX)], &[]).is_some());
+        assert!(index
+            .affected_by(&[(0, i32::MAX, i32::MAX)], &[], &[])
+            .is_some());
     }
 
     #[test]
@@ -1184,12 +1379,19 @@ mod tests {
         intervals.sort();
         for row in 0..40 {
             let mut found = Vec::new();
-            intervals.for_each_containing(row, &mut |index| found.push(index));
+            intervals.for_each_meeting((row, row), &mut |index| found.push(index));
             found.sort();
             let expected: Vec<usize> = (0..spans.len())
                 .filter(|index| (spans[*index].0..=spans[*index].1).contains(&row))
                 .collect();
             assert_eq!(found, expected, "row {row}");
+            let mut found = Vec::new();
+            intervals.for_each_meeting((row, row + 4), &mut |index| found.push(index));
+            found.sort();
+            let expected: Vec<usize> = (0..spans.len())
+                .filter(|index| spans[*index].0 <= row + 4 && spans[*index].1 >= row)
+                .collect();
+            assert_eq!(found, expected, "rows {row} and 4 more");
         }
     }
 

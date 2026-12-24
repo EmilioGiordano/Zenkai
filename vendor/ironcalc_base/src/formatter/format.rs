@@ -697,74 +697,62 @@ pub fn format_number_with_date_system(
     }
 }
 
-fn parse_day(day_str: &str) -> Result<(u32, String), String> {
-    let bytes = day_str.bytes();
-    let bytes_len = bytes.len();
-    if bytes_len <= 2 {
-        match day_str.parse::<u32>() {
-            Ok(y) => {
-                if bytes_len == 2 {
-                    return Ok((y, "dd".to_string()));
-                } else {
-                    return Ok((y, "d".to_string()));
-                }
-            }
-            Err(_) => return Err("Not a valid day".to_string()),
-        }
-    }
-    Err("Not a valid day".to_string())
+fn parse_day(day_str: &str) -> Option<(u32, &'static str)> {
+    let code = match day_str.len() {
+        0 | 1 => "d",
+        2 => "dd",
+        _ => return None,
+    };
+    Some((day_str.parse().ok()?, code))
 }
 
-fn parse_month(month_str: &str, locale: &Locale) -> Result<(u32, String), String> {
-    let bytes = month_str.bytes();
-    let bytes_len = bytes.len();
-    if bytes_len <= 2 {
-        match month_str.parse::<u32>() {
-            Ok(y) => {
-                if bytes_len == 2 {
-                    return Ok((y, "mm".to_string()));
-                } else {
-                    return Ok((y, "m".to_string()));
-                }
-            }
-            Err(_) => return Err("Not a valid month".to_string()),
-        }
+fn parse_month(month_str: &str, locale: &Locale) -> Option<(u32, &'static str)> {
+    match month_str.len() {
+        0 | 1 => return Some((month_str.parse().ok()?, "m")),
+        2 => return Some((month_str.parse().ok()?, "mm")),
+        _ => {}
     }
-
-    let month_names_short = &locale.dates.months_short;
-    let month_names_long = &locale.dates.months;
-    if let Some(m) = month_names_short.iter().position(|r| r == month_str) {
-        return Ok((m as u32 + 1, "mmm".to_string()));
+    let month_in = |names: &[String]| names.iter().position(|name| name == month_str);
+    if let Some(m) = month_in(&locale.dates.months_short) {
+        return Some((m as u32 + 1, "mmm"));
     }
-    if let Some(m) = month_names_long.iter().position(|r| r == month_str) {
-        return Ok((m as u32 + 1, "mmmm".to_string()));
-    }
-    Err("Not a valid month".to_string())
+    month_in(&locale.dates.months).map(|m| (m as u32 + 1, "mmmm"))
 }
 
-fn parse_year(year_str: &str) -> Result<(i32, String), String> {
+fn parse_year(year_str: &str) -> Option<(i32, &'static str)> {
     // year is either 2 digits or 4 digits
     // 23 -> 2023
     // 75 -> 1975
     // 30 is the split number (yeah, that's not going to be a problem any time soon)
     // 30 => 1930
     // 29 => 2029
-    let bytes = year_str.bytes();
-    let bytes_len = bytes.len();
-    if bytes_len != 2 && bytes_len != 4 {
-        return Err("Not a valid year".to_string());
+    if !matches!(year_str.len(), 2 | 4) {
+        return None;
     }
-    match year_str.parse::<i32>() {
-        Ok(y) => {
-            if y < 30 {
-                Ok((2000 + y, "yy".to_string()))
-            } else if y < 100 {
-                Ok((1900 + y, "yy".to_string()))
-            } else {
-                Ok((y, "yyyy".to_string()))
-            }
-        }
-        Err(_) => Err("Not a valid year".to_string()),
+    let y = year_str.parse::<i32>().ok()?;
+    Some(if y < 30 {
+        (2000 + y, "yy")
+    } else if y < 100 {
+        (1900 + y, "yy")
+    } else {
+        (y, "yyyy")
+    })
+}
+
+pub(crate) struct ParsedDate {
+    pub(crate) serial: i32,
+    /// Whether it is another date with its day and month the other way round.
+    pub(crate) reads_two_ways: bool,
+    separator: char,
+    // The format codes of its parts, in the order they were written.
+    codes: [&'static str; 3],
+}
+
+impl ParsedDate {
+    fn format(&self) -> String {
+        let separator = self.separator;
+        let [first, second, third] = self.codes;
+        format!("{first}{separator}{second}{separator}{third}")
     }
 }
 
@@ -787,75 +775,57 @@ fn parse_year(year_str: &str) -> Result<(i32, String), String> {
 // NOTE 1: The separator has to be the same
 // NOTE 2: In some engines "2/3" is implemented ad "2/March of the present year"
 // NOTE 3: I did not implement the "short date"
+//
+// It allocates nothing: a criterion reads every text of a column with it.
 pub(crate) fn parse_date(
     value: &str,
     locale: &Locale,
     date_system: DateSystem,
-) -> Result<(i32, String), String> {
-    let separator = if value.contains('/') {
-        '/'
-    } else if value.contains('-') {
-        '-'
-    } else if value.contains('.') {
-        '.'
-    } else {
-        return Err("Not a valid date".to_string());
-    };
-
-    let parts: Vec<&str> = value.split(separator).collect();
-    let mut is_iso_date = false;
-    let mut day_first = true;
-    let (day_str, month_str, year_str) = if parts.len() == 3 {
-        if parts[0].len() == 4 {
-            // ISO date  yyyy-mm-dd
-            if !parts[1].chars().all(char::is_numeric) {
-                return Err("Not a valid date".to_string());
-            }
-            if !parts[2].chars().all(char::is_numeric) {
-                return Err("Not a valid date".to_string());
-            }
-            is_iso_date = true;
-            (parts[2], parts[1], parts[0])
-        } else {
-            //  localized date dd-mm-yyyy or mm-dd-yyyy
-            // TODO: A bit hacky, but works for now
-            if locale.dates.date_formats.short.starts_with('d') {
-                (parts[0], parts[1], parts[2])
-            } else {
-                day_first = false;
-                (parts[1], parts[0], parts[2])
-            }
-        }
-    } else {
-        return Err("Not a valid date".to_string());
-    };
-    let (day, day_format) = parse_day(day_str)?;
-    let (month, month_format) = parse_month(month_str, locale)?;
-    let (year, year_format) = parse_year(year_str)?;
-    // A date before the first day of the workbook's system stays text, as in Excel.
-    let serial_number = match date_to_serial_number(day, month, year)
-        .ok()
-        .and_then(|serial| date_system.from_1900(serial as i64))
-    {
-        Some(n) => n as i32,
-        None => return Err("Not a valid date".to_string()),
-    };
-    if is_iso_date {
-        Ok((
-            serial_number,
-            format!("yyyy{separator}{month_format}{separator}{day_format}"),
-        ))
-    } else if !day_first {
-        Ok((
-            serial_number,
-            format!("{month_format}{separator}{day_format}{separator}{year_format}"),
-        ))
-    } else {
-        Ok((
-            serial_number,
-            format!("{day_format}{separator}{month_format}{separator}{year_format}"),
-        ))
+) -> Option<ParsedDate> {
+    let separator = ['/', '-', '.']
+        .into_iter()
+        .find(|separator| value.contains(*separator))?;
+    let mut split = value.split(separator);
+    let parts = [split.next()?, split.next()?, split.next()?];
+    if split.next().is_some() {
+        return None;
     }
+    let is_iso_date = parts[0].len() == 4;
+    let numeric = |part: &str| part.chars().all(char::is_numeric);
+    if is_iso_date && !(numeric(parts[1]) && numeric(parts[2])) {
+        return None;
+    }
+    // TODO: A bit hacky, but works for now
+    let day_first = locale.dates.date_formats.short.starts_with('d');
+    let [day_str, month_str, year_str] = match parts {
+        // ISO date  yyyy-mm-dd
+        [year, month, day] if is_iso_date => [day, month, year],
+        //  localized date dd-mm-yyyy or mm-dd-yyyy
+        [day, month, year] if day_first => [day, month, year],
+        [month, day, year] => [day, month, year],
+    };
+    let (day, day_code) = parse_day(day_str)?;
+    let (month, month_code) = parse_month(month_str, locale)?;
+    let (year, year_code) = parse_year(year_str)?;
+    if !(1..=31).contains(&day) || !(1..=12).contains(&month) {
+        return None;
+    }
+    // A date before the first day of the workbook's system stays text, as in Excel.
+    let serial = date_to_serial_number(day, month, year).ok()?;
+    let month_is_number = month_str.len() <= 2;
+    let codes = if is_iso_date {
+        ["yyyy", month_code, day_code]
+    } else if day_first {
+        [day_code, month_code, year_code]
+    } else {
+        [month_code, day_code, year_code]
+    };
+    Some(ParsedDate {
+        serial: date_system.from_1900(serial as i64)? as i32,
+        reads_two_ways: !is_iso_date && month_is_number && day <= 12 && day != month,
+        separator,
+        codes,
+    })
 }
 
 /// Parses a formatted number, returning the numeric value together with the format
@@ -924,8 +894,8 @@ pub(crate) fn parse_formatted_number(
     }
 
     // check if it is a date. NOTE: we don't trim the original here
-    if let Ok((serial_number, format)) = parse_date(original, locale, date_system) {
-        return Ok((serial_number as f64, Some(format)));
+    if let Some(date) = parse_date(original, locale, date_system) {
+        return Ok((date.serial as f64, Some(date.format())));
     }
 
     // Lastly we check if it is a number

@@ -2,6 +2,7 @@ use ironcalc::base::types::{Cell, FormulaValue, SpillValue};
 use zenkai_types::{CellPos, ColIdx, LoggedChange, MAX_COLS, Range, SheetId};
 
 use crate::column_units;
+use crate::date_time_text::Moment;
 use crate::error::EngineError;
 use crate::model::{FormatEdits, content_cells_within, for_each_within, position};
 use crate::workbook::{Engine, Workbook, col_i32, is_date_format, row_i32};
@@ -34,6 +35,8 @@ pub struct FileCell {
     pub number: Option<f64>,
     // The serial number of a number the cell shows as a date.
     pub date: Option<f64>,
+    // It shows a number as a time or a number of hours, without a date.
+    pub time: bool,
     pub formula: bool,
     // What it shows could not be read, so `text` is not the cell's.
     pub unreadable: bool,
@@ -42,6 +45,7 @@ pub struct FileCell {
 #[derive(Clone, Copy, Default)]
 struct StyleFlags {
     date: bool,
+    time: bool,
     text_format: bool,
 }
 
@@ -138,6 +142,7 @@ impl Workbook {
                 ironcalc::base::number_format::get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts);
             let flags = StyleFlags {
                 date: is_date_format(num_fmt),
+                time: Moment::of_code(num_fmt) == Some(Moment::Time),
                 text_format: num_fmt == "@",
             };
             if let Some(slot) = flags_cache.get_mut(index) {
@@ -241,6 +246,7 @@ impl Workbook {
                 text,
                 number,
                 date,
+                time: number.is_some() && flags.time,
                 formula: cell.has_formula(),
                 unreadable,
             });

@@ -140,9 +140,9 @@ fn hiding_rows_already_hidden_leaves_nothing_to_recalculate() {
 fn recalculated_for_rows_of(model: &UserModel, sheet: u32) -> Vec<CellKey> {
     let index = &model.model.dependencies.as_ref().unwrap().index;
     let mut cells: Vec<CellKey> = index
-        .affected_by(&[], &[sheet])
+        .affected_by(&[], &[], &[sheet])
         .unwrap()
-        .into_iter()
+        .iter()
         .collect();
     cells.sort_unstable();
     cells

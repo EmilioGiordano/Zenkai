@@ -254,6 +254,18 @@ fn a_step_counts_the_texts_and_the_cells_it_holds() {
     });
     assert!((40_000..100_000).contains(&filled), "{filled}");
 
+    let fill = |column| {
+        move |model: &mut UserModel| {
+            let target = area(2, column, 1, 999);
+            assert!(model.fill_formula((1, 2), &target).unwrap());
+        }
+    };
+    let over_nothing = step_bytes(&mut model, fill(3));
+    assert!(over_nothing < 1_000, "{over_nothing}");
+    // The results replaced hold a text each.
+    let over_texts = step_bytes(&mut model, fill(3));
+    assert!(over_texts >= 999 * (cell + 15), "{over_texts}");
+
     // The formulas cleared hold a text each.
     let column = area(1, 2, 1, 1000);
     let cleared = step_bytes(&mut model, |model| {

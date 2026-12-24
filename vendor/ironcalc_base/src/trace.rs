@@ -465,7 +465,7 @@ impl UserModel<'_> {
         let index_current = matches!(
             &self.pending_recalculation,
             PendingRecalculation::Cells(edits) | PendingRecalculation::CellsAndRules(edits)
-                if edits.cells.is_empty()
+                if edits.has_no_cell()
         );
         if index_current {
             self.model

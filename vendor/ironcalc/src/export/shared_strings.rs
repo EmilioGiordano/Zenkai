@@ -1,10 +1,14 @@
 use ironcalc_base::types::Workbook;
 
-use super::{escape::escape_xml, xml_constants::XML_DECLARATION};
+use super::{
+    escape::{escape_xml, space_attribute},
+    xml_constants::XML_DECLARATION,
+};
 
 /// The `<si>` element of one shared string, as the shared strings part holds it.
 pub fn get_shared_string_item_xml(text: &str) -> String {
-    format!("<si><t>{}</t></si>", escape_xml(text))
+    let space = space_attribute(text);
+    format!("<si><t{space}>{}</t></si>", escape_xml(text))
 }
 
 pub(crate) fn get_shared_strings_xml(model: &Workbook) -> String {
