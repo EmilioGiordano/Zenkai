@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use ironcalc::base::number_format::to_excel_precision_str;
 use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, Language, Range, SheetId};
 
@@ -265,11 +266,14 @@ impl Workbook {
     }
 
     // The text editing a cell starts from. A date or a time is the one of Excel's edit bar, which
-    // typing reads back whatever the format of the cell; anything else is the cell's input.
+    // typing reads back whatever the format of the cell. A number that is neither, such as a
+    // negative one, is itself; anything else is the cell's input.
     pub fn edit_text(&self, sheet: SheetId, pos: CellPos, language: Language) -> String {
-        self.moment(sheet, pos)
-            .and_then(|(value, moment)| date_time_text(value, moment, language, self.date_system()))
-            .map_or_else(|| self.input(sheet, pos), |(text, _)| text)
+        let Some((value, moment)) = self.moment(sheet, pos) else {
+            return self.input(sheet, pos);
+        };
+        date_time_text(value, moment, language, self.date_system())
+            .map_or_else(|| to_excel_precision_str(value), |(text, _)| text)
     }
 
     // The input that leaves a date or a time as it is when `text` is the one editing it starts
