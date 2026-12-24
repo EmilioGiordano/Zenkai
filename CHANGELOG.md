@@ -156,6 +156,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 - A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 
 ### Window and appearance
 

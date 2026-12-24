@@ -384,6 +384,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Test: `deleting_an_end_of_a_span_of_table_columns_gives_ref` in
   `src/test/test_structured_references.rs`, and Zenkai's
   `crates/engine/src/deleted_table_columns_tests.rs`.
+- A formula naming a table whose `ref` does not read is a parse error that keeps its text,
+  instead of a panic, and a table never reads outside its `ref`, whatever row counts or columns
+  a file gives it: that is `#REF!` (`src/expressions/parser/mod.rs`). Needs the patch above for
+  rows a table lacks. Tests: `crates/engine/tests/structured_references.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on

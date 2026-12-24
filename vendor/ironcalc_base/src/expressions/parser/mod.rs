@@ -1304,13 +1304,26 @@ impl<'a> Parser<'a> {
                 };
 
                 // context must be with tables.reference
-                #[allow(clippy::expect_used)]
-                let (column_start, mut row_start, column_end, mut row_end) =
-                    parse_range(&table.reference).expect("Failed parsing range");
+                let Ok((column1, row1, column2, row2)) = parse_range(&table.reference) else {
+                    return Node::ParseErrorKind {
+                        formula: self.lexer.get_formula(),
+                        expecting: vec![ExpectedTokens::Other],
+                        position: 0,
+                        message: format!(
+                            "Table '{table_name}' covers no range: '{}'",
+                            table.reference
+                        ),
+                    };
+                };
+                let (column_start, column_end) = (column1.min(column2), column1.max(column2));
+                let (mut row_start, mut row_end) = (row1.min(row2), row1.max(row2));
 
                 let mut names_no_cells = false;
-                let totals_row_count = table.totals_row_count as i32;
-                let header_row_count = table.header_row_count as i32;
+                // A file can give any count, also more rows than the table has.
+                let rows = row_end - row_start + 1;
+                let within_table = |count: u32| i32::try_from(count).map_or(rows, |c| c.min(rows));
+                let totals_row_count = within_table(table.totals_row_count);
+                let header_row_count = within_table(table.header_row_count);
                 row_end -= totals_row_count;
 
                 let absolute_row = specifier != Some(token::TableSpecifier::ThisRow);
@@ -1367,6 +1380,7 @@ impl<'a> Parser<'a> {
                         row_start += header_row_count;
                     }
                 }
+                names_no_cells |= row_start > row_end;
                 let node = match table_reference {
                     None => Node::RangeKind {
                         sheet_name,
@@ -1393,6 +1407,7 @@ impl<'a> Parser<'a> {
                                 };
                             }
                         };
+                        names_no_cells |= column_index > column_end;
                         if row_start == row_end {
                             Node::ReferenceKind {
                                 sheet_name,
@@ -1447,6 +1462,7 @@ impl<'a> Parser<'a> {
                                 };
                             }
                         };
+                        names_no_cells |= left_column_index.max(right_column_index) > column_end;
                         Node::RangeKind {
                             sheet_name,
                             sheet_index: table_sheet_index,

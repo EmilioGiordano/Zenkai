@@ -6,7 +6,8 @@ use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{
-    Blanks, Engine, Orientation, PasteContent, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx,
+    Blanks, Engine, Orientation, PasteContent, SaveTarget, Workbook, XlsxReader, open_xlsx_with,
+    save_xlsx,
 };
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
@@ -547,4 +548,93 @@ fn a_table_name_alone_shrinks_with_its_columns() {
     book.undo().unwrap();
     assert_eq!(book.input(SHEET, at("F1")), "=COLUMNS(Sales[])");
     assert_eq!(book.cell(SHEET, at("F1")).text, "2");
+}
+
+// Opens a table whose part says something no table can, with D1 = SUM(Sales[Qty]) from the
+// file and the same formula and SUM(Sales[]) typed in E1 and E2.
+fn book_with_table_part(reader: XlsxReader, from: &str, to: &str) -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Sales");
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(&path).unwrap())).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).unwrap();
+        let name = file.name().to_string();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        if name == "xl/tables/table1.xml" {
+            let xml = String::from_utf8(bytes).unwrap();
+            assert!(xml.contains(from), "{xml}");
+            bytes = xml.replacen(from, to, 1).into_bytes();
+        }
+        out.start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    std::fs::write(&path, out.finish().unwrap().into_inner()).unwrap();
+    let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+    for (cell, formula) in [("E1", "=SUM(Sales[Qty])"), ("E2", "=SUM(Sales[])")] {
+        book.set_input(SHEET, at(cell), formula).unwrap();
+    }
+    book
+}
+
+const TABLE_REF: &str = r#" ref="A1:B4""#;
+
+#[test]
+fn a_table_whose_range_does_not_read_keeps_the_formulas_naming_it() {
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        for reference in [
+            "",
+            "nonsense",
+            "A1",
+            "A1:",
+            "A1:XFE4",
+            "A1:B1048577",
+            "A0:B4",
+        ] {
+            let to = format!(r#" ref="{reference}""#);
+            let mut book = book_with_table_part(reader, TABLE_REF, &to);
+            assert_eq!(book.cell(SHEET, at("D1")).text, "36", "{reference}");
+            book.insert_rows(SHEET, RowIdx::new(9).unwrap(), 1).unwrap();
+            for (cell, formula) in [
+                ("D1", "=SUM(Sales[Qty])"),
+                ("E1", "=SUM(Sales[Qty])"),
+                ("E2", "=SUM(Sales[])"),
+            ] {
+                assert_eq!(book.input(SHEET, at(cell)), formula, "{reference}");
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            let saved = dir.path().join("saved.xlsx");
+            save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+            let element = cell_element(&saved, "D1");
+            assert!(element.contains("<f>SUM(Sales[Qty])</f>"), "{element}");
+        }
+    }
+}
+
+#[test]
+fn a_table_with_more_rows_or_columns_than_its_range_reads_no_cell_outside_it() {
+    let most = u32::MAX.to_string();
+    let half = i32::MAX.to_string();
+    let count = |name: &str, count: &str| format!(r#"{TABLE_REF} {name}="{count}""#);
+    let cases = [
+        (r#" ref="B4:A1""#.to_string(), "36", "36"),
+        (r#" ref="A1:B1""#.to_string(), "#REF!", "#REF!"),
+        (r#" ref="XFD1:XFD4""#.to_string(), "#REF!", "0"),
+        (count("headerRowCount", &most), "#REF!", "#REF!"),
+        (count("headerRowCount", &half), "#REF!", "#REF!"),
+        (count("totalsRowCount", &most), "#REF!", "#REF!"),
+        (count("totalsRowCount", &half), "#REF!", "#REF!"),
+    ];
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        for (to, column, whole) in &cases {
+            let book = book_with_table_part(reader, TABLE_REF, to);
+            assert_eq!(book.cell(SHEET, at("E1")).text, *column, "{to}");
+            assert_eq!(book.cell(SHEET, at("E2")).text, *whole, "{to}");
+            assert_eq!(book.input(SHEET, at("E1")), "=SUM(Sales[Qty])", "{to}");
+        }
+    }
 }
