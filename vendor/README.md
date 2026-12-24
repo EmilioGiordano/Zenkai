@@ -366,12 +366,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `a_reference_to_rows_the_table_lacks_is_a_ref_error_that_keeps_its_text` in
   `src/test/test_structured_references.rs`.
 - A table name with empty brackets or alone, such as `Sales[]` or `sales`, is the data of the
-  table in any function, as in Excel, instead of `#NAME?`, and is written `Sales[]`
+  table in any function, as in Excel, instead of `#NAME?`. Files and the internal form hold
+  `Sales[]` and the shown text is `Sales`, unless that reads back as something else: a cell, a
+  column, a boolean of the language or a defined name (`StructuredReference::reads_alone`)
   (`src/expressions/lexer/structured_references.rs`, `src/expressions/parser/mod.rs`,
-  `structured_reference.rs`) (#763). A defined name of the same name is still read first. The
-  parser no longer makes a `Node::TableNameKind`. Needs the structured references patch above. Tests: `empty_brackets_name_the_whole_table` in
-  `src/expressions/lexer/test/test_tables.rs`, `a_table_name_alone_is_the_data_of_the_table`
-  in `src/expressions/parser/tests/test_tables.rs` and
+  `structured_reference.rs`, `stringify.rs`) (#763). A defined name of the same name is still
+  read first. The parser no longer makes a `Node::TableNameKind`. Needs the structured
+  references patch above. Tests: `empty_brackets_name_the_whole_table` in
+  `src/expressions/lexer/test/test_tables.rs`, `a_table_name_alone_is_the_data_of_the_table` and
+  `a_table_whose_name_alone_reads_otherwise_keeps_its_brackets` in
+  `src/expressions/parser/tests/test_tables.rs` and
   `structured_references_are_written_as_read_and_read_their_ranges` in
   `src/test/test_structured_references.rs`.
 - Deleting a column named at either end of a structured span, such as `Price` in

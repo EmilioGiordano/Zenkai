@@ -46,7 +46,7 @@ use super::token::OpUnary;
 use super::token::TableReference;
 use super::token::TokenType;
 use super::types::*;
-use super::utils::number_to_column;
+use super::utils::{self, number_to_column};
 
 use structured_reference::{without_cells, StructuredReference};
 use token::OpCompare;
@@ -527,6 +527,17 @@ impl<'a> Parser<'a> {
             }
         }
         None
+    }
+
+    // Whether the lexer and the parser read the name of a table, without brackets, as the
+    // table: not as a cell, as one end of a range of columns or as a name of any sheet. A
+    // LET or LAMBDA variable is never read before a table.
+    fn reads_as_table_alone(&self, table_name: &str) -> bool {
+        let upper = table_name.to_uppercase();
+        let is_defined = |(name, ..): &DefinedNameS| name.to_uppercase() == upper;
+        utils::is_valid_a1_identifier(&upper)
+            && !utils::is_valid_column(&upper)
+            && !self.defined_names.iter().any(is_defined)
     }
 
     fn parse_expr(&mut self) -> Node {
@@ -1344,6 +1355,9 @@ impl<'a> Parser<'a> {
                     table_name: table_name.clone(),
                     specifier: specifier.clone(),
                     table_reference: table_reference.clone(),
+                    reads_alone: specifier.is_none()
+                        && table_reference.is_none()
+                        && self.reads_as_table_alone(&table_name),
                 }));
                 match specifier {
                     // The row of the formula's own cell, kept relative so one stored formula

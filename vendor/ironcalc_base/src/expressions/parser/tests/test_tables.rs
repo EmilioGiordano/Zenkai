@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 
 use crate::expressions::lexer::LexerMode;
-use crate::expressions::parser::stringify::to_rc_format;
+use crate::expressions::parser::stringify::{to_excel_string, to_localized_string, to_rc_format};
 use crate::expressions::parser::tests::utils::{new_parser, to_english_localized_string};
 use crate::expressions::parser::Node;
 use crate::expressions::types::CellReferenceRC;
 use crate::expressions::utils::{number_to_column, parse_reference_a1};
+use crate::language::get_language;
+use crate::locale::get_locale;
 use crate::types::{Table, TableColumn, TableStyleInfo};
 
 fn create_test_table(
@@ -234,7 +236,6 @@ fn every_structured_reference_is_written_as_read() {
     assert_written_as_read(
         tables,
         &[
-            "SUM(tblIncome[])",
             "SUM(tblIncome[Jan])",
             "SUM(tblIncome[[Jan]:[Dec]])",
             "SUM(tblIncome[#All])",
@@ -358,8 +359,8 @@ fn a_reference_to_rows_the_table_lacks_is_written_as_read() {
     );
 }
 
-// Excel writes a table name typed alone with empty brackets. A name of the workbook that is
-// the same, which a file can hold, is read first.
+// Excel shows the table name alone and saves it with empty brackets. A name of the workbook
+// that is the same, which a file can hold, is read first.
 #[test]
 fn a_table_name_alone_is_the_data_of_the_table() {
     let worksheets = vec!["Sheet One".to_string(), "Second Sheet".to_string()];
@@ -375,9 +376,11 @@ fn a_table_name_alone_is_the_data_of_the_table() {
             let t = parser.parse(typed, &cell_reference);
             assert_eq!(
                 to_english_localized_string(&t, &cell_reference),
-                "ROWS(tblIncome[])",
+                "ROWS(tblIncome)",
                 "{sheet}: {typed}"
             );
+            assert_eq!(to_excel_string(&t, &cell_reference), "ROWS(tblIncome[])");
+            assert_eq!(to_rc_format(&t), "ROWS(tblIncome[])");
         }
     }
 
@@ -390,4 +393,39 @@ fn a_table_name_alone_is_the_data_of_the_table() {
     };
     let t = parser.parse("tblIncome", &cell_reference);
     assert!(matches!(t, Node::DefinedNameKind(_)));
+}
+
+// The name alone would read back as something else, so the brackets are shown.
+#[test]
+fn a_table_whose_name_alone_reads_otherwise_keeps_its_brackets() {
+    let worksheets = vec!["Sheet One".to_string(), "Second Sheet".to_string()];
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 2,
+        column: 9,
+    };
+    let scoped = |name: &str, sheet| (name.to_string(), sheet, "$A$1".to_string());
+    let cases = [
+        ("Tbl1", vec![]),
+        ("Abc", vec![]),
+        ("Rate", vec![scoped("RATE", None)]),
+        ("Rate", vec![scoped("rate", Some(1))]),
+    ];
+    for (table_name, defined_names) in cases {
+        let tables = create_test_table(table_name, &["Jan", "Feb"], "A1", 4);
+        let mut parser = new_parser(worksheets.clone(), defined_names, tables);
+        let formula = format!("ROWS({table_name}[])");
+        let t = parser.parse(&formula, &cell_reference);
+        assert_eq!(to_english_localized_string(&t, &cell_reference), formula);
+    }
+
+    let tables = create_test_table("Verdadero", &["Jan", "Feb"], "A1", 4);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let t = parser.parse("Verdadero[]", &cell_reference);
+    let shown = |language| {
+        let language = get_language(language).unwrap();
+        to_localized_string(&t, &cell_reference, get_locale("en").unwrap(), language)
+    };
+    assert_eq!(shown("en"), "Verdadero");
+    assert_eq!(shown("es"), "Verdadero[]");
 }

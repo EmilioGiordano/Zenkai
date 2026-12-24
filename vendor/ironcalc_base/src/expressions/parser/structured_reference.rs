@@ -12,6 +12,8 @@ pub struct StructuredReference {
     pub table_name: String,
     pub specifier: Option<TableSpecifier>,
     pub table_reference: Option<TableReference>,
+    /// Whether the table's name alone, as Excel shows `Sales[]`, reads back as this reference.
+    pub reads_alone: bool,
 }
 
 impl StructuredReference {
@@ -21,7 +23,7 @@ impl StructuredReference {
         let table = &self.table_name;
         let bracketed = |column: &str| format!("[{}]", escape_column(column));
         match (&self.specifier, &self.table_reference) {
-            // Excel writes a bare table name with empty brackets, also when typed without them.
+            // Excel saves a bare table name with empty brackets and shows it without them.
             (None, None) => format!("{table}[]"),
             (Some(specifier), None) => format!("{table}[{}]", specifier_text(specifier)),
             // Excel writes a lone column in one pair of brackets unless its name starts or

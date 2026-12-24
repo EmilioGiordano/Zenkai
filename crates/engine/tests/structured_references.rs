@@ -473,7 +473,8 @@ fn unlinking_a_table_writes_ranges_on_a_sheet_written_row_by_row() {
     unlinking_a_table_writes_ranges_on_another_sheet(Some("C40"));
 }
 
-// Excel reads a table name alone as the table's data, and writes it with empty brackets.
+// Excel reads a table name alone as the table's data, and shows it without brackets,
+// which only the file has.
 #[test]
 fn a_table_name_alone_reads_the_data_in_every_function() {
     let dir = tempfile::tempdir().unwrap();
@@ -482,35 +483,38 @@ fn a_table_name_alone_reads_the_data_in_every_function() {
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     let other = book.add_sheet().unwrap();
     let typed = [
-        ("F1", "ROWS(Sales[])", "ROWS(Sales[])", "3"),
-        ("F2", "ROWS(Sales)", "ROWS(Sales[])", "3"),
-        ("F3", "ROWS(sales)", "ROWS(Sales[])", "3"),
-        ("F4", "rows(SALES[])", "ROWS(Sales[])", "3"),
-        ("F5", "COLUMNS(Sales)", "COLUMNS(Sales[])", "2"),
+        ("F1", "ROWS(Sales[])", "ROWS(Sales)", "3"),
+        ("F2", "ROWS(Sales)", "ROWS(Sales)", "3"),
+        ("F3", "ROWS(sales)", "ROWS(Sales)", "3"),
+        ("F4", "rows(SALES[])", "ROWS(Sales)", "3"),
+        ("F5", "COLUMNS(Sales)", "COLUMNS(Sales)", "2"),
         (
             "F6",
             "VLOOKUP(\"b\",Sales[],2,FALSE)",
-            "VLOOKUP(\"b\",Sales[],2,FALSE)",
+            "VLOOKUP(\"b\",Sales,2,FALSE)",
             "12",
         ),
-        ("F7", "INDEX(Sales,3,2)", "INDEX(Sales[],3,2)", "14"),
-        ("F8", "SUM(Sales,1)", "SUM(Sales[],1)", "37"),
-        ("F9", "COUNTA(Sales[])", "COUNTA(Sales[])", "6"),
+        ("F7", "INDEX(Sales,3,2)", "INDEX(Sales,3,2)", "14"),
+        ("F8", "SUM(Sales,1)", "SUM(Sales,1)", "37"),
+        ("F9", "COUNTA(Sales[])", "COUNTA(Sales)", "6"),
         (
             "F10",
             "SUMPRODUCT(--(Sales=12))",
-            "SUMPRODUCT(--(Sales[]=12))",
+            "SUMPRODUCT(--(Sales=12))",
             "1",
         ),
-        ("F11", "SHEET(Sales)", "SHEET(Sales[])", "1"),
-        ("F12", "ISREF(Sales)", "ISREF(Sales[])", "TRUE"),
+        ("F11", "SHEET(Sales)", "SHEET(Sales)", "1"),
+        ("F12", "ISREF(Sales)", "ISREF(Sales)", "TRUE"),
     ];
     for sheet in [SHEET, other] {
-        for (cell, formula, written, value) in typed {
+        for (cell, formula, shown, value) in typed {
             book.set_input(sheet, at(cell), &format!("={formula}"))
                 .unwrap();
-            assert_eq!(book.input(sheet, at(cell)), format!("={written}"));
+            assert_eq!(book.input(sheet, at(cell)), format!("={shown}"));
             assert_eq!(book.cell(sheet, at(cell)).text, value, "{formula}");
+            book.set_input(sheet, at(cell), &format!("={shown}"))
+                .unwrap();
+            assert_eq!(book.cell(sheet, at(cell)).text, value, "{shown}");
         }
     }
     book.set_input(SHEET, at("B3"), "20").unwrap();
@@ -526,9 +530,9 @@ fn a_table_name_alone_reads_the_data_in_every_function() {
     assert!(element.contains("<f>ROWS(Sales[])</f>"), "{element}");
     let reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
     for sheet in [SHEET, other] {
-        for (cell, _, written, value) in typed {
-            assert_eq!(reopened.input(sheet, at(cell)), format!("={written}"));
-            assert_eq!(reopened.cell(sheet, at(cell)).text, value, "{written}");
+        for (cell, _, shown, value) in typed {
+            assert_eq!(reopened.input(sheet, at(cell)), format!("={shown}"));
+            assert_eq!(reopened.cell(sheet, at(cell)).text, value, "{shown}");
         }
     }
 }
@@ -546,7 +550,7 @@ fn a_table_name_alone_shrinks_with_its_columns() {
         .unwrap();
     assert_eq!(book.cell(SHEET, at("E1")).text, "1");
     book.undo().unwrap();
-    assert_eq!(book.input(SHEET, at("F1")), "=COLUMNS(Sales[])");
+    assert_eq!(book.input(SHEET, at("F1")), "=COLUMNS(Sales)");
     assert_eq!(book.cell(SHEET, at("F1")).text, "2");
 }
 

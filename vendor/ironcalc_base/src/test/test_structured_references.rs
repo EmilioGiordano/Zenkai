@@ -17,7 +17,7 @@ const PAIRS: [(&str, &str); 10] = [
     ("=SUM(Sales[#Totals])", "=SUM($A$5:$B$5)"),
     ("=SUM(Sales[[#Totals],[Qty]])", "=SUM($B$5)"),
     ("=SUM(Sales[[Item]:[Qty]])", "=SUM($A$2:$B$4)"),
-    ("=SUM(Sales[])", "=SUM($A$2:$B$4)"),
+    ("=SUM(Sales)", "=SUM($A$2:$B$4)"),
 ];
 
 // The same for the row of the formula, in row 3: F and G, H and I, J and K.
