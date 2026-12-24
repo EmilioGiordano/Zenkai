@@ -70,6 +70,16 @@ pub(crate) fn parse_table(xml: &str) -> Option<ParsedTable> {
     })
 }
 
+// Whether the table's filter holds anything, read as IronCalc's import reads it.
+pub(crate) fn has_filters(xml: &str) -> bool {
+    roxmltree::Document::parse(xml).is_ok_and(|doc| {
+        doc.root_element()
+            .children()
+            .find(|n| is_main(*n, "autoFilter"))
+            .is_some_and(|filter| filter.has_children())
+    })
+}
+
 // Each column's calculatedColumnFormula, by its offset from the table's first column, as
 // written for the first data row. Array formulas are left out: typed, they would not be.
 pub(crate) fn calculated_column_formulas(xml: &str) -> Vec<(u16, String)> {

@@ -432,6 +432,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   whether an edit evaluated in full (`src/incremental.rs`, `src/model.rs`,
   `src/new_empty.rs`). Needs the incremental recalculation. Test:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
+- `Model::formula_evaluations` counts the formulas evaluated since the model was created, so a
+  caller can check that an edit evaluates each one it reaches once (`src/model.rs`,
+  `src/new_empty.rs`). Its test needs the incremental recalculation:
+  `formula_evaluations_counts_each_formula_reached_once` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
 - `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:
@@ -637,6 +641,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   abandon the group (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs
   the edit group patch above. Test: `rule_changes_in_an_edit_group_evaluate_the_rules_once`
   in `src/test/test_recalculation_fallbacks.rs`.
+- `UserModel::evaluate_if_left_out` evaluates when an edit would have, had evaluation not been
+  paused, so a caller can change the parser tables after an undo or redo and evaluate once,
+  and not at all after one that needs no evaluation (`src/user_model/common.rs`). Needs the
+  edit group patch above. Tests: `an_evaluation_left_out_is_made_up_for_once` in
+  `src/test/user_model/test_evaluation.rs`, `what_needs_no_evaluation_leaves_none_out` in
+  `src/test/test_recalculation_fallbacks.rs`, and Zenkai's
+  `undo_and_redo_evaluate_each_subtotal_once` in `crates/engine/src/subtotal_tables_tests.rs`.
 - `UserModel::fill_formula` remembers, for the whole fill, the style a cell gets from a
   formula's units (by the cell's style and the units' number format), instead of finding
   it for every cell by scanning every cell format, which clones a full style per entry.
@@ -1659,6 +1670,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
   `src/test/test_structured_references.rs`, and Zenkai's
   `crates/engine/src/deleted_table_columns_tests.rs`.
+- SUBTOTAL looks for the rows the filter of a table hides in the tables of the parser instead
+  of in `workbook.tables`, so it follows a table a row or column edit moved
+  (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
+  dropped reads evaluate the SUBTOTAL over a sheet whose filtered tables changed, as if rows
+  had been hidden or shown on it (`sheets_filtered_otherwise` in `src/user_model/common.rs`)
+  (#793). The tables over the column are looked for once per range, not once per hidden row,
+  and where a file gives two that overlap the first by name decides (`tables_over_column`).
+  Needs the parser tables patch above. Tests:
+  `subtotal_follows_the_filtered_tables_of_the_parser`,
+  `subtotal_reads_the_tables_once_for_all_the_rows_they_hide` and
+  `the_first_table_by_name_decides_for_a_row_in_several` in
+  `src/test/user_model/test_scattered_rows.rs`, and Zenkai's
+  `crates/engine/src/subtotal_tables_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
   `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
   pastes those instead of reading the source again, so pasting the copy several times

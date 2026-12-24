@@ -21,7 +21,7 @@ pub(crate) mod math_and_trigonometry;
 pub(crate) mod one_value;
 mod spill_functions;
 mod statistical;
-mod subtotal;
+pub(crate) mod subtotal;
 mod text;
 pub(crate) mod util;
 mod xlookup;

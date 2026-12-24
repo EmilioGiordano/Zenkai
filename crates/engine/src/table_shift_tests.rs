@@ -1378,10 +1378,10 @@ fn a_formula_on_another_sheet_keeps_naming_a_table_a_row_edit_moves() {
     assert_reads(&book, 65.0, "B2:D7");
 }
 
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn up_to(&mut self, last: u32) -> u32 {
+    pub(crate) fn up_to(&mut self, last: u32) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;

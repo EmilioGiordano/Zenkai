@@ -28,7 +28,7 @@ const FORMULAS: [&str; 5] = [
     "=SUM(Sales)",
 ];
 
-fn cell(row: usize, column: usize) -> CellPos {
+pub(crate) fn cell(row: usize, column: usize) -> CellPos {
     CellPos::new(
         RowIdx::new(u32::try_from(row).unwrap()).unwrap(),
         ColIdx::new(u16::try_from(column).unwrap()).unwrap(),
@@ -71,7 +71,7 @@ fn contents(book: &Workbook) -> Vec<(String, String)> {
         .collect()
 }
 
-fn assert_as_a_full_evaluation(book: &Workbook, step: &str) {
+pub(crate) fn assert_as_a_full_evaluation(book: &Workbook, step: &str) {
     let model = book.model.get_model();
     let mut full = ironcalc::base::Model::from_bytes(&model.to_bytes(), "en").unwrap();
     full.set_parser_tables(model.parser_tables().clone());
