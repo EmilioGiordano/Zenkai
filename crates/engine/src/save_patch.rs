@@ -593,6 +593,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
             workbook,
         );
     }
+    match base.core_without_empty_dates() {
+        Ok(core) => rewritten.extend(core),
+        Err(error) => tracing::warn!(%error, "the core properties are copied as they are"),
+    }
     for (rels_part, keep_ids) in &plan.kept_rels {
         let exact = names
             .iter()

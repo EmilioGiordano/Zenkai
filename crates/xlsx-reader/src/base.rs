@@ -69,6 +69,8 @@ const ROOT_PEEK_BYTES: u64 = 4096;
 // The importer reads these by name, whatever relationship names them.
 const DOCUMENT_PROPERTIES_PARTS: [&str; 2] = ["docProps/core.xml", "docProps/app.xml"];
 
+const DUBLIN_CORE_TERMS: &str = "http://purl.org/dc/terms/";
+
 // The part, in lowercase, a relationship of `source` names; None when it names none.
 fn named_part(source: &str, relationship: &roxmltree::Node) -> Option<String> {
     relationship_part_name(
@@ -465,6 +467,30 @@ impl BasePackage {
     fn read_text(&mut self, name: &str) -> Result<String, ReadError> {
         let entry = self.archive.by_name(name).map_err(unreadable)?;
         String::from_utf8(read_entry(entry, &self.meter, &self.budgets)?).map_err(unreadable)
+    }
+
+    // The core properties without the dates that say nothing, which Excel refuses the file
+    // for. None when it holds no such date.
+    pub fn core_without_empty_dates(&mut self) -> Result<Option<(String, Vec<u8>)>, ReadError> {
+        let name = self.entry_name(DOCUMENT_PROPERTIES_PARTS[0])?;
+        if !self.part_names()?.contains(&name) {
+            return Ok(None);
+        }
+        let text = self.read_text(&name)?;
+        let document = roxmltree::Document::parse(&text).map_err(unreadable)?;
+        let empty: Vec<Range<usize>> = document
+            .descendants()
+            .filter(|node| {
+                node.tag_name().namespace() == Some(DUBLIN_CORE_TERMS)
+                    && ["created", "modified"].contains(&node.tag_name().name())
+                    && node.text().is_none_or(|text| text.trim().is_empty())
+            })
+            .map(|node| node.range())
+            .collect();
+        if empty.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((name, without_ranges(&text, empty))))
     }
 
     // A part a calcChain relationship names is left out only when it is a calculation chain

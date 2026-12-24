@@ -518,6 +518,53 @@ fn a_file_that_holds_a_number_with_all_its_digits_is_saved_in_order() {
     );
 }
 
+const CORE_PART: &str = "docProps/core.xml";
+
+fn without_created(core: &str, instead: &str) -> String {
+    let start = core.find("<dcterms:created").unwrap();
+    let close = "</dcterms:created>";
+    let end = core.find(close).unwrap() + close.len();
+    format!("{}{instead}{}", &core[..start], &core[end..])
+}
+
+#[test]
+fn a_workbook_without_a_creation_date_is_saved_without_one() {
+    let empty = r#"<dcterms:created xsi:type="dcterms:W3CDTF"></dcterms:created>"#;
+    // As other programs leave it, and as an earlier Zenkai saved it.
+    for in_file in ["", empty] {
+        for way in ["patch", "package"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("book.xlsx");
+            base_file(&file);
+            replace_part(&file, CORE_PART, |core| without_created(&core, in_file));
+            let mut book = open_xlsx(&file).unwrap().workbook;
+            book.set_input(MAIN, at("C1"), "5").unwrap();
+            match way {
+                "patch" => save(&book, &file),
+                _ => std::fs::write(&file, book.to_xlsx().unwrap()).unwrap(),
+            }
+            assert!(!part(&file, CORE_PART).contains("dcterms:created"), "{way}");
+            assert_excel_takes(&Saved { way, book, file });
+        }
+    }
+}
+
+#[test]
+fn an_author_with_an_ampersand_does_not_break_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    base_file(&file);
+    replace_part(&file, CORE_PART, |core| {
+        core.replace("<dc:creator></dc:creator>", "<dc:creator/>")
+            .replace("<dc:creator/>", "<dc:creator>A &amp; B</dc:creator>")
+    });
+    assert!(part(&file, CORE_PART).contains("A &amp; B"));
+    let book = open_xlsx(&file).unwrap().workbook;
+    std::fs::write(&file, book.to_xlsx().unwrap()).unwrap();
+    assert!(part(&file, CORE_PART).contains("<dc:creator>A &amp; B</dc:creator>"));
+    assert_eq!(refusals(&file), Vec::<String>::new());
+}
+
 #[derive(Clone, Debug)]
 enum Edit {
     Fill {
