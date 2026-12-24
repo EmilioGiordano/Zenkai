@@ -257,7 +257,7 @@ fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
     }
 }
 
-// The save drops a table that lost a column. Its name alone names no column, so the others stay.
+// The table keeps its other columns, and so do the names, as its name alone names no column.
 #[test]
 fn the_names_of_all_of_a_table_keep_the_columns_left_after_one_is_deleted() {
     for target in TARGETS {
@@ -266,12 +266,10 @@ fn the_names_of_all_of_a_table_keep_the_columns_left_after_one_is_deleted() {
         book.delete_columns(DATA, at("A1").col, 1).unwrap();
         assert_eq!(shown(&book), ["3", "50", "361"]);
         let path = dir.path().join("deleted.xlsx");
-        let names = [
-            "ROWS(Sheet1!$A$3:$A$5)",
-            "SUM(Sheet1!$A$3:$A$5)+Sheet1!$A$5",
-            "Sheet1!$A$3:$A$5",
-        ];
-        saved(&book, &path, target, false, names);
+        // Only the name whose cell moved is written again, with the brackets Excel hides.
+        let [height, _, whole] = WHOLE_AS_WRITTEN;
+        let names = [height, "SUM(Table1[])+Sheet1!$A$5", whole];
+        saved(&book, &path, target, true, names);
 
         book.undo().unwrap();
         assert_eq!(shown(&book), ["3", "50", "362"]);
@@ -279,5 +277,25 @@ fn the_names_of_all_of_a_table_keep_the_columns_left_after_one_is_deleted() {
             let path = dir.path().join("undone.xlsx");
             saved(&book, &path, target, true, WHOLE_AS_WRITTEN);
         }
+    }
+}
+
+#[test]
+fn deleting_the_header_row_drops_the_table_and_writes_its_cells_in_the_names() {
+    for target in TARGETS {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = opened_whole(&dir.path().join("table.xlsx"));
+        book.delete_rows(DATA, RowIdx::new(1).unwrap(), 1).unwrap();
+        assert_eq!(shown(&book), ["3", "50", "362"]);
+        let path = dir.path().join("deleted.xlsx");
+        let names = [
+            "ROWS(Sheet1!$A$2:$B$4)",
+            "SUM(Sheet1!$A$2:$B$4)+Sheet1!$B$4",
+            "Sheet1!$A$2:$B$4",
+        ];
+        saved(&book, &path, target, false, names);
+
+        book.undo().unwrap();
+        assert_eq!(shown(&book), ["3", "50", "362"]);
     }
 }
