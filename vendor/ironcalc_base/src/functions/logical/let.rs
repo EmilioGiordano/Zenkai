@@ -179,9 +179,9 @@ impl<'a> Model<'a> {
             let id = raw_id as u32;
             bound_ids.push(raw_id);
 
-            // Patch the variable's id into all subsequent nodes (value expr + body and later pairs).
-            // for j in (2 * i + 1)..cloned.len() {
-            for item in cloned.iter_mut().skip(2 * i + 1) {
+            // Patch the variable's id into the later pairs and the body. As in Excel, its own value
+            // does not see it, or `LET(f,LAMBDA(x,f(x)),f(1))` would never end.
+            for item in cloned.iter_mut().skip(2 * i + 2) {
                 assign_variable_ids(item, &name, id);
             }
 

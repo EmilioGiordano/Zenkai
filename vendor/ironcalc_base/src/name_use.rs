@@ -19,12 +19,15 @@ use crate::{
 // which counts towards `MAX_WORK`.
 const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
 
+// The limit is this many times smaller in the crate's own tests, so that they reach it soon.
+const SCALE: usize = if cfg!(test) { 1_000 } else { 1 };
+
 // The most work done again for one use of a name: nodes evaluated, elements they give and cells
-// read. At tens of ns each it is a second or so, and room for a million elements that each take a
-// random name of 20 nodes. The first evaluation of each name is free, whatever its size, as its
-// formula costs the same in a cell.
-// Small in the crate's own tests, so that they reach it soon.
-const MAX_WORK: usize = if cfg!(test) { 100_000 } else { 20_000_000 };
+// read. At tens of ns each it is a few seconds, and room for the names that read a few times an
+// array of millions of cells, too large to be kept: each time counts its cells and its elements.
+// The first evaluation of each name is free, whatever its size, as its formula costs the same in a
+// cell.
+const MAX_WORK: usize = 100_000_000 / SCALE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NameReading {
@@ -156,6 +159,14 @@ impl Model<'_> {
         self.name_use.work = self.name_use.work.saturating_add(units);
     }
 
+    /// For a cell that is read without [`Model::evaluate_cell`].
+    #[inline]
+    pub(crate) fn count_cell_read(&mut self) {
+        if self.name_use.is_repeating {
+            self.count_work(1);
+        }
+    }
+
     fn count_work_of(&mut self, value: &CalcResult) {
         self.count_work(1 + value_bytes(value) / size_of::<ArrayNode>());
     }
@@ -280,6 +291,55 @@ mod tests {
         assert_eq!(model._get_text("I2"), "#NAME?");
         assert_eq!(model._get_text("I1"), "1");
         assert_eq!(model._get_text("I3"), "TRUE");
+    }
+
+    // `A1:H500000*1` read four times, which is 24 million units.
+    #[test]
+    fn a_few_reads_of_an_array_of_millions_fit() {
+        let rows = 4_000_000 / SCALE;
+        let mut model = doubling(&format!("=Sheet1!$A$1:$A${rows}*1"), 0);
+        let total = "=MAX(n_0)-MIN(n_0)+AVERAGE(n_0)+SUM(n_0)";
+        model.new_defined_name("total", None, total).unwrap();
+        let work = work_of(&mut model, "total");
+        assert!(work >= 3 * 2 * rows, "counts {work}");
+        assert!(work <= MAX_WORK / 3, "counts {work}");
+    }
+
+    // Each takes the error of the one before for a value, but not the use.
+    #[test]
+    fn a_name_that_catches_the_error_does_not_hide_the_limit() {
+        let mut model = new_empty_model();
+        model.new_defined_name("n_0", None, "=RAND()").unwrap();
+        for index in 1..=12 {
+            let before = index - 1;
+            let formula = format!("=IFERROR(SUM(MAP({{1,1,1,1,1,1,1,1}},LAMBDA(x,n_{before}))),1)");
+            let name = format!("n_{index}");
+            model.new_defined_name(&name, None, &formula).unwrap();
+        }
+        model._set("I1", "=n_12");
+        model.evaluate();
+        assert_eq!(model._get_text("I1"), "#NAME?");
+    }
+
+    // Also when the values of the range are kept, so no cell is evaluated.
+    #[test]
+    fn the_cells_a_criterion_reads_again_are_counted() {
+        for formula in [
+            "=COUNTIF(Sheet1!$A$1:$A$5000,\">\"&RAND())",
+            "=SUMIF(Sheet1!$A$1:$A$5000,\">\"&RAND())",
+            "=AVERAGEIFS(Sheet1!$A$1:$A$5000,Sheet1!$A$1:$A$5000,\">\"&RAND())",
+        ] {
+            let mut model = doubling(formula, 1);
+            for is_kept in [false, true] {
+                if is_kept {
+                    model.criteria_ranges.start_full();
+                }
+                assert_eq!(work_of(&mut model, "n_0"), 0, "{formula}");
+                let work = work_of(&mut model, "n_1");
+                assert!(work >= ELEMENTS, "{formula} counts {work}");
+                assert!(work < 4 * ELEMENTS, "{formula} counts {work}");
+            }
+        }
     }
 
     #[test]

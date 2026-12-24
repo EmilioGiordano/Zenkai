@@ -14,6 +14,7 @@ use crate::{
     cut_paste::FormulaChange,
     expressions::parser::structured_reference::TableMoves,
     line_edit::{LineLosses, LostFormula, LostName},
+    name_rename::{RenamedFormula, RenamedTexts},
     sheet_references::{FormulaRun, LostRuleFormula, SheetLosses},
     types::{
         Alignment, ArrayFormulaCell, AutoFilter, Border, BorderItem, CachedValue, Cell, Col, Color,
@@ -644,6 +645,24 @@ impl HeapBytes for LostRuleFormula {
     }
 }
 
+impl HeapBytes for RenamedTexts {
+    fn heap_bytes(&self) -> usize {
+        let RenamedTexts { names, formulas } = self;
+        names.heap_bytes() + formulas.heap_bytes()
+    }
+}
+
+impl HeapBytes for RenamedFormula {
+    fn heap_bytes(&self) -> usize {
+        let RenamedFormula {
+            sheet: _,
+            place: _,
+            text,
+        } = self;
+        text.heap_bytes()
+    }
+}
+
 impl HeapBytes for LostName {
     fn heap_bytes(&self) -> usize {
         let LostName {
@@ -895,13 +914,13 @@ impl HeapBytes for Diff {
                 new_name,
                 new_scope: _,
                 new_formula,
-                rewritten,
+                renamed,
             } => {
                 name.heap_bytes()
                     + old_formula.heap_bytes()
                     + new_name.heap_bytes()
                     + new_formula.heap_bytes()
-                    + rewritten.heap_bytes()
+                    + renamed.heap_bytes()
             }
             Diff::CreateNamedStyle {
                 name,

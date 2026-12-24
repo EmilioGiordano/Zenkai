@@ -125,10 +125,10 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                     stack.push(Step::PopBound(depth));
                     stack.push(Step::Visit(&args[2 * pair_count]));
                     for i in (0..pair_count).rev() {
-                        stack.push(Step::Visit(&args[2 * i + 1]));
                         if let Node::NamedVariableKind { name, .. } = &args[2 * i] {
                             stack.push(Step::PushBound(name.as_str()));
                         }
+                        stack.push(Step::Visit(&args[2 * i + 1]));
                     }
                 }
                 Node::FunctionKind {

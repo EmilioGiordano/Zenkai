@@ -3265,7 +3265,7 @@ impl<'a> UserModel<'a> {
             .map_err(|_| "General: Failed to get old name")?;
         let context = self.model.defined_name_context();
         let internal_formula = self.model.user_formula_to_internal(new_formula, &context)?;
-        let rewritten = self.model.replace_defined_name(
+        let renamed = self.model.replace_defined_name(
             name,
             scope,
             new_name,
@@ -3283,7 +3283,7 @@ impl<'a> UserModel<'a> {
             new_name: new_name.to_string(),
             new_scope,
             new_formula: new_formula_internal,
-            rewritten,
+            renamed,
         }];
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();

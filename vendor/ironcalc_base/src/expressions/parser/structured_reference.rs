@@ -117,6 +117,16 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
 // Calls `change` on every node that holds no other. The walk keeps its own stack, as
 // formulas can nest deeply.
 pub(crate) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {
+    change_leaves_and_calls(node, change, &mut |_| {});
+}
+
+/// As [`change_leaves`], and calls `change_name` on the name of every function that is a variable
+/// or a defined name.
+pub(crate) fn change_leaves_and_calls(
+    node: &mut Node,
+    change: &mut dyn FnMut(&mut Node),
+    change_name: &mut dyn FnMut(&mut String),
+) {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         match node {
@@ -129,7 +139,9 @@ pub(crate) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) 
                 pending.push(left);
                 pending.push(right);
             }
-            Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
+            Node::FunctionKind { args, .. } => pending.extend(args.iter_mut()),
+            Node::NamedFunctionKind { name, args, .. } => {
+                change_name(name);
                 pending.extend(args.iter_mut());
             }
             Node::LambdaCallKind { lambda, args } => {

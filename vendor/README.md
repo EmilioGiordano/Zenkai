@@ -1973,13 +1973,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the cut, unknown function and name cut patches. Tests: in `src/name_formulas.rs`,
   `src/test/user_model/test_name_formulas.rs` and `src/test/test_typed_formula_kind.rs`.
 - A variable of a LET or a parameter of a LAMBDA hides the defined name called like it, as in Excel,
-  where the LET gave `#VALUE!` and the LAMBDA did not parse. The value of a variable still reads the
-  name (`src/expressions/parser/hidden_names.rs`). Stands on its own. Test:
-  `a_variable_hides_the_defined_name_called_like_it` in `src/expressions/parser/tests/test_let.rs`.
+  where the LET gave `#VALUE!` and the LAMBDA did not parse, also when it is called and whatever its
+  case (`src/expressions/parser/hidden_names.rs`). The value of a LET variable does not see the
+  variable, so `LET(f,LAMBDA(x,f(x)),f(1))` gives `#NAME?` where it overflowed the stack
+  (`src/functions/logical/let.rs`, `src/expressions/parser/stringify.rs`,
+  `src/unknown_functions.rs`). Stands on its own. Tests:
+  `a_variable_hides_the_defined_name_called_like_it` in `src/expressions/parser/tests/test_let.rs`
+  and `the_value_of_a_variable_calls_the_name_the_variable_hides_after_it` in
+  `src/test/user_model/test_name_formulas.rs`.
 - Renaming a defined name renames it in the names that read it, and undoing the edit or deletion
   of a name gives its formula back as it was stored, which was read again in the language of the
-  model (`src/model.rs`, `src/user_model/undo_redo.rs`, `src/user_model/clipboard.rs`). Needs the
-  patch above. Tests: `renaming_a_name_renames_it_in_the_cells_and_in_the_names_that_read_it` and
+  model (`src/model.rs`, `src/user_model/undo_redo.rs`, `src/user_model/clipboard.rs`). Undoing a
+  rename gives back the text of every formula and name it wrote again, and a rename after which a
+  LET or LAMBDA would read a variable of its own for the name is refused (`src/name_rename.rs`).
+  Needs the two patches above. Tests: those about a rename and
   `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
   `src/test/user_model/test_name_formulas.rs`.
 - A formula that uses a name is no longer volatile. The dependency index keeps what a name reads

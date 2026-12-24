@@ -315,3 +315,145 @@ fn a_variable_that_is_called_does_not_call_the_name_called_like_it() {
     }
     assert_eq!(shown(&model), ["8", "4", "#NAME?"]);
 }
+
+#[test]
+fn a_call_to_a_variable_ignores_case_as_the_name_it_hides_does() {
+    let mut model = with_names();
+    model
+        .new_defined_name("Twice", None, "=LAMBDA(x,x*2)")
+        .unwrap();
+    for (row, formula) in (1..).zip([
+        "=LET(Twice,LAMBDA(x,x*3),TWICE(1))",
+        "=LAMBDA(twice,Twice(1))(LAMBDA(x,x*5))",
+        "=TWICE(1)",
+    ]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["3", "5", "2"]);
+}
+
+// So a LAMBDA in a LET does not call itself, which would never end.
+#[test]
+fn the_value_of_a_variable_calls_the_name_the_variable_hides_after_it() {
+    let mut model = with_names();
+    model
+        .new_defined_name("twice", None, "=LAMBDA(x,x*2)")
+        .unwrap();
+    for (row, formula) in (1..).zip([
+        "=LET(twice,LAMBDA(x,twice(x)+1),twice(5))",
+        "=LET(own,LAMBDA(x,own(x)),own(1))",
+        "=LET(own,LAMBDA(x,x+1),LET(own,LAMBDA(x,own(x)*10),own(1)))",
+    ]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["11", "#NAME?", "20"]);
+}
+
+#[test]
+fn a_rename_that_a_variable_would_hide_is_refused() {
+    type Write = fn(&mut UserModel);
+    let captures: [Write; 4] = [
+        |model| {
+            let formula = "=LET(share,5,share+rate)";
+            model.set_user_input(0, 1, 3, formula).unwrap();
+        },
+        |model| {
+            let formula = "=LAMBDA(x,Share,SUM(x,rate))(1,2)";
+            model.set_user_input(0, 1, 3, formula).unwrap();
+        },
+        |model| {
+            let formula = "=LET(share,5,x,rate,share+x)";
+            model.new_defined_name("later", None, formula).unwrap();
+        },
+        |model| {
+            let formula = "=LAMBDA(share,share+rate)";
+            model.new_defined_name("adds", None, formula).unwrap();
+        },
+    ];
+    for (case, write) in captures.into_iter().enumerate() {
+        let mut model = with_names();
+        write(&mut model);
+        let state = |model: &UserModel| {
+            let workbook = &model.get_model().workbook;
+            (
+                shown(model),
+                workbook.defined_names.clone(),
+                workbook.worksheets[0].shared_formulas.clone(),
+                model.undo_depth(),
+            )
+        };
+        let before = state(&model);
+        let renamed = model.update_defined_name("rate", None, "share", None, "=0.5");
+        assert!(renamed.is_err(), "{case}");
+        assert!(state(&model) == before, "{case}");
+        model
+            .update_defined_name("rate", None, "part", None, "=0.5")
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_rename_that_no_variable_hides_is_done() {
+    let mut model = with_names();
+    // A cell no longer holds the first one, and the other reads the name for the value.
+    model
+        .set_user_input(0, 1, 3, "=LET(share,5,share+rate)")
+        .unwrap();
+    model
+        .set_user_input(0, 1, 3, "=LET(share,rate,share+1)")
+        .unwrap();
+    model
+        .update_defined_name("rate", None, "share", None, "=0.5")
+        .unwrap();
+    assert_eq!(
+        model.get_cell_content(0, 1, 3).unwrap(),
+        "=LET(share,share,share+1)"
+    );
+    assert_eq!(shown(&model), ["1.5", "15", "15.5"]);
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(
+        model.get_cell_content(0, 1, 3).unwrap(),
+        "=LET(share,5,share+rate)"
+    );
+    assert_eq!(shown(&model)[0], "5.5");
+}
+
+// The second reads a name there is none of until `rate` takes it.
+#[test]
+fn undoing_a_rename_gives_back_every_formula_as_it_was() {
+    let mut model = with_names();
+    model.new_sheet().unwrap();
+    let formulas = ["=RATE*2", "=share+1", "=LET(rate,2,rate+1)"];
+    for sheet in [0, 1] {
+        for (row, formula) in (1..).zip(formulas) {
+            model.set_user_input(sheet, row, 3, formula).unwrap();
+        }
+    }
+    let state = |model: &UserModel| {
+        let cells = [0, 1].map(|sheet| {
+            [1, 2, 3].map(|row| {
+                (
+                    model.get_cell_content(sheet, row, 3).unwrap(),
+                    model.get_formatted_cell_value(sheet, row, 3).unwrap(),
+                )
+            })
+        });
+        let sheets = model.get_model().workbook.worksheets.iter();
+        let stored: Vec<Vec<String>> = sheets.map(|sheet| sheet.shared_formulas.clone()).collect();
+        (cells, stored)
+    };
+    let before = state(&model);
+    model
+        .update_defined_name("rate", None, "share", None, "=0.5")
+        .unwrap();
+    let renamed = state(&model);
+    let values = [0, 1, 2].map(|row| renamed.0[1][row].1.clone());
+    assert_eq!(values, ["1", "1.5", "3"]);
+    for _ in 0..2 {
+        model.undo().unwrap();
+        assert!(state(&model) == before);
+        model.redo().unwrap();
+        assert!(state(&model) == renamed);
+    }
+}

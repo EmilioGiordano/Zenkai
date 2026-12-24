@@ -131,7 +131,9 @@ fn saved_names(path: &Path) -> Vec<String> {
     let mut names: Vec<String> = xml
         .split("<definedName ")
         .skip(1)
-        .map(|name| name.split("</definedName>").next().unwrap().to_string())
+        .map(|name| name.split("</definedName>").next().unwrap())
+        // The same text for a reader, and the source file writes the bare quote.
+        .map(|name| name.replace("&quot;", "\""))
         .collect();
     names.sort();
     names
@@ -404,10 +406,6 @@ fn names_that_chain_or_multiply_without_end_neither_hang_nor_overflow() {
     let mut missed = chain(64, &|index| twice.replace("{}", &(index - 1).to_string()));
     missed[0].1 = "Sheet1!$F$900:$F$901".to_string();
     opens_soon(&missed, &["=n_63"]);
-    let caught = "IFERROR(SUM(_xlfn.MAP({1,1,1,1,1,1,1,1},_xlfn.LAMBDA(_xlpm.x,n_{}))),1)";
-    let mut random = chain(13, &|index| caught.replace("{}", &(index - 1).to_string()));
-    random[0].1 = "RAND()".to_string();
-    assert_eq!(opens_soon(&random, &["=n_12"]), ["#NAME?"]);
 
     let all: Vec<String> = (0..40).map(|index| format!("n_{index}")).collect();
     let everyone = chain(40, &|_| all.join("+"));
