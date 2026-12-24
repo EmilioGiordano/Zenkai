@@ -217,6 +217,7 @@ fn structured_or_plain(
     structured: &Option<Box<StructuredReference>>,
     sheet_name: &Option<String>,
     displace_data: &DisplaceData,
+    named: impl Fn(&StructuredReference) -> String,
     plain: impl Fn(&DisplaceData) -> String,
 ) -> String {
     let Some(structured) = structured else {
@@ -231,11 +232,11 @@ fn structured_or_plain(
         _ => false,
     };
     if kept {
-        return structured.to_formula_text();
+        return named(structured);
     }
     let displaced = plain(displace_data);
     if displaced == plain(&DisplaceData::None) {
-        structured.to_formula_text()
+        named(structured)
     } else {
         displaced
     }
@@ -560,6 +561,17 @@ fn stringify(
     language: &Language,
 ) -> String {
     use self::Node::*;
+    // Files and the internal form keep the brackets of `Sales[]`, which Excel never shows.
+    let named = |structured: &StructuredReference| {
+        let shown = context.is_some() && !export_to_excel;
+        let name = structured.table_name.to_uppercase();
+        let booleans = &language.booleans;
+        if shown && structured.reads_alone && name != booleans.r#true && name != booleans.r#false {
+            structured.table_name.clone()
+        } else {
+            structured.to_formula_text()
+        }
+    };
     match node {
         BooleanKind(value) => {
             if *value {
@@ -605,7 +617,7 @@ fn stringify(
             absolute_row,
             absolute_column,
             structured,
-        } => structured_or_plain(structured, sheet_name, displace_data, |data| {
+        } => structured_or_plain(structured, sheet_name, displace_data, named, |data| {
             stringify_reference(
                 context,
                 data,
@@ -642,7 +654,7 @@ fn stringify(
                 && *absolute_column2
                 && (*column1 == 1)
                 && (*column2 == LAST_COLUMN);
-            structured_or_plain(structured, sheet_name, displace_data, |data| {
+            structured_or_plain(structured, sheet_name, displace_data, named, |data| {
                 let s1 = stringify_reference(
                     context,
                     data,
@@ -687,7 +699,7 @@ fn stringify(
             structured,
         } => {
             if let Some(structured) = structured {
-                return structured.to_formula_text();
+                return named(structured);
             }
             // Note that open ranges SUM(A:A) or SUM(1:1) will be treated as normal ranges in the R1C1 (internal) representation
             // A:A will be R1C[0]:R1048576C[0]

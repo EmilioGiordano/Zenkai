@@ -178,6 +178,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 - A name that reads a table, such as `=Sales[Price]`, keeps its text while the file holds the table, and is saved as the cells it reads once a save drops it, instead of naming a table the file lacks.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- Deleting a column that a table reference names at either end, such as `Price` in `=SUM(Sales[[Quantity]:[Price]])`, gives `#REF!`, as in Excel. Before, the formula went on adding the columns that were left, with no warning. Deleting a column in between only takes it out of the total, and undo gives the formula and the table back.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 
 ### Files and saving
 

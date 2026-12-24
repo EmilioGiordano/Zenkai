@@ -564,6 +564,7 @@ impl Model<'_> {
                     continue;
                 };
                 let outcome = planner.outcome(index, node, from, to)?;
+                let mut steady = outcome.steady;
                 if let Change::To {
                     formula: stored,
                     lossy,
@@ -571,6 +572,8 @@ impl Model<'_> {
                 {
                     planner.plan.changed.push((row, column, stored));
                     if lossy {
+                        // It may have become #REF! while the edit leaves the cells it read.
+                        steady = false;
                         lost.push(LostFormula {
                             sheet,
                             row,
@@ -584,7 +587,7 @@ impl Model<'_> {
                 }
                 evaluated += 1;
                 if let Some(stale) = &mut stale {
-                    if !outcome.steady || !holds_settled_value(cell) {
+                    if !steady || !holds_settled_value(cell) {
                         stale.push((sheet, to.0, to.1));
                     }
                 }
