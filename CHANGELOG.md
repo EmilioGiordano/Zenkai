@@ -164,6 +164,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In the command palette, a name too long for its row ends in an ellipsis before its shortcut instead of pushing it out of sight.
   ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
 
+### Files, saving and large files
+
+- Spaces, tabs and line breaks at the start or end of a text are no longer lost when the saved file is opened in Excel, in typed texts, in the text results of formulas, and in a header or footer the file marks as keeping them. A file saved by an earlier version is repaired the next time an edit of it is saved.
+  ([#761](https://github.com/EmilioGiordano/Zenkai/issues/761))
+
 ## [0.1.4]
 
 ### Selection and navigation
@@ -290,8 +295,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files, saving and large files
 
-- Spaces, tabs and line breaks at the start or end of a text are no longer lost when the saved file is opened in Excel, in typed texts, in the text results of formulas, and in a header or footer the file marks as keeping them.
-  ([#761](https://github.com/EmilioGiordano/Zenkai/issues/761))
 - The warning shown when a workbook opens with content Zenkai cannot edit no longer stays on screen over the next workbook after switching tabs, and saving after deleting a sheet that holds an Excel table no longer warns that Excel tables will be lost: as in Excel, the table goes with its sheet.
   ([#547](https://github.com/EmilioGiordano/Zenkai/issues/547))
 - A workbook whose protection locks nothing, such as the empty one openpyxl writes in every file, saves in place with Ctrl+S instead of warning that workbook protection would be lost; a protection that locks the structure, the windows or the revisions, or holds a password, still warns.
