@@ -10,7 +10,7 @@ use zenkai_types::{
     CellPos, ColIdx, ContentSpan, LoggedChange, Range, RowIdx, SheetChange, SheetId,
 };
 
-use crate::cell_moves::LoggedMove;
+use crate::cell_moves::{LoggedMove, MAX_LOGGED_AREAS};
 use crate::error::EngineError;
 use crate::undo_limit::UNDO_HISTORY_BYTES;
 use crate::workbook::{col_i32, row_i32};
@@ -276,6 +276,12 @@ impl CachedModel {
 
     pub(crate) fn record_move(&mut self, moved: LoggedMove) {
         self.moves.push(moved);
+        let mut areas: usize = self.moves.kept.iter().map(LoggedMove::areas).sum();
+        // The newest stays whatever its size: nothing has followed it yet.
+        while areas > MAX_LOGGED_AREAS && self.moves.kept.len() > 1 {
+            let dropped = self.moves.kept.pop_front();
+            areas -= dropped.map_or(0, |oldest| oldest.areas());
+        }
     }
 
     // For a step taken back whole, which leaves every cell where it was.

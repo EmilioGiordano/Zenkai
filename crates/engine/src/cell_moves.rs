@@ -14,9 +14,9 @@ use crate::range_set::{RangeSet, reversed, shifted};
 use crate::table_formula::{RowAnchor, shift_formula};
 use crate::workbook::{SheetSnapshot, Workbook};
 
-// A longer list of areas is not logged, so the log holds at most 8 MB of them: 1,024 moves of 256
-// areas, kept twice at 16 bytes each.
-const MAX_OVERWRITTEN_AREAS: usize = 256;
+// In the whole log: as many separate runs of visible rows as a filter can leave in a sheet of
+// 1,048,576 rows. Kept twice at 16 bytes each, they are 16 MB.
+pub(crate) const MAX_LOGGED_AREAS: usize = 524_288;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CellMove {
@@ -54,6 +54,15 @@ impl CellMove {
 pub(crate) struct LoggedMove {
     sheet: Option<u32>,
     what: CellMove,
+}
+
+impl LoggedMove {
+    pub(crate) fn areas(&self) -> usize {
+        match &self.what {
+            CellMove::Overwritten(cells) => cells.len(),
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,10 +232,8 @@ impl Workbook {
     // For the user's own writes, once done: what waits on the cells is settled even where they
     // hold the same as before.
     pub fn log_overwritten(&mut self, sheet: SheetId, areas: impl IntoIterator<Item = Range>) {
-        let cells = RangeSet::of(areas);
-        if cells.len() <= MAX_OVERWRITTEN_AREAS {
-            self.log_move(sheet, CellMove::Overwritten(Arc::new(cells)));
-        }
+        let cells = Arc::new(RangeSet::of(areas));
+        self.log_move(sheet, CellMove::Overwritten(cells));
     }
 
     pub(crate) fn log_move(&mut self, sheet: SheetId, what: CellMove) {
@@ -561,6 +568,31 @@ mod tests {
         for a1 in ["A2", "A99998", "A100001", "B1"] {
             assert_eq!(follower.place(key, at(a1)), Ok(at(a1)));
         }
+    }
+
+    #[test]
+    fn past_the_budget_of_areas_the_oldest_writes_leave_the_log() {
+        let mut book = formulas(&[]);
+        let seen = book.moves_seen();
+        for _ in 0..2 {
+            book.log_overwritten(SHEET, every_other(MAX_LOGGED_AREAS / 2));
+        }
+        assert!(book.follower(seen).is_some());
+        book.log_overwritten(SHEET, every_other(1));
+        assert!(book.follower(seen).is_none());
+        assert!(book.follower(seen + 1).is_some());
+        book.log_overwritten(SHEET, every_other(MAX_LOGGED_AREAS));
+        assert!(book.follower(seen + 2).is_none());
+        assert!(book.follower(seen + 3).is_some());
+    }
+
+    #[test]
+    fn a_write_past_the_budget_of_areas_is_logged_alone() {
+        let mut book = formulas(&[]);
+        let seen = book.moves_seen();
+        let other = Range::parse_a1("C1").unwrap();
+        book.log_overwritten(SHEET, every_other(MAX_LOGGED_AREAS).chain([other]));
+        assert!(book.follower(seen).is_some());
     }
 
     #[test]
