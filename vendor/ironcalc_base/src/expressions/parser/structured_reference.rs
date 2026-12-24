@@ -259,43 +259,48 @@ pub(crate) fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
         if found(node) {
             return true;
         }
-        match node {
-            Node::OpRangeKind { left, right }
-            | Node::OpConcatenateKind { left, right }
-            | Node::OpSumKind { left, right, .. }
-            | Node::OpProductKind { left, right, .. }
-            | Node::OpPowerKind { left, right }
-            | Node::CompareKind { left, right, .. } => {
-                pending.push(left);
-                pending.push(right);
-            }
-            Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
-                pending.extend(args);
-            }
-            Node::LambdaCallKind { lambda, args } => {
-                pending.push(lambda);
-                pending.extend(args);
-            }
-            Node::LambdaDefKind { body: child, .. }
-            | Node::ImplicitIntersection { child, .. }
-            | Node::SpillRangeOperator { child }
-            | Node::ParenthesesKind { child }
-            | Node::UnaryKind { right: child, .. } => pending.push(child),
-            Node::ReferenceKind { .. }
-            | Node::RangeKind { .. }
-            | Node::BooleanKind(_)
-            | Node::NumberKind(_)
-            | Node::StringKind(_)
-            | Node::WrongReferenceKind { .. }
-            | Node::WrongRangeKind { .. }
-            | Node::ArrayKind(_)
-            | Node::DefinedNameKind(_)
-            | Node::TableNameKind(_)
-            | Node::NamedVariableKind { .. }
-            | Node::ErrorKind(_)
-            | Node::ParseErrorKind { .. }
-            | Node::EmptyArgKind => {}
-        }
+        push_children(node, &mut |child| pending.push(child));
     }
     false
+}
+
+/// Gives `push` the nodes right inside of `node`.
+pub(crate) fn push_children<'n>(node: &'n Node, push: &mut dyn FnMut(&'n Node)) {
+    match node {
+        Node::OpRangeKind { left, right }
+        | Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => {
+            push(left);
+            push(right);
+        }
+        Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
+            args.iter().for_each(push);
+        }
+        Node::LambdaCallKind { lambda, args } => {
+            push(lambda);
+            args.iter().for_each(push);
+        }
+        Node::LambdaDefKind { body: child, .. }
+        | Node::ImplicitIntersection { child, .. }
+        | Node::SpillRangeOperator { child }
+        | Node::ParenthesesKind { child }
+        | Node::UnaryKind { right: child, .. } => push(child),
+        Node::ReferenceKind { .. }
+        | Node::RangeKind { .. }
+        | Node::BooleanKind(_)
+        | Node::NumberKind(_)
+        | Node::StringKind(_)
+        | Node::WrongReferenceKind { .. }
+        | Node::WrongRangeKind { .. }
+        | Node::ArrayKind(_)
+        | Node::DefinedNameKind(_)
+        | Node::TableNameKind(_)
+        | Node::NamedVariableKind { .. }
+        | Node::ErrorKind(_)
+        | Node::ParseErrorKind { .. }
+        | Node::EmptyArgKind => {}
+    }
 }
