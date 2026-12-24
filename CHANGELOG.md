@@ -152,6 +152,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#750](https://github.com/EmilioGiordano/Zenkai/issues/750))
 - Formulas and names that read only cells a cut is pasted over show `#REF!`, as in Excel, instead of reading the pasted cells. A range that loses cells past one of its edges gets shorter, and one whose whole first or last rows or columns are cut follows them: after cutting A3:A5 onto A7, `=SUM(A1:A5)` is `=SUM(A1:A9)`. When they are cut to another sheet the range keeps the rest.
   ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
+- Deleting a column that a table reference names at either end, such as `Price` in `=SUM(Sales[[Quantity]:[Price]])`, gives `#REF!`, as in Excel. Before, the formula went on adding the columns that were left, with no warning. Deleting a column in between only takes it out of the total, and undo gives the formula and the table back.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 - A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 

@@ -374,6 +374,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in `src/expressions/parser/tests/test_tables.rs` and
   `structured_references_are_written_as_read_and_read_their_ranges` in
   `src/test/test_structured_references.rs`.
+- Deleting a column named at either end of a structured span, such as `Price` in
+  `Sales[[Qty]:[Price]]`, writes `#REF!`, as in Excel, instead of the range that is left,
+  while plain ranges and references that name no column still shrink
+  (`CellMove::loses_named_column` in `src/expressions/parser/displace.rs`) (#763).
+  Needs `displace.rs` below. Test: `deleting_an_end_of_a_span_of_table_columns_gives_ref` in
+  `src/test/test_structured_references.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on

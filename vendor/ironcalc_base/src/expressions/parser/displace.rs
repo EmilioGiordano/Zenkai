@@ -150,6 +150,22 @@ impl CellMove<'_> {
         })
     }
 
+    // Deliberate, as in Excel: a plain range shrinks when its first or last column is deleted,
+    // but a span of table columns that names the deleted one is #REF!.
+    fn loses_named_column(
+        &self,
+        structured: &Option<Box<StructuredReference>>,
+        (first, last): (End, End),
+    ) -> bool {
+        let names_columns = structured
+            .as_ref()
+            .is_some_and(|structured| structured.table_reference.is_some());
+        names_columns
+            && [first, last]
+                .into_iter()
+                .any(|end| self.columns(true).one(end).is_none())
+    }
+
     // The reference that takes the place of `node`, and whether it lost something. `None`
     // when it stays as it is.
     fn displaced(&self, node: &Node) -> Option<(Node, bool)> {
@@ -240,6 +256,9 @@ impl CellMove<'_> {
                         absolute: *absolute_column2,
                     },
                 );
+                if moves && self.loses_named_column(structured, old_columns) {
+                    return Some((Node::ErrorKind(Error::REF), true));
+                }
                 let (Some((rows, lost_rows)), Some((columns, lost_columns))) = (
                     self.rows(moves).range(old_rows),
                     self.columns(moves).range(old_columns),

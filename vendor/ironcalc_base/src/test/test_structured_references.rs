@@ -167,12 +167,11 @@ fn an_edit_to_the_table_reaches_its_structured_references() {
 #[test]
 fn inserted_and_deleted_rows_and_columns_move_structured_references_as_their_ranges() {
     type Edit = fn(&mut Model) -> Result<(), String>;
-    let edits: [(&str, Edit, i32); 6] = [
+    let edits: [(&str, Edit, i32); 5] = [
         ("insert a row in the data", |m| m.insert_rows(0, 3, 1), 0),
         ("insert a row above", |m| m.insert_rows(0, 1, 1), 0),
         ("delete a row of the data", |m| m.delete_rows(0, 3, 1), 0),
         ("insert a column before", |m| m.insert_columns(0, 1, 1), 1),
-        ("delete the first column", |m| m.delete_columns(0, 1, 1), -1),
         ("move a row down", |m| m.move_rows_action(0, 3, 1, 1), 0),
     ];
     for (step, edit, shift) in edits {
@@ -180,6 +179,30 @@ fn inserted_and_deleted_rows_and_columns_move_structured_references_as_their_ran
         edit(&mut model).unwrap();
         model.evaluate();
         assert_pairs_agree(&model, 0, shift, step);
+    }
+}
+
+// Deliberate, as in Excel: a span that names the deleted column at one of its ends is #REF!,
+// while the range it read shrinks, as does a reference that names no column.
+#[test]
+fn deleting_an_end_of_a_span_of_table_columns_gives_ref() {
+    for (deleted, at_the_end) in [(1, "=SUM(Sales[Item])"), (2, "=SUM(Sales[Qty])")] {
+        let mut model = sales_model();
+        model._set("G8", at_the_end);
+        let formula = |model: &Model, row, column| model.get_cell_formula(0, row, column).unwrap();
+        model.delete_columns(0, deleted, 1).unwrap();
+        model.evaluate();
+        for (row, column) in [(9, 3), (3, 9), (8, 6)] {
+            assert_eq!(formula(&model, row, column).as_deref(), Some("=SUM(#REF!)"));
+            assert_eq!(model._get_text_at(0, row, column), "#REF!");
+        }
+        for (row, column) in [(3, 3), (4, 3), (10, 3), (3, 7)] {
+            assert_eq!(
+                model._get_text_at(0, row, column),
+                model._get_text_at(0, row, column + 1),
+                "column {deleted}, row {row}"
+            );
+        }
     }
 }
 
