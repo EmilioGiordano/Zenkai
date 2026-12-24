@@ -315,3 +315,19 @@ fn a_variable_that_is_called_does_not_call_the_name_called_like_it() {
     }
     assert_eq!(shown(&model), ["8", "4", "#NAME?"]);
 }
+
+#[test]
+fn a_call_to_a_variable_ignores_case_as_the_name_it_hides_does() {
+    let mut model = with_names();
+    model
+        .new_defined_name("Twice", None, "=LAMBDA(x,x*2)")
+        .unwrap();
+    for (row, formula) in (1..).zip([
+        "=LET(Twice,LAMBDA(x,x*3),TWICE(1))",
+        "=LAMBDA(twice,Twice(1))(LAMBDA(x,x*5))",
+        "=TWICE(1)",
+    ]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["3", "5", "2"]);
+}
