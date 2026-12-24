@@ -126,9 +126,12 @@ impl<'a> Lexer<'a> {
         self.expect(TokenType::LeftBracket)?;
         let peek_char = self.peek_char();
         if peek_char == Some(']') {
-            // This is just a reference to the full table
             self.expect(TokenType::RightBracket)?;
-            return Ok(TokenType::Ident(table_name.to_string()));
+            return Ok(TokenType::StructuredReference {
+                table_name: table_name.to_string(),
+                specifier: None,
+                table_reference: None,
+            });
         }
         if peek_char == Some('#') {
             // Expecting MyTable[#Totals]

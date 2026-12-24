@@ -89,13 +89,23 @@ fn table_named_like_a_cell() {
 }
 
 #[test]
-fn cell_before_empty_brackets_stays_a_cell() {
-    for formula in ["Tbl1[]", "A1[]"] {
-        let mut lx = new_lexer(formula);
-        assert!(matches!(lx.next_token(), Reference { .. }), "{formula}");
-        assert_eq!(lx.next_token(), LeftBracket, "{formula}");
-        assert_eq!(lx.next_token(), RightBracket, "{formula}");
-        assert_eq!(lx.next_token(), EOF, "{formula}");
+fn empty_brackets_name_the_whole_table() {
+    for table_name in ["tbInfo", "Tbl1"] {
+        for mode in [LexerMode::A1, LexerMode::R1C1] {
+            let formula = format!("{table_name}[]");
+            let mut lx = new_lexer(&formula);
+            lx.set_lexer_mode(mode);
+            assert_eq!(
+                lx.next_token(),
+                StructuredReference {
+                    table_name: table_name.to_string(),
+                    specifier: None,
+                    table_reference: None
+                },
+                "{formula}"
+            );
+            assert_eq!(lx.next_token(), EOF, "{formula}");
+        }
     }
 }
 

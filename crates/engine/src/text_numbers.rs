@@ -1,6 +1,7 @@
 // The numbers and dates of Text to Columns pieces, read as Excel's import reads them.
 
 use crate::date_system::DateSystem;
+use crate::series::ymd_to_serial;
 use crate::text_convert::{ImportDateOrder, NumberMarks, TrailingMinus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,10 @@ impl CalendarDate {
             DateSystem::Date1900 => true,
             DateSystem::Date1904 => self.year >= 1904,
         }
+    }
+
+    pub(crate) fn serial(self, days: DateSystem) -> Option<i64> {
+        ymd_to_serial(i64::from(self.year), self.month, self.day, days)
     }
 
     // The engine reads a four-digit year first as an ISO date, in the workbook's date system.

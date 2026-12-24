@@ -6,9 +6,10 @@ use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{
-    Blanks, Engine, Orientation, PasteContent, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx,
+    Blanks, Engine, Orientation, PasteContent, SaveTarget, Workbook, XlsxReader, open_xlsx_with,
+    save_xlsx,
 };
-use zenkai_types::{CellPos, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -153,14 +154,14 @@ fn ironcalc_reader_sums_a_table_named_like_a_cell() {
     sum_survives_open_edit_and_save(XlsxReader::IronCalc, "Tbl1");
 }
 
-// A formula the parser cannot read keeps its text; `Tbl1[]` once came back as the cell `Tbl1`.
+// A formula the parser cannot read keeps its text.
 #[test]
 fn unreadable_references_to_a_table_named_like_a_cell_keep_their_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
     table_book(&path, "Tbl1");
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
-    for formula in ["=SUM(Tbl1[])", "=SUM(A1[])", "=SUM(Tbl1[Missing])"] {
+    for formula in ["=SUM(A1[])", "=SUM(Tbl1[Missing])"] {
         book.set_input(SHEET, at("G1"), formula).unwrap();
         assert_eq!(book.input(SHEET, at("G1")), formula);
     }
@@ -197,6 +198,8 @@ fn fast_reader_saves_typed_structured_references_as_typed() {
         ("F8", "SUM(Tbl1[[#All],[Qty]])", "36"),
         ("G3", "Tbl1[[#This Row],[Qty]]*2", "24"),
         ("H3", "SUM(Tbl1[#This Row])", "12"),
+        ("F9", "ROWS(Tbl1[])", "3"),
+        ("F10", "VLOOKUP(\"b\",Tbl1[],2,FALSE)", "12"),
     ];
     for (cell, formula, _) in typed {
         book.set_input(SHEET, at(cell), &format!("={formula}"))
@@ -212,6 +215,7 @@ fn fast_reader_saves_typed_structured_references_as_typed() {
     assert!(has_part(&saved, "xl/tables/table1.xml"));
     for (cell, formula, value) in typed.into_iter().chain([("D1", "SUM(Tbl1[Qty])", "36")]) {
         let element = cell_element(&saved, cell);
+        let formula = formula.replace('"', "&quot;");
         assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
         assert!(element.contains(&format!("<v>{value}</v>")), "{element}");
     }
@@ -468,4 +472,179 @@ fn unlinking_a_table_writes_ranges_on_a_sheet_the_save_copies() {
 #[test]
 fn unlinking_a_table_writes_ranges_on_a_sheet_written_row_by_row() {
     unlinking_a_table_writes_ranges_on_another_sheet(Some("C40"));
+}
+
+// Excel reads a table name alone as the table's data, and shows it without brackets,
+// which only the file has.
+#[test]
+fn a_table_name_alone_reads_the_data_in_every_function() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Sales");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    let other = book.add_sheet().unwrap();
+    let typed = [
+        ("F1", "ROWS(Sales[])", "ROWS(Sales)", "3"),
+        ("F2", "ROWS(Sales)", "ROWS(Sales)", "3"),
+        ("F3", "ROWS(sales)", "ROWS(Sales)", "3"),
+        ("F4", "rows(SALES[])", "ROWS(Sales)", "3"),
+        ("F5", "COLUMNS(Sales)", "COLUMNS(Sales)", "2"),
+        (
+            "F6",
+            "VLOOKUP(\"b\",Sales[],2,FALSE)",
+            "VLOOKUP(\"b\",Sales,2,FALSE)",
+            "12",
+        ),
+        ("F7", "INDEX(Sales,3,2)", "INDEX(Sales,3,2)", "14"),
+        ("F8", "SUM(Sales,1)", "SUM(Sales,1)", "37"),
+        ("F9", "COUNTA(Sales[])", "COUNTA(Sales)", "6"),
+        (
+            "F10",
+            "SUMPRODUCT(--(Sales=12))",
+            "SUMPRODUCT(--(Sales=12))",
+            "1",
+        ),
+        ("F11", "SHEET(Sales)", "SHEET(Sales)", "1"),
+        ("F12", "ISREF(Sales)", "ISREF(Sales)", "TRUE"),
+    ];
+    for sheet in [SHEET, other] {
+        for (cell, formula, shown, value) in typed {
+            book.set_input(sheet, at(cell), &format!("={formula}"))
+                .unwrap();
+            assert_eq!(book.input(sheet, at(cell)), format!("={shown}"));
+            assert_eq!(book.cell(sheet, at(cell)).text, value, "{formula}");
+            book.set_input(sheet, at(cell), &format!("={shown}"))
+                .unwrap();
+            assert_eq!(book.cell(sheet, at(cell)).text, value, "{shown}");
+        }
+    }
+    book.set_input(SHEET, at("B3"), "20").unwrap();
+    for sheet in [SHEET, other] {
+        assert_eq!(book.cell(sheet, at("F6")).text, "20");
+        assert_eq!(book.cell(sheet, at("F8")).text, "45");
+    }
+
+    // A save after adding a sheet writes every part and drops the table.
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    for (cell, formula, ..) in typed {
+        book.set_input(SHEET, at(cell), &format!("={formula}"))
+            .unwrap();
+    }
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    // The first cell of a run of equal formulas is the one that holds the text.
+    let element = cell_element(&saved, "F1");
+    assert!(element.contains(">ROWS(Sales[])</f>"), "{element}");
+    let reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
+    for (cell, _, shown, value) in typed {
+        assert_eq!(reopened.input(SHEET, at(cell)), format!("={shown}"));
+        assert_eq!(reopened.cell(SHEET, at(cell)).text, value, "{shown}");
+    }
+}
+
+// As in Excel, a column deleted at the edge of the table shrinks what the name reads, as the
+// formula names no column.
+#[test]
+fn a_table_name_alone_shrinks_with_its_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Sales");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_input(SHEET, at("F1"), "=COLUMNS(Sales)").unwrap();
+    book.delete_columns(SHEET, ColIdx::new(0).unwrap(), 1)
+        .unwrap();
+    assert_eq!(book.cell(SHEET, at("E1")).text, "1");
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, at("F1")), "=COLUMNS(Sales)");
+    assert_eq!(book.cell(SHEET, at("F1")).text, "2");
+}
+
+// Opens a table whose part says something no table can, with D1 = SUM(Sales[Qty]) from the
+// file and the same formula and SUM(Sales[]) typed in E1 and E2.
+// The save reads the opened file again, so it lives in the caller's directory.
+fn book_with_table_part(dir: &Path, reader: XlsxReader, from: &str, to: &str) -> Workbook {
+    let path = dir.join("table.xlsx");
+    table_book(&path, "Sales");
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(&path).unwrap())).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).unwrap();
+        let name = file.name().to_string();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        if name == "xl/tables/table1.xml" {
+            let xml = String::from_utf8(bytes).unwrap();
+            assert!(xml.contains(from), "{xml}");
+            bytes = xml.replacen(from, to, 1).into_bytes();
+        }
+        out.start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    std::fs::write(&path, out.finish().unwrap().into_inner()).unwrap();
+    let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+    for (cell, formula) in [("E1", "=SUM(Sales[Qty])"), ("E2", "=SUM(Sales[])")] {
+        book.set_input(SHEET, at(cell), formula).unwrap();
+    }
+    book
+}
+
+const TABLE_REF: &str = r#" ref="A1:B4""#;
+
+#[test]
+fn a_table_whose_range_does_not_read_keeps_the_formulas_naming_it() {
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        for reference in [
+            "",
+            "nonsense",
+            "A1",
+            "A1:",
+            "A1:XFE4",
+            "A1:B1048577",
+            "A0:B4",
+        ] {
+            let to = format!(r#" ref="{reference}""#);
+            let dir = tempfile::tempdir().unwrap();
+            let mut book = book_with_table_part(dir.path(), reader, TABLE_REF, &to);
+            assert_eq!(book.cell(SHEET, at("D1")).text, "36", "{reference}");
+            book.insert_rows(SHEET, RowIdx::new(9).unwrap(), 1).unwrap();
+            for (cell, formula) in [
+                ("D1", "=SUM(Sales[Qty])"),
+                ("E1", "=SUM(Sales[Qty])"),
+                ("E2", "=SUM(Sales[])"),
+            ] {
+                assert_eq!(book.input(SHEET, at(cell)), formula, "{reference}");
+            }
+
+            let saved = dir.path().join("saved.xlsx");
+            save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+            let element = cell_element(&saved, "D1");
+            assert!(element.contains("<f>SUM(Sales[Qty])</f>"), "{element}");
+        }
+    }
+}
+
+#[test]
+fn a_table_with_more_rows_or_columns_than_its_range_reads_no_cell_outside_it() {
+    let most = u32::MAX.to_string();
+    let half = i32::MAX.to_string();
+    let count = |name: &str, count: &str| format!(r#"{TABLE_REF} {name}="{count}""#);
+    let cases = [
+        (r#" ref="B4:A1""#.to_string(), "36", "36"),
+        (r#" ref="A1:B1""#.to_string(), "#REF!", "#REF!"),
+        (r#" ref="XFD1:XFD4""#.to_string(), "#REF!", "0"),
+        (count("headerRowCount", &most), "#REF!", "#REF!"),
+        (count("headerRowCount", &half), "#REF!", "#REF!"),
+        (count("totalsRowCount", &most), "#REF!", "#REF!"),
+        (count("totalsRowCount", &half), "#REF!", "#REF!"),
+    ];
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        for (to, column, whole) in &cases {
+            let dir = tempfile::tempdir().unwrap();
+            let book = book_with_table_part(dir.path(), reader, TABLE_REF, to);
+            assert_eq!(book.cell(SHEET, at("E1")).text, *column, "{to}");
+            assert_eq!(book.cell(SHEET, at("E2")).text, *whole, "{to}");
+            assert_eq!(book.input(SHEET, at("E1")), "=SUM(Sales[Qty])", "{to}");
+        }
+    }
 }

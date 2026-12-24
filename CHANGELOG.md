@@ -71,6 +71,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Applying, changing and clearing a filter is much faster on a sheet with a million rows, and so is opening the list of a column's values.
   ([#460](https://github.com/EmilioGiordano/Zenkai/issues/460))
 
+### Editing and fill
+
+- A time typed in a cell is a number with a time format, as in Excel, so it can be added, compared and sorted: `10:30`, `10:30:15`, `10:30 PM`, `25:30`, or a date with its time. A cell that already has a format keeps it, and one formatted as Text keeps the text. Before, all of them were stored as text.
+  ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
+- COUNTIF, SUMIF and the functions like them read a time in a criterion, such as `">10:30"`. One that asks for an equal number, date or time also finds the cells that hold it as text, as in Excel. A date held as text whose day and month could be swapped, such as `5/3/2026`, is found only by the same text.
+  ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
+- Editing a date or a time and pressing Enter without a change keeps its exact value, with the seconds the cell does not show.
+  ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
+- Saving over a CSV or TSV writes an edited time as a time, and a date with its time as both, instead of a number.
+  ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
+- The formula bar and F2 show the whole date and time of a cell, as in Excel and as Find reads it: the short date in the interface language and the time with its seconds, or only the time under one day, such as `6/18/2022  11:49:00 PM` in a cell that shows `23:49`. Editing one part of it no longer swaps the day and the month in a cell that shows them in the other order. Find reads the first day of a workbook with the 1904 date system as `1/1/1904` instead of a time.
+  ([#748](https://github.com/EmilioGiordano/Zenkai/issues/748))
+
 ### Formulas and functions
 
 - Filling a formula down or right with Ctrl+D, Ctrl+R or the fill handle is faster on large sheets and uses less memory: each cell is written once, and undo keeps nothing for cells that were empty. Entering a formula in a whole selection with Ctrl+Enter and pasting one copied formula over a range take the same path. Pasting many values into cells that formulas read is faster too.
@@ -158,6 +171,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
 - A LAMBDA that calls itself without end, or too many times, gives `#NUM!` in its cell, as in Excel, instead of closing the app, whether it is typed, pasted or comes in a file. One that ends can call itself thousands of times. Names that each call the one before twice also end with `#NUM!` instead of calculating forever.
   ([#784](https://github.com/EmilioGiordano/Zenkai/issues/784))
+- Deleting a column that a table reference names at either end, such as `Price` in `=SUM(Sales[[Quantity]:[Price]])`, gives `#REF!`, as in Excel. Before, the formula went on adding the columns that were left, with no warning. Deleting a column in between only takes it out of the total, and undo gives the formula and the table back.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.
+  ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 
 ### Files and saving
 

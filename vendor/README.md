@@ -348,8 +348,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The A1 lexer reads a name that reads as a cell but is followed by `[`, such as
   `Tbl1[Qty]`, as a structured reference instead of a cell followed by an illegal `[`, so a
   table whose name another application allowed resolves (`src/expressions/lexer/mod.rs`).
-  Anything that is not a full structured reference, such as `Tbl1[]` or `A1[`, is read as
-  before. Stands on its own. Tests: `src/expressions/lexer/test/test_tables.rs` and
+  Anything that is not a full structured reference, such as `A1[`, is read as before. Stands
+  on its own. Tests: `src/expressions/lexer/test/test_tables.rs` and
   `src/expressions/parser/tests/test_tables.rs`.
 - A structured reference whose column name has no closing `]`, such as `tbInfo[Qty`, is an
   illegal token instead of a reference to a column named `Qty`
@@ -396,6 +396,33 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/tests/test_tables.rs` and
   `a_reference_to_rows_the_table_lacks_is_a_ref_error_that_keeps_its_text` in
   `src/test/test_structured_references.rs`.
+- A table name with empty brackets or alone, such as `Sales[]` or `sales`, is the data of the
+  table in any function, as in Excel, instead of `#NAME?`. Files and the internal form hold
+  `Sales[]` and the shown text is `Sales`, unless that reads back as something else: a cell, a
+  column, a boolean of the language or a defined name (`StructuredReference::reads_alone`)
+  (`src/expressions/lexer/structured_references.rs`, `src/expressions/parser/mod.rs`,
+  `structured_reference.rs`, `stringify.rs`) (#763). A defined name of the same name is still
+  read first. The parser no longer makes a `Node::TableNameKind`. Needs the structured
+  references patch above. Tests: `empty_brackets_name_the_whole_table` in
+  `src/expressions/lexer/test/test_tables.rs`, `a_table_name_alone_is_the_data_of_the_table` and
+  `a_table_whose_name_alone_reads_otherwise_keeps_its_brackets` in
+  `src/expressions/parser/tests/test_tables.rs` and
+  `structured_references_are_written_as_read_and_read_their_ranges` in
+  `src/test/test_structured_references.rs`.
+- Deleting a column named at either end of a structured span, such as `Price` in
+  `Sales[[Qty]:[Price]]`, writes `#REF!`, as in Excel, instead of the range that is left,
+  while plain ranges and references that name no column still shrink
+  (`CellMove::loses_named_column` in `src/expressions/parser/displace.rs`) (#763).
+  `TableMoves::delete_later` tells an edit which columns the same command deletes in later
+  ones, as the first may write the reference as a range. A formula that becomes `#REF!` is
+  always evaluated again (`src/line_plan.rs`). Needs `displace.rs` and `carry_tables` below.
+  Test: `deleting_an_end_of_a_span_of_table_columns_gives_ref` in
+  `src/test/test_structured_references.rs`, and Zenkai's
+  `crates/engine/src/deleted_table_columns_tests.rs`.
+- A formula naming a table whose `ref` does not read is a parse error that keeps its text,
+  instead of a panic, and a table never reads outside its `ref`, whatever row counts or columns
+  a file gives it: that is `#REF!` (`src/expressions/parser/mod.rs`). Needs the patch above for
+  rows a table lacks. Tests: `crates/engine/tests/structured_references.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on
@@ -967,7 +994,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
   spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
-  `criterion_key` and `value_keys` in `src/functions/util.rs`,
+  `criterion_keys` and `value_keys` in `src/functions/util.rs`,
   `src/functions/statistical/if_ifs.rs`). Needs the per-evaluation criteria ranges. Tests:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
   alone), `a_keyed_criterion_matches_only_values_with_its_key` in `src/functions/util.rs`,
@@ -1336,7 +1363,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a date is returned (a 1904 serial is the 1900 serial of the same day minus 1462, and no
   1904 serial is negative, so a negative one stays out of range). Number formats
   (`format_number_with_date_system`; `format_number` keeps the 1900 system), TEXT, typed
-  dates, VALUE, text coerced to a number, criteria (`build_criteria` and `criterion_key` take
+  dates, VALUE, text coerced to a number, criteria (`build_criteria` and `criterion_keys` take
   the date system), every date function, the financial functions that count on a calendar
   (bonds, ACCRINT, AMORLINC, AMORDEGRC, TBILL*, XNPV, XIRR), and time period rules of conditional
   formatting read it. As in Excel, a negative date or time of the 1904 system shows its size
@@ -2005,6 +2032,22 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - LET unbinds its variables when a name is repeated, as it does in its other error (`fn_let` in
   `src/functions/logical/let.rs`). Stands on its own. Test: `nothing_is_left_after_the_error` in the
   same file.
+- A criterion that writes a time, or a date and a time, such as `10:30` or `>1/1/2020 10:30`, is
+  compared as its number, as one that writes a date was, in COUNTIF, SUMIF, the functions like them
+  and the database functions. It was compared as text, so it found no time. The reader is strict and
+  `24:00` is a whole day, unlike in `parse_time_string`; Zenkai reads typed times with it too
+  (`src/formatter/clock.rs`, `criterion_number` in `src/functions/util.rs`,
+  `src/functions/database.rs`). `parse_date` allocates nothing until its format is asked for
+  (`src/formatter/format.rs`). Needs the date system patch. Tests: `src/test/test_time_criteria.rs`.
+- A criterion that is a number, a date or a time matches by equality a text that reads as it, as in
+  Excel, where only a text that parses as a plain number did, and none in the database functions.
+  `<>` still counts every text, and `<` and `>` none. A text always matches itself, whatever is
+  read in it, and one such as `5/3/2026`, whose day and month could be swapped, matches nothing
+  else. A criterion has up to two keys in the index (`text_as_number`, `criterion_keys` and
+  `value_keys` in `src/functions/util.rs`, `src/criteria_ranges.rs`,
+  `src/functions/database.rs`). Needs the patch above and the criteria index patch. Tests:
+  `src/test/test_time_criteria.rs`, `src/test/test_criteria_index.rs`, `src/functions/util.rs` and
+  `crates/engine/tests/criteria_texts.rs`.
 
 Zenkai-only, not for upstream:
 

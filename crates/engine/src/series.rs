@@ -238,7 +238,12 @@ fn serial_to_ymd(serial: i64, date_system: DateSystem) -> Option<(i64, u32, u32)
 
 // The day is added to the serial of the first of the month, so (1900, 2, 29) is 60 in the
 // 1900 system, as in Excel.
-fn ymd_to_serial(year: i64, month: u32, day: u32, date_system: DateSystem) -> Option<i64> {
+pub(crate) fn ymd_to_serial(
+    year: i64,
+    month: u32,
+    day: u32,
+    date_system: DateSystem,
+) -> Option<i64> {
     let first = days_from_civil(year, month, 1);
     let serial_of_first = match date_system {
         DateSystem::Date1900 if first >= days_from_civil(1900, 3, 1) => {
