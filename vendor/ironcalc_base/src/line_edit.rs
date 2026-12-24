@@ -130,6 +130,15 @@ impl LineEdit {
         }
     }
 
+    /// Where the lines an insert or a deletion moves by one distance end and others start.
+    pub(crate) fn edges(&self) -> [i32; 2] {
+        match self.change {
+            LineChange::Shift(LineMove::Insert { at, .. }) => [at, at],
+            LineChange::Shift(LineMove::Delete { at, count }) => [at, at + count],
+            LineChange::Block { first, count, .. } => [first, first + count],
+        }
+    }
+
     /// The line that lands on `line`, `None` if it is a new one.
     pub(crate) fn origin(&self, line: i32) -> Option<i32> {
         match self.change {

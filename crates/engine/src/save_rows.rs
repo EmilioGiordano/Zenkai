@@ -21,6 +21,7 @@ use zenkai_xlsx_reader::{
 
 use crate::error::EngineError;
 use crate::fingerprint::{MAX_ROW, ROWS_PER_BLOCK, SheetPrint, UsedBounds};
+use crate::replaced_errors::ReplacedErrors;
 use crate::save::{ModelData, SHEET_BUFFER_BYTES, rejected};
 use crate::save_parts::PartWriter;
 use crate::save_sheet::{bounds_reference, with_row_outline, written_height};
@@ -71,6 +72,8 @@ pub(crate) struct RowJob {
     spans: Vec<RowSpan>,
     dimension: String,
     outline: BTreeMap<u32, Outline>,
+    // Those of the rows written.
+    pub(crate) replaced_errors: ReplacedErrors,
 }
 
 // Blocks index the row prints, so their rows lie in Excel's grid and fit any integer type.
@@ -228,6 +231,7 @@ pub(crate) fn row_job(
         auto_filter: None,
         default_sizes: sheet.default_sizes,
     };
+    let mut replaced_errors = ReplacedErrors::default();
     for span in &spans {
         for row in span_rows(span) {
             if !sheet.sheet_data.has_row(row) {
@@ -237,6 +241,7 @@ pub(crate) fn row_job(
                 .sheet_data
                 .row_cells(row)
                 .map(|(column, cell)| {
+                    replaced_errors.add(row, column, cell);
                     Ok((
                         column,
                         renumbered(cell, parsed, &mut formulas, &mut numbers)?,
@@ -256,6 +261,7 @@ pub(crate) fn row_job(
         rows: rows.into_iter().collect(),
         spans,
         outline,
+        replaced_errors,
     })
 }
 

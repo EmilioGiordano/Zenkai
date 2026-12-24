@@ -5,7 +5,10 @@ use crate::{
     Model,
 };
 
-use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex, same_number};
+use super::util::{
+    compare_values, criterion_number, from_wildcard_to_regex, result_is_equal_to_number,
+    result_is_equal_to_string, result_matches_regex,
+};
 
 impl<'a> Model<'a> {
     // =DAVERAGE(database, field, criteria)
@@ -731,14 +734,12 @@ impl<'a> Model<'a> {
         // Convert the criteria cell to a string for operator parsing if possible,
         // otherwise fall back to equality via compare_values.
 
+        let date_system = self.workbook.settings.date_system;
         let mut criteria = match crit_cell {
             CalcResult::String(s) => s.trim().to_string(),
             CalcResult::Number(n) => {
                 // treat as equality with number
-                return match db_val {
-                    CalcResult::Number(v) => same_number(*v, *n),
-                    _ => false,
-                };
+                return result_is_equal_to_number(db_val, *n, self.locale, date_system);
             }
             CalcResult::Boolean(b) => {
                 // check equality with boolean
@@ -765,16 +766,14 @@ impl<'a> Model<'a> {
             }
         }
 
-        let formatted_number = parse_formatted_number(
-            &criteria,
-            &[],
-            self.locale,
-            self.workbook.settings.date_system,
-        );
+        let criteria_number = parse_formatted_number(&criteria, &[], self.locale, date_system)
+            .ok()
+            .map(|(number, _)| number)
+            .or_else(|| criterion_number(&criteria, self.locale, date_system));
 
         match op {
             ">" | ">=" | "<" | "<=" => {
-                if let Ok((t, _)) = formatted_number {
+                if let Some(t) = criteria_number {
                     // numeric comparison
                     if let CalcResult::Number(_) = db_val {
                         let c = compare_values(db_val, &CalcResult::Number(t));
@@ -818,7 +817,7 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
-                let rhs = if let Ok((n, _)) = formatted_number {
+                let rhs = if let Some(n) = criteria_number {
                     CalcResult::Number(n)
                 } else {
                     CalcResult::String(criteria.to_lowercase())
@@ -830,11 +829,18 @@ impl<'a> Model<'a> {
                 compare_values(&lhs, &rhs) != 0
             }
             _ => {
+                // The same text always matches, whatever is read in it.
+                if let CalcResult::String(s) = crit_cell {
+                    let written = s.strip_prefix('=').unwrap_or(s);
+                    if result_is_equal_to_string(db_val, &written.to_lowercase()) {
+                        return true;
+                    }
+                }
                 // equality. For strings, support wildcards (*, ?)
-                if let Ok((n, _)) = formatted_number {
+                if let Some(n) = criteria_number {
                     // numeric equals
-                    if let CalcResult::Number(m) = db_val {
-                        same_number(*m, n)
+                    if let CalcResult::Number(_) | CalcResult::String(_) = db_val {
+                        result_is_equal_to_number(db_val, n, self.locale, date_system)
                     } else {
                         compare_values(db_val, &CalcResult::Number(n)) == 0
                     }

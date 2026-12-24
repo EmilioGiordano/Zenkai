@@ -44,7 +44,7 @@ fn a_formula_that_cannot_be_shared_gets_its_texts_before_anything_is_written() {
     };
     assert!(matches!(
         &prepared[0],
-        PreparedLine::Texts { line, rows }
+        PreparedLine::Texts { line, rows, .. }
             if *line == range("A2:A4") && *rows == texts(&["row 1", "row 2", "row 3"])
     ));
     assert!(matches!(
@@ -53,7 +53,7 @@ fn a_formula_that_cannot_be_shared_gets_its_texts_before_anything_is_written() {
     ));
     assert!(matches!(
         &prepared[2],
-        PreparedLine::Texts { line, rows }
+        PreparedLine::Texts { line, rows, .. }
             if *line == range("C2:C3") && *rows == texts(&["row 1", "row 2"])
     ));
 }

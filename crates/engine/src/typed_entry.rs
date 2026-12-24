@@ -3,19 +3,19 @@
 
 use std::collections::BTreeMap;
 
-use ironcalc::base::formatter::format::format_number_with_date_system;
-use ironcalc::base::formatter::lexer::{Lexer, Token};
-use ironcalc::base::locale::get_default_locale;
+use ironcalc::base::number_format::to_excel_precision_str;
 use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, Language, Range, SheetId};
 
 use crate::auto_filter::worksheet;
 use crate::date_system::DateSystem;
+use crate::date_time_text::{Moment, date_time_text};
 use crate::day_first_date::{DayFirst, read_day_first};
 use crate::error::EngineError;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
+use crate::typed_time::{is_negative_time, read_time};
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
@@ -52,6 +52,15 @@ pub(crate) fn typed_write(
     {
         return Some(CellWrite::keeping_format(value));
     }
+    if let Some(time) = read_time(text, dates, days) {
+        return Some(CellWrite {
+            input: exact_input(time.value),
+            format: time.format.filter(|_| target == TargetFormat::General),
+        });
+    }
+    if is_negative_time(text, dates.language) {
+        return Some(CellWrite::keeping_format(format!("'{text}")));
+    }
     // Excel reads a day and month as a date only in a General or date cell.
     if let Some(date) = read_yearless_date(text, dates).filter(|date| date.fits(days)) {
         return match target {
@@ -78,6 +87,11 @@ pub(crate) fn typed_write(
         // month first.
         DayFirst::Text => Some(CellWrite::keeping_format(format!("'{text}"))),
     }
+}
+
+// The shortest text that reads back as the same number, so nothing of a time is lost.
+pub(crate) fn exact_input(value: f64) -> String {
+    value.to_string()
 }
 
 // Excel reads `1/2`, `3 1/4` or `-1/2` typed into a cell with a fraction format as its value.
@@ -111,42 +125,6 @@ fn digits(text: &str) -> Option<f64> {
     text.parse().ok()
 }
 
-// The short date of `language`, which typing reads back as the same day.
-pub(crate) fn short_date_code(language: Language) -> &'static str {
-    match language {
-        Language::English => "m/d/yyyy",
-        Language::Spanish => "d/m/yyyy",
-    }
-}
-
-pub(crate) fn shown_as(value: f64, code: &str, days: DateSystem) -> Option<String> {
-    let shown = format_number_with_date_system(value, code, get_default_locale(), days.into());
-    shown.error.is_none().then_some(shown.text)
-}
-
-// A date format with no time in it, read as the engine reads a date format.
-fn is_date_only(code: &str) -> bool {
-    let mut lexer = Lexer::new(code);
-    let mut date = false;
-    loop {
-        match lexer.next_token() {
-            Token::EOF => return date,
-            Token::Hour
-            | Token::HourPadded
-            | Token::Second
-            | Token::SecondPadded
-            | Token::ElapsedHour
-            | Token::ElapsedHourPadded
-            | Token::ElapsedMinute
-            | Token::ElapsedMinutePadded
-            | Token::ElapsedSecond
-            | Token::ElapsedSecondPadded
-            | Token::AMPM => return false,
-            token => date |= token.is_date(),
-        }
-    }
-}
-
 impl Workbook {
     // What typing `text` into a cell writes, by the cell's format.
     pub fn enter_typed(
@@ -156,6 +134,9 @@ impl Workbook {
         text: &str,
         dates: YearlessDates,
     ) -> Result<(), EngineError> {
+        if let Some(input) = self.typed_back(sheet, pos, text, dates.language) {
+            return self.set_input(sheet, pos, &input);
+        }
         let target = TargetFormat::of_code(&self.cell(sheet, pos).style.num_fmt);
         if let Some(cut) = self.cut_typed_digits(text, target) {
             return self.set_input(sheet, pos, &cut);
@@ -202,7 +183,11 @@ impl Workbook {
         let date = write_in(TargetFormat::Date);
         let fraction = write_in(TargetFormat::Fraction);
         let other = write_in(TargetFormat::Other);
-        if general.is_none() && date.is_none() && fraction.is_none() && other.is_none() {
+        let back = self.typed_back(sheet, from, text, dates.language);
+        let as_typed = [&general, &date, &fraction, &other]
+            .iter()
+            .all(|write| write.is_none());
+        if as_typed && back.is_none() {
             return self.fill_with(sheet, from, text, range);
         }
         if range.cell_count() > MAX_FILL_CELLS {
@@ -219,6 +204,9 @@ impl Workbook {
                     (0..i64::from(range.cols()))
                         .map(|across| {
                             let pos = CellPos::new(row, range.start.col.offset(across));
+                            if let Some(input) = back.as_ref().filter(|_| pos == from) {
+                                return input.clone();
+                            }
                             let write = match targets.at(ws, pos) {
                                 TargetFormat::General => general.as_ref(),
                                 TargetFormat::Date => date.as_ref(),
@@ -277,15 +265,32 @@ impl Workbook {
         self.fill_rows(sheet, range, &rows, &skipped)
     }
 
-    // The text editing a cell starts from. A number with a date-only format is the short date
-    // of `language`, which typing reads back as the same day, as in Excel's edit bar; anything
-    // else is the cell's input.
+    // The text editing a cell starts from. A date or a time is the one of Excel's edit bar, which
+    // typing reads back whatever the format of the cell. A number that is neither, such as a
+    // negative one, is itself; anything else is the cell's input.
     pub fn edit_text(&self, sheet: SheetId, pos: CellPos, language: Language) -> String {
-        self.short_date(sheet, pos, language)
-            .unwrap_or_else(|| self.input(sheet, pos))
+        let Some((value, moment)) = self.moment(sheet, pos) else {
+            return self.input(sheet, pos);
+        };
+        date_time_text(value, moment, language, self.date_system())
+            .map_or_else(|| to_excel_precision_str(value), |(text, _)| text)
     }
 
-    fn short_date(&self, sheet: SheetId, pos: CellPos, language: Language) -> Option<String> {
+    // The input that leaves a date or a time as it is when `text` is the one editing it starts
+    // from, which leaves out the fractions of a second.
+    fn typed_back(
+        &self,
+        sheet: SheetId,
+        pos: CellPos,
+        text: &str,
+        language: Language,
+    ) -> Option<String> {
+        let (value, _) = self.moment(sheet, pos)?;
+        (self.edit_text(sheet, pos, language) == text).then(|| exact_input(value))
+    }
+
+    // The number of a cell that shows it as a date or a time; `None` with an apostrophe.
+    fn moment(&self, sheet: SheetId, pos: CellPos) -> Option<(f64, Moment)> {
         let model = self.model.get_model();
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
         let ws = model.workbook.worksheet(sheet.0).ok()?;
@@ -293,11 +298,10 @@ impl Workbook {
             return None;
         };
         let style = model.get_style_for_cell(sheet.0, row, col).ok()?;
-        // Serial 0 shows as Excel's 1/0/1900, which reads back as text.
-        if style.quote_prefix || *v < 1.0 || !is_date_only(&style.num_fmt) {
+        if style.quote_prefix {
             return None;
         }
-        shown_as(*v, short_date_code(language), self.date_system())
+        Some((*v, Moment::of_code(&style.num_fmt)?))
     }
 }
 
@@ -342,32 +346,6 @@ mod tests {
             "1234567890123456/2",
         ] {
             assert_eq!(read_fraction(text), None, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn only_a_date_format_without_time_is_date_only() {
-        for code in [
-            "d-mmm",
-            "dd/mm/yyyy",
-            "m/d/yyyy",
-            "mmm-yy",
-            "dddd",
-            "yyyy-mm-dd",
-        ] {
-            assert!(is_date_only(code), "{code}");
-        }
-        for code in [
-            "general",
-            "0.00",
-            "@",
-            "h:mm",
-            "d/m/yyyy h:mm",
-            "mm:ss",
-            "[h]:mm",
-            "m/d/yy h:mm AM/PM",
-        ] {
-            assert!(!is_date_only(code), "{code}");
         }
     }
 

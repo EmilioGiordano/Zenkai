@@ -227,6 +227,7 @@ xlsx readers (IronCalc's and the fast one, which the Settings switch "Fast xlsx 
 `ZENKAI_XLSX_READER=fast` turns on):
 
 ```powershell
+.\target\release\zenkai-bench.exe strings-file strings.xlsx    # a million distinct shared strings, to time their read
 .\target\release\zenkai-bench.exe reader-bench big.xlsx 3        # median read/open time and peak memory of each
 .\target\release\zenkai-bench.exe reader-compare fixtures\compat # field-by-field comparison of both
 $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine --test reader_differential
@@ -274,6 +275,18 @@ tables, whose calculated columns fill the inserted row:
 ```powershell
 .\target\release\zenkai-bench.exe scale-stage rows big.xlsx
 .\target\release\zenkai-bench.exe scale-stage rows big.xlsx --formulas
+```
+
+Where the time and heap of putting one formula in a whole column go: it opens the file and
+fills the column after the last used one of the first sheet with `=D2*2`, `=D3*2`... with
+Ctrl+D (`down`), the fill handle (`handle`), Ctrl+Enter (`enter`) or one copied cell pasted
+over the selection (`paste`), then undoes and redoes it, and fails if a row differs. `--rows`
+fills fewer rows. The bench counts every allocation, which slows a fill down:
+`measure_fill_file` takes the same arguments, prints no heap and gives the times of the app:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage fill big.xlsx down
+.\target\release\measure_fill_file.exe big.xlsx down
 ```
 
 `scale-stage reads <file>` times 2,000,000 cells of the first sheet read at random, then as many

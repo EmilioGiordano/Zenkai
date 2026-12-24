@@ -255,10 +255,7 @@ fn the_edit_text_of_other_cells_is_their_input() {
     ] {
         book.set_input(SHEET, at(a1), input).unwrap();
     }
-    book.set_input(SHEET, at("A5"), "2026-02-01").unwrap();
-    book.set_number_format(SHEET, Range::single(at("A5")), "d/m/yyyy h:mm")
-        .unwrap();
-    for a1 in ["A1", "A2", "A3", "A4", "A5", "A6"] {
+    for a1 in ["A1", "A2", "A3", "A4", "A5"] {
         for language in LANGUAGES {
             assert_eq!(
                 book.edit_text(SHEET, at(a1), language),

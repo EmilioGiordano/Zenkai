@@ -5,11 +5,11 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{
     calc_result::CalcResult,
+    cell_areas::CellSet,
     cell_hash::CellHashMap,
     criteria_totals::{Total, TotalKey},
-    dependency_index::CellKey,
     expressions::types::CellReferenceIndex,
-    functions::util::{criterion_key, value_keys, MatchKey},
+    functions::util::{criterion_keys, value_keys, MatchKey},
     locale::Locale,
     model::{CellState, Model},
     types::{Cell, DateSystem},
@@ -55,13 +55,18 @@ impl CriteriaIndex {
         slots: &[OnceLock<CalcResult>],
         width: i32,
         limit: usize,
+        locale: &Locale,
+        date_system: DateSystem,
     ) -> Option<(CriteriaIndex, usize)> {
         let mut cells: CellHashMap<MatchKey, Vec<(i32, i32)>> = CellHashMap::default();
         let mut spent = 0;
         let mut row_offset = 0;
         let mut column_offset = 0;
         for slot in slots {
-            for key in value_keys(slot.get()?).into_iter().flatten() {
+            for key in value_keys(slot.get()?, locale, date_system)
+                .into_iter()
+                .flatten()
+            {
                 spent += INDEX_CELL_BYTES;
                 let at = cells.entry(key).or_insert_with_key(|key| {
                     spent += INDEX_KEY_BYTES;
@@ -94,9 +99,24 @@ impl CriteriaIndex {
         Some((CriteriaIndex { cells }, bytes))
     }
 
-    /// The (row, column) offsets of the cells holding `key`, in the order of a full read.
-    pub(crate) fn cells(&self, key: &MatchKey) -> &[(i32, i32)] {
-        self.cells.get(key).map_or(&[], Vec::as_slice)
+    /// The (row, column) offsets of the cells holding any of `keys`, each once and in the order
+    /// of a full read.
+    pub(crate) fn cells(&self, keys: &[Option<MatchKey>; 2]) -> Cow<'_, [(i32, i32)]> {
+        let [first, second] = keys.each_ref().map(|key| {
+            let cells = key.as_ref().and_then(|key| self.cells.get(key));
+            cells.map_or(&[][..], Vec::as_slice)
+        });
+        if second.is_empty() {
+            return Cow::Borrowed(first);
+        }
+        if first.is_empty() {
+            return Cow::Borrowed(second);
+        }
+        let mut both = [first, second].concat();
+        // Two sorted runs, which a stable sort only merges.
+        both.sort();
+        both.dedup();
+        Cow::Owned(both)
     }
 }
 
@@ -160,7 +180,7 @@ impl CriteriaRanges {
     // Only valid when nothing but the `changed` cells changed since the last evaluation.
     pub(crate) fn start_incremental(
         &mut self,
-        changed: &HashSet<CellKey>,
+        changed: &CellSet,
         locale: &Locale,
         date_system: DateSystem,
     ) {
@@ -176,7 +196,7 @@ impl CriteriaRanges {
             let offsets: Vec<(i32, i32)> = changed
                 .iter()
                 .filter(|(cell_sheet, _, _)| *cell_sheet == sheet)
-                .map(|&(_, cell_row, cell_column)| (cell_row - row, cell_column - column))
+                .map(|(_, cell_row, cell_column)| (cell_row - row, cell_column - column))
                 .filter(|(row_offset, column_offset)| {
                     (0..height).contains(row_offset) && (0..width).contains(column_offset)
                 })
@@ -276,7 +296,13 @@ impl CriteriaRanges {
 
     // An area's index is built the second time it is asked for, so an area one criterion
     // reads once is not indexed, and only once every value of the area is kept.
-    fn index(&mut self, area: Area, slots: &Slots) -> Option<Arc<CriteriaIndex>> {
+    fn index(
+        &mut self,
+        area: Area,
+        slots: &Slots,
+        locale: &Locale,
+        date_system: DateSystem,
+    ) -> Option<Arc<CriteriaIndex>> {
         if !self.is_keeping() {
             return None;
         }
@@ -290,8 +316,9 @@ impl CriteriaRanges {
             Some(Indexing::Asked) => {}
         }
         // A failed build is not tried again in this evaluation, as each try reads the area.
-        let Some((index, bytes)) = CriteriaIndex::build(slots, area.4, self.bytes_left)
-            .filter(|&(_, bytes)| self.spend(bytes))
+        let Some((index, bytes)) =
+            CriteriaIndex::build(slots, area.4, self.bytes_left, locale, date_system)
+                .filter(|&(_, bytes)| self.spend(bytes))
         else {
             self.indexes.insert(area, Indexing::Refused);
             return None;
@@ -366,11 +393,17 @@ impl Model<'_> {
         &mut self,
         values: &AreaValues,
         criterion: &CalcResult,
-    ) -> Option<(Arc<CriteriaIndex>, MatchKey)> {
-        let key = criterion_key(criterion, self.locale, self.workbook.settings.date_system)?;
+    ) -> Option<(Arc<CriteriaIndex>, [Option<MatchKey>; 2])> {
+        let date_system = self.workbook.settings.date_system;
+        let keys = criterion_keys(criterion, self.locale, date_system);
+        if keys == [None, None] {
+            return None;
+        }
         let slots = values.kept.as_ref()?;
-        let index = self.criteria_ranges.index(values.area, slots)?;
-        Some((index, key))
+        let index = self
+            .criteria_ranges
+            .index(values.area, slots, self.locale, date_system)?;
+        Some((index, keys))
     }
 
     pub(crate) fn area_value<'v>(
@@ -460,18 +493,18 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::collections::HashSet;
-
     use std::sync::OnceLock;
 
     use super::{
         CriteriaIndex, CriteriaRanges, INDEX_CELL_BYTES, INDEX_KEY_BYTES, KEPT_BYTES, SLOT_BYTES,
     };
     use crate::calc_result::CalcResult;
+    use crate::cell_areas::CellSet;
     use crate::criteria_totals::{TotalKey, USER_BYTES};
     use crate::exact_sum::ExactSum;
     use crate::expressions::types::CellReferenceIndex;
     use crate::functions::util::MatchKey;
+    use crate::locale::get_locale;
     use crate::test::util::new_empty_model;
     use crate::types::DateSystem;
 
@@ -533,8 +566,8 @@ mod tests {
             .map(|_| {
                 model
                     .criterion_cells(&values, &criterion)
-                    .map(|(index, key)| {
-                        let cells = index.cells(&key);
+                    .map(|(index, keys)| {
+                        let cells = index.cells(&keys);
                         assert!(cells
                             .iter()
                             .all(|&(row, column)| row % 2 == 0 && column == 0));
@@ -580,9 +613,13 @@ mod tests {
         let slots: Vec<OnceLock<CalcResult>> = (0..1024)
             .map(|row| OnceLock::from(CalcResult::String(["a", "b"][row % 2].to_string())))
             .collect();
-        let (_, bytes) = CriteriaIndex::build(&slots, 1, INDEX_BYTES).unwrap();
+        let build = |limit| {
+            let locale = get_locale("en").unwrap();
+            CriteriaIndex::build(&slots, 1, limit, locale, DateSystem::Date1900)
+        };
+        let (_, bytes) = build(INDEX_BYTES).unwrap();
         assert_eq!(bytes, INDEX_BYTES);
-        assert!(CriteriaIndex::build(&slots, 1, INDEX_BYTES - 1).is_none());
+        assert!(build(INDEX_BYTES - 1).is_none());
     }
 
     #[test]
@@ -605,10 +642,10 @@ mod tests {
         let before = model.criteria_ranges.bytes_left;
         let criterion = CalcResult::Number(3.0);
         assert!(model.criterion_cells(&values, &criterion).is_none());
-        let (index, key) = model.criterion_cells(&values, &criterion).unwrap();
-        assert_eq!(key, MatchKey::Number(3f64.to_bits()));
+        let (index, keys) = model.criterion_cells(&values, &criterion).unwrap();
+        assert_eq!(keys, [Some(MatchKey::Number(3f64.to_bits())), None]);
         let threes = (1..=1024).filter(|row| row % 7 + 2 == 3).count();
-        assert_eq!(index.cells(&key).len(), threes);
+        assert_eq!(index.cells(&keys).len(), threes);
         assert!(model.criteria_ranges.bytes_left < before);
         drop(values);
         model.criteria_ranges.finish();
@@ -672,7 +709,7 @@ mod tests {
         drop(values);
         let kept = model.criteria_ranges.totals.len() == 1;
         model.criteria_ranges.finish();
-        let changed = HashSet::from([(0, 1, 2)]);
+        let changed = CellSet::from_iter([(0, 1, 2)]);
         let locale = model.locale;
         model
             .criteria_ranges
@@ -723,7 +760,7 @@ mod tests {
         drop(values);
         model.criteria_ranges.finish();
         model.criteria_ranges.delta_work = delta_work;
-        let changed: HashSet<_> = (1..=changed_rows).map(|row| (0, row, 1)).collect();
+        let changed: CellSet = (1..=changed_rows).map(|row| (0, row, 1)).collect();
         let locale = model.locale;
         model
             .criteria_ranges

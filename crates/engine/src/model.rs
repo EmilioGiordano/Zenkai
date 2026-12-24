@@ -100,6 +100,8 @@ pub(crate) struct TakenStep {
 enum CellChange {
     AddOnly,
     AddOrRemove,
+    // Every cell exists and none may spill.
+    Filled,
 }
 
 pub(crate) fn position(row: i32, col: i32) -> CellPos {
@@ -408,6 +410,25 @@ impl CachedModel {
         result
     }
 
+    // `write_within` for an edit that, when it gives true, left in every cell of `area` a
+    // formula that cannot spill, so the end follows from the area and no cell is read.
+    pub(crate) fn fill_within(
+        &mut self,
+        sheet: SheetId,
+        area: Range,
+        edit: impl FnOnce(&mut UserModel<'static>) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let evaluations = self.full_evaluations();
+        let rewalk = self.spill_anchored_in(sheet, area);
+        let result = edit(&mut self.model);
+        let change = match result {
+            Ok(true) => CellChange::Filled,
+            Ok(false) | Err(_) => CellChange::AddOnly,
+        };
+        self.keep_extents(&[(sheet, area)], change, rewalk.as_slice(), evaluations);
+        result
+    }
+
     // `write_within` for the cells of `cells` alone, wherever they are.
     pub(crate) fn write_cells<T>(
         &mut self,
@@ -589,6 +610,12 @@ impl CachedModel {
                 let kept = match change {
                     CellChange::AddOnly => self.grown(sheet, &areas, extent),
                     CellChange::AddOrRemove => self.kept_inside(sheet, &areas, extent),
+                    CellChange::Filled => extent.last.map(|last| Extent {
+                        last: Some(areas.iter().fold(last, |end, area| {
+                            CellPos::new(end.row.max(area.end.row), end.col.max(area.end.col))
+                        })),
+                        spills: extent.spills,
+                    }),
                 };
                 kept.map(|kept| (sheet, kept))
             })
