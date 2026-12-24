@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use zenkai_agent::tools::MAX_GENERATE_BYTES;
 use zenkai_engine::{CellEntry, Engine, EngineError, Follower, Unfollowed, Workbook};
-use zenkai_types::{CellPos, CellRef, Range, SheetId};
+use zenkai_types::{CellPos, CellRef, ContentSpan, Range, SheetChange, SheetId};
+
+// With more areas written, reading every cell costs less than looking for each in them.
+const MAX_AREAS_COMPARED: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CellChange {
@@ -24,6 +27,9 @@ pub struct Written {
     sheet: Option<u32>,
     moves_seen: u64,
     undo_depth: usize,
+    // The changes the engine counted when every cell was last read. `None` when none was yet, or
+    // when a cell may hold something else without a write in it.
+    seen: Option<u64>,
     cells: Arc<Vec<Arc<CellChange>>>,
 }
 
@@ -33,6 +39,7 @@ impl Written {
             sheet: workbook.sheet_key(sheet),
             moves_seen: workbook.moves_seen(),
             undo_depth: workbook.undo_depth(),
+            seen: None,
             cells: Arc::new(cells.into_iter().map(Arc::new).collect()),
         }
     }
@@ -63,7 +70,36 @@ impl Written {
         }
         self.cells = Arc::new(kept);
         self.moves_seen = workbook.moves_seen();
+        self.seen = None;
         lost
+    }
+
+    // Takes out the changes whose cell holds something else now. Reads only the cells written
+    // since the last time where that is enough to tell, as an edit writes few of many.
+    fn drop_rewritten(&mut self, workbook: &Workbook) {
+        let areas = self.areas_written_since(workbook);
+        let is_as_it_was = |change: &CellChange| {
+            let (row, col) = (change.cell.pos.row.get(), change.cell.pos.col.get());
+            areas.as_ref().is_some_and(|areas| {
+                change.after.waits_for_a_write(&change.before)
+                    && !areas.iter().any(|area| area.contains(row, u32::from(col)))
+            })
+        };
+        self.retain(|change| is_as_it_was(change) || still_written(workbook, change));
+        self.seen = Some(workbook.format_edits().seq);
+    }
+
+    // `None` when they are not known, or too many to look in each.
+    fn areas_written_since(&self, workbook: &Workbook) -> Option<Vec<ContentSpan>> {
+        let mut areas = Vec::new();
+        for logged in workbook.changes_since(self.seen?)? {
+            match logged.change {
+                SheetChange::Content(area) if Some(logged.sheet) == self.sheet => areas.push(area),
+                SheetChange::Content(_) => {}
+                SheetChange::Lines(_) | SheetChange::Unknown => return None,
+            }
+        }
+        (areas.len() <= MAX_AREAS_COMPARED).then_some(areas)
     }
 
     // The cells are shared with the review on screen, so the list is copied only to drop some.
@@ -124,8 +160,7 @@ impl Batch {
     // out, wherever its cell is now. The number of changes that could not be followed.
     fn catch_up(&mut self, workbook: &Workbook) -> usize {
         let lost = self.written.follow_cells(workbook);
-        self.written
-            .retain(|change| still_written(workbook, change));
+        self.written.drop_rewritten(workbook);
         let sheet = self
             .written
             .sheet
@@ -191,12 +226,18 @@ pub struct FollowUp {
 
 impl FollowUp {
     pub fn catch_up(mut self, workbook: &Workbook) -> FollowUp {
+        let some_are_new = self
+            .batches
+            .iter()
+            .any(|batch| batch.written.seen.is_none());
         self.lost = self
             .batches
             .iter_mut()
             .map(|batch| batch.catch_up(workbook))
             .sum();
-        keep_newest(&mut self.batches);
+        if some_are_new {
+            keep_newest(&mut self.batches);
+        }
         self
     }
 }
@@ -216,6 +257,7 @@ fn keep_newest(batches: &mut [Batch]) {
 }
 
 pub struct CaughtUp {
+    pub marks_changed: bool,
     // The changes that left the review because their cells could not be followed.
     pub lost: usize,
     // Handed over because freeing many changes takes longer than a frame.
@@ -380,6 +422,15 @@ impl Review {
         self.cursor_cell()
     }
 
+    // For before a reject: a change that it leaves alone, as its cell holds something else, must
+    // not stay in the review whatever made the cell so.
+    pub fn read_every_cell_next(&mut self) {
+        for batch in &mut self.batches {
+            batch.written.seen = None;
+        }
+        self.version += 1;
+    }
+
     // Whether a follow-up is due even with no edit to run.
     pub fn is_behind(&self) -> bool {
         self.is_behind && !self.is_empty()
@@ -399,13 +450,19 @@ impl Review {
         if followed.version != self.version {
             self.is_behind = true;
             return CaughtUp {
+                marks_changed: false,
                 lost: 0,
                 replaced: followed.batches,
             };
         }
         let replaced = std::mem::replace(&mut self.batches, followed.batches);
+        let marks_changed = replaced
+            .iter()
+            .zip(&self.batches)
+            .any(|(old, new)| !Arc::ptr_eq(&old.written.cells, &new.written.cells));
         self.tidy();
         CaughtUp {
+            marks_changed,
             lost: followed.lost,
             replaced,
         }

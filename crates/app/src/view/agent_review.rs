@@ -67,7 +67,7 @@ impl Workspace {
     }
 
     pub(super) fn review_caught_up(&mut self, caught_up: CaughtUp, cx: &mut Context<Self>) {
-        let CaughtUp { lost, replaced } = caught_up;
+        let CaughtUp { lost, replaced, .. } = caught_up;
         cx.background_executor()
             .spawn(async move { drop(replaced) })
             .detach();
@@ -255,6 +255,9 @@ impl Workspace {
     fn reject_changes(&mut self, changes: Batch, window: &mut Window, cx: &mut Context<Self>) {
         if self.refuse_during_goal_seek_preview(cx) {
             return;
+        }
+        if let Some(document) = self.documents.active_mut() {
+            document.review.read_every_cell_next();
         }
         let queued = self.edit(window, cx, move |workbook| changes.reject(workbook));
         if !queued && self.editing_blocked() {

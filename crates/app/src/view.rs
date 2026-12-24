@@ -1718,6 +1718,7 @@ impl Workspace {
                 if let Some(error) = errors.first() {
                     this.notify_edit_error(error, cx);
                 }
+                let marks_changed = review.as_ref().is_some_and(|review| review.marks_changed);
                 if let Some(caught_up) = review {
                     this.review_caught_up(caught_up, cx);
                 }
@@ -1732,7 +1733,9 @@ impl Workspace {
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
                     }
                     this.finish_pending_paints(id, generation, true, cx);
-                    this.sync_review_marks(cx);
+                    if marks_changed {
+                        this.sync_review_marks(cx);
+                    }
                     this.refresh_cells(cx);
                     this.refresh_stats(cx);
                     this.refresh_chart();

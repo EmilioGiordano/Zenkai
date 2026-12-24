@@ -138,6 +138,18 @@ impl CellEntry {
         both_spilled || self.content == other.content
     }
 
+    // Whether only a write in the cell itself can make it hold something else than this, left by a
+    // write over `before`. A spill may cover a cell, or leave it, for a write elsewhere.
+    pub fn waits_for_a_write(&self, before: &CellEntry) -> bool {
+        let has_own = match &self.content {
+            EntryContent::Input(input) => !input.is_empty(),
+            EntryContent::Array { .. } => true,
+            EntryContent::Spilled(_) | EntryContent::ArrayPart(_) => false,
+        };
+        // Else a format, which no log of what was written tells of, is what it left.
+        has_own && !self.has_content_of(before)
+    }
+
     pub fn is_unchanged_from(&self, before: &CellEntry) -> bool {
         self.has_content_of(before)
             && self.written_under == before.written_under
