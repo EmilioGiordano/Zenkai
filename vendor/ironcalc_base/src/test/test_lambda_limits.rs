@@ -324,3 +324,36 @@ fn a_rule_with_a_lambda_starts_one_thread_for_all_its_cells() {
     model.evaluate_conditional_formatting();
     assert_eq!(model.lambda_use.stacks_made, 2);
 }
+
+// A formula with 2,000 numbers, which as parsed takes 80 KB at least and 400 KB at most.
+fn long_sum() -> String {
+    format!("SUM({}1)", "1,".repeat(1_999))
+}
+
+#[test]
+fn nested_calls_pay_for_the_copies_of_their_bodies() {
+    let sum = long_sum();
+    let mut model = new_empty_model();
+    model.lambda_use.limits.held_bytes = 2 * 1024 * 1024;
+    let recursion =
+        |n: u32| format!("=LET(f,LAMBDA(g,n,IF(n=0,0,IF(n<0,{sum},g(g,n-1)))),f(f,{n}))");
+    assert_eq!(text_of(&mut model, &recursion(1)), "0");
+    assert_eq!(text_of(&mut model, &recursion(60)), "#NUM!");
+
+    let by_name = format!("=LAMBDA(n,IF(n=0,0,IF(n<0,{sum},long_down(n-1))))");
+    define(&mut model, &[("long_down", &by_name)]);
+    assert_eq!(text_of(&mut model, "=long_down(1)"), "0");
+    assert_eq!(text_of(&mut model, "=long_down(60)"), "#NUM!");
+    // One after the other they hold one copy at a time.
+    let in_turn = "=SUM(MAP(SEQUENCE(60),LAMBDA(x,long_down(0)+1)))";
+    assert_eq!(text_of(&mut model, in_turn), "60");
+}
+
+#[test]
+fn a_formula_pays_for_the_lambdas_its_calls_return() {
+    let mut model = new_empty_model();
+    model.lambda_use.limits.held_bytes = 2 * 1024 * 1024;
+    let formula = format!("=MAP(SEQUENCE(60),LAMBDA(x,LAMBDA(y,{})))", long_sum());
+    assert_eq!(text_of(&mut model, &formula), "#VALUE!");
+    assert_eq!(model._get_text("A60"), "#NUM!");
+}
