@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
+use ironcalc::base::formatter::clock::{ClockForm, read_clock};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
     SpillValue, Style, VerticalAlignment,
@@ -1728,6 +1729,26 @@ impl Workbook {
                 {
                     model
                         .set_cell_with_string(0, row_num, col_num, field, style)
+                        .map_err(rejected)?;
+                } else if let Some(clock) = read_clock(field, '.')
+                    .filter(|clock| matches!(clock.form, ClockForm::TimeOfDay { .. }))
+                {
+                    let mut style = model
+                        .get_style_for_cell(0, row_num, col_num)
+                        .map_err(rejected)?;
+                    if let Some(code) = clock.format() {
+                        style.num_fmt = code.to_string();
+                    }
+                    let style_index = model
+                        .workbook
+                        .styles
+                        .get_style_index(&style)
+                        .unwrap_or_else(|| model.workbook.styles.create_new_style(&style));
+                    model
+                        .workbook
+                        .worksheet_mut(0)
+                        .map_err(rejected)?
+                        .set_cell_with_number(row_num, col_num, clock.days, style_index)
                         .map_err(rejected)?;
                 } else {
                     model
