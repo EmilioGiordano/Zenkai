@@ -10,6 +10,7 @@ mod text;
 pub use matcher::{Matcher, Rewrite};
 pub use replace::{Leftover, Replaced, changes_cell, replace_all, replace_one};
 pub use scan::{Cancelled, checkpoint, search};
+pub(crate) use text::shows_a_date_or_time;
 
 pub const MAX_MATCHES: usize = 100_000;
 

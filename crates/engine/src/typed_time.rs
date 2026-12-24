@@ -118,6 +118,25 @@ fn read_clock(text: &str) -> Option<(f64, &'static str)> {
     Some((total / DAY_MILLISECONDS, format))
 }
 
+// The time of `value` past `day` as text that typing reads back as the same value: `shown` when
+// it does, else written with every part. `None` for a value no typed time gives.
+pub fn clock_text(shown: &str, day: f64, value: f64) -> Option<String> {
+    let reads_back = |text: &str| read_clock(text).is_some_and(|(time, _)| day + time == value);
+    if reads_back(shown) {
+        return Some(shown.to_string());
+    }
+    let total = ((value - day) * DAY_MILLISECONDS).round() as i64;
+    let (seconds, thousandths) = (total / 1000, total % 1000);
+    let mut text = format!("{}:{:02}", seconds / 3600, seconds / 60 % 60);
+    if seconds % 60 != 0 || thousandths != 0 {
+        text.push_str(&format!(":{:02}", seconds % 60));
+    }
+    if thousandths != 0 {
+        text.push_str(&format!(".{thousandths:03}"));
+    }
+    reads_back(&text).then_some(text)
+}
+
 fn hours(text: &str) -> Option<u32> {
     if !(1..=MAX_HOUR_DIGITS).contains(&text.len()) || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -153,6 +172,24 @@ mod tests {
         assert_eq!(read("1/2/1903 12:00", DateSystem::Date1904), None);
         assert_eq!(read("2/29/1900 12:00", DateSystem::Date1900), Some(60.5));
         assert_eq!(read("12/31/1899 12:00", DateSystem::Date1900), None);
+    }
+
+    #[test]
+    fn the_text_of_a_time_reads_back_as_its_value() {
+        let text = |shown, day: f64, time: f64| clock_text(shown, day, day + time);
+        assert_eq!(text("10:30 AM", 0.0, 0.4375).as_deref(), Some("10:30 AM"));
+        assert_eq!(
+            text("02:03.5", 0.0, 3_723.5 / 86_400.0).as_deref(),
+            Some("1:02:03.500")
+        );
+        assert_eq!(
+            text("23:49", 44_730.0, 85_755.0 / 86_400.0).as_deref(),
+            Some("23:49:15")
+        );
+        assert_eq!(text("25:30:00", 0.0, 1.0625).as_deref(), Some("25:30:00"));
+        assert_eq!(text("0:00", 0.0, 1e-9), None);
+        assert_eq!(text("-1:00", 0.0, -1.0 / 24.0), None);
+        assert_eq!(text("", 0.0, f64::MAX), None);
     }
 
     proptest! {

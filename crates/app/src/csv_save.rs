@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use zenkai_engine::{EngineError, FileCell, FileCells, FormatEdits, ShownCells, Workbook};
+use zenkai_engine::{
+    EngineError, FileCell, FileCells, FormatEdits, ShownCells, Workbook, clock_text,
+};
 use zenkai_formats::{
     FinalNewline, TextColumns, date_serial, iso_date, neutralize, number_text, stored_number_text,
 };
@@ -74,13 +76,32 @@ fn take_own_field(
     Some(std::mem::take(field))
 }
 
-// What the cell shows if the file's reader takes it as the same date, else yyyy-mm-dd. A date
-// with a time has no text the engine reads back, so it is written as its serial.
+// What the cell shows if the file's reader takes it as the same date, else yyyy-mm-dd.
 fn date_text(shown: &str, serial: f64, options: &CsvOptions) -> String {
     if date_serial(shown, options.date_order) == Some(serial) {
         return shown.to_string();
     }
     iso_date(serial).unwrap_or_else(|| number_text(&serial.to_string(), options.decimal_mark))
+}
+
+// A time, alone or after its date, as typing reads it back, so that `10:30` goes to the file as it
+// was typed. `None` for a date without a time and for a value no typed time gives.
+fn time_text(shown: &str, stored: f64, date: Option<f64>, options: &CsvOptions) -> Option<String> {
+    let day = if date.is_some() { stored.floor() } else { 0.0 };
+    if date.is_some() && day == stored {
+        return None;
+    }
+    if day == 0.0 {
+        return clock_text(shown, 0.0, stored);
+    }
+    let (shown_date, shown_clock) = shown.split_once(' ').unwrap_or((shown, ""));
+    let clock = clock_text(shown_clock, day, stored)?;
+    let date = if date_serial(shown_date, options.date_order) == Some(day) {
+        shown_date.to_string()
+    } else {
+        iso_date(day)?
+    };
+    Some(format!("{date} {clock}"))
 }
 
 // The text of a number the user wrote, so that reading the file gives the same value back.
@@ -171,11 +192,15 @@ fn classify(
             text,
             number,
             date,
+            time,
             formula,
             ..
         } = cell;
         let text = match number {
-            Some(number) => edited_number_text(&text, number, formula, date, options),
+            Some(number) => Some(number)
+                .filter(|_| !formula && (time || date.is_some()))
+                .and_then(|number| time_text(&text, number, date, options))
+                .unwrap_or_else(|| edited_number_text(&text, number, formula, date, options)),
             // The result of a formula is not what the user typed, so a text one is made safe
             // for another program.
             None if formula || spilled_value => neutralize(&text).into_owned(),
@@ -754,7 +779,6 @@ pub(crate) mod tests {
         for (name, typed, format, expected) in [
             ("typed.csv", "10/8/2026", None, "2026-10-08"),
             ("words.csv", "10/8/2026", Some("d mmmm yyyy"), "2026-10-08"),
-            ("time.csv", "46303.5", Some("yyyy-mm-dd hh:mm"), "46303,5"),
         ] {
             let (path, mut load) = opened_csv(dir.path(), name, b"f;n\n25/10/2026;1,5\n");
             let csv = load.csv.take().unwrap();
@@ -780,6 +804,62 @@ pub(crate) mod tests {
             let reopened = csv_io::load_csv(&path, None).unwrap();
             assert_eq!(value_at(&reopened.workbook, cell), Some(serial), "{name}");
         }
+    }
+
+    // Issue 747: the file takes the time as typed, not the part of a day the cell holds.
+    #[test]
+    fn a_time_typed_in_a_csv_is_written_as_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        for (typed, expected) in [
+            ("10:30", "10:30"),
+            ("10:20:15", "10:20:15"),
+            ("10:30 PM", "10:30 PM"),
+            ("25:30", "25:30:00"),
+            ("1:02:03.5", "1:02:03.500"),
+            ("8/10/2026 10:30", "8/10/2026 10:30"),
+            ("8/10/2026 10:30:15", "8/10/2026 10:30:15"),
+        ] {
+            let (path, mut load) = opened_csv(dir.path(), "times.csv", b"f;n\n25/10/2026;1,5\n");
+            let csv = load.csv.take().unwrap();
+            let dates = zenkai_engine::YearlessDates {
+                language: zenkai_types::Language::Spanish,
+                this_year: 2026,
+            };
+            let cell = at(2, 1);
+            load.workbook
+                .enter_typed(SheetId(0), cell, typed, dates)
+                .unwrap();
+            assert!(value_at(&load.workbook, cell).is_some(), "{typed}");
+            let (saved, bytes) = save(&path, load.workbook, &csv);
+            assert!(matches!(saved, CsvSave::Written(..)), "{typed}");
+            let written = format!("f;n\n25/10/2026;1,5\n;{expected}\n");
+            assert_eq!(String::from_utf8(bytes).unwrap(), written, "{typed}");
+        }
+    }
+
+    // The date follows the order of the file, not the one the cell shows.
+    #[test]
+    fn a_date_with_a_time_is_written_unambiguously() {
+        let options = |date_order| CsvOptions {
+            date_order,
+            ..CsvOptions::exported_as(Delimiter::Semicolon)
+        };
+        let text = |shown, stored, order| time_text(shown, stored, Some(stored), &options(order));
+        let day_first = zenkai_formats::DateOrder::DayFirst;
+        let month_first = zenkai_formats::DateOrder::MonthFirst;
+        let value = 46_303.4375;
+        for (shown, order, expected) in [
+            ("8/10/2026 10:30", day_first, "8/10/2026 10:30"),
+            ("8/10/2026 10:30", month_first, "2026-10-08 10:30"),
+            ("8 October 2026", day_first, "2026-10-08 10:30"),
+        ] {
+            assert_eq!(text(shown, value, order).as_deref(), Some(expected));
+        }
+        assert_eq!(text("8/10/2026", 46_303.0, day_first), None);
+        assert_eq!(
+            text("00/01/1900", 0.4375, day_first).as_deref(),
+            Some("10:30")
+        );
     }
 
     #[test]

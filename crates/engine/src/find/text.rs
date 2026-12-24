@@ -60,7 +60,7 @@ const UNSTYLED: StyleReading = StyleReading {
     format: TargetFormat::Other,
 };
 
-fn shows_a_date_or_time(code: &str) -> bool {
+pub(crate) fn shows_a_date_or_time(code: &str) -> bool {
     let mut lexer = Lexer::new(code);
     loop {
         match lexer.next_token() {

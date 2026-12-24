@@ -134,6 +134,7 @@ pub use text_preview::PreviewRow;
 pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use trace::DirectDependents;
+pub use typed_time::clock_text;
 pub use workbook::{
     Copied, Engine, MAX_FILL_CELLS, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook,
     format_preview, is_date_format, tiled_extent, tiled_range,

@@ -73,7 +73,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Editing and fill
 
-- A time typed in a cell is a number with a time format, as in Excel, so it can be added, compared and sorted: `10:30` shows as `h:mm`, `10:30:15` with seconds, `10:30 PM` or `10 PM` with AM/PM, `25:30` as hours past a day, `10:30.5` as minutes and seconds, and a full date can have its time after it. A cell that already has a format keeps it, and one formatted as Text keeps the text. Before, all of them were stored as text. Editing a date or a time and pressing Enter without a change keeps its exact value.
+- A time typed in a cell is a number with a time format, as in Excel, so it can be added, compared and sorted: `10:30` shows as `h:mm`, `10:30:15` with seconds, `10:30 PM` or `10 PM` with AM/PM, `25:30` as hours past a day, `10:30.5` as minutes and seconds, and a full date can have its time after it. A cell that already has a format keeps it, and one formatted as Text keeps the text. Before, all of them were stored as text. Editing a date or a time and pressing Enter without a change keeps its exact value. Saving over a CSV or TSV writes the time as a time, and a date with its time as both, instead of a number.
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
 
 ### Formulas and functions
