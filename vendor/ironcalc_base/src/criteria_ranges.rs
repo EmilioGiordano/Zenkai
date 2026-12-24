@@ -379,6 +379,7 @@ impl Model<'_> {
         row_offset: i32,
         column_offset: i32,
     ) -> Cow<'v, CalcResult> {
+        self.count_cell_read();
         let (sheet, row, column, _, width) = values.area;
         let reference = CellReferenceIndex {
             sheet,

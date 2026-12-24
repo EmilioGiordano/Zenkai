@@ -159,6 +159,14 @@ impl Model<'_> {
         self.name_use.work = self.name_use.work.saturating_add(units);
     }
 
+    /// For a cell that is read without [`Model::evaluate_cell`].
+    #[inline]
+    pub(crate) fn count_cell_read(&mut self) {
+        if self.name_use.is_repeating {
+            self.count_work(1);
+        }
+    }
+
     fn count_work_of(&mut self, value: &CalcResult) {
         self.count_work(1 + value_bytes(value) / size_of::<ArrayNode>());
     }
