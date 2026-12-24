@@ -113,6 +113,53 @@ fn a_number_under_a_text_format_comes_back_as_a_number() {
     }
 }
 
+fn a_spill() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, at("A1"), "=SEQUENCE(3)").unwrap();
+    assert_eq!(shown(&book), ["1", "2", "3", ""]);
+    book
+}
+
+fn shown(book: &Workbook) -> [String; 4] {
+    cells().map(|pos| book.cell(SHEET, pos).text)
+}
+
+fn assert_spills_from_a1(book: &mut Workbook) {
+    assert_eq!(shown(book), ["1", "2", "3", ""]);
+    book.set_input(SHEET, at("A1"), "=SEQUENCE(3,1,5)").unwrap();
+    assert_eq!(shown(book), ["5", "6", "7", ""]);
+}
+
+#[test]
+fn a_cell_of_a_spill_written_over_alone_spills_again() {
+    let mut book = a_spill();
+    let kept = vec![vec![book.cell_entry(SHEET, at("A2"))]];
+    book.set_input(SHEET, at("A2"), "x").unwrap();
+    assert_eq!(shown(&book), ["#SPILL!", "x", "", ""]);
+    book.restore_entries(SHEET, at("A2"), &kept).unwrap();
+    assert_spills_from_a1(&mut book);
+}
+
+#[test]
+fn a_whole_spill_written_over_spills_again() {
+    for over in [["x", "x", "x", ""], ["x", "2", "3", ""], ["9", "", "", "7"]] {
+        let mut book = a_spill();
+        assert_restored(&mut book, over);
+        assert_spills_from_a1(&mut book);
+    }
+}
+
+#[test]
+fn a_cell_of_a_spill_is_not_the_value_it_shows() {
+    let mut book = a_spill();
+    let spilled = entries(&book);
+    write_over(&mut book, ["x", "2", "3", ""]);
+    let written = entries(&book);
+    assert_ne!(spilled[1], written[1]);
+    assert_ne!(spilled[2], written[2]);
+    assert_eq!(spilled[3], written[3]);
+}
+
 proptest! {
     #[test]
     fn any_number_comes_back_exactly(

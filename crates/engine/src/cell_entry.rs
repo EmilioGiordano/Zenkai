@@ -147,3 +147,124 @@ impl Workbook {
             .map_or_else(|_| GENERAL.to_string(), |style| style.num_fmt)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use ironcalc::base::types::ArrayKind;
+
+    use super::*;
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn at(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    // `=B1:B3*2` entered with Ctrl+Shift+Enter over A1:A3, and over D1 alone.
+    fn arrays() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows = ["1", "2", "3"].map(|text| vec![text.to_string()]);
+        book.set_inputs(SHEET, at("B1"), &rows).unwrap();
+        for (column, height) in [(1, 3), (4, 1)] {
+            book.model
+                .set_user_array_formula(0, 1, column, 1, height, "=B1:B3*2")
+                .unwrap();
+        }
+        assert_eq!(shown(&book, "A1:A3"), ["2", "4", "6"]);
+        book
+    }
+
+    fn shown(book: &Workbook, range: &str) -> Vec<String> {
+        Range::parse_a1(range)
+            .unwrap()
+            .positions()
+            .map(|pos| book.cell(SHEET, pos).text)
+            .collect()
+    }
+
+    fn column(book: &Workbook, cells: [&str; 3]) -> Vec<Vec<CellEntry>> {
+        cells
+            .map(|a1| vec![book.cell_entry(SHEET, at(a1))])
+            .to_vec()
+    }
+
+    fn array_at(book: &Workbook, a1: &str) -> Option<(ArrayKind, (i32, i32))> {
+        let pos = at(a1);
+        let model = book.model.get_model();
+        match model
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cell(row_i32(pos.row), col_i32(pos.col))
+        {
+            Some(Cell::ArrayFormula(array)) => Some((array.kind.clone(), array.r)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_array_formula_written_over_comes_back_whole() {
+        for over in ["x", "4", "", "=1+1"] {
+            let mut book = arrays();
+            let kept = column(&book, ["A1", "A2", "A3"]);
+            let rows = vec![vec![over.to_string()]; 3];
+            book.set_inputs(SHEET, at("A1"), &rows).unwrap();
+            let written = shown(&book, "A1:A3");
+            assert_eq!(array_at(&book, "A1"), None);
+            book.restore_entries(SHEET, at("A1"), &kept).unwrap();
+            assert_eq!(array_at(&book, "A1"), Some((ArrayKind::Cse, (1, 3))));
+            assert_eq!(shown(&book, "A1:A3"), ["2", "4", "6"], "{over}");
+            book.undo().unwrap();
+            assert_eq!(shown(&book, "A1:A3"), written, "{over}");
+            assert_eq!(array_at(&book, "A1"), None);
+            book.redo().unwrap();
+            assert_eq!(array_at(&book, "A1"), Some((ArrayKind::Cse, (1, 3))));
+            assert_eq!(shown(&book, "A1:A3"), ["2", "4", "6"], "{over}");
+            assert!(book.set_input(SHEET, at("A2"), "9").is_err());
+        }
+    }
+
+    #[test]
+    fn an_array_formula_in_one_cell_comes_back_as_one() {
+        let mut book = arrays();
+        let kept = vec![vec![book.cell_entry(SHEET, at("D1"))]];
+        book.set_input(SHEET, at("D1"), "x").unwrap();
+        book.restore_entries(SHEET, at("D1"), &kept).unwrap();
+        assert_eq!(array_at(&book, "D1"), Some((ArrayKind::Cse, (1, 1))));
+        assert_eq!(shown(&book, "D1:D2"), ["2", ""]);
+    }
+
+    #[test]
+    fn a_part_of_an_array_formula_is_refused_and_changes_nothing() {
+        let mut book = arrays();
+        let kept = column(&book, ["A1", "A2", "A3"]);
+        let rows = vec![vec!["10%".to_string()]; 3];
+        book.clear_all(SHEET, Range::parse_a1("A1:A3").unwrap())
+            .unwrap();
+        book.set_inputs(SHEET, at("A1"), &rows).unwrap();
+        let depth = book.undo_depth();
+        for (origin, part) in [("A1", &kept[..2]), ("A2", &kept[1..])] {
+            assert!(book.restore_entries(SHEET, at(origin), part).is_err());
+            assert_eq!(shown(&book, "A1:A3"), ["10%", "10%", "10%"], "{origin}");
+            assert_eq!(book.undo_depth(), depth);
+        }
+    }
+
+    // The array now over the cells refuses the write after the formats were given.
+    #[test]
+    fn a_refused_restore_leaves_the_formats_as_they_were() {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, at("A1"), "10%").unwrap();
+        let kept = vec![vec![book.cell_entry(SHEET, at("A1"))]];
+        book.clear_all(SHEET, Range::single(at("A1"))).unwrap();
+        book.model
+            .set_user_array_formula(0, 1, 1, 1, 2, "=B1:B2*2")
+            .unwrap();
+        let (before, depth) = (book.cell(SHEET, at("A1")), book.undo_depth());
+        assert!(book.restore_entries(SHEET, at("A1"), &kept).is_err());
+        assert_eq!(book.cell(SHEET, at("A1")), before);
+        assert_eq!(book.undo_depth(), depth);
+    }
+}
