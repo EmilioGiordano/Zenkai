@@ -276,6 +276,21 @@ fn formulas_and_written_blocks_read_a_time_text_as_before() {
     assert_eq!(book.cell(SHEET, at("A1")).kind, ValueKind::Text);
 }
 
+// Excel reads the text of a criterion as typing would, so it finds the number.
+#[test]
+fn a_criterion_written_as_a_time_finds_a_typed_time() {
+    let mut book = typed("10:30", Language::English);
+    for (a1, input) in [
+        ("B1", "5"),
+        ("C1", "=COUNTIF(A1,\"10:30\")"),
+        ("C2", "=SUMIF(A1,\"10:30\",B1)"),
+    ] {
+        book.set_input(SHEET, at(a1), input).unwrap();
+    }
+    assert_eq!(book.cell(SHEET, at("C1")).number, Some(1.0));
+    assert_eq!(book.cell(SHEET, at("C2")).number, Some(5.0));
+}
+
 const TIME_FORMATS: [&str; 9] = [
     "h:mm",
     "h:mm:ss",
