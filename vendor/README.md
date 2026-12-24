@@ -47,7 +47,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
   whose stored value the import may keep, so it is evaluated when the file is opened
   (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
-  the `ironcalc_base` patch. Tests: `crates/engine/tests/excel_refusals.rs`.
+  the `ironcalc_base` patch. A `#SPILL!` or `#CALC!` that is not a formula stays `#VALUE!`, as
+  the rich value parts Excel tells them apart with are not written, so `ERROR.TYPE.xlsx`, which
+  holds two, is in `tests/calc_test_no_export`. Tests: `crates/engine/tests/excel_refusals.rs`.
 - The xlsx export writes numbers from 1E+21 and below 0.00001 with an exponent, as Excel does,
   instead of up to 330 digits, and an infinity as `#NUM!` (`src/export/number_text.rs`, used by
   the cells, sizes, fonts and conditional formats). Tests: in `src/export/number_text.rs` and
