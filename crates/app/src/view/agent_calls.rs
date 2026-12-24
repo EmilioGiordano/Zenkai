@@ -17,7 +17,7 @@ use super::agent_review::AgentWrite;
 use super::dialog_button::{ButtonLook, bar_button};
 use super::{Severity, Workspace};
 use crate::actions::{AllowAgentChange, DenyAgentChange, ShowAgentChange};
-use crate::agent_review::{CellChange, changes_since, inputs_in};
+use crate::agent_review::{CellChange, cells_in, changes_since};
 use crate::agent_routing;
 use crate::agent_settings::{AgentConfig, BridgeStatus};
 use crate::calm::{Calm, Rule};
@@ -421,7 +421,7 @@ impl Workspace {
             self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
         }
         let accepted = self.edit_document(id, window, cx, move |workbook| {
-            let before = block.map(|block| inputs_in(workbook, sheet, block));
+            let before = block.map(|block| cells_in(workbook, sheet, block));
             let applied = plan.apply(workbook);
             let outcome = applied
                 .as_ref()

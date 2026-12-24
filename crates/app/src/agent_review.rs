@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use zenkai_agent::tools::MAX_GENERATE_BYTES;
-use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_engine::{CellEntry, Engine, EngineError, Workbook};
 use zenkai_types::{CellPos, CellRef, Range, SheetId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,6 +9,8 @@ pub struct CellChange {
     pub cell: CellRef,
     pub old: String,
     pub new: String,
+    // What rejecting the change writes back.
+    pub before: CellEntry,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +29,7 @@ impl Batch {
     fn bytes(&self) -> usize {
         self.cells
             .iter()
-            .map(|change| change.old.len() + change.new.len())
+            .map(|change| change.old.len() + change.new.len() + change.before.bytes())
             .sum()
     }
 }
@@ -91,12 +93,8 @@ impl Review {
         agent: String,
         sheet_name: String,
         description: String,
-        changes: Vec<CellChange>,
+        mut cells: Vec<CellChange>,
     ) {
-        let mut cells: Vec<CellChange> = changes
-            .into_iter()
-            .filter(|change| change.old != change.new)
-            .collect();
         if cells.is_empty() {
             return;
         }
@@ -209,26 +207,37 @@ impl Review {
     }
 }
 
-pub fn inputs_in(workbook: &Workbook, sheet: SheetId, block: Range) -> Vec<(CellPos, String)> {
+pub struct CellBefore {
+    pos: CellPos,
+    input: String,
+    entry: CellEntry,
+}
+
+pub fn cells_in(workbook: &Workbook, sheet: SheetId, block: Range) -> Vec<CellBefore> {
     block
         .positions()
-        .map(|pos| (pos, workbook.input(sheet, pos)))
+        .map(|pos| CellBefore {
+            pos,
+            input: workbook.input(sheet, pos),
+            entry: workbook.cell_entry(sheet, pos),
+        })
         .collect()
 }
 
 pub fn changes_since(
     workbook: &Workbook,
     sheet: SheetId,
-    before: Vec<(CellPos, String)>,
+    before: Vec<CellBefore>,
 ) -> Vec<CellChange> {
     before
         .into_iter()
-        .filter_map(|(pos, old)| {
-            let new = workbook.input(sheet, pos);
-            (old != new).then_some(CellChange {
+        .filter_map(|CellBefore { pos, input, entry }| {
+            // A time and its text have the same input.
+            (entry != workbook.cell_entry(sheet, pos)).then(|| CellChange {
                 cell: CellRef { sheet, pos },
-                old,
-                new,
+                old: input,
+                new: workbook.input(sheet, pos),
+                before: entry,
             })
         })
         .collect()
@@ -237,7 +246,7 @@ pub fn changes_since(
 pub struct RestoreBlock {
     pub sheet: SheetId,
     pub origin: CellPos,
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Vec<CellEntry>>,
 }
 
 impl RestoreBlock {
@@ -259,10 +268,10 @@ pub fn reject_unchanged(
         .collect();
     restore_blocks(&still_written)
         .iter()
-        .try_for_each(|block| workbook.set_inputs(block.sheet, block.origin, &block.rows))
+        .try_for_each(|block| workbook.restore_entries(block.sheet, block.origin, &block.rows))
 }
 
-// The old inputs back as few rectangles as possible, so each is one engine paste and one
+// The old contents back as few rectangles as possible, so each is one engine paste and one
 // undo step.
 pub fn restore_blocks(changes: &[CellChange]) -> Vec<RestoreBlock> {
     let mut sorted: Vec<&CellChange> = changes.iter().collect();
@@ -277,11 +286,11 @@ pub fn restore_blocks(changes: &[CellChange]) -> Vec<RestoreBlock> {
                     == u32::from(pos.col.get())
         });
         match extends {
-            Some(run) => run.rows[0].push(change.old.clone()),
+            Some(run) => run.rows[0].push(change.before.clone()),
             None => runs.push(RestoreBlock {
                 sheet: change.cell.sheet,
                 origin: pos,
-                rows: vec![vec![change.old.clone()]],
+                rows: vec![vec![change.before.clone()]],
             }),
         }
     }
@@ -304,7 +313,8 @@ pub fn restore_blocks(changes: &[CellChange]) -> Vec<RestoreBlock> {
 #[cfg(test)]
 mod tests {
     use zenkai_agent::tools::{WriteCells, WriteRequest, plan_write};
-    use zenkai_types::{ColIdx, RowIdx, WorkbookId};
+    use zenkai_engine::YearlessDates;
+    use zenkai_types::{ColIdx, Language, RowIdx, WorkbookId};
 
     use super::*;
 
@@ -322,6 +332,7 @@ mod tests {
             cell: cell(a1),
             old: old.into(),
             new: new.into(),
+            before: old.into(),
         }
     }
 
@@ -345,14 +356,9 @@ mod tests {
     }
 
     #[test]
-    fn a_write_is_recorded_in_row_major_order_without_unchanged_cells() {
+    fn a_write_is_recorded_in_row_major_order() {
         let mut review = three();
-        review.record(
-            "Codex".into(),
-            "Sales".into(),
-            "Write".into(),
-            vec![change("D9", "same", "same")],
-        );
+        review.record("Codex".into(), "Sales".into(), "Write".into(), Vec::new());
         let batch = review.current().unwrap();
         assert_eq!(batch.agent, "Claude Code");
         let order: Vec<_> = batch.cells().iter().map(|c| c.cell).collect();
@@ -457,7 +463,8 @@ mod tests {
         let blocks = restore_blocks(&changes);
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].origin, cell("A1").pos);
-        assert_eq!(blocks[0].rows, vec![vec!["1", "2"], vec!["3", "4"]]);
+        let rows = [["1", "2"], ["3", "4"]].map(|row| row.map(CellEntry::from).to_vec());
+        assert_eq!(blocks[0].rows, rows);
         assert_eq!(blocks[1].origin, cell("D2").pos);
     }
 
@@ -479,7 +486,7 @@ mod tests {
         });
         let plan = plan_write(&request, &workbook.sheets()).unwrap();
         let block = plan.input_block().unwrap();
-        let before = inputs_in(&workbook, sheet.id, block);
+        let before = cells_in(&workbook, sheet.id, block);
         plan.apply(&mut workbook).unwrap();
         let changes = changes_since(&workbook, sheet.id, before);
         assert_eq!(changes.len(), 12);
@@ -509,19 +516,71 @@ mod tests {
             rows,
         });
         let plan = plan_write(&request, &workbook.sheets()).unwrap();
-        let before = inputs_in(&workbook, sheet.id, plan.input_block().unwrap());
+        let before = cells_in(&workbook, sheet.id, plan.input_block().unwrap());
         plan.apply(&mut workbook).unwrap();
         let changes = changes_since(&workbook, sheet.id, before);
         let blocks = restore_blocks(&changes);
         assert_eq!(blocks.len(), 1);
         for block in &blocks {
             workbook
-                .set_inputs(block.sheet, block.origin, &block.rows)
+                .restore_entries(block.sheet, block.origin, &block.rows)
                 .unwrap();
         }
         assert_eq!(workbook.input(sheet.id, cell("B3").pos), "b");
         workbook.undo().unwrap();
         assert_eq!(workbook.input(sheet.id, cell("B3").pos), "y");
+    }
+
+    #[test]
+    fn rejecting_a_write_gives_back_times_dates_percents_and_currencies() {
+        let cells = ["A1", "B1", "C1", "D1", "E1"];
+        let typed = ["10:30", "5/3/2026 10:30", "12%", "$7", "10:30"];
+        for over in ["10:30", "-10:30", "5/3/2026", "12%", "x", ""] {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let sheet = workbook.sheets().remove(0);
+            let dates = YearlessDates {
+                language: Language::Spanish,
+                this_year: 2026,
+            };
+            for (a1, text) in cells.iter().zip(typed) {
+                workbook
+                    .enter_typed(sheet.id, cell(a1).pos, text, dates)
+                    .unwrap();
+            }
+            let read = |book: &Workbook| cells.map(|a1| book.cell(sheet.id, cell(a1).pos));
+            let before = read(&workbook);
+            assert_eq!(before[0].number, Some(0.4375));
+            let request = WriteRequest::WriteCells(WriteCells {
+                workbook: WorkbookId(0),
+                sheet: sheet.name.clone(),
+                start: "A1".into(),
+                rows: vec![vec![over.to_string(); cells.len()]],
+            });
+            let plan = plan_write(&request, &workbook.sheets()).unwrap();
+            let kept = cells_in(&workbook, sheet.id, plan.input_block().unwrap());
+            plan.apply(&mut workbook).unwrap();
+            let changes = changes_since(&workbook, sheet.id, kept);
+            assert!(changes.iter().any(|change| change.cell == cell("A1")));
+            reject_unchanged(&mut workbook, &changes).unwrap();
+            assert_eq!(read(&workbook), before, "{over}");
+            for _reject in restore_blocks(&changes) {
+                workbook.undo().unwrap();
+            }
+            assert_ne!(read(&workbook), before, "{over} written again");
+            workbook.undo().unwrap();
+            assert_eq!(read(&workbook), before, "{over} undone");
+        }
+    }
+
+    #[test]
+    fn a_cell_written_with_what_it_held_is_no_change() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows = vec![vec!["a".to_string(), "5".to_string()]];
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        let block = Range::new(cell("A1").pos, cell("B1").pos);
+        let before = cells_in(&workbook, SHEET, block);
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        assert!(changes_since(&workbook, SHEET, before).is_empty());
     }
 
     #[test]
@@ -568,6 +627,7 @@ mod tests {
                     },
                     old: String::new(),
                     new: new.to_string(),
+                    before: CellEntry::default(),
                 })
                 .collect()
         };
@@ -581,7 +641,7 @@ mod tests {
 
     #[test]
     fn the_oldest_writes_are_kept_when_the_budget_is_exceeded() {
-        let mut review = Review::with_budget(8);
+        let mut review = Review::with_budget(12);
         review.record(
             "A".into(),
             "S".into(),
