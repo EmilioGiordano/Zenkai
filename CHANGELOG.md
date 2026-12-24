@@ -160,6 +160,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 - A variable of LET or LAMBDA called like a name hides it, as in Excel: with a name `rate`, `=LET(rate,2,rate+1)` gives 3 instead of `#VALUE!`.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A formula that shows `#CIRC!`, `#N/IMPL!` or `#ERROR!` because of a name it uses shows it again when the saved file is opened, instead of keeping `#VALUE!` for good.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 - A name that reads a table, such as `=Sales[Price]`, keeps its text while the file holds the table, and is saved as the cells it reads once a save drops it, instead of naming a table the file lacks.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 

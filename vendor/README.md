@@ -45,7 +45,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `crates/engine/tests/excel_refusals.rs`.
 - The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
   `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
-  whose stored value the import may keep, so it is evaluated when the file is opened
+  whose stored value the import may keep, which any formula with a name counts as, so it is
+  evaluated when the file is opened
   (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
   the `ironcalc_base` patch. A `#SPILL!` or `#CALC!` that is not a formula stays `#VALUE!`, as
   the rich value parts Excel tells them apart with are not written, so `ERROR.TYPE.xlsx`, which
