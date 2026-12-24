@@ -20,10 +20,12 @@ use crate::{
 /// locale, a time, or a date with a time as an Excel serial number.
 pub(crate) fn criterion_number(s: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
     let trimmed = s.trim();
-    trimmed
-        .parse()
-        .ok()
-        .or_else(|| date_or_time(trimmed, locale, date_system, |_| true))
+    plain_number(trimmed).or_else(|| date_or_time(trimmed, locale, date_system, |_| true))
+}
+
+// `parse` also reads words such as "nan" and "inf", which are texts for Excel.
+fn plain_number(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|number: &f64| number.is_finite())
 }
 
 // Nothing here allocates, as a criterion reads every text of a column with it.
@@ -235,9 +237,7 @@ fn text_as_number(text: &str, locale: &Locale, date_system: DateSystem) -> Optio
     if !trimmed.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.')) {
         return None;
     }
-    trimmed
-        .parse()
-        .ok()
+    plain_number(trimmed)
         .or_else(|| date_or_time(trimmed, locale, date_system, |date| !date.reads_two_ways))
 }
 
