@@ -19,6 +19,9 @@ impl<'a> Model<'a> {
         call_args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        if let Some(error) = self.refused_lambda_call(cell) {
+            return error;
+        }
         let (parameters, body) = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
                 Some(l) => l.clone(),
@@ -56,7 +59,7 @@ impl<'a> Model<'a> {
             }
         }
 
-        let result = self.evaluate_node_in_context(&patched_body, cell);
+        let result = self.evaluate_lambda_body(&patched_body, cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);
@@ -73,6 +76,9 @@ impl<'a> Model<'a> {
         values: Vec<CalcResult>,
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        if let Some(error) = self.refused_lambda_call(cell) {
+            return error;
+        }
         let (parameters, body) = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
                 Some(l) => l.clone(),
@@ -110,7 +116,7 @@ impl<'a> Model<'a> {
             self.variable_stack.insert(*raw_id, val);
         }
 
-        let result = self.evaluate_node_in_context(&patched_body, cell);
+        let result = self.evaluate_lambda_body(&patched_body, cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);

@@ -864,21 +864,22 @@ impl<'a> UserModel<'a> {
     }
 
     fn evaluate_pending(&mut self) {
-        match std::mem::replace(
+        let pending = std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
-        ) {
-            PendingRecalculation::Workbook => self.model.evaluate_indexed(),
-            PendingRecalculation::Cells(edits) => self
-                .model
-                .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden),
+        );
+        self.model.with_room_for_lambdas(|model| match &pending {
+            PendingRecalculation::Workbook => model.evaluate_indexed(),
+            PendingRecalculation::Cells(edits) => {
+                model.evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden);
+            }
             PendingRecalculation::CellsAndRules(edits) => {
-                self.model.evaluate_incremental_with_every_rule(
+                model.evaluate_incremental_with_every_rule(
                     &edits.cells,
                     &edits.sheets_with_rows_shown_or_hidden,
                 );
             }
-        }
+        });
     }
 
     /// Evaluates the whole workbook, refusing it as [Model::evaluate_opened] does.

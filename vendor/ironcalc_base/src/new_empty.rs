@@ -33,6 +33,7 @@ use crate::{
 
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
+use crate::lambda_use::LambdaUse;
 use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
@@ -811,6 +812,7 @@ impl<'a> Model<'a> {
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
+            lambda_use: LambdaUse::default(),
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),

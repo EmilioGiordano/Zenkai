@@ -46,6 +46,7 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
+use crate::lambda_use::LambdaUse;
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::open_budget::{OpenAllowance, ResultText};
@@ -239,6 +240,7 @@ pub struct Model<'a> {
     pub(crate) lambdas: HashMap<usize, (Vec<NamedVariable>, Node)>,
     /// Last lambda id used. It is incremented every time a new lambda is created.
     pub(crate) last_lambda_id: usize,
+    pub(crate) lambda_use: LambdaUse,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
@@ -594,7 +596,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        Some(self.evaluate_node_in_context(&node, context_index))
+        Some(self.evaluate_formula_node(&node, context_index))
     }
 
     pub(crate) fn reference_range(
@@ -1667,7 +1669,7 @@ impl<'a> Model<'a> {
                     _ => None,
                 };
                 let node = cut.as_deref().unwrap_or(node);
-                let result = self.evaluate_node_in_context(node, cell_reference);
+                let result = self.evaluate_formula_node(node, cell_reference);
 
                 // At this point a range needs to be transformed into an array
                 let result = if let CalcResult::Range { left, right } = result {
@@ -1934,6 +1936,7 @@ impl<'a> Model<'a> {
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
+            lambda_use: LambdaUse::default(),
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
@@ -3589,6 +3592,10 @@ impl<'a> Model<'a> {
     /// already been written, regular cells always read the correct spill values.
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
+        self.with_room_for_lambdas(Self::evaluate_every_cell);
+    }
+
+    fn evaluate_every_cell(&mut self) {
         self.dependencies = None;
         self.settled = false;
         self.last_recalculation = Recalculation::Full;

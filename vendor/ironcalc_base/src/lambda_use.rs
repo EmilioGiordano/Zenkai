@@ -1,0 +1,184 @@
+//! What the LAMBDA calls of a formula may use. One that calls itself too many times gives `#NUM!`,
+//! as in Excel, instead of running out of stack.
+
+use std::{panic::resume_unwind, thread};
+
+use crate::{
+    calc_result::CalcResult,
+    expressions::{parser::Node, token::Error, types::CellReferenceIndex},
+    model::Model,
+};
+
+/// How many LAMBDAs may be running at once in a formula, each called by the one before. Excel
+/// documents the error, but not the number.
+const MAX_DEPTH: u32 = 4_096;
+
+/// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
+/// without optimizations, so `MAX_DEPTH` of them fit.
+const STACK_BYTES: usize = 512 * 1024 * 1024;
+
+pub(crate) struct LambdaLimits {
+    pub(crate) depth: u32,
+    pub(crate) stack_bytes: usize,
+}
+
+#[derive(Default)]
+struct FormulaCalls {
+    running: u32,
+    // Why a call was refused. Nothing else is called until the first LAMBDA ends, or one that
+    // calls itself twice would try again at each level.
+    refusal: Option<&'static str>,
+}
+
+pub(crate) struct LambdaUse {
+    pub(crate) limits: LambdaLimits,
+    // Of the formula being evaluated. A cell it reads has its own, so what a cell gives does not
+    // depend on which formula evaluated it.
+    formula: FormulaCalls,
+    // The address the stack made for LAMBDAs starts at, while the evaluation runs on it.
+    stack_start: Option<usize>,
+    #[cfg(test)]
+    pub(crate) stacks_made: usize,
+}
+
+impl Default for LambdaUse {
+    fn default() -> Self {
+        LambdaUse {
+            limits: LambdaLimits {
+                depth: MAX_DEPTH,
+                stack_bytes: STACK_BYTES,
+            },
+            formula: FormulaCalls::default(),
+            stack_start: None,
+            #[cfg(test)]
+            stacks_made: 0,
+        }
+    }
+}
+
+impl LambdaUse {
+    // Returns why the call cannot be made, if so.
+    fn start_call(&mut self) -> Option<&'static str> {
+        self.formula.running += 1;
+        if self.formula.refusal.is_some() {
+            self.formula.refusal
+        } else if self.formula.running > self.limits.depth {
+            Some("Too many nested LAMBDA calls")
+        } else if self.is_stack_used() {
+            Some("Nested LAMBDA calls take too much stack")
+        } else {
+            None
+        }
+    }
+
+    fn end_call(&mut self) {
+        self.formula.running -= 1;
+        if self.formula.running == 0 {
+            self.formula.refusal = None;
+        }
+    }
+
+    // An eighth is kept for what a LAMBDA nests before it calls another.
+    fn is_stack_used(&self) -> bool {
+        let usable = self.limits.stack_bytes / 8 * 7;
+        self.stack_start
+            .is_some_and(|start| start.abs_diff(stack_position()) > usable)
+    }
+}
+
+fn stack_position() -> usize {
+    let local = 0u8;
+    std::ptr::from_ref(&local) as usize
+}
+
+impl Model<'_> {
+    /// Evaluates the formula of a cell or of a conditional format.
+    #[inline]
+    pub(crate) fn evaluate_formula_node(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let outer = std::mem::take(&mut self.lambda_use.formula);
+        let result = self.evaluate_node_in_context(node, cell);
+        self.lambda_use.formula = outer;
+        result
+    }
+
+    /// Evaluates the body of a LAMBDA, its arguments already bound.
+    pub(crate) fn evaluate_lambda_body(
+        &mut self,
+        body: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let result = match self.lambda_use.start_call() {
+            Some(reason) => self.refuse_lambda_call(reason, cell),
+            None if self.lambda_use.stack_start.is_some() => {
+                self.evaluate_node_in_context(body, cell)
+            }
+            None => self
+                .on_a_lambda_stack(|model| model.evaluate_node_in_context(body, cell))
+                .unwrap_or_else(|| self.refuse_lambda_call("Could not start a thread", cell)),
+        };
+        // Also when the body took the error for a value, as IFERROR does.
+        let result = self.refused_lambda_call(cell).unwrap_or(result);
+        self.lambda_use.end_call();
+        result
+    }
+
+    fn refuse_lambda_call(&mut self, reason: &'static str, cell: CellReferenceIndex) -> CalcResult {
+        self.lambda_use.formula.refusal = Some(reason);
+        CalcResult::new_error(Error::NUM, cell, reason.to_string())
+    }
+
+    /// The error of a call the formula could not make, while no other is evaluated.
+    #[inline]
+    pub(crate) fn refused_lambda_call(&self, cell: CellReferenceIndex) -> Option<CalcResult> {
+        self.lambda_use
+            .formula
+            .refusal
+            .map(|reason| CalcResult::new_error(Error::NUM, cell, reason.to_string()))
+    }
+
+    /// Runs an evaluation where LAMBDAs have room to nest, if a formula or a name has one. Without
+    /// it each LAMBDA that a cell calls would start a thread.
+    pub(crate) fn with_room_for_lambdas<T: Send>(
+        &mut self,
+        run: impl Fn(&mut Self) -> T + Sync,
+    ) -> T {
+        if self.parser.has_met_lambda() && self.lambda_use.stack_start.is_none() {
+            if let Some(value) = self.on_a_lambda_stack(&run) {
+                return value;
+            }
+        }
+        run(self)
+    }
+
+    // `None` when the thread does not start, and then nothing ran.
+    #[cold]
+    #[inline(never)]
+    fn on_a_lambda_stack<T: Send>(&mut self, run: impl FnOnce(&mut Self) -> T + Send) -> Option<T> {
+        #[cfg(test)]
+        {
+            self.lambda_use.stacks_made += 1;
+        }
+        let stack_bytes = self.lambda_use.limits.stack_bytes;
+        let model = &mut *self;
+        let ended = thread::scope(move |scope| {
+            thread::Builder::new()
+                .name("lambda".to_string())
+                .stack_size(stack_bytes)
+                .spawn_scoped(scope, move || {
+                    model.lambda_use.stack_start = Some(stack_position());
+                    run(model)
+                })
+                .ok()
+                .map(|thread| thread.join())
+        });
+        self.lambda_use.stack_start = None;
+        match ended? {
+            Ok(value) => Some(value),
+            Err(panic) => resume_unwind(panic),
+        }
+    }
+}
