@@ -3,6 +3,7 @@
 use std::mem::size_of;
 
 use crate::expressions::parser::ArrayNode;
+use crate::incremental::Recalculation;
 use crate::lambda_use::LambdaUse;
 use crate::model::Model;
 use crate::test::util::new_empty_model;
@@ -262,4 +263,45 @@ fn an_evaluation_starts_one_thread_when_there_is_a_lambda() {
         model.get_formatted_cell_value(0, 50, 1),
         Ok("6".to_string())
     );
+}
+
+// An array of 10,000 numbers takes more than the limit, and the calls of the other cell do not.
+#[test]
+fn a_cell_does_not_pay_for_the_arrays_of_the_one_that_reads_it() {
+    for (reader, read) in [("A1", "B9"), ("B9", "A1")] {
+        let mut model = new_empty_model();
+        model.lambda_use.limits.held_bytes = 100_000;
+        let formula = format!("=LET(x,SEQUENCE(10000),{read}+ROWS(x))");
+        model._set(reader, &formula);
+        model._set(read, &sum_to(10));
+        model.evaluate();
+        assert_eq!(model._get_text(read), "55", "{read}");
+        assert_eq!(model._get_text(reader), "10055", "{reader}");
+    }
+}
+
+#[test]
+fn an_edit_gives_what_a_full_evaluation_does_near_the_limit() {
+    let mut model = new_empty_model();
+    model.lambda_use.limits.held_bytes = 100_000;
+    // Inside a SUM they give one value, so an edit evaluates them alone.
+    model._set("A1", "=SUM(LET(x,SEQUENCE(10000),B1+ROWS(x)))");
+    model._set(
+        "B1",
+        "=SUM(LET(f,LAMBDA(g,n,IF(n=0,0,n+g(g,n-1))),f(f,C1)))",
+    );
+    model._set("C1", "10");
+    let mut model = UserModel::from_model(model);
+    model.evaluate();
+    let shown = |model: &UserModel| {
+        [1, 2].map(|column| model.get_formatted_cell_value(0, 1, column).unwrap())
+    };
+    assert_eq!(shown(&model), ["10055", "55"]);
+
+    model.set_user_input(0, 1, 3, "5").unwrap();
+    assert_eq!(
+        model.get_model().last_recalculation(),
+        Recalculation::Incremental
+    );
+    assert_eq!(shown(&model), ["10015", "15"]);
 }
