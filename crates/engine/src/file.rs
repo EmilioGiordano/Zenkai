@@ -38,6 +38,7 @@ pub enum Unsupported {
     WorkbookProtection,
     PrinterSettings,
     DamagedFilter,
+    ErrorValues,
 }
 
 impl Unsupported {
@@ -69,6 +70,7 @@ impl Unsupported {
             Unsupported::WorkbookProtection => "workbook protection",
             Unsupported::PrinterSettings => "printer settings",
             Unsupported::DamagedFilter => "a damaged filter",
+            Unsupported::ErrorValues => "error values a file cannot hold",
         }
     }
 }
@@ -116,8 +118,7 @@ pub fn open_xlsx_cancellable(
     let before = Stamp::of(path);
     let xlsx_read::FileRead {
         read,
-        settings,
-        tables,
+        beside,
         parts,
     } = xlsx_read::read_xlsx_file(path, &name, reader, cancel)?;
     xlsx_read::check_not_cancelled(cancel)?;
@@ -137,15 +138,7 @@ pub fn open_xlsx_cancellable(
     let held = &read.unsupported;
     let workbook = tracing::info_span!("open_workbook_build").in_scope(|| {
         preflight::run_with_engine_stack(|| {
-            Workbook::from_file(
-                read.book,
-                settings,
-                tables,
-                file,
-                known,
-                held,
-                cancel.as_ref(),
-            )
+            Workbook::from_file(read.book, beside, file, known, held, cancel.as_ref())
         })
     })?;
     Ok(Opened {

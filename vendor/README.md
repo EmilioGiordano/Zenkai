@@ -34,6 +34,31 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   from the `ironcalc_base` patch. Test:
   `formulas_that_do_not_parse_are_never_saved_as_a_shared_formula` in
   `crates/engine/tests/unknown_functions.rs`.
+- A formula that a shared formula of a file cannot hold is written in full in each cell: one
+  with a reference that names a sheet, its own included, a range between two expressions, an
+  array constant or a LAMBDA ([MS-XLSB] 2.5.98.98 and [MS-XLS] 2.5.198.118,
+  SharedParsedFormula), and, to be safe, one with an unknown function, a bound name, the name
+  of a table or `A1#`. It is decided once per stored formula. `names_a_sheet` tells the ones
+  Excel is known to refuse the whole file for, so a caller can find them in a file
+  (`src/export/shared_formulas.rs`, `src/export/worksheets.rs`). Needs the shared formula runs
+  above and `any_node`, `may_keep_stored_value` and `Function` from the `ironcalc_base` patches.
+  Tests: `crates/engine/tests/excel_refusals.rs`.
+- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
+  `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
+  whose stored value the import may keep, so it is evaluated when the file is opened
+  (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
+  the `ironcalc_base` patch. A `#SPILL!` or `#CALC!` that is not a formula stays `#VALUE!`, as
+  the rich value parts Excel tells them apart with are not written, so `ERROR.TYPE.xlsx`, which
+  holds two, is in `tests/calc_test_no_export`. `excel_code` is public, so a caller can tell
+  which values that changes. Tests: `crates/engine/tests/excel_refusals.rs`.
+- The xlsx export writes numbers from 1E+21 and below 0.00001 with an exponent, as Excel does,
+  instead of up to 330 digits, and an infinity as `#NUM!` (`src/export/number_text.rs`, used by
+  the cells, sizes, fonts and conditional formats). Tests: in `src/export/number_text.rs` and
+  `crates/engine/tests/excel_refusals.rs`.
+- The core properties leave out a creation date that is empty or is not a date, which Excel
+  refuses the file for, keep one without seconds, and escape the creator
+  (`src/export/doc_props.rs`). Test:
+  `core_xml_holds_no_date_excel_cannot_read_and_escapes_the_creator` in that file.
 - The xlsx export writes an `@` in an array or dynamic array formula as `_xlfn.SINGLE`
   instead of dropping it where a plain formula's import would add it again, which the import
   of an array formula never does, so `=B1:B3+@C1:E1` reopened as `=B1:B3+C1:E1`
@@ -198,6 +223,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `ironcalc_base`. Cell references outside the sheet were already an error through
   `parse_reference_a1`. Tests: `test_row_indexes_outside_the_sheet_are_an_error` and
   `test_empty_rows_outside_the_sheet_are_dropped` in `tests/test.rs`.
+- The xlsx export writes `xml:space="preserve"` on a shared string, and on the cached `<v>`
+  of a text result (`t="str"`), that starts or ends with a space, tab or line break, which
+  Excel trims otherwise; other texts are written as before (`src/export/escape.rs`,
+  `src/export/shared_strings.rs`, `src/export/worksheets.rs`). Stands on its own. Tests:
+  `a_shared_string_item_with_white_space_at_an_end_preserves_it` and
+  `text_results_with_white_space_at_an_end_preserve_it` in `src/export/test/test_export.rs`.
 - The xlsx import and export read and write `shrinkToFit` on a cell format's `<alignment>`,
   which both dropped, so a file with it lost it on open and save (`src/import/styles.rs`,
   `src/export/styles_util.rs`; the per-item style writer shares the alignment writer, as does
@@ -612,11 +643,46 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The answers are the ones the scan gave, as styles are only appended while a fill runs.
   Depends on the `fill_formula` patch above (`src/model.rs` `UnitsStyles`,
   `apply_formula_units`). Tests: `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::fill_formula_and_style` fills a formula and the whole cell format of its source
+  as one edit and one diff, instead of writing every cell with `fill_formula`, working out a
+  number format for each, and writing all of them again with `fill_style`. A fill of either
+  kind looks each cell up once to write it, keeps nothing per cell for undo when the area was
+  empty (`HeldCells::Nothing`), grows the vectors of a full row by the cells it adds or an
+  eighth (`CellStore::insert_with_room`), and works out the format a formula takes from the cells it
+  reads once for each combination of their styles (`src/formula_styles.rs`, `src/units.rs`
+  `FormattedCell`). Depends on the `fill_formula`, `fill_style` and `UnitsStyles` patches above
+  and on the cell store kept in blocks of rows (`src/user_model/fill_formula.rs`,
+  `src/cell_store.rs`). Tests: `src/test/user_model/test_fill_formula_random.rs`,
+  `src/test/user_model/test_fill_formula.rs` and in the modules.
 - `UserModel::can_fill_formula` says, changing nothing, whether `fill_formula` would fill an
   area by sharing, so a caller can build the texts of an area it has to fill as text before
   it starts writing (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch
   above. Test: `can_fill_formula_answers_as_fill_formula_does_and_changes_nothing` in
   `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::can_share_copies` says whether a formula text, copied to every cell of an area,
+  is stored there as one formula, so a caller can enter the first copy and fill the others
+  from it (`src/user_model/fill_formula.rs`). A formula stored as a dynamic array is not
+  shared, as it has to be evaluated first. Depends on the `fill_formula` patch above.
+  Tests: `copies_that_share_a_formula_match_each_copy_entered` and
+  `copies_that_are_stored_apart_do_not_share_a_formula` in
+  `src/test/user_model/test_fill_formula_random.rs`.
+- Redoing a group evaluated between its edits evaluates before a fill whose area a spill
+  still takes, as that evaluation had moved it away; the redo failed there with part of the
+  step done (`src/user_model/undo_redo.rs`). Depends on the `fill_formula` patch above.
+  Test: `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again` in
+  `src/test/user_model/test_fill_formula.rs`.
+- A filled area is recalculated as one: the pending edits keep it as an area, the dependency
+  index holds its formula once with what it reads by offset (`FormulaRun`) instead of an
+  entry per cell, its dependents are found an area at a time, and inserting or deleting rows
+  or columns splits the run only where a formula parts from what it reads. Volatile formulas,
+  SUBTOTAL, references resolved at run time, a range widened to the shape of another (as
+  COUNTIF does), formulas stored as dynamic arrays, areas under `MIN_AREA_CELLS` and those past
+  `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
+  `src/dependency_index.rs`, `src/incremental.rs`, `src/user_model/recalculation.rs`,
+  `src/cell_store.rs` `iter_between`). Depends on the incremental recalculation, on its
+  conditional formats by offset, on the line edits that keep the index and on the
+  `fill_formula` patch above. Tests: `src/test/test_line_recalculation.rs` and in the modules;
+  Zenkai's `crates/engine/tests/filled_area_recalc.rs`.
 - The full evaluation lists the cells holding a formula instead of every cell, so a
   workbook of millions of values no longer builds a 12-byte index of each one first
   (`src/model.rs`, `get_formula_cells`). Stands on its own. Tests:
@@ -712,6 +778,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   stable spill costs what it did. Clearing an area leaves a position without a cell as it
   is instead of writing an empty cell there, so deleting a whole spill keeps none of it.
   Stands on its own. Tests: `src/test/user_model/test_spill_leftover_cells.rs`.
+- Overwriting or clearing a dynamic array clears only the cells it still spills into. One
+  written since the last evaluation, as inside a paused edit or on redo, was lost with them
+  (`Worksheet::clear_spill_of` in `src/worksheet.rs`, used in `src/model.rs`). Depends on the
+  patch above. Upstream has the fault. Tests:
+  `an_overwritten_array_leaves_what_was_entered_over_its_spill` and
+  `redo_of_a_group_leaves_what_was_entered_over_a_spill` in the same file.
 - Date serials below 61 carry Excel's 1900 labels: serial 1 is 1/1/1900, 60 the fictitious
   2/29/1900 and 0 is 1/0/1900, in number formats and TEXT, DAY, MONTH, YEAR and WEEKDAY,
   and DATE, DATEVALUE and typed dates give those serials back; a typed date before 1/1/1900
@@ -1106,6 +1178,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   for it (`src/unknown_functions.rs`). Needs the unknown function cached values patch and
   the R1C1 parse patch below. Test:
   `formulas_that_do_not_parse_keep_their_cached_values` in `src/unknown_functions.rs`.
+- `any_node`, `Function` and `may_keep_stored_value`, which tells whether opening a file may keep
+  the value it stores for a formula, are public, so the export can judge a formula
+  (`src/expressions/parser/structured_reference.rs`, `src/unknown_functions.rs`, `src/lib.rs`).
+  Tests: `crates/engine/tests/excel_refusals.rs`.
 - `has_parse_error` tells whether a parse error stands anywhere in a parsed formula, so the
   export can write such a formula whole (`src/unknown_functions.rs`, exported from
   `src/lib.rs`). Needs the patch above. Tested through the export patch that uses it.

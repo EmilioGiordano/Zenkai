@@ -8,6 +8,7 @@ use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
 use crate::range_set::RangeSet;
+use crate::shared_copies::FilledFormat;
 use crate::workbook::{
     Copied, Engine, MAX_FILL_CELLS, Workbook, col_i32, rejected, row_i32, select, tiled_extent,
 };
@@ -168,10 +169,22 @@ pub(crate) fn paste_special(
             })
         })
         .collect();
-    let written = written_cells(&source, &origins, target.start, (rows, cols), &tile);
+    let pasted = Range::new(
+        target.start,
+        CellPos::new(
+            target.start.row.offset(i64::from(rows) - 1),
+            target.start.col.offset(i64::from(cols) - 1),
+        ),
+    );
+    let one_formula =
+        whole && origins.len() > 1 && copies_one_formula(book, sheet, copied, &source, pasted)?;
+    let written = written_cells(&source, &origins, pasted, &tile);
     let mut paste_tiles = |book: &mut Workbook| {
         // All at once: each tile on its own would index the sheet's ignores again.
         book.forget_ignores(sheet, &written);
+        if one_formula {
+            return paste_one_formula(book, sheet, copied, pasted);
+        }
         origins.iter().try_for_each(|at| {
             if whole {
                 book.paste(sheet, *at, copied, false)
@@ -187,22 +200,69 @@ pub(crate) fn paste_special(
     }
 }
 
-fn written_cells(
+// Whether `copied` is one cell with a formula that every cell of `target` can share. What a
+// paste adds or refuses cell by cell is left to the tiles: conditional formats, the rows a
+// filter hides, arrays, and the texts of the Text format.
+fn copies_one_formula(
+    book: &mut Workbook,
+    sheet: SheetId,
+    copied: &Copied,
     source: &Source,
-    origins: &[CellPos],
-    start: CellPos,
-    (rows, cols): (u32, u32),
-    tile: &Tile<'_>,
-) -> RangeSet {
+    target: Range,
+) -> Result<bool, EngineError> {
+    let (first_row, first_col, last_row, last_col) = source.range;
+    let ([cell], true) = (
+        source.cells.as_slice(),
+        (first_row, first_col) == (last_row, last_col),
+    ) else {
+        return Ok(false);
+    };
+    let has_no_rules = copied
+        .payload
+        .get("conditional_formats")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    let is_text = cell
+        .fields
+        .get("style")
+        .and_then(|style| style.get("num_fmt"))
+        .is_none_or(|code| code == "@");
+    if !has_no_rules || is_text || book.check_paste_rows(sheet, target).is_err() {
+        return Ok(false);
+    }
+    let Some(text) = cell.fields.get("text").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let from = CellPos::new(
+        RowIdx::clamped(i64::from(cell.row) - 1),
+        ColIdx::clamped(i64::from(cell.col) - 1),
+    );
+    book.can_share_copies(sheet, text, from, target)
+}
+
+// Inside a step that is open. Evaluated once at its end: the value of the first cell could
+// spill an array of another cell over the rest.
+fn paste_one_formula(
+    book: &mut Workbook,
+    sheet: SheetId,
+    copied: &Copied,
+    target: Range,
+) -> Result<(), EngineError> {
+    book.log_bookkeeping(sheet, target);
+    book.evaluated_once(|book| {
+        book.paste(sheet, target.start, copied, false)?;
+        book.share_first_cell(sheet, target, FilledFormat::OfSource)
+    })?;
+    book.model
+        .select_without_invalidation(|model| select(model, sheet, Range::single(target.end)))
+}
+
+fn written_cells(source: &Source, origins: &[CellPos], pasted: Range, tile: &Tile<'_>) -> RangeSet {
     if tile.content == PasteContent::Formats {
         return RangeSet::default();
     }
     if !tile.skip_blanks {
-        let end = CellPos::new(
-            start.row.offset(i64::from(rows) - 1),
-            start.col.offset(i64::from(cols) - 1),
-        );
-        return RangeSet::of([Range::new(start, end)]);
+        return RangeSet::of([pasted]);
     }
     let (first_row, first_col, ..) = source.range;
     let offsets: Vec<(i32, i32)> = source

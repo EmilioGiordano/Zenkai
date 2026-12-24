@@ -20,7 +20,7 @@ use crate::ReadError;
 use crate::limits::{self, BYTES_PER_UNIQUE_STRING};
 use crate::shapes::{ShapeReader, Sharing, SheetNames};
 use crate::text::parse_bool_false;
-use values::{ValueCell, formula_cell};
+use values::{ValueCell, excel_refuses, formula_cell};
 
 // Anything the checker in the engine's preflight looks at; inside <sheetData> only <f> is
 // expected, so any other one means a file this reader does not handle. That includes the
@@ -75,6 +75,7 @@ pub(crate) struct SheetCells {
     string_bytes: u64,
     job_bytes: u64,
     result_text_bytes: u64,
+    pub(crate) refused_value: bool,
 }
 
 // What the memory budget is charged for, so a piece pays for the difference it added.
@@ -369,6 +370,7 @@ impl<'a> Scanner<'a, '_> {
             None if value.is_none() => "empty",
             None => "n",
         };
+        self.cells.refused_value |= excel_refuses(cell_type, value.as_deref());
         let style = style_index(s.as_deref());
         self.cells.highest_style = self.cells.highest_style.max(style);
 

@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
+    cell_areas::{CellArea, CellSet},
     cell_store::CellStore,
     cf_index::CfIndex,
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
-        hidden_rows_read, precedent_rects, precedents_by_offset, CellKey, OffsetPrecedent,
-        PrecedentRect, SheetsRead,
+        hidden_rows_read, precedent_rects, precedents_by_offset, OffsetPrecedent, PrecedentRect,
+        SheetsRead,
     },
     expressions::{parser::Node, types::CellReferenceRC},
     types::Cell,
@@ -205,16 +206,16 @@ fn reads_of(rects: Vec<PrecedentRect>) -> Reads {
 }
 
 impl CfRun {
-    fn reads_changed(&self, changed: &HashSet<CellKey>) -> bool {
+    fn reads_changed(&self, changed: &CellSet) -> bool {
         match &self.reads {
             Reads::Nothing => false,
             Reads::Always => true,
-            Reads::Cells(rects) => changed.iter().any(|&(sheet, row, column)| {
-                rects
-                    .iter()
-                    .any(|&(rect_sheet, row1, column1, row2, column2)| {
-                        rect_sheet == sheet && inside((row1, column1, row2, column2), row, column)
-                    })
+            Reads::Cells(rects) => rects.iter().any(|&(sheet, row1, column1, row2, column2)| {
+                changed.has_any_in(&CellArea {
+                    sheet,
+                    first: (row1, column1),
+                    last: (row2, column2),
+                })
             }),
         }
     }
@@ -246,9 +247,9 @@ impl CfRun {
     }
 
     // The cells of the range whose formula reads one of the `changed` cells.
-    fn cells_reading(&self, readers: &Readers, changed: &HashSet<CellKey>) -> Refresh {
+    fn cells_reading(&self, readers: &Readers, changed: &CellSet) -> Refresh {
         let mut cells: HashSet<(i32, i32)> = HashSet::new();
-        for &cell in changed {
+        for cell in changed.iter() {
             for precedent in &readers.precedents {
                 let Some(area) = precedent.readers_of(cell, readers.anchor) else {
                     continue;
@@ -338,7 +339,7 @@ impl Model<'_> {
     // which rows of those sheets are hidden changed since it ran.
     pub(crate) fn reevaluate_conditional_formatting(
         &mut self,
-        changed: &HashSet<CellKey>,
+        changed: &CellSet,
         sheets_with_rows_shown_or_hidden: &[u32],
     ) {
         let today = self.cf_today();
@@ -352,7 +353,7 @@ impl Model<'_> {
             let on_sheet: Vec<(i32, i32)> = changed
                 .iter()
                 .filter(|(changed_sheet, _, _)| *changed_sheet == sheet)
-                .map(|&(_, row, column)| (row, column))
+                .map(|(_, row, column)| (row, column))
                 .collect();
             let mut blanks_changed = false;
             for at in 0..cf_sheet.runs.len() {
@@ -380,7 +381,7 @@ impl Model<'_> {
         sheet: u32,
         cf_sheet: &mut CfSheet,
         at: usize,
-        changed: &HashSet<CellKey>,
+        changed: &CellSet,
         on_sheet: &[(i32, i32)],
         today: Option<i64>,
     ) {
@@ -681,17 +682,16 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::collections::HashSet;
-
-    use super::{cell_with_value, inside, MAX_CHECKED_RANGES, MAX_PARTIAL_CELLS};
+    use super::{cell_with_value, inside, CellSet, MAX_CHECKED_RANGES, MAX_PARTIAL_CELLS};
     use crate::cf_index::checks;
     use crate::cf_types::{
         CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, PeriodType, TextOperator,
         ValueOperator,
     };
     use crate::expressions::utils::number_to_column;
-    use crate::test::util::new_empty_model;
+    use crate::test::util::{edits_of, new_empty_model};
     use crate::types::Dxf;
+    use crate::user_model::recalculation::Edits;
     use crate::{Model, Recalculation};
 
     fn text_contains_a() -> CfRuleInput {
@@ -737,10 +737,21 @@ mod tests {
             .is_some_and(|results| matches!(results[0].0, CfCellResult::Dxf(id) if id != 99))
     }
 
+    fn rows_hidden_on(sheet: u32) -> Edits {
+        Edits {
+            sheets_with_rows_shown_or_hidden: vec![sheet],
+            ..Edits::default()
+        }
+    }
+
     fn edit(model: &mut Model, cell: &str, value: &str) {
         model._set(cell, value);
         let reference = model._parse_reference(cell);
-        model.evaluate_incremental(&[(reference.sheet, reference.row, reference.column)], &[]);
+        model.evaluate_incremental(&edits_of(&[(
+            reference.sheet,
+            reference.row,
+            reference.column,
+        )]));
         assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     }
 
@@ -811,10 +822,10 @@ mod tests {
             edit(&mut model, "D5", "1");
             assert!(survives(&model, 9));
             model.set_row_hidden(1, 2, true).unwrap();
-            model.evaluate_incremental(&[], &[1]);
+            model.evaluate_incremental(&rows_hidden_on(1));
             assert!(survives(&model, 9));
             model.set_row_hidden(0, 2, true).unwrap();
-            model.evaluate_incremental(&[], &[0]);
+            model.evaluate_incremental(&rows_hidden_on(0));
             assert_eq!(model.last_recalculation(), Recalculation::Incremental);
             assert!(!survives(&model, 9));
         }
@@ -847,10 +858,10 @@ mod tests {
             stop_if_true: false,
         };
         let mut model = planted("A1:A10", rule, 9);
-        model.reevaluate_conditional_formatting(&HashSet::new(), &[]);
+        model.reevaluate_conditional_formatting(&CellSet::default(), &[]);
         assert!(survives(&model, 9));
         model.cf_runs[0].runs[0].day = Some(0);
-        model.reevaluate_conditional_formatting(&HashSet::new(), &[]);
+        model.reevaluate_conditional_formatting(&CellSet::default(), &[]);
         assert!(!survives(&model, 9));
     }
 
@@ -859,7 +870,7 @@ mod tests {
         let areas = |count: usize| {
             ["A1:A5000", "B1:B5000", "C1:C5000", "D1:D5000", "E1:E5000"][..count].join(" ")
         };
-        let changed: HashSet<_> = (1..=4096).map(|row| (0, row, 1)).collect();
+        let changed: CellSet = (1..=4096).map(|row| (0, row, 1)).collect();
         for (count, kept) in [(4, true), (5, false)] {
             let mut model = planted(&areas(count), text_contains_a(), 5000);
             model.reevaluate_conditional_formatting(&changed, &[]);
@@ -878,7 +889,7 @@ mod tests {
         let last_row = i32::try_from(MAX_PARTIAL_CELLS).unwrap() + 904;
         for (edited, kept) in [(MAX_PARTIAL_CELLS, true), (MAX_PARTIAL_CELLS + 1, false)] {
             let mut model = planted(&format!("A1:A{last_row}"), text_contains_a(), last_row);
-            let changed: HashSet<_> = (1..=i32::try_from(edited).unwrap())
+            let changed: CellSet = (1..=i32::try_from(edited).unwrap())
                 .map(|row| (0, row, 1))
                 .collect();
             model.reevaluate_conditional_formatting(&changed, &[]);
@@ -1060,7 +1071,7 @@ mod tests {
                 };
                 let input = random.input();
                 model._set(&name(row, column), &input);
-                model.evaluate_incremental(&[(0, row, column)], &[]);
+                model.evaluate_incremental(&edits_of(&[(0, row, column)]));
                 steps += 1;
                 if model.last_recalculation() == Recalculation::Incremental {
                     incremental += 1;
