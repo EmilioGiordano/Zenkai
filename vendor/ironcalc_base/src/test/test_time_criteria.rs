@@ -11,7 +11,8 @@ const NEW_YEAR_2020: f64 = 43_831.0;
 
 fn matches_in(criterion: &str, value: CalcResult, locale: &str, date_system: DateSystem) -> bool {
     let criterion = CalcResult::String(criterion.to_string());
-    build_criteria(&criterion, get_locale(locale).unwrap(), date_system)(&value)
+    let matches = build_criteria(&criterion, get_locale(locale).unwrap(), date_system);
+    matches(&value)
 }
 
 fn matches(criterion: &str, value: f64) -> bool {
