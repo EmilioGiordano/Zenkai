@@ -17,7 +17,7 @@ use crate::fingerprint::{
     sheet_print,
 };
 use crate::held::Held;
-use crate::replaced_errors::ReplacedErrors;
+use crate::replaced_errors::StoredErrors;
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
@@ -153,19 +153,17 @@ pub(crate) struct Contents {
     // By position, as `worksheets`: whether the part holds something Excel refuses, which an
     // earlier Zenkai wrote. The next save writes the sheet whole, edited or not.
     pub(crate) refused_by_excel: Vec<bool>,
+    // By position, as `worksheets`.
+    pub(crate) stored_errors: Vec<StoredErrors>,
     // How many links to other workbooks its workbook part lists.
     pub(crate) links: usize,
 }
 
 impl Contents {
-    // The error values the file stores as another one. A sheet Excel refuses may hold the codes
-    // themselves, which the next save changes.
-    pub(crate) fn replaced_errors(&self, sheet_id: u32) -> Option<ReplacedErrors> {
+    // By the sheet's own id, as the sheets may have moved. A sheet the file lacks has none.
+    pub(crate) fn stored_errors_of(&self, sheet_id: u32) -> Option<StoredErrors> {
         let index = self.sheet_ids.iter().position(|id| *id == sheet_id)?;
-        match self.refused_by_excel.get(index)? {
-            true => None,
-            false => self.sheets.get(index).map(SheetPrint::replaced_errors),
-        }
+        self.stored_errors.get(index).copied()
     }
 
     // For the sheets in `parts`, whose zoom could not be written over that of `file`.
@@ -450,6 +448,10 @@ pub(crate) fn opened(
                 filters: filter_areas(data.book),
                 names: name_formulas(data.book),
                 names_place: layout.names_place,
+                stored_errors: sheets
+                    .iter()
+                    .map(|print| StoredErrors::read(print.replaced_errors()))
+                    .collect(),
                 sheets,
                 zooms: sheet_zooms(data.book, carried),
                 selected: selected_sheet(data.book),

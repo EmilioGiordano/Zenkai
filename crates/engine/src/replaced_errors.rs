@@ -25,8 +25,40 @@ impl ReplacedErrors {
         self.0 = self.0.wrapping_add(other.0);
     }
 
-    // `in_file` are the values the file already stores as another one.
-    pub(crate) fn lost_by_saving(self, in_file: ReplacedErrors) -> bool {
-        self != ReplacedErrors::default() && self != in_file
+    pub(crate) fn is_none(self) -> bool {
+        self == ReplacedErrors::default()
+    }
+}
+
+// What the file on disk has of the values of a sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoredErrors {
+    // The file was read and may hold the values themselves, as Excel does with `vm`: they are
+    // lost once their cells are written, and which of the cells were is not kept.
+    AsRead,
+    // A save wrote each of these as another value.
+    Replaced(ReplacedErrors),
+}
+
+impl StoredErrors {
+    // Of a file just read, whose sheet shows `errors`.
+    pub(crate) fn read(errors: ReplacedErrors) -> StoredErrors {
+        match errors.is_none() {
+            true => StoredErrors::Replaced(errors),
+            false => StoredErrors::AsRead,
+        }
+    }
+
+    // Whether a save that writes the cells with the values `written`, of the `now` its sheet
+    // has, changes one the file still holds or never had.
+    pub(crate) fn lost_by(self, written: ReplacedErrors, now: ReplacedErrors) -> bool {
+        !written.is_none() && self != StoredErrors::Replaced(now)
+    }
+
+    pub(crate) fn after(self, written: ReplacedErrors, now: ReplacedErrors) -> StoredErrors {
+        match self {
+            StoredErrors::AsRead if written != now => StoredErrors::AsRead,
+            _ => StoredErrors::Replaced(now),
+        }
     }
 }

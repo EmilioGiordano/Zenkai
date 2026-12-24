@@ -242,6 +242,7 @@ pub(crate) fn patch_plan(
     let mut notes = Vec::new();
     let mut whole: BTreeSet<usize> = (0..prints.len()).filter(|&index| refused(index)).collect();
     let mut written_whole = BTreeSet::new();
+    let mut written_errors = Vec::new();
     let mut pending = changed;
     // A sheet that names a table this save unlinks is written whole, also when it did not
     // change: a copy of its rows would name a table the file no longer holds.
@@ -252,18 +253,6 @@ pub(crate) fn patch_plan(
                 return Err(rejected("a changed sheet is not in the saved file"));
             };
             let part = part.clone();
-            let replaced_in_file = data
-                .book
-                .worksheets
-                .get(index)
-                .and_then(|sheet| saved.replaced_errors(sheet.sheet_id))
-                .unwrap_or_default();
-            if prints[index]
-                .replaced_errors()
-                .lost_by_saving(replaced_in_file)
-            {
-                dropped.insert(Unsupported::ErrorValues);
-            }
             let intact = tables_intact(data, carried, &held, index);
             // A sheet written row by row keeps everything the file holds around its rows, which
             // is only right while its tables still match their headers.
@@ -285,6 +274,7 @@ pub(crate) fn patch_plan(
                 }
                 let mut job = row_job(data, carried, index, part, blocks, &prints[index].bounds())?;
                 job.zoom = zoom_edit(data.book, carried, &saved.zooms, index);
+                written_errors.push((index, job.replaced_errors));
                 sheets.push(SheetPatch::Rows(Box::new(job)));
                 continue;
             }
@@ -337,6 +327,7 @@ pub(crate) fn patch_plan(
                 .get_mut(index)
                 .ok_or_else(|| rejected("a changed sheet is not in the saved file"))? =
                 in_file.rewritten(relationships);
+            written_errors.push((index, job.replaced_errors));
             sheets.push(SheetPatch::Whole(Box::new(job)));
             written_whole.insert(index);
         }
@@ -378,6 +369,20 @@ pub(crate) fn patch_plan(
         });
         whole.extend(pending.iter().copied());
     };
+    let mut stored_errors = saved.stored_errors.clone();
+    // A sheet written by rows and then whole is there twice, the last time as it is written.
+    for (index, written) in written_errors {
+        let now = prints[index].replaced_errors();
+        let (Some(in_file), Some(stored)) =
+            (saved.stored_errors.get(index), stored_errors.get_mut(index))
+        else {
+            return Err(rejected("a changed sheet is not in the saved file"));
+        };
+        if in_file.lost_by(written, now) {
+            dropped.insert(Unsupported::ErrorValues);
+        }
+        *stored = in_file.after(written, now);
+    }
     let written: HashSet<String> = sheets.iter().map(|job| job.part().to_string()).collect();
     for (index, part) in saved.worksheets.iter().enumerate() {
         if !written.contains(part)
@@ -455,6 +460,7 @@ pub(crate) fn patch_plan(
         losses_through: carried.losses(),
         deletion: saved.deletion,
         refused_by_excel: vec![false; prints.len()],
+        stored_errors,
         links: saved.links.saturating_add(links.len()),
     };
     Ok(Some(Patched {
@@ -818,6 +824,7 @@ mod tests {
                 losses_through: 0,
                 deletion: 0,
                 refused_by_excel: vec![false],
+                stored_errors: Vec::new(),
                 links: 0,
             },
             unspliceable: Vec::new(),

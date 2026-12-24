@@ -18,7 +18,7 @@ use crate::file::{Unsupported, create_temp, remove_temp};
 use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
-use crate::replaced_errors::ReplacedErrors;
+use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save_parts::PartWriter;
 use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
@@ -51,7 +51,7 @@ pub(crate) struct SheetJob {
     pub(crate) formulas: Vec<(Node, StaticResult)>,
     pub(crate) settings: Option<SheetSettings>,
     pub(crate) selected: bool,
-    replaced_errors: ReplacedErrors,
+    pub(crate) replaced_errors: ReplacedErrors,
 }
 
 impl SheetJob {
@@ -249,13 +249,13 @@ fn full_sheets(data: ModelData<'_>, carried: &Carried) -> Result<Vec<SheetJob>, 
         .collect()
 }
 
-// `source` is what the workbook's file holds, by the sheet's own id as the sheets may have moved.
+// `source` is what the workbook's file holds.
 fn loses_error_values(sheets: &[SheetJob], source: Option<&SavedFile>) -> bool {
     sheets.iter().any(|job| {
         let in_file = source
-            .and_then(|file| file.contents.replaced_errors(job.sheet.sheet_id))
-            .unwrap_or_default();
-        job.replaced_errors.lost_by_saving(in_file)
+            .and_then(|file| file.contents.stored_errors_of(job.sheet.sheet_id))
+            .unwrap_or(StoredErrors::AsRead);
+        in_file.lost_by(job.replaced_errors, job.replaced_errors)
     })
 }
 
@@ -345,6 +345,10 @@ fn full_contents(
     links: usize,
 ) -> Result<Contents, EngineError> {
     let held = Held::written_whole(written_whole(data, carried));
+    let stored_errors = sheets
+        .iter()
+        .map(|print| StoredErrors::Replaced(print.replaced_errors()))
+        .collect();
     Ok(Contents {
         worksheets: (0..sheets.len()).map(full_part).collect(),
         remains: vec![Remains::Nothing; sheets.len()],
@@ -368,6 +372,7 @@ fn full_contents(
         losses_through: carried.losses(),
         deletion: carried.deletion(),
         refused_by_excel: vec![false; data.book.worksheets.len()],
+        stored_errors,
         links,
     })
 }
