@@ -197,11 +197,7 @@ fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
         });
         if let Some((first, last)) = table {
             let table = table_over(&format!("A{first}:A{last}"));
-            model
-                .model
-                .workbook
-                .tables
-                .insert(table.name.clone(), table);
+            model.set_parser_tables(HashMap::from([(table.name.clone(), table)]));
         }
         let first = 1 + random.below(ROWS);
         let last = first + random.below(ROWS - first + 1);
@@ -238,6 +234,52 @@ fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
             );
         }
     }
+}
+
+// A table that moves is handed to the parser at its new range. The table of the file stays.
+#[test]
+fn subtotal_follows_the_filtered_tables_of_the_parser() {
+    let mut model = new_empty_user_model();
+    for (row, value) in [(2, "1"), (3, "2"), (4, "4")] {
+        model.set_user_input(0, row, 1, value).unwrap();
+    }
+    model.set_rows_hidden(0, 3, 3, true).unwrap();
+    model.set_user_input(0, 1, 2, "=SUBTOTAL(9,A2:A4)").unwrap();
+    model.set_user_input(0, 1, 3, "=B1*2").unwrap();
+    let shown = |model: &UserModel| {
+        [2, 3].map(|column| model.get_formatted_cell_value(0, 1, column).unwrap())
+    };
+    assert_eq!(shown(&model), ["7", "14"]);
+
+    let one = |table: Table| HashMap::from([(table.name.clone(), table)]);
+    let renamed = |name: &str| Table {
+        sheet_name: name.to_string(),
+        ..table_over("A1:A4")
+    };
+    let unfiltered = Table {
+        has_filters: false,
+        ..table_over("A1:A4")
+    };
+    let evaluations = model.get_model().full_evaluations();
+    for elsewhere in [
+        one(table_over("A4:A9")),
+        one(unfiltered),
+        one(renamed("")),
+        HashMap::new(),
+    ] {
+        model.set_parser_tables(one(table_over("A1:A4")));
+        assert_eq!(shown(&model), ["5", "10"]);
+        model.set_parser_tables(elsewhere.clone());
+        assert_eq!(shown(&model), ["7", "14"], "{elsewhere:?}");
+    }
+    assert_eq!(model.get_model().full_evaluations(), evaluations);
+
+    model.pause_evaluation();
+    model.set_parser_tables(one(table_over("A1:A4")));
+    assert_eq!(shown(&model), ["7", "14"]);
+    model.resume_evaluation();
+    model.evaluate();
+    assert_eq!(shown(&model), ["5", "10"]);
 }
 
 #[test]
