@@ -16,12 +16,14 @@ fn index(value: usize) -> Result<i32, ReadError> {
 }
 
 // Puts the cells into the workbook IronCalc built from the stub, numbering strings and
-// formulas in document order, sheet after sheet, exactly as its importer does.
+// formulas in document order, sheet after sheet, exactly as its importer does. Returns, by
+// sheet, the number of each formula its part writes as a shared one.
 pub(crate) fn fill(
     workbook: &mut Workbook,
     sheets: Vec<SheetCells>,
     converted: Converted,
-) -> Result<(), ReadError> {
+) -> Result<Vec<Vec<i32>>, ReadError> {
+    let mut shared_by_sheet = Vec::with_capacity(sheets.len());
     // The workbook's own strings are only borrowed, never cloned: fresh strings are
     // collected per sheet and appended once, after every lookup is done.
     let base = index(workbook.shared_strings.len())?;
@@ -69,6 +71,7 @@ pub(crate) fn fill(
         }
         let (shared_formulas, resolved) =
             resolve_formulas(&cells.events, ids, &converted.distinct)?;
+        shared_by_sheet.push(written_as_shared(&cells.events, &resolved));
 
         let mut data = cells.data;
         for slot in &cells.string_cells {
@@ -101,7 +104,19 @@ pub(crate) fn fill(
     workbook
         .shared_strings
         .extend(fresh_order.into_iter().map(|text| text.to_string()));
-    Ok(())
+    Ok(shared_by_sheet)
+}
+
+fn written_as_shared(events: &[FormulaEvent], resolved: &[i32]) -> Vec<i32> {
+    let mut shared: Vec<i32> = events
+        .iter()
+        .zip(resolved)
+        .filter(|(event, _)| matches!(event, FormulaEvent::SharedAnchor { .. }))
+        .map(|(_, formula)| *formula)
+        .collect();
+    shared.sort_unstable();
+    shared.dedup();
+    shared
 }
 
 // IronCalc keeps one list of formulas per sheet and reuses an entry with the same text. A

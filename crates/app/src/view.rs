@@ -221,7 +221,7 @@ use crate::csv_preview::Format as ColumnFormat;
 use crate::decimals;
 use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, FileJob};
 use crate::documents::{Documents, Step};
-use crate::failure::{Failure, offer_another_location, save_failure};
+use crate::failure::{Failure, offer_another_location, offers_another_location, save_failure};
 use crate::files;
 use crate::filter::texts::records_found;
 use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
@@ -2665,9 +2665,14 @@ impl Workspace {
                         return;
                     }
                     Err(error) => {
-                        let asks_again = document.path.as_ref() == Some(&path);
+                        let elsewhere = offers_another_location(&error);
+                        let asks_again = elsewhere && document.path.as_ref() == Some(&path);
+                        let failure = save_failure(&path, &error);
                         this.notify_failure(
-                            offer_another_location(save_failure(&path, &error)),
+                            match elsewhere {
+                                true => offer_another_location(failure),
+                                false => failure,
+                            },
                             cx,
                         );
                         this.flush_edits(id, cx);

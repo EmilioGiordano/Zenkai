@@ -892,14 +892,9 @@ impl<'a> UserModel<'a> {
             PendingRecalculation::nothing(),
         ) {
             PendingRecalculation::Workbook => self.model.evaluate_indexed(),
-            PendingRecalculation::Cells(edits) => self
-                .model
-                .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden),
+            PendingRecalculation::Cells(edits) => self.model.evaluate_incremental(&edits),
             PendingRecalculation::CellsAndRules(edits) => {
-                self.model.evaluate_incremental_with_every_rule(
-                    &edits.cells,
-                    &edits.sheets_with_rows_shown_or_hidden,
-                );
+                self.model.evaluate_incremental_with_every_rule(&edits);
             }
         }
     }
