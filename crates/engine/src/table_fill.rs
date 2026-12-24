@@ -33,18 +33,25 @@ impl Workbook {
         if growing.is_empty() {
             return self.edit_lines(sheet, op, insert);
         }
+        self.in_a_step_or_taken_back(|book| {
+            book.edit_lines(sheet, op, insert)?;
+            book.fill_calculated_columns(sheet, op, &growing)
+        })
+    }
+
+    fn in_a_step_or_taken_back(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
         // Inside a caller's step the caller owns the step, so only an insert that opens its
         // own takes it back.
         let owns_step = !self.model.is_edit_group_open();
         let depth = self.undo_depth();
-        let inserted = self.as_one_undo_step(|book| {
-            book.edit_lines(sheet, op, insert)?;
-            book.fill_calculated_columns(sheet, op, &growing)
-        });
-        if inserted.is_err() && owns_step {
+        let edited = self.as_one_undo_step(edit);
+        if edited.is_err() && owns_step {
             self.take_back_past(depth)?;
         }
-        inserted
+        edited
     }
 
     // The tables with a calculated column that `op` adds data rows to, known before it
