@@ -4,8 +4,9 @@ use ironcalc_base::expressions::token::Error;
 /// `#CALC!` this way, and refuses the whole file for a code it does not know.
 const WITHOUT_CODE: &str = "#VALUE!";
 
-/// `None` for the errors of IronCalc alone and for those newer than the file format.
-pub(super) fn excel_code(error: &Error) -> Option<&'static str> {
+/// The code a file holds for `error`: `None` for the errors of IronCalc alone and for those
+/// newer than the file format, which are saved as `#VALUE!`.
+pub fn excel_code(error: &Error) -> Option<&'static str> {
     match error {
         Error::REF => Some("#REF!"),
         Error::NAME => Some("#NAME?"),

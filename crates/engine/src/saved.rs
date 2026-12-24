@@ -17,6 +17,7 @@ use crate::fingerprint::{
     sheet_print,
 };
 use crate::held::Held;
+use crate::replaced_errors::ReplacedErrors;
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
@@ -157,6 +158,16 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
+    // The error values the file stores as another one. A sheet Excel refuses may hold the codes
+    // themselves, which the next save changes.
+    pub(crate) fn replaced_errors(&self, sheet_id: u32) -> Option<ReplacedErrors> {
+        let index = self.sheet_ids.iter().position(|id| *id == sheet_id)?;
+        match self.refused_by_excel.get(index)? {
+            true => None,
+            false => self.sheets.get(index).map(SheetPrint::replaced_errors),
+        }
+    }
+
     // For the sheets in `parts`, whose zoom could not be written over that of `file`.
     pub(crate) fn keep_zooms_of(&mut self, file: &Contents, parts: &[String]) {
         for (index, part) in self.worksheets.iter().enumerate() {

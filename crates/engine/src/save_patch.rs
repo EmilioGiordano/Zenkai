@@ -252,6 +252,18 @@ pub(crate) fn patch_plan(
                 return Err(rejected("a changed sheet is not in the saved file"));
             };
             let part = part.clone();
+            let replaced_in_file = data
+                .book
+                .worksheets
+                .get(index)
+                .and_then(|sheet| saved.replaced_errors(sheet.sheet_id))
+                .unwrap_or_default();
+            if prints[index]
+                .replaced_errors()
+                .lost_by_saving(replaced_in_file)
+            {
+                dropped.insert(Unsupported::ErrorValues);
+            }
             let intact = tables_intact(data, carried, &held, index);
             // A sheet written row by row keeps everything the file holds around its rows, which
             // is only right while its tables still match their headers.

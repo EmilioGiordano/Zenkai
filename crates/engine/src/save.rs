@@ -18,6 +18,7 @@ use crate::file::{Unsupported, create_temp, remove_temp};
 use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
+use crate::replaced_errors::ReplacedErrors;
 use crate::save_parts::PartWriter;
 use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
@@ -25,7 +26,7 @@ use crate::saved::{
     Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, Stamp, Strings, same_file,
     selected_sheet, sheet_ids, sheet_prints,
 };
-use crate::sheet_copy::copied_sheet;
+use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
@@ -50,6 +51,7 @@ pub(crate) struct SheetJob {
     pub(crate) formulas: Vec<(Node, StaticResult)>,
     pub(crate) settings: Option<SheetSettings>,
     pub(crate) selected: bool,
+    replaced_errors: ReplacedErrors,
 }
 
 impl SheetJob {
@@ -184,13 +186,18 @@ pub(crate) fn sheet_job(
         &sheet.color,
     );
     let settings = zoomed(settings, carried.zoom(sheet.sheet_id));
-    let (sheet, formulas) = copied_sheet(sheet, formulas)?;
+    let CopiedSheet {
+        sheet,
+        formulas,
+        replaced_errors,
+    } = copied_sheet(sheet, formulas)?;
     Ok(SheetJob {
         part,
         sheet,
         formulas,
         settings,
         selected,
+        replaced_errors,
     })
 }
 
@@ -234,6 +241,16 @@ fn full_sheets(data: ModelData<'_>, carried: &Carried) -> Result<Vec<SheetJob>, 
             Ok(job)
         })
         .collect()
+}
+
+// `source` is what the workbook's file holds, by the sheet's own id as the sheets may have moved.
+fn loses_error_values(sheets: &[SheetJob], source: Option<&SavedFile>) -> bool {
+    sheets.iter().any(|job| {
+        let in_file = source
+            .and_then(|file| file.contents.replaced_errors(job.sheet.sheet_id))
+            .unwrap_or_default();
+        job.replaced_errors.lost_by_saving(in_file)
+    })
 }
 
 // The links to other workbooks of a file whose every part is written.
@@ -375,7 +392,7 @@ fn choose(
         .as_ref()
         .map_or(0, |file| file.contents.losses_through);
     let lost: BTreeSet<Unsupported> = carried.dropped_after(through).collect();
-    let whole_fate = || {
+    let whole_fate = |sheets: &[SheetJob]| {
         let written = written_whole(data, carried);
         let left_out = match &source {
             Some(file) => file.contents.left_out_whole(data, carried, &written),
@@ -387,10 +404,10 @@ fn choose(
                 opened.iter().copied().chain(validations).collect()
             }
         };
-        let lost = lost
-            .union(&unwritable_restored(data, carried))
-            .copied()
-            .collect();
+        let mut lost = &lost | &unwritable_restored(data, carried);
+        if loses_error_values(sheets, source.as_deref()) {
+            lost.insert(Unsupported::ErrorValues);
+        }
         let mut fate = Fate::full(left_out, lost, &written);
         if carried.links().kept() {
             fate.keep(Unsupported::ExternalLinks);
@@ -402,9 +419,9 @@ fn choose(
         let sheets = full_sheets(data, carried)?;
         let links = full_links(&sheets, data.book, carried);
         return Ok(Choice {
+            fate: whole_fate(&sheets),
             chosen: Chosen::Full(sheets, links),
             adoption: None,
-            fate: whole_fate(),
         });
     }
     let book = tracing::info_span!("save_book_print").in_scope(|| book_print(data.book))?;
@@ -434,7 +451,8 @@ fn choose(
             let sheets = full_sheets(data, carried)?;
             let links = full_links(&sheets, data.book, carried);
             let contents = full_contents(data, carried, book, prints, links.len())?;
-            (Chosen::Full(sheets, links), contents, whole_fate())
+            let fate = whole_fate(&sheets);
+            (Chosen::Full(sheets, links), contents, fate)
         }
     };
     Ok(Choice {
