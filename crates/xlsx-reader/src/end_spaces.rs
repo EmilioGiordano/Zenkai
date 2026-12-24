@@ -8,17 +8,22 @@ const SPACE_ATTRIBUTE: &[u8] = b"xml:space";
 const COMMENT: &[u8] = b"<!--";
 const CHARACTER_DATA: &[u8] = b"<![CDATA[";
 
-// Whether every <t> of a shared strings part with white space at an end says to keep it.
+// Whether every <t> of a shared strings part with white space at an end says to keep it,
+// and how many do not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndSpaces {
     Marked,
-    Unmarked,
+    Unmarked(u64),
 }
 
-// A <t> still open: its start tag, and what follows it up to its end tag.
-struct OpenText {
-    tag: Vec<u8>,
-    content: Vec<u8>,
+impl EndSpaces {
+    // What marking the texts adds to the part.
+    pub fn marking_bytes(self) -> u64 {
+        match self {
+            EndSpaces::Marked => 0,
+            EndSpaces::Unmarked(texts) => texts * PRESERVE.len() as u64,
+        }
+    }
 }
 
 // Copies a shared strings part, chunk by chunk, adding the attribute to each <t> of an
@@ -28,10 +33,14 @@ pub(crate) struct SpaceMarker {
     // Markup not yet closed, from its '<'.
     markup: Vec<u8>,
     quote: Option<u8>,
-    open: Option<OpenText>,
+    // The start tag of a <t> still open, and what follows it up to its end tag. The three
+    // buffers are reused from tag to tag: a part holds millions.
+    open_tag: Vec<u8>,
+    open_content: Vec<u8>,
+    text_open: bool,
     in_item: bool,
     in_phonetic: bool,
-    added: bool,
+    added: u64,
 }
 
 impl SpaceMarker {
@@ -60,8 +69,8 @@ impl SpaceMarker {
         self.give_up_open(out)?;
         out.write_all(&self.markup)?;
         Ok(match self.added {
-            true => EndSpaces::Unmarked,
-            false => EndSpaces::Marked,
+            0 => EndSpaces::Marked,
+            texts => EndSpaces::Unmarked(texts),
         })
     }
 
@@ -85,40 +94,42 @@ impl SpaceMarker {
     }
 
     fn text(&mut self, bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
-        match &mut self.open {
-            Some(open) => {
-                open.content.extend_from_slice(bytes);
-                Ok(())
-            }
-            None => out.write_all(bytes),
+        if self.text_open {
+            self.open_content.extend_from_slice(bytes);
+            return Ok(());
         }
+        out.write_all(bytes)
     }
 
     fn give_up_open(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if let Some(open) = self.open.take() {
-            out.write_all(&open.tag)?;
-            out.write_all(&open.content)?;
+        if std::mem::take(&mut self.text_open) {
+            out.write_all(&self.open_tag)?;
+            out.write_all(&self.open_content)?;
         }
         Ok(())
     }
 
     fn end_markup(&mut self, out: &mut impl Write) -> io::Result<()> {
-        let markup = std::mem::take(&mut self.markup);
+        let mut markup = std::mem::take(&mut self.markup);
+        self.markup_closed(&mut markup, out)?;
+        markup.clear();
+        self.markup = markup;
+        Ok(())
+    }
+
+    // May keep `markup` as the open tag, leaving another buffer in its place.
+    fn markup_closed(&mut self, markup: &mut Vec<u8>, out: &mut impl Write) -> io::Result<()> {
         if markup.starts_with(b"<!") || markup.starts_with(b"<?") {
-            return self.text(&markup, out);
+            return self.text(markup, out);
         }
         if let Some(end_tag) = markup.strip_prefix(b"</") {
             match tag_name(end_tag) {
-                b"t" => {
-                    if let Some(open) = self.open.take() {
-                        self.write_text_element(&open, out)?;
-                    }
-                }
+                b"t" if self.text_open => self.write_text_element(out)?,
                 b"si" => self.in_item = false,
                 b"rPh" => self.in_phonetic = false,
                 _ => {}
             }
-            return self.text(&markup, out);
+            return self.text(markup, out);
         }
         // A <t> holds no element; one that does is written as it is.
         self.give_up_open(out)?;
@@ -126,29 +137,29 @@ impl SpaceMarker {
         match tag_name(&markup[1..]) {
             b"si" => self.in_item = !empty,
             b"rPh" => self.in_phonetic = !empty,
-            b"t" if self.in_item && !self.in_phonetic && !empty && !has_space(&markup) => {
-                self.open = Some(OpenText {
-                    tag: markup,
-                    content: Vec::new(),
-                });
+            b"t" if self.in_item && !self.in_phonetic && !empty && !has_space(markup) => {
+                std::mem::swap(&mut self.open_tag, markup);
+                self.open_content.clear();
+                self.text_open = true;
                 return Ok(());
             }
             _ => {}
         }
-        out.write_all(&markup)
+        out.write_all(markup)
     }
 
-    fn write_text_element(&mut self, open: &OpenText, out: &mut impl Write) -> io::Result<()> {
-        if is_padded(&open.content) {
-            self.added = true;
-            let (name, rest) = open.tag.split_at(2);
+    fn write_text_element(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.text_open = false;
+        if is_padded(&self.open_content) {
+            self.added += 1;
+            let (name, rest) = self.open_tag.split_at(2);
             out.write_all(name)?;
             out.write_all(PRESERVE)?;
             out.write_all(rest)?;
         } else {
-            out.write_all(&open.tag)?;
+            out.write_all(&self.open_tag)?;
         }
-        out.write_all(&open.content)
+        out.write_all(&self.open_content)
     }
 }
 
@@ -229,7 +240,8 @@ mod tests {
         for chunk in 1..part.len() {
             let (out, found) = marked(part, chunk);
             assert_eq!(out, expected, "chunk {chunk}");
-            assert_eq!(found, EndSpaces::Unmarked);
+            // The seven texts that took it; the one in the comment is no element.
+            assert_eq!(found, EndSpaces::Unmarked(7));
         }
     }
 

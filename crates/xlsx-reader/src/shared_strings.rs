@@ -157,7 +157,7 @@ pub(crate) fn copy_appended<R: Read>(
     }
     let mut items = Items {
         marker: match spaces {
-            EndSpaces::Unmarked => Some(SpaceMarker::default()),
+            EndSpaces::Unmarked(_) => Some(SpaceMarker::default()),
             EndSpaces::Marked => None,
         },
         marked: Vec::new(),

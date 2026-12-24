@@ -10,6 +10,7 @@ use ironcalc::base::types::{DefinedName, Workbook};
 use ironcalc::export::{
     get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
+use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     BasePackage, EndSpaces, FILTER_DATABASE, NameFormula, NamesPlace, SHARED_STRINGS_PART,
     STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written, is_cannot_splice,
@@ -30,6 +31,7 @@ use crate::sheet_elements::Relationships;
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
+use crate::string_marks::{repair_within_limit, within_limit};
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
@@ -69,7 +71,7 @@ pub(crate) struct PatchPlan {
     sheets: Vec<SheetPatch>,
     // Whole <si> elements for the strings the model added since the file was written,
     // which held `strings_in_file`.
-    strings: Vec<u8>,
+    strings: String,
     strings_in_file: usize,
     // `Unmarked` when the copy of the part must also mark the texts Excel would trim.
     end_spaces: EndSpaces,
@@ -191,21 +193,20 @@ pub(crate) fn patch_plan(
     let edited =
         target == SaveTarget::Document && (history == History::Edited || !changed.is_empty());
     let end_spaces = match saved.strings {
-        Strings::Aligned(_, EndSpaces::Unmarked) if edited => EndSpaces::Unmarked,
+        Strings::Aligned(_, found) if edited => found,
         _ => EndSpaces::Marked,
     };
     let (strings, written_strings) = match saved.strings {
-        Strings::Aligned(count, _) if changed.is_empty() && end_spaces == EndSpaces::Unmarked => {
-            (Vec::new(), Strings::Aligned(count, EndSpaces::Marked))
+        Strings::Aligned(count, _) if changed.is_empty() && end_spaces != EndSpaces::Marked => {
+            (String::new(), Strings::Aligned(count, EndSpaces::Marked))
         }
-        _ if changed.is_empty() => (Vec::new(), saved.strings),
+        _ if changed.is_empty() => (String::new(), saved.strings),
         Strings::Aligned(count, _) => match all_strings.get(count..) {
             Some(added) => (
                 added
                     .iter()
                     .map(|text| get_shared_string_item_xml(text))
-                    .collect::<String>()
-                    .into_bytes(),
+                    .collect::<String>(),
                 Strings::Aligned(all_strings.len(), EndSpaces::Marked),
             ),
             None => {
@@ -213,7 +214,7 @@ pub(crate) fn patch_plan(
                 return Ok(None);
             }
         },
-        Strings::Absent if all_strings.is_empty() => (Vec::new(), Strings::Absent),
+        Strings::Absent if all_strings.is_empty() => (String::new(), Strings::Absent),
         Strings::Absent => {
             tracing::info!("the file has no shared strings part; the save writes everything");
             return Ok(None);
@@ -568,9 +569,21 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let writes_cells = plan.sheets.iter().any(SheetPatch::writes_cells);
     let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     check_facts(saved, &mut base)?;
+    let mut strings_left = plan.strings;
+    let mut end_spaces = plan.end_spaces;
+    if end_spaces != EndSpaces::Marked || !strings_left.is_empty() {
+        let size = base.part_size(&strings_part).map_err(read_failed)?;
+        let appended = strings_left.len() as u64;
+        end_spaces = repair_within_limit(end_spaces, size, appended, MAX_WHOLE_PART_BYTES);
+        strings_left = within_limit(
+            strings_left,
+            size + end_spaces.marking_bytes(),
+            MAX_WHOLE_PART_BYTES,
+        );
+    }
     // Appending and repairing check the count as they copy.
-    let mut repair = plan.end_spaces == EndSpaces::Unmarked;
-    if writes_cells && plan.strings.is_empty() && !repair {
+    let mut repair = end_spaces != EndSpaces::Marked;
+    if writes_cells && strings_left.is_empty() && !repair {
         check_strings(saved, &mut base, &names, &strings_part)?;
     }
     // A rewritten sheet written without the elements that point into its relationships
@@ -652,7 +665,6 @@ pub(crate) fn write_patch<W: Write + Seek>(
     for sheet_notes in &plan.notes {
         notes.extend(sheet_notes.parts()?);
     }
-    let mut strings_left = plan.strings;
     let mut styles_left = plan.styles;
     let mut parts = PartWriter::new(writer)?;
     for (index, name) in names.into_iter().enumerate() {
@@ -709,8 +721,8 @@ pub(crate) fn write_patch<W: Write + Seek>(
             let mut buffered = BufWriter::new(&mut parts);
             base.copy_shared_strings(
                 strings_in_file,
-                &std::mem::take(&mut strings_left),
-                plan.end_spaces,
+                std::mem::take(&mut strings_left).as_bytes(),
+                end_spaces,
                 &mut buffered,
             )
             .map_err(copy_failed)?;

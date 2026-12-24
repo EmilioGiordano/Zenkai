@@ -64,6 +64,7 @@ mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 mod streamed_write;
+mod string_marks;
 mod style_growth;
 mod table_fill;
 mod table_formula;

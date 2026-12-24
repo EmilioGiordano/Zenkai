@@ -657,6 +657,11 @@ impl BasePackage {
         Ok(without_ranges(text, removed))
     }
 
+    // The bytes of the part once inflated, as the archive declares them.
+    pub fn part_size(&mut self, name: &str) -> Result<u64, ReadError> {
+        Ok(self.archive.by_name(name).map_err(unreadable)?.size())
+    }
+
     // The shared strings part with `appended`, whole <si> elements, before </sst>. The
     // open checked the part can take them (`SharedStrings::Aligned`). Nothing appended
     // keeps the counts; `EndSpaces::Unmarked` marks the texts Excel would trim.

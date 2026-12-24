@@ -9,7 +9,8 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::{EndSpaces, NamesPlace, Written};
+use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
+use zenkai_xlsx_reader::{EndSpaces, NamesPlace, SHARED_STRINGS_PART, Written};
 
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
@@ -28,6 +29,7 @@ use crate::sheet_copy::copied_sheet;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
+use crate::string_marks::within_limit;
 use crate::style_growth::StylesBase;
 use crate::table_references::forget_dropped_tables;
 
@@ -242,7 +244,13 @@ fn package_parts(model: &Model<'_>) -> Result<Vec<(String, String)>, EngineError
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))
+    let mut parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
+    for (name, content) in &mut parts {
+        if name == SHARED_STRINGS_PART {
+            *content = within_limit(std::mem::take(content), 0, MAX_WHOLE_PART_BYTES);
+        }
+    }
+    Ok(parts)
 }
 
 pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
