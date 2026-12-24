@@ -16,6 +16,7 @@ use crate::error::EngineError;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
+use crate::typed_time::read_time;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
@@ -52,6 +53,12 @@ pub(crate) fn typed_write(
     {
         return Some(CellWrite::keeping_format(value));
     }
+    if let Some(time) = read_time(text, dates.language, days) {
+        return Some(CellWrite {
+            input: exact_input(time.value),
+            format: (target == TargetFormat::General).then_some(time.format),
+        });
+    }
     // Excel reads a day and month as a date only in a General or date cell.
     if let Some(date) = read_yearless_date(text, dates).filter(|date| date.fits(days)) {
         return match target {
@@ -78,6 +85,11 @@ pub(crate) fn typed_write(
         // month first.
         DayFirst::Text => Some(CellWrite::keeping_format(format!("'{text}"))),
     }
+}
+
+// The shortest text that reads back as the same number, so nothing of a time is lost.
+pub(crate) fn exact_input(value: f64) -> String {
+    value.to_string()
 }
 
 // Excel reads `1/2`, `3 1/4` or `-1/2` typed into a cell with a fraction format as its value.

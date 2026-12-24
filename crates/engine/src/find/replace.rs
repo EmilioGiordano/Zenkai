@@ -12,7 +12,7 @@ use super::{Found, Matcher, Matches, Scope, Search};
 use crate::date_system::DateSystem;
 use crate::error::EngineError;
 use crate::text_convert::TargetFormat;
-use crate::typed_entry::{CellWrite, typed_write};
+use crate::typed_entry::{CellWrite, exact_input, typed_write};
 use crate::workbook::{Workbook, check_input, col_i32, rejected, row_i32};
 use crate::yearless_date::YearlessDates;
 
@@ -130,10 +130,9 @@ impl Replacer<'_> {
     }
 }
 
-// A plain number leaves the format of the cell alone. The shortest text that reads back as the
-// same value, so nothing of a time is lost.
+// A plain number leaves the format of the cell alone.
 fn number_input(value: f64) -> CellWrite {
-    CellWrite::keeping_format(value.to_string())
+    CellWrite::keeping_format(exact_input(value))
 }
 
 type Writes = Vec<(CellPos, CellWrite)>;
