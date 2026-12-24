@@ -29,6 +29,15 @@ fn assert_incremental(model: &UserModel) {
     assert_eq!(model.missing_dependencies(), Some(Vec::new()));
 }
 
+fn assert_as_evaluated_in_full(model: &UserModel, context: &str) {
+    let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+    fresh.evaluate();
+    let sheets = model.get_model().workbook.worksheets.iter();
+    for (kept, full) in sheets.zip(&fresh.get_model().workbook.worksheets) {
+        assert!(kept.sheet_data == full.sheet_data, "{context}");
+    }
+}
+
 // A1:A4 hold 1 to 4 and B1:B40 hold 10.
 fn with_names(names: &[(&str, &str)]) -> UserModel<'static> {
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
@@ -299,6 +308,119 @@ fn the_edit_after_undoing_or_redoing_one_of_a_name_is_incremental() {
         set(&mut model, 30, 2, "5");
         assert_incremental(&model);
         assert_eq!(shown(&model, 1, 3), redone);
+    }
+}
+
+#[test]
+fn a_name_of_a_sheet_that_hides_one_of_the_workbook_is_the_one_followed() {
+    type Edit = fn(&mut UserModel);
+    let mut model = with_names(&[("cell", "=Sheet1!$B$30")]);
+    model.new_sheet().unwrap();
+    set(&mut model, 1, 3, "=cell*2");
+    model.set_user_input(1, 1, 1, "=cell*2").unwrap();
+    // What the workbook's name and the sheet's give to a cell of each sheet.
+    let steps: [(&str, Edit, [&str; 2]); 6] = [
+        (
+            "only the workbook has it",
+            |model| set(model, 30, 2, "1"),
+            ["2", "2"],
+        ),
+        (
+            "the sheet has one too",
+            |model| {
+                model
+                    .new_defined_name("CELL", Some(1), "=Sheet1!$B$31+0")
+                    .unwrap();
+                set(model, 31, 2, "3");
+            },
+            ["2", "6"],
+        ),
+        (
+            "the hidden one changes",
+            |model| set(model, 30, 2, "4"),
+            ["8", "6"],
+        ),
+        (
+            "the one that hides it changes",
+            |model| set(model, 31, 2, "5"),
+            ["8", "10"],
+        ),
+        (
+            "it is gone",
+            |model| {
+                model.delete_defined_name("cell", Some(1)).unwrap();
+                set(model, 30, 2, "6");
+            },
+            ["12", "12"],
+        ),
+        (
+            "it is back",
+            |model| {
+                model.undo().unwrap();
+                model.undo().unwrap();
+                set(model, 31, 2, "7");
+            },
+            ["8", "14"],
+        ),
+    ];
+    for (context, edit, values) in steps {
+        edit(&mut model);
+        assert_incremental(&model);
+        let of_other = model.get_formatted_cell_value(1, 1, 1).unwrap();
+        assert_eq!([shown(&model, 1, 3), of_other], values, "{context}");
+        assert_as_evaluated_in_full(&model, context);
+    }
+}
+
+#[test]
+fn hiding_and_showing_rows_is_followed_through_a_name_with_subtotal() {
+    type Edit = fn(&mut UserModel);
+    let mut model = with_names(&[
+        ("visible", "=SUBTOTAL(109,Sheet1!$A$1:$A$4)"),
+        ("beside", "=SUBTOTAL(109,Sheet1!XFC1:XFC4)"),
+        ("area", "=Sheet1!$A$1:$A$4"),
+    ]);
+    set(&mut model, 1, 3, "=beside");
+    set(&mut model, 9, 3, "=visible*2");
+    set(&mut model, 10, 3, "=SUBTOTAL(109,area)");
+    let steps: [(&str, Edit, [&str; 3]); 6] = [
+        (
+            "hidden",
+            |model| model.set_rows_hidden(0, 2, 3, true).unwrap(),
+            ["5", "10", "5"],
+        ),
+        (
+            "edited in a hidden row",
+            |model| set(model, 2, 1, "20"),
+            ["5", "10", "5"],
+        ),
+        (
+            "edited in a row shown",
+            |model| set(model, 1, 1, "2"),
+            ["6", "12", "6"],
+        ),
+        (
+            "shown",
+            |model| model.set_rows_hidden(0, 2, 3, false).unwrap(),
+            ["29", "58", "29"],
+        ),
+        (
+            "hidden again by undo",
+            |model| model.undo().unwrap(),
+            ["6", "12", "6"],
+        ),
+        (
+            "shown again by redo",
+            |model| model.redo().unwrap(),
+            ["29", "58", "29"],
+        ),
+    ];
+    for (context, edit, values) in steps {
+        edit(&mut model);
+        assert_incremental(&model);
+        let read = [1, 9, 10].map(|row| shown(&model, row, 3));
+        assert_eq!(read, values, "{context}");
+        assert_as_evaluated_in_full(&model, context);
     }
 }
 
