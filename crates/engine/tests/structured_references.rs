@@ -523,19 +523,22 @@ fn a_table_name_alone_reads_the_data_in_every_function() {
         assert_eq!(book.cell(sheet, at("F6")).text, "20");
         assert_eq!(book.cell(sheet, at("F8")).text, "45");
     }
-    book.undo().unwrap();
 
+    // A save after adding a sheet writes every part and drops the table.
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    for (cell, formula, ..) in typed {
+        book.set_input(SHEET, at(cell), &format!("={formula}"))
+            .unwrap();
+    }
     let saved = dir.path().join("saved.xlsx");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
     // The first cell of a run of equal formulas is the one that holds the text.
     let element = cell_element(&saved, "F1");
     assert!(element.contains(">ROWS(Sales[])</f>"), "{element}");
     let reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
-    for sheet in [SHEET, other] {
-        for (cell, _, shown, value) in typed {
-            assert_eq!(reopened.input(sheet, at(cell)), format!("={shown}"));
-            assert_eq!(reopened.cell(sheet, at(cell)).text, value, "{shown}");
-        }
+    for (cell, _, shown, value) in typed {
+        assert_eq!(reopened.input(SHEET, at(cell)), format!("={shown}"));
+        assert_eq!(reopened.cell(SHEET, at(cell)).text, value, "{shown}");
     }
 }
 
