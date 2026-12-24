@@ -8,8 +8,8 @@ use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, Range, RowIdx,
 
 use crate::error::EngineError;
 use crate::paste_special::formula_parser;
-use crate::table_columns::{columns_after, inserted_inside};
-use crate::table_shift::{CarriedTable, SheetTables};
+use crate::table_columns::inserted_inside;
+use crate::table_shift::{CarriedTable, SheetTables, tables_taking_columns};
 use crate::table_xml::calculated_column_formulas;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, rejected, row_i32};
 
@@ -68,28 +68,28 @@ impl Workbook {
     }
 
     // The header cells of the columns `op` inserts inside tables, one run for each table, known
-    // before it runs.
+    // before it runs. A table the insert drops takes none: its cells are a plain range by then.
     pub(crate) fn headers_of_new_columns(
         &self,
         sheet: SheetId,
         op: LineOp,
     ) -> Vec<(CellPos, Vec<String>)> {
-        let Some(SheetTables::Tracked(tables)) = self
-            .sheet_key(sheet)
-            .and_then(|id| self.carried.sheet_tables(id))
-        else {
+        let book = &self.model.get_model().workbook;
+        let Some(worksheet) = book.worksheets.get(sheet.0 as usize) else {
             return Vec::new();
         };
-        tables
-            .iter()
+        let Some(tables) = self.carried.sheet_tables(worksheet.sheet_id) else {
+            return Vec::new();
+        };
+        tables_taking_columns(tables, op, self.display_language, worksheet, book)
+            .into_iter()
             .filter(|table| table.header_rows > 0)
-            .filter_map(|table| {
+            .filter_map(|mut table| {
                 let at = inserted_inside(table.range, op)?;
-                let language = self.display_language;
-                let mut names = columns_after(&table.columns, table.range, op, language)?;
-                let new = names.drain(at..).take(usize::try_from(op.count).ok()?);
+                let new = table.columns.drain(at..);
+                let new = new.take(usize::try_from(op.count).ok()?).collect();
                 let first = ColIdx::new(u16::try_from(op.at).ok()?)?;
-                Some((CellPos::new(table.range.start.row, first), new.collect()))
+                Some((CellPos::new(table.range.start.row, first), new))
             })
             .collect()
     }
