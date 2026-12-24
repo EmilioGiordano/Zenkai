@@ -17,6 +17,9 @@ fn a_time_or_two_rows_after_a_sign_are_text() {
         "-25:30",
         "-1:2",
         "-10:300",
+        "-10:30 ",
+        "+ 10:30:15 ",
+        "-10:300 ",
     ] {
         let mut model = new_empty_model();
         model._set("A1", input);
