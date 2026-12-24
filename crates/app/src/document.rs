@@ -2540,6 +2540,73 @@ mod tests {
         assert_eq!(saved_text(&target), "mine");
     }
 
+    // Saved with a formula filled down on each sheet, whose first cell was then changed: the
+    // rows a save would copy take their formula from it.
+    fn first_of_each_filled_column_changed(target: &Path, sheets: u32) -> RwLock<Workbook> {
+        let mut book = Workbook::new_empty().unwrap();
+        let first = CellPos::parse_a1("H1").unwrap();
+        for sheet in (0..sheets).map(SheetId) {
+            if sheet.0 > 0 {
+                book.add_sheet().unwrap();
+            }
+            book.set_input(sheet, first, "=A1+1").unwrap();
+            book.fill(sheet, Range::parse_a1("H1:H300").unwrap(), true)
+                .unwrap();
+        }
+        zenkai_engine::save_xlsx(book.save_snapshot(target, SaveTarget::Document).unwrap())
+            .unwrap();
+        for sheet in (0..sheets).map(SheetId) {
+            book.set_input(sheet, first, "=A1+2").unwrap();
+        }
+        RwLock::new(book)
+    }
+
+    #[test]
+    fn a_changed_first_formula_of_a_filled_column_is_saved_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        for sheets in [1, 3] {
+            let target = dir.path().join(format!("{sheets}.xlsx"));
+            let shared = first_of_each_filled_column_changed(&target, sheets);
+            let saved = save_document_file(
+                &shared,
+                &target,
+                &[],
+                ChangedFile::Ask,
+                None,
+                zenkai_engine::save_xlsx,
+            );
+            assert!(
+                matches!(saved, Ok(DocumentSave::Written { .. })),
+                "{sheets} sheets: {saved:?}"
+            );
+            let reopened = zenkai_engine::open_xlsx(&target).unwrap().workbook;
+            for sheet in (0..sheets).map(SheetId) {
+                let input = |a1: &str| reopened.input(sheet, CellPos::parse_a1(a1).unwrap());
+                assert_eq!(
+                    [input("H1"), input("H2"), input("H300")],
+                    ["=A1+2", "=A2+1", "=A300+1"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_changed_before_a_sheet_is_written_whole_still_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("book.xlsx");
+        let shared = first_of_each_filled_column_changed(&target, 1);
+        let theirs = b"written by another program meanwhile";
+        let asked = save_document_file(&shared, &target, &[], ChangedFile::Ask, None, |snapshot| {
+            let saved = zenkai_engine::save_xlsx(snapshot);
+            if saved.is_err() {
+                std::fs::write(&target, theirs).unwrap();
+            }
+            saved
+        });
+        assert_eq!(asked.unwrap(), DocumentSave::BaseChanged);
+        assert_eq!(std::fs::read(&target).unwrap(), theirs);
+    }
+
     #[test]
     fn a_recovery_copy_is_written_whole_even_when_the_document_file_is_unusable() {
         let dir = tempfile::tempdir().unwrap();
