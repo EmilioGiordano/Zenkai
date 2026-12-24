@@ -71,6 +71,7 @@ mod incremental;
 mod lookup_indexes;
 mod model;
 mod name_cuts;
+mod name_formulas;
 pub mod open_budget;
 mod range_cells;
 mod range_totals;

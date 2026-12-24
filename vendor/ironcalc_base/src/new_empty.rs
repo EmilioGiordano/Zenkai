@@ -36,6 +36,7 @@ use crate::incremental::Recalculation;
 use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
+use crate::name_formulas::refuse_endless_names;
 use crate::open_budget::ResultText;
 use crate::range_totals::RangeTotals;
 use crate::sheet_references::SheetLosses;
@@ -205,6 +206,17 @@ impl<'a> Model<'a> {
         let mut parsed_defined_names = HashMap::new();
 
         for (name, formula, sheet_id) in entries {
+            let local_sheet_index = if let Some(sid) = sheet_id {
+                if let Some(idx) = self.get_sheet_index_by_sheet_id(sid) {
+                    Some(idx)
+                } else {
+                    // Sheet with given sheet_id not found.
+                    continue;
+                }
+            } else {
+                None
+            };
+
             let parsed_defined_name_formula = if let Ok(reference) =
                 ParsedReference::parse_reference_formula(None, &formula, self.locale, |n| {
                     self.get_sheet_index_by_name(n)
@@ -243,19 +255,11 @@ impl<'a> Model<'a> {
                     | Node::ErrorKind(Error::REF) => ParsedDefinedName::MissingReference,
                     // Such as `Sheet1!#REF!`, as Excel writes it, or a list with one.
                     _ if reads_lost_cells(formula_body) => ParsedDefinedName::MissingReference,
-                    _ => ParsedDefinedName::InvalidDefinedNameFormula,
+                    _ => match self.name_with_formula(&formula, local_sheet_index) {
+                        Some(formula) => ParsedDefinedName::Formula(Arc::new(formula)),
+                        None => ParsedDefinedName::InvalidDefinedNameFormula,
+                    },
                 }
-            };
-
-            let local_sheet_index = if let Some(sid) = sheet_id {
-                if let Some(idx) = self.get_sheet_index_by_sheet_id(sid) {
-                    Some(idx)
-                } else {
-                    // Sheet with given sheet_id not found.
-                    continue;
-                }
-            } else {
-                None
             };
 
             parsed_defined_names.insert(
@@ -264,6 +268,7 @@ impl<'a> Model<'a> {
             );
         }
 
+        refuse_endless_names(&mut parsed_defined_names);
         self.parsed_defined_names = parsed_defined_names;
     }
 

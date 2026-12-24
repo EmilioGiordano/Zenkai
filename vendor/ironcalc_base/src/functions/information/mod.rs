@@ -269,7 +269,7 @@ impl<'a> Model<'a> {
         }
         // The arg could be a defined name or a table
         match without_implicit_intersection(&args[0]) {
-            Node::DefinedNameKind((name, scope, _)) => {
+            Node::DefinedNameKind((name, scope, _)) if !self.is_name_formula(name, *scope) => {
                 // Let's see if it is a defined name
                 if let Some(defined_name) = self
                     .parsed_defined_names
@@ -284,6 +284,8 @@ impl<'a> Model<'a> {
                         }
                         ParsedDefinedName::MissingReference
                         | ParsedDefinedName::InvalidDefinedNameFormula
+                        | ParsedDefinedName::Circular
+                        | ParsedDefinedName::Formula(_)
                         | ParsedDefinedName::LambdaDefinition(..) => {
                             return CalcResult::Error {
                                 error: Error::ERROR,
@@ -369,7 +371,7 @@ impl<'a> Model<'a> {
         }
         let reference = without_implicit_intersection(&args[0]);
         match reference {
-            Node::DefinedNameKind((name, scope, _)) => {
+            Node::DefinedNameKind((name, scope, _)) if !self.is_name_formula(name, *scope) => {
                 if let Some(parsed) = self
                     .parsed_defined_names
                     .get(&(*scope, name.to_lowercase()))
@@ -381,6 +383,8 @@ impl<'a> Model<'a> {
                         ),
                         ParsedDefinedName::MissingReference
                         | ParsedDefinedName::InvalidDefinedNameFormula
+                        | ParsedDefinedName::Circular
+                        | ParsedDefinedName::Formula(_)
                         | ParsedDefinedName::LambdaDefinition(..) => CalcResult::Error {
                             error: Error::REF,
                             origin: cell,
