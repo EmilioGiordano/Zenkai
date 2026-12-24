@@ -172,6 +172,53 @@ pub(crate) fn table_moves(state: &SheetTables, op: LineOp, language: Language) -
     moves
 }
 
+// `table` after `op` on its sheet, `None` when its part cannot follow the edit.
+fn moved_table(
+    table: &CarriedTable,
+    op: LineOp,
+    language: Language,
+    lost: &LostColumns,
+    sheet: &str,
+    all_sheets: &[String],
+) -> Option<CarriedTable> {
+    let range = shift_table_range(table.range, table.header_rows, table.totals_rows, op)?;
+    let columns = columns_after(&table.columns, table.range, op, language);
+    let without_lost = formulas_without(&table.xml, &table.name, lost);
+    let xml = without_lost.as_deref().unwrap_or(&table.xml);
+    let edited = match &columns {
+        Some(names) => Some(edit_columns(xml, names, table.range, range, op)?),
+        None => None,
+    };
+    let xml = rewrite_table_same_sheet(
+        edited.as_deref().unwrap_or(xml),
+        &table.parsed(),
+        range,
+        op,
+        sheet,
+        all_sheets,
+    )?;
+    Some(CarriedTable {
+        range,
+        digest: xml_digest(&xml),
+        xml: Arc::from(xml),
+        columns: columns.unwrap_or_else(|| table.columns.clone()),
+        ..table.clone()
+    })
+}
+
+// Which tables meet another one or a merged cell, or have header cells that do not hold their
+// columns.
+fn misplaced(tables: &[Option<CarriedTable>], sheet: &Worksheet, book: &Workbook) -> Vec<bool> {
+    let mut flags = vec![false; tables.len()];
+    mark_range_conflicts(tables, sheet, &mut flags);
+    for (table, flag) in tables.iter().zip(&mut flags) {
+        *flag |= table.as_ref().is_some_and(|table| {
+            !header_matches_at(book, sheet, table.range, table.header_rows, &table.columns)
+        });
+    }
+    flags
+}
+
 // `lost` holds the columns the edit deletes from the tables of its sheet, and those it inserts
 // are named in `language`.
 pub(crate) fn move_same_sheet(
@@ -203,64 +250,19 @@ pub(crate) fn move_same_sheet(
             let mut dropped_any = false;
             let mut changed = false;
             for table in tables.iter() {
-                let columns = columns_after(&table.columns, table.range, op, language);
-                let without_lost = formulas_without(&table.xml, &table.name, lost);
-                let xml = without_lost.as_deref().unwrap_or(&table.xml);
-                let shifted =
-                    shift_table_range(table.range, table.header_rows, table.totals_rows, op)
-                        .and_then(|new_range| {
-                            let edited = match &columns {
-                                Some(names) => {
-                                    Some(edit_columns(xml, names, table.range, new_range, op)?)
-                                }
-                                None => None,
-                            };
-                            let new_xml = rewrite_table_same_sheet(
-                                edited.as_deref().unwrap_or(xml),
-                                &table.parsed(),
-                                new_range,
-                                op,
-                                &sheet.name,
-                                all_sheets,
-                            )?;
-                            Some((new_range, new_xml))
-                        });
-                match shifted {
-                    Some((new_range, new_xml)) => {
-                        let new_digest = xml_digest(&new_xml);
-                        if new_range != table.range || new_digest != table.digest {
-                            changed = true;
-                        }
-                        candidates.push(Some(CarriedTable {
-                            range: new_range,
-                            digest: new_digest,
-                            xml: Arc::from(new_xml),
-                            columns: columns.unwrap_or_else(|| table.columns.clone()),
-                            ..table.clone()
-                        }));
+                let moved = moved_table(table, op, language, lost, &sheet.name, all_sheets);
+                match &moved {
+                    Some(moved) => {
+                        changed |= moved.range != table.range || moved.digest != table.digest;
                     }
                     None => {
                         dropped_any = true;
                         changed = true;
-                        candidates.push(None);
                     }
                 }
+                candidates.push(moved);
             }
-            let mut drop_flags = vec![false; candidates.len()];
-            mark_range_conflicts(&candidates, sheet, &mut drop_flags);
-            for (i, cand) in candidates.iter().enumerate() {
-                if let Some(table) = cand
-                    && !header_matches_at(
-                        book,
-                        sheet,
-                        table.range,
-                        table.header_rows,
-                        &table.columns,
-                    )
-                {
-                    drop_flags[i] = true;
-                }
-            }
+            let drop_flags = misplaced(&candidates, sheet, book);
             let mut next = Vec::with_capacity(candidates.len());
             for (cand, drop_it) in candidates.into_iter().zip(drop_flags) {
                 if let Some(table) = cand {
