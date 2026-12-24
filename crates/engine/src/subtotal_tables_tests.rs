@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use ironcalc::base::Model;
 use rust_xlsxwriter::{Table, TableColumn, Workbook as Source};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, SheetId, StyleChange};
 
 use crate::file::{Unsupported, open_xlsx, open_xlsx_with};
 use crate::inserted_table_columns_tests::{assert_as_a_full_evaluation, cell};
@@ -226,6 +226,59 @@ fn subtotal_skips_the_filtered_rows_of_a_table_that_moves() {
         book.redo().unwrap();
         assert_eq!(shown(&book), before, "{step}, redone");
         assert_as_a_full_evaluation(&book, step);
+    }
+}
+
+// Reading the tables where they were would evaluate every SUBTOTAL once for nothing.
+#[test]
+fn undo_and_redo_evaluate_each_subtotal_once() {
+    const FORMULAS: u64 = 2 * FUNCTIONS.len() as u64 + 2;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let edits: [(&str, u64, Edit); 7] = [
+        ("a row above", FORMULAS, |book| {
+            book.insert_rows(DATA, cell(0, 0).row, 1)
+        }),
+        ("no row above", FORMULAS, |book| {
+            book.delete_rows(DATA, cell(0, 0).row, 1)
+        }),
+        ("a column before", FORMULAS, |book| {
+            book.insert_columns(DATA, cell(0, 0).col, 1)
+        }),
+        ("no header", FORMULAS, |book| {
+            book.delete_rows(DATA, cell(HEADER_ROW, 0).row, 1)
+        }),
+        ("no filtered column", FORMULAS, |book| {
+            book.delete_columns(DATA, cell(0, 4).col, 1)
+        }),
+        ("a row shown", FORMULAS, |book| {
+            let hidden = Range::single(cell(5, 0));
+            book.set_rows_hidden(DATA, hidden, false)
+        }),
+        ("bold", 0, |book| {
+            let header = Range::single(cell(HEADER_ROW, 2));
+            book.apply_style(DATA, header, StyleChange::Bold(true))
+        }),
+    ];
+    let steps: [(&str, Edit); 4] = [
+        ("undone", |book| book.undo()),
+        ("redone", |book| book.redo()),
+        ("undone and timed", |book| book.undo_profiled().map(|_| ())),
+        ("redone and timed", |book| book.redo_profiled().map(|_| ())),
+    ];
+    for (name, expected, edit) in edits {
+        let mut book = filtered_book(&path);
+        let before = shown(&book);
+        edit(&mut book).unwrap();
+        let after = shown(&book);
+        for ((step, take), values) in steps.into_iter().zip([&before, &after, &before, &after]) {
+            let counted = book.model.get_model().formula_evaluations();
+            take(&mut book).unwrap();
+            let evaluated = book.model.get_model().formula_evaluations() - counted;
+            assert_eq!(evaluated, expected, "{name}, {step}");
+            assert_eq!(&shown(&book), values, "{name}, {step}");
+            assert_as_a_full_evaluation(&book, name);
+        }
     }
 }
 
