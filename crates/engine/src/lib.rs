@@ -23,9 +23,9 @@ mod extended_rules;
 mod external_links;
 mod file;
 mod fill;
+mod fill_moments;
 #[cfg(test)]
 mod filled_table_columns_tests;
-mod fill_moments;
 mod filter_criteria;
 mod filtered_clear;
 pub mod find;
