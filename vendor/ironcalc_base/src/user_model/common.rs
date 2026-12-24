@@ -281,6 +281,8 @@ pub struct UserModel<'a> {
     // `None` after `disable_send_queue`: no change is queued.
     send_queue: Option<Vec<QueueDiffs>>,
     pause_evaluation: bool,
+    // Set by an edit that did not evaluate as evaluation was paused, until the next evaluation.
+    evaluation_left_out: bool,
     edit_group: Option<EditGroup>,
     pub(crate) pending_recalculation: PendingRecalculation,
     // The spill cells an undo put back that the next evaluation has to confirm.
@@ -342,6 +344,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -364,6 +367,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -381,6 +385,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -543,6 +548,7 @@ impl<'a> UserModel<'a> {
             history: History::restored(undo_stack, redo_stack, dropped as usize),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -811,6 +817,7 @@ impl<'a> UserModel<'a> {
         if !group.evaluated && self.pending_recalculation.changes_no_cell() {
             self.pending_recalculation = group.pending_at_begin;
             if self.pending_recalculation.is_nothing() {
+                self.evaluation_left_out = false;
                 return undone;
             }
         }
@@ -849,6 +856,7 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::pause_evaluation]
     pub fn evaluate(&mut self) {
+        self.evaluation_left_out = false;
         if let Some(group) = &mut self.edit_group {
             group.evaluated = true;
         }
@@ -860,6 +868,18 @@ impl<'a> UserModel<'a> {
         if !left.is_empty() {
             self.pending_recalculation.add_cells(left);
             self.evaluate_pending();
+        }
+    }
+
+    /// Evaluates the model if an edit would have, had evaluation not been paused, so a caller
+    /// can join several changes in one evaluation and none when they need none.
+    ///
+    /// See also:
+    /// * [UserModel::pause_evaluation]
+    /// * [UserModel::evaluate]
+    pub fn evaluate_if_left_out(&mut self) {
+        if self.evaluation_left_out {
+            self.evaluate();
         }
     }
 
@@ -884,6 +904,7 @@ impl<'a> UserModel<'a> {
     /// Evaluates the whole workbook, refusing it as [Model::evaluate_opened] does.
     pub fn evaluate_opened(&mut self) -> Result<(), String> {
         self.pending_recalculation = PendingRecalculation::nothing();
+        self.evaluation_left_out = false;
         self.model.evaluate_opened()
     }
 
@@ -3432,7 +3453,9 @@ impl<'a> UserModel<'a> {
     }
 
     pub(super) fn evaluate_if_not_paused(&mut self) {
-        if !self.pause_evaluation {
+        if self.pause_evaluation {
+            self.evaluation_left_out = true;
+        } else {
             self.evaluate();
         }
     }

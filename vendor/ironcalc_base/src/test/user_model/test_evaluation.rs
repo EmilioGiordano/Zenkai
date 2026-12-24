@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::test::user_model::util::new_empty_user_model;
+use crate::UserModel;
 
 #[test]
 fn model_evaluates_automatically() {
@@ -28,6 +29,24 @@ fn pause_resume_evaluation() {
     model.resume_evaluation();
     model.set_user_input(0, 2, 1, "=1+4").unwrap();
     assert_eq!(model.get_formatted_cell_value(0, 2, 1), Ok("5".to_string()));
+}
+
+#[test]
+fn an_evaluation_left_out_is_made_up_for_once() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "=1+1").unwrap();
+    let evaluated = |model: &UserModel| model.get_model().formula_evaluations();
+    let counted = evaluated(&model);
+
+    model.pause_evaluation();
+    model.set_user_input(0, 2, 1, "=A1+4").unwrap();
+    model.set_user_input(0, 1, 1, "=1+2").unwrap();
+    model.resume_evaluation();
+    model.evaluate_if_left_out();
+    assert_eq!(model.get_formatted_cell_value(0, 2, 1), Ok("7".to_string()));
+    assert_eq!(evaluated(&model), counted + 2);
+    model.evaluate_if_left_out();
+    assert_eq!(evaluated(&model), counted + 2);
 }
 
 //         ║    A    |        C         |

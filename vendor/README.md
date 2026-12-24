@@ -610,6 +610,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   abandon the group (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs
   the edit group patch above. Test: `rule_changes_in_an_edit_group_evaluate_the_rules_once`
   in `src/test/test_recalculation_fallbacks.rs`.
+- `UserModel::evaluate_if_left_out` evaluates when an edit would have, had evaluation not been
+  paused, so a caller can change the parser tables after an undo or redo and evaluate once,
+  and not at all after one that needs no evaluation (`src/user_model/common.rs`). Needs the
+  edit group patch above. Tests: `an_evaluation_left_out_is_made_up_for_once` in
+  `src/test/user_model/test_evaluation.rs`, `what_needs_no_evaluation_leaves_none_out` in
+  `src/test/test_recalculation_fallbacks.rs`, and Zenkai's
+  `undo_and_redo_evaluate_each_subtotal_once` in `crates/engine/src/subtotal_tables_tests.rs`.
 - `UserModel::fill_formula` remembers, for the whole fill, the style a cell gets from a
   formula's units (by the cell's style and the units' number format), instead of finding
   it for every cell by scanning every cell format, which clones a full style per entry.
