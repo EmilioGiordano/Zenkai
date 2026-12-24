@@ -115,23 +115,35 @@ fn assert_excel_takes(saved: &Saved) {
     }
 }
 
-fn replace_part(file: &Path, name: &str, edit: impl Fn(String) -> String) {
+type Parts = Vec<(String, String)>;
+
+fn edit_parts(file: &Path, edit: impl FnOnce(&mut Parts)) {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
-        let entry_name = entry.name().to_string();
-        let body = if entry_name == name { edit(text) } else { text };
-        writer
-            .start_file(entry_name, zip::write::FileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut writer, body.as_bytes()).unwrap();
-    }
-    let bytes = writer.finish().unwrap().into_inner();
+    let mut parts: Parts = (0..archive.len())
+        .map(|index| {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+            (entry.name().to_string(), text)
+        })
+        .collect();
     drop(archive);
-    std::fs::write(file, bytes).unwrap();
+    edit(&mut parts);
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(file).unwrap());
+    for (name, text) in parts.iter().filter(|(name, _)| !name.ends_with('/')) {
+        writer
+            .start_file(name.as_str(), zip::write::FileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, text.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn replace_part(file: &Path, name: &str, edit: impl FnOnce(String) -> String) {
+    edit_parts(file, |parts| {
+        let (_, text) = parts.iter_mut().find(|(part, _)| part == name).unwrap();
+        *text = edit(std::mem::take(text));
+    });
 }
 
 // The base file with `cells(row)` added at the end of each row of its first sheet.
@@ -276,4 +288,147 @@ fn a_file_that_holds_a_shared_formula_of_another_sheet_is_read_right_and_saved_i
         ("B200", "=Datos!A200*2", "4000"),
     ];
     assert_repaired(shared, &expected);
+}
+
+// Each formula shows one of the codes that are Zenkai's or newer than the file format: a circle,
+// a function not implemented and a formula that does not parse.
+fn type_own_codes(book: &mut Workbook) {
+    for (cell, typed) in [
+        ("C1", "=D1"),
+        ("D1", "=C1"),
+        ("C2", "=FORECAST.ETS(5,A1:A4,A1:A4)"),
+        ("D2", "=C2+1"),
+        ("C3", "=A1;A2"),
+        ("D3", "=C3+2"),
+        ("H2", "=FORECAST.ETS(5,A1:A4,A1:A4)+H3"),
+        ("H3", "=H2"),
+    ] {
+        book.set_input(MAIN, at(cell), typed).unwrap();
+    }
+}
+
+const OWN_CODES: [(&str, &str); 6] = [
+    ("C1", "#CIRC!"),
+    ("D1", "#CIRC!"),
+    ("C2", "#N/IMPL!"),
+    ("D2", "#N/IMPL!"),
+    ("C3", "#ERROR!"),
+    ("D3", "#ERROR!"),
+];
+
+#[test]
+fn an_error_code_excel_does_not_have_is_saved_as_one_it_has_and_shown_again() {
+    let dir = tempfile::tempdir().unwrap();
+    for saved in saved_every_way(dir.path(), type_own_codes) {
+        let sheet = part(&saved.file, MAIN_PART);
+        for cell in [
+            r#"<c r="C1" t="e"><f>D1</f><v>#VALUE!</v></c>"#,
+            r#"<c r="D2" t="e"><f>C2+1</f><v>#VALUE!</v></c>"#,
+        ] {
+            assert!(sheet.contains(cell), "{}: {cell}", saved.way);
+        }
+        for (cell, code) in OWN_CODES {
+            let shown = saved.book.cell(MAIN, at(cell)).text;
+            assert_eq!(shown, code, "{} {cell}", saved.way);
+        }
+        assert_excel_takes(&saved);
+    }
+}
+
+// E1 is blocked by a value, F1 gives nothing, and G1 spills the codes of three cells.
+#[test]
+fn the_codes_of_arrays_and_of_the_cells_they_spill_into_are_saved_as_ones_excel_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    base_file(&file);
+    let mut book = open_xlsx(&file).unwrap().workbook;
+    type_own_codes(&mut book);
+    for (cell, typed) in [
+        ("E1", "=SEQUENCE(3)"),
+        ("E2", "7"),
+        ("F1", "=FILTER(A1:A3,A1:A3>100)"),
+        ("G1", "=C1:C3"),
+    ] {
+        book.set_input(MAIN, at(cell), typed).unwrap();
+    }
+    for way in ["package", "rows", "sheet"] {
+        match way {
+            "rows" => book.set_input(MAIN, at("C100"), "5").unwrap(),
+            "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
+            _ => {}
+        }
+        save(&book, &file);
+        for (cell, code) in [
+            ("E1", "#SPILL!"),
+            ("F1", "#CALC!"),
+            ("G1", "#CIRC!"),
+            ("G2", "#N/IMPL!"),
+            ("G3", "#ERROR!"),
+        ] {
+            assert_eq!(book.cell(MAIN, at(cell)).text, code, "{way} {cell}");
+        }
+        let sheet = part(&file, MAIN_PART);
+        assert!(
+            sheet.contains(r#"<c r="G2" t="e"><v>#VALUE!</v></c>"#),
+            "{way}"
+        );
+        assert_eq!(refusals(&file), Vec::<String>::new(), "{way}");
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let reopened = open_xlsx_with(&file, reader).unwrap().workbook;
+            assert_same(&book, &reopened, way);
+        }
+    }
+}
+
+// The engine keeps the value a file stores for a formula it cannot compute, so a code of its
+// own saved as #VALUE! would come back as if Excel had computed it: the formula has no value.
+#[test]
+fn a_formula_zenkai_cannot_compute_is_saved_without_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    for Saved { way, file, .. } in saved_every_way(dir.path(), type_own_codes) {
+        let sheet = part(&file, MAIN_PART);
+        for cell in [
+            r#"<c r="C2"><f>_xlfn.FORECAST.ETS(5,A1:A4,A1:A4)</f></c>"#,
+            r#"<c r="C3"><f>A1;A2</f></c>"#,
+            r#"<c r="H2"><f>_xlfn.FORECAST.ETS(5,A1:A4,A1:A4)+H3</f></c>"#,
+        ] {
+            assert!(sheet.contains(cell), "{way}: {cell} in {sheet:.3000}");
+        }
+    }
+}
+
+#[test]
+fn a_file_that_holds_a_code_of_an_earlier_zenkai_is_saved_in_order() {
+    for (written, formula, text) in [
+        ("#CIRC!", "=B1", "#CIRC!"),
+        ("#SPILL!", "=1/0", "#DIV/0!"),
+        ("#CALC!", "=1/0", "#DIV/0!"),
+        ("#ERROR!", "=A1;A2", "#ERROR!"),
+        ("#N/IMPL!", "=1/0", "#DIV/0!"),
+        ("#N/IMPL", "=1/0", "#DIV/0!"),
+    ] {
+        let cells = |row: u32| match row {
+            1 => format!(
+                r#"<c r="B1" t="e"><f>{}</f><v>{written}</v></c>"#,
+                &formula[1..]
+            ),
+            _ => String::new(),
+        };
+        assert_repaired(cells, &[("B1", formula, text)]);
+    }
+}
+
+#[test]
+fn an_error_that_is_not_a_formula_is_saved_as_one_excel_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("old.xlsx");
+    file_with_cells(&file, |row| match row {
+        1 => r##"<c r="B1" t="e"><v>#CIRC!</v></c>"##.to_string(),
+        _ => String::new(),
+    });
+    let book = open_xlsx(&file).unwrap().workbook;
+    assert_eq!(book.cell(MAIN, at("B1")).text, "#CIRC!");
+    save(&book, &file);
+    assert!(part(&file, MAIN_PART).contains(r##"<c r="B1" t="e"><v>#VALUE!</v></c>"##));
+    assert_eq!(refusals(&file), Vec::<String>::new());
 }
