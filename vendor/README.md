@@ -585,11 +585,46 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The answers are the ones the scan gave, as styles are only appended while a fill runs.
   Depends on the `fill_formula` patch above (`src/model.rs` `UnitsStyles`,
   `apply_formula_units`). Tests: `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::fill_formula_and_style` fills a formula and the whole cell format of its source
+  as one edit and one diff, instead of writing every cell with `fill_formula`, working out a
+  number format for each, and writing all of them again with `fill_style`. A fill of either
+  kind looks each cell up once to write it, keeps nothing per cell for undo when the area was
+  empty (`HeldCells::Nothing`), grows the vectors of a full row by the cells it adds or an
+  eighth (`CellStore::insert_with_room`), and works out the format a formula takes from the cells it
+  reads once for each combination of their styles (`src/formula_styles.rs`, `src/units.rs`
+  `FormattedCell`). Depends on the `fill_formula`, `fill_style` and `UnitsStyles` patches above
+  and on the cell store kept in blocks of rows (`src/user_model/fill_formula.rs`,
+  `src/cell_store.rs`). Tests: `src/test/user_model/test_fill_formula_random.rs`,
+  `src/test/user_model/test_fill_formula.rs` and in the modules.
 - `UserModel::can_fill_formula` says, changing nothing, whether `fill_formula` would fill an
   area by sharing, so a caller can build the texts of an area it has to fill as text before
   it starts writing (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch
   above. Test: `can_fill_formula_answers_as_fill_formula_does_and_changes_nothing` in
   `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::can_share_copies` says whether a formula text, copied to every cell of an area,
+  is stored there as one formula, so a caller can enter the first copy and fill the others
+  from it (`src/user_model/fill_formula.rs`). A formula stored as a dynamic array is not
+  shared, as it has to be evaluated first. Depends on the `fill_formula` patch above.
+  Tests: `copies_that_share_a_formula_match_each_copy_entered` and
+  `copies_that_are_stored_apart_do_not_share_a_formula` in
+  `src/test/user_model/test_fill_formula_random.rs`.
+- Redoing a group evaluated between its edits evaluates before a fill whose area a spill
+  still takes, as that evaluation had moved it away; the redo failed there with part of the
+  step done (`src/user_model/undo_redo.rs`). Depends on the `fill_formula` patch above.
+  Test: `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again` in
+  `src/test/user_model/test_fill_formula.rs`.
+- A filled area is recalculated as one: the pending edits keep it as an area, the dependency
+  index holds its formula once with what it reads by offset (`FormulaRun`) instead of an
+  entry per cell, its dependents are found an area at a time, and inserting or deleting rows
+  or columns splits the run only where a formula parts from what it reads. Volatile formulas,
+  SUBTOTAL, references resolved at run time, a range widened to the shape of another (as
+  COUNTIF does), formulas stored as dynamic arrays, areas under `MIN_AREA_CELLS` and those past
+  `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
+  `src/dependency_index.rs`, `src/incremental.rs`, `src/user_model/recalculation.rs`,
+  `src/cell_store.rs` `iter_between`). Depends on the incremental recalculation, on its
+  conditional formats by offset, on the line edits that keep the index and on the
+  `fill_formula` patch above. Tests: `src/test/test_line_recalculation.rs` and in the modules;
+  Zenkai's `crates/engine/tests/filled_area_recalc.rs`.
 - The full evaluation lists the cells holding a formula instead of every cell, so a
   workbook of millions of values no longer builds a 12-byte index of each one first
   (`src/model.rs`, `get_formula_cells`). Stands on its own. Tests:
@@ -685,6 +720,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   stable spill costs what it did. Clearing an area leaves a position without a cell as it
   is instead of writing an empty cell there, so deleting a whole spill keeps none of it.
   Stands on its own. Tests: `src/test/user_model/test_spill_leftover_cells.rs`.
+- Overwriting or clearing a dynamic array clears only the cells it still spills into. One
+  written since the last evaluation, as inside a paused edit or on redo, was lost with them
+  (`Worksheet::clear_spill_of` in `src/worksheet.rs`, used in `src/model.rs`). Depends on the
+  patch above. Upstream has the fault. Tests:
+  `an_overwritten_array_leaves_what_was_entered_over_its_spill` and
+  `redo_of_a_group_leaves_what_was_entered_over_a_spill` in the same file.
 - Date serials below 61 carry Excel's 1900 labels: serial 1 is 1/1/1900, 60 the fictitious
   2/29/1900 and 0 is 1/0/1900, in number formats and TEXT, DAY, MONTH, YEAR and WEEKDAY,
   and DATE, DATEVALUE and typed dates give those serials back; a typed date before 1/1/1900

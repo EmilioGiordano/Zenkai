@@ -93,7 +93,89 @@ fn get_units_from_format_string(num_fmt: &str) -> Option<Units> {
     }
 }
 
+/// A cell a formula takes a number format from, as its reference is stored.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct FormattedCell {
+    sheet: u32,
+    absolute_row: bool,
+    absolute_column: bool,
+    row: i32,
+    column: i32,
+}
+
+impl FormattedCell {
+    /// The cell read by the formula written at (`row`, `column`).
+    pub(crate) fn at(&self, row: i32, column: i32) -> CellReferenceIndex {
+        let resolve = |absolute: bool, value: i32, origin: i32| {
+            if absolute {
+                value
+            } else {
+                value + origin
+            }
+        };
+        CellReferenceIndex {
+            sheet: self.sheet,
+            row: resolve(self.absolute_row, self.row, row),
+            column: resolve(self.absolute_column, self.column, column),
+        }
+    }
+}
+
+// Every cell `compute_node_units` can ask the format of, so it goes into the same nodes.
+fn add_formatted_cells(node: &Node, cells: &mut Vec<FormattedCell>) {
+    let cell = match node {
+        Node::ReferenceKind {
+            sheet_index: sheet,
+            absolute_row,
+            absolute_column,
+            row,
+            column,
+            ..
+        }
+        | Node::RangeKind {
+            sheet_index: sheet,
+            absolute_row1: absolute_row,
+            absolute_column1: absolute_column,
+            row1: row,
+            column1: column,
+            ..
+        } => FormattedCell {
+            sheet: *sheet,
+            absolute_row: *absolute_row,
+            absolute_column: *absolute_column,
+            row: *row,
+            column: *column,
+        },
+        Node::OpSumKind { left, right, .. } | Node::OpProductKind { left, right, .. } => {
+            add_formatted_cells(left, cells);
+            add_formatted_cells(right, cells);
+            return;
+        }
+        Node::FunctionKind { args, .. } => {
+            for arg in args {
+                add_formatted_cells(arg, cells);
+            }
+            return;
+        }
+        Node::UnaryKind { right: child, .. } | Node::ParenthesesKind { child } => {
+            add_formatted_cells(child, cells);
+            return;
+        }
+        _ => return,
+    };
+    if !cells.contains(&cell) {
+        cells.push(cell);
+    }
+}
+
 impl<'a> Model<'a> {
+    pub(crate) fn formatted_cells(&self, sheet: u32, formula_index: i32) -> Vec<FormattedCell> {
+        let mut cells = Vec::new();
+        let (node, _) = &self.parsed_formulas[sheet as usize][formula_index as usize];
+        add_formatted_cells(node, &mut cells);
+        cells
+    }
+
     fn compute_cell_units(&self, cell_reference: &CellReferenceIndex) -> Option<Units> {
         let cell_style_res = &self.get_style_for_cell(
             cell_reference.sheet,

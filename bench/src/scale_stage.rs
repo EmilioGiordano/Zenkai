@@ -5,12 +5,14 @@ use anyhow::{Context, Result, anyhow, bail};
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
+use crate::scale_fill;
 use crate::scale_filter::{self, Criterion};
 use crate::scale_hibernate;
 use crate::scale_memory as mem;
 use crate::scale_reads;
 use crate::scale_replace;
 use crate::scale_rows::{self, FormulaColumn};
+use crate::scale_spans;
 use crate::scale_totals;
 
 const SHEET: SheetId = SheetId(0);
@@ -28,6 +30,12 @@ pub fn run(args: &[&str]) -> Result<()> {
         ["open", file] => open_stage(Path::new(file)),
         ["steady", file] => steady_stage(Path::new(file)),
         ["fill", "--rows", rows] => fill_stage(rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?),
+        ["fill", file, way] => fill_file_stage(Path::new(file), way, None),
+        ["fill", file, way, "--rows", rows] => fill_file_stage(
+            Path::new(file),
+            way,
+            Some(rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?),
+        ),
         ["edit-save", file, "--out", out] => edit_save_stage(Path::new(file), Path::new(out)),
         ["move-save", file, "--out", out] => move_save_stage(Path::new(file), Path::new(out)),
         ["save", file, "--out", out] => save_stage(Path::new(file), Path::new(out)),
@@ -59,6 +67,7 @@ pub fn run(args: &[&str]) -> Result<()> {
         ),
         _ => bail!(
             "usage: scale-stage open <file> | steady <file> | fill --rows <n> | \
+             fill <file> <down|handle|enter|paste> [--rows <n>] | \
              edit-save <file> --out <file> | move-save <file> --out <file> | \
              save <file> --out <file> | \
              filter <file> <col> <value> <col> <value> | \
@@ -68,6 +77,19 @@ pub fn run(args: &[&str]) -> Result<()> {
              totals --shares <n> --running <n>"
         ),
     }
+}
+
+fn fill_file_stage(path: &Path, way: &str, rows: Option<u32>) -> Result<()> {
+    let recorder = scale_spans::install()?;
+    let way = scale_fill::Way::parse(way)?;
+    scale_fill::run(path, way, rows, &mut |name, step| {
+        let stage = recorder.begin(name);
+        let extra = step()?;
+        stage.end(&extra);
+        mem::check_cap(name)
+    })?;
+    emit("peak_commit_mb", mem::to_mb(mem::peak_commit_bytes()?));
+    Ok(())
 }
 
 fn open_workbook(path: &Path) -> Result<(Workbook, f64)> {

@@ -15,6 +15,7 @@ mod reader;
 mod save_losses;
 mod scale;
 mod scale_cases;
+mod scale_fill;
 mod scale_filter;
 mod scale_hibernate;
 mod scale_memory;

@@ -73,6 +73,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
+- Filling a formula down or right with Ctrl+D, Ctrl+R or the fill handle is faster on large sheets and uses less memory: each cell is written once, and undo keeps nothing for cells that were empty. Entering a formula in a whole selection with Ctrl+Enter and pasting one copied formula over a range take the same path.
+  ([#744](https://github.com/EmilioGiordano/Zenkai/issues/744))
+- Redo of Ctrl+Enter over several areas, or of a paste in several pieces, no longer loses a cell written over the results of an array formula such as SEQUENCE.
+  ([#744](https://github.com/EmilioGiordano/Zenkai/issues/744))
 - Formulas and names that read a sheet called `R&D`, `100%` or `Item#1` keep the quotes around its name. Before, `='R&D'!A1` was written as `=R&D!A1`, another formula, in the formula bar and in the saved file.
   ([#699](https://github.com/EmilioGiordano/Zenkai/issues/699))
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the decimal number you see, as Excel does: `=ROUND(1.005,2)` gives 1.01 instead of 1.

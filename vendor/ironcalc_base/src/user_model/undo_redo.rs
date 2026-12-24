@@ -183,7 +183,7 @@ impl<'a> UserModel<'a> {
                     column,
                     width,
                     height,
-                    old_values,
+                    old_cells,
                     ..
                 } => {
                     needs_evaluation = true;
@@ -195,7 +195,7 @@ impl<'a> UserModel<'a> {
                             width: *width,
                             height: *height,
                         },
-                        old_values,
+                        old_cells,
                     )?;
                 }
                 Diff::RemoveDuplicateRows {
@@ -974,7 +974,8 @@ impl<'a> UserModel<'a> {
                     column,
                     width,
                     height,
-                    old_values: _,
+                    style,
+                    old_cells: _,
                 } => {
                     needs_evaluation = true;
                     let area = Area {
@@ -984,11 +985,14 @@ impl<'a> UserModel<'a> {
                         width: *width,
                         height: *height,
                     };
-                    if self
-                        .write_filled_formula((*source_row, *source_column), &area)?
-                        .is_none()
-                    {
-                        return Err("Cannot fill the formula again".to_string());
+                    let source = (*source_row, *source_column);
+                    if self.write_filled_formula(source, &area, *style)?.is_none() {
+                        // An evaluation between the edits of the step had moved a spill out of
+                        // the area.
+                        self.model.evaluate_indexed();
+                        if self.write_filled_formula(source, &area, *style)?.is_none() {
+                            return Err("Cannot fill the formula again".to_string());
+                        }
                     }
                 }
                 Diff::RemoveDuplicateRows {
