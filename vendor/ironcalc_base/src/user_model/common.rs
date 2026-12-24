@@ -30,8 +30,8 @@ use crate::{
 };
 
 use crate::user_model::history::{
-    moves_lines, sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History,
-    KeptFormula, QueueDiffs, RowChange, RowData, Step, StepCells,
+    moved_lines, moves_lines, sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType,
+    History, KeptFormula, MovedLines, QueueDiffs, RowChange, RowData, Step, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -658,6 +658,29 @@ impl<'a> UserModel<'a> {
             .redo_stack
             .last()
             .is_some_and(|step| moves_lines(&step.diffs))
+    }
+
+    /// The rows and columns the next [UserModel::undo] inserts and deletes, in the order it
+    /// does so, or `None` when the step moves some to another place in their sheet or also
+    /// adds, removes or moves sheets.
+    pub fn lines_moved_by_undo(&self) -> Option<Vec<MovedLines>> {
+        let Some(step) = self.history.undo_stack.back() else {
+            return Some(Vec::new());
+        };
+        let done = moved_lines(&step.diffs)?;
+        let undone = done.into_iter().rev().map(|lines| MovedLines {
+            inserted: !lines.inserted,
+            ..lines
+        });
+        Some(undone.collect())
+    }
+
+    /// As [UserModel::lines_moved_by_undo], for the next [UserModel::redo].
+    pub fn lines_moved_by_redo(&self) -> Option<Vec<MovedLines>> {
+        match self.history.redo_stack.last() {
+            Some(step) => moved_lines(&step.diffs),
+            None => Some(Vec::new()),
+        }
     }
 
     /// Returns true if there are items to be undone
