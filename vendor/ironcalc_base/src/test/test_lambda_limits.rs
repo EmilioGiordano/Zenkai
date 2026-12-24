@@ -290,6 +290,29 @@ fn a_cell_does_not_pay_for_the_arrays_of_the_one_that_reads_it() {
 }
 
 #[test]
+fn a_call_pays_for_every_text_of_its_body() {
+    let sum = |text: &str| {
+        let mut model = new_empty_model();
+        model.lambda_use.limits.held_bytes = 1_000_000;
+        let formula =
+            format!("=LET(f,LAMBDA(g,n,IF(n=0,0,IF(FALSE,{text},n+g(g,n-1)))),f(f,50))");
+        text_of(&mut model, &formula)
+    };
+    for (before, after) in [
+        ("\"", "\""),
+        ("'", "'!A1"),
+        ("'", "'!A1:B2"),
+        ("LAMBDA(", ",1)"),
+        ("", "+1"),
+        ("", "(1)"),
+    ] {
+        let of_length = |length| format!("{before}{}{after}", "z".repeat(length));
+        assert_eq!(sum(&of_length(10)), "1275", "{before}{after}");
+        assert_eq!(sum(&of_length(50_000)), "#NUM!", "{before}{after}");
+    }
+}
+
+#[test]
 fn an_edit_gives_what_a_full_evaluation_does_near_the_limit() {
     let mut model = new_empty_model();
     model.lambda_use.limits.held_bytes = 100_000;
