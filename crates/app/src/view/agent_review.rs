@@ -143,6 +143,19 @@ impl Workspace {
         true
     }
 
+    // Until the edits that wait have run a mark may be where its cell was, and a reject among
+    // them would write over what was kept. Reject all may wait with them: it follows its cells.
+    fn refuse_review_while_calculating(&mut self, cx: &mut Context<Self>) -> bool {
+        let calculating = self
+            .documents
+            .active()
+            .is_some_and(|document| !document.review.is_empty() && document.has_pending());
+        if calculating {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+        }
+        calculating
+    }
+
     pub(super) fn step_review(
         &mut self,
         forward: bool,
@@ -183,7 +196,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.refuse_review_while_typing(cx) {
+        if self.refuse_review_while_typing(cx) || self.refuse_review_while_calculating(cx) {
             return;
         }
         let active = self.grid.read(cx).selection().active;
@@ -215,6 +228,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.refuse_review_while_typing(cx) {
+            return;
+        }
+        if resolution == Resolution::Keep && self.refuse_review_while_calculating(cx) {
             return;
         }
         let Some(document) = self.documents.active_mut() else {
