@@ -97,6 +97,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 - A notice tells how many agent changes can no longer be rejected one by one, because a sort, a cut or an edit made it unsafe or because the review is full. They stay as the agent left them.
   ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- While the workbook is calculating, Keep, Keep all and the Reject of one cell say so and change nothing, as the marks may be about to move. Reject all waits its turn. Before, a change shown as kept could still be put back by an earlier Reject.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 
 ### Formulas and functions
 
