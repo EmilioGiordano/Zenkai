@@ -1,6 +1,10 @@
 // What moved cells, sheets or references, logged so that something kept about a cell outside the
 // model can follow it. What only writes cells is not here: the reader compares their contents.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use ironcalc::base::MovedLines;
 use zenkai_types::{CellPos, LineAxis, LineChange, LineOp, Range, SheetId};
 
@@ -42,11 +46,15 @@ pub enum Unfollowed {
     Lost,
 }
 
+// What the formula of each spill became, by its sheet and text, as many cells ask for it.
+type FollowedFormulas = HashMap<(u32, Arc<str>), Option<Arc<str>>>;
+
 // The moves since a cell was read, for its place and for what it held.
 pub struct Follower {
     moves: Vec<LoggedMove>,
     names: Vec<(u32, String)>,
     all_names: Vec<String>,
+    spills: RefCell<FollowedFormulas>,
 }
 
 impl Follower {
@@ -103,6 +111,29 @@ impl Follower {
         Ok(entry.clone().with_formula(formula))
     }
 
+    // The entry a write left. Unlike one to put back, it needs what spills over the cell, which
+    // tells whether the cell is still as written.
+    pub fn written(
+        &self,
+        sheet: u32,
+        pos: CellPos,
+        entry: &CellEntry,
+    ) -> Result<CellEntry, Unfollowed> {
+        let followed = self.entry(sheet, pos, entry)?;
+        let Some((anchor, formula)) = entry.spill() else {
+            return Ok(followed);
+        };
+        let anchor = self.place(sheet, anchor).map_err(|_| Unfollowed::Lost)?;
+        let formula = self
+            .spills
+            .borrow_mut()
+            .entry((sheet, Arc::clone(formula)))
+            .or_insert_with(|| self.formula(sheet, formula).map(Arc::from))
+            .clone()
+            .ok_or(Unfollowed::Lost)?;
+        Ok(followed.with_spill(anchor, formula))
+    }
+
     fn formula(&self, sheet: u32, formula: &str) -> Option<String> {
         self.moves
             .iter()
@@ -148,6 +179,7 @@ impl Workbook {
             moves,
             names,
             all_names,
+            spills: RefCell::default(),
         })
     }
 
@@ -250,9 +282,10 @@ fn line_op(lines: MovedLines) -> Option<LineOp> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use zenkai_types::RowIdx;
+    use zenkai_types::{ColIdx, RowIdx};
 
     use super::*;
+    use crate::error::EngineError;
     use crate::workbook::Engine;
 
     const SHEET: SheetId = SheetId(0);
@@ -280,7 +313,7 @@ mod tests {
         edit(book);
         let follower = book.follower(seen).unwrap();
         let place = follower.place(key, at(a1))?;
-        let entry = follower.entry(key, at(a1), &entry)?;
+        let entry = follower.written(key, at(a1), &entry)?;
         let (sheet, _) = book.sheet_of_key(key).unwrap();
         Ok((entry, book.cell_entry(sheet, place)))
     }
@@ -305,6 +338,33 @@ mod tests {
                 assert_eq!(entry, now, "{text} {at_row}");
             }
         }
+    }
+
+    // The cell keeps under it the place and the formula of what spills there.
+    #[test]
+    fn a_spill_is_followed_with_its_formula() {
+        let mut book = formulas(&[("C5", "=SEQUENCE(3,1,A2)"), ("A2", "4")]);
+        let edits: [fn(&mut Workbook) -> Result<(), EngineError>; 4] = [
+            |book| book.insert_rows(SHEET, RowIdx::clamped(0), 2),
+            |book| book.insert_columns(SHEET, ColIdx::clamped(1), 1),
+            |book| book.undo(),
+            |book| book.delete_rows(SHEET, RowIdx::clamped(0), 1),
+        ];
+        let places = ["C6", "C8", "D8", "C8"];
+        for (edit, a1) in edits.into_iter().zip(places) {
+            let (entry, now) = followed(&mut book, a1, |book| edit(book).unwrap()).unwrap();
+            assert_ne!(now, CellEntry::default(), "{a1}");
+            assert_eq!(entry, now, "{a1}");
+        }
+    }
+
+    #[test]
+    fn a_spill_whose_formula_was_deleted_is_not_followed() {
+        let mut book = formulas(&[("C5", "=SEQUENCE(3)")]);
+        let deleted = followed(&mut book, "C6", |book| {
+            book.delete_rows(SHEET, RowIdx::clamped(4), 1).unwrap()
+        });
+        assert_eq!(deleted, Err(Unfollowed::Lost));
     }
 
     #[test]

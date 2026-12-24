@@ -117,13 +117,29 @@ impl CellEntry {
         CellEntry { content, ..self }
     }
 
+    // The cell with the formula that spills over it, and that formula.
+    pub(crate) fn spill(&self) -> Option<(CellPos, &Arc<str>)> {
+        match &self.content {
+            EntryContent::Spilled(spill) => Some((spill.anchor, &spill.formula)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_spill(self, anchor: CellPos, formula: Arc<str>) -> CellEntry {
+        CellEntry {
+            content: EntryContent::Spilled(Spill { anchor, formula }),
+            ..self
+        }
+    }
+
     // A cell under a spill holds nothing of its own, so another formula there is no change.
+    fn has_content_of(&self, other: &CellEntry) -> bool {
+        let both_spilled = self.spill().is_some() && other.spill().is_some();
+        both_spilled || self.content == other.content
+    }
+
     pub fn is_unchanged_from(&self, before: &CellEntry) -> bool {
-        let both_spilled = matches!(
-            (&self.content, &before.content),
-            (EntryContent::Spilled(_), EntryContent::Spilled(_))
-        );
-        (both_spilled || self.content == before.content)
+        self.has_content_of(before)
             && self.written_under == before.written_under
             && self.shown_under == before.shown_under
     }
@@ -205,7 +221,7 @@ impl Workbook {
         written: &CellEntry,
         before: &CellEntry,
     ) -> bool {
-        if written.content == before.content {
+        if written.has_content_of(before) {
             return self.cell_entry(sheet, pos) == *written;
         }
         let content = self.entry_content(sheet, pos, &mut SpillFormulas::new());

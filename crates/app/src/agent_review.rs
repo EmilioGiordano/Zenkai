@@ -82,7 +82,7 @@ fn moved_change(
     let from = change.cell.pos;
     let pos = follower.place(key, from)?;
     let before = follower.entry(key, from, &change.before)?;
-    let after = follower.entry(key, from, &change.after)?;
+    let after = follower.written(key, from, &change.after)?;
     let shown = |entry: &CellEntry, text: &str| entry.formula().unwrap_or(text).to_string();
     Ok(CellChange {
         cell: CellRef { sheet, pos },
