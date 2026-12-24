@@ -6,7 +6,10 @@ use std::{cell::Cell, mem::size_of, panic::resume_unwind, sync::Arc, thread};
 use crate::{
     calc_result::CalcResult,
     expressions::{
-        parser::{structured_reference::any_node, ArrayNode, NamedVariable, Node},
+        parser::{
+            structured_reference::{any_node, StructuredReference},
+            ArrayNode, NamedVariable, Node,
+        },
         token::Error,
         types::CellReferenceIndex,
     },
@@ -177,26 +180,71 @@ fn stack_position() -> usize {
     std::ptr::from_ref(&local) as usize
 }
 
-// What a copy of the node takes.
+// What a copy of the node takes. Every kind is named, so that one added with a text is not missed.
 fn bytes_of(node: &Node) -> usize {
     let bytes = Cell::new(0);
     any_node(node, &|node| {
-        let texts = match node {
+        let held = match node {
             Node::StringKind(text)
             | Node::TableNameKind(text)
             | Node::NamedVariableKind { name: text, .. }
             | Node::NamedFunctionKind { name: text, .. } => text.len(),
+            Node::ReferenceKind {
+                sheet_name,
+                structured,
+                ..
+            }
+            | Node::RangeKind {
+                sheet_name,
+                structured,
+                ..
+            }
+            | Node::WrongRangeKind {
+                sheet_name,
+                structured,
+                ..
+            } => bytes_of_sheet(sheet_name) + bytes_of_structured(structured),
+            Node::WrongReferenceKind { sheet_name, .. } => bytes_of_sheet(sheet_name),
+            Node::LambdaDefKind { parameters, .. } => parameters
+                .iter()
+                .map(|parameter| size_of::<NamedVariable>() + parameter.name.len())
+                .sum(),
             Node::DefinedNameKind((name, _, formula)) => name.len() + formula.len(),
             Node::ParseErrorKind {
                 formula, message, ..
             } => formula.len() + message.len(),
             Node::ArrayKind(rows) => bytes_of_array(rows),
-            _ => 0,
+            Node::BooleanKind(_)
+            | Node::NumberKind(_)
+            | Node::OpRangeKind { .. }
+            | Node::OpConcatenateKind { .. }
+            | Node::OpSumKind { .. }
+            | Node::OpProductKind { .. }
+            | Node::OpPowerKind { .. }
+            | Node::FunctionKind { .. }
+            | Node::LambdaCallKind { .. }
+            | Node::ImplicitIntersection { .. }
+            | Node::SpillRangeOperator { .. }
+            | Node::ParenthesesKind { .. }
+            | Node::CompareKind { .. }
+            | Node::UnaryKind { .. }
+            | Node::ErrorKind(_)
+            | Node::EmptyArgKind => 0,
         };
-        bytes.set(bytes.get() + size_of::<Node>() + texts);
+        bytes.set(bytes.get() + size_of::<Node>() + held);
         false
     });
     bytes.get()
+}
+
+fn bytes_of_sheet(name: &Option<String>) -> usize {
+    name.as_ref().map_or(0, String::len)
+}
+
+fn bytes_of_structured(reference: &Option<Box<StructuredReference>>) -> usize {
+    reference.as_ref().map_or(0, |reference| {
+        size_of::<StructuredReference>() + reference.to_formula_text().len()
+    })
 }
 
 fn held_by(value: &CalcResult) -> usize {
