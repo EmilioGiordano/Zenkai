@@ -35,6 +35,7 @@ use ironcalc_base::{
         types::CellReferenceRC,
         utils::number_to_column,
     },
+    may_keep_stored_value,
     types::{
         ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
         StoredValue, Worksheet,
@@ -45,14 +46,21 @@ use ironcalc_base::{
 use crate::export::auto_filter::get_auto_filter_xml;
 use crate::export::conditional_formatting::get_conditional_formatting_xml;
 
-use super::{escape::escape_xml, shared_formulas::written_in_full, xml_constants::XML_DECLARATION};
+use super::{
+    error_codes::{excel_code, is_excel_code, written_code},
+    escape::escape_xml,
+    shared_formulas::written_in_full,
+    xml_constants::XML_DECLARATION,
+};
 
 enum ExportedFormulaValue<'a> {
     Boolean(bool),
     Number(f64),
     Text(&'a str),
-    Error(&'a Error),
+    Error(&'static str),
     Stored(&'a StoredValue),
+    // The cell has its formula alone, which is evaluated when the file is opened.
+    Missing,
 }
 
 /// Whether the package written holds the value metadata part the `vm` index of a cell
@@ -77,7 +85,20 @@ fn stored_parts(stored: &StoredValue, value_metadata: ValueMetadata) -> (&str, S
     (t, vm, escape_xml(&stored.text).to_string())
 }
 
-fn exported_formula_value(value: &FormulaValue) -> io::Result<ExportedFormulaValue<'_>> {
+// An error Excel has no code for goes as another one, which opening the file replaces with what
+// the formula gives. For a formula whose stored value may be kept instead, no value is written:
+// the other code would be shown as if Excel had computed it.
+fn exported_error<'a>(error: &Error, formula: &Node) -> ExportedFormulaValue<'a> {
+    if excel_code(error).is_none() && may_keep_stored_value(formula) {
+        return ExportedFormulaValue::Missing;
+    }
+    ExportedFormulaValue::Error(written_code(error))
+}
+
+fn exported_formula_value<'a>(
+    value: &'a FormulaValue,
+    formula: &Node,
+) -> io::Result<ExportedFormulaValue<'a>> {
     match value {
         FormulaValue::Unevaluated => Err(io::Error::other(
             "Model needs to be evaluated before saving!",
@@ -85,15 +106,19 @@ fn exported_formula_value(value: &FormulaValue) -> io::Result<ExportedFormulaVal
         FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
         FormulaValue::Number(v) => Ok(ExportedFormulaValue::Number(*v)),
         FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
-        FormulaValue::Error(error) => Ok(ExportedFormulaValue::Error(&error.ei)),
+        FormulaValue::Error(error) => Ok(exported_error(&error.ei, formula)),
         FormulaValue::Cached(cached) => match &**cached {
             CachedValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
             CachedValue::Number(v) => Ok(ExportedFormulaValue::Number(*v)),
             CachedValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
-            // A value the file wrote that has no name in the model goes back as written.
+            // A value the file wrote that has no name in the model goes back as written, unless
+            // Excel refuses it.
             CachedValue::Error(error) => Ok(match &error.stored {
-                Some(stored) => ExportedFormulaValue::Stored(stored),
-                None => ExportedFormulaValue::Error(&error.ei),
+                Some(stored) if stored.kind != StoredKind::Error || is_excel_code(&stored.text) => {
+                    ExportedFormulaValue::Stored(stored)
+                }
+                Some(_) => ExportedFormulaValue::Missing,
+                None => exported_error(&error.ei, formula),
             }),
         },
     }
@@ -509,6 +534,13 @@ fn write_cell<W: Write>(
 ) -> io::Result<()> {
     let column_name = number_to_column(column_index).unwrap();
     let cell_name = format!("{column_name}{row_index}");
+    let node_of = |f: &i32| {
+        usize::try_from(*f)
+            .ok()
+            .and_then(|f| parsed_formulas.get(f))
+            .map(|(node, _)| node)
+            .ok_or_else(|| io::Error::other("a cell points at a missing formula"))
+    };
     let formula_of = |f: &i32| {
         get_formula_attribute(
             sheet_name.to_string(),
@@ -583,7 +615,8 @@ fn write_cell<W: Write>(
             let style = get_cell_style_attribute(*s);
             write!(
                 writer,
-                "<c r=\"{cell_name}\" t=\"e\"{style}><v>{ei}</v></c>"
+                "<c r=\"{cell_name}\" t=\"e\"{style}><v>{}</v></c>",
+                written_code(ei)
             )
         }
         Cell::SharedString { si, s } => {
@@ -599,7 +632,7 @@ fn write_cell<W: Write>(
             )
         }
         Cell::CellFormula { f, v, s } => {
-            let value = exported_formula_value(v)?;
+            let value = exported_formula_value(v, node_of(f)?)?;
             let formula = formula_xml(f)?;
             let style = get_cell_style_attribute(*s);
             match value {
@@ -623,10 +656,10 @@ fn write_cell<W: Write>(
                         "<c r=\"{cell_name}\" t=\"str\"{style}>{formula}<v>{escaped_v}</v></c>"
                     )
                 }
-                ExportedFormulaValue::Error(ei) => {
+                ExportedFormulaValue::Error(code) => {
                     write!(
                         writer,
-                        "<c r=\"{cell_name}\" t=\"e\"{style}>{formula}<v>{ei}</v></c>"
+                        "<c r=\"{cell_name}\" t=\"e\"{style}>{formula}<v>{code}</v></c>"
                     )
                 }
                 ExportedFormulaValue::Stored(stored) => {
@@ -635,6 +668,9 @@ fn write_cell<W: Write>(
                         writer,
                         "<c r=\"{cell_name}\" t=\"{t}\"{style}{vm}>{formula}<v>{v}</v></c>"
                     )
+                }
+                ExportedFormulaValue::Missing => {
+                    write!(writer, "<c r=\"{cell_name}\"{style}>{formula}</c>")
                 }
             }
         }
@@ -650,7 +686,8 @@ fn write_cell<W: Write>(
                 }
                 SpillValue::Error(ei) => write!(
                     writer,
-                    "<c r=\"{cell_name}\" t=\"e\"{style}><v>{ei}</v></c>"
+                    "<c r=\"{cell_name}\" t=\"e\"{style}><v>{}</v></c>",
+                    written_code(ei)
                 ),
                 SpillValue::Text(v) => {
                     // inline string
@@ -667,7 +704,7 @@ fn write_cell<W: Write>(
         }
         Cell::ArrayFormula(array) => {
             let ArrayFormulaCell { f, s, r, kind, v } = &**array;
-            let value = exported_formula_value(v)?;
+            let value = exported_formula_value(v, node_of(f)?)?;
             let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
                 return Ok(());
             };
@@ -692,10 +729,10 @@ fn write_cell<W: Write>(
                         r#"<c r="{cell_name}"{style} t="str"{cm}><f t="array" ref="{range}">{formula}</f><v>{escaped_v}</v></c>"#
                     )
                 }
-                ExportedFormulaValue::Error(ei) => {
+                ExportedFormulaValue::Error(code) => {
                     write!(
                         writer,
-                        r#"<c r="{cell_name}"{style} t="e"{cm}><f t="array" ref="{range}">{formula}</f><v>{ei}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="e"{cm}><f t="array" ref="{range}">{formula}</f><v>{code}</v></c>"#
                     )
                 }
                 ExportedFormulaValue::Stored(stored) => {
@@ -703,6 +740,12 @@ fn write_cell<W: Write>(
                     write!(
                         writer,
                         r#"<c r="{cell_name}"{style} t="{t}"{cm}{vm}><f t="array" ref="{range}">{formula}</f><v>{v}</v></c>"#
+                    )
+                }
+                ExportedFormulaValue::Missing => {
+                    write!(
+                        writer,
+                        r#"<c r="{cell_name}"{style}{cm}><f t="array" ref="{range}">{formula}</f></c>"#
                     )
                 }
             }

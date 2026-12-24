@@ -5,6 +5,7 @@ pub(crate) mod auto_filter;
 mod conditional_formatting;
 mod doc_props;
 mod dxfs_styles;
+mod error_codes;
 mod escape;
 mod shared_formulas;
 mod shared_strings;

@@ -367,14 +367,16 @@ fn refused_by_excel(layout: &PackageLayout, data: ModelData<'_>) -> Vec<bool> {
     (0..layout.worksheets.len())
         .map(|index| {
             let formulas = data.formulas.get(index);
-            layout.shared_formulas.get(index).is_some_and(|shared| {
-                shared.iter().any(|&number| {
-                    usize::try_from(number)
-                        .ok()
-                        .and_then(|number| formulas?.get(number))
-                        .is_some_and(|(formula, _)| excel_never_shares(formula))
+            let refused_value = layout.refused_values.get(index) == Some(&true);
+            refused_value
+                || layout.shared_formulas.get(index).is_some_and(|shared| {
+                    shared.iter().any(|&number| {
+                        usize::try_from(number)
+                            .ok()
+                            .and_then(|number| formulas?.get(number))
+                            .is_some_and(|(formula, _)| excel_never_shares(formula))
+                    })
                 })
-            })
         })
         .collect()
 }

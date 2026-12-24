@@ -219,6 +219,7 @@ mod tests {
             names_place: NamesPlace::Found,
             sheet_links,
             shared_formulas: Vec::new(),
+            refused_values: Vec::new(),
         }
     }
 

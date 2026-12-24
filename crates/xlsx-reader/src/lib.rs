@@ -383,6 +383,7 @@ fn read_phases<R: Read + Seek>(
         names_place: package.names_place,
         sheet_links,
         shared_formulas: Vec::new(),
+        refused_values: cells.iter().map(|cells| cells.refused_value).collect(),
     };
     let names = Names {
         sheets: &package.sheet_names,

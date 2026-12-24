@@ -4,6 +4,18 @@ use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, StoredKin
 use super::{CellArray, Scanner, Slot};
 use crate::text::decode_xlsx_escapes;
 
+// The codes earlier versions of Zenkai saved, which Excel refuses the file for.
+const REFUSED_CODES: [&str; 6] = [
+    "#CIRC!", "#N/IMPL!", "#N/IMPL", "#ERROR!", "#SPILL!", "#CALC!",
+];
+
+pub(super) fn excel_refuses(cell_type: &str, value: Option<&str>) -> bool {
+    match cell_type {
+        "e" => value.is_some_and(|value| REFUSED_CODES.contains(&value)),
+        _ => false,
+    }
+}
+
 pub(super) struct ValueCell<'a> {
     pub(super) cell_type: &'a str,
     pub(super) value: Option<&'a str>,
