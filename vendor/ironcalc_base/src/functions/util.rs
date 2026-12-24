@@ -27,9 +27,7 @@ pub(crate) fn parse_date_time_criterion(
         return None;
     }
     let date = |text: &str| {
-        parse_date(text, locale, date_system)
-            .ok()
-            .map(|(serial, _)| serial as f64)
+        parse_date(text, locale, date_system).map(|date| date.serial as f64)
     };
     if let Some(serial) = date(trimmed) {
         return Some(serial);
