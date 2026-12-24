@@ -72,7 +72,7 @@ fn spaces_around_a_time_do_not_change_it() {
     let texts = ["10:30", "10:30 ", " 10:30", "\t10:30", "10:30\u{a0}"];
     for criterion in texts {
         let mut cells = vec![("B1", format!("'{criterion}"))];
-        for (a1, text) in ["A1", "A2", "A3", "A4", "A5"].iter().zip(texts) {
+        for (a1, text) in ["A1", "A2", "A3", "A4", "A5"].into_iter().zip(texts) {
             cells.push((a1, format!("'{text}")));
         }
         cells.push(("A6", "=TIME(10,30,0)".to_string()));

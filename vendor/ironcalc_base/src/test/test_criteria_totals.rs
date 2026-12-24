@@ -108,6 +108,41 @@ fn totals_of_small_numbers_follow_edits() {
     }
 }
 
+#[test]
+fn totals_over_texts_read_as_dates_and_times_follow_edits() {
+    for (criterion, texts, found) in [
+        ("'10:30 ", ["'10:30 ", "=TIME(10,30,0)", "'10:30 AM"], 3.0),
+        (
+            "'5/3/2026",
+            ["'5/3/2026", "=DATE(2026,5,3)", "'5-3-2026"],
+            2.0,
+        ),
+        ("=DATE(2026,5,3)", ["'5/3/2026", "2026-05-03", "'x"], 1.0),
+    ] {
+        let mut model = model();
+        edit(&mut model, 1, 4, criterion);
+        let before = model.get_model().criteria_deltas();
+        for (row, text) in (20..).zip(texts) {
+            edit(&mut model, row, 1, text);
+        }
+        assert!(model.get_model().criteria_deltas() > before);
+        assert_eq!(totals(&model)[3], CellValue::Number(found), "{criterion}");
+        edit(&mut model, 20, 1, "north");
+        assert_eq!(
+            totals(&model)[3],
+            CellValue::Number(
+                found
+                    - if criterion.starts_with('\'') {
+                        1.0
+                    } else {
+                        0.0
+                    }
+            ),
+            "{criterion}"
+        );
+    }
+}
+
 // The SUMIF is not evaluated while D2 is FALSE, so its kept total misses the edit of C30.
 #[test]
 fn a_total_its_formula_stopped_reading_is_dropped() {
