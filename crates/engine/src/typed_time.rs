@@ -22,10 +22,7 @@ pub(crate) struct TypedTime {
 
 pub(crate) fn read_time(text: &str, dates: YearlessDates, days: DateSystem) -> Option<TypedTime> {
     let language = dates.language;
-    let decimal = match language {
-        Language::English => '.',
-        Language::Spanish => ',',
-    };
+    let decimal = decimal_mark(language);
     if let Some(clock) = read_clock(text, decimal) {
         return Some(TypedTime {
             value: clock.days,
@@ -44,6 +41,19 @@ pub(crate) fn read_time(text: &str, dates: YearlessDates, days: DateSystem) -> O
         format: (clock.form != ClockForm::Elapsed)
             .then(|| format!("{} h:mm", short_date_code(language))),
     })
+}
+
+// Excel keeps `-10:30` as text; the engine would take it for minus the rows 10 to 30.
+pub(crate) fn is_negative_time(text: &str, language: Language) -> bool {
+    text.strip_prefix('-')
+        .is_some_and(|time| read_clock(time, decimal_mark(language)).is_some())
+}
+
+fn decimal_mark(language: Language) -> char {
+    match language {
+        Language::English => '.',
+        Language::Spanish => ',',
+    }
 }
 
 fn full_date(text: &str, language: Language, days: DateSystem) -> Option<CalendarDate> {
