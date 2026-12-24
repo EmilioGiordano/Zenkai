@@ -27,6 +27,9 @@ impl<'a> Model<'a> {
                     Ok(Some(ParsedDefinedName::CellReference(reference))) => {
                         self.reference_range(reference, reference)
                     }
+                    Ok(Some(ParsedDefinedName::Formula(formula))) => {
+                        self.evaluate_reference_operand(&formula.read_from(cell), cell)
+                    }
                     _ => self.evaluate_node_with_reference(node, cell),
                 }
             }
