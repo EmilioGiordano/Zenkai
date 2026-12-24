@@ -43,7 +43,7 @@ pub(crate) fn read_time(text: &str, dates: YearlessDates, days: DateSystem) -> O
     })
 }
 
-// Excel keeps `-10:30` as text; the engine would take it for minus the rows 10 to 30.
+// Excel takes `-10:30` as a formula over the rows 10 to 30 and refuses `+10:30`; text is deliberate.
 pub(crate) fn is_negative_time(text: &str, language: Language) -> bool {
     text.strip_prefix('-')
         .is_some_and(|time| read_clock(time, decimal_mark(language)).is_some())
