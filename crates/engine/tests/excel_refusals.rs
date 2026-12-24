@@ -296,6 +296,33 @@ fn a_file_that_holds_a_shared_formula_of_another_sheet_is_read_right_and_saved_i
     assert_repaired(shared, &expected);
 }
 
+// Whether Excel itself shares it is not known, so the file is not said to be refused for it and
+// its sheet stays as it was.
+#[test]
+fn a_shared_formula_that_names_no_sheet_leaves_an_untouched_sheet_as_it_is() {
+    let shared = |row: u32| {
+        let formula = match row {
+            1 => r#"<f t="shared" ref="B1:B200" si="0">SUM(A$1:INDEX(A:A,ROW()))</f>"#,
+            _ => r#"<f t="shared" si="0"/>"#,
+        };
+        let sum = row * (row + 1) / 2;
+        format!(r#"<c r="B{row}">{formula}<v>{sum}</v></c>"#)
+    };
+    for edit in [None, Some("C100")] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.xlsx");
+        file_with_cells(&file, shared);
+        let sheet = part(&file, MAIN_PART);
+        let mut book = open_xlsx(&file).unwrap().workbook;
+        assert_eq!(book.cell(MAIN, at("B200")).text, "20100");
+        if let Some(cell) = edit {
+            book.set_input(DATA, at(cell), "5").unwrap();
+        }
+        save(&book, &file);
+        assert_eq!(part(&file, MAIN_PART), sheet, "{edit:?}");
+    }
+}
+
 // Each formula shows one of the codes that are Zenkai's or newer than the file format: a circle,
 // a function not implemented and a formula that does not parse.
 fn type_own_codes(book: &mut Workbook) {
