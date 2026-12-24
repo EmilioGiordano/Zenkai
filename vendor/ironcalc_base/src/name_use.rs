@@ -27,6 +27,8 @@ pub(crate) struct NameUse {
     // The cell that uses the name. Another cell, evaluated because a name reads it, starts its
     // own, so what a cell gives does not depend on which is evaluated first.
     cell: Option<CellReferenceIndex>,
+    // The sheet of the name being evaluated.
+    scope: Option<u32>,
     // Those of the names inside, each time one is evaluated.
     nodes: usize,
     // By the address of the formula, which does not change during an evaluation.
@@ -113,10 +115,23 @@ impl Model<'_> {
         reading: NameReading,
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        let outer = std::mem::replace(&mut self.name_use.scope, formula.scope());
         let node = formula.read_from(cell);
-        match reading {
+        let value = match reading {
             NameReading::Value => self.evaluate_node_in_context(&node, cell),
             NameReading::Reference => self.evaluate_reference_operand(&node, cell),
+        };
+        self.name_use.scope = outer;
+        value
+    }
+
+    /// The sheet whose names are found before those of the workbook: that of `cell`, or that of
+    /// the name it is evaluating, `None` when it is one of the workbook.
+    pub(crate) fn sheet_of_names(&self, cell: CellReferenceIndex) -> Option<u32> {
+        if self.name_use.cell == Some(cell) {
+            self.name_use.scope
+        } else {
+            Some(cell.sheet)
         }
     }
 }

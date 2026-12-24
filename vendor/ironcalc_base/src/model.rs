@@ -752,12 +752,12 @@ impl<'a> Model<'a> {
                     }
                 } else {
                     // Not bound by LET — look up as a defined-name Lambda.
-                    // Prefer sheet-local (current sheet) over global (scope = None),
-                    // matching Excel's name resolution order.
+                    // Prefer sheet-local over global (scope = None), matching Excel's name
+                    // resolution order.
                     let name_lower = name.to_lowercase();
                     let found = self
                         .parsed_defined_names
-                        .get(&(Some(cell.sheet), name_lower.clone()))
+                        .get(&(self.sheet_of_names(cell), name_lower.clone()))
                         .or_else(|| self.parsed_defined_names.get(&(None, name_lower)))
                         .cloned();
                     match found {

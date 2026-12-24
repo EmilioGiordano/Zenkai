@@ -32,6 +32,7 @@ pub(crate) const MAX_NODES: usize = 100_000;
 
 pub(crate) struct NameFormula {
     node: Node,
+    scope: Option<u32>,
     is_relative: bool,
     // These are known once the names it reads are, in `refuse_endless_names`.
     gives_one_value: bool,
@@ -41,13 +42,14 @@ pub(crate) struct NameFormula {
 
 impl NameFormula {
     /// `None` for a formula that would have to guess which cells it reads.
-    fn new(node: Node) -> Option<NameFormula> {
+    fn new(node: Node, scope: Option<u32>) -> Option<NameFormula> {
         if any_node(&node, &reads_unknown_cells) {
             return None;
         }
         let is_relative = any_node(&node, &is_relative);
         Some(NameFormula {
             node,
+            scope,
             is_relative,
             gives_one_value: false,
             is_random: false,
@@ -57,6 +59,11 @@ impl NameFormula {
 
     pub(crate) fn node(&self) -> &Node {
         &self.node
+    }
+
+    /// The sheet the name is of, `None` for one of the workbook.
+    pub(crate) fn scope(&self) -> Option<u32> {
+        self.scope
     }
 
     /// Whether each evaluation may give another value, by RAND or a name that calls it.
@@ -284,7 +291,7 @@ impl Model<'_> {
         formula: &str,
         scope: Option<u32>,
     ) -> Option<NameFormula> {
-        NameFormula::new(self.parse_name_formula(formula, scope))
+        NameFormula::new(self.parse_name_formula(formula, scope), scope)
     }
 }
 

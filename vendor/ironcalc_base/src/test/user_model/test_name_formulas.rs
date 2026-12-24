@@ -157,6 +157,23 @@ fn a_formula_follows_the_cells_a_cut_moves() {
     assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
 }
 
+#[test]
+fn a_name_of_the_workbook_calls_the_lambda_of_the_workbook() {
+    let mut model = new_empty_user_model();
+    for (name, scope, formula) in [
+        ("scale", None, "=LAMBDA(x,x*2)"),
+        ("scale", Some(0), "=LAMBDA(x,x*3)"),
+        ("of_book", None, "=scale(5)"),
+        ("of_sheet", Some(0), "=scale(5)+of_book"),
+    ] {
+        model.new_defined_name(name, scope, formula).unwrap();
+    }
+    for (row, formula) in (1..).zip(["=scale(5)", "=of_book", "=of_sheet+scale(5)"]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["15", "10", "40"]);
+}
+
 // The relative reference reads the row of each cell that uses the name, wherever A1 goes.
 #[test]
 fn a_cut_moves_the_absolute_references_of_a_name_that_has_a_relative_one_too() {
