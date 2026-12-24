@@ -297,18 +297,20 @@ fn a_call_pays_for_every_text_of_its_body() {
         let formula = format!("=LET(f,LAMBDA(g,n,IF(n=0,0,IF(FALSE,{text},n+g(g,n-1)))),f(f,50))");
         text_of(&mut model, &formula)
     };
-    for (before, after) in [
-        ("\"", "\""),
-        ("'", "'!A1"),
-        ("'", "'!A1:B2"),
-        ("LAMBDA(", ",1)"),
-        ("", "+1"),
-        ("", "(1)"),
-    ] {
+    for (before, after) in [("\"", "\""), ("'", "'!A1"), ("'", "'!A1:B2")] {
         let of_length = |length| format!("{before}{}{after}", "z".repeat(length));
         assert_eq!(sum(&of_length(10)), "1275", "{before}{after}");
         assert_eq!(sum(&of_length(50_000)), "#NUM!", "{before}{after}");
     }
+    // A name has at most 255 characters.
+    let with_parameters = |length| {
+        let names: Vec<String> = (0..100)
+            .map(|n| format!("{}_{n}", "z".repeat(length)))
+            .collect();
+        format!("LAMBDA({},1)", names.join(","))
+    };
+    assert_eq!(sum(&with_parameters(1)), "1275");
+    assert_eq!(sum(&with_parameters(250)), "#NUM!");
 }
 
 #[test]
