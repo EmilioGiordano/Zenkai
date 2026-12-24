@@ -2,11 +2,13 @@
 
 use std::mem::size_of;
 
+use crate::cf_types::CfRuleInput;
 use crate::expressions::parser::ArrayNode;
 use crate::incremental::Recalculation;
 use crate::lambda_use::LambdaUse;
 use crate::model::Model;
 use crate::test::util::new_empty_model;
+use crate::types::Dxf;
 use crate::UserModel;
 
 const ENDLESS: &str = "=LET(f,LAMBDA(g,g(g)),f(f))";
@@ -303,4 +305,22 @@ fn an_edit_gives_what_a_full_evaluation_does_near_the_limit() {
         Recalculation::Incremental
     );
     assert_eq!(shown(&model), ["10015", "15"]);
+}
+
+#[test]
+fn a_rule_with_a_lambda_starts_one_thread_for_all_its_cells() {
+    let mut model = new_empty_model();
+    let rule = CfRuleInput::Formula {
+        formula: "LAMBDA(x,x>0)(A1)".to_string(),
+        format: Dxf::default(),
+        stop_if_true: false,
+    };
+    model
+        .add_conditional_formatting(0, "A1:A1000", rule)
+        .unwrap();
+    // As opened from a file: no LAMBDA was parsed before the rule is evaluated.
+    let mut model = Model::from_workbook(model.workbook, "en").unwrap();
+    assert_eq!(model.lambda_use.stacks_made, 1);
+    model.evaluate_conditional_formatting();
+    assert_eq!(model.lambda_use.stacks_made, 2);
 }
