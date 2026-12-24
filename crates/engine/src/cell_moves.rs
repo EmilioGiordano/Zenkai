@@ -288,6 +288,8 @@ mod tests {
     use crate::error::EngineError;
     use crate::workbook::Engine;
 
+    type Edit = fn(&mut Workbook) -> Result<(), EngineError>;
+
     const SHEET: SheetId = SheetId(0);
 
     fn at(a1: &str) -> CellPos {
@@ -344,7 +346,7 @@ mod tests {
     #[test]
     fn a_spill_is_followed_with_its_formula() {
         let mut book = formulas(&[("C5", "=SEQUENCE(3,1,A2)"), ("A2", "4")]);
-        let edits: [fn(&mut Workbook) -> Result<(), EngineError>; 4] = [
+        let edits: [Edit; 4] = [
             |book| book.insert_rows(SHEET, RowIdx::clamped(0), 2),
             |book| book.insert_columns(SHEET, ColIdx::clamped(1), 1),
             |book| book.undo(),
