@@ -93,6 +93,9 @@ fn value() -> impl Strategy<Value = String> {
         // Dates with a year, read day first under Spanish, and a fraction.
         prop::sample::select(vec!["1/2/2026", "1/13/2026", "1-feb-2026", "1/2"])
             .prop_map(str::to_string),
+        // Times, which typing turns into numbers with a time format.
+        prop::sample::select(vec!["10:30", "10 PM", "25:30", "1/2/2026 10:30"])
+            .prop_map(str::to_string),
         "[a-z]{1,4}",
         (0..SIDE, 0..SIDE).prop_map(|(r, c)| format!("=A1+{}", cell_name(r, c))),
         Just("=SUM(A1:C3)".to_string()),
