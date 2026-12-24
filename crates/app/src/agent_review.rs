@@ -537,6 +537,8 @@ mod property;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use zenkai_agent::tools::{WriteCells, WriteRequest, plan_write};
     use zenkai_engine::YearlessDates;
     use zenkai_types::{ColIdx, Language, RowIdx, WorkbookId};
@@ -628,6 +630,87 @@ mod tests {
         assert!(review.is_empty());
         assert!(review.marks(SHEET).is_empty());
         review.keep_all();
+    }
+
+    // An agent wrote `x` over the `a` of A5, and a batch that inserts a row above it starts.
+    fn an_insert_running_above_a_write() -> (Workbook, Review, FollowUp) {
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook.set_input(SHEET, cell("A5").pos, "a").unwrap();
+        let changes = write_over(&mut workbook, "A5", &[&["x"]]);
+        let mut review = Review::default();
+        record_now(&mut review, &workbook, changes);
+        catch_up(&mut review, &workbook);
+        let running = review.follow_up().unwrap();
+        let first = cell("A1").pos.row;
+        workbook.insert_rows(SHEET, first, 1).unwrap();
+        (workbook, review, running)
+    }
+
+    fn record_now(review: &mut Review, workbook: &Workbook, changes: Vec<CellChange>) {
+        let written = Written::now(workbook, SHEET, changes);
+        review.record("Codex".into(), "Sheet1".into(), "Write".into(), written);
+    }
+
+    fn marked(review: &Review) -> BTreeSet<String> {
+        let marks = review.marks(SHEET).into_iter();
+        marks.map(|pos| pos.to_string()).collect()
+    }
+
+    fn cells_named(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    #[test]
+    fn a_write_where_an_older_one_was_before_an_insert_leaves_it_in_the_review() {
+        for recorded_before_the_batch_ends in [true, false] {
+            let (mut workbook, mut review, running) = an_insert_running_above_a_write();
+            let changes = write_over(&mut workbook, "A5", &[&["x"]]);
+            let followed = running.catch_up(&workbook);
+            if recorded_before_the_batch_ends {
+                record_now(&mut review, &workbook, changes);
+                review.take_followed(followed);
+            } else {
+                review.take_followed(followed);
+                record_now(&mut review, &workbook, changes);
+            }
+            assert!(review.is_behind());
+            catch_up(&mut review, &workbook);
+            assert_eq!(marked(&review), cells_named(&["A5", "A6"]));
+            for _ in 0..2 {
+                reject_all(&review, &mut workbook).unwrap();
+                catch_up(&mut review, &workbook);
+            }
+            assert_eq!(shown(&workbook, ["A5", "A6", "A7"]), ["", "a", ""]);
+            assert!(review.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_write_over_an_older_one_moved_by_the_same_batch_takes_its_place() {
+        let (mut workbook, mut review, running) = an_insert_running_above_a_write();
+        workbook.set_input(SHEET, cell("A6").pos, "typed").unwrap();
+        let changes = write_over(&mut workbook, "A6", &[&["x"]]);
+        record_now(&mut review, &workbook, changes);
+        review.take_followed(running.catch_up(&workbook));
+        catch_up(&mut review, &workbook);
+        assert_eq!(review.batch_count(), 1);
+        assert_eq!(review.find(cell("A6")).unwrap().1.old, "typed");
+    }
+
+    #[test]
+    fn a_cell_the_user_wrote_after_an_insert_does_not_take_out_the_one_that_was_there() {
+        let (mut workbook, mut review, running) = an_insert_running_above_a_write();
+        let at = Range::single(cell("A5").pos);
+        workbook.set_input(SHEET, at.start, "x").unwrap();
+        workbook.log_overwritten(SHEET, [at]);
+        review.take_followed(running.catch_up(&workbook));
+        assert_eq!(marked(&review), cells_named(&["A6"]));
+        let running = review.follow_up().unwrap();
+        let at = Range::single(cell("A6").pos);
+        workbook.set_input(SHEET, at.start, "x").unwrap();
+        workbook.log_overwritten(SHEET, [at]);
+        review.take_followed(running.catch_up(&workbook));
+        assert!(review.is_empty(), "the user entered it too");
     }
 
     #[test]

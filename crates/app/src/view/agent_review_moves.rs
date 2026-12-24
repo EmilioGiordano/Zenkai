@@ -3,14 +3,14 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_agent::tools::{self, ToolCall, ToolRequest, WriteCells, WriteRequest, plan_write};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, SheetId};
 
 use super::Severity;
-use super::agent_calls::Change;
+use super::agent_calls::{Change, Decision};
 use super::calm_panels_paths::focus_grid;
 use super::calm_panels_writes::find_and_replace;
 use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
@@ -62,6 +62,11 @@ fn opened(cx: &mut TestAppContext, book: Workbook, writes: usize) -> (Harness<'_
 }
 
 fn agent_writes(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, cells: &[&str]) {
+    agent_asks(app, call, sheet, start, cells);
+    app.click_center("agent-allow");
+}
+
+fn agent_asks(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, cells: &[&str]) {
     let (sheet, start, rows) = (sheet.to_string(), start.to_string(), column(cells));
     app.update_in(|workspace, window, cx| {
         let document = workspace.documents.active().expect("a workbook is open");
@@ -81,7 +86,50 @@ fn agent_writes(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str,
         workspace.ask_for_approval(call, change, window, cx);
     });
     app.settle();
-    app.click_center("agent-allow");
+}
+
+// An edit that holds the workbook until the test settles, so what comes next waits for it in
+// one batch.
+fn edit_running(app: &mut Harness<'_>) {
+    let started = app.update_in(|workspace, window, cx| workspace.edit(window, cx, |_| Ok(())));
+    assert!(started);
+}
+
+fn select_unsettled(app: &mut Harness<'_>, start: &str, end: &str) {
+    let (start, end) = (at(start), at(end));
+    app.update_in(|workspace, _, cx| {
+        let grid = workspace.grid.clone();
+        grid.update(cx, |grid, cx| grid.select(start, end, cx));
+    });
+}
+
+fn marked(app: &mut Harness<'_>) -> Vec<String> {
+    let marks = app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        document.review.marks(document.sheet)
+    });
+    let mut cells: Vec<String> = marks.into_iter().map(|pos| pos.to_string()).collect();
+    cells.sort();
+    cells
+}
+
+// A5 held `a`, an agent wrote `x` over it, and the insert of a row above waits in a batch.
+fn an_insert_waiting_above_a_write(
+    cx: &mut TestAppContext,
+    writes: usize,
+) -> (Harness<'_>, Vec<ToolCall>) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, at("A5"), "a").unwrap();
+    let (mut app, mut calls) = opened(cx, book, writes);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A5", &["x"]);
+    assert_eq!(marked(&mut app), ["A5"]);
+    if let Some(call) = calls.pop() {
+        agent_asks(&mut app, call, "Sheet1", "A5", &["x"]);
+    }
+    edit_running(&mut app);
+    select_unsettled(&mut app, "A1", "XFD1");
+    app.dispatch_unsettled(InsertRows);
+    (app, calls)
 }
 
 // A1:A3 held 1, 2 and 3, and an agent wrote 0 in each.
@@ -518,6 +566,45 @@ fn two_writes_moved_by_an_insert_are_rejected_one_after_the_other(cx: &mut TestA
         inputs(&mut app, ["A2", "A3", "A4", "A5"]),
         ["", "1", "0", "3"]
     );
+}
+
+#[gpui_kit::test]
+fn a_write_after_an_insert_in_the_same_batch_keeps_the_older_change(cx: &mut TestAppContext) {
+    let (mut app, _) = an_insert_waiting_above_a_write(cx, 2);
+    app.update_in(|workspace, window, cx| {
+        workspace.decide_agent_change(Decision::Allow, window, cx)
+    });
+    app.settle();
+    assert_eq!(marked(&mut app), ["A5", "A6"]);
+    reject_all(&mut app);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A5", "A6"]), ["", "a"]);
+    assert_eq!(pending(&mut app), 0);
+}
+
+#[gpui_kit::test]
+fn a_paste_after_an_insert_in_the_same_batch_keeps_the_change(cx: &mut TestAppContext) {
+    let (mut app, _) = an_insert_waiting_above_a_write(cx, 1);
+    app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("x".to_string())));
+    select_unsettled(&mut app, "A5", "A5");
+    app.dispatch_unsettled(Paste);
+    app.settle();
+    assert_eq!(marked(&mut app), ["A6"]);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A5", "A6"]), ["x", "a"]);
+}
+
+#[gpui_kit::test]
+fn a_cell_the_user_enters_as_the_agent_left_it_leaves_the_review(cx: &mut TestAppContext) {
+    let mut app = zeros_over_one_two_three(cx);
+    app.select("A1");
+    focus_grid(&mut app);
+    app.type_text("0");
+    app.press("enter");
+    assert_eq!(marked(&mut app), ["A2", "A3"]);
+    app.select("A2");
+    app.commit_to_selection("0");
+    assert_eq!(marked(&mut app), ["A3"]);
 }
 
 #[gpui_kit::test]
