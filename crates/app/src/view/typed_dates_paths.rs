@@ -104,3 +104,42 @@ fn editing_a_date_and_pressing_enter_keeps_the_day(cx: &mut TestAppContext) {
     app.press("enter");
     assert_eq!(number_at(&mut app, "B1"), Some(serial("2026-01-02")));
 }
+
+// Issue 747: through the cell editor, the formula bar and Ctrl+Enter.
+#[gpui_kit::test]
+fn a_time_typed_anywhere_is_a_number(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.select("A1");
+    app.press("f2");
+    app.type_text("10:30");
+    app.press("enter");
+    assert_eq!(number_at(&mut app, "A1"), Some(0.4375));
+    assert_eq!(app.input("A1"), "10:30");
+    app.undo();
+    assert_eq!(number_at(&mut app, "A1"), None);
+    assert_eq!(app.input("A1"), "");
+
+    app.select("B1");
+    app.update_in(|workspace, window, cx| workspace.open_formula_bar(window, cx));
+    app.type_text("10:30 PM");
+    app.press("enter");
+    assert_eq!(number_at(&mut app, "B1"), Some(0.9375));
+
+    app.select("C1:C2");
+    app.commit_to_selection("25:30");
+    assert_eq!(number_at(&mut app, "C2"), Some(1.0625));
+}
+
+// The editor starts from `23:49`, which names neither the day nor the seconds of the cell.
+#[gpui_kit::test]
+fn editing_a_time_and_pressing_enter_keeps_its_day_and_seconds(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, a1(), "44730.99251157407").unwrap();
+    book.set_number_format(SHEET, Range::single(a1()), "h:mm")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("A1");
+    app.press("f2");
+    app.press("enter");
+    assert_eq!(number_at(&mut app, "A1"), Some(44_730.992_511_574_07));
+}
