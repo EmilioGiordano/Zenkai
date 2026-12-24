@@ -129,7 +129,12 @@ impl Model<'_> {
         let outer = std::mem::replace(&mut self.name_use.is_repeating, is_repeated);
         let value = self.evaluate_name_formula(formula, reading, cell);
         self.name_use.is_repeating = outer;
-        if !formula.is_random() {
+        // A LAMBDA lasts until the call that defined it ends, and a refused call is tried again
+        // once there is room for it.
+        let may_be_kept = !formula.is_random()
+            && !matches!(value, CalcResult::Lambda(_))
+            && self.refused_lambda_call(cell).is_none();
+        if may_be_kept {
             let bytes = value_bytes(&value);
             if self.name_use.kept_bytes.saturating_add(bytes) <= MAX_KEPT_BYTES {
                 self.name_use.kept_bytes += bytes;
@@ -257,7 +262,9 @@ mod tests {
             ..NameUse::default()
         };
         let formula = formula_of(model, name);
-        model.evaluate_name(&formula, NameReading::Value, CELL);
+        model.with_room_for_lambdas(|model| {
+            model.evaluate_name(&formula, NameReading::Value, CELL);
+        });
         std::mem::take(&mut model.name_use).work
     }
 

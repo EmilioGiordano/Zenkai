@@ -16,7 +16,7 @@ use crate::cut_paste::cf_sqref_anchor;
 use crate::dependency_index::CellKey;
 use crate::expressions::parser::displace::{displace, CellMove, Displaced};
 use crate::expressions::parser::stringify::to_english_string;
-use crate::expressions::parser::structured_reference::TableMoves;
+use crate::expressions::parser::structured_reference::{columns_named, TableMoves};
 use crate::expressions::parser::Parser;
 use crate::expressions::types::CellReferenceRC;
 use crate::expressions::utils;
@@ -25,10 +25,12 @@ use crate::locale::get_default_locale;
 use crate::model::Model;
 use crate::types::{ArrayFormulaCell, ArrayKind, Cell, Col, Row, Worksheet};
 
+mod lost_columns;
 mod merges;
 mod name_text;
 mod names;
 
+pub use lost_columns::LostColumns;
 pub(crate) use name_text::reads_lost_cells;
 pub use name_text::{with_sheet_lost, with_sheet_renamed};
 pub(crate) use names::LostName;
@@ -730,6 +732,9 @@ impl<'a> Model<'a> {
         for table in tables.values_mut() {
             if let Some(reference) = table_moves.reference(&table.name) {
                 table.reference = reference.clone();
+            }
+            if let Some(columns) = table_moves.columns(&table.name) {
+                table.columns = columns_named(&table.columns, columns);
             }
         }
         self.set_parser_tables(tables)

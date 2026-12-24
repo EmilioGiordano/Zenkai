@@ -424,6 +424,41 @@ fn hiding_and_showing_rows_is_followed_through_a_name_with_subtotal() {
     }
 }
 
+#[test]
+fn a_name_that_calls_a_lambda_that_calls_itself_is_followed() {
+    let mut model = with_names(&[
+        RATE,
+        ("weight", "=Sheet1!$B$30"),
+        ("weighted", "=LAMBDA(n,IF(n=0,0,n*weight+weighted(n-1)))"),
+        ("total", "=SUM(weighted(Sheet1!$A$4))"),
+    ]);
+    model.model.lambda_use.limits.depth = 150;
+    set(&mut model, 1, 3, "=total");
+    set(&mut model, 2, 3, "=SUM(weighted(A3))");
+    set(&mut model, 3, 3, "=B1*rate");
+    fill(&mut model, "=total+B5", 5, 8);
+    let read = |model: &UserModel| [1, 2, 5, 8].map(|row| shown(model, row, 3));
+    assert_eq!(read(&model), ["100", "60", "110", "110"]);
+    for (row, column, input, values) in [
+        (30, 2, "2", ["20", "12", "30", "30"]),
+        (4, 1, "5", ["30", "12", "40", "40"]),
+        (8, 2, "1", ["30", "12", "40", "31"]),
+    ] {
+        set(&mut model, row, column, input);
+        assert_incremental(&model);
+        assert_eq!(read(&model), values);
+        assert_as_evaluated_in_full(&model, input);
+    }
+    plant(&mut model, 3, 3);
+    set(&mut model, 4, 1, "-1");
+    assert_incremental(&model);
+    assert_eq!(read(&model), ["#NUM!", "12", "#NUM!", "#NUM!"]);
+    model.undo().unwrap();
+    assert_incremental(&model);
+    assert_eq!(read(&model), ["30", "12", "40", "31"]);
+    assert_eq!(shown(&model, 3, 3), "99");
+}
+
 // SUMIF adds as many cells as the range of its condition has, past the end of the name.
 #[test]
 fn a_name_read_past_its_end_is_followed() {

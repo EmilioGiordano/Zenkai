@@ -129,7 +129,7 @@ impl PendingRecalculation {
         }));
     }
 
-    fn add_rows_shown_or_hidden(&mut self, sheet: u32) {
+    pub(crate) fn add_rows_shown_or_hidden(&mut self, sheet: u32) {
         if let Some(edits) = self.edits_mut() {
             if !edits.sheets_with_rows_shown_or_hidden.contains(&sheet) {
                 edits.sheets_with_rows_shown_or_hidden.push(sheet);

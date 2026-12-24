@@ -137,7 +137,14 @@ impl CellMove<'_> {
         }
     }
 
-    // Whether a structured reference reads the same cells by name after the edit.
+    // Whether the edit carries the table of a structured reference along.
+    fn carries(&self, structured: &StructuredReference) -> bool {
+        self.tables
+            .is_some_and(|tables| tables.reference(&structured.table_name).is_some())
+    }
+
+    // Whether a structured reference reads the same cells by name after the edit, or those
+    // left of the columns it does not name.
     fn keeps(
         &self,
         structured: &Option<Box<StructuredReference>>,
@@ -146,8 +153,7 @@ impl CellMove<'_> {
         structured.as_ref().is_some_and(|structured| {
             // [#This Row] reads the row of its formula, wherever that ends up.
             let this_row = structured.specifier == Some(TableSpecifier::ThisRow);
-            self.tables
-                .is_some_and(|tables| tables.reference(&structured.table_name).is_some())
+            self.carries(structured)
                 || (self.edit.axis == Axis::Row && this_row && sheet_name.is_none())
         })
     }
@@ -157,18 +163,21 @@ impl CellMove<'_> {
     fn loses_named_column(
         &self,
         structured: &Option<Box<StructuredReference>>,
-        (first, last): (End, End),
+        ends: (End, End),
     ) -> bool {
         let names_columns = structured
             .as_ref()
             .is_some_and(|structured| structured.table_reference.is_some());
-        names_columns
-            && [first, last].into_iter().any(|end| {
-                let deleted_later = self
-                    .tables
-                    .is_some_and(|tables| tables.deletes_later(end.target(self.from.1)));
-                deleted_later || self.columns(true).one(end).is_none()
-            })
+        names_columns && self.loses_column(ends)
+    }
+
+    fn loses_column(&self, (first, last): (End, End)) -> bool {
+        [first, last].into_iter().any(|end| {
+            let deleted_later = self
+                .tables
+                .is_some_and(|tables| tables.deletes_later(end.target(self.from.1)));
+            deleted_later || self.columns(true).one(end).is_none()
+        })
     }
 
     // The reference that takes the place of `node`, and whether it lost something. `None`
@@ -184,9 +193,6 @@ impl CellMove<'_> {
                 column,
                 structured,
             } => {
-                if self.keeps(structured, sheet_name) {
-                    return None;
-                }
                 let moves = *sheet_index == self.edit.sheet;
                 if !moves && self.from == self.to {
                     return None;
@@ -199,6 +205,12 @@ impl CellMove<'_> {
                     line: *column,
                     absolute: *absolute_column,
                 };
+                if moves && self.loses_named_column(structured, (old_column, old_column)) {
+                    return Some((Node::ErrorKind(Error::REF), true));
+                }
+                if self.keeps(structured, sheet_name) {
+                    return None;
+                }
                 let (Some(new_row), Some(new_column)) = (
                     self.rows(moves).one(old_row),
                     self.columns(moves).one(old_column),
@@ -234,9 +246,6 @@ impl CellMove<'_> {
                 column2,
                 structured,
             } => {
-                if self.keeps(structured, sheet_name) {
-                    return None;
-                }
                 let moves = *sheet_index == self.edit.sheet;
                 if !moves && self.from == self.to {
                     return None;
@@ -263,6 +272,9 @@ impl CellMove<'_> {
                 );
                 if moves && self.loses_named_column(structured, old_columns) {
                     return Some((Node::ErrorKind(Error::REF), true));
+                }
+                if self.keeps(structured, sheet_name) {
+                    return None;
                 }
                 let (Some((rows, lost_rows)), Some((columns, lost_columns))) = (
                     self.rows(moves).range(old_rows),
@@ -308,6 +320,28 @@ impl CellMove<'_> {
                     column: self.unmoved_column(*column, *absolute_column),
                 };
                 (&kept != node).then_some((kept, false))
+            }
+            // Such as `Sales[[#Totals],[Price]]` of a table without a totals row, which keeps its
+            // text while the table has the column.
+            Node::WrongRangeKind {
+                absolute_column1,
+                column1,
+                absolute_column2,
+                column2,
+                structured: Some(reference),
+                ..
+            } if self.carries(reference) => {
+                let first = End {
+                    line: *column1,
+                    absolute: *absolute_column1,
+                };
+                let last = End {
+                    line: *column2,
+                    absolute: *absolute_column2,
+                };
+                let names_columns = reference.table_reference.is_some();
+                (names_columns && self.loses_column((first, last)))
+                    .then_some((Node::ErrorKind(Error::REF), true))
             }
             Node::WrongRangeKind {
                 sheet_name,

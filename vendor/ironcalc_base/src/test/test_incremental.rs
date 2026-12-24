@@ -164,20 +164,36 @@ fn full_evaluations_counts_only_full_evaluations() {
 }
 
 #[test]
-fn formulas_reevaluated_counts_those_an_edit_reaches() {
+fn formula_evaluations_counts_only_those_an_edit_reaches() {
     let mut model = new_empty_model();
     model._set("A1", "1");
     model._set("B1", "=A1*2");
     model._set("C1", "=B1+1");
     model._set("D1", "=E1");
     model.evaluate_indexed();
-    assert_eq!(model.formulas_reevaluated(), 0);
+    let counted = model.formula_evaluations();
     let edited = set(&mut model, "A1", "5");
     model.evaluate_incremental(&edits_of(&[edited]));
-    assert_eq!(model.formulas_reevaluated(), 2);
+    assert_eq!(model.formula_evaluations(), counted + 2);
     let edited = set(&mut model, "F9", "5");
     model.evaluate_incremental(&edits_of(&[edited]));
-    assert_eq!(model.formulas_reevaluated(), 2);
+    assert_eq!(model.formula_evaluations(), counted + 2);
+}
+
+#[test]
+fn formula_evaluations_counts_each_formula_reached_once() {
+    let mut model = new_empty_model();
+    model._set("A1", "1");
+    model._set("A2", "=A1*2");
+    model._set("A3", "=A2+A2");
+    model._set("B1", "=10");
+    model.evaluate_indexed();
+    let counted = model.formula_evaluations();
+    let edited = set(&mut model, "A1", "5");
+    model.evaluate_incremental(&edits_of(&[edited]));
+    assert_eq!(model.formula_evaluations(), counted + 2);
+    model.evaluate();
+    assert_eq!(model.formula_evaluations(), counted + 5);
 }
 
 #[test]

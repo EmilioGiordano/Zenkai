@@ -49,7 +49,7 @@ fn assert_number(book: &Workbook, a1: &str, expected: f64) {
 fn evaluated_by(book: &mut Workbook, edit: impl FnOnce(&mut Workbook)) -> u64 {
     let counts = |book: &Workbook| {
         let model = book.model.get_model();
-        (model.full_evaluations(), model.formulas_reevaluated())
+        (model.full_evaluations(), model.formula_evaluations())
     };
     let (full, some) = counts(book);
     edit(book);

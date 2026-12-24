@@ -433,10 +433,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   whether an edit evaluated in full (`src/incremental.rs`, `src/model.rs`,
   `src/new_empty.rs`). Needs the incremental recalculation. Test:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
-- `Model::formulas_reevaluated` counts the formulas the incremental recalculations evaluated, so
-  a caller can check that an edit left the others alone (`src/incremental.rs`, `src/model.rs`,
-  `src/new_empty.rs`). Needs the incremental recalculation. Test:
-  `formulas_reevaluated_counts_those_an_edit_reaches` in `src/test/test_incremental.rs`.
+- `Model::formula_evaluations` counts the formulas evaluated since the model was created, so a
+  caller can check that an edit evaluates each one it reaches once and leaves the others alone
+  (`src/model.rs`, `src/new_empty.rs`). Its tests need the incremental recalculation:
+  `formula_evaluations_counts_each_formula_reached_once` and
+  `formula_evaluations_counts_only_those_an_edit_reaches` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
 - `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:
@@ -642,6 +643,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   abandon the group (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs
   the edit group patch above. Test: `rule_changes_in_an_edit_group_evaluate_the_rules_once`
   in `src/test/test_recalculation_fallbacks.rs`.
+- `UserModel::evaluate_if_left_out` evaluates when an edit would have, had evaluation not been
+  paused, so a caller can change the parser tables after an undo or redo and evaluate once,
+  and not at all after one that needs no evaluation (`src/user_model/common.rs`). Needs the
+  edit group patch above. Tests: `an_evaluation_left_out_is_made_up_for_once` in
+  `src/test/user_model/test_evaluation.rs`, `what_needs_no_evaluation_leaves_none_out` in
+  `src/test/test_recalculation_fallbacks.rs`, and Zenkai's
+  `undo_and_redo_evaluate_each_subtotal_once` in `crates/engine/src/subtotal_tables_tests.rs`.
 - `UserModel::fill_formula` remembers, for the whole fill, the style a cell gets from a
   formula's units (by the cell's style and the units' number format), instead of finding
   it for every cell by scanning every cell format, which clones a full style per entry.
@@ -1653,6 +1661,30 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   wrote. Without moves an edit writes the moved range, as before. Needs the parser tables
   patch above. Tests: `test_row_edit_carrying_a_table_keeps_its_structured_references` and
   `test_row_edit_carrying_no_table_writes_the_moved_range` in `src/model.rs`.
+- `TableMoves::set_columns` hands an edit the columns a carried table is left with, so a
+  column deleted inside it keeps the references to the others and turns those naming it
+  into `#REF!`, in formulas (`displace.rs`) and in defined names (`src/line_edit/names.rs`)
+  (#785). `LostColumns` (`src/line_edit/lost_columns.rs`) takes the lost columns out of a
+  formula kept as text; it is public for the formulas of a table part. The parser reads the
+  table with those columns (`columns_named` in `structured_reference.rs`). Redo hands the
+  moves over also when no cell names a table. Needs the patch above and the `#REF!` one for
+  the ends of a span. Tests: `deleting_a_column_of_a_carried_table_keeps_references_to_the_others`
+  and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
+  `src/test/test_structured_references.rs`, and Zenkai's
+  `crates/engine/src/deleted_table_columns_tests.rs`.
+- SUBTOTAL looks for the rows the filter of a table hides in the tables of the parser instead
+  of in `workbook.tables`, so it follows a table a row or column edit moved
+  (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
+  dropped reads evaluate the SUBTOTAL over a sheet whose filtered tables changed, as if rows
+  had been hidden or shown on it (`sheets_filtered_otherwise` in `src/user_model/common.rs`)
+  (#793). The tables over the column are looked for once per range, not once per hidden row,
+  and where a file gives two that overlap the first by name decides (`tables_over_column`).
+  Needs the parser tables patch above. Tests:
+  `subtotal_follows_the_filtered_tables_of_the_parser`,
+  `subtotal_reads_the_tables_once_for_all_the_rows_they_hide` and
+  `the_first_table_by_name_decides_for_a_row_in_several` in
+  `src/test/user_model/test_scattered_rows.rs`, and Zenkai's
+  `crates/engine/src/subtotal_tables_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
   `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
   pastes those instead of reading the source again, so pasting the copy several times
@@ -2023,7 +2055,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
   that cell. A name that reads itself, directly or through others, gives `#NAME?` as in Excel, and
   so do chains of names that nest or multiply past a limit. While a cell uses a name, each name
-  it reads is evaluated once, unless it calls RAND or its value does not fit in `MAX_KEPT_BYTES`.
+  it reads is evaluated once, unless it calls RAND, gives a LAMBDA, was refused a LAMBDA call or its
+  value does not fit in `MAX_KEPT_BYTES`.
   What is evaluated again is counted, in nodes, elements and cells read, and past `MAX_WORK` the
   use gives `#NAME?` (`src/name_use.rs`, which wraps `evaluate_node_in_context` and
   `evaluate_cell`). One that does not parse, or has a reference with no sheet, still gives
@@ -2086,6 +2119,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`ironcalc/src/export/workbook.rs`). Needs the structured references and the names with a formula
   patches. Tests: `src/test/user_model/test_names_of_tables.rs` and Zenkai's
   `crates/engine/tests/names_of_tables.rs`.
+- A LAMBDA that calls itself past 16,380 / (parameters + 1) calls deep, the limit users found in
+  Excel, gives `#NUM!`, as there, instead of ending the process (`src/lambda_use.rs`). So does a
+  formula that makes more than 16 million LAMBDA calls, and one whose nested calls hold more than
+  512 MB in their arguments and in the copy of its body each makes. The counts are of each formula,
+  so what a cell gives does not depend on which is evaluated first. A model with a LAMBDA is
+  evaluated on a thread with a stack of 512 MB, or 64 or 16 when that cannot be reserved, started
+  once per evaluation. When less than an eighth is free it goes on in another, up to four at once;
+  past that a call gives `#NUM!`, so a chain of cells that each recurse and use all four gives it or
+  not by where the evaluation starts. Stands on its own. Tests: `src/test/test_lambda_limits.rs`.
+- The LAMBDAs a call or a formula defines are dropped when it ends, instead of when the next
+  evaluation starts, and the ids of its variables are used again (`Model::evaluate_formula_node` in
+  `src/lambda_use.rs`). Needs the patch above. Test: `nothing_is_left_after_the_error` in the same
+  file.
+- `@` over a value that is not a range or an array evaluates it once and not twice, which doubled the
+  work of a LAMBDA at each call it makes to itself (`src/model.rs`). Stands on its own; its test
+  needs the limits above. Test: `an_implicit_intersection_calls_a_lambda_once` in the same file.
+- LET unbinds its variables when a name is repeated, as it does in its other error (`fn_let` in
+  `src/functions/logical/let.rs`). Stands on its own. Test: `nothing_is_left_after_the_error` in the
+  same file.
 - A criterion that writes a time, or a date and a time, such as `10:30` or `>1/1/2020 10:30`, is
   compared as its number, as one that writes a date was, in COUNTIF, SUMIF, the functions like them
   and the database functions. It was compared as text, so it found no time. The reader is strict and

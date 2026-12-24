@@ -309,3 +309,21 @@ fn undoing_a_structural_change() {
         PendingRecalculation::Workbook
     ));
 }
+
+#[test]
+fn what_needs_no_evaluation_leaves_none_out() {
+    let mut model = evaluated_model();
+    // Without the dependencies of an indexed evaluation, any other evaluates every formula.
+    model.model.evaluate();
+    let before = model.get_model().full_evaluations();
+    model.set_rows_height(0, 1, 1, 30.0).unwrap();
+    model.undo().unwrap();
+    model.evaluate_if_left_out();
+    assert_eq!(model.get_model().full_evaluations(), before);
+
+    model.begin_edit_group().unwrap();
+    model.delete_conditional_formatting(0, 0).unwrap();
+    model.abandon_edit_group().unwrap();
+    model.evaluate_if_left_out();
+    assert_eq!(model.get_model().full_evaluations(), before);
+}

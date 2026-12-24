@@ -7,6 +7,7 @@ impl<'a> Parser<'a> {
     // Parses:  (param | '[' param ']')*, body ')' ['(' call_args ')']
     // Returns LambdaDefKind, or LambdaCallKind if immediately invoked.
     pub(crate) fn parse_lambda(&mut self) -> Node {
+        self.has_met_lambda = true;
         let arg_separator = self.get_argument_separator_token();
 
         if self.lexer.peek_token() == TokenType::RightParenthesis {

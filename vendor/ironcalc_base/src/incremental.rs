@@ -264,7 +264,6 @@ impl Model<'_> {
         );
         self.lookup_indexes.start();
         self.range_totals.start();
-        self.formulas_reevaluated += dirty.len() as u64;
         for cell in &dirty {
             self.evaluate_cell(reference(*cell));
         }
@@ -299,12 +298,6 @@ impl Model<'_> {
     /// leaves it alone did not evaluate in full, so it did not add or remove a spilled cell.
     pub fn full_evaluations(&self) -> u64 {
         self.full_evaluations
-    }
-
-    /// How many formulas the incremental recalculations evaluated, since the model was created.
-    /// An edit that adds none and no full evaluation left every formula alone.
-    pub fn formulas_reevaluated(&self) -> u64 {
-        self.formulas_reevaluated
     }
 
     /// Whether the last full evaluation may have added or removed spilled cells on `sheet`,

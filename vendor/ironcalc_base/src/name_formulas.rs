@@ -580,7 +580,9 @@ fn names_read(names: &HashMap<NameKey, ParsedDefinedName>, keys: &[NameKey]) -> 
         .map(|key| {
             let (parameters, node): (&[NamedVariable], &Node) = match names.get(key) {
                 Some(ParsedDefinedName::Formula(formula)) => (&[], formula.node()),
-                Some(ParsedDefinedName::LambdaDefinition(parameters, body)) => (parameters, body),
+                Some(ParsedDefinedName::LambdaDefinition(lambda)) => {
+                    (&lambda.parameters, &lambda.body)
+                }
                 _ => {
                     let mut reads = Reads::default();
                     reads.traits.may_change = true;
