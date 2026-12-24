@@ -282,6 +282,8 @@ fn line_op(lines: MovedLines) -> Option<LineOp> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::collections::HashSet;
+
     use zenkai_types::{ColIdx, RowIdx};
 
     use super::*;
@@ -443,6 +445,38 @@ mod tests {
             book.follower(seen).unwrap().follows(key, depth),
             Err(Unfollowed::Gone)
         );
+    }
+
+    #[test]
+    fn a_cut_or_a_sort_that_was_refused_moved_nothing() {
+        let mut book = formulas(&[("B1", "1"), ("B2", "2"), ("B3", "3")]);
+        book.model
+            .set_user_array_formula(0, 1, 1, 1, 3, "=B1:B3*2")
+            .unwrap();
+        let seen = book.moves_seen();
+        let copied = book.copy(SHEET, Range::new(at("B1"), at("B2"))).unwrap();
+        assert!(book.paste(SHEET, at("A2"), &copied, true).is_err());
+        let sorted = Range::new(at("B1"), at("B3"));
+        let same_row_twice = [(1, 2), (1, 3)];
+        assert!(
+            book.apply_row_moves(SHEET, sorted, &same_row_twice, &HashSet::new())
+                .is_err()
+        );
+        assert_eq!(book.moves_seen(), seen);
+    }
+
+    #[test]
+    fn a_cut_taken_back_with_its_step_moved_nothing() {
+        let mut book = formulas(&[("A1", "1"), ("A2", "2")]);
+        let seen = book.moves_seen();
+        let copied = book.copy(SHEET, Range::single(at("A1"))).unwrap();
+        let refused = book.as_one_undo_step_or_nothing(|book| {
+            book.paste(SHEET, at("A2"), &copied, true)?;
+            Err::<(), _>(EngineError::PastSheetEdge)
+        });
+        assert!(refused.is_err());
+        assert_eq!(book.input(SHEET, at("A2")), "2");
+        assert_eq!(book.moves_seen(), seen);
     }
 
     #[test]
