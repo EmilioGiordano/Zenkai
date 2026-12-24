@@ -171,25 +171,14 @@ pub(crate) fn shift_table_range(
                 CellPos::new(RowIdx::new(nr2)?, range.end.col),
             ))
         }
-        (LineAxis::Column, LineChange::Insert) => {
-            if op.at <= c1 {
-                let nc1 = c1.checked_add(op.count)?;
-                let nc2 = c2.checked_add(op.count)?;
-                if nc2 >= max_cols {
-                    return None;
-                }
-                Some(Range::new(
-                    CellPos::new(range.start.row, ColIdx::new(u16::try_from(nc1).ok()?)?),
-                    CellPos::new(range.end.row, ColIdx::new(u16::try_from(nc2).ok()?)?),
-                ))
-            } else if op.at > c2 {
-                Some(range)
-            } else {
-                None
+        (LineAxis::Column, change) => {
+            let pushed_off = change == LineChange::Insert
+                && op.at <= c2
+                && c2.saturating_add(op.count) >= max_cols;
+            if pushed_off {
+                return None;
             }
-        }
-        (LineAxis::Column, LineChange::Delete) => {
-            let (nc1, nc2) = shift_span(c1, c2, op.at, op.count, op.change, max_cols)?;
+            let (nc1, nc2) = shift_span(c1, c2, op.at, op.count, change, max_cols)?;
             Some(Range::new(
                 CellPos::new(range.start.row, ColIdx::new(u16::try_from(nc1).ok()?)?),
                 CellPos::new(range.end.row, ColIdx::new(u16::try_from(nc2).ok()?)?),

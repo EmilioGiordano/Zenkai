@@ -29,12 +29,12 @@ mod held;
 mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
+#[cfg(test)]
+mod inserted_table_columns_tests;
 mod kept_beside;
 mod model;
 mod note_drawing;
 mod number_text;
-#[cfg(test)]
-mod inserted_table_columns_tests;
 #[cfg(test)]
 mod paint_format_tests;
 #[cfg(test)]

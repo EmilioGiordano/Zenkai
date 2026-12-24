@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ironcalc::base::LostColumns;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
-use zenkai_types::{LineOp, Range};
+use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::SheetTablePart;
 
 use crate::kept_beside::Weight;
@@ -153,7 +153,7 @@ pub(crate) fn build_sheet_tables(
 // The tables of the edited sheet that `op` moves or resizes, with the range each covers
 // after it, known before the edit runs. A table the checks after the edit drop is still in:
 // formulas naming it are then written as the ranges it covered there.
-pub(crate) fn table_moves(state: &SheetTables, op: LineOp) -> TableMoves {
+pub(crate) fn table_moves(state: &SheetTables, op: LineOp, language: Language) -> TableMoves {
     let mut moves = TableMoves::default();
     let SheetTables::Tracked(tables) = state else {
         return moves;
@@ -164,7 +164,7 @@ pub(crate) fn table_moves(state: &SheetTables, op: LineOp) -> TableMoves {
             && range != table.range
         {
             moves.insert(&table.name, format_table_range(range));
-            if let Some(columns) = columns_after(&table.columns, table.range, op) {
+            if let Some(columns) = columns_after(&table.columns, table.range, op, language) {
                 moves.set_columns(&table.name, columns);
             }
         }
@@ -172,10 +172,12 @@ pub(crate) fn table_moves(state: &SheetTables, op: LineOp) -> TableMoves {
     moves
 }
 
-// `lost` holds the columns the edit deletes from the tables of its sheet.
+// `lost` holds the columns the edit deletes from the tables of its sheet, and those it inserts
+// are named in `language`.
 pub(crate) fn move_same_sheet(
     state: &mut SheetTables,
     op: LineOp,
+    language: Language,
     lost: &LostColumns,
     sheet: &Worksheet,
     book: &Workbook,
@@ -201,14 +203,16 @@ pub(crate) fn move_same_sheet(
             let mut dropped_any = false;
             let mut changed = false;
             for table in tables.iter() {
-                let columns = columns_after(&table.columns, table.range, op);
+                let columns = columns_after(&table.columns, table.range, op, language);
                 let without_lost = formulas_without(&table.xml, &table.name, lost);
                 let xml = without_lost.as_deref().unwrap_or(&table.xml);
                 let shifted =
                     shift_table_range(table.range, table.header_rows, table.totals_rows, op)
                         .and_then(|new_range| {
-                            let edited = match columns {
-                                Some(_) => Some(edit_columns(xml, table.range, new_range, op)?),
+                            let edited = match &columns {
+                                Some(names) => {
+                                    Some(edit_columns(xml, names, table.range, new_range, op)?)
+                                }
                                 None => None,
                             };
                             let new_xml = rewrite_table_same_sheet(

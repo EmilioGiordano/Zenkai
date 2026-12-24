@@ -1941,8 +1941,9 @@ impl Workbook {
         let mut moves = self
             .sheet_key(sheet)
             .and_then(|id| self.carried.sheet_tables(id))
-            .map(|tables| table_moves(tables, op))
+            .map(|tables| table_moves(tables, op, self.display_language))
             .unwrap_or_default();
+        let headers = self.headers_of_new_columns(sheet, op);
         for (first, count) in later {
             moves.delete_later(col_i32(*first), i32::from(*count));
         }
@@ -1957,10 +1958,12 @@ impl Workbook {
             return Err(error);
         }
         self.log_lines(sheet, op);
+        // First, as a table is dropped when its header cells do not hold its columns.
+        let named = self.write_headers(sheet, &headers);
         self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         self.settle_step();
-        Ok(())
+        named
     }
 
     // Deletes several runs of columns, given from left to right and apart from each other, as
@@ -2016,8 +2019,13 @@ impl Workbook {
                 .model
                 .undo_depth()
                 .saturating_sub(usize::from(!group_open));
-            self.carried
-                .lines_moved(id, op, &self.model.get_model().workbook, depth);
+            self.carried.lines_moved(
+                id,
+                op,
+                self.display_language,
+                &self.model.get_model().workbook,
+                depth,
+            );
             self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
@@ -3731,7 +3739,7 @@ impl Engine for Workbook {
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.edit_lines(sheet, op, |book| {
+        self.insert_columns_into_tables(sheet, op, |book| {
             book.model
                 .insert_columns(sheet.0, col_i32(at), i32::from(count))
                 .map_err(rejected)

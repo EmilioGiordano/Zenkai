@@ -1,10 +1,12 @@
 // The columns of a table when a column edit falls inside it: their names, and the parts of
 // the table XML that list them.
 
+use std::collections::HashSet;
 use std::ops::Range as ByteRange;
 
 use ironcalc::base::LostColumns;
-use zenkai_types::{LineAxis, LineChange, LineOp, MAX_COLS, Range};
+use roxmltree::Node;
+use zenkai_types::{Language, LineAxis, LineChange, LineOp, MAX_COLS, Range};
 
 use crate::table_range::shift_index;
 use crate::table_shift::SheetTables;
@@ -12,8 +14,56 @@ use crate::table_xml_edit::{
     escape_xml_text, find_attribute_value_range, inner_text_range, is_main, splice_edits,
 };
 
-// The columns of a table over `range` after `op`, `None` when they stay the same.
-pub(crate) fn columns_after(columns: &[String], range: Range, op: LineOp) -> Option<Vec<String>> {
+// The columns of a table over `range` after `op`, `None` when they stay the same. New ones are
+// named in `language`.
+pub(crate) fn columns_after(
+    columns: &[String],
+    range: Range,
+    op: LineOp,
+    language: Language,
+) -> Option<Vec<String>> {
+    match op.change {
+        LineChange::Delete => columns_left(columns, range, op),
+        LineChange::Insert => {
+            let at = inserted_inside(range, op)?;
+            let mut after = columns.to_vec();
+            after.splice(at..at, new_names(columns, op.count, language));
+            Some(after)
+        }
+    }
+}
+
+// How many columns of a table over `range` come before those `op` inserts inside it. Inserted
+// at its first column they move the table instead, as in Excel.
+pub(crate) fn inserted_inside(range: Range, op: LineOp) -> Option<usize> {
+    let first = u32::from(range.start.col.get());
+    let last = u32::from(range.end.col.get());
+    let inside = op.axis == LineAxis::Column
+        && op.change == LineChange::Insert
+        && op.count > 0
+        && first < op.at
+        && op.at <= last;
+    inside
+        .then(|| usize::try_from(op.at - first).ok())
+        .flatten()
+}
+
+// `Column1` and so on, as Excel names them, without those a column has in any case.
+fn new_names(columns: &[String], count: u32, language: Language) -> Vec<String> {
+    let taken: HashSet<String> = columns.iter().map(|name| name.to_lowercase()).collect();
+    let word = match language {
+        Language::English => "Column",
+        Language::Spanish => "Columna",
+    };
+    (1u32..)
+        .map(|number| format!("{word}{number}"))
+        .filter(|name| !taken.contains(&name.to_lowercase()))
+        .zip(0..count)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn columns_left(columns: &[String], range: Range, op: LineOp) -> Option<Vec<String>> {
     let first = u32::from(range.start.col.get());
     let last = u32::from(range.end.col.get());
     let end = op.at.saturating_add(op.count);
@@ -33,7 +83,7 @@ pub(crate) fn lost_columns(state: Option<&SheetTables>, op: LineOp) -> LostColum
     let mut lost = LostColumns::default();
     if let Some(SheetTables::Tracked(tables)) = state {
         for table in tables {
-            if let Some(left) = columns_after(&table.columns, table.range, op) {
+            if let Some(left) = columns_left(&table.columns, table.range, op) {
                 lost.insert(&table.name, table.columns.iter(), &left);
             }
         }
@@ -68,10 +118,12 @@ pub(crate) fn formulas_without(xml: &str, table: &str, lost: &LostColumns) -> Op
     splice_edits(xml, edits)
 }
 
-// The table XML with the columns `op` leaves a table over `range`, and the filters on them.
+// The table XML with the columns `op` leaves a table over `range`, called `names`, and the
+// filters on them.
 // `None` for a table whose columns something else describes too: a query or an XML map.
 pub(crate) fn edit_columns(
     xml: &str,
+    names: &[String],
     range: Range,
     new_range: Range,
     op: LineOp,
@@ -92,8 +144,14 @@ pub(crate) fn edit_columns(
     if let Some(count) = find_attribute_value_range(xml, list, "count") {
         edits.push((count, new_range.cols().to_string()));
     }
-    let columns = list.children().filter(|n| is_main(*n, "tableColumn"));
-    for (offset, column) in (0..).zip(columns) {
+    let columns: Vec<Node<'_, '_>> = list
+        .children()
+        .filter(|n| is_main(*n, "tableColumn"))
+        .collect();
+    if let Some(at) = inserted_inside(range, op) {
+        edits.push(new_columns(xml, &columns, at, names.get(at..)?, op.count)?);
+    }
+    for (offset, column) in (0..).zip(&columns) {
         if moved(offset).is_none() {
             edits.push((column.range(), String::new()));
         }
@@ -114,6 +172,32 @@ pub(crate) fn edit_columns(
         }
     }
     splice_edits(xml, edits)
+}
+
+// The elements of `count` new columns, called as `names` starts, before the one at `at`.
+fn new_columns(
+    xml: &str,
+    columns: &[Node<'_, '_>],
+    at: usize,
+    names: &[String],
+    count: u32,
+) -> Option<(ByteRange<usize>, String)> {
+    let mut last_id = 0;
+    for column in columns {
+        last_id = last_id.max(column.attribute("id")?.trim().parse::<u32>().ok()?);
+    }
+    let first_id = last_id.checked_add(1)?;
+    let start = columns.get(at)?.range().start;
+    // With the prefix the file gives the namespace, if any.
+    let tag = xml
+        .get(start + 1..)?
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '>'))
+        .next()?;
+    let added = (first_id..first_id.checked_add(count)?)
+        .zip(names)
+        .map(|(id, name)| format!(r#"<{tag} id="{id}" name="{name}"/>"#))
+        .collect();
+    Some((start..start, added))
 }
 
 #[cfg(test)]
@@ -140,7 +224,30 @@ mod tests {
             count,
         };
         let [range, left] = ["B2:E5", left].map(|range| Range::parse_a1(range).unwrap());
-        edit_columns(xml, range, left, op)
+        edit_columns(xml, &[], range, left, op)
+    }
+
+    #[test]
+    fn new_columns_take_free_ids_and_push_the_filters_after_them() {
+        let [range, grown] = ["B2:E5", "B2:G5"].map(|range| Range::parse_a1(range).unwrap());
+        let op = LineOp {
+            axis: LineAxis::Column,
+            change: LineChange::Insert,
+            at: 3,
+            count: 2,
+        };
+        let names = ["A", "B", "Column1", "Column2", "C", "D"].map(String::from);
+        let edited = edit_columns(TABLE, &names, range, grown, op).unwrap();
+        for held in [
+            r#"<x:filterColumn colId="1">"#,
+            r#"<x:filterColumn colId="5">"#,
+            r#"<x:tableColumns count="6">"#,
+            r#"name="B"/><x:tableColumn id="5" name="Column1"/><x:tableColumn id="6" name="Column2"/><x:tableColumn id="3""#,
+        ] {
+            assert!(edited.contains(held), "{held} in {edited}");
+        }
+        let last = TABLE.replacen(r#"id="4""#, r#"id="4294967294""#, 1);
+        assert_eq!(edit_columns(&last, &names, range, grown, op), None);
     }
 
     #[test]

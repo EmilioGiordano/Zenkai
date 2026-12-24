@@ -11,7 +11,7 @@ use std::io::{self, Write};
 
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use roxmltree::Node;
-use zenkai_types::{LineAxis, LineOp, SheetZoom};
+use zenkai_types::{Language, LineAxis, LineOp, SheetZoom};
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
@@ -662,6 +662,7 @@ impl Carried {
         &mut self,
         sheet_id: u32,
         op: LineOp,
+        language: Language,
         book: &Workbook,
         model_depth: usize,
     ) {
@@ -686,7 +687,8 @@ impl Carried {
             if id == sheet_id {
                 if let Some(entry) = self.tables.get_mut(&id) {
                     let before = (!held).then(|| entry.clone());
-                    let outcome = move_same_sheet(entry, op, &lost_columns, ws, book, &all_sheets);
+                    let outcome =
+                        move_same_sheet(entry, op, language, &lost_columns, ws, book, &all_sheets);
                     if outcome.changed
                         && let Some(before) = before
                     {
@@ -1929,11 +1931,11 @@ mod tests {
         let mut carried = Carried::new(HashMap::from([(1, settings)]));
         let dropped =
             |carried: &Carried, through| carried.dropped_after(through).collect::<Vec<_>>();
-        carried.lines_moved(1, inserted(LineAxis::Row, 6), book, 0);
+        carried.lines_moved(1, inserted(LineAxis::Row, 6), Language::English, book, 0);
         assert!(dropped(&carried, 0).is_empty());
-        carried.lines_moved(1, inserted(LineAxis::Column, 1), book, 0);
+        carried.lines_moved(1, inserted(LineAxis::Column, 1), Language::English, book, 0);
         assert!(dropped(&carried, 0).is_empty());
-        carried.lines_moved(1, inserted(LineAxis::Row, 5), book, 0);
+        carried.lines_moved(1, inserted(LineAxis::Row, 5), Language::English, book, 0);
         assert_eq!(dropped(&carried, 0), [Unsupported::Outline]);
         assert!(dropped(&carried, carried.losses()).is_empty());
         assert!(carried.get(1).is_some_and(|s| s.rows.outline.is_empty()));
@@ -1944,8 +1946,8 @@ mod tests {
         let model = ironcalc::base::Model::new_empty("moves", "en", "UTC", "en").unwrap();
         let book = &model.workbook;
         let mut carried = Carried::default();
-        carried.lines_moved(1, inserted(LineAxis::Row, 3), book, 0);
-        carried.lines_moved(1, inserted(LineAxis::Column, 2), book, 0);
+        carried.lines_moved(1, inserted(LineAxis::Row, 3), Language::English, book, 0);
+        carried.lines_moved(1, inserted(LineAxis::Column, 2), Language::English, book, 0);
         assert_eq!((carried.moves(1), carried.moves(2)), (2, 0));
         carried.history_replayed([1, 2]);
         assert_eq!((carried.moves(1), carried.moves(2)), (3, 1));
