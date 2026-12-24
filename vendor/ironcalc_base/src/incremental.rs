@@ -226,18 +226,18 @@ impl Model<'_> {
             self.evaluate_indexed();
             return None;
         };
-        let mut dirty: Vec<CellKey> = affected
-            .single_cells()
-            .iter()
-            .copied()
-            .filter(|cell| self.formula_node(*cell).is_some())
-            .collect();
-        for area in affected.areas() {
-            dirty.extend(self.formulas_in(area));
-        }
-        // The order of a full evaluation, so recursion stays as shallow as there.
+        let mut dirty: Vec<CellKey> = affected.single_cells().iter().copied().collect();
+        // Looking a million cells up in the order of the set misses the processor's cache.
         dirty.sort_unstable();
-        if self.computes_array_in(&affected)
+        dirty.retain(|cell| self.formula_node(*cell).is_some());
+        if !affected.areas().is_empty() {
+            for area in affected.areas() {
+                dirty.extend(self.formulas_in(area));
+            }
+            // The order of a full evaluation, so recursion stays as shallow as there.
+            dirty.sort_unstable();
+        }
+        if self.computes_array(&dirty, affected.areas())
             || Self::edits_reach_cycles(&mut dependencies, edited, &dirty, MAX_TAINTED_CELLS)
         {
             self.evaluate_indexed();
@@ -265,7 +265,7 @@ impl Model<'_> {
         self.lookup_indexes.finish();
         self.range_totals.finish();
         // A formula that now spills writes into cells nothing was watching.
-        if self.circular_hits != circular_hits || self.computes_array_in(&affected) {
+        if self.circular_hits != circular_hits || self.computes_array(&dirty, affected.areas()) {
             self.evaluate_indexed();
             return None;
         }
@@ -383,16 +383,16 @@ impl Model<'_> {
             .flat_map(move |worksheet| worksheet.sheet_data.iter_between(first, last))
     }
 
-    fn computes_array_in(&self, cells: &CellSet) -> bool {
-        cells
-            .single_cells()
-            .iter()
-            .any(|cell| self.formula_node(*cell).is_some() && self.is_array_formula(*cell))
-            || cells.areas().iter().any(|area| {
-                self.cells_between(area).any(|(_, _, cell)| {
-                    self.is_formula(area.sheet, cell) && self.is_array(area.sheet, cell)
-                })
+    // Whether any of `formulas`, which holds those of `areas` too, is an array. The cells of an
+    // area are walked, which is faster than looking each one up.
+    fn computes_array(&self, formulas: &[CellKey], areas: &[CellArea]) -> bool {
+        formulas.iter().any(|cell| {
+            !areas.iter().any(|area| area.contains(*cell)) && self.is_array_formula(*cell)
+        }) || areas.iter().any(|area| {
+            self.cells_between(area).any(|(_, _, cell)| {
+                self.is_formula(area.sheet, cell) && self.is_array(area.sheet, cell)
             })
+        })
     }
 
     // The formula when every cell of `area` holds the same one, and none is an array.
