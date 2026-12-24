@@ -219,10 +219,10 @@ impl LambdaReach {
             if calls.contains_key(&key) {
                 continue;
             }
-            let Some(ParsedDefinedName::LambdaDefinition(params, body)) = names.get(&key) else {
+            let Some(ParsedDefinedName::LambdaDefinition(lambda)) = names.get(&key) else {
                 continue;
             };
-            let found = calls_in(body, params, sheet, names);
+            let found = calls_in(&lambda.body, &lambda.parameters, sheet, names);
             pending.extend(
                 found
                     .lambdas

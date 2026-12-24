@@ -82,7 +82,10 @@ impl Workbook {
         cancelled: &AtomicBool,
     ) -> Result<GoalSeekEnd, EngineError> {
         let live = self.model.get_model();
-        let model = Model::from_workbook(live.workbook.clone(), LANGUAGE).map_err(|reason| {
+        let mut book = live.workbook.clone();
+        // The tables of the workbook stay where the file had them.
+        book.tables.clone_from(live.parser_tables());
+        let model = Model::from_workbook(book, LANGUAGE).map_err(|reason| {
             if reason.starts_with(BUDGET_REFUSAL_PREFIX) {
                 EngineError::TooLarge(reason)
             } else {

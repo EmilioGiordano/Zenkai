@@ -6,7 +6,8 @@
 use bitcode::{Decode, Encode};
 
 use super::name_text::NameText;
-use super::{Axis, LineEdit};
+use super::{Axis, LineEdit, LostColumns};
+use crate::expressions::parser::structured_reference::TableMoves;
 use crate::expressions::utils;
 use crate::model::Model;
 use crate::types::DefinedName;
@@ -168,7 +169,11 @@ impl LineEdit {
 impl Model<'_> {
     /// Points the defined names at the cells they named, and returns the ones the opposite
     /// edit would not give back.
-    pub(super) fn displace_names(&mut self, edit: &LineEdit) -> Result<Vec<LostName>, String> {
+    pub(super) fn displace_names(
+        &mut self,
+        edit: &LineEdit,
+        table_moves: Option<&TableMoves>,
+    ) -> Result<Vec<LostName>, String> {
         if self.workbook.defined_names.is_empty() {
             return Ok(Vec::new());
         }
@@ -176,10 +181,15 @@ impl Model<'_> {
         // A name without a sheet is read from the first one, see `defined_name_context`.
         let unnamed = edit.sheet == 0;
         let opposite = edit.opposite();
+        let lost_columns = self.lost_columns(table_moves);
         let mut lost = Vec::new();
         let mut changed = false;
         for (place, name) in (0u32..).zip(&mut self.workbook.defined_names) {
-            let moved = edit.name_formula(&name.formula, &sheet, unnamed);
+            let mut moved = edit.name_formula(&name.formula, &sheet, unnamed);
+            let formula = moved.as_ref().unwrap_or(&name.formula);
+            if let Some(left) = lost_columns.taken_out(formula, None) {
+                moved = Some(left);
+            }
             // Also for a name that stays as it is: a range to the last line does not grow, and
             // the opposite edit would shrink it.
             let after = moved.as_ref().unwrap_or(&name.formula);
@@ -196,6 +206,21 @@ impl Model<'_> {
             self.reload_names();
         }
         Ok(lost)
+    }
+
+    // The columns the edit takes from the tables, as the parser still knows them.
+    fn lost_columns(&self, table_moves: Option<&TableMoves>) -> LostColumns {
+        let mut lost = LostColumns::default();
+        let Some(table_moves) = table_moves else {
+            return lost;
+        };
+        for table in self.parser.tables().values() {
+            if let Some(left) = table_moves.columns(&table.name) {
+                let columns = table.columns.iter().map(|column| &column.name);
+                lost.insert(&table.name, columns, left);
+            }
+        }
+        lost
     }
 
     pub(super) fn restore_names(&mut self, lost: &[LostName]) -> Result<(), String> {

@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Debug,
 };
 
@@ -281,6 +281,8 @@ pub struct UserModel<'a> {
     // `None` after `disable_send_queue`: no change is queued.
     send_queue: Option<Vec<QueueDiffs>>,
     pause_evaluation: bool,
+    // Set by an edit that did not evaluate as evaluation was paused, until the next evaluation.
+    evaluation_left_out: bool,
     edit_group: Option<EditGroup>,
     pub(crate) pending_recalculation: PendingRecalculation,
     // The spill cells an undo put back that the next evaluation has to confirm.
@@ -342,6 +344,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -364,6 +367,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -381,6 +385,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -543,6 +548,7 @@ impl<'a> UserModel<'a> {
             history: History::restored(undo_stack, redo_stack, dropped as usize),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -811,6 +817,7 @@ impl<'a> UserModel<'a> {
         if !group.evaluated && self.pending_recalculation.changes_no_cell() {
             self.pending_recalculation = group.pending_at_begin;
             if self.pending_recalculation.is_nothing() {
+                self.evaluation_left_out = false;
                 return undone;
             }
         }
@@ -849,6 +856,7 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::pause_evaluation]
     pub fn evaluate(&mut self) {
+        self.evaluation_left_out = false;
         if let Some(group) = &mut self.edit_group {
             group.evaluated = true;
         }
@@ -863,22 +871,36 @@ impl<'a> UserModel<'a> {
         }
     }
 
+    /// Evaluates the model if an edit would have, had evaluation not been paused, so a caller
+    /// can join several changes in one evaluation and none when they need none.
+    ///
+    /// See also:
+    /// * [UserModel::pause_evaluation]
+    /// * [UserModel::evaluate]
+    pub fn evaluate_if_left_out(&mut self) {
+        if self.evaluation_left_out {
+            self.evaluate();
+        }
+    }
+
     fn evaluate_pending(&mut self) {
-        match std::mem::replace(
+        let pending = std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
-        ) {
-            PendingRecalculation::Workbook => self.model.evaluate_indexed(),
-            PendingRecalculation::Cells(edits) => self.model.evaluate_incremental(&edits),
+        );
+        self.model.with_room_for_lambdas(|model| match &pending {
+            PendingRecalculation::Workbook => model.evaluate_indexed(),
+            PendingRecalculation::Cells(edits) => model.evaluate_incremental(edits),
             PendingRecalculation::CellsAndRules(edits) => {
-                self.model.evaluate_incremental_with_every_rule(&edits);
+                model.evaluate_incremental_with_every_rule(edits);
             }
-        }
+        });
     }
 
     /// Evaluates the whole workbook, refusing it as [Model::evaluate_opened] does.
     pub fn evaluate_opened(&mut self) -> Result<(), String> {
         self.pending_recalculation = PendingRecalculation::nothing();
+        self.evaluation_left_out = false;
         self.model.evaluate_opened()
     }
 
@@ -1300,7 +1322,11 @@ impl<'a> UserModel<'a> {
                 }
             }
         }
-        (!formulas.is_empty()).then_some(Diff::RestoreFormulas {
+        // Redo needs the columns of the tables also when only a defined name reads them.
+        let renames_columns = table_moves
+            .as_ref()
+            .is_some_and(|moves| !moves.columns.is_empty());
+        (renames_columns || !formulas.is_empty()).then_some(Diff::RestoreFormulas {
             formulas,
             table_moves,
         })
@@ -3312,13 +3338,15 @@ impl<'a> UserModel<'a> {
 
     /// Replaces the table definitions the formula parser resolves structured references against
     /// without changing `workbook.tables`, parses again the formulas that may read them
-    /// otherwise, and evaluates what depends on those, unless evaluation is paused.
+    /// otherwise, and evaluates what depends on those and on the rows their filters hide,
+    /// unless evaluation is paused.
     ///
     /// See also:
     /// * [Model::set_parser_tables]
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        let filtered = self.sheets_filtered_otherwise(&tables);
         let reparsed = self.model.set_parser_tables(tables);
-        self.evaluate_reparsed(&reparsed);
+        self.evaluate_table_readers(&reparsed, filtered);
     }
 
     /// As [UserModel::set_parser_tables], first writing the formulas that name a table
@@ -3327,15 +3355,35 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [Model::set_parser_tables_keeping_dropped_reads]
     pub fn set_parser_tables_keeping_dropped_reads(&mut self, tables: HashMap<String, Table>) {
+        let filtered = self.sheets_filtered_otherwise(&tables);
         let reparsed = self.model.set_parser_tables_keeping_dropped_reads(tables);
-        self.evaluate_reparsed(&reparsed);
+        self.evaluate_table_readers(&reparsed, filtered);
     }
 
-    // Only the cells holding the formulas parsed again changed; a pending evaluation of the
-    // whole workbook covers them already.
-    fn evaluate_reparsed(&mut self, reparsed: &[(u32, Vec<i32>)]) {
-        if reparsed.is_empty() {
+    // The sheets where the filtered tables of the parser and `tables` cover other cells, which
+    // changes the hidden rows SUBTOTAL skips as if the rows were hidden or shown.
+    fn sheets_filtered_otherwise(&self, tables: &HashMap<String, Table>) -> Vec<u32> {
+        let filtered = |tables: &HashMap<String, Table>| -> HashSet<(String, String)> {
+            tables
+                .values()
+                .filter(|table| table.has_filters)
+                .map(|table| (table.sheet_name.clone(), table.reference.clone()))
+                .collect()
+        };
+        filtered(self.model.parser_tables())
+            .symmetric_difference(&filtered(tables))
+            .filter_map(|(sheet, _)| self.model.get_sheet_index_by_name(sheet))
+            .collect()
+    }
+
+    // Only the cells holding the formulas parsed again and the SUBTOTAL over the `filtered`
+    // sheets changed; a pending evaluation of the whole workbook covers them already.
+    fn evaluate_table_readers(&mut self, reparsed: &[(u32, Vec<i32>)], filtered: Vec<u32>) {
+        if reparsed.is_empty() && filtered.is_empty() {
             return;
+        }
+        for sheet in filtered {
+            self.pending_recalculation.add_rows_shown_or_hidden(sheet);
         }
         if !matches!(self.pending_recalculation, PendingRecalculation::Workbook) {
             let cells = self.model.cells_with_formulas(reparsed);
@@ -3401,7 +3449,9 @@ impl<'a> UserModel<'a> {
     }
 
     pub(super) fn evaluate_if_not_paused(&mut self) {
-        if !self.pause_evaluation {
+        if self.pause_evaluation {
+            self.evaluation_left_out = true;
+        } else {
             self.evaluate();
         }
     }
