@@ -166,7 +166,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files, saving and large files
 
-- Spaces, tabs and line breaks at the start or end of a text are no longer lost when the saved file is opened in Excel, in typed texts, in the text results of formulas, and in a header or footer the file marks as keeping them. A file saved by an earlier version is repaired the next time an edit of it is saved.
+- Spaces, tabs and line breaks at the start or end of a text are no longer lost when the saved file is opened in Excel, in typed texts, in the text results of formulas, and in a header or footer the file marks as keeping them. The typed texts of a file saved by an earlier version are repaired the next time an edit of it is saved; the text results of its formulas are not.
   ([#761](https://github.com/EmilioGiordano/Zenkai/issues/761))
 
 ## [0.1.4]
