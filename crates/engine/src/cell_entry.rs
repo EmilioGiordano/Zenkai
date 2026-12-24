@@ -373,7 +373,7 @@ fn whole_arrays(
                         .positions()
                         .all(|pos| pos == start || content_at(pos) == Some(&part))
                     {
-                        return Err(part_of_an_array());
+                        return Err(EngineError::PartOfArray);
                     }
                     parts_of_arrays += range.cell_count() - 1;
                     arrays.push((range, formula.as_str()));
@@ -382,15 +382,9 @@ fn whole_arrays(
         }
     }
     if parts != parts_of_arrays {
-        return Err(part_of_an_array());
+        return Err(EngineError::PartOfArray);
     }
     Ok(arrays)
-}
-
-fn part_of_an_array() -> EngineError {
-    EngineError::Rejected(
-        "an array formula can only be written back over all its cells".to_string(),
-    )
 }
 
 #[cfg(test)]
