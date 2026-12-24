@@ -1,12 +1,12 @@
 //! What the LAMBDA calls of a formula may use. One that calls itself too many times gives `#NUM!`,
 //! as in Excel, instead of running out of stack, of time or of memory.
 
-use std::{mem::size_of, panic::resume_unwind, sync::Arc, thread};
+use std::{cell::Cell, mem::size_of, panic::resume_unwind, sync::Arc, thread};
 
 use crate::{
     calc_result::CalcResult,
     expressions::{
-        parser::{ArrayNode, NamedVariable, Node},
+        parser::{structured_reference::any_node, ArrayNode, NamedVariable, Node},
         token::Error,
         types::CellReferenceIndex,
     },
@@ -21,8 +21,8 @@ const MAX_DEPTH: usize = 16_380;
 /// How many LAMBDA calls a formula may make: 16 for each element of an array as long as a column.
 const MAX_CALLS: u32 = 16 * 1_048_576;
 
-/// How many bytes the arguments of the LAMBDAs running may hold: 8,190 calls that each pass an
-/// array of 2,700 numbers fit.
+/// How many bytes the LAMBDAs running may hold, in their arguments and in the copy of its body that
+/// each one makes: 8,190 calls that each take 64 KB fit.
 const MAX_HELD_BYTES: usize = 512 * 1024 * 1024;
 
 /// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
@@ -33,12 +33,24 @@ const STACK_BYTES: usize = 512 * 1024 * 1024;
 pub(crate) struct Lambda {
     pub(crate) parameters: Vec<NamedVariable>,
     pub(crate) body: Node,
+    body_bytes: usize,
 }
 
 impl Lambda {
     pub(crate) fn new(parameters: Vec<NamedVariable>, body: Node) -> Lambda {
-        Lambda { parameters, body }
+        let body_bytes = bytes_of(&body);
+        Lambda {
+            parameters,
+            body,
+            body_bytes,
+        }
     }
+}
+
+pub(crate) struct StoredLambda {
+    pub(crate) lambda: Arc<Lambda>,
+    // Nothing for that of a name, which is not a copy.
+    held_bytes: usize,
 }
 
 pub(crate) struct LambdaLimits {
@@ -53,7 +65,10 @@ struct FormulaCalls {
     running: u32,
     depth: usize,
     made: u32,
+    // By the arguments and the copies of what is being evaluated.
     held_bytes: usize,
+    // By the LAMBDAs defined, which stay until the call or the formula that defines them ends.
+    defined_bytes: usize,
     // Why a call was refused. Nothing else is called until the first LAMBDA ends, or one that
     // calls itself twice would try again at each level.
     refusal: Option<&'static str>,
@@ -89,9 +104,10 @@ impl Default for LambdaUse {
 
 impl LambdaUse {
     // Returns why the call cannot be made, if so.
-    pub(crate) fn start_call(&mut self, parameters: usize) -> Option<&'static str> {
+    pub(crate) fn start_call(&mut self, lambda: &Lambda) -> Option<&'static str> {
         self.formula.running += 1;
-        self.formula.depth += parameters + 1;
+        self.formula.depth += lambda.parameters.len() + 1;
+        self.formula.held_bytes += lambda.body_bytes;
         self.formula.made = self.formula.made.saturating_add(1);
         if self.formula.refusal.is_some() {
             self.formula.refusal
@@ -99,9 +115,8 @@ impl LambdaUse {
             Some("Too many LAMBDA calls")
         } else if self.formula.depth > self.limits.depth {
             Some("Too many nested LAMBDA calls")
-        } else if self.formula.running > 1 && self.formula.held_bytes > self.limits.held_bytes {
-            // The first is given any array, as a LET is.
-            Some("The arguments of nested LAMBDA calls are too large")
+        } else if self.held_bytes() > self.limits.held_bytes {
+            Some("Nested LAMBDA calls hold too much memory")
         } else if self.is_stack_used() {
             Some("Nested LAMBDA calls take too much stack")
         } else {
@@ -109,9 +124,19 @@ impl LambdaUse {
         }
     }
 
-    fn end_call(&mut self, parameters: usize) {
+    // The first call is given any array, as a LET is.
+    fn held_bytes(&self) -> usize {
+        if self.formula.running > 1 {
+            self.formula.defined_bytes + self.formula.held_bytes
+        } else {
+            self.formula.defined_bytes
+        }
+    }
+
+    fn end_call(&mut self, lambda: &Lambda) {
         self.formula.running -= 1;
-        self.formula.depth -= parameters + 1;
+        self.formula.depth -= lambda.parameters.len() + 1;
+        self.formula.held_bytes -= lambda.body_bytes;
         if self.formula.running == 0 && self.formula.made <= self.limits.calls {
             self.formula.refusal = None;
         }
@@ -130,19 +155,44 @@ fn stack_position() -> usize {
     std::ptr::from_ref(&local) as usize
 }
 
+// What a copy of the node takes.
+fn bytes_of(node: &Node) -> usize {
+    let bytes = Cell::new(0);
+    any_node(node, &|node| {
+        let texts = match node {
+            Node::StringKind(text)
+            | Node::TableNameKind(text)
+            | Node::NamedVariableKind { name: text, .. }
+            | Node::NamedFunctionKind { name: text, .. } => text.len(),
+            Node::DefinedNameKind((name, _, formula)) => name.len() + formula.len(),
+            Node::ParseErrorKind {
+                formula, message, ..
+            } => formula.len() + message.len(),
+            Node::ArrayKind(rows) => bytes_of_array(rows),
+            _ => 0,
+        };
+        bytes.set(bytes.get() + size_of::<Node>() + texts);
+        false
+    });
+    bytes.get()
+}
+
 fn held_by(value: &CalcResult) -> usize {
     match value {
         CalcResult::String(text) => text.len(),
-        CalcResult::Array(rows) => rows
-            .iter()
-            .flatten()
-            .map(|element| match element {
-                ArrayNode::String(text) => size_of::<ArrayNode>() + text.len(),
-                _ => size_of::<ArrayNode>(),
-            })
-            .sum(),
+        CalcResult::Array(rows) => bytes_of_array(rows),
         _ => 0,
     }
+}
+
+fn bytes_of_array(rows: &[Vec<ArrayNode>]) -> usize {
+    rows.iter()
+        .flatten()
+        .map(|element| match element {
+            ArrayNode::String(text) => size_of::<ArrayNode>() + text.len(),
+            _ => size_of::<ArrayNode>(),
+        })
+        .sum()
 }
 
 impl Model<'_> {
@@ -156,20 +206,20 @@ impl Model<'_> {
         let outer = std::mem::take(&mut self.lambda_use.formula);
         let first_lambda = self.last_lambda_id;
         let result = self.evaluate_node_in_context(node, cell);
-        self.lambda_use.formula = outer;
         self.forget_lambdas(first_lambda, None);
+        self.lambda_use.formula = outer;
         result
     }
 
-    /// Evaluates the body of a LAMBDA with that many parameters, already bound.
+    /// Evaluates a copy of the body of a LAMBDA, with its parameters bound.
     pub(crate) fn evaluate_lambda_body(
         &mut self,
         body: &Node,
-        parameters: usize,
+        lambda: &Lambda,
         cell: CellReferenceIndex,
     ) -> CalcResult {
         let first_lambda = self.last_lambda_id;
-        let result = match self.lambda_use.start_call(parameters) {
+        let result = match self.lambda_use.start_call(lambda) {
             Some(reason) => self.refuse_lambda_call(reason, cell),
             None if self.lambda_use.stack_start.is_some() => {
                 self.evaluate_node_in_context(body, cell)
@@ -185,7 +235,7 @@ impl Model<'_> {
         self.forget_lambdas(first_lambda, returned);
         // Also when the body took the error for a value, as IFERROR does.
         let result = self.refused_lambda_call(cell).unwrap_or(result);
-        self.lambda_use.end_call(parameters);
+        self.lambda_use.end_call(lambda);
         result
     }
 
@@ -245,17 +295,51 @@ impl Model<'_> {
         }
     }
 
+    /// The LAMBDA of a name, to be called or passed on.
     pub(crate) fn add_lambda(&mut self, lambda: Arc<Lambda>) -> CalcResult {
+        self.store_lambda(StoredLambda {
+            lambda,
+            held_bytes: 0,
+        })
+    }
+
+    pub(crate) fn define_lambda(
+        &mut self,
+        parameters: Vec<NamedVariable>,
+        body: Node,
+    ) -> CalcResult {
+        let lambda = Arc::new(Lambda::new(parameters, body));
+        let held_bytes = lambda.body_bytes;
+        self.lambda_use.formula.defined_bytes += held_bytes;
+        self.store_lambda(StoredLambda { lambda, held_bytes })
+    }
+
+    fn store_lambda(&mut self, stored: StoredLambda) -> CalcResult {
         let id = self.get_next_lambda_id();
-        self.lambdas.insert(id, lambda);
+        self.lambdas.insert(id, stored);
         CalcResult::Lambda(id)
+    }
+
+    /// A LET copies its arguments, which counts inside a LAMBDA, where it is copied at each call.
+    pub(crate) fn evaluate_let(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        if self.lambda_use.formula.running == 0 {
+            return self.fn_let(args, cell);
+        }
+        let copied_bytes = args.iter().map(bytes_of).sum::<usize>();
+        self.lambda_use.formula.held_bytes += copied_bytes;
+        let result = self.fn_let(args, cell);
+        self.lambda_use.formula.held_bytes -= copied_bytes;
+        result
     }
 
     // Those defined since `first`, which nothing can call once what defined them ended.
     fn forget_lambdas(&mut self, first: usize, returned: Option<usize>) {
         for id in first..self.last_lambda_id {
-            if returned != Some(id) {
-                self.lambdas.remove(&id);
+            if returned == Some(id) {
+                continue;
+            }
+            if let Some(stored) = self.lambdas.remove(&id) {
+                self.lambda_use.formula.defined_bytes -= stored.held_bytes;
             }
         }
         self.last_lambda_id = match returned {

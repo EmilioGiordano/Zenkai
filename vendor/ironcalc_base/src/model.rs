@@ -46,7 +46,7 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
-use crate::lambda_use::{Lambda, LambdaUse};
+use crate::lambda_use::{Lambda, LambdaUse, StoredLambda};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::open_budget::{OpenAllowance, ResultText};
@@ -237,7 +237,7 @@ pub struct Model<'a> {
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
-    pub(crate) lambdas: HashMap<usize, Arc<Lambda>>,
+    pub(crate) lambdas: HashMap<usize, StoredLambda>,
     /// Last lambda id used. It is incremented every time a new lambda is created.
     pub(crate) last_lambda_id: usize,
     pub(crate) lambda_use: LambdaUse,
@@ -934,7 +934,7 @@ impl<'a> Model<'a> {
                 }
             }
             LambdaDefKind { parameters, body } => {
-                self.add_lambda(Arc::new(Lambda::new(parameters.clone(), *body.clone())))
+                self.define_lambda(parameters.clone(), *body.clone())
             }
             LambdaCallKind { lambda, args } => {
                 let lambda_result = self.evaluate_node_in_context(lambda, cell);

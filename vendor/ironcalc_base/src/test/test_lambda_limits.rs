@@ -3,9 +3,9 @@
 use std::mem::size_of;
 
 use crate::cf_types::CfRuleInput;
-use crate::expressions::parser::ArrayNode;
+use crate::expressions::parser::{ArrayNode, NamedVariable, Node};
 use crate::incremental::Recalculation;
-use crate::lambda_use::LambdaUse;
+use crate::lambda_use::{Lambda, LambdaUse};
 use crate::model::Model;
 use crate::test::util::new_empty_model;
 use crate::types::Dxf;
@@ -92,11 +92,17 @@ fn a_recursion_that_ends_gives_its_value() {
 #[test]
 fn a_lambda_with_more_parameters_nests_less() {
     for (parameters, calls) in [(0, 16_380), (1, 8_190), (2, 5_460), (3, 4_095)] {
+        let parameter = NamedVariable {
+            name: "x".to_string(),
+            id: None,
+            is_optional: false,
+        };
+        let lambda = Lambda::new(vec![parameter; parameters], Node::EmptyArgKind);
         let mut lambda_use = LambdaUse::default();
         for call in 1..=calls {
-            assert_eq!(lambda_use.start_call(parameters), None, "call {call}");
+            assert_eq!(lambda_use.start_call(&lambda), None, "call {call}");
         }
-        assert!(lambda_use.start_call(parameters).is_some(), "{parameters}");
+        assert!(lambda_use.start_call(&lambda).is_some(), "{parameters}");
     }
 }
 
@@ -177,14 +183,15 @@ fn an_error_caught_inside_the_recursion_does_not_hide_it() {
 #[test]
 fn nested_calls_hold_as_much_as_allowed() {
     let recursion =
-        |n: u32| format!("=LET(f,LAMBDA(g,a,n,IF(n=0,SUM(a),g(g,a,n-1))),f(f,SEQUENCE(10),{n}))");
+        |n: u32| format!("=LET(f,LAMBDA(g,a,n,IF(n=0,SUM(a),g(g,a,n-1))),f(f,SEQUENCE(1000),{n}))");
     let mut model = new_empty_model();
-    model.lambda_use.limits.held_bytes = 4 * 10 * size_of::<ArrayNode>();
-    assert_eq!(text_of(&mut model, &recursion(3)), "55");
+    // Four arrays, and half of one for the bodies.
+    model.lambda_use.limits.held_bytes = 4_500 * size_of::<ArrayNode>();
+    assert_eq!(text_of(&mut model, &recursion(3)), "500500");
     assert_eq!(text_of(&mut model, &recursion(4)), "#NUM!");
     // A call inside no other is given an array of any size.
-    let alone = "=LAMBDA(a,SUM(a))(SEQUENCE(1000))";
-    assert_eq!(text_of(&mut model, alone), "500500");
+    let alone = "=LAMBDA(a,SUM(a))(SEQUENCE(10000))";
+    assert_eq!(text_of(&mut model, alone), "50005000");
 }
 
 #[test]

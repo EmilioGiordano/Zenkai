@@ -7,7 +7,6 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
-    lambda_use::Lambda,
     model::Model,
 };
 
@@ -27,7 +26,7 @@ impl<'a> Model<'a> {
         }
         let lambda = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
-                Some(lambda) => Arc::clone(lambda),
+                Some(stored) => Arc::clone(&stored.lambda),
                 None => {
                     return CalcResult::new_error(
                         Error::NAME,
@@ -62,7 +61,7 @@ impl<'a> Model<'a> {
             }
         }
 
-        let result = self.evaluate_lambda_body(&patched_body, lambda.parameters.len(), cell);
+        let result = self.evaluate_lambda_body(&patched_body, &lambda, cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);
@@ -84,7 +83,7 @@ impl<'a> Model<'a> {
         }
         let lambda = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
-                Some(lambda) => Arc::clone(lambda),
+                Some(stored) => Arc::clone(&stored.lambda),
                 None => {
                     return CalcResult::new_error(
                         Error::NAME,
@@ -119,7 +118,7 @@ impl<'a> Model<'a> {
             self.set_variable(*raw_id, val);
         }
 
-        let result = self.evaluate_lambda_body(&patched_body, lambda.parameters.len(), cell);
+        let result = self.evaluate_lambda_body(&patched_body, &lambda, cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);
@@ -157,7 +156,7 @@ impl<'a> Model<'a> {
             })
             .collect();
 
-        self.add_lambda(Arc::new(Lambda::new(parameters, body)))
+        self.define_lambda(parameters, body)
     }
 }
 
