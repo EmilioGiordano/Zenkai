@@ -16,6 +16,9 @@ use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 mod support;
 use support::{external_links, part, refusals};
 
+#[path = "excel_refusals/error_values.rs"]
+mod error_values;
+
 const MAIN: SheetId = SheetId(0);
 const DATA: SheetId = SheetId(1);
 const MAIN_PART: &str = "xl/worksheets/sheet1.xml";
@@ -417,21 +420,6 @@ fn a_file_that_holds_a_code_of_an_earlier_zenkai_is_saved_in_order() {
         };
         assert_repaired(cells, &[("B1", formula, text)]);
     }
-}
-
-#[test]
-fn an_error_that_is_not_a_formula_is_saved_as_one_excel_has() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("old.xlsx");
-    file_with_cells(&file, |row| match row {
-        1 => r##"<c r="B1" t="e"><v>#CIRC!</v></c>"##.to_string(),
-        _ => String::new(),
-    });
-    let book = open_xlsx(&file).unwrap().workbook;
-    assert_eq!(book.cell(MAIN, at("B1")).text, "#CIRC!");
-    save(&book, &file);
-    assert!(part(&file, MAIN_PART).contains(r##"<c r="B1" t="e"><v>#VALUE!</v></c>"##));
-    assert_eq!(refusals(&file), Vec::<String>::new());
 }
 
 const LONG_NUMBERS: [(&str, &str); 6] = [
