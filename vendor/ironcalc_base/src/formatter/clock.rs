@@ -172,7 +172,7 @@ pub(crate) fn is_signed_time_or_rows(input: &str) -> bool {
     let Some(unsigned) = input.strip_prefix(['+', '-']) else {
         return false;
     };
-    let unsigned = unsigned.trim_start_matches(' ');
+    let unsigned = unsigned.trim();
     let is_row = |row: &str| !row.is_empty() && row.bytes().all(|b| b.is_ascii_digit());
     let is_rows = unsigned
         .split_once(':')
