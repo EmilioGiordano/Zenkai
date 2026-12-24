@@ -62,6 +62,11 @@ fn a_criterion_reads_the_times_typing_reads() {
         ("25:30", 1.0625),
         ("24:00", 1.0),
         ("10:30.5", 630.5 / 86_400.0),
+        ("10:75", 0.46875),
+        ("10:", 10.0 / 24.0),
+        ("10:30 AM ", HALF_PAST_TEN),
+        ("1/1/2020 25:30", NEW_YEAR_2020 + 1.0625),
+        ("10:30 1/1/2020", NEW_YEAR_2020 + HALF_PAST_TEN),
         ("1/1/2020  10:30 PM", NEW_YEAR_2020 + 0.9375),
     ] {
         assert!(matches(text, value), "{text}");
@@ -72,14 +77,15 @@ fn a_criterion_reads_the_times_typing_reads() {
 #[test]
 fn text_that_is_no_time_is_still_compared_as_text() {
     for text in [
-        "10:60",
-        "23:59:60",
+        "10:60:60",
+        "25:60",
+        "10:75 PM",
         "13:00 PM",
-        "10:",
+        "10:30,5",
         ":30",
         "-10:30",
         "10:30  PM",
-        "1/1/2020 25:30",
+        "1/1/2020 10:75",
         "13/13/2020 10:30",
         "Room 10:30",
     ] {

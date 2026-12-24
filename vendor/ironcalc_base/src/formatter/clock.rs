@@ -1,30 +1,50 @@
 //! Times written as `10:30`, `10:30:15 PM`, `10 PM` or `25:30`, read as Excel reads what is typed
 //! in a cell. Text Excel may read in some other way is not a time here.
 
-pub const DAY_MILLISECONDS: f64 = 86_400_000.0;
+const DAY_SECONDS: u64 = 86_400;
 // Excel takes times up to 9999:59:59.
 const MAX_HOUR_DIGITS: usize = 4;
+// A day in units of the last of these digits still fits a double exactly, and the digits after
+// them are finer than the value can hold.
+const MAX_FRACTION_DIGITS: usize = 11;
 
-const ELAPSED: &str = "[h]:mm:ss";
-// Excel shows a time with a fraction of a second without its hours; deliberate.
-const TENTHS: &str = "mm:ss.0";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockForm {
+    TimeOfDay {
+        format: &'static str,
+    },
+    /// `10:`, the hour alone.
+    OpenHour,
+    /// More hours than a day has.
+    Elapsed,
+    /// Minutes or seconds from 60 to 99, as in `10:75`.
+    Overflowing,
+    /// With a fraction of a second.
+    Fraction,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clock {
     /// Days, the unit of a date serial.
     pub days: f64,
-    /// The format Excel gives a General cell.
-    pub format: &'static str,
+    pub form: ClockForm,
 }
 
 impl Clock {
-    /// Whether it can be written after a date: a time of day with no fraction of a second.
-    pub fn follows_a_date(&self) -> bool {
-        ![ELAPSED, TENTHS].contains(&self.format)
+    /// The format Excel gives a General cell, which stays General when there is none.
+    pub fn format(&self) -> Option<&'static str> {
+        match self.form {
+            ClockForm::TimeOfDay { format } => Some(format),
+            ClockForm::OpenHour => Some("h:mm"),
+            ClockForm::Elapsed => Some("[h]:mm:ss"),
+            ClockForm::Overflowing => None,
+            // Excel shows a fraction of a second without the hours; deliberate.
+            ClockForm::Fraction => Some("mm:ss.0"),
+        }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Half {
     Am,
     Pm,
@@ -32,62 +52,129 @@ enum Half {
 
 impl Half {
     fn read(text: &str) -> Option<Half> {
-        match text.to_ascii_lowercase().as_str() {
-            "am" | "a" => Some(Half::Am),
-            "pm" | "p" => Some(Half::Pm),
-            _ => None,
+        let is = |name: &str| text.eq_ignore_ascii_case(name);
+        if is("am") || is("a") {
+            Some(Half::Am)
+        } else if is("pm") || is("p") {
+            Some(Half::Pm)
+        } else {
+            None
         }
     }
 
     fn hour(self, hour: u32) -> Option<u32> {
-        let from = match self {
-            Half::Am => 0,
-            Half::Pm => 12,
-        };
-        (1..=12).contains(&hour).then_some(hour % 12 + from)
+        match self {
+            // Excel reads `0:30 AM`; it is not known to read `0:30 PM`.
+            Half::Am if hour <= 12 => Some(hour % 12),
+            Half::Pm if (1..=12).contains(&hour) => Some(hour % 12 + 12),
+            _ => None,
+        }
     }
 }
 
-/// The time of day or the number of hours `text` writes.
-pub fn read_clock(text: &str) -> Option<Clock> {
-    let (time, half) = match text.split_once(' ') {
-        Some((time, half)) => (time, Some((Half::read(half)?, half.len()))),
-        None => (text, None),
+/// The time of day or the number of hours `text` writes. `decimal` is the mark before a fraction
+/// of a second.
+pub fn read_clock(text: &str, decimal: char) -> Option<Clock> {
+    if let Some((time, half)) = text.split_once(' ') {
+        // Excel reads `10:30 AM ` too.
+        return clock_of_half(time, Half::read(half.trim_end_matches(' '))?);
+    }
+    if let Some((time, fraction)) = text.split_once(decimal) {
+        return clock_with_fraction(time, fraction);
+    }
+    if let Some(hour) = text.strip_suffix(':') {
+        let hour = digits(hour, 2).filter(|hour| *hour < 24)?;
+        return clock((hour, 0, 0), ClockForm::OpenHour);
+    }
+    let (hour, minute, second) = parts(text)?;
+    let with_seconds = second.is_some();
+    let (minute, second) = (minute?, second.unwrap_or(0));
+    let form = match (minute > 59, second > 59) {
+        (false, false) if hour > 23 => ClockForm::Elapsed,
+        (false, false) if with_seconds => ClockForm::TimeOfDay { format: "h:mm:ss" },
+        (false, false) => ClockForm::TimeOfDay { format: "h:mm" },
+        (true, true) => return None,
+        _ if hour > 23 => return None,
+        _ => ClockForm::Overflowing,
     };
-    let (whole, fraction) = match time.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(milliseconds(fraction)?)),
-        None => (time, None),
+    clock((hour, minute, second), form)
+}
+
+fn clock_of_half(time: &str, half: Half) -> Option<Clock> {
+    let (hour, minute, second) = parts(time)?;
+    let format = match second {
+        Some(_) => "h:mm:ss AM/PM",
+        None => "h:mm AM/PM",
     };
-    let mut parts = whole.split(':');
-    let first = digits(parts.next()?, MAX_HOUR_DIGITS)?;
-    let rest = parts
-        .map(|part| digits(part, 2))
-        .collect::<Option<Vec<u32>>>()?;
-    let (hour, minute, second, format) = match (rest.as_slice(), half, fraction) {
-        // Excel is only known to take the hour alone before a whole AM or PM.
-        ([], Some((half, 2)), None) => (half.hour(first)?, 0, 0, "h:mm AM/PM"),
-        (&[minute], Some((half, _)), None) => (half.hour(first)?, minute, 0, "h:mm AM/PM"),
-        (&[minute, second], Some((half, _)), None) => {
-            (half.hour(first)?, minute, second, "h:mm:ss AM/PM")
-        }
-        (&[minute], None, None) if first < 24 => (first, minute, 0, "h:mm"),
-        (&[minute, second], None, None) if first < 24 => (first, minute, second, "h:mm:ss"),
-        (&[minute], None, None) => (first, minute, 0, ELAPSED),
-        (&[minute, second], None, None) => (first, minute, second, ELAPSED),
-        // With a fraction, two numbers are minutes and seconds.
-        (&[second], None, Some(_)) => (0, first, second, TENTHS),
-        (&[minute, second], None, Some(_)) if first < 24 => (first, minute, second, TENTHS),
-        _ => return None,
-    };
+    let (minute, second) = (minute.unwrap_or(0), second.unwrap_or(0));
     if minute > 59 || second > 59 {
         return None;
     }
-    let seconds = (hour * 60 + minute) * 60 + second;
-    let total = f64::from(seconds) * 1000.0 + f64::from(fraction.unwrap_or(0));
+    clock(
+        (half.hour(hour)?, minute, second),
+        ClockForm::TimeOfDay { format },
+    )
+}
+
+fn clock_with_fraction(time: &str, fraction: &str) -> Option<Clock> {
+    // Two numbers are minutes and seconds.
+    let (hour, minute, second) = match parts(time)? {
+        (hour, Some(minute), Some(second)) => (hour, minute, second),
+        (minute, Some(second), None) => (0, minute, second),
+        _ => return None,
+    };
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let kept = &fraction[..fraction.len().min(MAX_FRACTION_DIGITS)];
+    let scale = 10_u64.pow(kept.len() as u32);
+    let units = seconds((hour, minute, second)) * scale + kept.parse::<u64>().ok()?;
     Some(Clock {
-        days: total / DAY_MILLISECONDS,
-        format,
+        days: units as f64 / (DAY_SECONDS * scale) as f64,
+        form: ClockForm::Fraction,
     })
+}
+
+fn clock(time: (u32, u32, u32), form: ClockForm) -> Option<Clock> {
+    Some(Clock {
+        days: seconds(time) as f64 / DAY_SECONDS as f64,
+        form,
+    })
+}
+
+fn seconds((hour, minute, second): (u32, u32, u32)) -> u64 {
+    u64::from((hour * 60 + minute) * 60 + second)
+}
+
+/// A date and the time of day or the hours written after it, or a time of day and the date after
+/// it, with spaces between them.
+pub fn split_date_and_clock(text: &str, decimal: char) -> Option<(&str, Clock)> {
+    let (first, rest) = text.split_once(' ')?;
+    // Two spaces, as Excel's formula bar writes them, or any other number.
+    let rest = rest.trim_start_matches(' ');
+    let time_of_day = |clock: &Clock| matches!(clock.form, ClockForm::TimeOfDay { .. });
+    if let Some(clock) = read_clock(rest, decimal)
+        .filter(|clock| time_of_day(clock) || clock.form == ClockForm::Elapsed)
+    {
+        return Some((first, clock));
+    }
+    let clock = read_clock(first, decimal).filter(time_of_day)?;
+    Some((rest, clock))
+}
+
+// One to three numbers with `:` between them.
+fn parts(text: &str) -> Option<(u32, Option<u32>, Option<u32>)> {
+    let mut parts = text.split(':');
+    let first = digits(parts.next()?, MAX_HOUR_DIGITS)?;
+    let second = parts.next().map(|part| digits(part, 2));
+    let third = parts.next().map(|part| digits(part, 2));
+    if parts.next().is_some() || second == Some(None) || third == Some(None) {
+        return None;
+    }
+    Some((first, second.flatten(), third.flatten()))
 }
 
 fn digits(text: &str, at_most: usize) -> Option<u32> {
@@ -95,15 +182,4 @@ fn digits(text: &str, at_most: usize) -> Option<u32> {
         return None;
     }
     text.parse().ok()
-}
-
-// One to three digits after the point.
-fn milliseconds(text: &str) -> Option<u32> {
-    let scale = match text.len() {
-        1 => 100,
-        2 => 10,
-        3 => 1,
-        _ => return None,
-    };
-    Some(digits(text, 3)? * scale)
 }

@@ -7,7 +7,10 @@ use std::sync::OnceLock;
 use crate::{
     calc_result::CalcResult,
     expressions::token::{is_english_error_string, Error},
-    formatter::{clock::read_clock, format::parse_date},
+    formatter::{
+        clock::{read_clock, split_date_and_clock},
+        format::parse_date,
+    },
     locale::Locale,
     number_format::to_excel_precision,
     types::DateSystem,
@@ -26,17 +29,20 @@ pub(crate) fn parse_date_time_criterion(
     if trimmed.is_empty() || trimmed.parse::<f64>().is_ok() {
         return None;
     }
-    let date = |text: &str| {
-        parse_date(text, locale, date_system).map(|date| date.serial as f64)
-    };
-    if let Some(serial) = date(trimmed) {
+    date_or_time(trimmed, locale, date_system)
+}
+
+// Nothing here allocates, as a criterion reads every text of a column with it.
+fn date_or_time(text: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
+    let date = |text| Some(f64::from(parse_date(text, locale, date_system)?.serial));
+    if let Some(serial) = date(text) {
         return Some(serial);
     }
-    if let Some(time) = read_clock(trimmed) {
+    let decimal = locale.numbers.symbols.decimal.chars().next().unwrap_or('.');
+    if let Some(time) = read_clock(text, decimal) {
         return Some(time.days);
     }
-    let (day, time) = trimmed.split_once(' ')?;
-    let time = read_clock(time.trim_start_matches(' ')).filter(|time| time.follows_a_date())?;
+    let (day, time) = split_date_and_clock(text, decimal)?;
     Some(date(day)? + time.days)
 }
 
