@@ -28,7 +28,7 @@ const MAX_NESTING: usize = 4_096;
 
 /// The nodes evaluated for one use of a name, those of the names it reads included. Names that
 /// read the one before twice double it each time: 17 of them are about this, 64 would never end.
-pub(crate) const MAX_NODES: usize = 100_000;
+const MAX_NODES: usize = 100_000;
 
 pub(crate) struct NameFormula {
     node: Node,
@@ -37,7 +37,6 @@ pub(crate) struct NameFormula {
     // These are known once the names it reads are, in `refuse_endless_names`.
     gives_one_value: bool,
     is_random: bool,
-    nodes: usize,
 }
 
 impl NameFormula {
@@ -53,7 +52,6 @@ impl NameFormula {
             is_relative,
             gives_one_value: false,
             is_random: false,
-            nodes: 0,
         })
     }
 
@@ -69,11 +67,6 @@ impl NameFormula {
     /// Whether each evaluation may give another value, by RAND or a name that calls it.
     pub(crate) fn is_random(&self) -> bool {
         self.is_random
-    }
-
-    /// The nodes of its formula, without those of the names it reads.
-    pub(crate) fn nodes(&self) -> usize {
-        self.nodes
     }
 
     /// The formula as `cell` reads it.
@@ -399,7 +392,7 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
         } else {
             costs[first] = cost;
             if let Some(key) = keys.get(first) {
-                learn_values_given(names, key, *nodes, is_random);
+                learn_values_given(names, key, is_random);
             }
         }
     }
@@ -408,7 +401,6 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
 fn learn_values_given(
     names: &mut HashMap<NameKey, ParsedDefinedName>,
     key: &NameKey,
-    nodes: usize,
     is_random: bool,
 ) {
     let gives_one_value = match names.get(key) {
@@ -421,7 +413,6 @@ fn learn_values_given(
         if let Some(formula) = Arc::get_mut(formula) {
             formula.gives_one_value = gives_one_value;
             formula.is_random = is_random;
-            formula.nodes = nodes;
         }
     }
 }
