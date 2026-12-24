@@ -16,7 +16,7 @@ use crate::cut_paste::cf_sqref_anchor;
 use crate::dependency_index::CellKey;
 use crate::expressions::parser::displace::{displace, CellMove, Displaced};
 use crate::expressions::parser::stringify::to_english_string;
-use crate::expressions::parser::structured_reference::TableMoves;
+use crate::expressions::parser::structured_reference::{columns_named, TableMoves};
 use crate::expressions::parser::Parser;
 use crate::expressions::types::CellReferenceRC;
 use crate::expressions::utils;
@@ -698,7 +698,7 @@ impl<'a> Model<'a> {
             losses.rules = Some(rules);
         }
 
-        losses.names = self.displace_names(edit)?;
+        losses.names = self.displace_names(edit, table_moves.as_ref())?;
         let mut stale = plan.stale;
         if let Some(table_moves) = &table_moves {
             let reparsed = self.move_parser_tables(table_moves);
@@ -723,6 +723,9 @@ impl<'a> Model<'a> {
         for table in tables.values_mut() {
             if let Some(reference) = table_moves.reference(&table.name) {
                 table.reference = reference.clone();
+            }
+            if let Some(columns) = table_moves.columns(&table.name) {
+                table.columns = columns_named(&table.columns, columns);
             }
         }
         self.set_parser_tables(tables)
