@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
 use ironcalc::import::{PartEntries, relationship_part_name};
+use roxmltree::Node;
 
 use crate::base::{CONTENT_TYPES_PART, MAIN_NAMESPACE, WORKBOOK_RELS_PART, main_child, spliced};
 use crate::layout::{PartNames, names_in_order, part_names_of};
@@ -14,6 +15,9 @@ use crate::{ReadError, WORKBOOK_PART, limits};
 // The parts stay in memory as long as the workbook. A link holds the cells of the other
 // workbook the formulas read, about 40 bytes each, so this is 1.6 million of them.
 pub const MAX_EXTERNAL_LINK_BYTES: usize = 64 * 1024 * 1024;
+// Real workbooks link to tens of others. Every link is up to two parts of the package, of which
+// a file may have `limits::MAX_ENTRIES`.
+pub const MAX_EXTERNAL_LINKS: usize = 1024;
 
 const OFFICE_RELATIONSHIPS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -34,8 +38,9 @@ pub struct ExternalLink {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalLinks {
     pub listed: usize,
-    // None when one of them cannot go into another file as it is.
-    pub parts: Option<Vec<ExternalLink>>,
+    // By place in the list, None for one that cannot go into another file as it is. Empty when
+    // there are more than `MAX_EXTERNAL_LINKS`.
+    pub parts: Vec<Option<ExternalLink>>,
 }
 
 fn unreadable(error: impl ToString) -> ReadError {
@@ -73,25 +78,28 @@ impl<R: Read + Seek> Package<'_, R> {
         String::from_utf8(bytes).map_err(unreadable)
     }
 
-    // None for a part the package lacks.
+    // None for a part the package lacks. The declared size is spent before the part is read,
+    // so a list naming a damaged part many times inflates no more than the budget.
     fn capped(&mut self, part: &str, cap: usize) -> Result<Option<Vec<u8>>, ReadError> {
         let name = self.entries.entry_name(self.archive, part)?;
         if !self.names.contains(&name) {
             return Ok(None);
         }
         let entry = self.archive.by_name(&name).map_err(unreadable)?;
-        let cap = cap.min(self.bytes_left);
-        // The declared size may lie; one byte past the cap is enough to refuse the part.
+        let declared = usize::try_from(entry.size())
+            .ok()
+            .filter(|size| *size <= cap.min(self.bytes_left))
+            .ok_or_else(|| unreadable(format!("{name} is too large to keep")))?;
+        self.bytes_left -= declared;
         let bytes = read_part(
-            entry.take(cap as u64 + 1),
+            entry.take(declared as u64 + 1),
             &self.meter,
             &name,
             &self.budgets,
         )?;
-        if bytes.len() > cap {
-            return Err(unreadable(format!("{name} is too large to keep")));
+        if bytes.len() > declared {
+            return Err(unreadable(format!("{name} is larger than it says")));
         }
-        self.bytes_left -= bytes.len();
         check_xml(bytes.as_slice())?;
         Ok(Some(bytes))
     }
@@ -132,13 +140,29 @@ pub fn external_links<R: Read + Seek>(source: R) -> Result<ExternalLinks, ReadEr
         .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "externalReference")))
         .map(|node| node.attribute((OFFICE_RELATIONSHIPS, "id")))
         .collect();
+    if ids.len() > MAX_EXTERNAL_LINKS {
+        tracing::warn!(
+            listed = ids.len(),
+            "too many links to other workbooks to put into another file"
+        );
+        return Ok(ExternalLinks {
+            listed: ids.len(),
+            parts: Vec::new(),
+        });
+    }
     let relationships = package.text(WORKBOOK_RELS_PART)?;
     let relationships = roxmltree::Document::parse(&relationships).map_err(unreadable)?;
+    let mut by_id: HashMap<&str, Node<'_, '_>> = HashMap::new();
+    for node in relationships
+        .descendants()
+        .filter(|node| node.has_tag_name("Relationship"))
+    {
+        if let Some(id) = node.attribute("Id") {
+            by_id.entry(id).or_insert(node);
+        }
+    }
     let part_of = |id: Option<&str>| {
-        relationships
-            .descendants()
-            .filter(|node| node.has_tag_name("Relationship"))
-            .find(|node| node.attribute("Id").is_some() && node.attribute("Id") == id)
+        id.and_then(|id| by_id.get(id))
             .and_then(|node| {
                 relationship_part_name(
                     WORKBOOK_PART,
@@ -148,15 +172,16 @@ pub fn external_links<R: Read + Seek>(source: R) -> Result<ExternalLinks, ReadEr
             })
             .ok_or_else(|| unreadable("a link to another workbook names no part"))
     };
-    let parts: Result<Vec<ExternalLink>, ReadError> =
-        ids.iter().map(|id| package.link(&part_of(*id)?)).collect();
-    let parts = match parts {
-        Ok(parts) => Some(parts),
-        Err(error) => {
-            tracing::warn!(%error, "the links to other workbooks cannot go into another file");
-            None
-        }
-    };
+    let parts = ids
+        .iter()
+        .map(|id| match part_of(*id).and_then(|part| package.link(&part)) {
+            Ok(link) => Some(link),
+            Err(error) => {
+                tracing::warn!(%error, "a link to another workbook cannot go into another file");
+                None
+            }
+        })
+        .collect();
     Ok(ExternalLinks {
         listed: ids.len(),
         parts,

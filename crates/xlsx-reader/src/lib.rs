@@ -42,7 +42,8 @@ pub use base::{
 };
 pub use diff::workbook_differences;
 pub use external_links::{
-    ExternalLink, ExternalLinks, MAX_EXTERNAL_LINK_BYTES, PackageLists, external_links,
+    ExternalLink, ExternalLinks, MAX_EXTERNAL_LINK_BYTES, MAX_EXTERNAL_LINKS, PackageLists,
+    external_links,
 };
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;

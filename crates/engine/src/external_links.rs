@@ -7,13 +7,9 @@ use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::expressions::parser::structured_reference::any_node;
 use ironcalc::base::new_empty::APPLICATION;
 use ironcalc::base::types::Workbook;
-use zenkai_xlsx_reader::{ExternalLink, ExternalLinks};
+use zenkai_xlsx_reader::{ExternalLink, ExternalLinks, MAX_EXTERNAL_LINKS};
 
 use crate::table_xml_edit::escape_xml_text;
-
-// Excel numbers the workbooks a file links to from 1 and no real file has near this many. A
-// formula with a larger number was made up, and a part for each up to it could fill the disk.
-const MAX_LINKS: usize = 1024;
 
 // Read with the workbook and kept in memory, so a save that writes every part has them even
 // when the file they came from is gone.
@@ -30,7 +26,7 @@ impl CarriedLinks {
                 // How many the file has is not known, so none is ever added to it.
                 CarriedLinks(Arc::new(ExternalLinks {
                     listed: usize::MAX,
-                    parts: None,
+                    parts: Vec::new(),
                 }))
             }
         }
@@ -41,12 +37,23 @@ impl CarriedLinks {
     }
 
     pub(crate) fn kept(&self) -> bool {
-        self.0.parts.as_ref().is_some_and(|parts| !parts.is_empty())
+        self.0.parts.iter().any(Option::is_some)
     }
 
-    // Every link a save that writes all the parts gives the file.
+    pub(crate) fn all_kept(&self) -> bool {
+        self.kept() && self.0.parts.iter().all(Option::is_some)
+    }
+
+    // Every link a save that writes all the parts gives the file. Formulas name a link by its
+    // place, so one that cannot be kept leaves another in its own.
     pub(crate) fn with_missing(&self, named: &NamedLinks) -> Vec<ExternalLink> {
-        let mut links = self.0.parts.clone().unwrap_or_default();
+        let mut links: Vec<ExternalLink> = (1..)
+            .zip(&self.0.parts)
+            .map(|(number, link)| match link {
+                Some(link) => link.clone(),
+                None => link_to_unknown(number, named.0.get(&number)),
+            })
+            .collect();
         links.extend(named.missing_from(links.len()));
         links
     }
@@ -104,7 +111,9 @@ impl NamedLinks {
     }
 
     fn add(&mut self, number: usize, sheet: &str) {
-        if number == 0 || number > MAX_LINKS {
+        // Excel numbers links from 1. A number past the limit was made up, and a part for each
+        // up to it could fill the disk.
+        if number == 0 || number > MAX_EXTERNAL_LINKS {
             return;
         }
         let sheets = self.0.entry(number).or_default();
@@ -242,7 +251,7 @@ mod tests {
         let mut named = NamedLinks::default();
         named.add(3, "A & B:C");
         named.add(0, "Zero");
-        named.add(MAX_LINKS + 1, "Far");
+        named.add(MAX_EXTERNAL_LINKS + 1, "Far");
         let links = named.missing_from(1);
         assert_eq!(links.len(), 2);
         let xml = String::from_utf8(links[1].xml.clone()).unwrap();
@@ -252,7 +261,7 @@ mod tests {
             .filter_map(|node| node.attribute("val"))
             .collect();
         assert_eq!(sheets, ["A & B", "C"]);
-        named.add(MAX_LINKS, "Last");
-        assert_eq!(named.missing_from(0).len(), MAX_LINKS);
+        named.add(MAX_EXTERNAL_LINKS, "Last");
+        assert_eq!(named.missing_from(0).len(), MAX_EXTERNAL_LINKS);
     }
 }

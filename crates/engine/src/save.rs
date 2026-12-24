@@ -138,6 +138,12 @@ impl Fate {
         self.kept.sort();
         self.kept.dedup();
     }
+
+    fn lose(&mut self, kind: Unsupported) {
+        self.dropped.push(kind);
+        self.dropped.sort();
+        self.dropped.dedup();
+    }
 }
 
 pub(crate) fn rejected(error: impl ToString) -> EngineError {
@@ -411,6 +417,12 @@ fn choose(
         let mut fate = Fate::full(left_out, lost, &written);
         if carried.links().kept() {
             fate.keep(Unsupported::ExternalLinks);
+            let already_lost = source
+                .as_ref()
+                .is_some_and(|file| file.contents.metadata == Metadata::Written);
+            if !carried.links().all_kept() && !already_lost {
+                fate.lose(Unsupported::ExternalLinks);
+            }
         }
         fate
     };
