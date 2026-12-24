@@ -89,6 +89,24 @@ impl CellEntry {
         }
     }
 
+    pub fn formula(&self) -> Option<&str> {
+        match &self.content {
+            // Under the format of texts it would be entered as a text.
+            EntryContent::Input(input) if self.written_under.code() != "@" => Some(input.as_str()),
+            EntryContent::Array { formula, .. } => Some(formula.as_str()),
+            _ => None,
+        }
+        .filter(|text| text.starts_with('='))
+    }
+
+    pub(crate) fn with_formula(self, formula: String) -> CellEntry {
+        let content = match self.content {
+            EntryContent::Array { size, .. } => EntryContent::Array { formula, size },
+            _ => EntryContent::Input(formula),
+        };
+        CellEntry { content, ..self }
+    }
+
     // The first cell of the array formula that the entry, read at `pos`, shares with other cells.
     // Those can only be written back together.
     pub fn shared_array(&self, pos: CellPos) -> Option<CellPos> {
@@ -137,7 +155,8 @@ impl Workbook {
     }
 
     // Whether the cell has the value, text or formula that a write over `before` left, under any
-    // format. Where the write left a spill that is gone since, the cell is still as written.
+    // format unless the format is all it changed. Where the write left a spill that is gone
+    // since, the cell is still as written.
     pub fn still_holds(
         &self,
         sheet: SheetId,
@@ -145,6 +164,9 @@ impl Workbook {
         written: &CellEntry,
         before: &CellEntry,
     ) -> bool {
+        if written.content == before.content {
+            return self.cell_entry(sheet, pos) == *written;
+        }
         let content = self.entry_content(sheet, pos);
         let spill_gone = || {
             written.content == EntryContent::Spilled

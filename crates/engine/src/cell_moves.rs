@@ -1,0 +1,398 @@
+// What moved cells, sheets or references, logged so that something kept about a cell outside the
+// model can follow it. What only writes cells is not here: the reader compares their contents.
+
+use ironcalc::base::MovedLines;
+use zenkai_types::{CellPos, LineAxis, LineChange, LineOp, Range, SheetId};
+
+use crate::cell_entry::CellEntry;
+use crate::model::HistoryStep;
+use crate::range_set::{reversed, shifted};
+use crate::table_formula::{RowAnchor, shift_formula};
+use crate::workbook::{SheetSnapshot, Workbook};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellMove {
+    Lines(LineOp),
+    // Cells of the range changed places with others: a sort, a cut or duplicates removed.
+    Mixed(Range),
+    // A sheet added next may take its key.
+    SheetDeleted,
+    // A sheet has another name or is gone.
+    SheetNames,
+    // The references to the cells of a cut follow them.
+    Cut,
+    // Taken back to this undo depth.
+    Undone(usize),
+    // A step that failed part way, or whose moves are not known.
+    Unknown,
+}
+
+// `sheet` is the `sheet_key` of the sheet of a move that is about one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoggedMove {
+    sheet: Option<u32>,
+    what: CellMove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfollowed {
+    // Deleted, or the write that left it was undone.
+    Gone,
+    // Still in the workbook, but where, or what its formula would read now, is not known.
+    Lost,
+}
+
+// The moves since a cell was read, for its place and for what it held.
+pub struct Follower {
+    moves: Vec<LoggedMove>,
+    names: Vec<(u32, String)>,
+    all_names: Vec<String>,
+}
+
+impl Follower {
+    pub fn is_still(&self) -> bool {
+        self.moves.is_empty()
+    }
+
+    // Whether cells written in a sheet by the step that left the undo depth at `depth` can still
+    // be followed.
+    pub fn follows(&self, sheet: u32, depth: usize) -> Result<(), Unfollowed> {
+        self.moves.iter().try_for_each(|moved| match moved.what {
+            CellMove::SheetDeleted if moved.sheet == Some(sheet) => Err(Unfollowed::Gone),
+            CellMove::Undone(to) if to < depth => Err(Unfollowed::Gone),
+            CellMove::Unknown => Err(Unfollowed::Lost),
+            _ => Ok(()),
+        })
+    }
+
+    pub fn place(&self, sheet: u32, pos: CellPos) -> Result<CellPos, Unfollowed> {
+        let own = self.moves.iter().filter(|m| m.sheet == Some(sheet));
+        own.map(|moved| moved.what)
+            .try_fold(pos, |pos, moved| match moved {
+                CellMove::Lines(op) => shifted(Range::single(pos), op)
+                    .map(|range| range.start)
+                    .ok_or(Unfollowed::Gone),
+                CellMove::Mixed(range) if range.contains(pos) => Err(Unfollowed::Lost),
+                _ => Ok(pos),
+            })
+    }
+
+    // The entry of a cell of `sheet` with its formula reading the same cells as before the moves.
+    // Lost when they cannot be told, or when moving the lines back would not give it again.
+    pub fn entry(
+        &self,
+        sheet: u32,
+        pos: CellPos,
+        entry: &CellEntry,
+    ) -> Result<CellEntry, Unfollowed> {
+        let shared = entry.shared_array(pos).is_some();
+        let rewrites = |moved: &LoggedMove| {
+            matches!(
+                moved.what,
+                CellMove::Lines(_) | CellMove::Cut | CellMove::SheetNames
+            )
+        };
+        // Only the first cell of the array has its formula, and all of them come back or none.
+        if shared && self.moves.iter().any(rewrites) {
+            return Err(Unfollowed::Lost);
+        }
+        let Some(formula) = entry.formula() else {
+            return Ok(entry.clone());
+        };
+        let formula = self.formula(sheet, formula).ok_or(Unfollowed::Lost)?;
+        Ok(entry.clone().with_formula(formula))
+    }
+
+    fn formula(&self, sheet: u32, formula: &str) -> Option<String> {
+        self.moves
+            .iter()
+            .try_fold(formula.to_string(), |formula, moved| match moved.what {
+                CellMove::Lines(op) => {
+                    let shift = |text: &str, op: LineOp| {
+                        let (own, edited) = (self.name(sheet), self.name(moved.sheet?));
+                        shift_formula(text, op, own, edited, &self.all_names, RowAnchor::Normal)
+                    };
+                    let after = shift(&formula, op)?;
+                    (shift(&after, reversed(op))? == formula).then_some(after)
+                }
+                CellMove::SheetNames if formula.contains('!') => None,
+                CellMove::Cut => None,
+                _ => Some(formula),
+            })
+    }
+
+    fn name(&self, sheet: u32) -> &str {
+        self.names
+            .iter()
+            .find(|(key, _)| *key == sheet)
+            .map_or("", |(_, name)| name)
+    }
+}
+
+impl Workbook {
+    // The number of the latest move, for a `follower` of what is read now.
+    pub fn moves_seen(&self) -> u64 {
+        self.model.moves_seen()
+    }
+
+    // `None` when more moved since `seen` than the log holds.
+    pub fn follower(&self, seen: u64) -> Option<Follower> {
+        let moves = self.model.moves_since(seen)?;
+        let worksheets = &self.model.get_model().workbook.worksheets;
+        let names: Vec<(u32, String)> = worksheets
+            .iter()
+            .map(|ws| (ws.sheet_id, ws.name.clone()))
+            .collect();
+        let all_names = names.iter().map(|(_, name)| name.clone()).collect();
+        Some(Follower {
+            moves,
+            names,
+            all_names,
+        })
+    }
+
+    // The place and the name of the sheet of a `sheet_key`.
+    pub fn sheet_of_key(&self, key: u32) -> Option<(SheetId, &str)> {
+        let worksheets = &self.model.get_model().workbook.worksheets;
+        (0..)
+            .zip(worksheets)
+            .find(|(_, ws)| ws.sheet_id == key)
+            .map(|(index, ws)| (SheetId(index), ws.name.as_str()))
+    }
+
+    pub(crate) fn log_move(&mut self, sheet: SheetId, what: CellMove) {
+        let sheet = self.sheet_key(sheet);
+        let what = if sheet.is_some() {
+            what
+        } else {
+            CellMove::Unknown
+        };
+        self.model.record_move(LoggedMove { sheet, what });
+    }
+
+    fn log_everywhere(&mut self, what: CellMove) {
+        self.model.record_move(LoggedMove { sheet: None, what });
+    }
+
+    pub(crate) fn log_sheets_since(&mut self, before: &[SheetSnapshot]) {
+        let now = self.sheet_states();
+        let is_kept = |old: &&SheetSnapshot| now.iter().any(|sheet| sheet.id == old.id);
+        for gone in before.iter().filter(|old| !is_kept(old)) {
+            self.model.record_move(LoggedMove {
+                sheet: Some(gone.id),
+                what: CellMove::SheetDeleted,
+            });
+        }
+        let is_named = |old: &SheetSnapshot| {
+            now.iter()
+                .any(|sheet| sheet.id == old.id && sheet.name == old.name)
+        };
+        if !before.iter().all(is_named) {
+            self.log_everywhere(CellMove::SheetNames);
+        }
+    }
+
+    // The moves the next undo or redo does, read while the indices of its sheets still hold.
+    pub(crate) fn moves_of_step(&self, step: HistoryStep) -> Option<Vec<LoggedMove>> {
+        let lines = match step {
+            HistoryStep::Undo => self.model.lines_moved_by_undo(),
+            HistoryStep::Redo => self.model.lines_moved_by_redo(),
+        };
+        lines?
+            .into_iter()
+            .map(|lines| {
+                Some(LoggedMove {
+                    sheet: Some(self.model.sheet_key(lines.sheet)?),
+                    what: CellMove::Lines(line_op(lines)?),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn log_step(
+        &mut self,
+        step: HistoryStep,
+        moves: Option<Vec<LoggedMove>>,
+        before: &[SheetSnapshot],
+    ) {
+        let Some(moves) = moves else {
+            self.log_everywhere(CellMove::Unknown);
+            return;
+        };
+        for moved in moves {
+            self.model.record_move(moved);
+        }
+        self.log_sheets_since(before);
+        if matches!(step, HistoryStep::Undo) {
+            self.log_everywhere(CellMove::Undone(self.model.undo_depth()));
+        }
+    }
+}
+
+fn line_op(lines: MovedLines) -> Option<LineOp> {
+    Some(LineOp {
+        axis: if lines.rows {
+            LineAxis::Row
+        } else {
+            LineAxis::Column
+        },
+        change: if lines.inserted {
+            LineChange::Insert
+        } else {
+            LineChange::Delete
+        },
+        at: u32::try_from(lines.first).ok()?.checked_sub(1)?,
+        count: u32::try_from(lines.count).ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use zenkai_types::RowIdx;
+
+    use super::*;
+    use crate::error::EngineError;
+    use crate::workbook::Engine;
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn at(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    fn formulas(cells: &[(&str, &str)]) -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        for (a1, text) in cells {
+            book.set_input(SHEET, at(a1), text).unwrap();
+        }
+        book
+    }
+
+    // The entry of the cell followed from before `edit`, and the one the sheet has now.
+    fn followed(
+        book: &mut Workbook,
+        a1: &str,
+        edit: impl FnOnce(&mut Workbook),
+    ) -> Result<(CellEntry, CellEntry), Unfollowed> {
+        let key = book.sheet_key(SHEET).unwrap();
+        let (entry, seen) = (book.cell_entry(SHEET, at(a1)), book.moves_seen());
+        edit(book);
+        let follower = book.follower(seen).unwrap();
+        let place = follower.place(key, at(a1))?;
+        let entry = follower.entry(key, at(a1), &entry)?;
+        let (sheet, _) = book.sheet_of_key(key).unwrap();
+        Ok((entry, book.cell_entry(sheet, place)))
+    }
+
+    #[test]
+    fn a_followed_formula_is_the_one_the_sheet_has() {
+        let texts = [
+            "=A1+$A$4",
+            "=SUM(A1:A6)",
+            "=SUM(A:A)",
+            "=SUM($2:$3)",
+            "=IF(A5>1,\"A5\",Sheet1!A5)",
+        ];
+        for text in texts {
+            for (at_row, count) in [(0, 1), (2, 3), (5, 1), (9, 2)] {
+                let mut book = formulas(&[("C5", text)]);
+                let (entry, now) = followed(&mut book, "C5", |book| {
+                    book.insert_rows(SHEET, RowIdx::clamped(at_row), count)
+                        .unwrap()
+                })
+                .unwrap();
+                assert_eq!(entry, now, "{text} {at_row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_formula_that_undo_could_not_give_back_is_not_followed() {
+        let mut book = formulas(&[("C9", "=SUM(A1:A6)")]);
+        let deleted = followed(&mut book, "C9", |book| {
+            book.delete_rows(SHEET, RowIdx::clamped(5), 1).unwrap()
+        });
+        assert_eq!(deleted, Err(Unfollowed::Lost));
+        let inside = followed(&mut book, "C8", |book| {
+            book.delete_rows(SHEET, RowIdx::clamped(2), 1).unwrap()
+        });
+        let (entry, now) = inside.unwrap();
+        assert_eq!(entry, now);
+    }
+
+    #[test]
+    fn undo_and_redo_of_lines_are_followed() {
+        let mut book = formulas(&[("C5", "=A3")]);
+        book.insert_rows(SHEET, RowIdx::clamped(1), 2).unwrap();
+        let steps: [fn(&mut Workbook) -> Result<(), EngineError>; 2] =
+            [Workbook::undo, Workbook::redo];
+        for step in steps {
+            let from = if book.input(SHEET, at("C7")).is_empty() {
+                "C5"
+            } else {
+                "C7"
+            };
+            let (entry, now) = followed(&mut book, from, |book| step(book).unwrap()).unwrap();
+            assert_eq!(entry, now);
+            assert!(now.formula().is_some());
+        }
+    }
+
+    #[test]
+    fn a_renamed_sheet_loses_only_the_formulas_that_name_one() {
+        let mut book = formulas(&[("A1", "=B1"), ("A2", "=Sheet1!B1")]);
+        let mut renamed = 0;
+        for (a1, is_followed) in [("A1", true), ("A2", false)] {
+            renamed += 1;
+            let name = format!("Costs{renamed}");
+            let after = followed(&mut book, a1, |book| {
+                book.rename_sheet(SHEET, &name).unwrap()
+            });
+            assert_eq!(after.is_ok(), is_followed, "{a1}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_sheet_is_not_followed_into_the_one_that_takes_its_key() {
+        let mut book = formulas(&[]);
+        let added = book.add_sheet().unwrap();
+        let (key, seen) = (book.sheet_key(added).unwrap(), book.moves_seen());
+        book.delete_sheet(added).unwrap();
+        let again = book.add_sheet().unwrap();
+        assert_eq!(book.sheet_key(again), Some(key));
+        assert_eq!(
+            book.follower(seen).unwrap().follows(key, 0),
+            Err(Unfollowed::Gone)
+        );
+    }
+
+    #[test]
+    fn a_step_undone_past_the_write_is_not_followed() {
+        let mut book = formulas(&[("A1", "1")]);
+        let key = book.sheet_key(SHEET).unwrap();
+        let (depth, seen) = (book.undo_depth(), book.moves_seen());
+        book.set_input(SHEET, at("B1"), "2").unwrap();
+        book.undo().unwrap();
+        assert_eq!(book.follower(seen).unwrap().follows(key, depth), Ok(()));
+        book.undo().unwrap();
+        assert_eq!(
+            book.follower(seen).unwrap().follows(key, depth),
+            Err(Unfollowed::Gone)
+        );
+    }
+
+    #[test]
+    fn a_cell_among_others_that_changed_places_is_lost_and_a_deleted_one_is_gone() {
+        let mut book = formulas(&[("A1", "2"), ("A2", "1"), ("A5", "7")]);
+        let (key, seen) = (book.sheet_key(SHEET).unwrap(), book.moves_seen());
+        let sorted = Range::new(at("A1"), at("A2"));
+        book.sort(SHEET, sorted, at("A1").col, false).unwrap();
+        book.delete_rows(SHEET, RowIdx::clamped(4), 1).unwrap();
+        let follower = book.follower(seen).unwrap();
+        assert_eq!(follower.place(key, at("A2")), Err(Unfollowed::Lost));
+        assert_eq!(follower.place(key, at("A5")), Err(Unfollowed::Gone));
+        assert_eq!(follower.place(key, at("A6")), Ok(at("A5")));
+    }
+}

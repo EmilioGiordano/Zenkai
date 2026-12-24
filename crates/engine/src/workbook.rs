@@ -17,6 +17,7 @@ use ironcalc::base::{
 };
 use ironcalc::import::load_from_xlsx_bytes;
 
+use crate::cell_moves::CellMove;
 use crate::column_units;
 use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
@@ -416,9 +417,9 @@ pub enum SheetChangeCause {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct SheetSnapshot {
-    id: u32,
-    name: String,
+pub(crate) struct SheetSnapshot {
+    pub(crate) id: u32,
+    pub(crate) name: String,
     state: ironcalc::base::types::SheetState,
     color: String,
 }
@@ -1649,6 +1650,7 @@ impl Workbook {
                 model.reorder_rows(&area(sheet, range), moves)
             })
             .map_err(rejected);
+        self.log_move(sheet, CellMove::Mixed(range));
         self.settled(written)?;
         self.model.count_moved_edit();
         if styled {
@@ -1842,7 +1844,7 @@ impl Workbook {
         self.last_sheet_change
     }
 
-    fn sheet_states(&self) -> Vec<SheetSnapshot> {
+    pub(crate) fn sheet_states(&self) -> Vec<SheetSnapshot> {
         self.model
             .get_model()
             .workbook
@@ -1962,6 +1964,7 @@ impl Workbook {
             return Err(error);
         }
         self.log_lines(sheet, op);
+        self.log_move(sheet, CellMove::Lines(op));
         self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         self.settle_step();
@@ -2278,6 +2281,7 @@ impl Workbook {
             HistoryStep::Redo => self.model.can_redo(),
         };
         let before = had_step.then(|| self.sheet_states());
+        let cells_moved = self.moves_of_step(step);
         let moved = self.replay_moves(step);
         let result = self.model.step(step, run).map_err(rejected);
         Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
@@ -2287,6 +2291,9 @@ impl Workbook {
             HistoryStep::Undo => HistoryStep::Redo,
             HistoryStep::Redo => HistoryStep::Undo,
         });
+        if let Some(before) = &before {
+            self.log_step(step, cells_moved.filter(|_| result.is_ok()), before);
+        }
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
                 HistoryStep::Undo => SheetChangeCause::Undo,
@@ -2684,6 +2691,7 @@ impl Engine for Workbook {
             .map_err(engine_error);
         let rows = self.settled(rows)?;
         if rows.removed > 0 {
+            self.log_move(sheet, CellMove::Mixed(range));
             self.model.count_moved_edit();
             if styled {
                 self.model.count_copy_edit();
@@ -2823,10 +2831,11 @@ impl Engine for Workbook {
                     ColIdx::clamped(i64::from(col) - 1),
                 )
             };
-            self.log_content(
-                SheetId(source_sheet),
-                Range::new(corner(first_row, first_col), corner(last_row, last_col)),
-            );
+            let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
+            self.log_content(SheetId(source_sheet), source);
+            self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+            self.log_move(sheet, CellMove::Mixed(target));
+            self.log_move(sheet, CellMove::Cut);
         }
         let pasted = self
             .model
@@ -4029,8 +4038,10 @@ impl Engine for Workbook {
 
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError> {
         let old = self.sheet_name(sheet).filter(|old| old != name);
+        let before = self.sheet_states();
         let depth = self.model.undo_depth();
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
+        self.log_sheets_since(&before);
         if let Some(old) = old {
             let change = SheetEdit::Renamed {
                 old: &old,
@@ -4053,8 +4064,10 @@ impl Engine for Workbook {
         }
         let id = self.sheet_key(sheet);
         let name = self.sheet_name(sheet);
+        let before = self.sheet_states();
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
+        self.log_sheets_since(&before);
         if let Some(id) = id {
             self.carried.delete_sheet(id, depth);
             if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
