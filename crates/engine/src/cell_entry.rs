@@ -391,9 +391,16 @@ fn whole_arrays(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::collections::HashSet;
+
+    use ironcalc::base::UserModel;
     use ironcalc::base::types::ArrayKind;
+    use zenkai_types::Language;
 
     use super::*;
+    use crate::edit_profile::RecalcMode;
+    use crate::workbook::LANGUAGE;
+    use crate::yearless_date::YearlessDates;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -505,5 +512,78 @@ mod tests {
         assert!(book.restore_entries(SHEET, at("A1"), &kept).is_err());
         assert_eq!(book.cell(SHEET, at("A1")), before);
         assert_eq!(book.undo_depth(), depth);
+    }
+
+    fn assert_as_fully_evaluated(book: &Workbook, step: &str) {
+        let mut fresh = UserModel::from_bytes(&book.model.to_bytes(), LANGUAGE).unwrap();
+        fresh.evaluate();
+        let cells = |model: &UserModel<'_>| -> Vec<(i32, i32, Cell)> {
+            let sheet = &model.get_model().workbook.worksheets[0];
+            let cells = sheet.sheet_data.iter();
+            cells
+                .map(|(row, col, cell)| (row, col, cell.clone()))
+                .collect()
+        };
+        assert!(cells(&book.model) == cells(&fresh), "after {step}");
+    }
+
+    // More cells than the 256 that the engine keeps as one area.
+    #[test]
+    fn a_time_and_a_rejected_write_inside_a_filled_area_are_as_a_full_evaluation() {
+        let mut book = Workbook::new_empty().unwrap();
+        let numbers: Vec<Vec<String>> = (1..=400).map(|row| vec![row.to_string()]).collect();
+        book.set_inputs(SHEET, at("A1"), &numbers).unwrap();
+        for (a1, text) in [("H1", "=SUM(C1:C400)"), ("H2", "=C200+C201*2")] {
+            book.set_input(SHEET, at(a1), text).unwrap();
+        }
+        let empty_depth = book.undo_depth();
+        let filled = Range::new(at("C1"), at("C400"));
+        book.fill_with(SHEET, at("C1"), "=$A1*2", filled).unwrap();
+        let formulas: HashSet<Option<i32>> = filled
+            .positions()
+            .map(|pos| book.stored_cell(SHEET, pos).and_then(Cell::get_formula))
+            .collect();
+        assert_eq!(formulas.len(), 1, "one formula in every cell");
+        assert_as_fully_evaluated(&book, "the fill");
+
+        let spanish = YearlessDates {
+            language: Language::Spanish,
+            this_year: 2026,
+        };
+        book.enter_typed(SHEET, at("C100"), "10:30", spanish)
+            .unwrap();
+        assert_eq!(book.cell(SHEET, at("C100")).number, Some(0.4375));
+        assert_as_fully_evaluated(&book, "the time");
+        book.set_input(SHEET, at("A300"), "7").unwrap();
+        assert_eq!(book.last_recalculation(), RecalcMode::Incremental);
+        assert_as_fully_evaluated(&book, "a cell the area reads");
+
+        let entries = |book: &Workbook| -> Vec<Vec<CellEntry>> {
+            ["C99", "C100", "C101", "C102"]
+                .map(|a1| vec![book.cell_entry(SHEET, at(a1))])
+                .to_vec()
+        };
+        let held = entries(&book);
+        let written = ["11:45", "5", "", "=A1"].map(|text| vec![text.to_string()]);
+        book.set_inputs(SHEET, at("C99"), &written).unwrap();
+        assert_as_fully_evaluated(&book, "the write of an agent");
+        book.restore_entries(SHEET, at("C99"), &held).unwrap();
+        assert_eq!(entries(&book), held);
+        assert_eq!(book.input(SHEET, at("C101")), "=$A101*2");
+        assert_as_fully_evaluated(&book, "its reject");
+
+        let shown_at_the_end = shown(&book, "C98:C103");
+        let mut undone = 0;
+        while book.undo_depth() > empty_depth {
+            book.undo().unwrap();
+            undone += 1;
+            assert_as_fully_evaluated(&book, &format!("undo {undone}"));
+        }
+        assert_eq!(shown(&book, "C98:C103"), [""; 6]);
+        for redone in 1..=undone {
+            book.redo().unwrap();
+            assert_as_fully_evaluated(&book, &format!("redo {redone}"));
+        }
+        assert_eq!(shown(&book, "C98:C103"), shown_at_the_end);
     }
 }
