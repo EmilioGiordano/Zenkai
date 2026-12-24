@@ -9,7 +9,7 @@ use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::SheetTablePart;
 
 use crate::kept_beside::Weight;
-use crate::table_columns::{columns_after, edit_columns, formulas_without};
+use crate::table_columns::{columns_after, edit_columns, formulas_without, inserted_inside};
 use crate::table_headers::header_matches_at;
 use crate::table_range::{mark_range_conflicts, shift_table_range};
 use crate::table_xml::{
@@ -217,6 +217,32 @@ fn misplaced(tables: &[Option<CarriedTable>], sheet: &Worksheet, book: &Workbook
         });
     }
     flags
+}
+
+// The tables that take the columns `op` inserts, as `move_same_sheet` will leave them, known
+// before the edit runs. A misplaced table is one already, as an insert inside a table changes
+// neither what it meets nor its own header cells.
+pub(crate) fn tables_taking_columns(
+    state: &SheetTables,
+    op: LineOp,
+    language: Language,
+    sheet: &Worksheet,
+    book: &Workbook,
+) -> Vec<CarriedTable> {
+    let tables = state.list();
+    let takes = |table: &CarriedTable| inserted_inside(table.range, op).is_some();
+    if !tables.iter().any(takes) {
+        return Vec::new();
+    }
+    let all_sheets: Vec<String> = book.worksheets.iter().map(|ws| ws.name.clone()).collect();
+    let standing: Vec<Option<CarriedTable>> = tables.iter().cloned().map(Some).collect();
+    let lost = LostColumns::default();
+    tables
+        .iter()
+        .zip(misplaced(&standing, sheet, book))
+        .filter(|(table, misplaced)| takes(table) && !misplaced)
+        .filter_map(|(table, _)| moved_table(table, op, language, &lost, &sheet.name, &all_sheets))
+        .collect()
 }
 
 // `lost` holds the columns the edit deletes from the tables of its sheet, and those it inserts
