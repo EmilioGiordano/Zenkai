@@ -567,6 +567,25 @@ fn a_workbook_without_a_creation_date_is_saved_without_one() {
 }
 
 #[test]
+fn a_creation_date_without_seconds_is_kept_as_it_is() {
+    let created =
+        r#"<dcterms:created xsi:type="dcterms:W3CDTF">2026-12-24T02:08+01:00</dcterms:created>"#;
+    for way in ["patch", "package"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.xlsx");
+        base_file(&file);
+        replace_part(&file, CORE_PART, |core| without_created(&core, created));
+        let mut book = open_xlsx(&file).unwrap().workbook;
+        book.set_input(MAIN, at("C1"), "5").unwrap();
+        match way {
+            "patch" => save(&book, &file),
+            _ => std::fs::write(&file, book.to_xlsx().unwrap()).unwrap(),
+        }
+        assert!(part(&file, CORE_PART).contains(created), "{way}");
+    }
+}
+
+#[test]
 fn an_author_with_an_ampersand_does_not_break_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("book.xlsx");

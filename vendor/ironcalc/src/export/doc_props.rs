@@ -26,9 +26,14 @@ pub(crate) fn get_app_xml(_: &Workbook) -> String {
     )
 }
 
-// A date as the schema of the core properties takes it: a year, a month, a day or a full time.
+// A date as W3CDTF has it: a year, a month, a day or a time, whose seconds may be missing.
 fn is_w3c_date(text: &str) -> bool {
+    let without_seconds = || {
+        let (minutes, zone) = text.split_at_checked("2026-12-24T02:08".len())?;
+        DateTime::parse_from_rfc3339(&format!("{minutes}:00{zone}")).ok()
+    };
     DateTime::parse_from_rfc3339(text).is_ok()
+        || without_seconds().is_some()
         || NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
         || ["", "-01", "-01-01"]
             .iter()
@@ -95,6 +100,10 @@ mod tests {
             ("2026-12-24T02:08:30Z", true),
             ("2026-12-24T02:08:30.5+02:00", true),
             ("2026-12-24T02:08:30", true),
+            ("2026-12-24T02:08Z", true),
+            ("2026-12-24T02:08-03:00", true),
+            ("2026-12-24T02:68Z", false),
+            ("2026-12-24T02Z", false),
             ("2026-12-24", true),
             ("2026-12", true),
             ("2026", true),
