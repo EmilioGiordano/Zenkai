@@ -555,6 +555,7 @@ impl<'a> UserModel<'a> {
                     &dn_name,
                     dn_scope,
                     new_formula.clone(),
+                    None,
                 )?;
                 diff_list.push(Diff::UpdateDefinedName {
                     name: dn_name.clone(),
@@ -563,6 +564,7 @@ impl<'a> UserModel<'a> {
                     new_name: dn_name,
                     new_scope: dn_scope,
                     new_formula,
+                    rewritten: Vec::new(),
                 });
             }
             // Update conditional formatting ranges and formula references.

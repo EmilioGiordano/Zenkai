@@ -884,11 +884,13 @@ impl HeapBytes for Diff {
                 new_name,
                 new_scope: _,
                 new_formula,
+                rewritten,
             } => {
                 name.heap_bytes()
                     + old_formula.heap_bytes()
                     + new_name.heap_bytes()
                     + new_formula.heap_bytes()
+                    + rewritten.heap_bytes()
             }
             Diff::CreateNamedStyle {
                 name,

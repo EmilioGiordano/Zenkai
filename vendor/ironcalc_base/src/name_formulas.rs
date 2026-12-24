@@ -15,6 +15,7 @@ use crate::{
         types::{CellReferenceIndex, CellReferenceRC},
     },
     functions::Function,
+    line_edit::LostName,
     model::{Model, ParsedDefinedName},
     types::DefinedName,
 };
@@ -246,12 +247,23 @@ impl Model<'_> {
         node
     }
 
-    /// Writes a name by its new one in the names that read it. Those that are only cells read none.
-    pub(crate) fn rename_in_names(&mut self, name: &str, scope: Option<u32>, new_name: &str) {
-        for place in 0..self.workbook.defined_names.len() {
+    /// Writes a name, the one at `renamed` in the list, by its new one in the others that read
+    /// it, and returns those as they were. Names that are only cells read none.
+    pub(crate) fn rename_in_names(
+        &mut self,
+        renamed: usize,
+        name: &str,
+        scope: Option<u32>,
+        new_name: &str,
+    ) -> Vec<LostName> {
+        let mut rewritten = Vec::new();
+        for (place, listed) in (0u32..).zip(0..self.workbook.defined_names.len()) {
+            if listed == renamed {
+                continue;
+            }
             let DefinedName {
                 formula, sheet_id, ..
-            } = self.workbook.defined_names[place].clone();
+            } = self.workbook.defined_names[listed].clone();
             let reader = sheet_id.and_then(|id| self.get_sheet_index_by_sheet_id(id));
             let mut node = self.parse_name_formula(&formula, reader);
             let before = node.clone();
@@ -259,9 +271,12 @@ impl Model<'_> {
             if node == before {
                 continue;
             }
-            self.workbook.defined_names[place].formula =
-                with_text_of(&formula, &node, &self.defined_name_context());
+            let new_formula = with_text_of(&formula, &node, &self.defined_name_context());
+            let defined = &mut self.workbook.defined_names[listed];
+            rewritten.push(LostName::new(place, defined));
+            defined.formula = new_formula;
         }
+        rewritten
     }
 
     pub(crate) fn name_with_formula(

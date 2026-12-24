@@ -68,6 +68,38 @@ fn renaming_a_name_renames_it_in_the_cells_and_in_the_names_that_read_it() {
     assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
 }
 
+// `lone` reads a name there is none of until `rate` takes it.
+#[test]
+fn undoing_a_rename_gives_back_the_text_of_every_other_name() {
+    let mut model = with_names();
+    model.new_defined_name("spaced", None, "=1").unwrap();
+    model.new_defined_name("lone", None, "=share+1").unwrap();
+    for defined in &mut model.model.workbook.defined_names {
+        if defined.name == "spaced" {
+            defined.formula = "rate  + 1".to_string();
+        }
+    }
+    model.model.reset_parsed_structures();
+    let texts = |model: &UserModel| -> Vec<(String, String)> {
+        let names = model.get_model().workbook.defined_names.iter();
+        names
+            .map(|defined| (defined.name.clone(), defined.formula.clone()))
+            .collect()
+    };
+    let before = texts(&model);
+    model
+        .update_defined_name("rate", None, "share", None, "=0.5")
+        .unwrap();
+    let renamed = texts(&model);
+    assert_eq!(formula_of(&model, "spaced"), "share+1");
+    model.undo().unwrap();
+    assert_eq!(texts(&model), before);
+    model.redo().unwrap();
+    assert_eq!(texts(&model), renamed);
+    model.undo().unwrap();
+    assert_eq!(texts(&model), before);
+}
+
 // The name of the sheet hides the one of the workbook only there, and a name of the workbook
 // never reads it.
 #[test]
