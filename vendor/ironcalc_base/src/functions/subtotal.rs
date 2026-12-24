@@ -28,6 +28,12 @@ enum SubTotalMode {
     SkipHidden,
 }
 
+#[cfg(test)]
+thread_local! {
+    // The ranges of tables parsed in this thread.
+    pub(crate) static TABLE_RANGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Model<'a> {
     fn get_table_for_cell(&self, sheet_index: u32, row: i32, column: i32) -> bool {
         let worksheet = match self.workbook.worksheet(sheet_index) {
@@ -39,6 +45,8 @@ impl<'a> Model<'a> {
             if worksheet.name != table.sheet_name {
                 continue;
             }
+            #[cfg(test)]
+            TABLE_RANGES_READ.with(|read| read.set(read.get() + 1));
             // (column, row, column, row)
             if let Ok((column1, row1, column2, row2)) = parse_range(&table.reference) {
                 if ((column >= column1) && (column <= column2)) && ((row >= row1) && (row <= row2))
