@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 
 use ironcalc::base::UserModel;
 use ironcalc::base::cell_store::CellStore;
+use ironcalc::base::types::Cell as StoredCell;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use zenkai_types::{
@@ -268,6 +269,16 @@ fn seen() -> Range {
     Range::new(pos(0, 0), pos(ROWS + 12, COLS + 6))
 }
 
+// The sheet without its cells: lines, rules, filter.
+fn frame(book: &Workbook, sheet: SheetId) -> String {
+    let ws = book.model.get_model().workbook.worksheet(sheet.0).unwrap();
+    let mut frame = ws.clone();
+    frame.sheet_data = CellStore::default();
+    frame.shared_formulas.clear();
+    frame.views.clear();
+    format!("{frame:?}")
+}
+
 // Everything the sheets hold and show but the numbers of their styles, which can differ, as
 // one of the ways goes through styles no cell keeps. The first line is what is selected.
 fn shown(book: &Workbook) -> Vec<String> {
@@ -277,12 +288,7 @@ fn shown(book: &Workbook) -> Vec<String> {
     };
     let mut lines = vec![[SHEET, OTHER].map(views).join(" ")];
     for sheet in [SHEET, OTHER] {
-        let ws = book.model.get_model().workbook.worksheet(sheet.0).unwrap();
-        let mut frame = ws.clone();
-        frame.sheet_data = CellStore::default();
-        frame.shared_formulas.clear();
-        frame.views.clear();
-        lines.push(format!("{frame:?} {:?}", book.used_end(sheet)));
+        lines.push(frame(book, sheet));
         for at in cells_of(seen()) {
             lines.push(format!(
                 "{at} {}|{:?}|{:?}|{}|{}",
@@ -291,6 +297,160 @@ fn shown(book: &Workbook) -> Vec<String> {
                 book.shown_style(sheet, at).unwrap(),
                 book.number_text_flag(sheet, at),
                 book.number_text_ignored(sheet, at),
+            ));
+        }
+    }
+    lines
+}
+
+fn used_ends(book: &Workbook) -> [CellPos; 2] {
+    [SHEET, OTHER].map(|sheet| book.used_end(sheet))
+}
+
+fn sets_a_format(setup: &Setup) -> bool {
+    match setup {
+        Setup::Bold(_)
+        | Setup::Fill(_)
+        | Setup::Borders(_)
+        | Setup::Format(..)
+        | Setup::WholeColumn(..)
+        | Setup::WholeRow(..)
+        | Setup::IgnoreNumberText(_) => true,
+        Setup::Set(..) | Setup::HideRow(_) | Setup::Rule(_) | Setup::Filter(_) => false,
+    }
+}
+
+// Where the arrays of these tests can spill, whatever their size is worked out from.
+fn spill_of(anchor: CellPos, formula: &str) -> Option<Range> {
+    if !formula.contains("SEQUENCE(") {
+        return None;
+    }
+    let end = if formula.contains("SEQUENCE(1,") {
+        CellPos::new(anchor.row, anchor.col.offset(2))
+    } else {
+        CellPos::new(seen().end.row, anchor.col)
+    };
+    Some(Range::new(anchor, end))
+}
+
+// Whether the size of an array depends on a cell it can spill into, straight or through others.
+// It grows or shrinks with each evaluation, so what it gives depends on how many there were.
+fn has_array_sized_by_itself(book: &Workbook) -> bool {
+    let formulas: Vec<(SheetId, CellPos, Option<Range>)> = [SHEET, OTHER]
+        .into_iter()
+        .flat_map(|sheet| cells_of(seen()).map(move |at| (sheet, at)))
+        .filter_map(|(sheet, at)| {
+            let input = book.input(sheet, at);
+            let is_formula = input.starts_with('=');
+            is_formula.then(|| (sheet, at, spill_of(at, &input)))
+        })
+        .collect();
+    let reads = |start: usize| -> Vec<(SheetId, Range)> {
+        let (sheet, at, _) = formulas[start];
+        Workbook::direct_precedents(book, sheet, at)
+    };
+    formulas
+        .iter()
+        .enumerate()
+        .any(|(array, (sheet, _, spill))| {
+            let Some(spill) = spill else {
+                return false;
+            };
+            let mut reached = vec![false; formulas.len()];
+            let mut pending = vec![array];
+            while let Some(formula) = pending.pop() {
+                for (from, range) in reads(formula) {
+                    if from == *sheet && range.intersects(spill) {
+                        return true;
+                    }
+                    for (other, (its_sheet, at, its_spill)) in formulas.iter().enumerate() {
+                        let written = its_spill.unwrap_or(Range::single(*at));
+                        if *its_sheet == from && written.intersects(&range) && !reached[other] {
+                            reached[other] = true;
+                            pending.push(other);
+                        }
+                    }
+                }
+            }
+            false
+        })
+}
+
+fn stored(book: &Workbook, sheet: SheetId, at: CellPos) -> Option<&StoredCell> {
+    let ws = book.model.get_model().workbook.worksheet(sheet.0).unwrap();
+    ws.sheet_data.get(row_i32(at.row), col_i32(at.col))
+}
+
+fn is_spilled(book: &Workbook, sheet: SheetId, at: CellPos) -> bool {
+    stored(book, sheet, at).is_some_and(|cell| cell.spill_anchor().is_some())
+}
+
+fn spilled(book: &Workbook) -> Vec<(SheetId, CellPos)> {
+    [SHEET, OTHER]
+        .into_iter()
+        .flat_map(|sheet| cells_of(seen()).map(move |at| (sheet, at)))
+        .filter(|(sheet, at)| is_spilled(book, *sheet, *at))
+        .collect()
+}
+
+fn blocked_spills(book: &Workbook, sheet: SheetId) -> impl Iterator<Item = Range> {
+    cells_of(seen())
+        .filter(move |at| book.cell(sheet, *at).text == "#SPILL!")
+        .filter_map(move |at| spill_of(at, &book.input(sheet, at)))
+}
+
+// Whether an array is blocked where another one has just stopped spilling. One evaluated before
+// the other shrinks stays blocked until the next evaluation, also when each cell is written.
+fn has_array_blocked_by_a_spill_that_left(
+    book: &Workbook,
+    spilled_before: &[(SheetId, CellPos)],
+) -> bool {
+    spilled_before.iter().any(|(sheet, at)| {
+        !is_spilled(book, *sheet, *at)
+            && blocked_spills(book, *sheet).any(|spill| spill.contains(*at))
+    })
+}
+
+// Whether an array is blocked by what another one spills: which of the two has the cells
+// depends on the one evaluated first, also when each is typed again.
+fn has_two_arrays_after_a_cell(book: &Workbook) -> bool {
+    [SHEET, OTHER].into_iter().any(|sheet| {
+        blocked_spills(book, sheet)
+            .any(|spill| cells_of(spill).any(|at| is_spilled(book, sheet, at)))
+    })
+}
+
+// Whether an array takes part in a circular reference. What each cell of one shows depends on
+// the order they are evaluated in, which writing them all at once and undoing or redoing change.
+fn has_cycle_with_an_array(book: &Workbook) -> bool {
+    (has_spilling_formula(&book.model) && has_cycle(&values(&book.model)))
+        || has_array_sized_by_itself(book)
+}
+
+// Whether every value follows from what was entered alone. Where it does not, it also follows
+// from the evaluations there were, so undo and redo can come to another one.
+fn has_one_result(book: &Workbook) -> bool {
+    !has_cycle_with_an_array(book) && !has_two_arrays_after_a_cell(book)
+}
+
+// The text, format and flags of every cell, leaving out only what follows from the values.
+fn entered(book: &Workbook) -> Vec<String> {
+    let model = book.model.get_model();
+    let mut lines = Vec::new();
+    for sheet in [SHEET, OTHER] {
+        lines.push(frame(book, sheet));
+        for at in cells_of(seen()) {
+            let text = if is_spilled(book, sheet, at) {
+                String::new()
+            } else {
+                book.input(sheet, at)
+            };
+            let is_number_text =
+                !text.is_empty() && !text.starts_with('=') && book.number_text_flag(sheet, at);
+            let style = model.get_style_for_cell(sheet.0, row_i32(at.row), col_i32(at.col));
+            let is_ignored = book.number_text_ignored(sheet, at);
+            lines.push(format!(
+                "{at} {text}|{style:?}|{is_number_text}|{is_ignored}"
             ));
         }
     }
@@ -384,10 +544,149 @@ fn write_in_step(
     result
 }
 
+#[derive(Default)]
+struct Counts {
+    shared: Cell<u32>,
+    shared_in_open_step: Cell<u32>,
+    each: Compared,
+    evaluated: Compared,
+    undone: Compared,
+    redone: Compared,
+}
+
+#[derive(Default)]
+struct Compared {
+    whole: Cell<u32>,
+    left_out: Cell<u32>,
+}
+
+impl Compared {
+    fn add(&self, whole: bool) {
+        add(if whole { &self.whole } else { &self.left_out }, true);
+    }
+}
+
+fn add(count: &Cell<u32>, more: bool) {
+    count.set(count.get() + u32::from(more));
+}
+
+// What a workbook holds and shows, to compare with it after undoing or redoing.
+struct State {
+    shown: Vec<String>,
+    entered: Vec<String>,
+    used_ends: [CellPos; 2],
+    has_one_result: bool,
+}
+
+impl State {
+    fn of(book: &Workbook) -> State {
+        State {
+            shown: shown(book),
+            entered: entered(book),
+            used_ends: used_ends(book),
+            has_one_result: has_one_result(book),
+        }
+    }
+
+    // Undo and redo do not take back what the copy and the step selected.
+    fn assert_is_back(
+        &self,
+        book: &Workbook,
+        has_formats: bool,
+        compared: &Compared,
+    ) -> Result<(), TestCaseError> {
+        let found = State::of(book);
+        prop_assert_eq!(&found.entered, &self.entered);
+        let is_whole = self.has_one_result && found.has_one_result;
+        compared.add(is_whole);
+        if !is_whole {
+            return Ok(());
+        }
+        prop_assert_eq!(&found.shown[1..], &self.shown[1..]);
+        // An empty cell formatted like its line is no cell any more once a spill has come and
+        // gone over it, so with formats the used range may end earlier, never later.
+        if !has_formats {
+            prop_assert_eq!(found.used_ends, self.used_ends);
+        }
+        for (used, before) in found.used_ends.iter().zip(&self.used_ends) {
+            prop_assert!(used.row <= before.row && used.col <= before.col);
+        }
+        Ok(())
+    }
+}
+
+fn assert_same(once: &Workbook, each: &Workbook, compared: &Compared) -> Result<(), TestCaseError> {
+    prop_assert_eq!(entered(once), entered(each));
+    let is_whole = !has_cycle_with_an_array(once) && !has_cycle_with_an_array(each);
+    compared.add(is_whole);
+    if is_whole {
+        prop_assert_eq!(shown(once), shown(each));
+        prop_assert_eq!(used_ends(once), used_ends(each));
+    }
+    Ok(())
+}
+
+fn check(
+    setups: &[Setup],
+    writes: &[(Written, Range)],
+    steps: Steps,
+    counts: &Counts,
+) -> Result<(), TestCaseError> {
+    let has_formats = setups.iter().any(sets_a_format);
+    let (mut once, mut each) = (prepared(setups), prepared(setups));
+    let writes_in_a_step = match steps {
+        Steps::OfEachWrite => 1,
+        Steps::OneOpen => writes.len(),
+    };
+    for writes in writes.chunks(writes_in_a_step) {
+        assert_same(&once, &each, &counts.each)?;
+        let (before, depth) = (State::of(&once), once.undo_depth());
+        let spilled_before = spilled(&once);
+        let result = write_in_step(&mut once, writes, steps, |book, written, target| {
+            let is_shared = shares(book, written, target);
+            add(&counts.shared, is_shared);
+            add(
+                &counts.shared_in_open_step,
+                is_shared && steps == Steps::OneOpen,
+            );
+            write(book, written, target)
+        });
+        let expected = write_in_step(&mut each, writes, steps, write_each);
+        prop_assert_eq!(result.is_ok(), expected.is_ok());
+        assert_same(&once, &each, &counts.each)?;
+        prop_assert_eq!(once.undo_depth(), each.undo_depth());
+        if once.undo_depth() == depth {
+            continue;
+        }
+        let mut after = State::of(&once);
+        let is_stale = has_array_blocked_by_a_spill_that_left(&once, &spilled_before);
+        after.has_one_result &= !is_stale;
+        let mut whole = UserModel::from_bytes(&once.model.to_bytes(), "en").unwrap();
+        whole.evaluate();
+        let (evaluated, kept) = (values(&whole), values(&once.model));
+        let is_repeatable = !is_stale
+            && !has_cycle_with_an_array(&once)
+            && !(has_spilling_formula(&once.model) && has_cycle(&evaluated));
+        counts.evaluated.add(is_repeatable);
+        if is_repeatable {
+            prop_assert_eq!(evaluated, kept);
+        }
+
+        once.undo().unwrap();
+        each.undo().unwrap();
+        assert_same(&once, &each, &counts.each)?;
+        before.assert_is_back(&once, has_formats, &counts.undone)?;
+        once.redo().unwrap();
+        each.redo().unwrap();
+        assert_same(&once, &each, &counts.each)?;
+        after.assert_is_back(&once, false, &counts.redone)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_shared_formula_leaves_what_writing_each_cell_does() {
-    let (shared, compared, skipped) = (Cell::new(0), Cell::new(0), Cell::new(0));
-    let shared_in_open_step = Cell::new(0);
+    let counts = Counts::default();
     let cases = 768;
     let config = Config {
         cases,
@@ -411,71 +710,186 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                 setups.extend(sources.zip(formulas).filter_map(|(source, text)| {
                     source.map(|(sheet, from)| Setup::Set(sheet, from, text))
                 }));
-                let (mut once, mut each) = (prepared(&setups), prepared(&setups));
-                let writes_in_a_step = match steps {
-                    Steps::OfEachWrite => 1,
-                    Steps::OneOpen => writes.len(),
-                };
-                for writes in writes.chunks(writes_in_a_step) {
-                    let (before, depth) = (shown(&once), once.undo_depth());
-                    prop_assert_eq!(&before, &shown(&each));
-                    let result =
-                        write_in_step(&mut once, writes, steps, |book, written, target| {
-                            let is_shared = shares(book, written, target);
-                            shared.set(shared.get() + u32::from(is_shared));
-                            if steps == Steps::OneOpen {
-                                shared_in_open_step
-                                    .set(shared_in_open_step.get() + u32::from(is_shared));
-                            }
-                            write(book, written, target)
-                        });
-                    let expected = write_in_step(&mut each, writes, steps, write_each);
-                    prop_assert_eq!(result.is_ok(), expected.is_ok());
-                    let after = shown(&once);
-                    prop_assert_eq!(&after, &shown(&each));
-                    prop_assert_eq!(once.undo_depth(), each.undo_depth());
-                    if once.undo_depth() == depth {
-                        continue;
-                    }
-                    let mut whole = UserModel::from_bytes(&once.model.to_bytes(), "en").unwrap();
-                    whole.evaluate();
-                    // An array over a cell its size depends on is a cycle, and what one gives
-                    // depends on what its cells held when they were evaluated.
-                    let (evaluated, kept) = (values(&whole), values(&once.model));
-                    let is_unrepeatable = has_spilling_formula(&once.model)
-                        && [&evaluated, &kept].iter().any(|shown| has_cycle(shown));
-                    if is_unrepeatable {
-                        skipped.set(skipped.get() + 1);
-                    } else {
-                        prop_assert_eq!(evaluated, kept);
-                        compared.set(compared.get() + 1);
-                    }
-
-                    once.undo().unwrap();
-                    each.undo().unwrap();
-                    let undone = shown(&once);
-                    prop_assert_eq!(&undone, &shown(&each));
-                    // Undoing does not take back what the copy and the step selected.
-                    prop_assert_eq!(&undone[1..], &before[1..]);
-                    once.redo().unwrap();
-                    each.redo().unwrap();
-                    prop_assert_eq!(&shown(&once), &shown(&each));
-                    prop_assert_eq!(&shown(&once)[1..], &after[1..]);
-                }
-                Ok(())
+                check(&setups, &writes, steps, &counts)
             },
         )
         .unwrap();
-    assert!(shared.get() > cases / 2, "only {} shared", shared.get());
-    assert!(
-        shared_in_open_step.get() > cases / 4,
-        "only {} shared in an open step",
-        shared_in_open_step.get()
-    );
-    assert!(
-        compared.get() > cases / 2 && compared.get() > 2 * skipped.get(),
-        "{} compared, {} skipped",
-        compared.get(),
-        skipped.get()
-    );
+    let shared = counts.shared.get();
+    assert!(shared > cases / 2, "only {shared} shared");
+    let shared = counts.shared_in_open_step.get();
+    assert!(shared > cases / 4, "only {shared} shared in an open step");
+    for (what, compared) in [
+        ("written", &counts.each),
+        ("evaluated", &counts.evaluated),
+        ("undone", &counts.undone),
+        ("redone", &counts.redone),
+    ] {
+        let (whole, left_out) = (compared.whole.get(), compared.left_out.get());
+        assert!(
+            whole > cases / 2 && whole > 2 * left_out,
+            "{what}: {whole} compared, {left_out} left out"
+        );
+    }
+}
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn area(a1: &str) -> Range {
+    Range::parse_a1(a1).unwrap()
+}
+
+fn set(a1: &str, text: &str) -> Setup {
+    Setup::Set(SHEET, at(a1), text.to_string())
+}
+
+fn typed_at_a1(text: &str, over: &str) -> (Written, Range) {
+    (Written::Typed(at("A1"), text.to_string()), area(over))
+}
+
+fn undone_whole(setups: &[Setup], writes: &[(Written, Range)]) -> (u32, u32) {
+    let counts = Counts::default();
+    check(setups, writes, Steps::OfEachWrite, &counts).unwrap();
+    (counts.undone.whole.get(), counts.undone.left_out.get())
+}
+
+// The values of these do not come back, as when each cell is written, but what was entered does.
+#[test]
+fn a_sheet_with_more_than_one_result_is_compared_by_what_was_entered() {
+    let mut own_spill = vec![set("C11", "=SEQUENCE(1,MAX(1,MIN(3,D11)))")];
+    own_spill.extend((0..7).map(|_| set("A1", "0")));
+    let two_arrays = [
+        set("A5", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
+        set("C1", "=SEQUENCE(D3)"),
+        set("A1", "3"),
+        set("D3", "5"),
+    ];
+    let cycle = [
+        set("C5", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
+        set("F5", "=C10*2"),
+        set("A1", "3"),
+        set("B10", "=SUM(ABS(F9:A5))"),
+        set("F3", "=E4+A1"),
+    ];
+    for (setups, writes) in [
+        (&own_spill[..], vec![typed_at_a1("=A1*2", "D3:D11")]),
+        (&two_arrays[..], vec![typed_at_a1("=A1*2", "A1")]),
+        (
+            &cycle[..],
+            vec![
+                (Written::Pasted(SHEET, at("F3")), area("C6:C9")),
+                typed_at_a1("=A1*2", "D4:D5"),
+            ],
+        ),
+    ] {
+        let (_, left_out) = undone_whole(setups, &writes);
+        assert_eq!(left_out, 1, "{setups:?}");
+    }
+}
+
+#[test]
+fn an_array_blocked_by_one_that_shrinks_is_not_compared_with_a_whole_evaluation() {
+    let setups = [set("C8", "=SEQUENCE(1,MAX(1,MIN(3,B5)))"), set("E4", "2")];
+    let writes = [(
+        Written::Typed(at("A11"), "=SEQUENCE($E8)".to_string()),
+        area("A5:D7"),
+    )];
+    let counts = Counts::default();
+    check(&setups, &writes, Steps::OfEachWrite, &counts).unwrap();
+    assert_eq!(counts.evaluated.left_out.get(), 1);
+}
+
+// Writing each cell shows C4 as #REF! and D2 as 1 until the paste is redone, and as #CIRC! after.
+#[test]
+fn a_shared_formula_in_a_cycle_with_an_array_is_compared_by_what_was_entered() {
+    let through_a_range = [
+        set("A7", "=SEQUENCE(1,MAX(1,MIN(3,D7)))"),
+        set("A1", "0"),
+        set("A4", "0"),
+        set("A11", "=SUM(ABS(A8:$A2))"),
+        set("B1", "=$A1*2"),
+        Setup::Set(OTHER, at("C4"), "=SUM(F10,A$1)".to_string()),
+    ];
+    let through_a_spill = [set("A1", "0"), set("B3", "=NOW()-NOW()+$E$2")];
+    for (setups, writes) in [
+        (
+            &through_a_range[..],
+            vec![
+                (Written::Pasted(SHEET, at("A11")), area("F7:F10")),
+                (Written::Pasted(SHEET, at("B1")), area("B5:B7")),
+                (Written::Pasted(OTHER, at("C4")), area("C1:C4")),
+            ],
+        ),
+        (
+            &through_a_spill[..],
+            vec![
+                typed_at_a1("=A1*2", "A3:A4"),
+                typed_at_a1("=SEQUENCE(1,MAX(1,MIN(3,$C$4)))", "D1:D2"),
+                (Written::Pasted(SHEET, at("B3")), area("C1:C5")),
+            ],
+        ),
+    ] {
+        let counts = Counts::default();
+        check(setups, &writes, Steps::OfEachWrite, &counts).unwrap();
+        assert!(counts.each.left_out.get() > 0, "{setups:?}");
+    }
+}
+
+#[test]
+fn arrays_sized_by_each_other_are_not_compared_with_a_whole_evaluation() {
+    let setups = [
+        set("B5", "=SEQUENCE(1,MAX(1,MIN(3,B10)))"),
+        Setup::HideRow(at("A1")),
+        set("A10", "=SEQUENCE(1,MAX(1,MIN(3,F1)))"),
+        set("A6", "0"),
+        set("F1", "=A1+C5"),
+    ];
+    let writes = [typed_at_a1("=IF(A$1>3,A1,\"no\")", "C6:C7")];
+    let counts = Counts::default();
+    check(&setups, &writes, Steps::OfEachWrite, &counts).unwrap();
+    assert_eq!(counts.evaluated.left_out.get(), 1);
+}
+
+#[test]
+fn only_an_array_that_reads_its_own_spill_is_sized_by_itself() {
+    for (cells, expected) in [
+        (vec![("C11", "=SEQUENCE(1,MAX(1,MIN(3,D11)))")], true),
+        (
+            vec![("C11", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"), ("A1", "=E11+1")],
+            true,
+        ),
+        (vec![("C2", "=SEQUENCE(D2)"), ("D2", "=C5")], true),
+        // Each reads what the other spills.
+        (vec![("A1", "=SEQUENCE(B3)"), ("B1", "=SEQUENCE(A3)")], true),
+        (
+            vec![("C11", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"), ("A1", "3")],
+            false,
+        ),
+        (
+            vec![("C2", "=SEQUENCE(D2)"), ("D2", "4"), ("E2", "=C5")],
+            false,
+        ),
+    ] {
+        let setups: Vec<Setup> = cells.iter().map(|(a1, text)| set(a1, text)).collect();
+        let found = has_array_sized_by_itself(&prepared(&setups));
+        assert_eq!(found, expected, "{cells:?}");
+    }
+}
+
+#[test]
+fn undoing_a_spill_over_formatted_cells_may_end_the_used_range_earlier() {
+    let setups = [
+        set("F4", "3"),
+        Setup::Format(area("A10:A14"), 0),
+        set("A1", "0"),
+        Setup::Bold(area("A1:A2")),
+        Setup::WholeColumn(at("A1"), 0),
+        set("A12", "=SEQUENCE(B$8)"),
+    ];
+    let writes = [
+        typed_at_a1("=SUBTOTAL(9,A$1:F4)", "B7:B8"),
+        (Written::Pasted(SHEET, at("A12")), area("A1:A2")),
+    ];
+    assert_eq!(undone_whole(&setups, &writes), (2, 0));
 }
