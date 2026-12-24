@@ -76,8 +76,8 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
 #[derive(Clone, Copy, PartialEq)]
 enum Names {
     Unknown,
-    /// As `Unknown`, for a formula that is evaluated and not shown: a name that holds a formula,
-    /// which may give several cells, takes an `@` too.
+    /// As `Unknown`, for a formula that is typed or evaluated and not shown: a name that holds a
+    /// formula, which may give several cells, takes an `@` too.
     Evaluated,
     MaybeVariables,
 }
@@ -350,7 +350,7 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
 /// may spill, or it would be read back with an `@` that changes it, as `SUM(ABS(A1:A3))` would.
 /// Any other is a plain cell formula.
 pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
-    result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Unknown)
+    result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Evaluated)
 }
 
 /// `node` with the `@` a plain formula takes, when it has a name that needs one.

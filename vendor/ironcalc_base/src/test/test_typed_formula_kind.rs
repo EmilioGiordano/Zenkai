@@ -285,6 +285,35 @@ fn model_with_names() -> Model<'static> {
     model
 }
 
+// An operator computes on the whole array or range a name gives, so read back as a plain formula it
+// would take one cell of it.
+#[test]
+fn a_formula_that_computes_on_a_name_with_a_formula_is_a_dynamic_array() {
+    let mut model = model_with_two_columns();
+    for (name, formula) in [
+        ("Zone", "=OFFSET(Sheet1!$C$1,0,0,3,1)"),
+        ("List", "={1,2,3}"),
+        ("Share", "=0.5"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    for (formula, size, value) in [
+        ("=SUM(Zone*2)", Some((1, 1)), "4"),
+        ("=SUM(ABS(Zone))", Some((1, 1)), "6"),
+        ("=1+SUM(List*2)", Some((1, 1)), "13"),
+        ("=SUM(Zone)", None, "2"),
+        ("=SUM(Share*2)", None, "1"),
+    ] {
+        model._set("A2", formula);
+        model.evaluate();
+        let cell = model._get_cell("A2");
+        assert_eq!(cell.dynamic_range(), size, "{formula}");
+        assert!(!model.may_spill(0, cell), "{formula}");
+        assert_eq!(model._get_text("A2"), value, "{formula}");
+        assert_eq!(model._get_formula("A2"), formula);
+    }
+}
+
 // What a name points at counts wherever the name is, under a sign, an operator or a function.
 #[test]
 fn a_formula_over_a_name_of_one_cell_is_plain() {

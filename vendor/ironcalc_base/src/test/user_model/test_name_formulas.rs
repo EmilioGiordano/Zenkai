@@ -260,3 +260,58 @@ fn a_typed_formula_over_a_name_that_gives_one_value_is_recalculated_alone() {
     assert_eq!(model.get_formatted_cell_value(0, 1, 5).unwrap(), "60");
     assert_eq!(model.get_formatted_cell_value(0, 2, 5).unwrap(), "80");
 }
+
+// In a cell, in the formula of another name and in the one the variable is called like.
+#[test]
+fn a_variable_called_like_a_name_hides_it() {
+    let mut model = with_names();
+    for (name, formula) in [
+        ("counter", "=LET(counter,1,counter+1)"),
+        ("other", "=LET(rate,rate*4,LAMBDA(total,total+rate)(1))"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+        assert_eq!(formula_of(&model, name), formula);
+    }
+    for (row, formula) in (1..).zip(["=LET(Rate,2,rate+1)", "=counter", "=other"]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["3", "2", "3"]);
+    model
+        .update_defined_name("rate", None, "share", None, "=1")
+        .unwrap();
+    assert_eq!(shown(&model), ["3", "2", "5"]);
+    assert_eq!(
+        formula_of(&model, "other"),
+        "=LET(rate,share*4,LAMBDA(total,total+rate)(1))"
+    );
+    model.undo().unwrap();
+    assert_eq!(shown(&model), ["3", "2", "3"]);
+}
+
+#[test]
+fn a_name_that_reads_itself_for_the_value_of_a_variable_gives_name() {
+    let mut model = with_names();
+    model
+        .new_defined_name("again", None, "=LET(again,again+1,again)")
+        .unwrap();
+    model.set_user_input(0, 1, 3, "=again").unwrap();
+    assert_eq!(shown(&model)[0], "#NAME?");
+}
+
+#[test]
+fn a_variable_that_is_called_does_not_call_the_name_called_like_it() {
+    let mut model = with_names();
+    for (name, formula) in [
+        ("twice", "=LET(twice,LAMBDA(x,x*2),twice(4))"),
+        ("apply", "=LAMBDA(reader,reader(3))"),
+        ("reader", "=apply(LAMBDA(x,x+1))"),
+        // The call after the LET is the one of the name.
+        ("after", "=LET(after,LAMBDA(x,x),after(1))+after(1)"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    for (row, formula) in (1..).zip(["=twice", "=reader", "=after"]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["8", "4", "#NAME?"]);
+}

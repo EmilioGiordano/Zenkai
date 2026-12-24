@@ -11,7 +11,7 @@ use crate::{
             static_analysis::{gives_one_value, run_static_analysis_on_node},
             stringify::{rename_defined_name_in_node, to_english_string},
             structured_reference::{any_node, change_leaves, push_children},
-            Node,
+            NamedVariable, Node,
         },
         token::Error,
         types::{CellReferenceIndex, CellReferenceRC},
@@ -400,14 +400,46 @@ const ONE_NODE: Cost = Cost {
     nesting: 1,
 };
 
+// The variables a call looks for its name in, more than the 253 parameters Excel takes in a LAMBDA:
+// a file may bind any number, and past these the call counts as one of the defined name.
+const MAX_VARIABLES: usize = 1_024;
+
+// A variable of a LET or LAMBDA, and the place of the one bound before it that is seen with it.
+struct Variable<'n> {
+    name: &'n str,
+    outer: Option<usize>,
+}
+
+#[derive(Default)]
+struct Variables<'n>(Vec<Variable<'n>>);
+
+impl<'n> Variables<'n> {
+    fn bind(&mut self, name: &'n str, outer: Option<usize>) -> Option<usize> {
+        self.0.push(Variable { name, outer });
+        Some(self.0.len() - 1)
+    }
+
+    fn sees(&self, last: Option<usize>, name: &str) -> bool {
+        let variable = |place: Option<usize>| self.0.get(place?);
+        std::iter::successors(variable(last), |inner| variable(inner.outer))
+            .take(MAX_VARIABLES)
+            .any(|variable| variable.name == name)
+    }
+}
+
 fn reads_of<'n>(
+    parameters: &'n [NamedVariable],
     root: &'n Node,
     mut place: impl FnMut(&Option<u32>, &'n str) -> Option<usize>,
     mut place_of_call: impl FnMut(&'n str) -> usize,
 ) -> Reads {
     let mut reads = Reads::default();
-    let mut pending = vec![(root, 1)];
-    while let Some((node, nesting)) = pending.pop() {
+    let mut variables = Variables::default();
+    let bound = parameters
+        .iter()
+        .fold(None, |outer, bound| variables.bind(&bound.name, outer));
+    let mut pending = vec![(root, 1, bound)];
+    while let Some((node, nesting, bound)) = pending.pop() {
         reads.nodes += 1;
         reads.nesting = reads.nesting.max(nesting);
         reads.traits = reads.traits.and(Traits::of(node));
@@ -416,12 +448,35 @@ fn reads_of<'n>(
                 Some(place) => reads.names.push((place, nesting)),
                 None => reads.traits.may_change = true,
             },
-            Node::NamedFunctionKind { name, id: None, .. } => {
+            Node::NamedFunctionKind { name, id: None, .. } if !variables.sees(bound, name) => {
                 reads.names.push((place_of_call(name), nesting));
             }
             _ => {}
         }
-        push_children(node, &mut |child| pending.push((child, nesting + 1)));
+        match node {
+            Node::LambdaDefKind { parameters, body } => {
+                let bound = parameters
+                    .iter()
+                    .fold(bound, |outer, bound| variables.bind(&bound.name, outer));
+                pending.push((body.as_ref(), nesting + 1, bound));
+            }
+            // As in Excel, the value of a variable does not see it yet.
+            Node::FunctionKind {
+                kind: Function::Let,
+                args,
+            } if !args.len().is_multiple_of(2) => {
+                let mut bound = bound;
+                for pair in args.chunks(2) {
+                    pending.extend(pair.iter().map(|arg| (arg, nesting + 1, bound)));
+                    if let [Node::NamedVariableKind { name, .. }, _] = pair {
+                        bound = variables.bind(name, bound);
+                    }
+                }
+            }
+            _ => push_children(node, &mut |child| {
+                pending.push((child, nesting + 1, bound));
+            }),
+        }
     }
     reads
 }
@@ -523,9 +578,9 @@ fn names_read(names: &HashMap<NameKey, ParsedDefinedName>, keys: &[NameKey]) -> 
     let mut reads: Vec<Reads> = keys
         .iter()
         .map(|key| {
-            let node = match names.get(key) {
-                Some(ParsedDefinedName::Formula(formula)) => formula.node(),
-                Some(ParsedDefinedName::LambdaDefinition(_, body)) => body,
+            let (parameters, node): (&[NamedVariable], &Node) = match names.get(key) {
+                Some(ParsedDefinedName::Formula(formula)) => (&[], formula.node()),
+                Some(ParsedDefinedName::LambdaDefinition(parameters, body)) => (parameters, body),
                 _ => {
                     let mut reads = Reads::default();
                     reads.traits.may_change = true;
@@ -533,6 +588,7 @@ fn names_read(names: &HashMap<NameKey, ParsedDefinedName>, keys: &[NameKey]) -> 
                 }
             };
             reads_of(
+                parameters,
                 node,
                 |scope, name| places.get(&(*scope, name.to_lowercase())).copied(),
                 |name| {
@@ -643,6 +699,19 @@ mod tests {
         let model = chain(last + 2, "{}+{}");
         assert!(is_read(&model, last));
         assert!(!is_read(&model, last + 1));
+    }
+
+    // The LAMBDA called is `n_0` when the name of its variable is out of reach.
+    #[test]
+    fn a_call_finds_its_variable_among_the_last_ones_bound() {
+        for (others, is_found) in [(MAX_VARIABLES - 1, true), (MAX_VARIABLES, false)] {
+            let others: String = (0..others).map(|other| format!("v_{other},1,")).collect();
+            let mut model = chain(1, "");
+            model.workbook.defined_names[0].formula =
+                format!("LET(n_0,LAMBDA(x,x),{others}n_0(1))");
+            model.reset_parsed_structures();
+            assert_eq!(is_read(&model, 0), is_found);
+        }
     }
 
     #[test]

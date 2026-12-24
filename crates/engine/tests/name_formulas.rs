@@ -32,6 +32,10 @@ const NAMES: &[(&str, &str)] = &[
     ("cell", "Sheet1!$A$3"),
     ("area", "Sheet1!$A$1:$A$5"),
     ("counter", "_xlfn.LET(_xlpm.counter,1,_xlpm.counter+1)"),
+    (
+        "reused",
+        "_xlfn.LET(_xlpm.reused,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2),_xlpm.reused(4))",
+    ),
     ("Sheet2!own", "rate*100"),
     ("Sheet1!hidden", "1"),
 ];
@@ -61,6 +65,13 @@ const FORMULAS: &[(&str, &str, &str)] = &[
     ("=cell", "3", "3"),
     ("=SUM(area)", "15", "25"),
     ("=counter", "2", "2"),
+    ("=reused", "8", "8"),
+    ("=_xlfn.LET(_xlpm.rate,rate+1,_xlpm.rate*2)", "2.42", "2.42"),
+    (
+        "=_xlfn.LAMBDA(_xlpm.total,_xlpm.total+rate)(1)",
+        "1.21",
+        "1.21",
+    ),
     ("=own", "21", "21"),
     ("=hidden", "#NAME?", "#NAME?"),
 ];
