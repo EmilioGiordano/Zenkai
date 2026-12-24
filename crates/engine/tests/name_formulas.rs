@@ -31,6 +31,7 @@ const NAMES: &[(&str, &str)] = &[
     ("called", "double(Sheet1!$A$2)"),
     ("cell", "Sheet1!$A$3"),
     ("area", "Sheet1!$A$1:$A$5"),
+    ("counter", "_xlfn.LET(_xlpm.counter,1,_xlpm.counter+1)"),
     ("Sheet2!own", "rate*100"),
     ("Sheet1!hidden", "1"),
 ];
@@ -59,6 +60,7 @@ const FORMULAS: &[(&str, &str, &str)] = &[
     ("=double(4)", "8", "8"),
     ("=cell", "3", "3"),
     ("=SUM(area)", "15", "25"),
+    ("=counter", "2", "2"),
     ("=own", "21", "21"),
     ("=hidden", "#NAME?", "#NAME?"),
 ];
