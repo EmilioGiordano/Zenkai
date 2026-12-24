@@ -46,9 +46,11 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
+use crate::line_edit::LostName;
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula};
+use crate::name_use::{NameReading, NameUse};
 use crate::open_budget::{OpenAllowance, ResultText};
 use crate::range_totals::RangeTotals;
 use crate::spill_reads::SpillReads;
@@ -250,6 +252,7 @@ pub struct Model<'a> {
     /// What the formulas that may spill read, to put each after the spills it reads.
     pub(crate) spill_reads: SpillReads,
     pub(crate) name_cuts: NameCuts,
+    pub(crate) name_use: NameUse,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
@@ -749,12 +752,12 @@ impl<'a> Model<'a> {
                     }
                 } else {
                     // Not bound by LET — look up as a defined-name Lambda.
-                    // Prefer sheet-local (current sheet) over global (scope = None),
-                    // matching Excel's name resolution order.
+                    // Prefer sheet-local over global (scope = None), matching Excel's name
+                    // resolution order.
                     let name_lower = name.to_lowercase();
                     let found = self
                         .parsed_defined_names
-                        .get(&(Some(cell.sheet), name_lower.clone()))
+                        .get(&(self.sheet_of_names(cell), name_lower.clone()))
                         .or_else(|| self.parsed_defined_names.get(&(None, name_lower)))
                         .cloned();
                     match found {
@@ -791,7 +794,7 @@ impl<'a> Model<'a> {
                             CalcResult::Lambda(lambda_id)
                         }
                         ParsedDefinedName::Formula(formula) => {
-                            self.evaluate_node_in_context(&formula.read_from(cell), cell)
+                            self.evaluate_name(&formula, NameReading::Value, cell)
                         }
                         ParsedDefinedName::MissingReference => CalcResult::new_error(
                             Error::REF,
@@ -1948,6 +1951,7 @@ impl<'a> Model<'a> {
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
             name_cuts: NameCuts::default(),
+            name_use: NameUse::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,
@@ -4373,10 +4377,13 @@ impl<'a> Model<'a> {
         // Defined-name formulas are stored internally in English.
         let context = self.defined_name_context();
         let internal_formula = self.user_formula_to_internal(new_formula, &context)?;
-        self.replace_defined_name(name, scope, new_name, new_scope, internal_formula)
+        self.replace_defined_name(name, scope, new_name, new_scope, internal_formula, None)
+            .map(|_| ())
     }
 
-    /// As [Model::update_defined_name], with the formula as it is stored.
+    /// As [Model::update_defined_name], with the formula as it is stored. Returns the names it
+    /// wrote again because they read one that is renamed, as they were. Undoing a rename gives
+    /// those as `rewritten`, to be put back instead.
     pub(crate) fn replace_defined_name(
         &mut self,
         name: &str,
@@ -4384,7 +4391,8 @@ impl<'a> Model<'a> {
         new_name: &str,
         new_scope: Option<u32>,
         internal_formula: String,
-    ) -> Result<(), String> {
+        rewritten: Option<&[LostName]>,
+    ) -> Result<Vec<LostName>, String> {
         // A file can hold names this check refuses, and they have to follow their cells.
         if new_name != name && !is_valid_identifier(new_name) {
             return Err("Name: Invalid defined name".to_string());
@@ -4427,9 +4435,14 @@ impl<'a> Model<'a> {
             }
         }
         if let Some(i) = index {
-            if new_name != name {
-                self.rename_in_names(name, scope, new_name);
-            }
+            let renamed_in = match rewritten {
+                Some(rewritten) => {
+                    self.put_names_back(rewritten)?;
+                    Vec::new()
+                }
+                None if new_name != name => self.rename_in_names(i, name, scope, new_name),
+                None => Vec::new(),
+            };
             if let Some(df) = self.workbook.defined_names.get_mut(i) {
                 if new_name != df.name {
                     // We need to rename the name in every formula:
@@ -4466,7 +4479,7 @@ impl<'a> Model<'a> {
                 df.formula = internal_formula;
                 self.reset_parsed_structures();
             }
-            Ok(())
+            Ok(renamed_in)
         } else {
             Err("Defined name not found".to_string())
         }

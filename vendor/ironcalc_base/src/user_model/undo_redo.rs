@@ -657,6 +657,7 @@ impl<'a> UserModel<'a> {
                     new_name,
                     new_scope,
                     new_formula: _,
+                    rewritten,
                 } => {
                     self.model.replace_defined_name(
                         new_name,
@@ -664,6 +665,7 @@ impl<'a> UserModel<'a> {
                         name,
                         *scope,
                         old_formula.clone(),
+                        Some(rewritten),
                     )?;
                 }
                 Diff::SetSheetState {
@@ -1368,13 +1370,17 @@ impl<'a> UserModel<'a> {
                     new_name,
                     new_scope,
                     new_formula,
-                } => self.model.replace_defined_name(
-                    name,
-                    *scope,
-                    new_name,
-                    *new_scope,
-                    new_formula.clone(),
-                )?,
+                    rewritten: _,
+                } => {
+                    self.model.replace_defined_name(
+                        name,
+                        *scope,
+                        new_name,
+                        *new_scope,
+                        new_formula.clone(),
+                        None,
+                    )?;
+                }
                 Diff::SetSheetState {
                     index,
                     old_value: _,

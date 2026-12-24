@@ -10,6 +10,7 @@ use crate::{
             move_formula::{moved_node, moved_whole_node, ref_is_in_area, MoveContext},
             static_analysis::run_static_analysis_on_node,
             stringify::{to_english_string, to_rc_format},
+            structured_reference::change_leaves,
             Node,
         },
         token::Error,
@@ -17,7 +18,7 @@ use crate::{
         utils,
     },
     model::{Model, ParsedDefinedName},
-    name_formulas::with_text_of,
+    name_formulas::{is_relative, with_text_of},
     utils as common,
 };
 
@@ -393,8 +394,8 @@ impl<'a> Model<'a> {
         Ok(updates)
     }
 
-    // None for a formula that stays as it is, and for one whose references read other cells from
-    // each cell that uses the name.
+    // None for a formula that stays as it is. Its relative references stay, as they read other
+    // cells from each cell that uses the name.
     fn name_formula_after_cut(
         &self,
         name: &str,
@@ -407,24 +408,30 @@ impl<'a> Model<'a> {
         else {
             return Ok(None);
         };
-        if formula.is_relative() {
-            return Ok(None);
-        }
         let context = self.defined_name_context();
-        Ok(moved_node(
-            formula.node(),
-            &MoveContext {
-                source_sheet_name: &context.sheet,
-                row: context.row,
-                column: context.column,
-                formula_moves: false,
-                area,
-                target_sheet: target.sheet,
-                target_sheet_name: &self.workbook.worksheet(target.sheet)?.get_name(),
-                row_delta: target.row - area.row,
-                column_delta: target.column - area.column,
-            },
-        ))
+        let cut = MoveContext {
+            source_sheet_name: &context.sheet,
+            row: context.row,
+            column: context.column,
+            formula_moves: false,
+            area,
+            target_sheet: target.sheet,
+            target_sheet_name: &self.workbook.worksheet(target.sheet)?.get_name(),
+            row_delta: target.row - area.row,
+            column_delta: target.column - area.column,
+        };
+        let mut node = formula.node().clone();
+        let mut has_moved = false;
+        change_leaves(&mut node, &mut |leaf| {
+            if is_relative(leaf) {
+                return;
+            }
+            if let Some(moved) = moved_node(leaf, &cut) {
+                *leaf = moved;
+                has_moved = true;
+            }
+        });
+        Ok(has_moved.then_some(node))
     }
 
     /// Returns updated range strings and CF rules for all conditional formatting entries

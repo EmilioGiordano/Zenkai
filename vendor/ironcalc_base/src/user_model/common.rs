@@ -3263,8 +3263,16 @@ impl<'a> UserModel<'a> {
             .model
             .get_defined_name_formula(name, scope)
             .map_err(|_| "General: Failed to get old name")?;
-        self.model
-            .update_defined_name(name, scope, new_name, new_scope, new_formula)?;
+        let context = self.model.defined_name_context();
+        let internal_formula = self.model.user_formula_to_internal(new_formula, &context)?;
+        let rewritten = self.model.replace_defined_name(
+            name,
+            scope,
+            new_name,
+            new_scope,
+            internal_formula,
+            None,
+        )?;
         // Read back the canonical (English) formula that was just stored so the
         // diff stays canonical; a successful update guarantees it is retrievable.
         let new_formula_internal = self.model.get_defined_name_formula(new_name, new_scope)?;
@@ -3275,6 +3283,7 @@ impl<'a> UserModel<'a> {
             new_name: new_name.to_string(),
             new_scope,
             new_formula: new_formula_internal,
+            rewritten,
         }];
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();

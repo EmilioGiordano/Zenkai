@@ -1955,7 +1955,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `=SUM(Sheet1!$A$1:$A$5)*2`, is evaluated in the cell that uses it instead of giving `#NAME?`
   (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
   that cell. A name that reads itself, directly or through others, gives `#NAME?` as in Excel, and
-  so do chains of names that nest or multiply past a limit. One that does not parse, or has a reference with no sheet, still gives
+  so do chains of names that nest or multiply past a limit. While a cell uses a name, each name
+  it reads is evaluated once, unless it calls RAND (`src/name_use.rs`). One that does not parse, or has a reference with no sheet, still gives
   `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
   (`src/reference_operand.rs`, `src/functions/information/mod.rs`), a plain formula takes one cell
   of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),
