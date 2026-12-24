@@ -58,10 +58,6 @@ impl NameFormula {
         &self.node
     }
 
-    pub(crate) fn is_relative(&self) -> bool {
-        self.is_relative
-    }
-
     /// Whether each evaluation may give another value, by RAND or a name that calls it.
     pub(crate) fn is_random(&self) -> bool {
         self.is_random
@@ -147,7 +143,8 @@ fn reads_unknown_cells(node: &Node) -> bool {
     }
 }
 
-fn is_relative(node: &Node) -> bool {
+/// Whether it is a reference that reads other cells from each cell that uses the name.
+pub(crate) fn is_relative(node: &Node) -> bool {
     match node {
         Node::ReferenceKind {
             absolute_row,

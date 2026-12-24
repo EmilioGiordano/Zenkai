@@ -125,6 +125,35 @@ fn a_formula_follows_the_cells_a_cut_moves() {
     assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
 }
 
+// The relative reference reads the row of each cell that uses the name, wherever A1 goes.
+#[test]
+fn a_cut_moves_the_absolute_references_of_a_name_that_has_a_relative_one_too() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "1").unwrap();
+    model.set_user_input(0, 1, 4, "10").unwrap();
+    model
+        .new_defined_name("right", None, "=Sheet1!B1+Sheet1!$A$1")
+        .unwrap();
+    model.set_user_input(0, 1, 3, "=right").unwrap();
+    let value = |model: &UserModel| model.get_formatted_cell_value(0, 1, 3).unwrap();
+    assert_eq!(value(&model), "11");
+    model.set_selected_range(1, 1, 1, 1).unwrap();
+    let copied = model.copy_to_clipboard().unwrap();
+    model.set_selected_cell(5, 6).unwrap();
+    model
+        .paste_from_clipboard(0, copied.range, &copied.data, true)
+        .unwrap();
+    let after = "=Sheet1!B1+Sheet1!$F$5";
+    assert_eq!(formula_of(&model, "right"), after);
+    assert_eq!(value(&model), "11");
+    model.undo().unwrap();
+    assert_eq!(formula_of(&model, "right"), "=Sheet1!B1+Sheet1!$A$1");
+    assert_eq!(value(&model), "11");
+    model.redo().unwrap();
+    assert_eq!(formula_of(&model, "right"), after);
+    assert_eq!(value(&model), "11");
+}
+
 #[test]
 fn a_formula_that_does_not_tell_which_cells_it_reads_is_refused() {
     let mut model = new_empty_user_model();
