@@ -1,0 +1,156 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::test::user_model::util::new_empty_user_model;
+use crate::UserModel;
+
+fn shown(model: &UserModel) -> Vec<String> {
+    (1..=3)
+        .map(|row| model.get_formatted_cell_value(0, row, 3).unwrap())
+        .collect()
+}
+
+fn formula_of(model: &UserModel, name: &str) -> String {
+    let names = &model.get_model().workbook.defined_names;
+    let found = names.iter().find(|defined| defined.name == name).unwrap();
+    found.formula.clone()
+}
+
+// A1 holds 10 and A2 holds 20; C1:C3 read the names.
+fn with_names() -> UserModel<'static> {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "10").unwrap();
+    model.set_user_input(0, 2, 1, "20").unwrap();
+    model.new_defined_name("rate", None, "=0.5").unwrap();
+    model
+        .new_defined_name("total", None, "=SUM(Sheet1!$A$1:$A$2)*rate")
+        .unwrap();
+    for (row, formula) in (1..).zip(["=rate", "=total", "=total+rate"]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    model
+}
+
+#[test]
+fn adding_editing_and_deleting_a_name_updates_the_cells() {
+    let mut model = with_names();
+    assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+
+    model
+        .update_defined_name("rate", None, "rate", None, "=2")
+        .unwrap();
+    assert_eq!(shown(&model), ["2", "60", "62"]);
+    model.undo().unwrap();
+    assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+    model.redo().unwrap();
+    assert_eq!(shown(&model), ["2", "60", "62"]);
+
+    model.delete_defined_name("rate", None).unwrap();
+    assert_eq!(shown(&model), ["#NAME?"; 3]);
+    model.undo().unwrap();
+    assert_eq!(shown(&model), ["2", "60", "62"]);
+    assert_eq!(formula_of(&model, "rate"), "=2");
+}
+
+#[test]
+fn renaming_a_name_renames_it_in_the_cells_and_in_the_names_that_read_it() {
+    let mut model = with_names();
+    let before = formula_of(&model, "total");
+    model
+        .update_defined_name("rate", None, "share", None, "=0.5")
+        .unwrap();
+    assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+    assert_eq!(model.get_cell_content(0, 1, 3).unwrap(), "=share");
+    assert_eq!(formula_of(&model, "total"), "=SUM(Sheet1!$A$1:$A$2)*share");
+    model.undo().unwrap();
+    assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+    assert_eq!(formula_of(&model, "total"), before);
+    model.redo().unwrap();
+    assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+}
+
+// The name of the sheet hides the one of the workbook only there, and a name of the workbook
+// never reads it.
+#[test]
+fn a_name_of_a_sheet_is_read_by_the_names_of_that_sheet() {
+    let mut model = with_names();
+    model.new_defined_name("rate", Some(0), "=3").unwrap();
+    model.new_defined_name("own", Some(0), "=rate*10").unwrap();
+    model.set_user_input(0, 4, 3, "=own").unwrap();
+    assert_eq!(shown(&model), ["3", "15", "18"]);
+    assert_eq!(model.get_formatted_cell_value(0, 4, 3).unwrap(), "30");
+    model
+        .update_defined_name("rate", None, "share", None, "=0.5")
+        .unwrap();
+    assert_eq!(formula_of(&model, "own"), "=rate*10");
+    assert_eq!(shown(&model), ["3", "15", "18"]);
+}
+
+#[test]
+fn undo_gives_a_decimal_back_in_a_language_that_writes_a_comma() {
+    let mut model = UserModel::new_empty("model", "es", "UTC", "es").unwrap();
+    model.new_defined_name("tasa", None, "=0,21").unwrap();
+    model
+        .new_defined_name("suma", None, "=SUMA(1;tasa)")
+        .unwrap();
+    model.set_user_input(0, 1, 3, "=SUMA(tasa;1)").unwrap();
+    model.set_user_input(0, 2, 3, "=suma").unwrap();
+    let cells = |model: &UserModel| shown(model)[..2].to_vec();
+    assert_eq!(cells(&model), ["1,21", "1,21"]);
+    model
+        .update_defined_name("tasa", None, "parte", None, "=0,5")
+        .unwrap();
+    assert_eq!(cells(&model), ["1,5", "1,5"]);
+    model.undo().unwrap();
+    assert_eq!(cells(&model), ["1,21", "1,21"]);
+    model.delete_defined_name("tasa", None).unwrap();
+    model.undo().unwrap();
+    assert_eq!(cells(&model), ["1,21", "1,21"]);
+    assert_eq!(formula_of(&model, "tasa"), "=0.21");
+}
+
+#[test]
+fn a_formula_follows_the_cells_a_cut_moves() {
+    let mut model = with_names();
+    let before = formula_of(&model, "total");
+    model.set_selected_range(1, 1, 2, 1).unwrap();
+    let copied = model.copy_to_clipboard().unwrap();
+    model.set_selected_cell(5, 6).unwrap();
+    model
+        .paste_from_clipboard(0, copied.range, &copied.data, true)
+        .unwrap();
+    assert_eq!(formula_of(&model, "total"), "=SUM(Sheet1!$F$5:$F$6)*rate");
+    assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+    model.undo().unwrap();
+    assert_eq!(formula_of(&model, "total"), before);
+    assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+}
+
+#[test]
+fn a_formula_that_does_not_tell_which_cells_it_reads_is_refused() {
+    let mut model = new_empty_user_model();
+    for formula in ["=A1*2", "=SUM($A$1:$A$2)", "=SUM(", "=Nowhere!$A$1+1", ""] {
+        assert!(
+            model.new_defined_name("name", None, formula).is_err(),
+            "{formula}"
+        );
+    }
+}
+
+#[test]
+fn functions_that_take_a_reference_find_the_one_a_name_gives() {
+    let mut model = with_names();
+    model.new_sheet().unwrap();
+    model
+        .new_defined_name("last", None, "=INDEX(Sheet2!$A:$A,4)")
+        .unwrap();
+    for (row, formula, value) in [
+        (5, "=ROW(last)", "4"),
+        (6, "=SHEET(last)", "2"),
+        (7, "=SHEETS(last)", "1"),
+        (8, "=ROWS(Sheet2!A1:last)", "4"),
+    ] {
+        model.set_user_input(0, row, 3, formula).unwrap();
+        let shown = model.get_formatted_cell_value(0, row, 3).unwrap();
+        assert_eq!(shown, value, "{formula}");
+    }
+}

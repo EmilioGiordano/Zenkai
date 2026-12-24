@@ -37,6 +37,7 @@ mod test_last_empty_cell;
 mod test_line_entries;
 mod test_move_sheet;
 mod test_multi_row_column;
+mod test_name_formulas;
 mod test_named_styles;
 mod test_on_area_selection;
 mod test_on_expand_selected_range;
