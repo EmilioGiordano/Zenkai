@@ -969,9 +969,7 @@ impl<'a> Model<'a> {
                     value => value,
                 }
             }
-            LambdaDefKind { parameters, body } => {
-                self.define_lambda(parameters.clone(), *body.clone())
-            }
+            LambdaDefKind { parameters, body } => self.define_lambda(parameters, body, cell),
             LambdaCallKind { lambda, args } => {
                 let lambda_result = self.evaluate_node_in_context(lambda, cell);
                 self.call_lambda(lambda_result, args, cell)

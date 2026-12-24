@@ -2122,7 +2122,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A LAMBDA that calls itself past 16,380 / (parameters + 1) calls deep, the limit users found in
   Excel, gives `#NUM!`, as there, instead of ending the process (`src/lambda_use.rs`). So does a
   formula that makes more than 16 million LAMBDA calls, and one whose nested calls hold more than
-  512 MB in their arguments and in the copy of its body each makes. The counts are of each formula,
+  512 MB in their arguments and in the copy of its body each makes. The LAMBDAs a formula defines
+  count too, called or not, and one that does not fit is not copied. The counts are of each formula,
   so what a cell gives does not depend on which is evaluated first. A model with a LAMBDA is
   evaluated on a thread with a stack of 512 MB, or 64 or 16 when that cannot be reserved, started
   once per evaluation. When less than an eighth is free it goes on in another, up to four at once;
