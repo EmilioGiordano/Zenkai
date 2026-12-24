@@ -19,7 +19,7 @@ use crate::{
 // which counts towards `MAX_WORK`.
 const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
 
-// Everything is this many times smaller in the crate's own tests, so that they reach the limit soon.
+// The limit is this many times smaller in the crate's own tests, so that they reach it soon.
 const SCALE: usize = if cfg!(test) { 1_000 } else { 1 };
 
 // The most work done again for one use of a name: nodes evaluated, elements they give and cells
