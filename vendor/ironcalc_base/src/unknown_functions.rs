@@ -44,6 +44,13 @@ pub fn has_parse_error(root: &Node) -> bool {
     calls_in(root, &[], 0, &HashMap::new()).unparsed
 }
 
+/// Whether opening a file may keep the value it stores for the formula instead of evaluating it:
+/// the formula did not parse or calls a function that is not known here. A LAMBDA name counts,
+/// as its body may call one.
+pub fn may_keep_stored_value(root: &Node) -> bool {
+    calls_in(root, &[], 0, &HashMap::new()).keeps_cached_value()
+}
+
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
 // the evaluation resolves it.
 fn lambda_key(name: &str, sheet: u32, names: &ParsedNames) -> Option<NameKey> {

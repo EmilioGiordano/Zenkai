@@ -192,6 +192,7 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::WorkbookProtection => t!("unsupported.workbook_protection"),
         Unsupported::PrinterSettings => t!("unsupported.printer_settings"),
         Unsupported::DamagedFilter => t!("unsupported.damaged_filter"),
+        Unsupported::ErrorValues => t!("unsupported.error_values"),
     }
 }
 
@@ -2235,6 +2236,35 @@ mod tests {
         );
         assert_eq!(saved.unwrap(), DocumentSave::Written { kept: Vec::new() });
         assert!(std::fs::read(&target).unwrap().starts_with(b"PK"));
+    }
+
+    #[test]
+    fn a_save_that_changes_a_pasted_error_value_waits_for_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("book.xlsx");
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SheetId(0), CellPos::default(), "#SPILL!")
+            .unwrap();
+        let shared = RwLock::new(book);
+        let lost = vec![Unsupported::ErrorValues];
+        let save = |accepted: &[Unsupported]| {
+            save_document_file(
+                &shared,
+                &target,
+                accepted,
+                ChangedFile::Ask,
+                None,
+                zenkai_engine::save_xlsx,
+            )
+            .unwrap()
+        };
+        let refused = DocumentSave::Refused {
+            dropped: lost.clone(),
+        };
+        assert_eq!(save(&[]), refused);
+        assert!(!target.exists());
+        assert_eq!(save(&lost), DocumentSave::Written { kept: Vec::new() });
+        assert_eq!(saved_text(&target), "#VALUE!");
     }
 
     // A link on the first sheet to a cell of the second.

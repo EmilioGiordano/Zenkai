@@ -28,6 +28,10 @@ pub enum EngineError {
     ChangedOnDisk(PathBuf),
     #[error("{} could not be copied from ({reason}); save again to write it whole", .path.display())]
     BaseUnusable { path: PathBuf, reason: String },
+    #[error(
+        "a formula names link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct the formula"
+    )]
+    UnlistedLink(usize),
     #[error("sheet {} does not exist", .0.0)]
     UnknownSheet(SheetId),
     #[error("the style of {pos} cannot be read: {reason}")]

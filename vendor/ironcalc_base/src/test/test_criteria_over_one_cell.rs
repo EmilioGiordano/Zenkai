@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::dependency_index::{precedent_rects, CellKey};
-use crate::test::util::new_empty_model;
+use crate::test::util::{edits_of, new_empty_model};
 use crate::{Model, Recalculation};
 
 fn model() -> Model<'static> {
@@ -149,7 +149,7 @@ fn an_edit_of_a_cell_that_is_read_reaches_the_formula() {
         ("B4", "50", "H4", "50"),
     ] {
         let edited = set(&mut model, cell, value);
-        model.evaluate_incremental(&[edited], &[]);
+        model.evaluate_incremental(&edits_of(&[edited]));
         assert_eq!(model.last_recalculation(), Recalculation::Incremental);
         assert_eq!(model._get_text(formula), expected, "{formula} after {cell}");
     }
@@ -180,7 +180,7 @@ fn an_edit_reaches_a_range_whose_size_the_formula_does_not_say() {
         assert_eq!(model._get_text(&format!("H{row}")), "150", "{formula}");
     }
     let edited = set(&mut model, "B3", "999");
-    model.evaluate_incremental(&[edited], &[]);
+    model.evaluate_incremental(&edits_of(&[edited]));
     for (row, formula) in (1..).zip(formulas) {
         assert_eq!(model._get_text(&format!("H{row}")), "1119", "{formula}");
     }
@@ -196,10 +196,10 @@ fn an_edit_elsewhere_does_not_reach_sums_over_a_variable() {
     model._set("J1", "=LAMBDA(r,SUMIF(r,{1;3},B1))(A1:A5)");
     model.evaluate_indexed();
     let edited = set(&mut model, "F9", "1");
-    model.evaluate_incremental(&[edited], &[]);
+    model.evaluate_incremental(&edits_of(&[edited]));
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     let edited = set(&mut model, "B3", "999");
-    model.evaluate_incremental(&[edited], &[]);
+    model.evaluate_incremental(&edits_of(&[edited]));
     for (cell, expected) in [("H1", "10"), ("H2", "999"), ("J1", "10"), ("J2", "999")] {
         assert_eq!(model._get_text(cell), expected, "{cell}");
     }
@@ -217,7 +217,7 @@ fn a_volatile_sum_over_a_variable_does_not_evaluate_the_workbook() {
     model.evaluate_indexed();
     for (cell, value) in [("F9", "1"), ("B3", "999")] {
         let edited = set(&mut model, cell, value);
-        model.evaluate_incremental(&[edited], &[]);
+        model.evaluate_incremental(&edits_of(&[edited]));
         assert_eq!(
             model.last_recalculation(),
             Recalculation::Incremental,

@@ -1,11 +1,20 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::dependency_index::CellKey;
 use crate::expressions::types::{Area, CellReferenceIndex};
 use crate::model::Model;
 use crate::types::Cell;
+use crate::user_model::recalculation::Edits;
 
 pub fn new_empty_model<'a>() -> Model<'a> {
     Model::new_empty("model", "en", "UTC", "en").unwrap()
+}
+
+pub(crate) fn edits_of(cells: &[CellKey]) -> Edits {
+    Edits {
+        cells: cells.to_vec(),
+        ..Edits::default()
+    }
 }
 
 impl<'a> Model<'a> {

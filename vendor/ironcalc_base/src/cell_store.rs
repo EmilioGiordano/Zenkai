@@ -240,6 +240,33 @@ impl CellStore {
         }
     }
 
+    /// `insert` for a caller writing `room` cells of the row from this one on. When the row is
+    /// full it grows by those or by an eighth, which a caller filling one column after another
+    /// needs not to move the row for each: a million rows with the usual slack, up to as much
+    /// again, would keep hundreds of megabytes empty.
+    pub(crate) fn insert_with_room(
+        &mut self,
+        row: i32,
+        column: i32,
+        cell: Cell,
+        room: usize,
+    ) -> Option<Cell> {
+        let row = self.row_or_insert(row);
+        match row.position(column) {
+            Ok(index) => Some(std::mem::replace(&mut row.cells[index], cell)),
+            Err(index) => {
+                if row.cells.len() == row.cells.capacity() {
+                    let room = room.max(row.cells.len() / 8);
+                    row.columns.reserve_exact(room);
+                    row.cells.reserve_exact(room);
+                }
+                row.columns.insert(index, column);
+                row.cells.insert(index, cell);
+                None
+            }
+        }
+    }
+
     /// Removes the cell. A row left without cells is removed too.
     pub fn remove(&mut self, row: i32, column: i32) -> Option<Cell> {
         let cells = self.row_mut(row)?;
@@ -449,6 +476,28 @@ impl CellStore {
         })
     }
 
+    /// The cells between two corners as (row, column, cell), by row and column. It reads no row
+    /// outside them but those of the block the first one is in.
+    pub(crate) fn iter_between(
+        &self,
+        first: (i32, i32),
+        last: (i32, i32),
+    ) -> impl Iterator<Item = (i32, i32, &Cell)> + '_ {
+        self.blocks[self.block_of(first.0).unwrap_or(0)..]
+            .iter()
+            .flat_map(|block| block.numbers.iter().copied().zip(&block.rows))
+            .skip_while(move |(row, _)| *row < first.0)
+            .take_while(move |(row, _)| *row <= last.0)
+            .flat_map(move |(row, cells)| {
+                let start = cells.columns.partition_point(|column| *column < first.1);
+                cells.columns[start..]
+                    .iter()
+                    .zip(&cells.cells[start..])
+                    .take_while(move |(column, _)| **column <= last.1)
+                    .map(move |(column, cell)| (row, *column, cell))
+            })
+    }
+
     /// Mutable reference to every cell as (row, column, cell), by row and column.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (i32, i32, &mut Cell)> + '_ {
         self.blocks.iter_mut().flat_map(|block| {
@@ -474,6 +523,45 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_cell_written_with_room_grows_its_row_by_that_room_once() {
+        let cell = |s| Cell::EmptyCell { s };
+        let mut store = CellStore::new();
+        store.insert_row(1, (1..=6).map(|column| (column, cell(column))));
+        let room_of = |store: &CellStore, row| {
+            let row = store.row(row).unwrap();
+            (row.cells.len(), row.cells.capacity())
+        };
+        assert_eq!(room_of(&store, 1), (6, 6));
+        assert_eq!(store.insert_with_room(1, 7, cell(7), 1), None);
+        assert_eq!(room_of(&store, 1), (7, 7));
+        assert_eq!(store.insert_with_room(1, 7, cell(8), 1), Some(cell(7)));
+        assert_eq!(room_of(&store, 1), (7, 7));
+        for column in 8..=11 {
+            store.insert_with_room(1, column, cell(column), 12 - column as usize);
+            assert_eq!(room_of(&store, 1), (column as usize, 11));
+        }
+        assert_eq!(store.insert_with_room(2, 3, cell(1), 1), None);
+        assert_eq!(room_of(&store, 2), (1, 1));
+        assert_eq!(store.get(1, 7), Some(&cell(8)));
+        assert_eq!(store.get(2, 3), Some(&cell(1)));
+    }
+
+    // As a fill of many columns does, one column after another.
+    #[test]
+    fn a_row_written_a_column_at_a_time_grows_a_few_times() {
+        let mut store = CellStore::new();
+        let (mut growths, mut capacity) = (0, 0);
+        for column in 1..=100 {
+            store.insert_with_room(1, column, cell(column), 1);
+            let cells = &store.row(1).unwrap().cells;
+            growths += u32::from(cells.capacity() != capacity);
+            capacity = cells.capacity();
+            assert!(capacity - cells.len() <= cells.len() / 8, "{capacity}");
+        }
+        assert!(growths < 40, "{growths}");
+    }
+
     fn cell(s: i32) -> Cell {
         Cell::EmptyCell { s }
     }
@@ -494,6 +582,32 @@ mod tests {
         assert_eq!(store.remove(2, 4), None);
         assert_eq!(store.remove(2, 3), Some(cell(5)));
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn iterating_between_two_corners_gives_the_cells_of_a_whole_pass_in_them() {
+        let mut store = CellStore::new();
+        for row in (3..90).filter(|row| row % 7 != 0) {
+            store.insert_row(row, (1..=6).map(|column| (column * 2, cell(row + column))));
+        }
+        for (first, last) in [
+            ((1, 1), (100, 20)),
+            ((3, 2), (3, 2)),
+            ((14, 3), (41, 9)),
+            ((40, 1), (56, 1)),
+            ((60, 12), (200, 12)),
+            ((95, 1), (99, 9)),
+        ] {
+            let expected: Vec<_> = store
+                .iter()
+                .filter(|(row, column, _)| {
+                    (first.0..=last.0).contains(row) && (first.1..=last.1).contains(column)
+                })
+                .collect();
+            let between: Vec<_> = store.iter_between(first, last).collect();
+            assert_eq!(between, expected, "{first:?} to {last:?}");
+        }
+        assert_eq!(CellStore::new().iter_between((1, 1), (9, 9)).count(), 0);
     }
 
     #[test]
