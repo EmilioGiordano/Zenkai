@@ -129,6 +129,44 @@ fn a_time_fills_right_up_and_left_too() {
     );
 }
 
+// Excel wraps a time that would fall before midnight, though it goes past 1 the other way;
+// deliberate.
+#[test]
+fn a_time_filled_before_midnight_wraps_to_the_day_before() {
+    for (text, expected) in [
+        ("0:30", [1_410.0, 1_350.0, 1_290.0, 1_230.0]),
+        ("2:30", [90.0, 30.0, 1_410.0, 1_350.0]),
+    ] {
+        let mut book = typed(&[("A6", text)]);
+        extend(&mut book, "A6", "A2:A6", FillMode::Auto);
+        let cells = ["A5", "A4", "A3", "A2"].into_iter().zip(expected);
+        let expected: Vec<(&str, f64)> =
+            cells.map(|(a1, minutes)| (a1, minutes * MINUTE)).collect();
+        assert_filled(&book, &expected, "h:mm");
+    }
+    let mut book = typed(&[("A1", "0:30"), ("A2", "0:15")]);
+    extend(&mut book, "A1:A2", "A1:A5", FillMode::Auto);
+    let expected = [
+        ("A3", 0.0),
+        ("A4", 1_425.0 * MINUTE),
+        ("A5", 1_410.0 * MINUTE),
+    ];
+    assert_filled(&book, &expected, "h:mm");
+    assert_eq!(
+        shown(&book, &["A3", "A4", "A5"]),
+        ["0:00", "23:45", "23:30"]
+    );
+}
+
+#[test]
+fn a_date_with_a_time_filled_up_loses_a_day_each() {
+    let mut book = typed(&[("A6", "5/3/2026 10:30")]);
+    let format = book.cell(SHEET, at("A6")).style.num_fmt;
+    extend(&mut book, "A6", "A2:A6", FillMode::Auto);
+    let expected = [("A5", 46_085.437_5), ("A2", 46_082.437_5)];
+    assert_filled(&book, &expected, &format);
+}
+
 #[test]
 fn a_double_click_on_the_handle_fills_times_beside_data() {
     let mut book = typed(&[("A1", "x"), ("A2", "x"), ("A3", "x"), ("B1", "10:30")]);
