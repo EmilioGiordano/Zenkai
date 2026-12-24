@@ -16,7 +16,8 @@ use crate::{
         types::{Area, CellReferenceRC},
         utils,
     },
-    model::Model,
+    model::{Model, ParsedDefinedName},
+    name_formulas::with_text_of,
     utils as common,
 };
 
@@ -308,7 +309,7 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Returns updated formula strings for all defined names of one cell or range that
+    /// Returns updated formula strings for all defined names of cells, or of a formula, that
     /// `after_cut` changes, after a cut-paste that moves `area` to `target`.
     ///
     /// Returns `(name, scope_sheet_index, old_formula, new_formula)` for each
@@ -334,7 +335,11 @@ impl<'a> Model<'a> {
                 |n| self.get_sheet_index_by_name(n),
             );
             let Ok(parsed) = parsed else {
-                continue; // LAMBDA or invalid — skip
+                if let Some(moved) = self.name_formula_after_cut(&name, scope, area, target)? {
+                    let moved = with_text_of(&formula, &moved, &self.defined_name_context());
+                    updates.push((name, scope, formula, moved));
+                }
+                continue;
             };
 
             let (first, last, is_cell) = match parsed {
@@ -386,6 +391,40 @@ impl<'a> Model<'a> {
         }
 
         Ok(updates)
+    }
+
+    // None for a formula that stays as it is, and for one whose references read other cells from
+    // each cell that uses the name.
+    fn name_formula_after_cut(
+        &self,
+        name: &str,
+        scope: Option<u32>,
+        area: &Area,
+        target: &Area,
+    ) -> Result<Option<Node>, String> {
+        let Ok(Some(ParsedDefinedName::Formula(formula))) =
+            self.get_parsed_defined_name(name, scope)
+        else {
+            return Ok(None);
+        };
+        if formula.is_relative() {
+            return Ok(None);
+        }
+        let context = self.defined_name_context();
+        Ok(moved_node(
+            formula.node(),
+            &MoveContext {
+                source_sheet_name: &context.sheet,
+                row: context.row,
+                column: context.column,
+                formula_moves: false,
+                area,
+                target_sheet: target.sheet,
+                target_sheet_name: &self.workbook.worksheet(target.sheet)?.get_name(),
+                row_delta: target.row - area.row,
+                column_delta: target.column - area.column,
+            },
+        ))
     }
 
     /// Returns updated range strings and CF rules for all conditional formatting entries
