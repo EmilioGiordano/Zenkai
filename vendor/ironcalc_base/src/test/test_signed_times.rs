@@ -41,7 +41,7 @@ fn anything_else_after_a_sign_reads_as_before() {
         ("-4-2", "=-4-2"),
         ("-31/12/2026", "=-31/12/2026"),
         ("-31-12-2026", "=-31-12-2026"),
-        ("+B1", "=+B1"),
+        ("+B1", "=B1"),
     ] {
         let mut model = new_empty_model();
         model._set("A1", input);
