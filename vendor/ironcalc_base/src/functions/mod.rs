@@ -2334,7 +2334,7 @@ impl<'a> Model<'a> {
             Function::Ifna => self.fn_ifna(args, cell),
             Function::Ifs => self.fn_ifs(args, cell),
             Function::Lambda => self.fn_lambda(args, cell),
-            Function::Let => self.fn_let(args, cell),
+            Function::Let => self.evaluate_let(args, cell),
             Function::Not => self.fn_not(args, cell),
             Function::Or => self.fn_or(args, cell),
             Function::Switch => self.fn_switch(args, cell),

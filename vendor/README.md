@@ -2013,6 +2013,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
   `src/test/user_model/test_cut_over_cells.rs`.
+- A LAMBDA that calls itself past 16,380 / (parameters + 1) calls deep, the limit users found in
+  Excel, gives `#NUM!`, as there, instead of ending the process (`src/lambda_use.rs`). So does a
+  formula that makes more than 16 million LAMBDA calls, and one whose nested calls hold more than
+  512 MB in their arguments and in the copy of its body each makes. The counts are of each formula,
+  so what a cell gives does not depend on which is evaluated first. A model with a LAMBDA is
+  evaluated on a thread with a stack of 512 MB, or 64 or 16 when that cannot be reserved, started
+  once per evaluation. When less than an eighth is free it goes on in another, up to four at once;
+  past that a call gives `#NUM!`, so a chain of cells that each recurse and use all four gives it or
+  not by where the evaluation starts. Stands on its own. Tests: `src/test/test_lambda_limits.rs`.
+- The LAMBDAs a call or a formula defines are dropped when it ends, instead of when the next
+  evaluation starts, and the ids of its variables are used again (`Model::evaluate_formula_node` in
+  `src/lambda_use.rs`). Needs the patch above. Test: `nothing_is_left_after_the_error` in the same
+  file.
+- `@` over a value that is not a range or an array evaluates it once and not twice, which doubled the
+  work of a LAMBDA at each call it makes to itself (`src/model.rs`). Stands on its own; its test
+  needs the limits above. Test: `an_implicit_intersection_calls_a_lambda_once` in the same file.
+- LET unbinds its variables when a name is repeated, as it does in its other error (`fn_let` in
+  `src/functions/logical/let.rs`). Stands on its own. Test: `nothing_is_left_after_the_error` in the
+  same file.
 - A criterion that writes a time, or a date and a time, such as `10:30` or `>1/1/2020 10:30`, is
   compared as its number, as one that writes a date was, in COUNTIF, SUMIF, the functions like them
   and the database functions. It was compared as text, so it found no time. The reader is strict and

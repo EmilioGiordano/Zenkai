@@ -71,6 +71,7 @@ mod formula_styles;
 mod functions;
 mod implicit_intersection;
 mod incremental;
+mod lambda_use;
 mod lookup_indexes;
 mod model;
 mod name_cuts;

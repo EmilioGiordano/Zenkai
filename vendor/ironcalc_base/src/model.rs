@@ -25,7 +25,7 @@ use crate::{
             structured_reference::{
                 forget_structured_references, has_structured_reference, may_read_tables, TableMoves,
             },
-            ArrayNode, CompletionContext, NamedVariable, Node, Parser,
+            ArrayNode, CompletionContext, Node, Parser,
         },
         token::{get_error_by_name, Error, OpProduct, OpSum, OpUnary},
         types::*,
@@ -46,6 +46,7 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
+use crate::lambda_use::{Lambda, LambdaUse, StoredLambda};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::open_budget::{OpenAllowance, ResultText};
@@ -128,7 +129,7 @@ pub(crate) enum ParsedDefinedName {
     /// A Range (`=C4:D6`)
     RangeReference(Range),
     /// `=LAMBDA(params..., body)`
-    LambdaDefinition(Vec<NamedVariable>, Node),
+    LambdaDefinition(Arc<Lambda>),
     /// A reference to a sheet the workbook lacks, or `=#REF!`
     MissingReference,
     /// `=SomethingElse`
@@ -236,9 +237,10 @@ pub struct Model<'a> {
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
-    pub(crate) lambdas: HashMap<usize, (Vec<NamedVariable>, Node)>,
+    pub(crate) lambdas: HashMap<usize, StoredLambda>,
     /// Last lambda id used. It is incremented every time a new lambda is created.
     pub(crate) last_lambda_id: usize,
+    pub(crate) lambda_use: LambdaUse,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
@@ -322,7 +324,7 @@ impl<'a> Model<'a> {
         id
     }
     pub(crate) fn clear_variable_stack(&mut self) {
-        self.variable_stack.clear();
+        self.remove_every_variable();
         self.variable_cells.clear();
         self.last_variable_id = 0;
     }
@@ -594,7 +596,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        Some(self.evaluate_node_in_context(&node, context_index))
+        Some(self.evaluate_formula_node(&node, context_index))
     }
 
     pub(crate) fn reference_range(
@@ -754,10 +756,8 @@ impl<'a> Model<'a> {
                         .or_else(|| self.parsed_defined_names.get(&(None, name_lower)))
                         .cloned();
                     match found {
-                        Some(ParsedDefinedName::LambdaDefinition(param_names, body)) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
+                        Some(ParsedDefinedName::LambdaDefinition(lambda)) => {
+                            self.add_lambda(lambda)
                         }
                         _ => {
                             return CalcResult::new_error(
@@ -781,11 +781,7 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::RangeReference(range) => {
                             self.reference_range(range.left, range.right)
                         }
-                        ParsedDefinedName::LambdaDefinition(param_names, body) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
-                        }
+                        ParsedDefinedName::LambdaDefinition(lambda) => self.add_lambda(lambda),
                         ParsedDefinedName::MissingReference => CalcResult::new_error(
                             Error::REF,
                             cell,
@@ -933,13 +929,12 @@ impl<'a> Model<'a> {
                             "Implicit intersection of an empty array".to_string(),
                         ),
                     },
-                    _ => self.evaluate_node_in_context(child, cell),
+                    // Not evaluated again: a LAMBDA that calls itself would double it at each call.
+                    value => value,
                 }
             }
             LambdaDefKind { parameters, body } => {
-                let id = self.get_next_lambda_id();
-                self.lambdas.insert(id, (parameters.clone(), *body.clone()));
-                CalcResult::Lambda(id)
+                self.define_lambda(parameters.clone(), *body.clone())
             }
             LambdaCallKind { lambda, args } => {
                 let lambda_result = self.evaluate_node_in_context(lambda, cell);
@@ -1666,7 +1661,7 @@ impl<'a> Model<'a> {
                     _ => None,
                 };
                 let node = cut.as_deref().unwrap_or(node);
-                let result = self.evaluate_node_in_context(node, cell_reference);
+                let result = self.evaluate_formula_node(node, cell_reference);
 
                 // At this point a range needs to be transformed into an array
                 let result = if let CalcResult::Range { left, right } = result {
@@ -1933,6 +1928,7 @@ impl<'a> Model<'a> {
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
+            lambda_use: LambdaUse::default(),
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
@@ -3600,6 +3596,10 @@ impl<'a> Model<'a> {
     /// already been written, regular cells always read the correct spill values.
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
+        self.with_room_for_lambdas(Self::evaluate_every_cell);
+    }
+
+    fn evaluate_every_cell(&mut self) {
         self.dependencies = None;
         self.settled = false;
         self.last_recalculation = Recalculation::Full;
