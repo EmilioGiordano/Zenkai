@@ -7,7 +7,10 @@ use std::sync::OnceLock;
 use crate::{
     calc_result::CalcResult,
     expressions::token::{is_english_error_string, Error},
-    formatter::{clock::read_clock, format::parse_date},
+    formatter::{
+        clock::{read_clock, split_date_and_clock},
+        format::parse_date,
+    },
     locale::Locale,
     number_format::to_excel_precision,
     types::DateSystem,
@@ -26,19 +29,20 @@ pub(crate) fn parse_date_time_criterion(
     if trimmed.is_empty() || trimmed.parse::<f64>().is_ok() {
         return None;
     }
-    let date = |text: &str| {
-        parse_date(text, locale, date_system)
-            .ok()
-            .map(|(serial, _)| serial as f64)
-    };
-    if let Some(serial) = date(trimmed) {
+    date_or_time(trimmed, locale, date_system)
+}
+
+// Nothing here allocates, as a criterion reads every text of a column with it.
+fn date_or_time(text: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
+    let date = |text| Some(f64::from(parse_date(text, locale, date_system)?.serial));
+    if let Some(serial) = date(text) {
         return Some(serial);
     }
-    if let Some(time) = read_clock(trimmed) {
+    let decimal = locale.numbers.symbols.decimal.chars().next().unwrap_or('.');
+    if let Some(time) = read_clock(text, decimal) {
         return Some(time.days);
     }
-    let (day, time) = trimmed.split_once(' ')?;
-    let time = read_clock(time.trim_start_matches(' ')).filter(|time| time.follows_a_date())?;
+    let (day, time) = split_date_and_clock(text, decimal)?;
     Some(date(day)? + time.days)
 }
 
@@ -203,17 +207,34 @@ fn wildcard_to_pattern(wildcard: &str, exact: bool) -> String {
 
 // It could be either the number or a string representation of the number
 // In the rest of the cases calc_result needs to be a number (cannot be the string "23", for instance)
-fn result_is_equal_to_number(calc_result: &CalcResult, target: f64) -> bool {
+// Excel also matches a text that reads as the number, only here: such a text is not equal to it
+// under `<>`, nor less or greater.
+pub(crate) fn result_is_equal_to_number(
+    calc_result: &CalcResult,
+    target: f64,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> bool {
     match calc_result {
         CalcResult::Number(f) => same_number(*f, target),
         CalcResult::String(s) => {
-            if let Ok(f) = s.parse::<f64>() {
-                return same_number(f, target);
-            }
-            false
+            text_as_number(s, locale, date_system).is_some_and(|f| same_number(f, target))
         }
         _ => false,
     }
+}
+
+// The number, date or time that the text of a cell writes.
+fn text_as_number(text: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
+    let trimmed = text.trim_matches(' ');
+    // Most texts are words, told by their first character without parsing them.
+    if !trimmed.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.')) {
+        return None;
+    }
+    trimmed
+        .parse()
+        .ok()
+        .or_else(|| date_or_time(text, locale, date_system))
 }
 
 fn result_is_less_than_number(calc_result: &CalcResult, target: f64) -> bool {
@@ -605,7 +626,7 @@ pub(crate) fn build_criteria<'a>(
                     s
                 };
                 if let Ok(f) = v.parse::<f64>() {
-                    Box::new(move |x| result_is_equal_to_number(x, f))
+                    Box::new(move |x| result_is_equal_to_number(x, f, locale, date_system))
                 } else if let Ok(b) = v.to_lowercase().parse::<bool>() {
                     Box::new(move |x| result_is_equal_to_bool(x, b))
                 } else if is_english_error_string(v) {
@@ -614,14 +635,16 @@ pub(crate) fn build_criteria<'a>(
                     let wildcard = Wildcard::new(v);
                     Box::new(move |x| wildcard.matches(x) == Some(true))
                 } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
-                    Box::new(move |x| result_is_equal_to_number(x, f))
+                    Box::new(move |x| result_is_equal_to_number(x, f, locale, date_system))
                 } else {
                     let target = v.to_lowercase();
                     Box::new(move |x| result_is_equal_to_string(x, &target))
                 }
             }
         }
-        CalcResult::Number(target) => Box::new(move |x| result_is_equal_to_number(x, *target)),
+        CalcResult::Number(target) => {
+            Box::new(move |x| result_is_equal_to_number(x, *target, locale, date_system))
+        }
         CalcResult::Boolean(b) => Box::new(move |x| result_is_equal_to_bool(x, *b)),
         CalcResult::Error { error, .. } => {
             // An error will match an error (never a string that is an error)
@@ -691,13 +714,17 @@ pub(crate) fn criterion_key(
 }
 
 /// The keys a value is found by: its number, or its lowercase text and the number the
-/// text parses to, as `result_is_equal_to_number` reads it.
-pub(crate) fn value_keys(value: &CalcResult) -> [Option<MatchKey>; 2] {
+/// text reads as, as `result_is_equal_to_number` reads it.
+pub(crate) fn value_keys(
+    value: &CalcResult,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> [Option<MatchKey>; 2] {
     match value {
         CalcResult::Number(number) => [MatchKey::number(*number), None],
         CalcResult::String(text) => [
             Some(MatchKey::Text(text.to_lowercase().into())),
-            text.parse::<f64>().ok().and_then(MatchKey::number),
+            text_as_number(text, locale, date_system).and_then(MatchKey::number),
         ],
         _ => [None, None],
     }
@@ -742,6 +769,10 @@ mod tests {
             "10:30 PM",
             "25:30",
             "1/1/2020 10:30",
+            "10:30:00",
+            "0.4375",
+            " 10:30",
+            "12-34-5678",
             "",
             "NaN",
             "inf",
@@ -824,7 +855,8 @@ mod tests {
             for value in &values {
                 if matches(value) {
                     assert!(
-                        value_keys(value).contains(&Some(key.clone())),
+                        value_keys(value, locale, DateSystem::Date1900)
+                            .contains(&Some(key.clone())),
                         "{} matches {} without its key {key:?}",
                         describe(criterion),
                         describe(value)
@@ -865,7 +897,7 @@ mod tests {
             for value in &values {
                 assert_eq!(
                     matches(value),
-                    key.is_some() && value_keys(value).contains(&key),
+                    key.is_some() && value_keys(value, locale, DateSystem::Date1900).contains(&key),
                     "{} against {}",
                     describe(criterion),
                     describe(value)

@@ -7,7 +7,8 @@ use zenkai_engine::{
     EngineError, FileCell, FileCells, FormatEdits, ShownCells, Workbook, clock_text,
 };
 use zenkai_formats::{
-    FinalNewline, TextColumns, date_serial, iso_date, neutralize, number_text, stored_number_text,
+    DecimalMark, FinalNewline, TextColumns, date_serial, iso_date, neutralize, number_text,
+    stored_number_text,
 };
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, LoggedChange, MAX_ROWS, RowIdx, SheetChange, SheetId};
@@ -91,11 +92,15 @@ fn time_text(shown: &str, stored: f64, date: Option<f64>, options: &CsvOptions) 
     if date.is_some() && day == stored {
         return None;
     }
+    let decimal = match options.decimal_mark {
+        DecimalMark::Dot => '.',
+        DecimalMark::Comma => ',',
+    };
     if day == 0.0 {
-        return clock_text(shown, 0.0, stored);
+        return clock_text(shown, decimal, 0.0, stored);
     }
     let (shown_date, shown_clock) = shown.split_once(' ').unwrap_or((shown, ""));
-    let clock = clock_text(shown_clock, day, stored)?;
+    let clock = clock_text(shown_clock, decimal, day, stored)?;
     let date = if date_serial(shown_date, options.date_order) == Some(day) {
         shown_date.to_string()
     } else {
@@ -815,7 +820,7 @@ pub(crate) mod tests {
             ("10:20:15", "10:20:15"),
             ("10:30 PM", "10:30 PM"),
             ("25:30", "25:30:00"),
-            ("1:02:03.5", "1:02:03.500"),
+            ("1:02:03,5", "1:02:03,500"),
             ("8/10/2026 10:30", "8/10/2026 10:30"),
             ("8/10/2026 10:30:15", "8/10/2026 10:30:15"),
         ] {

@@ -51,10 +51,10 @@ pub(crate) fn typed_write(
     {
         return Some(CellWrite::keeping_format(value));
     }
-    if let Some(time) = read_time(text, dates.language, days) {
+    if let Some(time) = read_time(text, dates, days) {
         return Some(CellWrite {
             input: exact_input(time.value),
-            format: (target == TargetFormat::General).then_some(time.format),
+            format: time.format.filter(|_| target == TargetFormat::General),
         });
     }
     // Excel reads a day and month as a date only in a General or date cell.

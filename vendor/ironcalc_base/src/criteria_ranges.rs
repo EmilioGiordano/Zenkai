@@ -55,13 +55,18 @@ impl CriteriaIndex {
         slots: &[OnceLock<CalcResult>],
         width: i32,
         limit: usize,
+        locale: &Locale,
+        date_system: DateSystem,
     ) -> Option<(CriteriaIndex, usize)> {
         let mut cells: CellHashMap<MatchKey, Vec<(i32, i32)>> = CellHashMap::default();
         let mut spent = 0;
         let mut row_offset = 0;
         let mut column_offset = 0;
         for slot in slots {
-            for key in value_keys(slot.get()?).into_iter().flatten() {
+            for key in value_keys(slot.get()?, locale, date_system)
+                .into_iter()
+                .flatten()
+            {
                 spent += INDEX_CELL_BYTES;
                 let at = cells.entry(key).or_insert_with_key(|key| {
                     spent += INDEX_KEY_BYTES;
@@ -276,7 +281,13 @@ impl CriteriaRanges {
 
     // An area's index is built the second time it is asked for, so an area one criterion
     // reads once is not indexed, and only once every value of the area is kept.
-    fn index(&mut self, area: Area, slots: &Slots) -> Option<Arc<CriteriaIndex>> {
+    fn index(
+        &mut self,
+        area: Area,
+        slots: &Slots,
+        locale: &Locale,
+        date_system: DateSystem,
+    ) -> Option<Arc<CriteriaIndex>> {
         if !self.is_keeping() {
             return None;
         }
@@ -290,8 +301,9 @@ impl CriteriaRanges {
             Some(Indexing::Asked) => {}
         }
         // A failed build is not tried again in this evaluation, as each try reads the area.
-        let Some((index, bytes)) = CriteriaIndex::build(slots, area.4, self.bytes_left)
-            .filter(|&(_, bytes)| self.spend(bytes))
+        let Some((index, bytes)) =
+            CriteriaIndex::build(slots, area.4, self.bytes_left, locale, date_system)
+                .filter(|&(_, bytes)| self.spend(bytes))
         else {
             self.indexes.insert(area, Indexing::Refused);
             return None;
@@ -367,9 +379,12 @@ impl Model<'_> {
         values: &AreaValues,
         criterion: &CalcResult,
     ) -> Option<(Arc<CriteriaIndex>, MatchKey)> {
-        let key = criterion_key(criterion, self.locale, self.workbook.settings.date_system)?;
+        let date_system = self.workbook.settings.date_system;
+        let key = criterion_key(criterion, self.locale, date_system)?;
         let slots = values.kept.as_ref()?;
-        let index = self.criteria_ranges.index(values.area, slots)?;
+        let index = self
+            .criteria_ranges
+            .index(values.area, slots, self.locale, date_system)?;
         Some((index, key))
     }
 
@@ -472,6 +487,7 @@ mod tests {
     use crate::exact_sum::ExactSum;
     use crate::expressions::types::CellReferenceIndex;
     use crate::functions::util::MatchKey;
+    use crate::locale::get_locale;
     use crate::test::util::new_empty_model;
     use crate::types::DateSystem;
 
@@ -580,9 +596,13 @@ mod tests {
         let slots: Vec<OnceLock<CalcResult>> = (0..1024)
             .map(|row| OnceLock::from(CalcResult::String(["a", "b"][row % 2].to_string())))
             .collect();
-        let (_, bytes) = CriteriaIndex::build(&slots, 1, INDEX_BYTES).unwrap();
+        let build = |limit| {
+            let locale = get_locale("en").unwrap();
+            CriteriaIndex::build(&slots, 1, limit, locale, DateSystem::Date1900)
+        };
+        let (_, bytes) = build(INDEX_BYTES).unwrap();
         assert_eq!(bytes, INDEX_BYTES);
-        assert!(CriteriaIndex::build(&slots, 1, INDEX_BYTES - 1).is_none());
+        assert!(build(INDEX_BYTES - 1).is_none());
     }
 
     #[test]

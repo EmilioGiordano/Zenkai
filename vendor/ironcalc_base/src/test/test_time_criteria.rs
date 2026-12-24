@@ -62,6 +62,11 @@ fn a_criterion_reads_the_times_typing_reads() {
         ("25:30", 1.0625),
         ("24:00", 1.0),
         ("10:30.5", 630.5 / 86_400.0),
+        ("10:75", 0.46875),
+        ("10:", 10.0 / 24.0),
+        ("10:30 AM ", HALF_PAST_TEN),
+        ("1/1/2020 25:30", NEW_YEAR_2020 + 1.0625),
+        ("10:30 1/1/2020", NEW_YEAR_2020 + HALF_PAST_TEN),
         ("1/1/2020  10:30 PM", NEW_YEAR_2020 + 0.9375),
     ] {
         assert!(matches(text, value), "{text}");
@@ -72,14 +77,15 @@ fn a_criterion_reads_the_times_typing_reads() {
 #[test]
 fn text_that_is_no_time_is_still_compared_as_text() {
     for text in [
-        "10:60",
-        "23:59:60",
+        "10:60:60",
+        "25:60",
+        "10:75 PM",
         "13:00 PM",
-        "10:",
+        "10:30,5",
         ":30",
         "-10:30",
         "10:30  PM",
-        "1/1/2020 25:30",
+        "1/1/2020 10:75",
         "13/13/2020 10:30",
         "Room 10:30",
     ] {
@@ -88,15 +94,48 @@ fn text_that_is_no_time_is_still_compared_as_text() {
     }
 }
 
-// A cell that holds the text of a date does not match that date, and neither does one that holds
-// the text of a time.
+// As Excel does: `<>` counts the text that `=` matches too, and no text is less or greater.
 #[test]
-fn the_text_of_a_time_is_treated_as_the_text_of_a_date() {
-    for text in ["1/1/2020", "10:30", "1/1/2020 10:30"] {
-        assert!(!matches_text(text, text), "{text}");
-        assert!(!matches_text(&format!("={text}"), text), "{text}");
-        assert!(!matches_text(&format!(">={text}"), text), "{text}");
-        assert!(matches_text(&format!("<>{text}"), text), "{text}");
+fn a_text_that_reads_as_the_number_matches_only_by_equality() {
+    for (criterion, text) in [
+        ("5", "5"),
+        ("5", " 5"),
+        ("10:30", "10:30"),
+        ("10:30", "10:30:00"),
+        ("10:30", "10:30 AM"),
+        ("10:30", "0.4375"),
+        ("9:05", "9:5"),
+        ("9:5", "9:05"),
+        ("24:00", "24:00"),
+        ("25:30", "25:30"),
+        ("01/15/2020", "1/15/2020"),
+        ("01/15/2020", "43845"),
+        ("1/1/2020 10:30", "1/1/2020  10:30:00"),
+    ] {
+        for (operator, expected) in [
+            ("", true),
+            ("=", true),
+            ("<>", true),
+            ("<", false),
+            ("<=", false),
+            (">", false),
+            (">=", false),
+        ] {
+            let found = matches_text(&format!("{operator}{criterion}"), text);
+            assert_eq!(found, expected, "{operator}{criterion} against {text:?}");
+        }
+    }
+    for text in [
+        "10:31",
+        "9:30",
+        "0.4",
+        "1/1/2020",
+        "Room 10:30",
+        "",
+        "-",
+        ".",
+    ] {
+        assert!(!matches_text("10:30", text), "{text:?}");
     }
 }
 
@@ -163,5 +202,41 @@ fn every_function_with_criteria_reads_a_time() {
     model.evaluate();
     for (row, (formula, expected)) in (1..).zip(formulas) {
         assert_eq!(model._get_text(&format!("H{row}")), expected, "{formula}");
+    }
+}
+
+#[test]
+fn the_database_functions_match_the_text_of_a_time_by_equality() {
+    let mut model = new_empty_model();
+    for (row, time) in [
+        (1, "Time"),
+        (2, "'10:30"),
+        (3, "=TIME(10,30,0)"),
+        (4, "'10:30 AM"),
+        (5, "noon"),
+    ] {
+        model._set(&format!("A{row}"), time);
+    }
+    let criteria = [
+        ("'10:30", "3"),
+        ("=TIME(10,30,0)", "3"),
+        ("<>10:30", "3"),
+        (">=10:30", "1"),
+    ];
+    for (column, (criterion, _)) in ["C", "D", "E", "F"].iter().zip(criteria) {
+        model._set(&format!("{column}1"), "Time");
+        model._set(&format!("{column}2"), criterion);
+        model._set(
+            &format!("{column}3"),
+            &format!("=DCOUNTA(A1:A5,A1,{column}1:{column}2)"),
+        );
+    }
+    model.evaluate();
+    for (column, (criterion, expected)) in ["C", "D", "E", "F"].iter().zip(criteria) {
+        assert_eq!(
+            model._get_text(&format!("{column}3")),
+            expected,
+            "{criterion}"
+        );
     }
 }

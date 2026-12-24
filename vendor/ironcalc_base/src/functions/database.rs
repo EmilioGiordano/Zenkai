@@ -6,8 +6,8 @@ use crate::{
 };
 
 use super::util::{
-    compare_values, from_wildcard_to_regex, parse_date_time_criterion, result_matches_regex,
-    same_number,
+    compare_values, from_wildcard_to_regex, parse_date_time_criterion, result_is_equal_to_number,
+    result_matches_regex,
 };
 
 impl<'a> Model<'a> {
@@ -734,14 +734,12 @@ impl<'a> Model<'a> {
         // Convert the criteria cell to a string for operator parsing if possible,
         // otherwise fall back to equality via compare_values.
 
+        let date_system = self.workbook.settings.date_system;
         let mut criteria = match crit_cell {
             CalcResult::String(s) => s.trim().to_string(),
             CalcResult::Number(n) => {
                 // treat as equality with number
-                return match db_val {
-                    CalcResult::Number(v) => same_number(*v, *n),
-                    _ => false,
-                };
+                return result_is_equal_to_number(db_val, *n, self.locale, date_system);
             }
             CalcResult::Boolean(b) => {
                 // check equality with boolean
@@ -768,7 +766,6 @@ impl<'a> Model<'a> {
             }
         }
 
-        let date_system = self.workbook.settings.date_system;
         let criteria_number = parse_formatted_number(&criteria, &[], self.locale, date_system)
             .ok()
             .map(|(number, _)| number)
@@ -835,8 +832,8 @@ impl<'a> Model<'a> {
                 // equality. For strings, support wildcards (*, ?)
                 if let Some(n) = criteria_number {
                     // numeric equals
-                    if let CalcResult::Number(m) = db_val {
-                        same_number(*m, n)
+                    if let CalcResult::Number(_) | CalcResult::String(_) = db_val {
+                        result_is_equal_to_number(db_val, n, self.locale, date_system)
                     } else {
                         compare_values(db_val, &CalcResult::Number(n)) == 0
                     }

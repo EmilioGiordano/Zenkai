@@ -70,14 +70,58 @@ fn a_typed_time_is_a_number_with_its_time_format() {
             "[h]:mm:ss",
             "9999:59:59",
         ),
-        ("10:30.5", seconds(0, 10, 30.5), "mm:ss.0", "10:30.5"),
-        ("1:02:03.5", seconds(1, 2, 3.5), "mm:ss.0", "02:03.5"),
+        ("75:10", seconds(75, 10, 0.0), "[h]:mm:ss", "75:10:00"),
+        ("24:00:01", seconds(24, 0, 1.0), "[h]:mm:ss", "24:00:01"),
+        ("10:", seconds(10, 0, 0.0), "h:mm", "10:00"),
+        ("10 p", seconds(22, 0, 0.0), "h:mm AM/PM", "10:00 PM"),
+        ("0:30 AM", seconds(0, 30, 0.0), "h:mm AM/PM", "12:30 AM"),
+        ("10:30 AM ", 0.4375, "h:mm AM/PM", "10:30 AM"),
     ] {
         for language in LANGUAGES {
             let cell = typed(text, language).cell(SHEET, at("A1"));
             assert_eq!(cell.number, Some(value), "{text} in {language:?}");
             assert_eq!(cell.style.num_fmt, code, "{text} in {language:?}");
             assert_eq!(cell.text, shown, "{text} in {language:?}");
+        }
+    }
+}
+
+// Excel keeps the cell General when the minutes or the seconds go past 59.
+#[test]
+fn a_time_past_its_minutes_or_seconds_is_a_number_in_a_general_cell() {
+    for (text, value) in [
+        ("10:75", 0.46875),
+        ("10:60", seconds(11, 0, 0.0)),
+        ("10:75:10", seconds(11, 15, 10.0)),
+        ("10:30:75", seconds(10, 31, 15.0)),
+    ] {
+        for language in LANGUAGES {
+            let cell = typed(text, language).cell(SHEET, at("A1"));
+            assert_eq!(cell.number, Some(value), "{text} in {language:?}");
+            assert_eq!(cell.style.num_fmt, "general", "{text} in {language:?}");
+        }
+    }
+}
+
+#[test]
+fn a_fraction_of_a_second_takes_the_decimal_mark_of_the_language() {
+    for (english, value) in [
+        ("10:30.5", seconds(0, 10, 30.5)),
+        ("25:30.5", seconds(0, 25, 30.5)),
+        ("1:02:03.5", seconds(1, 2, 3.5)),
+        ("1:02:03.1234", 37_231_234.0 / 864_000_000.0),
+        ("0:00:00.00001234567", 1_234_567.0 / 8_640_000_000_000_000.0),
+    ] {
+        let spanish = english.replace('.', ",");
+        for (text, other, language) in [
+            (english, spanish.as_str(), Language::English),
+            (spanish.as_str(), english, Language::Spanish),
+        ] {
+            let cell = typed(text, language).cell(SHEET, at("A1"));
+            assert_eq!(cell.number, Some(value), "{text} in {language:?}");
+            assert_eq!(cell.style.num_fmt, "mm:ss.0", "{text} in {language:?}");
+            let cell = typed(other, language).cell(SHEET, at("A1"));
+            assert_eq!(cell.kind, ValueKind::Text, "{other} in {language:?}");
         }
     }
 }
@@ -91,17 +135,25 @@ fn a_date_with_its_time_reads_in_the_order_of_the_language() {
         ("6/18/2022 23:49", Language::English, "m/d/yyyy h:mm"),
         ("2022-06-18 23:49", Language::English, "m/d/yyyy h:mm"),
         ("2022-06-18 23:49", Language::Spanish, "d/m/yyyy h:mm"),
+        ("23:49 18/06/2022", Language::Spanish, "d/m/yyyy h:mm"),
+        ("23:49 6/18/2022", Language::English, "m/d/yyyy h:mm"),
     ] {
         let cell = typed(text, language).cell(SHEET, at("A1"));
         let value = 44_730.0 + seconds(23, 49, 0.0);
         assert_eq!(cell.number, Some(value), "{text} in {language:?}");
         assert_eq!(cell.style.num_fmt, code, "{text} in {language:?}");
     }
+    let with_seconds = typed("18/06/2022 23:49:10", Language::Spanish).cell(SHEET, at("A1"));
+    assert_eq!(with_seconds.number, Some(44_730.0 + seconds(23, 49, 10.0)));
+    assert_eq!(with_seconds.style.num_fmt, "d/m/yyyy h:mm");
     for (text, language) in [
         ("6/18/2022 23:49", Language::Spanish),
         ("18/06/2022 23:49", Language::English),
         ("2/30/2022 10:30", Language::English),
-        ("6/18/2022 25:30", Language::English),
+        ("6/18/2022 10:75", Language::English),
+        ("6/18/2022 10:", Language::English),
+        ("12/31/9999 25:30", Language::English),
+        ("23:49 18/06", Language::Spanish),
     ] {
         let cell = typed(text, language).cell(SHEET, at("A1"));
         assert_eq!(cell.kind, ValueKind::Text, "{text} in {language:?}");
@@ -109,30 +161,54 @@ fn a_date_with_its_time_reads_in_the_order_of_the_language() {
 }
 
 #[test]
+fn a_day_and_month_with_a_time_is_of_the_current_year() {
+    for (text, language, code) in [
+        ("18/06 23:49", Language::Spanish, "d/m/yyyy h:mm"),
+        ("6/18 23:49", Language::English, "m/d/yyyy h:mm"),
+    ] {
+        let cell = typed(text, language).cell(SHEET, at("A1"));
+        // 18 June 2026.
+        assert_eq!(cell.number, Some(46_191.0 + seconds(23, 49, 0.0)), "{text}");
+        assert_eq!(cell.style.num_fmt, code, "{text}");
+    }
+}
+
+// Excel leaves the cell General; deliberate.
+#[test]
+fn a_date_with_more_hours_than_a_day_goes_on_to_the_next() {
+    let cell = typed("18/06/2022 25:30", Language::Spanish).cell(SHEET, at("A1"));
+    assert_eq!(cell.number, Some(44_731.0625));
+    assert_eq!(cell.style.num_fmt, "general");
+}
+
+#[test]
 fn what_is_no_certain_time_stays_text() {
     for text in [
-        "10:75",
-        "10:60",
-        "10:30:60",
-        "10:",
+        "10:75 PM",
+        "10:75:75",
+        "25:75",
+        "10:100",
+        "10:30:",
         ":30",
         "10:30:15:20",
         "10000:00",
         "10:30PM",
         "13:30 PM",
-        "0:30 AM",
-        "10 p",
+        "0:30 PM",
+        "10:30 a. m.",
         "10:30 xm",
         "10:30  PM",
         "10:30.",
-        "10:30.1234",
+        "10:30,",
         "25:30:15.5",
+        "25:30:15,5",
         "10:30.5 PM",
+        "10:30,5 PM",
+        "-10:30",
         " 10:30",
         "10:30 ",
         "10:3a",
         "Mar 2 10:30",
-        "10:30 6/18/2022",
         "meet at 10:30",
     ] {
         for language in LANGUAGES {
@@ -191,7 +267,7 @@ fn saving_and_reopening_keeps_the_value_and_the_format() {
         "10:20:15",
         "10:20 PM",
         "25:30",
-        "10:20.5",
+        "10:20,5",
         "18/6/2022 23:49",
     ];
     let range = |row: usize| at(&format!("A{}", row + 1));
@@ -287,19 +363,20 @@ fn a_criterion_written_as_a_time_finds_a_typed_time() {
     assert_eq!(book.cell(SHEET, at("C2")).number, Some(5.0));
 }
 
+// Excel counts the text under `<>` as well; deliberate.
 #[test]
-fn a_criterion_treats_the_text_of_a_time_as_the_text_of_a_date() {
+fn a_criterion_finds_the_text_of_a_date_or_a_time_by_equality() {
     for text in ["1/1/2020", "10:30"] {
         let mut book = Workbook::new_empty().unwrap();
-        let rows = [
-            vec![format!("'{text}")],
-            vec![format!("=COUNTIF(A1,\"{text}\")")],
-            vec![format!("=COUNTIF(A1,\"<>{text}\")")],
-        ];
+        let mut rows = vec![vec![format!("'{text}")]];
+        rows.extend(["", "<>", ">="].map(|operator| {
+            let formula = format!("=COUNTIF(A1,\"{operator}{text}\")");
+            vec![formula]
+        }));
         book.set_inputs(SHEET, at("A1"), &rows).unwrap();
         assert_eq!(book.cell(SHEET, at("A1")).kind, ValueKind::Text, "{text}");
-        assert_eq!(book.cell(SHEET, at("A2")).number, Some(0.0), "{text}");
-        assert_eq!(book.cell(SHEET, at("A3")).number, Some(1.0), "{text}");
+        let counts = ["A2", "A3", "A4"].map(|a1| book.cell(SHEET, at(a1)).number);
+        assert_eq!(counts, [Some(1.0), Some(1.0), Some(0.0)], "{text}");
     }
 }
 
