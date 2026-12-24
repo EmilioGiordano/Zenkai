@@ -5147,23 +5147,24 @@ mod tests {
         assert_eq!(model.cells_with_formulas(&reparsed), vec![(0, 1, 1)]);
     }
 
-    // A defined name must be a reference or a LAMBDA, so it cannot name a table: a table
-    // leaving the parser leaves nothing in names to write as ranges.
+    // A file without the table cannot hold a name that reads it by its name.
     #[test]
-    fn test_defined_names_hold_no_table_to_drop() {
+    fn test_defined_names_hold_no_table_that_was_dropped() {
         let mut model = new_empty_model();
         model.set_parser_tables(price_tables_at("C5:C7"));
-        assert!(model
+        model
             .new_defined_name("Named", None, "=Sales[Price]")
-            .is_err());
+            .expect("name of a table");
         model
             .new_defined_name("Prices", None, "Sheet1!$C$6:$C$7")
             .expect("name");
-        let stored = model.workbook.defined_names[0].formula.clone();
+        let stored = model.workbook.defined_names[1].formula.clone();
 
         model.set_parser_tables_keeping_dropped_reads(std::collections::HashMap::new());
-        assert_eq!(model.workbook.defined_names.len(), 1);
-        assert_eq!(model.workbook.defined_names[0].formula, stored);
+        let names = &model.workbook.defined_names;
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0].formula, "=Sheet1!$C$6:$C$7");
+        assert_eq!(names[1].formula, stored);
     }
 
     #[test]
