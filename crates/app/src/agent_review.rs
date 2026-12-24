@@ -893,6 +893,26 @@ mod tests {
     }
 
     #[test]
+    fn a_reject_after_an_insert_keeps_the_rule_of_the_spills() {
+        for (typed, left) in [
+            (None, ["7", "8", "9"]),
+            (Some("=SEQUENCE(3,1,100)"), ["100", "101", "102"]),
+        ] {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let rows = ["7", "8", "9"].map(|text| vec![text.to_string()]);
+            workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+            let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3)"], &[""], &[""]]);
+            let review = review_of(changes);
+            workbook.insert_rows(SHEET, cell("A1").pos.row, 1).unwrap();
+            if let Some(typed) = typed {
+                workbook.set_input(SHEET, cell("A2").pos, typed).unwrap();
+            }
+            reject_all(&review, &mut workbook).unwrap();
+            assert_eq!(shown(&workbook, ["A2", "A3", "A4"]), left);
+        }
+    }
+
+    #[test]
     fn a_cell_where_another_formula_of_the_agent_spills_is_no_change() {
         let mut workbook = Workbook::new_empty().unwrap();
         workbook
