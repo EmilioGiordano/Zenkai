@@ -38,6 +38,7 @@ pub enum Unsupported {
     WorkbookProtection,
     PrinterSettings,
     DamagedFilter,
+    ErrorValues,
 }
 
 impl Unsupported {
@@ -69,6 +70,7 @@ impl Unsupported {
             Unsupported::WorkbookProtection => "workbook protection",
             Unsupported::PrinterSettings => "printer settings",
             Unsupported::DamagedFilter => "a damaged filter",
+            Unsupported::ErrorValues => "error values a file cannot hold",
         }
     }
 }
