@@ -208,6 +208,7 @@ fn nothing_is_left_after_the_error() {
         assert!(model.variable_stack.is_empty(), "{formula}");
         assert!(model.variable_cells.is_empty(), "{formula}");
         assert!(model.lambdas.is_empty(), "{formula}");
+        assert_eq!(model.last_variable_id, 0, "{formula}");
         assert_eq!(model._get_text("A2"), "55", "{formula}");
         assert_eq!(model._get_text("A3"), model._get_text("A1"), "{formula}");
 
