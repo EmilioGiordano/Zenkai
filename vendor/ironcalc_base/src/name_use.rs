@@ -135,3 +135,40 @@ impl Model<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::{model::ParsedDefinedName, test::util::new_empty_model};
+
+    #[test]
+    fn a_value_is_kept_only_while_it_fits() {
+        let mut model = new_empty_model();
+        model.new_defined_name("word", None, "=\"abcd\"").unwrap();
+        let Ok(Some(ParsedDefinedName::Formula(word))) =
+            model.get_parsed_defined_name("word", None)
+        else {
+            unreachable!("a constant is a formula");
+        };
+        let cell = CellReferenceIndex {
+            sheet: 0,
+            row: 1,
+            column: 1,
+        };
+        for (free, kept) in [(4, 1), (3, 0)] {
+            model.name_use = NameUse {
+                cell: Some(cell),
+                kept_bytes: MAX_KEPT_BYTES - free,
+                ..NameUse::default()
+            };
+            for _ in 0..2 {
+                let value = model.evaluate_name(&word, NameReading::Value, cell);
+                assert!(matches!(value, CalcResult::String(text) if text == "abcd"));
+            }
+            assert_eq!(model.name_use.kept.len(), kept);
+            assert_eq!(model.name_use.nodes, word.nodes() * (2 - kept));
+        }
+    }
+}
