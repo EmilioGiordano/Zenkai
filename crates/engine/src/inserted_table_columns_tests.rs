@@ -1,13 +1,14 @@
 // Columns inserted inside, before and after a table.
 #![allow(clippy::unwrap_used)]
 
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use rust_xlsxwriter::{Table, TableColumn, Workbook as Source};
 use zenkai_types::{CellPos, ColIdx, Language, RowIdx, SheetId};
 
 use crate::XlsxReader;
-use crate::file::{open_xlsx, open_xlsx_with};
+use crate::file::{Unsupported, open_xlsx, open_xlsx_with};
 use crate::save::{SaveTarget, save_xlsx};
 use crate::workbook::{Engine, Workbook};
 
@@ -85,6 +86,27 @@ fn headers(book: &Workbook, first: usize, count: usize) -> Vec<String> {
     (first..first + count)
         .map(|column| book.input(TABLE_SHEET, cell(0, column)))
         .collect()
+}
+
+fn edit_table_part(path: &Path, from: &str, to: &str) {
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        if name == "xl/tables/table1.xml" {
+            let xml = String::from_utf8(body).unwrap();
+            assert!(xml.contains(from), "{from} in {xml}");
+            body = xml.replacen(from, to, 1).into_bytes();
+        }
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(&body).unwrap();
+    }
+    writer.finish().unwrap();
 }
 
 fn insert(book: &mut Workbook, at: usize, count: u16) {
@@ -201,4 +223,43 @@ fn new_columns_are_named_in_the_interface_language() {
     book.set_input(OTHER_SHEET, cell(0, 0), "=SUM(Sales[Columna2])")
         .unwrap();
     assert_eq!(book.cell(OTHER_SHEET, cell(0, 0)).text, "5");
+}
+
+fn assert_dropped_with_no_header(book: &mut Workbook, saved: &Path, case: &str) {
+    let before = contents(book);
+    let depth = book.undo_depth();
+    insert(book, 2, 2);
+    assert_eq!(book.undo_depth(), depth + 1, "{case}");
+    assert_eq!(headers(book, 2, 2), ["", ""], "{case}");
+    assert_eq!(headers(book, 4, 2), HEADERS[2..], "{case}");
+    let snapshot = book.save_snapshot(saved, SaveTarget::Copy).unwrap();
+    let dropped = snapshot.dropped();
+    assert!(
+        dropped.contains(&Unsupported::Tables),
+        "{case}: {dropped:?}"
+    );
+    book.undo().unwrap();
+    assert_eq!(contents(book), before, "{case}, undone");
+}
+
+// The cells are a plain range once the insert drops their table.
+#[test]
+fn a_table_the_insert_drops_takes_no_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let saved = dir.path().join("saved.xlsx");
+    for (case, from, to) in [
+        ("query", "<table ", r#"<table tableType="queryTable" "#),
+        ("XML map", "<table ", r#"<table tableType="xml" "#),
+        ("no id left", r#"id="4""#, r#"id="4294967295""#),
+    ] {
+        sales_book(&path);
+        edit_table_part(&path, from, to);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        assert_dropped_with_no_header(&mut book, &saved, case);
+    }
+
+    let mut book = sales_book(&path);
+    book.set_input(TABLE_SHEET, cell(0, 0), "Renamed").unwrap();
+    assert_dropped_with_no_header(&mut book, &saved, "header typed over");
 }
