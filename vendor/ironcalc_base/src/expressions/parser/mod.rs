@@ -46,7 +46,7 @@ use super::token::OpUnary;
 use super::token::TableReference;
 use super::token::TokenType;
 use super::types::*;
-use super::utils::number_to_column;
+use super::utils::{self, number_to_column};
 
 use structured_reference::{without_cells, StructuredReference};
 use token::OpCompare;
@@ -529,6 +529,17 @@ impl<'a> Parser<'a> {
         None
     }
 
+    // Whether the lexer and the parser read the name of a table, without brackets, as the
+    // table: not as a cell, as one end of a range of columns or as a name of any sheet. A
+    // LET or LAMBDA variable is never read before a table.
+    fn reads_as_table_alone(&self, table_name: &str) -> bool {
+        let upper = table_name.to_uppercase();
+        let is_defined = |(name, ..): &DefinedNameS| name.to_uppercase() == upper;
+        utils::is_valid_a1_identifier(&upper)
+            && !utils::is_valid_column(&upper)
+            && !self.defined_names.iter().any(is_defined)
+    }
+
     fn parse_expr(&mut self) -> Node {
         let mut t = self.parse_concat();
         if let Node::ParseErrorKind { .. } = t {
@@ -808,6 +819,10 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(&mut self) -> Node {
         let next_token = self.lexer.next_token();
+        self.parse_primary_token(next_token)
+    }
+
+    fn parse_primary_token(&mut self, next_token: TokenType) -> Node {
         match next_token {
             TokenType::LeftParenthesis => {
                 let t = self.parse_expr();
@@ -1114,10 +1129,13 @@ impl<'a> Parser<'a> {
                     return Node::DefinedNameKind((name, scope, formula));
                 }
                 let name_lower = name.to_lowercase();
-                for table_name in self.tables.keys() {
-                    if table_name.to_lowercase() == name_lower {
-                        return Node::TableNameKind(name);
-                    }
+                let is_table = |table: &String| table.to_lowercase() == name_lower;
+                if self.tables.keys().any(is_table) {
+                    return self.parse_primary_token(TokenType::StructuredReference {
+                        table_name: name,
+                        specifier: None,
+                        table_reference: None,
+                    });
                 }
                 // xlpm: Excel Lambda Parameter
                 let name = name.trim_start_matches("_xlpm.").to_string();
@@ -1297,13 +1315,26 @@ impl<'a> Parser<'a> {
                 };
 
                 // context must be with tables.reference
-                #[allow(clippy::expect_used)]
-                let (column_start, mut row_start, column_end, mut row_end) =
-                    parse_range(&table.reference).expect("Failed parsing range");
+                let Ok((column1, row1, column2, row2)) = parse_range(&table.reference) else {
+                    return Node::ParseErrorKind {
+                        formula: self.lexer.get_formula(),
+                        expecting: vec![ExpectedTokens::Other],
+                        position: 0,
+                        message: format!(
+                            "Table '{table_name}' covers no range: '{}'",
+                            table.reference
+                        ),
+                    };
+                };
+                let (column_start, column_end) = (column1.min(column2), column1.max(column2));
+                let (mut row_start, mut row_end) = (row1.min(row2), row1.max(row2));
 
                 let mut names_no_cells = false;
-                let totals_row_count = table.totals_row_count as i32;
-                let header_row_count = table.header_row_count as i32;
+                // A file can give any count, also more rows than the table has.
+                let rows = row_end - row_start + 1;
+                let within_table = |count: u32| i32::try_from(count).map_or(rows, |c| c.min(rows));
+                let totals_row_count = within_table(table.totals_row_count);
+                let header_row_count = within_table(table.header_row_count);
                 row_end -= totals_row_count;
 
                 let absolute_row = specifier != Some(token::TableSpecifier::ThisRow);
@@ -1324,6 +1355,9 @@ impl<'a> Parser<'a> {
                     table_name: table_name.clone(),
                     specifier: specifier.clone(),
                     table_reference: table_reference.clone(),
+                    reads_alone: specifier.is_none()
+                        && table_reference.is_none()
+                        && self.reads_as_table_alone(&table_name),
                 }));
                 match specifier {
                     // The row of the formula's own cell, kept relative so one stored formula
@@ -1360,6 +1394,7 @@ impl<'a> Parser<'a> {
                         row_start += header_row_count;
                     }
                 }
+                names_no_cells |= row_start > row_end;
                 let node = match table_reference {
                     None => Node::RangeKind {
                         sheet_name,
@@ -1386,6 +1421,7 @@ impl<'a> Parser<'a> {
                                 };
                             }
                         };
+                        names_no_cells |= column_index > column_end;
                         if row_start == row_end {
                             Node::ReferenceKind {
                                 sheet_name,
@@ -1440,6 +1476,7 @@ impl<'a> Parser<'a> {
                                 };
                             }
                         };
+                        names_no_cells |= left_column_index.max(right_column_index) > column_end;
                         Node::RangeKind {
                             sheet_name,
                             sheet_index: table_sheet_index,

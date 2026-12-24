@@ -12,6 +12,8 @@ mod date_names;
 mod date_system;
 mod date_time_text;
 mod day_first_date;
+#[cfg(test)]
+mod deleted_table_columns_tests;
 mod duplicates;
 mod edit_profile;
 mod error;

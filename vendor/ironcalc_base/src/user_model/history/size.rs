@@ -597,8 +597,11 @@ impl HeapBytes for IconThreshold {
 
 impl HeapBytes for TableMoves {
     fn heap_bytes(&self) -> usize {
-        let TableMoves { references } = self;
-        references.heap_bytes()
+        let TableMoves {
+            references,
+            deleted_later,
+        } = self;
+        references.heap_bytes() + deleted_later.heap_bytes()
     }
 }
 
