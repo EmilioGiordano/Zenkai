@@ -210,10 +210,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_root_is_found_outside_quotes() {
+    fn the_root_is_found_outside_quotes_and_comments() {
         let head = br#"<?xml version="1.0"?><sst xmlns="m" a="x>y" count="2"><si>"#;
         let (start, end) = sst_root(head).unwrap();
         assert_eq!(&head[start..end], br#"<sst xmlns="m" a="x>y" count="2">"#);
+        let commented = br#"<?x <sst> ?><!-- <sst count="2"> --><sst a="1"><si>"#;
+        let (start, end) = sst_root(commented).unwrap();
+        assert_eq!(&commented[start..end], br#"<sst a="1">"#);
         assert_eq!(sst_root(b"<sst xmlns=\"m\"/>"), None);
         assert_eq!(sst_root(b"<sstx>"), None);
         assert_eq!(sst_root(b"<sst xmlns=\"m"), None);
