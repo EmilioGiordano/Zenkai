@@ -10,15 +10,21 @@ use zenkai_types::{CellPos, LineAxis, LineChange, LineOp, Range, SheetId};
 
 use crate::cell_entry::CellEntry;
 use crate::model::HistoryStep;
-use crate::range_set::{reversed, shifted};
+use crate::range_set::{RangeSet, reversed, shifted};
 use crate::table_formula::{RowAnchor, shift_formula};
 use crate::workbook::{SheetSnapshot, Workbook};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A longer list of areas is not logged, so the log holds at most 8 MB of them: 1,024 moves of 256
+// areas, kept twice at 16 bytes each.
+const MAX_OVERWRITTEN_AREAS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CellMove {
     Lines(LineOp),
     // Cells of the range changed places with others: a sort, a cut or duplicates removed.
     Mixed(Range),
+    // The user wrote these cells.
+    Overwritten(Arc<RangeSet>),
     // A sheet added next may take its key.
     SheetDeleted,
     // A sheet has another name or is gone.
@@ -32,7 +38,19 @@ pub(crate) enum CellMove {
 }
 
 // `sheet` is the `sheet_key` of the sheet of a move that is about one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl CellMove {
+    fn carry(&self, pos: CellPos) -> Result<CellPos, Unfollowed> {
+        match self {
+            CellMove::Lines(op) => shifted(Range::single(pos), *op)
+                .map(|range| range.start)
+                .ok_or(Unfollowed::Gone),
+            CellMove::Mixed(range) if range.contains(pos) => Err(Unfollowed::Lost),
+            _ => Ok(pos),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoggedMove {
     sheet: Option<u32>,
     what: CellMove,
@@ -40,7 +58,7 @@ pub(crate) struct LoggedMove {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unfollowed {
-    // Deleted, or the write that left it was undone.
+    // Deleted, written by the user, or the write that left it was undone.
     Gone,
     // Still in the workbook, but where, or what its formula would read now, is not known.
     Lost,
@@ -58,31 +76,37 @@ pub struct Follower {
 }
 
 impl Follower {
+    // Whether every cell not overwritten is where it was and reads the same cells.
     pub fn is_still(&self) -> bool {
-        self.moves.is_empty()
+        self.moves
+            .iter()
+            .all(|moved| matches!(moved.what, CellMove::Overwritten(_)))
     }
 
     // Whether cells written in a sheet by the step that left the undo depth at `depth` can still
     // be followed.
     pub fn follows(&self, sheet: u32, depth: usize) -> Result<(), Unfollowed> {
-        self.moves.iter().try_for_each(|moved| match moved.what {
+        self.moves.iter().try_for_each(|moved| match &moved.what {
             CellMove::SheetDeleted if moved.sheet == Some(sheet) => Err(Unfollowed::Gone),
-            CellMove::Undone(to) if to < depth => Err(Unfollowed::Gone),
+            CellMove::Undone(to) if *to < depth => Err(Unfollowed::Gone),
             CellMove::Unknown => Err(Unfollowed::Lost),
             _ => Ok(()),
         })
     }
 
     pub fn place(&self, sheet: u32, pos: CellPos) -> Result<CellPos, Unfollowed> {
-        let own = self.moves.iter().filter(|m| m.sheet == Some(sheet));
-        own.map(|moved| moved.what)
+        self.moves_in(sheet)
             .try_fold(pos, |pos, moved| match moved {
-                CellMove::Lines(op) => shifted(Range::single(pos), op)
-                    .map(|range| range.start)
-                    .ok_or(Unfollowed::Gone),
-                CellMove::Mixed(range) if range.contains(pos) => Err(Unfollowed::Lost),
-                _ => Ok(pos),
+                CellMove::Overwritten(cells) if cells.contains(pos) => Err(Unfollowed::Gone),
+                _ => moved.carry(pos),
             })
+    }
+
+    fn moves_in(&self, sheet: u32) -> impl Iterator<Item = &CellMove> {
+        self.moves
+            .iter()
+            .filter(move |moved| moved.sheet == Some(sheet))
+            .map(|moved| &moved.what)
     }
 
     // The entry of a cell of `sheet` with its formula reading the same cells as before the moves.
@@ -123,7 +147,11 @@ impl Follower {
         let Some((anchor, formula)) = entry.spill() else {
             return Ok(followed);
         };
-        let anchor = self.place(sheet, anchor).map_err(|_| Unfollowed::Lost)?;
+        // Over the formula the user may have entered the same one.
+        let anchor = self
+            .moves_in(sheet)
+            .try_fold(anchor, |pos, moved| moved.carry(pos))
+            .map_err(|_| Unfollowed::Lost)?;
         let formula = self
             .spills
             .borrow_mut()
@@ -137,14 +165,14 @@ impl Follower {
     fn formula(&self, sheet: u32, formula: &str) -> Option<String> {
         self.moves
             .iter()
-            .try_fold(formula.to_string(), |formula, moved| match moved.what {
+            .try_fold(formula.to_string(), |formula, moved| match &moved.what {
                 CellMove::Lines(op) => {
                     let shift = |text: &str, op: LineOp| {
                         let (own, edited) = (self.name(sheet), self.name(moved.sheet?));
                         shift_formula(text, op, own, edited, &self.all_names, RowAnchor::Normal)
                     };
-                    let after = shift(&formula, op)?;
-                    (shift(&after, reversed(op))? == formula).then_some(after)
+                    let after = shift(&formula, *op)?;
+                    (shift(&after, reversed(*op))? == formula).then_some(after)
                 }
                 CellMove::SheetNames if formula.contains('!') => None,
                 CellMove::Cut => None,
@@ -190,6 +218,15 @@ impl Workbook {
             .zip(worksheets)
             .find(|(_, ws)| ws.sheet_id == key)
             .map(|(index, ws)| (SheetId(index), ws.name.as_str()))
+    }
+
+    // For the user's own writes, once done: what waits on the cells is settled even where they
+    // hold the same as before.
+    pub fn log_overwritten(&mut self, sheet: SheetId, areas: impl IntoIterator<Item = Range>) {
+        let cells = RangeSet::of(areas);
+        if cells.len() <= MAX_OVERWRITTEN_AREAS {
+            self.log_move(sheet, CellMove::Overwritten(Arc::new(cells)));
+        }
     }
 
     pub(crate) fn log_move(&mut self, sheet: SheetId, what: CellMove) {
@@ -445,6 +482,55 @@ mod tests {
             book.follower(seen).unwrap().follows(key, depth),
             Err(Unfollowed::Gone)
         );
+    }
+
+    #[test]
+    fn a_cell_the_user_wrote_is_gone_from_where_it_was_then() {
+        let mut book = formulas(&[("A5", "7"), ("A6", "7")]);
+        let (key, seen) = (book.sheet_key(SHEET).unwrap(), book.moves_seen());
+        book.insert_rows(SHEET, RowIdx::clamped(0), 1).unwrap();
+        book.log_overwritten(SHEET, [Range::single(at("A7"))]);
+        book.insert_rows(SHEET, RowIdx::clamped(0), 1).unwrap();
+        let follower = book.follower(seen).unwrap();
+        assert_eq!(follower.place(key, at("A5")), Ok(at("A7")));
+        assert_eq!(follower.place(key, at("A6")), Err(Unfollowed::Gone));
+        assert!(!follower.is_still());
+    }
+
+    #[test]
+    fn the_target_of_a_cut_is_overwritten_and_its_source_changed_places() {
+        let mut book = formulas(&[("A1", "1"), ("C1", "3")]);
+        let (key, seen) = (book.sheet_key(SHEET).unwrap(), book.moves_seen());
+        let copied = book.copy(SHEET, Range::single(at("A1"))).unwrap();
+        book.paste(SHEET, at("C1"), &copied, true).unwrap();
+        let follower = book.follower(seen).unwrap();
+        assert_eq!(follower.place(key, at("A1")), Err(Unfollowed::Lost));
+        assert_eq!(follower.place(key, at("C1")), Err(Unfollowed::Gone));
+    }
+
+    #[test]
+    fn a_cell_under_a_spill_stays_when_the_user_writes_its_formula_again() {
+        let mut book = formulas(&[("C5", "=SEQUENCE(3)")]);
+        let kept = followed(&mut book, "C6", |book| {
+            book.set_input(SHEET, at("C5"), "=SEQUENCE(3)").unwrap();
+            book.log_overwritten(SHEET, [Range::single(at("C5"))]);
+        });
+        let (entry, now) = kept.unwrap();
+        assert_eq!(entry, now);
+    }
+
+    #[test]
+    fn a_write_over_too_many_areas_is_not_logged() {
+        let areas = |count: usize| {
+            let rows = (0..).step_by(2).take(count);
+            rows.map(|row| Range::single(CellPos::new(RowIdx::clamped(row), ColIdx::clamped(0))))
+        };
+        let mut book = formulas(&[]);
+        let seen = book.moves_seen();
+        book.log_overwritten(SHEET, areas(MAX_OVERWRITTEN_AREAS + 1));
+        assert_eq!(book.moves_seen(), seen);
+        book.log_overwritten(SHEET, areas(MAX_OVERWRITTEN_AREAS));
+        assert_eq!(book.moves_seen(), seen + 1);
     }
 
     #[test]

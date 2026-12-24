@@ -2855,7 +2855,7 @@ impl Engine for Workbook {
                 if cut {
                     self.model.record_unknown();
                     self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
-                    self.log_move(sheet, CellMove::Mixed(target));
+                    self.log_overwritten(sheet, [target]);
                     self.log_move(sheet, CellMove::Cut);
                 }
             });

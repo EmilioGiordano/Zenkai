@@ -46,7 +46,7 @@ impl<T> Default for ChangeLog<T> {
     }
 }
 
-impl<T: Copy> ChangeLog<T> {
+impl<T: Clone> ChangeLog<T> {
     fn push(&mut self, change: T) {
         self.last += 1;
         self.kept.push_back(change);
@@ -70,7 +70,7 @@ impl<T: Copy> ChangeLog<T> {
             return None;
         }
         let skip = usize::try_from(seen + 1 - oldest).unwrap_or(usize::MAX);
-        Some(self.kept.iter().skip(skip).copied().collect())
+        Some(self.kept.iter().skip(skip).cloned().collect())
     }
 }
 
