@@ -3,6 +3,7 @@
 mod alignment;
 mod auto_filter;
 mod carried_moves;
+mod cell_entry;
 mod column_units;
 mod conditional_format;
 #[cfg(test)]
@@ -101,6 +102,7 @@ mod workbook;
 mod xlsx_read;
 mod yearless_date;
 
+pub use cell_entry::CellEntry;
 pub use conditional_format::{
     ClearedRules, HighlightRule, MAX_DUPLICATE_PREVIEW_CELLS, MAX_PREVIEW_CELLS, MAX_VALUE_CHARS,
     OtherRule, Preset, Repeats, RuleAdded, RulePreview, ValueField, ValueProblem, ValueRefused,
