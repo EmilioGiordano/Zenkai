@@ -4,11 +4,13 @@ use std::mem::size_of;
 
 use crate::cf_types::CfRuleInput;
 use crate::expressions::parser::{ArrayNode, NamedVariable, Node};
+use crate::expressions::types::Area;
 use crate::incremental::Recalculation;
 use crate::lambda_use::{Lambda, LambdaUse};
 use crate::model::Model;
 use crate::test::util::new_empty_model;
 use crate::types::Dxf;
+use crate::user_model::recalculation::PendingRecalculation;
 use crate::UserModel;
 
 const ENDLESS: &str = "=LET(f,LAMBDA(g,g(g)),f(f))";
@@ -432,4 +434,121 @@ fn the_stacks_in_use_at_once_are_limited() {
     model.lambda_use.limits.stacks = 3;
     assert_eq!(text_of(&mut model, ENDLESS), "#NUM!");
     assert_eq!(model.lambda_use.stacks_made, 3);
+}
+
+const FILLED_ROWS: i32 = 300;
+
+fn values_of(model: &UserModel) -> Vec<String> {
+    (1..=FILLED_ROWS)
+        .flat_map(|row| (1..=4).map(move |column| (row, column)))
+        .map(|(row, column)| model.get_formatted_cell_value(0, row, column).unwrap())
+        .collect()
+}
+
+fn assert_as_in_full(model: &UserModel, step: &str) {
+    let mut full = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+    full.model.lambda_use.limits.depth = model.model.lambda_use.limits.depth;
+    full.evaluate();
+    assert_eq!(full.model.last_recalculation(), Recalculation::Full);
+    assert_eq!(values_of(model), values_of(&full), "{step}");
+}
+
+// A formula that has a LAMBDA is never filled as one area. One that hands a function the name of
+// one is, and so is one that reads the results of either.
+#[test]
+fn filled_columns_that_recurse_are_calculated_as_in_full() {
+    let sum = "=LET(f,LAMBDA(g,n,IF(n=0,0,n+g(g,n-1))),f(f,A1))";
+    let sum_by_name = "=SUM(REDUCE(0,A1:A2,total_down))";
+    let endless_by_name = "=SUM(REDUCE(0,A1:A2,over))";
+    for (ends, endless, is_one_area, first, changed) in [
+        (sum, ENDLESS, false, "1", "45"),
+        (sum_by_name, endless_by_name, true, "4", "111"),
+    ] {
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        model.model.lambda_use.limits.depth = 150;
+        define(
+            &mut model.model,
+            &[
+                (
+                    "total_down",
+                    "=LAMBDA(total,n,IF(n=0,total,total_down(total+n,n-1)))",
+                ),
+                ("over", "=LAMBDA(total,n,over(total,n))"),
+            ],
+        );
+        model.pause_evaluation();
+        for row in 1..=FILLED_ROWS {
+            let input = (row % 20).to_string();
+            model.set_user_input(0, row, 1, &input).unwrap();
+        }
+        let reader = "=IF(ISERROR(B1),-1,B1)+IF(ISERROR(C1),-2,C1)";
+        for (column, formula) in (2..).zip([ends, endless, reader]) {
+            model.set_user_input(0, 1, column, formula).unwrap();
+        }
+        model.resume_evaluation();
+        model.evaluate();
+
+        model.pause_evaluation();
+        for column in 2..=4 {
+            let target = Area {
+                sheet: 0,
+                row: 2,
+                column,
+                width: 1,
+                height: FILLED_ROWS - 1,
+            };
+            let is_filled = model.fill_formula((1, column), &target).unwrap();
+            assert_eq!(is_filled, is_one_area || column == 4, "column {column}");
+            if is_filled {
+                continue;
+            }
+            for row in 2..=FILLED_ROWS {
+                let text = model.model.extend_to(0, 1, column, row, column).unwrap();
+                model.set_user_input(0, row, column, &text).unwrap();
+            }
+        }
+        let PendingRecalculation::Cells(edits) = &model.pending_recalculation else {
+            panic!("the whole workbook is pending");
+        };
+        assert_eq!(edits.areas.len(), if is_one_area { 3 } else { 1 });
+        model.resume_evaluation();
+        model.evaluate();
+
+        let text = |model: &UserModel, row, column| {
+            model.get_formatted_cell_value(0, row, column).unwrap()
+        };
+        let assert_step = |model: &UserModel, step: &str| {
+            if is_one_area {
+                let last = model.model.last_recalculation();
+                assert_eq!(last, Recalculation::Incremental, "{step}");
+            }
+            assert_as_in_full(model, step);
+            assert_eq!(text(model, FILLED_ROWS, 3), "#NUM!", "{step}");
+        };
+        assert_step(&model, "fill");
+        assert_eq!(text(&model, 1, 2), first);
+
+        model.set_user_input(0, 150, 1, "-1").unwrap();
+        assert_step(&model, "a recursion that no longer ends");
+        assert_eq!(text(&model, 150, 2), "#NUM!");
+        assert_eq!(text(&model, 150, 4), "-3");
+        model.undo().unwrap();
+        assert_step(&model, "undo of the input");
+        assert_ne!(text(&model, 150, 2), "#NUM!");
+
+        model.set_user_input(0, 150, 1, "9").unwrap();
+        assert_step(&model, "another input");
+        assert_eq!(text(&model, 150, 2), changed);
+
+        for step in ["undo of the input", "undo of the fill of the reader"] {
+            model.undo().unwrap();
+            assert_step(&model, step);
+        }
+        assert_eq!(text(&model, 150, 4), "");
+        for step in ["redo of the fill of the reader", "redo of the input"] {
+            model.redo().unwrap();
+            assert_step(&model, step);
+        }
+        assert_eq!(text(&model, 150, 2), changed);
+    }
 }
