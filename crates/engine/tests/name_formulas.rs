@@ -131,7 +131,9 @@ fn saved_names(path: &Path) -> Vec<String> {
     let mut names: Vec<String> = xml
         .split("<definedName ")
         .skip(1)
-        .map(|name| name.split("</definedName>").next().unwrap().to_string())
+        .map(|name| name.split("</definedName>").next().unwrap())
+        // The same text for a reader, and the source file writes the bare quote.
+        .map(|name| name.replace("&quot;", "\""))
         .collect();
     names.sort();
     names
