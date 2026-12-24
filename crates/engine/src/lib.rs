@@ -42,6 +42,8 @@ mod kept_beside;
 mod model;
 #[cfg(test)]
 mod name_fill_tests;
+#[cfg(test)]
+mod name_recalculation_tests;
 mod note_drawing;
 mod number_text;
 #[cfg(test)]

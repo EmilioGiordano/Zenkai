@@ -48,7 +48,7 @@ use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lambda_use::{Lambda, LambdaUse, StoredLambda};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
-use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula};
+use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula, NameKey};
 use crate::name_rename::RenamedTexts;
 use crate::name_use::{NameReading, NameUse};
 use crate::open_budget::{OpenAllowance, ResultText};
@@ -254,6 +254,8 @@ pub struct Model<'a> {
     pub(crate) spill_reads: SpillReads,
     pub(crate) name_cuts: NameCuts,
     pub(crate) name_use: NameUse,
+    /// The names of `parsed_defined_names`, in order.
+    pub(crate) name_order: Vec<NameKey>,
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
@@ -1983,6 +1985,7 @@ impl<'a> Model<'a> {
             spill_reads: SpillReads::default(),
             name_cuts: NameCuts::default(),
             name_use: NameUse::default(),
+            name_order: Vec::new(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,

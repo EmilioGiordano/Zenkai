@@ -434,9 +434,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/new_empty.rs`). Needs the incremental recalculation. Test:
   `full_evaluations_counts_only_full_evaluations` in `src/test/test_incremental.rs`.
 - `Model::formula_evaluations` counts the formulas evaluated since the model was created, so a
-  caller can check that an edit evaluates each one it reaches once (`src/model.rs`,
-  `src/new_empty.rs`). Its test needs the incremental recalculation:
-  `formula_evaluations_counts_each_formula_reached_once` in `src/test/test_incremental.rs`.
+  caller can check that an edit evaluates each one it reaches once and leaves the others alone
+  (`src/model.rs`, `src/new_empty.rs`). Its tests need the incremental recalculation:
+  `formula_evaluations_counts_each_formula_reached_once` and
+  `formula_evaluations_counts_only_those_an_edit_reaches` in `src/test/test_incremental.rs`.
 - A formula that evaluates to an empty cell reads as 0 the first time too (`src/model.rs`,
   `evaluate_cell`). Tests: `src/test/test_empty_formula_result.rs`.
 - `UserModel::set_user_inputs` enters many scattered cells as one undo step evaluated once:
@@ -688,7 +689,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   entry per cell, its dependents are found an area at a time, and inserting or deleting rows
   or columns splits the run only where a formula parts from what it reads. Volatile formulas,
   SUBTOTAL, references resolved at run time, a range widened to the shape of another (as
-  COUNTIF does), formulas stored as dynamic arrays, areas under `MIN_AREA_CELLS` and those past
+  COUNTIF does), formulas that may spill, areas under `MIN_AREA_CELLS` and those past
   `MAX_AREAS` keep an entry per cell (`src/cell_areas.rs`, `src/formula_runs.rs`,
   `src/dependency_index.rs`, `src/incremental.rs`, `src/user_model/recalculation.rs`,
   `src/cell_store.rs` `iter_between`). Depends on the incremental recalculation, on its
@@ -2091,6 +2092,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the two patches above. Tests: those about a rename and
   `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
   `src/test/user_model/test_name_formulas.rs`.
+- A formula that uses a name is no longer volatile. The dependency index keeps what a name reads
+  once, as a node of its own that the cells using it read, joined in areas of a column: 20 bytes
+  for each stretch of rows, and one entry for a filled area. A constant name adds nothing, and
+  inserting or deleting lines does not evaluate the cells that use one. What a name with relative
+  references reads is added for each cell. Names are read again after an edit of lines moves
+  their cells. Still volatile: a name that calls a volatile function, reads a table, is a LAMBDA
+  or has a relative reference and more than `MAX_NODES_PER_CELL` nodes, and a formula that passes
+  a name of several cells to SUMIF or its family or uses one with LET or LAMBDA. Undoing or
+  redoing a change of a name builds the index again, which was left to the next edit
+  (`src/name_dependencies.rs`, `src/dependency_index.rs`, `src/formula_runs.rs`,
+  `src/incremental.rs`, `src/line_plan.rs`, `src/name_formulas.rs`,
+  `src/user_model/undo_redo.rs`). Needs the names with formulas and the filled areas above. Tests: `src/test/test_name_dependencies.rs`,
+  `src/test/test_line_recalculation.rs`, in `src/name_dependencies.rs` and Zenkai's
+  `crates/engine/tests/incremental_recalc.rs`.
 - A cell that keeps the value of the file because a name led it to an unknown function is evaluated
   once an edit of the names leads it to none, directly or through another name, instead of keeping
   that value for ever and saving it. Undo gives the value back, with every cell of an array

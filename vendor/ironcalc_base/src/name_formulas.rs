@@ -5,6 +5,7 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
+    dependency_index::is_volatile,
     expressions::{
         parser::{
             static_analysis::{gives_one_value, run_static_analysis_on_node},
@@ -12,6 +13,7 @@ use crate::{
             structured_reference::{any_node, change_leaves, push_children},
             NamedVariable, Node,
         },
+        token::Error,
         types::{CellReferenceIndex, CellReferenceRC},
     },
     functions::Function,
@@ -34,9 +36,59 @@ pub(crate) struct NameFormula {
     node: Node,
     scope: Option<u32>,
     is_relative: bool,
+    reads_table: bool,
     // These are known once the names it reads are, in `refuse_endless_names`.
     gives_one_value: bool,
+    traits: Traits,
+    nodes_with_names: usize,
+}
+
+// What a formula does, by itself or through the names it reads.
+#[derive(Clone, Copy, Default)]
+struct Traits {
     is_random: bool,
+    // Its value changes without any definition changing, or an edit of rows or columns, or undoing
+    // it, can make it so.
+    may_change: bool,
+    reads_other_cells_from_each: bool,
+}
+
+impl Traits {
+    fn of(node: &Node) -> Traits {
+        match node {
+            Node::FunctionKind { kind, .. } => Traits {
+                is_random: matches!(
+                    kind,
+                    Function::Rand | Function::Randbetween | Function::Randarray
+                ),
+                may_change: is_volatile(kind),
+                ..Traits::default()
+            },
+            Node::ReferenceKind { .. } | Node::RangeKind { .. } => Traits {
+                may_change: true,
+                reads_other_cells_from_each: is_relative(node),
+                ..Traits::default()
+            },
+            Node::WrongReferenceKind { .. }
+            | Node::WrongRangeKind { .. }
+            | Node::ErrorKind(Error::REF)
+            | Node::TableNameKind(_)
+            | Node::NamedFunctionKind { .. } => Traits {
+                may_change: true,
+                ..Traits::default()
+            },
+            _ => Traits::default(),
+        }
+    }
+
+    fn and(self, other: Traits) -> Traits {
+        Traits {
+            is_random: self.is_random || other.is_random,
+            may_change: self.may_change || other.may_change,
+            reads_other_cells_from_each: self.reads_other_cells_from_each
+                || other.reads_other_cells_from_each,
+        }
+    }
 }
 
 impl NameFormula {
@@ -46,12 +98,28 @@ impl NameFormula {
             return None;
         }
         let is_relative = any_node(&node, &is_relative);
+        let reads_table = any_node(&node, &|node| {
+            matches!(
+                node,
+                Node::TableNameKind(_)
+                    | Node::ReferenceKind {
+                        structured: Some(_),
+                        ..
+                    }
+                    | Node::RangeKind {
+                        structured: Some(_),
+                        ..
+                    }
+            )
+        });
         Some(NameFormula {
             node,
             scope,
             is_relative,
+            reads_table,
             gives_one_value: false,
-            is_random: false,
+            traits: Traits::default(),
+            nodes_with_names: 0,
         })
     }
 
@@ -66,7 +134,30 @@ impl NameFormula {
 
     /// Whether each evaluation may give another value, by RAND or a name that calls it.
     pub(crate) fn is_random(&self) -> bool {
-        self.is_random
+        self.traits.is_random
+    }
+
+    /// Whether it gives the same until a name is defined again.
+    pub(crate) fn is_constant(&self) -> bool {
+        !self.traits.may_change
+    }
+
+    /// Whether it, or a name it reads, has a relative reference.
+    pub(crate) fn follows_cell(&self) -> bool {
+        self.traits.reads_other_cells_from_each
+    }
+
+    pub(crate) fn gives_one_value(&self) -> bool {
+        self.gives_one_value
+    }
+
+    /// Whether it reads a table, which can grow without the names being defined again.
+    pub(crate) fn reads_table(&self) -> bool {
+        self.reads_table
+    }
+
+    pub(crate) fn nodes_with_names(&self) -> usize {
+        self.nodes_with_names
     }
 
     /// The formula as `cell` reads it.
@@ -295,7 +386,7 @@ struct Reads {
     nodes: usize,
     nesting: usize,
     names: Vec<(usize, usize)>,
-    is_random: bool,
+    traits: Traits,
 }
 
 #[derive(Clone, Copy)]
@@ -351,18 +442,15 @@ fn reads_of<'n>(
     while let Some((node, nesting, bound)) = pending.pop() {
         reads.nodes += 1;
         reads.nesting = reads.nesting.max(nesting);
+        reads.traits = reads.traits.and(Traits::of(node));
         match node {
-            Node::DefinedNameKind((name, scope, _)) => {
-                let read = place(scope, name).map(|place| (place, nesting));
-                reads.names.extend(read);
-            }
+            Node::DefinedNameKind((name, scope, _)) => match place(scope, name) {
+                Some(place) => reads.names.push((place, nesting)),
+                None => reads.traits.may_change = true,
+            },
             Node::NamedFunctionKind { name, id: None, .. } if !variables.sees(bound, name) => {
                 reads.names.push((place_of_call(name), nesting));
             }
-            Node::FunctionKind {
-                kind: Function::Rand | Function::Randbetween | Function::Randarray,
-                ..
-            } => reads.is_random = true,
             _ => {}
         }
         match node {
@@ -407,17 +495,17 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
     let keys: Vec<NameKey> = names.keys().cloned().collect();
     let reads = names_read(names, &keys);
     let mut costs = vec![ONE_NODE; reads.len()];
-    let mut are_random = vec![false; reads.len()];
+    let mut traits: Vec<Traits> = reads.iter().map(|reads| reads.traits).collect();
     for group in groups_that_read_each_other(&reads) {
         let first = group[0];
-        let is_random = group.iter().any(|name| {
-            let Reads {
-                is_random, names, ..
-            } = &reads[*name];
-            *is_random || names.iter().any(|(read, _)| are_random[*read])
-        });
+        let shared = group
+            .iter()
+            .flat_map(|name| &reads[*name].names)
+            .map(|(read, _)| traits[*read])
+            .chain(group.iter().map(|name| traits[*name]))
+            .fold(Traits::default(), Traits::and);
         for name in &group {
-            are_random[*name] = is_random;
+            traits[*name] = shared;
         }
         let reads_itself = reads[first].names.iter().any(|(read, _)| *read == first);
         if group.len() > 1 || reads_itself {
@@ -447,16 +535,17 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
         } else {
             costs[first] = cost;
             if let Some(key) = keys.get(first) {
-                learn_values_given(names, key, is_random);
+                learn_what_it_does(names, key, cost.nodes, shared);
             }
         }
     }
 }
 
-fn learn_values_given(
+fn learn_what_it_does(
     names: &mut HashMap<NameKey, ParsedDefinedName>,
     key: &NameKey,
-    is_random: bool,
+    nodes_with_names: usize,
+    traits: Traits,
 ) {
     let gives_one_value = match names.get(key) {
         Some(ParsedDefinedName::Formula(formula)) => {
@@ -467,7 +556,8 @@ fn learn_values_given(
     if let Some(ParsedDefinedName::Formula(formula)) = names.get_mut(key) {
         if let Some(formula) = Arc::get_mut(formula) {
             formula.gives_one_value = gives_one_value;
-            formula.is_random = is_random;
+            formula.traits = traits;
+            formula.nodes_with_names = nodes_with_names;
         }
     }
 }
@@ -493,7 +583,11 @@ fn names_read(names: &HashMap<NameKey, ParsedDefinedName>, keys: &[NameKey]) -> 
                 Some(ParsedDefinedName::LambdaDefinition(lambda)) => {
                     (&lambda.parameters, &lambda.body)
                 }
-                _ => return Reads::default(),
+                _ => {
+                    let mut reads = Reads::default();
+                    reads.traits.may_change = true;
+                    return reads;
+                }
             };
             reads_of(
                 parameters,

@@ -146,6 +146,11 @@ fn formula() -> impl Strategy<Value = String> {
             "=computed+A1",
             "=outer&\"\"",
             "=COUNTIF(A1:D6,computed)",
+            "=COUNTIFS(total,\">0\",computed,\"<5\")",
+            "=LET(x,total,SUMIF(A1:B6,\">0\",x))",
+            "=B2*rate",
+            "=SUM(near)-SUM(computed)*rate",
+            "=IF(rate<1,SUM(total),near)",
         ])
         .prop_map(str::to_string),
         1 => Just("=SUM(A1:T3)".to_string()),
@@ -509,6 +514,10 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
         2 => name_formula().prop_map(|formula| Op::DefineFormula("computed", formula)),
+        1 => prop::sample::select(vec!["=0.5", "=2", "=Sheet1!$D$5"])
+            .prop_map(|formula| Op::DefineFormula("rate", formula.to_string())),
+        1 => prop::sample::select(vec!["=Sheet1!XFD1+1", "=Sheet2!A2", "=Sheet1!B1048575*rate"])
+            .prop_map(|formula| Op::DefineFormula("near", formula.to_string())),
         1 => Just(Op::DefineFormula("outer", "=SUM(computed,total)+1".to_string())),
         2 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::AddRule(s, kind)),
         1 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::TrimRule(s, kind)),
@@ -796,6 +805,9 @@ fn name_formula() -> impl Strategy<Value = String> {
         "=OFFSET(Sheet1!$A$1,1,0,2,1)",
         "=IF(Sheet2!$B$2>1,Sheet1!$C$2,total)",
         "=Sheet1!A1048576*2",
+        "=IF(Sheet1!A1048576>1,Sheet1!$A$1:$A$2,near)",
+        "=SUM(near,rate)",
+        "=rate*2",
         "=outer+1",
         "=ROW()+COLUMN()",
     ])

@@ -1,8 +1,11 @@
 use crate::{
     cell_areas::{CellArea, MIN_AREA_CELLS},
-    dependency_index::{precedents_by_offset, CellKey, OffsetPrecedent, PrecedentRect},
+    dependency_index::{
+        precedent_rects, precedents_by_offset, CellKey, OffsetPrecedent, PrecedentRect,
+    },
     expressions::parser::Node,
     line_edit::{Axis, LineEdit},
+    name_dependencies::{Names, NAMES_SHEET},
 };
 
 /// One formula that every cell of an area holds, as a fill leaves it, with what it reads. The
@@ -84,15 +87,30 @@ fn landing(edit: &LineEdit, first: i32, last: i32) -> Landing {
 impl FormulaRun {
     /// `None` when the cells of `area` are not worth keeping as one, or what `node` reads at
     /// each of them does not follow from what it reads at the first.
-    pub(crate) fn new(area: CellArea, node: &Node) -> Option<FormulaRun> {
+    pub(crate) fn new(area: CellArea, node: &Node, names: Names) -> Option<FormulaRun> {
         if area.count() < MIN_AREA_CELLS {
             return None;
         }
-        let (row, column) = area.first;
-        Some(FormulaRun {
+        let key = |(row, column): (i32, i32)| (area.sheet, row, column);
+        let run = FormulaRun {
             area,
             anchor: area.first,
-            precedents: precedents_by_offset(node, (area.sheet, row, column))?,
+            precedents: precedents_by_offset(node, key(area.first), names)?,
+        };
+        // A relative reference of a name goes on from the first line past the last one, so it
+        // parts from the others in some of the cells, and then in the last one.
+        let last = precedent_rects(node, key(area.last), key(area.last), names)?;
+        run.places_in(CellArea::of_cell(key(area.last)))
+            .map(|(rect, _)| rect)
+            .eq(last)
+            .then_some(run)
+    }
+
+    /// The places of the names its formula reads.
+    pub(crate) fn names_read(&self) -> impl Iterator<Item = i32> + '_ {
+        self.precedents.iter().filter_map(|precedent| {
+            let (sheet, _, place, _, _) = precedent.at((0, 0));
+            (sheet == NAMES_SHEET).then_some(place)
         })
     }
 
@@ -252,7 +270,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::dependency_index::precedent_rects;
     use crate::expressions::parser::new_parser_english;
     use crate::expressions::types::CellReferenceRC;
 
@@ -275,7 +292,7 @@ mod tests {
             first,
             last,
         };
-        FormulaRun::new(area, &parsed(formula, first))
+        FormulaRun::new(area, &parsed(formula, first), Names::untold())
     }
 
     const FORMULAS: [&str; 8] = [
@@ -326,7 +343,7 @@ mod tests {
                 .area
                 .cells()
                 .flat_map(|cell| {
-                    let rects = precedent_rects(&node, cell, cell).unwrap();
+                    let rects = precedent_rects(&node, cell, cell, Names::untold()).unwrap();
                     rects.into_iter().map(move |rect| (rect, cell))
                 })
                 .collect();

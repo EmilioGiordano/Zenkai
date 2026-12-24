@@ -4,10 +4,10 @@ use crate::{
     cell_hash::CellHashMap,
     criteria_ranges::CriteriaRanges,
     dependency_index::{CellKey, DependencyIndex},
-    expressions::{parser::Node, types::CellReferenceIndex},
+    expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     line_edit::LineEdit,
     model::{CellState, Model},
-    types::{ArrayKind, Cell},
+    types::{ArrayKind, Cell, FormulaValue},
     user_model::recalculation::Edits,
 };
 
@@ -186,10 +186,15 @@ impl Model<'_> {
             self.evaluate_indexed();
             return None;
         }
+        if dependencies.index.read_changed_names(self.names_read())
+            && matches!(dependencies.tainted, Taint::Cells(_))
+        {
+            dependencies.tainted = Taint::Unknown;
+        }
         for &cell in &edited.cells {
             dependencies.index.forget_flags(cell);
             if let Some(node) = self.formula_node(cell) {
-                dependencies.index.add(cell, node);
+                dependencies.index.add(cell, node, self.names_read());
                 if matches!(dependencies.tainted, Taint::Cells(_)) {
                     dependencies.tainted = Taint::Unknown;
                 }
@@ -206,12 +211,13 @@ impl Model<'_> {
                 dependencies.tainted = Taint::Unknown;
             }
             let shared = self.formula_shared_over(area);
-            if shared.is_some_and(|node| dependencies.index.add_run(*area, node)) {
+            let names = self.names_read();
+            if shared.is_some_and(|node| dependencies.index.add_run(*area, node, names)) {
                 continue;
             }
             for cell in self.formulas_in(area) {
                 if let Some(node) = self.formula_node(cell) {
-                    dependencies.index.add(cell, node);
+                    dependencies.index.add(cell, node, names);
                 }
             }
         }
@@ -322,7 +328,7 @@ impl Model<'_> {
             for (row, column, cell) in worksheet.sheet_data.iter() {
                 let key = (sheet, row, column);
                 if let Some(node) = self.formula_node(key) {
-                    index.add(key, node);
+                    index.add(key, node, self.names_read());
                 }
                 if !cell.is_cached_value() && self.may_spill(sheet, cell) {
                     if let Some(size) = cell.dynamic_range() {
@@ -395,15 +401,30 @@ impl Model<'_> {
         })
     }
 
-    // The formula when every cell of `area` holds the same one, and none is an array.
+    // The formula when every cell of `area` holds the same one, and gives one value.
     fn formula_shared_over(&self, area: &CellArea) -> Option<&Node> {
         let mut shared = None;
+        let mut gives_one_value = false;
         let mut count = 0;
         for (_, _, cell) in self.cells_between(area) {
-            let Cell::CellFormula { f, .. } = cell else {
-                return None;
+            let formula = match cell {
+                Cell::CellFormula { f, .. } => *f,
+                Cell::ArrayFormula(array) => {
+                    let is_blocked =
+                        matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
+                    if array.kind != ArrayKind::Dynamic || array.r != (1, 1) || is_blocked {
+                        return None;
+                    }
+                    // The rest depends on the formula alone, so it is asked for one cell.
+                    if !gives_one_value && self.may_spill(area.sheet, cell) {
+                        return None;
+                    }
+                    gives_one_value = true;
+                    array.f
+                }
+                _ => return None,
             };
-            if cell.is_cached_value() || *shared.get_or_insert(*f) != *f {
+            if cell.is_cached_value() || *shared.get_or_insert(formula) != formula {
                 return None;
             }
             count += 1;

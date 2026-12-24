@@ -75,6 +75,7 @@ mod lambda_use;
 mod lookup_indexes;
 mod model;
 mod name_cuts;
+mod name_dependencies;
 mod name_formulas;
 mod name_rename;
 mod name_use;

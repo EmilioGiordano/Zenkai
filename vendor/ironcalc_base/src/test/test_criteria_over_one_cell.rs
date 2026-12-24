@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::dependency_index::{precedent_rects, CellKey};
+use crate::name_dependencies::Names;
 use crate::test::util::{edits_of, new_empty_model};
 use crate::{Model, Recalculation};
 
@@ -243,7 +244,7 @@ fn a_range_to_add_that_a_function_picks_is_read_without_being_volatile() {
     };
     let reads = |formula: &str| {
         let cell = (0, 1, 8);
-        precedent_rects(&node(formula), cell, cell)
+        precedent_rects(&node(formula), cell, cell, Names::untold())
     };
     let sums = reads("=SUMIF($A$1:$A$3,\">0\",INDEX($B$1:$C$2,0,MATCH(5,$E$1:$F$1,0)))").unwrap();
     assert!(sums.contains(&(0, 1, 2, 4, 3)), "{sums:?}");

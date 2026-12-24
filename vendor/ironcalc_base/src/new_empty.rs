@@ -274,6 +274,7 @@ impl<'a> Model<'a> {
 
         refuse_endless_names(&mut parsed_defined_names);
         self.parsed_defined_names = parsed_defined_names;
+        self.number_names();
     }
 
     /// Reparses all formulas and defined names
@@ -835,6 +836,7 @@ impl<'a> Model<'a> {
             spill_reads: SpillReads::default(),
             name_cuts: NameCuts::default(),
             name_use: NameUse::default(),
+            name_order: Vec::new(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,
