@@ -40,7 +40,7 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::save::{ModelData, SaveSnapshot, SaveTarget};
+use crate::save::{History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::Relationships;
@@ -51,6 +51,7 @@ use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::format_table_range;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
+use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
     BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
     Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language, LineAxis,
@@ -1798,8 +1799,7 @@ impl Workbook {
     // them, so a sheet whose stored values were stale is written again by the next save.
     pub(crate) fn from_file(
         book: ironcalc::base::types::Workbook,
-        settings: Vec<SheetSettings>,
-        tables: Vec<Option<Vec<zenkai_xlsx_reader::SheetTablePart>>>,
+        beside: ReadBeside,
         file: Option<FileOnDisk<'_>>,
         known: Option<KnownFile>,
         opened: &[Unsupported],
@@ -1807,7 +1807,8 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried = carried_by_position(&model, settings, tables);
+        let carried =
+            carried_by_position(&model, beside.settings, beside.tables).with_links(beside.links);
         let saved = SavedSlot::default();
         saved.set_known(known);
         if let Some(file) = file {
@@ -2110,10 +2111,15 @@ impl Workbook {
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
+        let history = match self.model.undo_depth() {
+            0 => History::Untouched,
+            _ => History::Edited,
+        };
         crate::save::snapshot(
             path,
             target,
             model,
+            history,
             &self.carried,
             &self.saved,
             &self.opened,

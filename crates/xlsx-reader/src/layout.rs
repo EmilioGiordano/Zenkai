@@ -1,8 +1,9 @@
 use std::collections::HashSet;
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek};
 
 use crate::ReadError;
 use crate::base::NamesPlace;
+use crate::end_spaces::{EndSpaces, SpaceMarker};
 use crate::links::SheetLinks;
 use crate::package::Package;
 use crate::shared_strings::{SST_HEAD_BYTES, sst_root};
@@ -20,6 +21,10 @@ pub struct PackageLayout {
     pub names_place: NamesPlace,
     // By position, as `worksheets`.
     pub sheet_links: Vec<SheetLinks>,
+    // By position, the model's number of each formula the part writes as a shared one.
+    pub shared_formulas: Vec<Vec<i32>>,
+    // By position, whether the part holds a value Excel refuses the file for.
+    pub refused_values: Vec<bool>,
 }
 
 // A zip may hold two entries of one name. Readers look a name up and get one of them, so
@@ -60,7 +65,7 @@ pub enum SharedStrings {
     Absent,
     // The part holds exactly the strings the model starts with, in the same order,
     // under an unprefixed <sst> that new <si> elements can be appended to.
-    Aligned(usize),
+    Aligned(usize, EndSpaces),
     Unaligned,
 }
 
@@ -85,43 +90,89 @@ pub(crate) fn shared_strings_layout<R: Read + Seek>(
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
     let mut guard = budgets.stream_reread(entry, meter, name);
     let mut scan = StringScan::default();
+    let mut marker = SpaceMarker::default();
+    let unreadable = |e: io::Error| ReadError::Unreadable(e.to_string());
     let mut chunk = [0u8; CHUNK_BYTES];
     loop {
         match guard.read_chunk(&mut chunk)? {
             0 => break,
-            read => scan.push(&chunk[..read]),
+            read => {
+                scan.push(&chunk[..read]);
+                marker
+                    .push(&chunk[..read], &mut io::sink())
+                    .map_err(unreadable)?;
+            }
         }
     }
+    let spaces = marker.finish(&mut io::sink()).map_err(unreadable)?;
     Ok(match scan.appendable_items() {
-        Some(items) if items == imported => SharedStrings::Aligned(items),
+        Some(items) if items == imported => SharedStrings::Aligned(items, spaces),
         _ => SharedStrings::Unaligned,
     })
 }
 
-// Counts <si> start tags across chunk boundaries. Text holds no '<', so every match is
-// a tag, except inside CDATA, whose presence alone makes the part unaligned. The head
-// and the last characters other than white space are kept to check the part can be
-// appended to the way a save does it.
+// Counts <si> start tags and finds the closing </sst> across chunk boundaries, skipping
+// comments and instructions. Text holds no '<', so every other match is a tag, except inside
+// CDATA, whose presence alone makes the part unaligned. The head is kept to find the root.
 #[derive(Default)]
 pub(crate) struct StringScan {
     carry: Vec<u8>,
+    // Where `carry` starts in the part.
+    offset: u64,
+    // Positions before this one belong to markup already matched.
+    resume_at: u64,
+    // The end of the comment or instruction being skipped.
+    skipping: Option<&'static [u8]>,
     items: usize,
     unprefixed_root: bool,
     character_data: bool,
     head: Vec<u8>,
-    ending: Vec<u8>,
+    root_end: RootEnd,
+    closing_at: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RootEnd {
+    #[default]
+    Unseen,
+    InTag,
+    Closed,
+    // Something other than white space, comments and instructions came after it.
+    Followed,
+}
+
+// The length of the opening and the closing of a comment or instruction starting `rest`.
+pub(crate) fn skipped_markup(rest: &[u8]) -> Option<(usize, &'static [u8])> {
+    if rest.starts_with(b"<!--") {
+        Some((4, b"-->"))
+    } else if rest.starts_with(b"<?") {
+        Some((2, b"?>"))
+    } else {
+        None
+    }
 }
 
 const LONGEST_PATTERN: usize = 9;
-const ENDING: &[u8] = b"</sst>";
 
 impl StringScan {
     // The number of items, when a save can append to the part: an unprefixed open root
-    // near the start, no character data and </sst> last.
+    // near the start, no character data, and </sst> last but for comments and instructions.
     pub(crate) fn appendable_items(mut self) -> Option<usize> {
         self.finish();
-        let closed = sst_root(&self.head).is_some() && self.ending == ENDING;
+        let closed = sst_root(&self.head).is_some()
+            && self.root_end == RootEnd::Closed
+            && self.skipping.is_none();
         (self.unprefixed_root && !self.character_data && closed).then_some(self.items)
+    }
+
+    // Where the closing tag starts, once one is seen.
+    pub(crate) fn closing_at(&self) -> Option<u64> {
+        (self.root_end != RootEnd::Unseen).then_some(self.closing_at)
+    }
+
+    // How much of the part has been looked at; the rest waits for more bytes.
+    pub(crate) fn scanned_bytes(&self) -> u64 {
+        self.offset
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) {
@@ -129,48 +180,78 @@ impl StringScan {
             .saturating_sub(self.head.len())
             .min(chunk.len());
         self.head.extend_from_slice(&chunk[..wanted]);
-        let mut last: Vec<u8> = chunk
-            .iter()
-            .rev()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .take(ENDING.len())
-            .copied()
-            .collect();
-        last.reverse();
-        self.ending.extend_from_slice(&last);
-        let excess = self.ending.len().saturating_sub(ENDING.len());
-        self.ending.drain(..excess);
         self.scan(chunk);
     }
 
     fn scan(&mut self, chunk: &[u8]) {
         let mut window = std::mem::take(&mut self.carry);
         window.extend_from_slice(chunk);
-        let delimited = |at: usize, name: &[u8]| {
-            window[at..].starts_with(name)
-                && matches!(
-                    window.get(at + name.len()),
-                    Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
-                )
-        };
         let scanned = window.len().saturating_sub(LONGEST_PATTERN);
-        for at in 0..scanned {
-            if window[at] != b'<' {
-                continue;
+        let mut at = 0;
+        while at < scanned {
+            // Up to the closing tag only markup matters, and most of a part is text.
+            if self.skipping.is_none() && self.root_end == RootEnd::Unseen {
+                match window[at..scanned].iter().position(|&byte| byte == b'<') {
+                    Some(text) => at += text,
+                    None => break,
+                }
             }
-            if delimited(at, b"<si") {
-                self.items += 1;
-            } else if delimited(at, b"<sst") {
-                self.unprefixed_root = true;
-            } else if window[at..].starts_with(b"<![CDATA[") {
-                self.character_data = true;
+            let position = self.offset + at as u64;
+            if position >= self.resume_at {
+                self.step(&window[at..], position);
             }
+            at += 1;
         }
+        self.offset += scanned as u64;
         self.carry = window[scanned..].to_vec();
     }
 
+    fn step(&mut self, rest: &[u8], position: u64) {
+        if let Some(end) = self.skipping {
+            if rest.starts_with(end) {
+                self.skipping = None;
+                self.resume_at = position + end.len() as u64;
+            }
+            return;
+        }
+        if let Some((opening, end)) = skipped_markup(rest) {
+            self.skipping = Some(end);
+            self.resume_at = position + opening as u64;
+            if self.root_end == RootEnd::InTag {
+                self.root_end = RootEnd::Followed;
+            }
+            return;
+        }
+        let delimited = |name: &[u8]| {
+            rest.starts_with(name)
+                && matches!(
+                    rest.get(name.len()),
+                    Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
+                )
+        };
+        let space = rest.first().is_some_and(u8::is_ascii_whitespace);
+        match self.root_end {
+            RootEnd::Unseen if rest.starts_with(b"<") => {
+                if delimited(b"<si") {
+                    self.items += 1;
+                } else if delimited(b"<sst") {
+                    self.unprefixed_root = true;
+                } else if delimited(b"</sst") {
+                    self.root_end = RootEnd::InTag;
+                    self.closing_at = position;
+                    self.resume_at = position + 5;
+                } else if rest.starts_with(b"<![CDATA[") {
+                    self.character_data = true;
+                }
+            }
+            RootEnd::InTag if rest.starts_with(b">") => self.root_end = RootEnd::Closed,
+            RootEnd::InTag | RootEnd::Closed if !space => self.root_end = RootEnd::Followed,
+            _ => {}
+        }
+    }
+
     // Flushes the held tail; the padding is no tag, so it adds no match.
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         self.scan(&[b' '; LONGEST_PATTERN]);
     }
 }
@@ -228,10 +309,11 @@ mod tests {
 ";
         for chunk in 1..xml.len() {
             let scan = scanned(xml, chunk);
-            assert_eq!(scan.ending, b"</sst>", "chunk {chunk}");
             assert!(scan.head.starts_with(b"<sst>"));
+            assert_eq!(scan.appendable_items(), Some(1), "chunk {chunk}");
         }
-        assert_ne!(scanned("<sst><si/></sst><!-- -->", 3).ending, b"</sst>");
+        let followed = scanned("<sst><si/></sst><si/>", 3);
+        assert_eq!(followed.appendable_items(), None);
     }
 }
 
@@ -241,7 +323,7 @@ mod read_tests {
 
     use ironcalc::base::Model;
 
-    use super::SharedStrings;
+    use super::{EndSpaces, SharedStrings};
     use crate::styles_part::StylesShape;
 
     fn saved(model: &Model) -> Vec<u8> {
@@ -262,7 +344,10 @@ mod read_tests {
             opened.layout.worksheets,
             ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"]
         );
-        assert_eq!(opened.layout.shared_strings, SharedStrings::Aligned(2));
+        assert_eq!(
+            opened.layout.shared_strings,
+            SharedStrings::Aligned(2, EndSpaces::Marked)
+        );
         let nothing = crate::SheetLinks::Known(Default::default());
         assert_eq!(opened.layout.sheet_links, [nothing.clone(), nothing]);
         let styles = &opened.book.styles;
