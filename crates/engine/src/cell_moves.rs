@@ -253,7 +253,6 @@ mod tests {
     use zenkai_types::RowIdx;
 
     use super::*;
-    use crate::error::EngineError;
     use crate::workbook::Engine;
 
     const SHEET: SheetId = SheetId(0);
@@ -326,15 +325,16 @@ mod tests {
     fn undo_and_redo_of_lines_are_followed() {
         let mut book = formulas(&[("C5", "=A3")]);
         book.insert_rows(SHEET, RowIdx::clamped(1), 2).unwrap();
-        let steps: [fn(&mut Workbook) -> Result<(), EngineError>; 2] =
-            [Workbook::undo, Workbook::redo];
-        for step in steps {
+        for undo in [true, false] {
             let from = if book.input(SHEET, at("C7")).is_empty() {
                 "C5"
             } else {
                 "C7"
             };
-            let (entry, now) = followed(&mut book, from, |book| step(book).unwrap()).unwrap();
+            let step = |book: &mut Workbook| {
+                if undo { book.undo() } else { book.redo() }.unwrap();
+            };
+            let (entry, now) = followed(&mut book, from, step).unwrap();
             assert_eq!(entry, now);
             assert!(now.formula().is_some());
         }

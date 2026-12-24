@@ -890,7 +890,7 @@ mod tests {
         let rows = ["1", "2"].map(|text| vec![text.to_string()]);
         workbook.set_inputs(SHEET, cell("D2").pos, &rows).unwrap();
         assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["title", "2", "4"]);
-        let changes = write_over(&mut workbook, "A1", &[&["x", "x"]; 3]);
+        let changes = write_over(&mut workbook, "A1", &[&["x", "x"][..]; 3]);
         assert_eq!(changes.len(), 6);
         (workbook, review_of(changes))
     }
