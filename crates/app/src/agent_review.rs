@@ -683,6 +683,31 @@ mod tests {
         assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["7", "8", "9"]);
     }
 
+    #[test]
+    fn rejecting_leaves_the_cells_where_the_formula_of_the_user_spills_now() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows = ["7", "8", "9"].map(|text| vec![text.to_string()]);
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3)"], &[""], &[""]]);
+        let typed = "=SEQUENCE(3,1,100)";
+        workbook.set_input(SHEET, cell("A1").pos, typed).unwrap();
+        reject_unchanged(&mut workbook, &changes).unwrap();
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["100", "101", "102"]);
+    }
+
+    #[test]
+    fn a_cell_where_another_formula_of_the_agent_spills_is_no_change() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook
+            .set_input(SHEET, cell("A1").pos, "=SEQUENCE(3)")
+            .unwrap();
+        let changes = write_over(&mut workbook, "A1", &[&["=SEQUENCE(3,1,5)"], &[""], &[""]]);
+        let changed: Vec<CellRef> = changes.iter().map(|change| change.cell).collect();
+        assert_eq!(changed, [cell("A1")]);
+        reject_unchanged(&mut workbook, &changes).unwrap();
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+    }
+
     // An agent wrote over A1:B3, where A2:A3 held `=D2:D3*2` entered with Ctrl+Shift+Enter.
     fn array_written_over() -> (Workbook, Review) {
         let dir = tempfile::tempdir().unwrap();
