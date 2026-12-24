@@ -1650,8 +1650,8 @@ impl Workbook {
                 model.reorder_rows(&area(sheet, range), moves)
             })
             .map_err(rejected);
-        self.log_move(sheet, CellMove::Mixed(range));
         self.settled(written)?;
+        self.log_move(sheet, CellMove::Mixed(range));
         self.model.count_moved_edit();
         if styled {
             self.model.count_copy_edit();
@@ -2226,6 +2226,7 @@ impl Workbook {
             })
             .map_err(rejected)?;
         self.carried.open_move_step();
+        let moves_seen = self.moves_seen();
         let edited = edit(self);
         let taken_back = edited.is_err() && failed == FailedStep::TakenBack;
         let ended = if taken_back {
@@ -2239,6 +2240,7 @@ impl Workbook {
         self.settle_step();
         if taken_back {
             ended?;
+            self.model.forget_moves_after(moves_seen);
             return edited;
         }
         let value = edited?;
@@ -2824,18 +2826,15 @@ impl Engine for Workbook {
         self.check_paste_rows(sheet, target)?;
         select(&mut self.model, sheet, Range::single(at))?;
         self.log_content(sheet, target);
+        let corner = |row: i32, col: i32| {
+            CellPos::new(
+                RowIdx::clamped(i64::from(row) - 1),
+                ColIdx::clamped(i64::from(col) - 1),
+            )
+        };
+        let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
         if cut {
-            let corner = |row: i32, col: i32| {
-                CellPos::new(
-                    RowIdx::clamped(i64::from(row) - 1),
-                    ColIdx::clamped(i64::from(col) - 1),
-                )
-            };
-            let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
             self.log_content(SheetId(source_sheet), source);
-            self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
-            self.log_move(sheet, CellMove::Mixed(target));
-            self.log_move(sheet, CellMove::Cut);
         }
         let pasted = self
             .model
@@ -2855,6 +2854,9 @@ impl Engine for Workbook {
                 // and none of them is logged.
                 if cut {
                     self.model.record_unknown();
+                    self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+                    self.log_move(sheet, CellMove::Mixed(target));
+                    self.log_move(sheet, CellMove::Cut);
                 }
             });
         self.settled(pasted)

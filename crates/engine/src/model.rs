@@ -55,6 +55,12 @@ impl<T: Copy> ChangeLog<T> {
         }
     }
 
+    fn forget_after(&mut self, seen: u64) {
+        while self.last > seen && self.kept.pop_back().is_some() {
+            self.last -= 1;
+        }
+    }
+
     fn since(&self, seen: u64) -> Option<Vec<T>> {
         if seen > self.last {
             return None;
@@ -268,6 +274,11 @@ impl CachedModel {
 
     pub(crate) fn record_move(&mut self, moved: LoggedMove) {
         self.moves.push(moved);
+    }
+
+    // For a step taken back whole, which leaves every cell where it was.
+    pub(crate) fn forget_moves_after(&mut self, seen: u64) {
+        self.moves.forget_after(seen);
     }
 
     pub(crate) fn moves_seen(&self) -> u64 {
