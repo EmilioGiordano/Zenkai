@@ -183,11 +183,20 @@ impl StringScan {
         let mut window = std::mem::take(&mut self.carry);
         window.extend_from_slice(chunk);
         let scanned = window.len().saturating_sub(LONGEST_PATTERN);
-        for at in 0..scanned {
+        let mut at = 0;
+        while at < scanned {
+            // Up to the closing tag only markup matters, and most of a part is text.
+            if self.skipping.is_none() && self.root_end == RootEnd::Unseen {
+                match window[at..scanned].iter().position(|&byte| byte == b'<') {
+                    Some(text) => at += text,
+                    None => break,
+                }
+            }
             let position = self.offset + at as u64;
             if position >= self.resume_at {
                 self.step(&window[at..], position);
             }
+            at += 1;
         }
         self.offset += scanned as u64;
         self.carry = window[scanned..].to_vec();

@@ -52,6 +52,12 @@ impl SpaceMarker {
                 let (text, after) = rest.split_at(at);
                 self.text(text, out)?;
                 rest = after;
+                if let Some(tag) = plain_tag(rest) {
+                    self.markup.extend_from_slice(tag);
+                    self.end_markup(out)?;
+                    rest = &rest[tag.len()..];
+                    continue;
+                }
             }
             if let Some((&byte, after)) = rest.split_first() {
                 self.markup.push(byte);
@@ -161,6 +167,17 @@ impl SpaceMarker {
         }
         out.write_all(&self.open_content)
     }
+}
+
+// The tag `rest` starts with, when it is whole and has no quote: nearly all of a part.
+fn plain_tag(rest: &[u8]) -> Option<&[u8]> {
+    if matches!(rest.get(1)?, b'!' | b'?') {
+        return None;
+    }
+    let end = rest
+        .iter()
+        .position(|byte| matches!(byte, b'>' | b'"' | b'\''))?;
+    (rest[end] == b'>').then(|| &rest[..=end])
 }
 
 fn tag_name(rest: &[u8]) -> &[u8] {
