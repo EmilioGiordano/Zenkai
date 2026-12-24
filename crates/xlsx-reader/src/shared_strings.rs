@@ -2,6 +2,7 @@ use std::io::{self, Read, Write};
 
 use quick_xml::events::BytesStart;
 
+use crate::end_spaces::{EndSpaces, SpaceMarker};
 use crate::layout::StringScan;
 use crate::stream::{CHUNK_BYTES, Guard};
 
@@ -93,6 +94,35 @@ impl Closing {
     }
 }
 
+// What follows the root tag on its way out, marked first when the part needs it.
+struct Items {
+    marker: Option<SpaceMarker>,
+    marked: Vec<u8>,
+    closing: Closing,
+}
+
+impl Items {
+    fn push(&mut self, bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
+        match &mut self.marker {
+            Some(marker) => {
+                self.marked.clear();
+                marker.push(bytes, &mut self.marked)?;
+                self.closing.push(&self.marked, out)
+            }
+            None => self.closing.push(bytes, out),
+        }
+    }
+
+    fn finish(mut self, appended: &[u8], out: &mut impl Write) -> io::Result<()> {
+        if let Some(marker) = self.marker.take() {
+            self.marked.clear();
+            marker.finish(&mut self.marked)?;
+            self.closing.push(&self.marked, out)?;
+        }
+        self.closing.finish(appended, out)
+    }
+}
+
 pub(crate) struct GuardRead<'g, 'b, R>(pub(crate) &'g mut Guard<'b, R>);
 
 impl<R: Read> Read for GuardRead<'_, '_, R> {
@@ -102,11 +132,13 @@ impl<R: Read> Read for GuardRead<'_, '_, R> {
 }
 
 // Copies the part with `appended` (whole <si> elements) inserted before </sst> when the
-// part still holds exactly `expected` items, the count the open checked.
+// part still holds exactly `expected` items, the count the open checked. An unmarked part
+// also has the attribute added to its texts that need it.
 pub(crate) fn copy_appended<R: Read>(
     guard: &mut Guard<'_, R>,
     expected: usize,
     appended: &[u8],
+    spaces: EndSpaces,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let mut reader = GuardRead(guard);
@@ -119,16 +151,26 @@ pub(crate) fn copy_appended<R: Read>(
     let (start, end) =
         sst_root(&head).ok_or_else(|| invalid("the shared strings part has no <sst> root"))?;
     out.write_all(&head[..start])?;
-    out.write_all(&without_counts(&head[start..end])?)?;
-    let mut closing = Closing::default();
-    closing.push(&head[end..], out)?;
+    match appended.is_empty() {
+        true => out.write_all(&head[start..end])?,
+        false => out.write_all(&without_counts(&head[start..end])?)?,
+    }
+    let mut items = Items {
+        marker: match spaces {
+            EndSpaces::Unmarked => Some(SpaceMarker::default()),
+            EndSpaces::Marked => None,
+        },
+        marked: Vec::new(),
+        closing: Closing::default(),
+    };
+    items.push(&head[end..], out)?;
     let mut chunk = vec![0u8; CHUNK_BYTES];
     loop {
         match reader.read(&mut chunk)? {
             0 => break,
             read => {
                 scan.push(&chunk[..read]);
-                closing.push(&chunk[..read], out)?;
+                items.push(&chunk[..read], out)?;
             }
         }
     }
@@ -137,7 +179,7 @@ pub(crate) fn copy_appended<R: Read>(
             "the shared strings part is not the one the file was read with",
         ));
     }
-    closing.finish(appended, out)
+    items.finish(appended, out)
 }
 
 #[cfg(test)]

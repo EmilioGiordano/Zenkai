@@ -1,8 +1,9 @@
 use std::collections::HashSet;
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek};
 
 use crate::ReadError;
 use crate::base::NamesPlace;
+use crate::end_spaces::{EndSpaces, SpaceMarker};
 use crate::links::SheetLinks;
 use crate::package::Package;
 use crate::shared_strings::{SST_HEAD_BYTES, sst_root};
@@ -60,7 +61,7 @@ pub enum SharedStrings {
     Absent,
     // The part holds exactly the strings the model starts with, in the same order,
     // under an unprefixed <sst> that new <si> elements can be appended to.
-    Aligned(usize),
+    Aligned(usize, EndSpaces),
     Unaligned,
 }
 
@@ -85,15 +86,23 @@ pub(crate) fn shared_strings_layout<R: Read + Seek>(
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
     let mut guard = budgets.stream_reread(entry, meter, name);
     let mut scan = StringScan::default();
+    let mut marker = SpaceMarker::default();
+    let unreadable = |e: io::Error| ReadError::Unreadable(e.to_string());
     let mut chunk = [0u8; CHUNK_BYTES];
     loop {
         match guard.read_chunk(&mut chunk)? {
             0 => break,
-            read => scan.push(&chunk[..read]),
+            read => {
+                scan.push(&chunk[..read]);
+                marker
+                    .push(&chunk[..read], &mut io::sink())
+                    .map_err(unreadable)?;
+            }
         }
     }
+    let spaces = marker.finish(&mut io::sink()).map_err(unreadable)?;
     Ok(match scan.appendable_items() {
-        Some(items) if items == imported => SharedStrings::Aligned(items),
+        Some(items) if items == imported => SharedStrings::Aligned(items, spaces),
         _ => SharedStrings::Unaligned,
     })
 }
@@ -241,7 +250,7 @@ mod read_tests {
 
     use ironcalc::base::Model;
 
-    use super::SharedStrings;
+    use super::{EndSpaces, SharedStrings};
     use crate::styles_part::StylesShape;
 
     fn saved(model: &Model) -> Vec<u8> {
@@ -262,7 +271,10 @@ mod read_tests {
             opened.layout.worksheets,
             ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"]
         );
-        assert_eq!(opened.layout.shared_strings, SharedStrings::Aligned(2));
+        assert_eq!(
+            opened.layout.shared_strings,
+            SharedStrings::Aligned(2, EndSpaces::Marked)
+        );
         let nothing = crate::SheetLinks::Known(Default::default());
         assert_eq!(opened.layout.sheet_links, [nothing.clone(), nothing]);
         let styles = &opened.book.styles;

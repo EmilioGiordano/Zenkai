@@ -9,7 +9,7 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::{NamesPlace, Written};
+use zenkai_xlsx_reader::{EndSpaces, NamesPlace, Written};
 
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
@@ -267,7 +267,7 @@ fn full_contents(
         table_digests: HashMap::new(),
         kept_table_rels: vec![None; sheets.len()],
         held: Held::written_whole(written_whole(data, carried)),
-        strings: Strings::Aligned(data.book.shared_strings.len()),
+        strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
         styles: StylesBase::written(&data.book.styles)?,
         book,
         filters: filter_areas(data.book),
@@ -299,6 +299,7 @@ fn choose(
     path: &Path,
     target: SaveTarget,
     data: ModelData<'_>,
+    history: History,
     carried: &Carried,
     slot: &SavedSlot,
     opened: &[Unsupported],
@@ -339,7 +340,7 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, book, &prints, data, carried))?,
+            .in_scope(|| patch_plan(base, book, &prints, data, history, carried))?,
         None => {
             tracing::info!("no file of the same kind to copy from; the save writes everything");
             None
@@ -370,12 +371,21 @@ fn choose(
     })
 }
 
+// Whether the workbook has a step to undo since it was opened or made: the next save then
+// writes an edit, also one that left every sheet as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum History {
+    Untouched,
+    Edited,
+}
+
 // Runs under the workbook's read lock; everything here is proportional to the
 // workbook in memory, never to the file on disk.
 pub(crate) fn snapshot(
     path: &Path,
     target: SaveTarget,
     model: &Model<'_>,
+    history: History,
     carried: &Carried,
     slot: &SavedSlot,
     opened: &[Unsupported],
@@ -386,7 +396,7 @@ pub(crate) fn snapshot(
         chosen,
         adoption,
         fate,
-    } = run_with_engine_stack(|| choose(path, target, data, carried, slot, opened))?;
+    } = run_with_engine_stack(|| choose(path, target, data, history, carried, slot, opened))?;
     let plan = match chosen {
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets) => Plan::Full(FullPlan {

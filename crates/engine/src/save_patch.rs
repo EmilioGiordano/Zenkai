@@ -11,16 +11,18 @@ use ironcalc::export::{
     get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
 use zenkai_xlsx_reader::{
-    BasePackage, FILTER_DATABASE, NameFormula, NamesPlace, SHARED_STRINGS_PART, STYLES_PART,
-    StyleAppendix, ViewZoom, WORKBOOK_PART, Written, is_cannot_splice, normalized_part_name,
-    relationships_part,
+    BasePackage, EndSpaces, FILTER_DATABASE, NameFormula, NamesPlace, SHARED_STRINGS_PART,
+    STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written, is_cannot_splice,
+    normalized_part_name, relationships_part,
 };
 
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
-use crate::save::{ModelData, SHEET_BUFFER_BYTES, SheetJob, rejected, sheet_job, write_sheet};
+use crate::save::{
+    History, ModelData, SHEET_BUFFER_BYTES, SheetJob, rejected, sheet_job, write_sheet,
+};
 use crate::save_parts::PartWriter;
 use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings, sheet_ids};
@@ -69,6 +71,8 @@ pub(crate) struct PatchPlan {
     // which held `strings_in_file`.
     strings: Vec<u8>,
     strings_in_file: usize,
+    // `Unmarked` when the copy of the part must also mark the texts Excel would trim.
+    end_spaces: EndSpaces,
     // The styles the edits created, which go at the end of the file's styles part.
     styles: Option<Box<StyleAppendix>>,
     filter_names: Option<FilterNames>,
@@ -145,6 +149,7 @@ pub(crate) fn patch_plan(
     book: u64,
     prints: &[SheetPrint],
     data: ModelData<'_>,
+    history: History,
     carried: &Carried,
 ) -> Result<Option<Patched>, EngineError> {
     let saved = &base.contents;
@@ -177,19 +182,28 @@ pub(crate) fn patch_plan(
     );
     let all_strings = &data.book.shared_strings;
     let strings_in_file = match saved.strings {
-        Strings::Aligned(count) => count,
+        Strings::Aligned(count, _) => count,
         Strings::Absent => 0,
     };
+    // A save of an edit repairs the part; one without edits copies it as it is.
+    let edited = history == History::Edited || !changed.is_empty();
+    let end_spaces = match saved.strings {
+        Strings::Aligned(_, EndSpaces::Unmarked) if edited => EndSpaces::Unmarked,
+        _ => EndSpaces::Marked,
+    };
     let (strings, written_strings) = match saved.strings {
+        Strings::Aligned(count, _) if changed.is_empty() && end_spaces == EndSpaces::Unmarked => {
+            (Vec::new(), Strings::Aligned(count, EndSpaces::Marked))
+        }
         _ if changed.is_empty() => (Vec::new(), saved.strings),
-        Strings::Aligned(count) => match all_strings.get(count..) {
+        Strings::Aligned(count, _) => match all_strings.get(count..) {
             Some(added) => (
                 added
                     .iter()
                     .map(|text| get_shared_string_item_xml(text))
                     .collect::<String>()
                     .into_bytes(),
-                Strings::Aligned(all_strings.len()),
+                Strings::Aligned(all_strings.len(), EndSpaces::Marked),
             ),
             None => {
                 tracing::info!("the shared strings shrank; the save writes everything");
@@ -435,6 +449,7 @@ pub(crate) fn patch_plan(
             sheets,
             strings,
             strings_in_file,
+            end_spaces,
             styles: appendix.map(Box::new),
             filter_names,
             names,
@@ -507,7 +522,7 @@ fn check_strings(
     let present = names.iter().any(|name| name == strings_part);
     let same = match base.contents.strings {
         Strings::Absent => !present,
-        Strings::Aligned(count) => {
+        Strings::Aligned(count, _) => {
             present && package.shared_string_count().map_err(|e| unusable(&e))? == Some(count)
         }
     };
@@ -550,8 +565,9 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let writes_cells = plan.sheets.iter().any(SheetPatch::writes_cells);
     let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     check_facts(saved, &mut base)?;
-    // Appending checks the count as it copies.
-    if writes_cells && plan.strings.is_empty() {
+    // Appending and repairing check the count as they copy.
+    let mut repair = plan.end_spaces == EndSpaces::Unmarked;
+    if writes_cells && plan.strings.is_empty() && !repair {
         check_strings(saved, &mut base, &names, &strings_part)?;
     }
     // A rewritten sheet written without the elements that point into its relationships
@@ -684,17 +700,19 @@ pub(crate) fn write_patch<W: Write + Seek>(
             base.copy_styles(saved.contents.styles.counts, &appendix, &mut buffered)
                 .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
-        } else if name == strings_part && !strings_left.is_empty() {
+        } else if name == strings_part && (repair || !strings_left.is_empty()) {
             let _span = tracing::debug_span!("save_part", kind = "strings", part = %name).entered();
             parts.start_generated(&name)?;
             let mut buffered = BufWriter::new(&mut parts);
             base.copy_shared_strings(
                 strings_in_file,
                 &std::mem::take(&mut strings_left),
+                plan.end_spaces,
                 &mut buffered,
             )
             .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
+            repair = false;
         } else {
             let _span = tracing::debug_span!("save_part", kind = "copied", part = %name).entered();
             parts.copy(name, |zip| base.copy_raw(index, zip).map_err(copy_failed))?;
@@ -702,6 +720,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
     }
     if !sheets.is_empty()
         || !strings_left.is_empty()
+        || repair
         || styles_left.is_some()
         || !rewritten.is_empty()
         || !notes.is_empty()
@@ -717,12 +736,13 @@ mod tests {
     use std::sync::Arc;
 
     use ironcalc::base::Model;
+    use zenkai_xlsx_reader::EndSpaces;
 
     use super::patch_plan;
     use crate::error::EngineError;
     use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
-    use crate::save::ModelData;
+    use crate::save::{History, ModelData};
     use crate::saved::{
         Contents, Metadata, Remains, SavedFile, Stamp, Strings, sheet_ids, sheet_prints,
     };
@@ -746,7 +766,7 @@ mod tests {
             stamp: Stamp::of(&path).unwrap(),
             contents: Contents {
                 worksheets: Vec::new(),
-                strings: Strings::Aligned(data.book.shared_strings.len()),
+                strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
                 book,
                 filters: filter_areas(data.book),
@@ -767,9 +787,14 @@ mod tests {
             unspliceable: Vec::new(),
         };
         let prints = sheet_prints(data, &carried).unwrap();
-        let Err(EngineError::Rejected(reason)) =
-            patch_plan(Arc::new(base), book, &prints, data, &carried)
-        else {
+        let Err(EngineError::Rejected(reason)) = patch_plan(
+            Arc::new(base),
+            book,
+            &prints,
+            data,
+            History::Edited,
+            &carried,
+        ) else {
             panic!("a plan for a sheet the saved file lacks was not rejected");
         };
         assert!(reason.contains("not in the saved file"), "{reason}");
