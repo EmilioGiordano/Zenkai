@@ -114,9 +114,10 @@ pub(crate) fn edit_columns(
 
 #[cfg(test)]
 mod tests {
+    use ironcalc::base::LostColumns;
     use zenkai_types::{LineAxis, LineChange, LineOp, Range};
 
-    use super::edit_columns;
+    use super::{edit_columns, formulas_without};
 
     const TABLE: &str = concat!(
         r#"<x:table xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
@@ -159,6 +160,24 @@ mod tests {
             assert_eq!(held("tableColumn", "name"), columns, "{count} from {at}");
             assert_eq!(held("tableColumns", "count"), [columns.len().to_string()]);
         }
+    }
+
+    // A formula with a comment inside is left as it is, for the rewrite after it to refuse.
+    #[test]
+    fn a_comment_is_no_part_of_a_formula() {
+        let mut lost = LostColumns::default();
+        lost.insert("Sales", ["B".to_string()].iter(), &[]);
+        let with = |formula: &str| {
+            let formula = format!(
+                "<x:calculatedColumnFormula>{formula}</x:calculatedColumnFormula></x:tableColumn>"
+            );
+            let named = r#"name="C"/>"#;
+            TABLE.replacen(named, &format!(r#"name="C">{formula}"#), 1)
+        };
+        let edited = |formula: &str| formulas_without(&with(formula), "Sales", &lost);
+        assert_eq!(edited("Sales[B]*2"), Some(with("#REF!*2")));
+        assert_eq!(edited("Sales[A]<!--Sales[B]-->*2"), None);
+        assert_eq!(edited("Sales[<!--x-->B]*2"), None);
     }
 
     #[test]
