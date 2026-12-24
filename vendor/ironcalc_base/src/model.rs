@@ -274,6 +274,8 @@ pub struct Model<'a> {
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
     pub(crate) full_evaluations: u64,
+    /// How many formulas the incremental recalculations evaluated.
+    pub(crate) formulas_reevaluated: u64,
     /// How many times every conditional formatting rule was evaluated, since the model was
     /// created.
     pub(crate) conditional_formatting_evaluations: u64,
@@ -1990,6 +1992,7 @@ impl<'a> Model<'a> {
             range_totals: RangeTotals::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            formulas_reevaluated: 0,
             conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
