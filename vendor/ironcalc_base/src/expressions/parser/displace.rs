@@ -4,7 +4,9 @@
 //! It works on the parsed formula, so a formula that only moves with what it reads keeps its
 //! stored text, and the numbers and names in one that changes are not written and read again.
 
-use super::structured_reference::{any_node, change_leaves, StructuredReference, TableMoves};
+use super::structured_reference::{
+    any_node, change_leaves, name_sheet_of, names_table, StructuredReference, TableMoves,
+};
 use super::Node;
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::token::{Error, TableSpecifier};
@@ -398,4 +400,22 @@ pub(crate) fn displace(node: &Node, cell: &CellMove) -> Displaced {
         }
     });
     Displaced::Changed { node, lossy }
+}
+
+/// As [`displace`], only for the references to tables in the formula of a defined name, which
+/// tell their sheet once they are written as the cells they read. Whether one is.
+pub(crate) fn displace_tables(node: &mut Node, cell: &CellMove, sheets: &[String]) -> bool {
+    let mut changed = false;
+    change_leaves(node, &mut |leaf| {
+        let displaced = match names_table(leaf, &|_| true) {
+            true => cell.displaced(leaf),
+            false => None,
+        };
+        if let Some((displaced, _)) = displaced {
+            *leaf = displaced;
+            name_sheet_of(leaf, sheets);
+            changed = true;
+        }
+    });
+    changed
 }

@@ -45,7 +45,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `crates/engine/tests/excel_refusals.rs`.
 - The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
   `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
-  whose stored value the import may keep, so it is evaluated when the file is opened
+  whose stored value the import may keep, which any formula with a name counts as, so it is
+  evaluated when the file is opened
   (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
   the `ironcalc_base` patch. A `#SPILL!` or `#CALC!` that is not a formula stays `#VALUE!`, as
   the rich value parts Excel tells them apart with are not written, so `ERROR.TYPE.xlsx`, which
@@ -2053,10 +2054,66 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
   `src/test/user_model/test_cut_over_cells.rs`.
+- A defined name that holds a constant or a formula, such as `=0.21` or
+  `=SUM(Sheet1!$A$1:$A$5)*2`, is evaluated in the cell that uses it instead of giving `#NAME?`
+  (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
+  that cell. A name that reads itself, directly or through others, gives `#NAME?` as in Excel, and
+  so do chains of names that nest or multiply past a limit. While a cell uses a name, each name
+  it reads is evaluated once, unless it calls RAND, gives a LAMBDA, was refused a LAMBDA call or its
+  value does not fit in `MAX_KEPT_BYTES`.
+  What is evaluated again is counted, in nodes, elements and cells read, and past `MAX_WORK` the
+  use gives `#NAME?` (`src/name_use.rs`, which wraps `evaluate_node_in_context` and
+  `evaluate_cell`). One that does not parse, or has a reference with no sheet, still gives
+  `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
+  (`src/reference_operand.rs`, `src/functions/information/mod.rs`), a plain formula takes one cell
+  of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),
+  one that reaches an unknown function through a name keeps the value of the file
+  (`src/unknown_functions.rs`), and a cut moves the references of the name (`src/cut_paste.rs`).
+  A typed formula that computes on a name that may give several is stored as a dynamic array, as
+  Excel does, also over one that gives one value, but an edit no longer evaluates everything for
+  that one (`Model::may_spill`).
+  Needs the cut, unknown function and name cut patches. Tests: in `src/name_formulas.rs`,
+  `src/test/user_model/test_name_formulas.rs` and `src/test/test_typed_formula_kind.rs`.
+- A variable of a LET or a parameter of a LAMBDA hides the defined name called like it, as in Excel,
+  where the LET gave `#VALUE!` and the LAMBDA did not parse, also when it is called and whatever its
+  case (`src/expressions/parser/hidden_names.rs`). The value of a LET variable does not see the
+  variable, so `LET(f,LAMBDA(x,f(x)),f(1))` gives `#NAME?` where it overflowed the stack
+  (`src/functions/logical/let.rs`, `src/expressions/parser/stringify.rs`,
+  `src/unknown_functions.rs`). Stands on its own. Tests:
+  `a_variable_hides_the_defined_name_called_like_it` in `src/expressions/parser/tests/test_let.rs`
+  and `the_value_of_a_variable_calls_the_name_the_variable_hides_after_it` in
+  `src/test/user_model/test_name_formulas.rs`.
+- Renaming a defined name renames it in the names that read it, and undoing the edit or deletion
+  of a name gives its formula back as it was stored, which was read again in the language of the
+  model (`src/model.rs`, `src/user_model/undo_redo.rs`, `src/user_model/clipboard.rs`). Undoing a
+  rename gives back the text of every formula and name it wrote again, and a rename after which a
+  LET or LAMBDA would read a variable of its own for the name is refused (`src/name_rename.rs`).
+  Needs the two patches above. Tests: those about a rename and
+  `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
+  `src/test/user_model/test_name_formulas.rs`.
+- A cell that keeps the value of the file because a name led it to an unknown function is evaluated
+  once an edit of the names leads it to none, directly or through another name, instead of keeping
+  that value for ever and saving it. Undo gives the value back, with every cell of an array
+  (`src/unknown_functions.rs`, `src/types.rs`, `src/user_model/common.rs`,
+  `src/user_model/undo_redo.rs`). Needs the names with a formula patch. Tests:
+  `src/test/user_model/test_released_values.rs`.
+- A defined name that reads a table follows it as the formulas of the cells do: it keeps its text,
+  and is written as the cells it reads, with their sheet, when the parser drops the table, a row or
+  column edit does not carry it, or the sheet is copied, and undo gives the text back
+  (`src/table_names.rs`, `displace_tables` in `src/expressions/parser/displace.rs`,
+  `forget_tables_in_name` in `src/expressions/parser/structured_reference.rs`,
+  `src/line_edit/names.rs`, `src/new_empty.rs`, `src/user_model/`). `Model::set_parser_tables` also
+  returns the formulas that use a name when one may read a table that changed, and
+  `Model::tables_in_names` tells a caller which tables a file has to hold. `ironcalc` exports such a
+  name as the cells the table covers now, not the ones it had on open
+  (`ironcalc/src/export/workbook.rs`). Needs the structured references and the names with a formula
+  patches. Tests: `src/test/user_model/test_names_of_tables.rs` and Zenkai's
+  `crates/engine/tests/names_of_tables.rs`.
 - A LAMBDA that calls itself past 16,380 / (parameters + 1) calls deep, the limit users found in
   Excel, gives `#NUM!`, as there, instead of ending the process (`src/lambda_use.rs`). So does a
   formula that makes more than 16 million LAMBDA calls, and one whose nested calls hold more than
-  512 MB in their arguments and in the copy of its body each makes. The counts are of each formula,
+  512 MB in their arguments and in the copy of its body each makes. The LAMBDAs a formula defines
+  count too, called or not, and one that does not fit is not copied. The counts are of each formula,
   so what a cell gives does not depend on which is evaluated first. A model with a LAMBDA is
   evaluated on a thread with a stack of 512 MB, or 64 or 16 when that cannot be reserved, started
   once per evaluation. When less than an eighth is free it goes on in another, up to four at once;

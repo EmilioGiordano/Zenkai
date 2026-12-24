@@ -133,7 +133,6 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let last = args.len() - 1;
-        let body = args[last].clone();
         let parameters: Vec<NamedVariable> = args[..last]
             .iter()
             .filter_map(|n| {
@@ -156,7 +155,7 @@ impl<'a> Model<'a> {
             })
             .collect();
 
-        self.define_lambda(parameters, body)
+        self.define_lambda(&parameters, &args[last], cell)
     }
 }
 

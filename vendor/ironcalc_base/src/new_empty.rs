@@ -15,7 +15,7 @@ use crate::{
             stringify::{
                 rename_sheet_in_node, to_english_string, to_localized_string, to_rc_format,
             },
-            structured_reference::forget_structured_references,
+            structured_reference::{forget_structured_references, forget_tables_in_name},
             Node, Parser,
         },
         token::Error,
@@ -37,6 +37,8 @@ use crate::lambda_use::{Lambda, LambdaUse};
 use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
+use crate::name_formulas::refuse_endless_names;
+use crate::name_use::NameUse;
 use crate::open_budget::ResultText;
 use crate::range_totals::RangeTotals;
 use crate::sheet_references::SheetLosses;
@@ -206,6 +208,17 @@ impl<'a> Model<'a> {
         let mut parsed_defined_names = HashMap::new();
 
         for (name, formula, sheet_id) in entries {
+            let local_sheet_index = if let Some(sid) = sheet_id {
+                if let Some(idx) = self.get_sheet_index_by_sheet_id(sid) {
+                    Some(idx)
+                } else {
+                    // Sheet with given sheet_id not found.
+                    continue;
+                }
+            } else {
+                None
+            };
+
             let parsed_defined_name_formula = if let Ok(reference) =
                 ParsedReference::parse_reference_formula(None, &formula, self.locale, |n| {
                     self.get_sheet_index_by_name(n)
@@ -246,19 +259,11 @@ impl<'a> Model<'a> {
                     | Node::ErrorKind(Error::REF) => ParsedDefinedName::MissingReference,
                     // Such as `Sheet1!#REF!`, as Excel writes it, or a list with one.
                     _ if reads_lost_cells(formula_body) => ParsedDefinedName::MissingReference,
-                    _ => ParsedDefinedName::InvalidDefinedNameFormula,
+                    _ => match self.name_with_formula(&formula, local_sheet_index) {
+                        Some(formula) => ParsedDefinedName::Formula(Arc::new(formula)),
+                        None => ParsedDefinedName::InvalidDefinedNameFormula,
+                    },
                 }
-            };
-
-            let local_sheet_index = if let Some(sid) = sheet_id {
-                if let Some(idx) = self.get_sheet_index_by_sheet_id(sid) {
-                    Some(idx)
-                } else {
-                    // Sheet with given sheet_id not found.
-                    continue;
-                }
-            } else {
-                None
             };
 
             parsed_defined_names.insert(
@@ -267,6 +272,7 @@ impl<'a> Model<'a> {
             );
         }
 
+        refuse_endless_names(&mut parsed_defined_names);
         self.parsed_defined_names = parsed_defined_names;
     }
 
@@ -480,6 +486,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
+        let sheets = self.workbook.get_worksheet_names();
         // The tables of the source stay with it, so the copy reads its own cells instead.
         let tables = &self.workbook.tables;
         let keeps = |table_name: &str| {
@@ -515,6 +522,13 @@ impl<'a> Model<'a> {
         let mut ordered: Vec<&DefinedName> = defined_names.iter().collect();
         ordered.sort_by_key(|dn| dn.sheet_id != Some(source_sheet_id));
         let mut new_defined_names: Vec<DefinedName> = Vec::new();
+        let source_tables: HashSet<String> = self
+            .workbook
+            .tables
+            .iter()
+            .filter(|(_, table)| table.sheet_name == source_name)
+            .map(|(name, _)| name.clone())
+            .collect();
         for defined_name in ordered {
             let is_local_to_source = defined_name.sheet_id == Some(source_sheet_id);
             let is_global = defined_name.sheet_id.is_none();
@@ -541,6 +555,7 @@ impl<'a> Model<'a> {
                 .unwrap_or(&defined_name.formula);
             let mut node = self.parse_internal_formula(body, &context);
             let before = to_english_string(&node, &context);
+            forget_tables_in_name(&mut node, &sheets, &|table| !source_tables.contains(table));
             rename_sheet_in_node(&mut node, source_index, &new_name);
             let after = to_english_string(&node, &context);
 
@@ -819,6 +834,7 @@ impl<'a> Model<'a> {
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
             name_cuts: NameCuts::default(),
+            name_use: NameUse::default(),
             cf_runs: Vec::new(),
             cf_sink: Vec::new(),
             dependencies: None,

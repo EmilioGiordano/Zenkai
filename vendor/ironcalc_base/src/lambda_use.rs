@@ -84,6 +84,9 @@ struct FormulaCalls {
     // Why a call was refused. Nothing else is called until the first LAMBDA ends, or one that
     // calls itself twice would try again at each level.
     refusal: Option<&'static str>,
+    // Whether a LAMBDA was refused outside any call. The formula gives the error then, as what is
+    // left of it could take the error for a value.
+    is_definition_refused: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -169,7 +172,8 @@ impl LambdaUse {
         self.formula.running -= 1;
         self.formula.depth -= lambda.parameters.len() + 1;
         self.formula.held_bytes -= lambda.body_bytes;
-        if self.formula.running == 0 && self.formula.made <= self.limits.calls {
+        let is_kept = self.formula.is_definition_refused || self.formula.made > self.limits.calls;
+        if self.formula.running == 0 && !is_kept {
             self.formula.refusal = None;
         }
     }
@@ -205,10 +209,7 @@ fn bytes_of(node: &Node) -> usize {
                 ..
             } => bytes_of_sheet(sheet_name) + bytes_of_structured(structured),
             Node::WrongReferenceKind { sheet_name, .. } => bytes_of_sheet(sheet_name),
-            Node::LambdaDefKind { parameters, .. } => parameters
-                .iter()
-                .map(|parameter| size_of::<NamedVariable>() + parameter.name.len())
-                .sum(),
+            Node::LambdaDefKind { parameters, .. } => bytes_of_parameters(parameters),
             Node::DefinedNameKind((name, _, formula)) => name.len() + formula.len(),
             Node::ParseErrorKind {
                 formula, message, ..
@@ -235,6 +236,13 @@ fn bytes_of(node: &Node) -> usize {
         false
     });
     bytes.get()
+}
+
+fn bytes_of_parameters(parameters: &[NamedVariable]) -> usize {
+    parameters
+        .iter()
+        .map(|parameter| size_of::<NamedVariable>() + parameter.name.len())
+        .sum()
 }
 
 fn bytes_of_sheet(name: &Option<String>) -> usize {
@@ -280,8 +288,13 @@ impl Model<'_> {
         self.forget_lambdas(first_lambda, None);
         // A node keeps an id in 32 bits, which the calls of many cells together could pass.
         self.last_variable_id = first_variable;
-        self.lambda_use.formula = outer;
-        result
+        let formula = std::mem::replace(&mut self.lambda_use.formula, outer);
+        match formula.refusal {
+            Some(reason) if formula.is_definition_refused => {
+                CalcResult::new_error(Error::NUM, cell, reason.to_string())
+            }
+            _ => result,
+        }
     }
 
     /// Evaluates a copy of the body of a LAMBDA, with its parameters bound.
@@ -387,13 +400,27 @@ impl Model<'_> {
         })
     }
 
+    /// Copies the LAMBDA, when what the formula holds leaves room for it.
     pub(crate) fn define_lambda(
         &mut self,
-        parameters: Vec<NamedVariable>,
-        body: Node,
+        parameters: &[NamedVariable],
+        body: &Node,
+        cell: CellReferenceIndex,
     ) -> CalcResult {
-        let lambda = Arc::new(Lambda::new(parameters, body));
-        let held_bytes = lambda.body_bytes;
+        if let Some(error) = self.refused_lambda_call(cell) {
+            return error;
+        }
+        let body_bytes = bytes_of(body);
+        let held_bytes = body_bytes + bytes_of_parameters(parameters);
+        if self.lambda_use.held_bytes() + held_bytes > self.lambda_use.limits.held_bytes {
+            self.lambda_use.formula.is_definition_refused = self.lambda_use.formula.running == 0;
+            return self.refuse_lambda_call("The LAMBDAs defined hold too much memory", cell);
+        }
+        let lambda = Arc::new(Lambda {
+            parameters: parameters.to_vec(),
+            body: body.clone(),
+            body_bytes,
+        });
         self.lambda_use.formula.defined_bytes += held_bytes;
         self.store_lambda(StoredLambda { lambda, held_bytes })
     }

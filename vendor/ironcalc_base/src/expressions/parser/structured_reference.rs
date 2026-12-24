@@ -164,9 +164,50 @@ pub fn forget_structured_references(node: &mut Node, keeps: &dyn Fn(&str) -> boo
     });
 }
 
+/// Gives a leaf that names no sheet the one it reads: outside of a cell there is none to take.
+pub(crate) fn name_sheet_of(leaf: &mut Node, sheets: &[String]) {
+    let (Node::ReferenceKind {
+        sheet_name,
+        sheet_index,
+        ..
+    }
+    | Node::RangeKind {
+        sheet_name,
+        sheet_index,
+        ..
+    }) = leaf
+    else {
+        return;
+    };
+    if sheet_name.is_none() {
+        *sheet_name = sheets.get(*sheet_index as usize).cloned();
+    }
+}
+
+/// As [`forget_structured_references`] for the formula of a defined name, where a range tells
+/// its sheet. `sheets` are the names of those of the workbook.
+pub fn forget_tables_in_name(node: &mut Node, sheets: &[String], keeps: &dyn Fn(&str) -> bool) {
+    change_leaves(node, &mut |leaf| {
+        if names_table(leaf, &|table| !keeps(table)) {
+            name_sheet_of(leaf, sheets);
+        }
+    });
+    forget_structured_references(node, keeps);
+}
+
 // Calls `change` on every node that holds no other. The walk keeps its own stack, as
 // formulas can nest deeply.
 pub(crate) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) {
+    change_leaves_and_calls(node, change, &mut |_| {});
+}
+
+/// As [`change_leaves`], and calls `change_name` on the name of every function that is a variable
+/// or a defined name.
+pub(crate) fn change_leaves_and_calls(
+    node: &mut Node,
+    change: &mut dyn FnMut(&mut Node),
+    change_name: &mut dyn FnMut(&mut String),
+) {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         match node {
@@ -179,7 +220,9 @@ pub(crate) fn change_leaves(node: &mut Node, change: &mut dyn FnMut(&mut Node)) 
                 pending.push(left);
                 pending.push(right);
             }
-            Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
+            Node::FunctionKind { args, .. } => pending.extend(args.iter_mut()),
+            Node::NamedFunctionKind { name, args, .. } => {
+                change_name(name);
                 pending.extend(args.iter_mut());
             }
             Node::LambdaCallKind { lambda, args } => {
@@ -309,43 +352,48 @@ pub fn any_node(node: &Node, found: &dyn Fn(&Node) -> bool) -> bool {
         if found(node) {
             return true;
         }
-        match node {
-            Node::OpRangeKind { left, right }
-            | Node::OpConcatenateKind { left, right }
-            | Node::OpSumKind { left, right, .. }
-            | Node::OpProductKind { left, right, .. }
-            | Node::OpPowerKind { left, right }
-            | Node::CompareKind { left, right, .. } => {
-                pending.push(left);
-                pending.push(right);
-            }
-            Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
-                pending.extend(args);
-            }
-            Node::LambdaCallKind { lambda, args } => {
-                pending.push(lambda);
-                pending.extend(args);
-            }
-            Node::LambdaDefKind { body: child, .. }
-            | Node::ImplicitIntersection { child, .. }
-            | Node::SpillRangeOperator { child }
-            | Node::ParenthesesKind { child }
-            | Node::UnaryKind { right: child, .. } => pending.push(child),
-            Node::ReferenceKind { .. }
-            | Node::RangeKind { .. }
-            | Node::BooleanKind(_)
-            | Node::NumberKind(_)
-            | Node::StringKind(_)
-            | Node::WrongReferenceKind { .. }
-            | Node::WrongRangeKind { .. }
-            | Node::ArrayKind(_)
-            | Node::DefinedNameKind(_)
-            | Node::TableNameKind(_)
-            | Node::NamedVariableKind { .. }
-            | Node::ErrorKind(_)
-            | Node::ParseErrorKind { .. }
-            | Node::EmptyArgKind => {}
-        }
+        push_children(node, &mut |child| pending.push(child));
     }
     false
+}
+
+/// Gives `push` the nodes right inside of `node`.
+pub(crate) fn push_children<'n>(node: &'n Node, push: &mut dyn FnMut(&'n Node)) {
+    match node {
+        Node::OpRangeKind { left, right }
+        | Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => {
+            push(left);
+            push(right);
+        }
+        Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
+            args.iter().for_each(push);
+        }
+        Node::LambdaCallKind { lambda, args } => {
+            push(lambda);
+            args.iter().for_each(push);
+        }
+        Node::LambdaDefKind { body: child, .. }
+        | Node::ImplicitIntersection { child, .. }
+        | Node::SpillRangeOperator { child }
+        | Node::ParenthesesKind { child }
+        | Node::UnaryKind { right: child, .. } => push(child),
+        Node::ReferenceKind { .. }
+        | Node::RangeKind { .. }
+        | Node::BooleanKind(_)
+        | Node::NumberKind(_)
+        | Node::StringKind(_)
+        | Node::WrongReferenceKind { .. }
+        | Node::WrongRangeKind { .. }
+        | Node::ArrayKind(_)
+        | Node::DefinedNameKind(_)
+        | Node::TableNameKind(_)
+        | Node::NamedVariableKind { .. }
+        | Node::ErrorKind(_)
+        | Node::ParseErrorKind { .. }
+        | Node::EmptyArgKind => {}
+    }
 }

@@ -1,3 +1,4 @@
+use crate::expressions::parser::hidden_names::hide_name;
 use crate::expressions::parser::{ExpectedTokens, NamedVariable, Node, Parser};
 use crate::expressions::token::TokenType;
 
@@ -20,11 +21,12 @@ impl<'a> Parser<'a> {
         }
 
         let mut parameters = Vec::new();
+        let mut hidden = Vec::new();
 
         // Parse items one by one. Items followed by the separator are parameters (must
         // be plain names or [name]). The final item before ')' is the body expression.
         let mut arg_index = 1;
-        let body = loop {
+        let mut body = loop {
             // The cursor is currently in item `arg_index` of LAMBDA, so an EOF
             // here reports the argument context for the Formula Helper. LAMBDA
             // is parsed specially (not through `parse_function_args`), so this
@@ -73,6 +75,14 @@ impl<'a> Parser<'a> {
                             is_optional,
                         });
                     }
+                    Node::DefinedNameKind((name, ..)) => {
+                        hidden.push(name.clone());
+                        parameters.push(NamedVariable {
+                            name,
+                            id: None,
+                            is_optional: bracket_optional,
+                        });
+                    }
                     _ => {
                         return Node::ParseErrorKind {
                             formula: self.lexer.get_formula(),
@@ -95,6 +105,9 @@ impl<'a> Parser<'a> {
             }
         };
 
+        for name in &hidden {
+            hide_name(&mut body, name);
+        }
         let def = Node::LambdaDefKind {
             parameters,
             body: Box::new(body),

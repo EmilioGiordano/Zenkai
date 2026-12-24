@@ -5,7 +5,7 @@ use ironcalc_base::Model;
 
 use crate::error::XlsxError;
 use crate::export::save_to_icalc;
-use crate::export::{get_style_items_xml, StyleItemCounts, StyleItems};
+use crate::export::{get_defined_name_formulas, get_style_items_xml, StyleItemCounts, StyleItems};
 use crate::import::load_from_icalc;
 use crate::{export::save_to_xlsx, import::load_from_xlsx};
 
@@ -1479,6 +1479,20 @@ fn sales_model() -> Model<'static> {
     }
     model.evaluate();
     model
+}
+
+// A name has no cell to take the sheet from, so the cells of the table tell theirs.
+#[test]
+fn a_name_that_reads_a_table_is_written_with_its_sheet_when_the_table_goes() {
+    let mut model = sales_model();
+    model
+        .new_defined_name("sold", None, "=SUM(Sales[Qty])")
+        .unwrap();
+    let workbook = &model.workbook;
+    let names: Vec<_> = workbook.defined_names.iter().collect();
+    let written = |is_kept| get_defined_name_formulas(workbook, &names, &|_| is_kept);
+    assert_eq!(written(true), ["SUM(Sales[Qty])"]);
+    assert_eq!(written(false), ["SUM(Sheet1!$B$2:$B$4)"]);
 }
 
 // Written for a file that keeps the table, a formula naming it keeps its text, and is never

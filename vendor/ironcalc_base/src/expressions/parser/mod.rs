@@ -53,6 +53,7 @@ use token::OpCompare;
 
 pub(crate) mod cut_range;
 pub(crate) mod displace;
+mod hidden_names;
 mod lambda;
 pub mod move_formula;
 pub mod static_analysis;
@@ -1029,7 +1030,7 @@ impl<'a> Parser<'a> {
                         .trim_start_matches("_xlfn.")
                         .trim_start_matches("_xlpm.")
                         .to_string();
-                    let args = match self.parse_function_args(&display_name) {
+                    let mut args = match self.parse_function_args(&display_name) {
                         Ok(s) => s,
                         Err(e) => return e,
                     };
@@ -1086,22 +1087,14 @@ impl<'a> Parser<'a> {
                         };
                     }
                     // We should do this *only* importing functions from xlsx
-                    if let Some(function_kind) = self
-                        .language
-                        .functions
+                    let functions = &self.language.functions;
+                    if let Some(function_kind) = functions
                         .lookup(name.trim_start_matches("_xlfn._xlws."))
+                        .or_else(|| functions.lookup(name.trim_start_matches("_xlfn.")))
                     {
-                        return Node::FunctionKind {
-                            kind: function_kind,
-                            args,
-                        };
-                    }
-
-                    if let Some(function_kind) = self
-                        .language
-                        .functions
-                        .lookup(name.trim_start_matches("_xlfn."))
-                    {
+                        if function_kind == Function::Let {
+                            hidden_names::hide_names_in_let(&mut args);
+                        }
                         return Node::FunctionKind {
                             kind: function_kind,
                             args,

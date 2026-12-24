@@ -181,6 +181,7 @@ impl Model<'_> {
         // A name without a sheet is read from the first one, see `defined_name_context`.
         let unnamed = edit.sheet == 0;
         let opposite = edit.opposite();
+        let of_tables = self.names_of_tables(&|_| true);
         let lost_columns = self.lost_columns(table_moves);
         let mut lost = Vec::new();
         let mut changed = false;
@@ -200,6 +201,12 @@ impl Model<'_> {
             if let Some(moved) = moved {
                 name.formula = moved;
                 changed = true;
+            }
+        }
+        for name in self.displace_tables_in_names(of_tables, edit, table_moves) {
+            changed = true;
+            if !lost.iter().any(|lost| lost.place == name.place) {
+                lost.push(name);
             }
         }
         if changed {
@@ -223,7 +230,7 @@ impl Model<'_> {
         lost
     }
 
-    pub(super) fn restore_names(&mut self, lost: &[LostName]) -> Result<(), String> {
+    pub(crate) fn restore_names(&mut self, lost: &[LostName]) -> Result<(), String> {
         if lost.is_empty() {
             return Ok(());
         }
@@ -250,7 +257,7 @@ impl Model<'_> {
     }
 
     // The formulas of the cells hold a name, not what it points at, so none is parsed again.
-    fn reload_names(&mut self) {
+    pub(crate) fn reload_names(&mut self) {
         self.parser.set_worksheets_and_names(
             self.workbook.get_worksheet_names(),
             self.workbook.get_defined_names_with_scope(),

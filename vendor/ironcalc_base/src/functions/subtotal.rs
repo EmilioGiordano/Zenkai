@@ -160,7 +160,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_node_with_reference(arg, cell) {
+                    match self.evaluate_reference_operand(arg, cell) {
                         CalcResult::String(_) | CalcResult::Boolean(_) => {
                             // Skip
                         }
@@ -416,7 +416,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_node_with_reference(arg, cell) {
+                    match self.evaluate_reference_operand(arg, cell) {
                         CalcResult::EmptyCell | CalcResult::EmptyArg => {
                             // skip
                         }
@@ -493,7 +493,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_node_with_reference(arg, cell) {
+                    match self.evaluate_reference_operand(arg, cell) {
                         CalcResult::Range { left, right } => {
                             if left.sheet != right.sheet {
                                 return CalcResult::new_error(

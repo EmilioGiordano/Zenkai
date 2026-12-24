@@ -14,6 +14,7 @@ use crate::{
     cut_paste::map_cf_sqref_to_target,
     expressions::types::{Area, CellReferenceIndex},
     model::CellStructure,
+    name_rename::RenamedTexts,
     types::{ArrayKind, Cell, Style},
     UserModel,
 };
@@ -549,12 +550,13 @@ impl<'a> UserModel<'a> {
                 .model
                 .get_defined_name_updates_for_cut(&source_area, target_area)?;
             for (dn_name, dn_scope, old_formula, new_formula) in dn_updates {
-                self.model.update_defined_name(
+                self.model.replace_defined_name(
                     &dn_name,
                     dn_scope,
                     &dn_name,
                     dn_scope,
-                    &new_formula,
+                    new_formula.clone(),
+                    None,
                 )?;
                 diff_list.push(Diff::UpdateDefinedName {
                     name: dn_name.clone(),
@@ -563,6 +565,7 @@ impl<'a> UserModel<'a> {
                     new_name: dn_name,
                     new_scope: dn_scope,
                     new_formula,
+                    renamed: RenamedTexts::default(),
                 });
             }
             // Update conditional formatting ranges and formula references.

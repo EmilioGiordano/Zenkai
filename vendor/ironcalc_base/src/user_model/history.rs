@@ -13,7 +13,8 @@ use crate::{
     cf_types::CfRule,
     cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
-    line_edit::LineLosses,
+    line_edit::{LineLosses, LostName},
+    name_rename::RenamedTexts,
     sheet_references::SheetLosses,
     types::{
         AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
@@ -418,6 +419,7 @@ pub(crate) enum Diff {
         new_name: String,
         new_scope: Option<u32>,
         new_formula: String,
+        renamed: RenamedTexts,
     },
     MoveColumns {
         sheet: u32,
@@ -551,11 +553,12 @@ pub(crate) enum Diff {
         old_cells: Vec<KeptCell>,
         empty_rows: Vec<i32>,
     },
-    // The formulas holding a structured reference before a row or column edit. Undoing the
-    // edit moves their ranges back but cannot tell which were written as a table, so undo
-    // writes these back once the edit is undone. Redo hands the edit the tables it carried.
+    // The formulas and names holding a structured reference before a row or column edit.
+    // Undoing the edit moves their ranges back but cannot tell which were written as a table,
+    // so undo writes these back once the edit is undone. Redo hands the edit the tables it carried.
     RestoreFormulas {
         formulas: Vec<KeptFormula>,
+        names: Vec<LostName>,
         table_moves: Option<TableMoves>,
     },
     // What undoing the row or column edit this step precedes does not give back. Redo has
