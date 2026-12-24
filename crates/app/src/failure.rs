@@ -66,6 +66,7 @@ fn engine_reason(error: &EngineError) -> String {
     match error {
         EngineError::Read { source, .. } => io_error_reason(source, Access::Read),
         EngineError::Write { source, .. } => io_error_reason(source, Access::Write),
+        EngineError::UnlistedLink(number) => t!("save.unlisted_link", number = number),
         other => other.to_string(),
     }
 }
@@ -114,6 +115,11 @@ pub fn save_failure(path: &Path, error: &EngineError) -> Failure {
     }
 }
 
+// Every place refuses the same workbook for what it holds.
+pub fn offers_another_location(error: &EngineError) -> bool {
+    !matches!(error, EngineError::UnlistedLink(_))
+}
+
 pub fn offer_another_location(failure: Failure) -> Failure {
     Failure {
         text: t!("notice.save_failed_pick_another", error = failure.text),
@@ -129,7 +135,8 @@ mod tests {
     use zenkai_engine::EngineError;
 
     use super::{
-        Access, file_name, io_reason, offer_another_location, open_failure, save_failure, sentence,
+        Access, file_name, io_reason, offer_another_location, offers_another_location,
+        open_failure, save_failure, sentence,
     };
     use crate::files::LoadFailure;
 
@@ -192,6 +199,13 @@ mod tests {
         assert!(failure.detail.contains("data/ro.xlsx"));
         assert!(failure.detail.contains("os error 5"));
         assert!(!failure.text.contains("os error"));
+    }
+
+    #[test]
+    fn a_link_the_file_would_not_have_is_named_so_it_can_be_found() {
+        let failure = save_failure(Path::new("a.xlsx"), &EngineError::UnlistedLink(5000));
+        assert!(failure.text.contains("[5000]"), "{}", failure.text);
+        assert!(!offers_another_location(&EngineError::UnlistedLink(5000)));
     }
 
     #[test]

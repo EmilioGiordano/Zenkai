@@ -83,6 +83,7 @@ impl SheetCells {
         self.cell_count += piece.cell_count;
         self.job_bytes += taken.bytes;
         self.result_text_bytes += piece.result_text_bytes;
+        self.refused_value |= piece.refused_value;
         if piece.first_row != 0 {
             if self.first_row == 0 {
                 self.first_row = piece.first_row;

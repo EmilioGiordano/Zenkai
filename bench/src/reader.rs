@@ -3,11 +3,27 @@ use std::process::Command;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use rust_xlsxwriter::Workbook;
 use zenkai_engine::{
     ReaderComparison, XlsxReader, compare_readers, open_xlsx_with, read_xlsx_bytes,
 };
 
 use crate::PEAK;
+
+const DISTINCT_STRINGS: u32 = 1_000_000;
+
+// A column of distinct strings, one in ten ending in a space, for the cost of reading a
+// large shared strings part.
+pub fn write_strings_file(file: &Path) -> Result<()> {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    for row in 0..DISTINCT_STRINGS {
+        let end = if row % 10 == 0 { " " } else { "" };
+        sheet.write_string(row, 0, format!("item {row}{end}"))?;
+    }
+    book.save(file)?;
+    Ok(())
+}
 
 fn parse_reader(name: &str) -> Result<XlsxReader> {
     match name {

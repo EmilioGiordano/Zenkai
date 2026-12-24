@@ -26,7 +26,7 @@ pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2
 pub(crate) const RELATIONSHIPS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 // Bound to the xml prefix in every document, so xml:space needs no declaration.
-const XML: &str = "http://www.w3.org/XML/1998/namespace";
+pub(crate) const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
 // Excel allows 65,530 hyperlinks on a sheet; at about 250 bytes each they are the largest

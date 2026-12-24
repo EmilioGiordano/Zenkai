@@ -101,7 +101,7 @@ mod test;
 #[cfg(any(test, feature = "mock_time"))]
 pub mod mock_time;
 
-pub use functions::implemented_function_names;
+pub use functions::{implemented_function_names, Function};
 pub use incremental::Recalculation;
 pub use line_edit::{with_sheet_lost, with_sheet_renamed};
 pub use locale::get_supported_locales;
@@ -109,7 +109,7 @@ pub use model::get_milliseconds_since_epoch;
 pub use model::FmtSettings;
 pub use model::Model;
 pub use trace::Dependents;
-pub use unknown_functions::has_parse_error;
+pub use unknown_functions::{has_parse_error, may_keep_stored_value};
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;
 pub use user_model::PaintFormatError;

@@ -487,3 +487,36 @@ fn a_name_that_calls_an_unknown_function_keeps_the_value_of_the_file() {
     book.set_input(DATA, pos("A1"), "2").unwrap();
     assert_eq!(shown(&book, 2), ["999", "999"]);
 }
+
+// Excel has no code for what these show. Saved as another one, the import would keep that one for
+// ever, as the names lead to a function that is not known or not implemented.
+#[test]
+fn an_error_zenkai_gives_through_a_name_is_shown_again_when_the_file_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("codes.xlsx");
+    let names = [
+        (
+            "forecast",
+            "_xlfn.FORECAST.ETS(5,Sheet1!$A$1:$A$4,Sheet1!$A$1:$A$4)",
+        ),
+        ("later", "forecast+1"),
+        ("circle", "Sheet2!$A$4+MYMACRO(1)"),
+        ("ring", "circle"),
+    ];
+    let mut book = opened(&names, &["=Sheet1!A1"], &path);
+    for (cell, typed) in [("A2", "=forecast"), ("A3", "=later"), ("A4", "=ring")] {
+        book.set_input(USES, pos(cell), typed).unwrap();
+    }
+    let codes = ["1", "#N/IMPL!", "#N/IMPL!", "#CIRC!"];
+    assert_eq!(shown(&book, 4), codes);
+    let copy = dir.path().join("copy.xlsx");
+    let copied = reopened(&book, &copy, SaveTarget::Copy);
+    assert_eq!(shown(&copied, 4), codes);
+    let mut book = reopened(&book, &path, SaveTarget::Document);
+    assert_eq!(shown(&book, 4), codes);
+    book.set_input(USES, pos("C1"), "7").unwrap();
+    assert_eq!(
+        shown(&reopened(&book, &path, SaveTarget::Document), 4),
+        codes
+    );
+}

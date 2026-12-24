@@ -34,6 +34,32 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   from the `ironcalc_base` patch. Test:
   `formulas_that_do_not_parse_are_never_saved_as_a_shared_formula` in
   `crates/engine/tests/unknown_functions.rs`.
+- A formula that a shared formula of a file cannot hold is written in full in each cell: one
+  with a reference that names a sheet, its own included, a range between two expressions, an
+  array constant or a LAMBDA ([MS-XLSB] 2.5.98.98 and [MS-XLS] 2.5.198.118,
+  SharedParsedFormula), and, to be safe, one with an unknown function, a bound name, the name
+  of a table or `A1#`. It is decided once per stored formula. `names_a_sheet` tells the ones
+  Excel is known to refuse the whole file for, so a caller can find them in a file
+  (`src/export/shared_formulas.rs`, `src/export/worksheets.rs`). Needs the shared formula runs
+  above and `any_node`, `may_keep_stored_value` and `Function` from the `ironcalc_base` patches.
+  Tests: `crates/engine/tests/excel_refusals.rs`.
+- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
+  `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
+  whose stored value the import may keep, which any formula with a name counts as, so it is
+  evaluated when the file is opened
+  (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
+  the `ironcalc_base` patch. A `#SPILL!` or `#CALC!` that is not a formula stays `#VALUE!`, as
+  the rich value parts Excel tells them apart with are not written, so `ERROR.TYPE.xlsx`, which
+  holds two, is in `tests/calc_test_no_export`. `excel_code` is public, so a caller can tell
+  which values that changes. Tests: `crates/engine/tests/excel_refusals.rs`.
+- The xlsx export writes numbers from 1E+21 and below 0.00001 with an exponent, as Excel does,
+  instead of up to 330 digits, and an infinity as `#NUM!` (`src/export/number_text.rs`, used by
+  the cells, sizes, fonts and conditional formats). Tests: in `src/export/number_text.rs` and
+  `crates/engine/tests/excel_refusals.rs`.
+- The core properties leave out a creation date that is empty or is not a date, which Excel
+  refuses the file for, keep one without seconds, and escape the creator
+  (`src/export/doc_props.rs`). Test:
+  `core_xml_holds_no_date_excel_cannot_read_and_escapes_the_creator` in that file.
 - The xlsx export writes an `@` in an array or dynamic array formula as `_xlfn.SINGLE`
   instead of dropping it where a plain formula's import would add it again, which the import
   of an array formula never does, so `=B1:B3+@C1:E1` reopened as `=B1:B3+C1:E1`
@@ -198,6 +224,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `ironcalc_base`. Cell references outside the sheet were already an error through
   `parse_reference_a1`. Tests: `test_row_indexes_outside_the_sheet_are_an_error` and
   `test_empty_rows_outside_the_sheet_are_dropped` in `tests/test.rs`.
+- The xlsx export writes `xml:space="preserve"` on a shared string, and on the cached `<v>`
+  of a text result (`t="str"`), that starts or ends with a space, tab or line break, which
+  Excel trims otherwise; other texts are written as before (`src/export/escape.rs`,
+  `src/export/shared_strings.rs`, `src/export/worksheets.rs`). Stands on its own. Tests:
+  `a_shared_string_item_with_white_space_at_an_end_preserves_it` and
+  `text_results_with_white_space_at_an_end_preserve_it` in `src/export/test/test_export.rs`.
 - The xlsx import and export read and write `shrinkToFit` on a cell format's `<alignment>`,
   which both dropped, so a file with it lost it on open and save (`src/import/styles.rs`,
   `src/export/styles_util.rs`; the per-item style writer shares the alignment writer, as does
@@ -1124,6 +1156,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   for it (`src/unknown_functions.rs`). Needs the unknown function cached values patch and
   the R1C1 parse patch below. Test:
   `formulas_that_do_not_parse_keep_their_cached_values` in `src/unknown_functions.rs`.
+- `any_node`, `Function` and `may_keep_stored_value`, which tells whether opening a file may keep
+  the value it stores for a formula, are public, so the export can judge a formula
+  (`src/expressions/parser/structured_reference.rs`, `src/unknown_functions.rs`, `src/lib.rs`).
+  Tests: `crates/engine/tests/excel_refusals.rs`.
 - `has_parse_error` tells whether a parse error stands anywhere in a parsed formula, so the
   export can write such a formula whole (`src/unknown_functions.rs`, exported from
   `src/lib.rs`). Needs the patch above. Tested through the export patch that uses it.
@@ -2006,6 +2042,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and the filled areas above. Tests: `src/test/test_name_dependencies.rs`,
   `src/test/test_line_recalculation.rs`, in `src/name_dependencies.rs` and Zenkai's
   `crates/engine/tests/incremental_recalc.rs`.
+- A cell that keeps the value of the file because a name led it to an unknown function is evaluated
+  once an edit of the names leads it to none, directly or through another name, instead of keeping
+  that value for ever and saving it. Undo gives the value back, with every cell of an array
+  (`src/unknown_functions.rs`, `src/types.rs`, `src/user_model/common.rs`,
+  `src/user_model/undo_redo.rs`). Needs the names with a formula patch. Tests:
+  `src/test/user_model/test_released_values.rs`.
 - A defined name that reads a table follows it as the formulas of the cells do: it keeps its text,
   and is written as the cells it reads, with their sheet, when the parser drops the table, a row or
   column edit does not carry it, or the sheet is copied, and undo gives the text back

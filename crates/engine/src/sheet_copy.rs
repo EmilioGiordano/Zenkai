@@ -4,14 +4,21 @@ use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
 
 use crate::error::EngineError;
+use crate::replaced_errors::ReplacedErrors;
 use crate::row_split::{Formulas, over_formulas, over_rows};
+
+pub(crate) struct CopiedSheet {
+    pub(crate) sheet: Worksheet,
+    pub(crate) formulas: Vec<(Node, StaticResult)>,
+    pub(crate) replaced_errors: ReplacedErrors,
+}
 
 // The copy is taken under the workbook's read lock, so a large sheet's rows and formulas
 // are copied on several threads.
 pub(crate) fn copied_sheet(
     sheet: &Worksheet,
     formulas: &Formulas,
-) -> Result<(Worksheet, Vec<(Node, StaticResult)>), EngineError> {
+) -> Result<CopiedSheet, EngineError> {
     let Worksheet {
         dimension,
         cols,
@@ -34,23 +41,33 @@ pub(crate) fn copied_sheet(
         default_sizes,
     } = sheet;
     let copy_rows = |sheet_data: &CellStore, rows: &[i32]| {
-        rows.iter()
+        let mut replaced_errors = ReplacedErrors::default();
+        let copied = rows
+            .iter()
             .map(|&row| {
                 let cells: Vec<_> = sheet_data
                     .row_cells(row)
-                    .map(|(column, cell)| (column, cell.clone()))
+                    .map(|(column, cell)| {
+                        replaced_errors.add(row, column, cell);
+                        (column, cell.clone())
+                    })
                     .collect();
                 (row, cells)
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (copied, replaced_errors)
     };
     let (shares, formulas) = over_rows(sheet_data, copy_rows, || {
         let shares = over_formulas(formulas, |_, share| share.to_vec())?;
         Ok(shares.into_iter().flatten().collect())
     })?;
     let mut copied_data = CellStore::new();
-    for (row, cells) in shares.into_iter().flatten() {
-        copied_data.insert_row(row, cells);
+    let mut replaced_errors = ReplacedErrors::default();
+    for (rows, replaced) in shares {
+        replaced_errors.join(replaced);
+        for (row, cells) in rows {
+            copied_data.insert_row(row, cells);
+        }
     }
     let copied = Worksheet {
         dimension: dimension.clone(),
@@ -73,14 +90,18 @@ pub(crate) fn copied_sheet(
         auto_filter: auto_filter.clone(),
         default_sizes: *default_sizes,
     };
-    Ok((copied, formulas))
+    Ok(CopiedSheet {
+        sheet: copied,
+        formulas,
+        replaced_errors,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use ironcalc::base::Model;
 
-    use super::copied_sheet;
+    use super::{CopiedSheet, copied_sheet};
     use crate::row_split::{MIN_FORMULAS_PER_THREAD, MIN_ROWS_PER_THREAD};
 
     #[test]
@@ -95,8 +116,9 @@ mod tests {
         }
         assert!(model.parsed_formulas[0].len() > MIN_FORMULAS_PER_THREAD * 2);
         model.workbook.worksheets[0].frozen_rows = 2;
-        let (sheet, formulas) =
-            copied_sheet(&model.workbook.worksheets[0], &model.parsed_formulas[0]).unwrap();
+        let CopiedSheet {
+            sheet, formulas, ..
+        } = copied_sheet(&model.workbook.worksheets[0], &model.parsed_formulas[0]).unwrap();
         assert_eq!(sheet, model.workbook.worksheets[0]);
         assert_eq!(formulas, *model.parsed_formulas[0]);
     }

@@ -3213,16 +3213,43 @@ impl<'a> UserModel<'a> {
         self.model.get_defined_name_list()
     }
 
+    // The steps that leave to the evaluation the values a file stored for formulas that call a
+    // function that is not known, where a changed name no longer leads to one.
+    fn release_outdated_values(&mut self) -> Result<Vec<Diff>, String> {
+        let outdated = self.model.cells_with_outdated_values();
+        let mut steps = Vec::with_capacity(outdated.len());
+        for (sheet, row, column) in outdated {
+            let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+            let Some(old_value) = worksheet.cell(row, column).cloned() else {
+                continue;
+            };
+            let mut new_value = old_value.clone();
+            if let Some(value) = new_value.formula_value_mut() {
+                value.thaw();
+            }
+            worksheet.update_cell(row, column, new_value.clone())?;
+            steps.push(Diff::SetCell {
+                sheet,
+                row,
+                column,
+                new_value: Box::new(new_value),
+                old_value: Box::new(Some(old_value)),
+            });
+        }
+        Ok(steps)
+    }
+
     /// Delete an existing defined name
     pub fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
         let old_value = self.model.get_defined_name_formula(name, scope)?;
-        let diff_list = vec![Diff::DeleteDefinedName {
+        self.model.delete_defined_name(name, scope)?;
+        let mut diff_list = vec![Diff::DeleteDefinedName {
             name: name.to_string(),
             scope,
             old_value,
         }];
+        diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);
-        self.model.delete_defined_name(name, scope)?;
         self.evaluate_if_not_paused();
         Ok(())
     }
@@ -3240,11 +3267,12 @@ impl<'a> UserModel<'a> {
         // just-created name is guaranteed to be retrievable, so propagate any
         // (unexpected) error rather than masking it with a localized formula.
         let value = self.model.get_defined_name_formula(name, scope)?;
-        let diff_list = vec![Diff::CreateDefinedName {
+        let mut diff_list = vec![Diff::CreateDefinedName {
             name: name.to_string(),
             scope,
             value,
         }];
+        diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -3278,7 +3306,7 @@ impl<'a> UserModel<'a> {
         // Read back the canonical (English) formula that was just stored so the
         // diff stays canonical; a successful update guarantees it is retrievable.
         let new_formula_internal = self.model.get_defined_name_formula(new_name, new_scope)?;
-        let diff_list = vec![Diff::UpdateDefinedName {
+        let mut diff_list = vec![Diff::UpdateDefinedName {
             name: name.to_string(),
             scope,
             old_formula,
@@ -3287,6 +3315,7 @@ impl<'a> UserModel<'a> {
             new_formula: new_formula_internal,
             renamed,
         }];
+        diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())

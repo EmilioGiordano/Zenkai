@@ -161,8 +161,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An edit recalculates only the cells whose names read what changed. Before, every cell that used a name was recalculated after each edit, which was slow with a name used down a long column.
 - A variable of LET or LAMBDA called like a name hides it, as in Excel: with a name `rate`, `=LET(rate,2,rate+1)` gives 3 instead of `#VALUE!`.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A formula that shows `#CIRC!`, `#N/IMPL!` or `#ERROR!` because of a name it uses shows it again when the saved file is opened, instead of keeping `#VALUE!` for good.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 - A name that reads a table, such as `=Sales[Price]`, keeps its text while the file holds the table, and is saved as the cells it reads once a save drops it, instead of naming a table the file lacks.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+
+### Files and saving
+
+- Excel opens every workbook with a formula that reads another sheet filled down a column. Before, Zenkai saved those cells as one shared formula, which Excel refuses. A file saved that way by an earlier version is put in order the next time it is saved.
+  ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
+- Excel opens workbooks where a formula shows `#SPILL!`, `#CALC!`, `#CIRC!`, `#N/IMPL!` or `#ERROR!`. They are saved as `#VALUE!`, the code Excel itself stores, and Zenkai shows its own code again when it opens the file.
+  ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
+- Zenkai warns before a save changes an error value that is not the result of a formula, such as a `#SPILL!` pasted as a value or one Excel saved that way, which is saved as `#VALUE!`.
+  ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
+- Very large and very small numbers, such as `1E-307` or `9.99E+307`, are saved with an exponent, as Excel does, instead of hundreds of digits that Excel refuses.
+  ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
+- A workbook with no creation date is saved without one instead of with an empty date that Excel refuses, and one whose author has an `&` in the name can be saved under another name.
+  ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
+- A workbook with links to other workbooks keeps them however it is saved. Before, some saves left out the links while the formulas still named them, and Excel refused the copy. A link that cannot be read is lost alone, with a warning, and so are all of them in a workbook with more than 1,024. A save stops and says which link when a formula names one past that limit that the file does not have.
+  ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 
 ### Window and appearance
 
@@ -174,6 +191,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
 - In the command palette, a name too long for its row ends in an ellipsis before its shortcut instead of pushing it out of sight.
   ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
+
+### Files, saving and large files
+
+- Spaces, tabs and line breaks at the start or end of a text are no longer lost when the saved file is opened in Excel, in typed texts, in the text results of formulas, and in a header or footer the file marks as keeping them. The typed texts of a file saved by an earlier version are repaired the next time an edit of it is saved; the text results of its formulas are not.
+  ([#761](https://github.com/EmilioGiordano/Zenkai/issues/761))
 
 ## [0.1.4]
 
