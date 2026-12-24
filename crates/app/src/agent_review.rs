@@ -231,12 +231,14 @@ pub struct CellBefore {
 }
 
 pub fn cells_in(workbook: &Workbook, sheet: SheetId, block: Range) -> Vec<CellBefore> {
+    let entries = workbook.cell_entries(sheet, block.positions());
     block
         .positions()
-        .map(|pos| CellBefore {
+        .zip(entries)
+        .map(|(pos, entry)| CellBefore {
             pos,
             input: workbook.input(sheet, pos),
-            entry: workbook.cell_entry(sheet, pos),
+            entry,
         })
         .collect()
 }
@@ -246,12 +248,13 @@ pub fn changes_since(
     sheet: SheetId,
     before: Vec<CellBefore>,
 ) -> Vec<CellChange> {
+    let entries = workbook.cell_entries(sheet, before.iter().map(|cell| cell.pos));
     before
         .into_iter()
-        .filter_map(|CellBefore { pos, input, entry }| {
+        .zip(entries)
+        .filter_map(|(CellBefore { pos, input, entry }, after)| {
             // A time and its text have the same input.
-            let after = workbook.cell_entry(sheet, pos);
-            (entry != after).then(|| CellChange {
+            (!after.is_unchanged_from(&entry)).then(|| CellChange {
                 cell: CellRef { sheet, pos },
                 old: input,
                 new: workbook.input(sheet, pos),
