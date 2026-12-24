@@ -748,7 +748,9 @@ pub(crate) struct ParsedDate {
 
 impl ParsedDate {
     fn format(&self) -> String {
-        self.codes.join(self.separator.encode_utf8(&mut [0; 4]))
+        let separator = self.separator;
+        let [first, second, third] = self.codes;
+        format!("{first}{separator}{second}{separator}{third}")
     }
 }
 
