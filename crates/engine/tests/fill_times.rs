@@ -193,6 +193,52 @@ fn a_filled_time_is_the_number_typing_it_gives() {
 }
 
 #[test]
+fn a_long_fill_gives_the_numbers_that_typing_gives() {
+    let mut book = typed(&[
+        ("A1", "5/3/2026 10:30"),
+        ("A2", "5/3/2026 10:45"),
+        ("B1", "0:10:07"),
+        ("B2", "0:10:14"),
+        ("B3", "0:10:21"),
+    ]);
+    extend(&mut book, "A1:A2", "A1:A20000", FillMode::Auto);
+    extend(&mut book, "B1:B3", "B1:B20000", FillMode::Auto);
+    for step in 0..20_000_u32 {
+        let (minutes, seconds) = (630 + 15 * step, 607 + 7 * step);
+        let date = f64::from(46_086 + minutes / 1_440) + f64::from(minutes % 1_440) / 1_440.0;
+        let time = f64::from(seconds / 86_400) + f64::from(seconds % 86_400) / 86_400.0;
+        let row = step + 1;
+        assert_eq!(number(&book, &format!("A{row}")), date, "A{row}");
+        assert_eq!(number(&book, &format!("B{row}")), time, "B{row}");
+    }
+    for (row, text) in [(49, "5/3/2026 22:30"), (56, "6/3/2026 0:15")] {
+        enter(&mut book, "D1", text);
+        assert_eq!(number(&book, &format!("A{row}")), number(&book, "D1"));
+    }
+}
+
+// Only a series that starts at or above zero wraps; a file can hold a time below it.
+#[test]
+fn a_time_already_below_zero_goes_on_below_it() {
+    for (held, down, up) in [
+        (["-0.25", "-0.5"], [-0.75, -1.0], [0.0, 0.25]),
+        (["0.25", "-0.25"], [-0.75, -1.25], [0.75, 1.25]),
+        (["-0.5", "-0.25"], [0.0, 0.25], [-0.75, -1.0]),
+    ] {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_number_format(SHEET, range("A3:A4"), "h:mm")
+            .unwrap();
+        for (a1, text) in ["A3", "A4"].into_iter().zip(held) {
+            book.set_input(SHEET, at(a1), text).unwrap();
+        }
+        extend(&mut book, "A3:A4", "A3:A6", FillMode::Auto);
+        extend(&mut book, "A3:A4", "A1:A4", FillMode::Auto);
+        let filled = ["A5", "A6", "A2", "A1"].map(|a1| number(&book, a1));
+        assert_eq!(filled, [down[0], down[1], up[0], up[1]], "{held:?}");
+    }
+}
+
+#[test]
 fn copying_a_time_keeps_its_value_and_format() {
     let mut book = typed(&[("A1", "10:30")]);
     extend(&mut book, "A1", "A1:A3", FillMode::Copy);
