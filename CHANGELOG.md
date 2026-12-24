@@ -154,6 +154,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
 - A name that holds a constant or a formula, such as `=0.21` or `=SUM(Sheet1!$A$1:$A$5)*2`, gives its value in the cells that use it, as in Excel, and follows the cells it reads. Before, those cells showed `#NAME?` and saved it.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A variable of LET or LAMBDA called like a name hides it, as in Excel: with a name `rate`, `=LET(rate,2,rate+1)` gives 3 instead of `#VALUE!`.
+  ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 
 ### Window and appearance
 

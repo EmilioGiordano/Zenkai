@@ -1924,10 +1924,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),
   one that reaches an unknown function through a name keeps the value of the file
   (`src/unknown_functions.rs`), and a cut moves the references of the name (`src/cut_paste.rs`).
-  A typed formula over a name that gives one value is still stored as a dynamic array, as Excel
-  does, but an edit no longer evaluates everything for it (`Model::may_spill`).
-  Needs the cut, unknown function and name cut patches. Tests: in `src/name_formulas.rs` and
-  `src/test/user_model/test_name_formulas.rs`.
+  A typed formula that computes on a name that may give several is stored as a dynamic array, as
+  Excel does, also over one that gives one value, but an edit no longer evaluates everything for
+  that one (`Model::may_spill`).
+  Needs the cut, unknown function and name cut patches. Tests: in `src/name_formulas.rs`,
+  `src/test/user_model/test_name_formulas.rs` and `src/test/test_typed_formula_kind.rs`.
+- A variable of a LET or a parameter of a LAMBDA hides the defined name called like it, as in Excel,
+  where the LET gave `#VALUE!` and the LAMBDA did not parse. The value of a variable still reads the
+  name (`src/expressions/parser/hidden_names.rs`). Stands on its own. Test:
+  `a_variable_hides_the_defined_name_called_like_it` in `src/expressions/parser/tests/test_let.rs`.
 - Renaming a defined name renames it in the names that read it, and undoing the edit or deletion
   of a name gives its formula back as it was stored, which was read again in the language of the
   model (`src/model.rs`, `src/user_model/undo_redo.rs`, `src/user_model/clipboard.rs`). Needs the
