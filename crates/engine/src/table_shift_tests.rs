@@ -492,7 +492,7 @@ fn structured_references_typed_after_move_resolve_shifted_and_block_after_drop()
 
     // Fallback drop removes the table from IronCalc's parser so stale refs cannot resolve.
     woken
-        .delete_columns(sheet, ColIdx::new(2).unwrap(), 1)
+        .delete_columns(sheet, ColIdx::new(2).unwrap(), 3)
         .unwrap();
     woken
         .set_input(sheet, pos("A3"), "=SUM(Sales[Price])")
@@ -536,11 +536,38 @@ fn fallback_column_insert_touching_table_drops_and_reports() {
 }
 
 #[test]
-fn fallback_column_delete_touching_table_drops_and_reports() {
+fn fallback_column_delete_of_every_table_column_drops_and_reports() {
     assert_fallback_drops_table(|book, sheet| {
-        book.delete_columns(sheet, ColIdx::new(1).unwrap(), 1)
+        book.delete_columns(sheet, ColIdx::new(1).unwrap(), 3)
             .unwrap();
     });
+}
+
+// The part keeps the columns that are left and their formulas, with #REF! where they named the
+// deleted one, as Excel writes them.
+#[test]
+fn deleting_a_table_column_takes_it_out_of_the_table_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("column.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_columns(SheetId(0), ColIdx::new(2).unwrap(), 1)
+        .unwrap();
+    let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert_eq!(snap.dropped(), &[]);
+    save_xlsx(snap).unwrap();
+    let xml = read_zip_text(&path, "xl/tables/table1.xml").unwrap();
+    for held in [
+        r#"ref="B2:C6""#,
+        r#"<autoFilter ref="B2:C5">"#,
+        r#"<tableColumns count="2"><tableColumn id="1" name="Item" totalsRowLabel="Total"/><tableColumn id="3" name="Total""#,
+        "<calculatedColumnFormula>#REF!*$F$1</calculatedColumnFormula>",
+        "<totalsRowFormula>SUBTOTAL(109,[Total])</totalsRowFormula>",
+    ] {
+        assert!(xml.contains(held), "{held} in {xml}");
+    }
+    assert!(!xml.contains("Price"), "{xml}");
+    assert!(!xml.contains("sortState"), "{xml}");
 }
 
 #[test]
@@ -713,8 +740,8 @@ fn dropping_one_of_two_tables_on_a_sheet_keeps_the_other_shifted() {
     );
 
     let mut book = open_xlsx(&path).unwrap().workbook;
-    // Deleting column B touches Left (dropped) and shifts Right to E2:G6.
-    book.delete_columns(sheet, ColIdx::new(1).unwrap(), 1)
+    // Deleting columns B to D drops Left and shifts Right to C2:E6.
+    book.delete_columns(sheet, ColIdx::new(1).unwrap(), 3)
         .unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
@@ -729,7 +756,7 @@ fn dropping_one_of_two_tables_on_a_sheet_keeps_the_other_shifted() {
         "{sheet_xml}"
     );
     let t2_xml = read_zip_text(&path, "xl/tables/table2.xml").unwrap();
-    assert!(t2_xml.contains(r#"ref="E2:G6""#), "{t2_xml}");
+    assert!(t2_xml.contains(r#"ref="C2:E6""#), "{t2_xml}");
 }
 
 #[test]
