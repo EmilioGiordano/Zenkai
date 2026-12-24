@@ -110,14 +110,25 @@ fn totals_of_small_numbers_follow_edits() {
 
 #[test]
 fn totals_over_texts_read_as_dates_and_times_follow_edits() {
-    for (criterion, texts, found) in [
-        ("'10:30 ", ["'10:30 ", "=TIME(10,30,0)", "'10:30 AM"], 3.0),
+    for (criterion, texts, found, found_without_the_first) in [
+        (
+            "'10:30 ",
+            ["'10:30 ", "=TIME(10,30,0)", "'10:30 AM"],
+            3.0,
+            2.0,
+        ),
         (
             "'5/3/2026",
             ["'5/3/2026", "=DATE(2026,5,3)", "'5-3-2026"],
             2.0,
+            1.0,
         ),
-        ("=DATE(2026,5,3)", ["'5/3/2026", "2026-05-03", "'x"], 1.0),
+        (
+            "=DATE(2026,5,3)",
+            ["'5/3/2026", "2026-05-03", "'x"],
+            1.0,
+            1.0,
+        ),
     ] {
         let mut model = model();
         edit(&mut model, 1, 4, criterion);
@@ -130,14 +141,7 @@ fn totals_over_texts_read_as_dates_and_times_follow_edits() {
         edit(&mut model, 20, 1, "north");
         assert_eq!(
             totals(&model)[3],
-            CellValue::Number(
-                found
-                    - if criterion.starts_with('\'') {
-                        1.0
-                    } else {
-                        0.0
-                    }
-            ),
+            CellValue::Number(found_without_the_first),
             "{criterion}"
         );
     }
