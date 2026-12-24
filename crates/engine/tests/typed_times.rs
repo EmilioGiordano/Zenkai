@@ -344,18 +344,16 @@ fn ctrl_enter_reads_a_time_as_enter_does_in_every_cell() {
     }
 }
 
-// Excel keeps a date or a time after a sign as text; deliberate.
+// Our choice until typing it in Excel is measured: a formula over those rows may read itself.
 #[test]
-fn a_date_or_a_time_after_a_sign_is_text_however_it_is_entered() {
+fn a_time_after_a_sign_is_text_however_it_is_entered() {
     for text in [
         "-10:30",
         "+10:30",
         "- 10:30",
         "-10:30:15",
         "-1:2",
-        "+5/3/2026",
-        "-5/3/2026",
-        "-31/12/2026",
+        "-10:300",
     ] {
         for language in LANGUAGES {
             let cell = typed(text, language).cell(SHEET, at("A1"));

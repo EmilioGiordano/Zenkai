@@ -165,6 +165,24 @@ pub fn split_date_and_clock(text: &str, decimal: char) -> Option<(&str, Clock)> 
     Some((rest, clock))
 }
 
+/// Whether an input is a time or two rows after a sign, as `-10:30` or `-10:300`. It is entered as
+/// text, not as a formula over those rows that may read its own cell. What Excel does when it is
+/// typed is not measured.
+pub(crate) fn is_signed_time_or_rows(input: &str) -> bool {
+    let Some(unsigned) = input.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    let unsigned = unsigned.trim_start_matches(' ');
+    let is_row = |row: &str| !row.is_empty() && row.bytes().all(|b| b.is_ascii_digit());
+    let is_rows = unsigned
+        .split_once(':')
+        .is_some_and(|(first, last)| is_row(first) && is_row(last));
+    is_rows
+        || ['.', ',']
+            .iter()
+            .any(|mark| read_clock(unsigned, *mark).is_some())
+}
+
 // One to three numbers with `:` between them.
 fn parts(text: &str) -> Option<(u32, Option<u32>, Option<u32>)> {
     let mut parts = text.split(':');

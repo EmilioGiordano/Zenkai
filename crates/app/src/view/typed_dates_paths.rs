@@ -268,15 +268,15 @@ fn a_typed_time_fills_by_the_hour(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_time_after_a_sign_pasted_from_outside_is_text(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-    let pasted = "-10:30\t+10:30\n+5/3/2026\t-5/3/2026";
+    let pasted = "-10:30\t+10:30\n-10:30:15\t-10:300";
     app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(pasted.to_string())));
     app.select("A1");
     app.dispatch(actions::Paste);
     for (a1, text) in [
         ("A1", "-10:30"),
         ("B1", "+10:30"),
-        ("A2", "+5/3/2026"),
-        ("B2", "-5/3/2026"),
+        ("A2", "-10:30:15"),
+        ("B2", "-10:300"),
     ] {
         assert_eq!(app.input(a1), text);
         let kind = app.with_workbook(|workbook, sheet| {

@@ -2,9 +2,9 @@
 
 use crate::test::util::new_empty_model;
 
-// Excel enters a date or a time after a sign as text; deliberate.
+// Zenkai's choice until typing it in Excel is measured: a formula over those rows may read itself.
 #[test]
-fn a_date_or_a_time_after_a_sign_is_text() {
+fn a_time_or_two_rows_after_a_sign_are_text() {
     for input in [
         "-10:30",
         "+10:30",
@@ -17,13 +17,6 @@ fn a_date_or_a_time_after_a_sign_is_text() {
         "-25:30",
         "-1:2",
         "-10:300",
-        "+5/3/2026",
-        "-5/3/2026",
-        "-31/12/2026",
-        "-12/31/2026",
-        "+2026-03-05",
-        "-5/3/2026 10:30",
-        "-31/12/2026 10:30",
     ] {
         let mut model = new_empty_model();
         model._set("A1", input);
@@ -43,6 +36,8 @@ fn anything_else_after_a_sign_reads_as_before() {
         ("-SUM(10:30)", "=-SUM(10:30)"),
         ("-1/2", "=-1/2"),
         ("-4-2", "=-4-2"),
+        ("-31/12/2026", "=-31/12/2026"),
+        ("-31-12-2026", "=-31-12-2026"),
         ("+B1", "=+B1"),
     ] {
         let mut model = new_empty_model();
