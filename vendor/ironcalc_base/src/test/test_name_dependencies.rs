@@ -22,6 +22,7 @@ fn plant(model: &mut UserModel, row: i32, column: i32) {
     *cell.formula_value_mut().unwrap() = FormulaValue::Number(99.0);
 }
 
+#[track_caller]
 fn assert_incremental(model: &UserModel) {
     let model = model.get_model();
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
@@ -268,6 +269,37 @@ fn a_name_defined_again_renamed_or_deleted_is_followed_as_it_is_then() {
     set(&mut model, 30, 2, "6");
     assert_incremental(&model);
     assert_eq!(shown(&model, 1, 3), "60");
+}
+
+#[test]
+fn the_edit_after_undoing_or_redoing_one_of_a_name_is_incremental() {
+    type NameEdit = fn(&mut UserModel) -> Result<(), String>;
+    let edits: [(NameEdit, &str); 3] = [
+        (
+            |model| model.new_defined_name("other", None, "=Sheet1!$A$1"),
+            "50",
+        ),
+        (
+            |model| model.update_defined_name("cell", None, "cell", None, "=Sheet1!$B$30*2"),
+            "100",
+        ),
+        (|model| model.delete_defined_name("cell", None), "#NAME?"),
+    ];
+    for (edit, redone) in edits {
+        let mut model = with_names(&[RATE, ("cell", "=Sheet1!$B$30")]);
+        set(&mut model, 1, 3, "=B1*cell");
+        edit(&mut model).unwrap();
+        model.undo().unwrap();
+        set(&mut model, 30, 2, "4");
+        assert_incremental(&model);
+        assert_eq!(shown(&model, 1, 3), "40");
+        edit(&mut model).unwrap();
+        model.undo().unwrap();
+        model.redo().unwrap();
+        set(&mut model, 30, 2, "5");
+        assert_incremental(&model);
+        assert_eq!(shown(&model, 1, 3), redone);
+    }
 }
 
 // SUMIF adds as many cells as the range of its condition has, past the end of the name.
