@@ -648,7 +648,7 @@ impl<'a> UserModel<'a> {
                     scope,
                     old_value,
                 } => {
-                    self.model.new_defined_name(name, *scope, old_value)?;
+                    self.model.restore_defined_name(name, *scope, old_value)?;
                 }
                 Diff::UpdateDefinedName {
                     name,
@@ -658,12 +658,12 @@ impl<'a> UserModel<'a> {
                     new_scope,
                     new_formula: _,
                 } => {
-                    self.model.update_defined_name(
+                    self.model.replace_defined_name(
                         new_name,
                         *new_scope,
                         name,
                         *scope,
-                        old_formula,
+                        old_formula.clone(),
                     )?;
                 }
                 Diff::SetSheetState {
@@ -1350,7 +1350,7 @@ impl<'a> UserModel<'a> {
                     self.model.workbook.theme = *new_value.clone();
                 }
                 Diff::CreateDefinedName { name, scope, value } => {
-                    self.model.new_defined_name(name, *scope, value)?
+                    self.model.restore_defined_name(name, *scope, value)?
                 }
                 Diff::DeleteDefinedName {
                     name,
@@ -1364,12 +1364,12 @@ impl<'a> UserModel<'a> {
                     new_name,
                     new_scope,
                     new_formula,
-                } => self.model.update_defined_name(
+                } => self.model.replace_defined_name(
                     name,
                     *scope,
                     new_name,
                     *new_scope,
-                    new_formula,
+                    new_formula.clone(),
                 )?,
                 Diff::SetSheetState {
                     index,

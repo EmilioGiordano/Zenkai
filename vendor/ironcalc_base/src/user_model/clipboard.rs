@@ -549,12 +549,12 @@ impl<'a> UserModel<'a> {
                 .model
                 .get_defined_name_updates_for_cut(&source_area, target_area)?;
             for (dn_name, dn_scope, old_formula, new_formula) in dn_updates {
-                self.model.update_defined_name(
+                self.model.replace_defined_name(
                     &dn_name,
                     dn_scope,
                     &dn_name,
                     dn_scope,
-                    &new_formula,
+                    new_formula.clone(),
                 )?;
                 diff_list.push(Diff::UpdateDefinedName {
                     name: dn_name.clone(),
