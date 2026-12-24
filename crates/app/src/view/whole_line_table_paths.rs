@@ -2,7 +2,7 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::TestAppContext;
-use rust_xlsxwriter::{Note, Table, TableColumn, Workbook as Source};
+use rust_xlsxwriter::{Note, Table, TableColumn, Workbook as Source, Worksheet};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, LineAxis, LineChange};
 
@@ -218,12 +218,14 @@ fn several_whole_lines_around_a_table_survive_a_save_and_reopen_after_undo(
     assert_table_at(&mut app, &again, "B5:D7");
 }
 
-// The run in the middle of the span goes first and leaves a plain range, which no longer
-// tells that the next run deletes a column the formula named.
-#[gpui_kit::test]
-fn deleting_the_middle_and_an_end_of_a_table_span_together_gives_ref(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sales.xlsx");
+const SPAN: &str = "=SUM(Sales[[Quantity]:[Price]])";
+
+// The table Sales over A1:D3, its eight data cells holding 1, with SPAN typed in F1.
+fn sales_with_a_span<'a>(
+    cx: &'a mut TestAppContext,
+    path: &Path,
+    beside: impl FnOnce(&mut Worksheet),
+) -> Harness<'a> {
     let mut source = Source::new();
     let sheet = source.add_worksheet();
     let headers = ["Quantity", "Tax", "Rate", "Price"];
@@ -237,24 +239,72 @@ fn deleting_the_middle_and_an_end_of_a_table_span_together_gives_ref(cx: &mut Te
         .collect();
     let table = Table::new().set_name("Sales").set_columns(&titled);
     sheet.add_table(0, 0, 2, 3, &table).unwrap();
-    source.save(&path).unwrap();
+    beside(sheet);
+    source.save(path).unwrap();
 
-    let formula = "=SUM(Sales[[Quantity]:[Price]])";
-    let mut app = Harness::open(cx, open_xlsx(&path).unwrap().workbook);
+    let mut app = Harness::open(cx, open_xlsx(path).unwrap().workbook);
     app.select("F1");
-    app.commit_to_selection(formula);
-    let shown = |app: &mut Harness<'_>, a1: &str| {
-        let at = CellPos::parse_a1(a1).unwrap();
-        app.with_workbook(|workbook, sheet| workbook.cell(sheet, at).text)
-    };
+    app.commit_to_selection(SPAN);
     assert_eq!(shown(&mut app, "F1"), "8");
+    app
+}
 
+fn shown(app: &mut Harness<'_>, a1: &str) -> String {
+    let at = CellPos::parse_a1(a1).unwrap();
+    app.with_workbook(|workbook, sheet| workbook.cell(sheet, at).text)
+}
+
+// The run in the middle of the span goes first and leaves a plain range, which no longer
+// tells that the next run deletes a column the formula named.
+#[gpui_kit::test]
+fn deleting_the_middle_and_an_end_of_a_table_span_together_gives_ref(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
     app.select_areas(&[&columns("A"), &columns("C")]);
     app.dispatch(actions::DeleteColumns);
     assert_eq!(shown(&mut app, "D1"), "#REF!");
     app.undo();
-    assert_eq!(app.input("F1"), formula);
+    assert_eq!(app.input("F1"), SPAN);
     assert_eq!(shown(&mut app, "F1"), "8");
     app.dispatch(actions::Redo);
     assert_eq!(shown(&mut app, "D1"), "#REF!");
+}
+
+// Column C is deleted first and the array over A10:B10 then refuses the delete of column A.
+#[gpui_kit::test]
+fn a_refused_run_takes_back_the_table_columns_deleted_before_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |sheet| {
+        sheet.write_array_formula(9, 0, 9, 1, "{=A2:B2*2}").unwrap();
+    });
+    let state = |app: &mut Harness<'_>| {
+        ["A", "B", "C", "D", "E", "F"].map(|column| {
+            ["1", "2", "3", "10"].map(|row| {
+                let a1 = format!("{column}{row}");
+                (app.input(&a1), shown(app, &a1))
+            })
+        })
+    };
+    let before = state(&mut app);
+    let depth = app.with_workbook(|workbook, _| workbook.undo_depth());
+
+    app.select_areas(&[&columns("C")]);
+    app.dispatch(actions::DeleteColumns);
+    assert_eq!(shown(&mut app, "E1"), "6", "column C alone can be deleted");
+    app.undo();
+    assert_eq!(state(&mut app), before);
+
+    app.select_areas(&[&columns("A"), &columns("C")]);
+    app.dispatch(actions::DeleteColumns);
+    assert_eq!(state(&mut app), before);
+    let after = app.with_workbook(|workbook, _| workbook.undo_depth());
+    assert_eq!(after, depth);
+    let saved = save(&mut app, &dir.path().join("copy.xlsx"), SaveTarget::Copy);
+    let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+    assert_eq!(attributes(&table, "table", "ref"), ["A1:D3"], "{table}");
+    assert_eq!(saved.dropped, []);
+
+    // The next undo is of the formula typed before the refused delete.
+    app.undo();
+    assert_eq!(app.input("F1"), "");
 }
