@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Debug,
 };
 
@@ -3321,13 +3321,15 @@ impl<'a> UserModel<'a> {
 
     /// Replaces the table definitions the formula parser resolves structured references against
     /// without changing `workbook.tables`, parses again the formulas that may read them
-    /// otherwise, and evaluates what depends on those, unless evaluation is paused.
+    /// otherwise, and evaluates what depends on those and on the rows their filters hide,
+    /// unless evaluation is paused.
     ///
     /// See also:
     /// * [Model::set_parser_tables]
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        let filtered = self.sheets_filtered_otherwise(&tables);
         let reparsed = self.model.set_parser_tables(tables);
-        self.evaluate_reparsed(&reparsed);
+        self.evaluate_table_readers(&reparsed, filtered);
     }
 
     /// As [UserModel::set_parser_tables], first writing the formulas that name a table
@@ -3336,15 +3338,35 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [Model::set_parser_tables_keeping_dropped_reads]
     pub fn set_parser_tables_keeping_dropped_reads(&mut self, tables: HashMap<String, Table>) {
+        let filtered = self.sheets_filtered_otherwise(&tables);
         let reparsed = self.model.set_parser_tables_keeping_dropped_reads(tables);
-        self.evaluate_reparsed(&reparsed);
+        self.evaluate_table_readers(&reparsed, filtered);
     }
 
-    // Only the cells holding the formulas parsed again changed; a pending evaluation of the
-    // whole workbook covers them already.
-    fn evaluate_reparsed(&mut self, reparsed: &[(u32, Vec<i32>)]) {
-        if reparsed.is_empty() {
+    // The sheets where the filtered tables of the parser and `tables` cover other cells, which
+    // changes the hidden rows SUBTOTAL skips as if the rows were hidden or shown.
+    fn sheets_filtered_otherwise(&self, tables: &HashMap<String, Table>) -> Vec<u32> {
+        let filtered = |tables: &HashMap<String, Table>| -> HashSet<(String, String)> {
+            tables
+                .values()
+                .filter(|table| table.has_filters)
+                .map(|table| (table.sheet_name.clone(), table.reference.clone()))
+                .collect()
+        };
+        filtered(self.model.parser_tables())
+            .symmetric_difference(&filtered(tables))
+            .filter_map(|(sheet, _)| self.model.get_sheet_index_by_name(sheet))
+            .collect()
+    }
+
+    // Only the cells holding the formulas parsed again and the SUBTOTAL over the `filtered`
+    // sheets changed; a pending evaluation of the whole workbook covers them already.
+    fn evaluate_table_readers(&mut self, reparsed: &[(u32, Vec<i32>)], filtered: Vec<u32>) {
+        if reparsed.is_empty() && filtered.is_empty() {
             return;
+        }
+        for sheet in filtered {
+            self.pending_recalculation.add_rows_shown_or_hidden(sheet);
         }
         if !matches!(self.pending_recalculation, PendingRecalculation::Workbook) {
             let cells = self.model.cells_with_formulas(reparsed);
