@@ -311,8 +311,7 @@ impl Document {
         let Ok(workbook) = self.workbook.try_read() else {
             return;
         };
-        self.review
-            .retain_unchanged(|cell| workbook.input(cell.sheet, cell.pos));
+        self.review.retain_unchanged(&workbook);
     }
 
     pub fn stale_slot(&self) -> Arc<StaleSlot> {

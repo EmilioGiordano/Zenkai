@@ -191,11 +191,9 @@ impl Review {
 
     // Anything that no longer holds what the agent wrote (a hand edit, an undo, a reject)
     // is out of the review.
-    pub fn retain_unchanged(&mut self, input_of: impl Fn(CellRef) -> String) {
+    pub fn retain_unchanged(&mut self, workbook: &Workbook) {
         for batch in &mut self.batches {
-            batch
-                .cells
-                .retain(|change| input_of(change.cell) == change.new);
+            batch.cells.retain(|change| still_written(workbook, change));
         }
         self.tidy();
     }
@@ -255,6 +253,10 @@ impl RestoreBlock {
     }
 }
 
+fn still_written(workbook: &Workbook, change: &CellChange) -> bool {
+    workbook.input(change.cell.sheet, change.cell.pos) == change.new
+}
+
 // A cell that no longer holds what the agent wrote (changed since by anything the review
 // did not see) is left alone.
 pub fn reject_unchanged(
@@ -263,7 +265,7 @@ pub fn reject_unchanged(
 ) -> Result<(), EngineError> {
     let still_written: Vec<CellChange> = changes
         .iter()
-        .filter(|change| workbook.input(change.cell.sheet, change.cell.pos) == change.new)
+        .filter(|change| still_written(workbook, change))
         .cloned()
         .collect();
     restore_blocks(&still_written)
@@ -406,14 +408,11 @@ mod tests {
     #[test]
     fn a_hand_edit_or_an_undo_takes_the_cell_out() {
         let mut review = three();
-        let inputs = [("A1", "2"), ("B1", "typed by hand"), ("B3", "a")];
-        review.retain_unchanged(|c| {
-            inputs
-                .iter()
-                .find(|(a1, _)| cell(a1) == c)
-                .map(|(_, input)| (*input).to_string())
-                .unwrap()
-        });
+        let mut workbook = Workbook::new_empty().unwrap();
+        for (a1, input) in [("A1", "2"), ("B1", "typed by hand"), ("B3", "a")] {
+            workbook.set_input(SHEET, cell(a1).pos, input).unwrap();
+        }
+        review.retain_unchanged(&workbook);
         let left: Vec<_> = review
             .current()
             .unwrap()
