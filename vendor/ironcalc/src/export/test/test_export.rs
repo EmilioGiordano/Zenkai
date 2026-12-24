@@ -606,6 +606,26 @@ fn a_shared_string_item_is_escaped() {
 }
 
 #[test]
+fn a_shared_string_item_with_white_space_at_an_end_preserves_it() {
+    for (text, written) in [
+        (" a", " a"),
+        ("a ", "a "),
+        ("\ta", "&#x9;a"),
+        ("a\n", "a&#xA;"),
+        ("\ra", "&#xD;a"),
+        ("  ", "  "),
+    ] {
+        assert_eq!(
+            crate::export::get_shared_string_item_xml(text),
+            format!("<si><t xml:space=\"preserve\">{written}</t></si>")
+        );
+    }
+    for text in ["", "a b", "a\nb"] {
+        assert!(!crate::export::get_shared_string_item_xml(text).contains("xml:space"));
+    }
+}
+
+#[test]
 fn the_style_items_after_the_existing_ones_end_each_list() {
     let mut model = new_empty_model();
     let before = StyleItemCounts {
@@ -1508,4 +1528,22 @@ fn a_formula_that_names_a_table_is_written_whole() {
         .into_inner();
     let part = worksheet_part(&bytes, "xl/worksheets/sheet1.xml");
     assert!(!part.contains("Sales["), "{part}");
+}
+
+#[test]
+fn text_results_with_white_space_at_an_end_preserve_it() {
+    let mut model = new_empty_model();
+    for (row, column, input) in [(1, 1, "=\" a \""), (2, 1, "=\"b\""), (1, 2, "=A1:A2")] {
+        model
+            .set_user_input(0, row, column, input.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+    let bytes = crate::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let part = worksheet_part(&bytes, "xl/worksheets/sheet1.xml");
+    // The formula, the anchor of the dynamic array and the cell it spills into.
+    assert_eq!(part.matches("<v xml:space=\"preserve\"> a </v>").count(), 2);
+    assert_eq!(part.matches("<v>b</v>").count(), 2);
 }

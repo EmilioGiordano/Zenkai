@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::{BufReader, Cursor};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,6 +10,7 @@ use zenkai_xlsx_reader::{ReadError, SheetTablePart, list_sheets, workbook_differ
 pub use zenkai_xlsx_reader::ListedSheet;
 
 use crate::error::EngineError;
+use crate::external_links::CarriedLinks;
 use crate::file::{Found, Unsupported, inspect_part, kinds};
 use crate::held::Held;
 
@@ -60,10 +63,17 @@ impl ReadBook {
     }
 }
 
-pub(crate) struct FileRead {
-    pub(crate) read: ReadBook,
+// What a save writes back that the engine's model does not hold.
+#[derive(Default)]
+pub(crate) struct ReadBeside {
     pub(crate) settings: Vec<SheetSettings>,
     pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
+    pub(crate) links: CarriedLinks,
+}
+
+pub(crate) struct FileRead {
+    pub(crate) read: ReadBook,
+    pub(crate) beside: ReadBeside,
     // Where the file's parts are and what they hold, when a save can copy from it.
     pub(crate) parts: Option<OpenedParts>,
 }
@@ -116,19 +126,27 @@ pub(crate) fn read_xlsx_file(
         path: path.to_path_buf(),
         source,
     };
-    let finish = |read: ReadBook, settings| FileRead {
-        read,
-        settings,
-        tables: Vec::new(),
-        parts: None,
+    let finish = |read: ReadBook, bytes: &[u8]| {
+        let links = match read.unsupported.contains(&Unsupported::ExternalLinks) {
+            true => CarriedLinks::read(Cursor::new(bytes)),
+            false => CarriedLinks::default(),
+        };
+        Ok(FileRead {
+            read,
+            beside: ReadBeside {
+                settings: read_settings(bytes)?,
+                tables: Vec::new(),
+                links,
+            },
+            parts: None,
+        })
     };
     match reader {
         XlsxReader::IronCalc => {
             let bytes = std::fs::read(path).map_err(read_error)?;
             check_not_cancelled(cancel)?;
             let read = read_xlsx_bytes(&bytes, name, XlsxReader::IronCalc)?;
-            let settings = read_settings(&bytes)?;
-            Ok(finish(read, settings))
+            finish(read, &bytes)
         }
         XlsxReader::Fast => {
             match tracing::info_span!("open_read_file")
@@ -141,15 +159,14 @@ pub(crate) fn read_xlsx_file(
                     check_not_cancelled(cancel)?;
                     let bytes = std::fs::read(path).map_err(read_error)?;
                     let (book, unsupported) = fallback_to_ironcalc(&bytes, name, &error)?;
-                    let settings = read_settings(&bytes)?;
-                    Ok(finish(
+                    finish(
                         ReadBook {
                             book,
                             unsupported,
                             fallback: Some(error.to_string()),
                         },
-                        settings,
-                    ))
+                        &bytes,
+                    )
                 }
             }
         }
@@ -157,8 +174,7 @@ pub(crate) fn read_xlsx_file(
             let bytes = std::fs::read(path).map_err(read_error)?;
             check_not_cancelled(cancel)?;
             let read = read_xlsx_bytes(&bytes, name, XlsxReader::Shadow)?;
-            let settings = read_settings(&bytes)?;
-            Ok(finish(read, settings))
+            finish(read, &bytes)
         }
     }
 }
@@ -267,14 +283,25 @@ fn read_streaming(
             settings
         })
         .collect();
+    let unsupported = kinds(&found);
+    let links = match unsupported.contains(&Unsupported::ExternalLinks) {
+        true => {
+            let file = File::open(path).map_err(|e| ReadError::Unreadable(e.to_string()))?;
+            CarriedLinks::read(BufReader::new(file))
+        }
+        false => CarriedLinks::default(),
+    };
     Ok(FileRead {
         read: ReadBook {
             book: opened.book,
-            unsupported: kinds(&found),
+            unsupported,
             fallback: None,
         },
-        settings,
-        tables: opened.sheet_tables,
+        beside: ReadBeside {
+            settings,
+            tables: opened.sheet_tables,
+            links,
+        },
         parts: Some(OpenedParts {
             layout: opened.layout,
             held,

@@ -4,8 +4,8 @@ use std::{
 };
 
 use super::{
-    CellStyleChange, ColumnData, Diff, EnteredCell, EnteredCells, KeptCell, KeptFormula, RowChange,
-    RowData,
+    CellStyleChange, ColumnData, Diff, EnteredCell, EnteredCells, FilledStyle, HeldCells, KeptCell,
+    KeptFormula, RowChange, RowData,
 };
 use crate::{
     auto_filter::{FilterFrames, FlippedRows},
@@ -60,6 +60,7 @@ holds_nothing!(
     Alignment,
     CellStyleChange,
     Col,
+    FilledStyle,
     FormulaChange,
     FormulaRun,
     Icon,
@@ -727,6 +728,15 @@ impl HeapBytes for EnteredCell {
     }
 }
 
+impl HeapBytes for HeldCells {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            HeldCells::Nothing => 0,
+            HeldCells::Cells(cells) => cells.heap_bytes(),
+        }
+    }
+}
+
 impl HeapBytes for EnteredCells {
     fn heap_bytes(&self) -> usize {
         let EnteredCells { cells, inputs } = self;
@@ -753,8 +763,9 @@ impl HeapBytes for Diff {
                 column: _,
                 width: _,
                 height: _,
-                old_values,
-            } => old_values.heap_bytes(),
+                style: _,
+                old_cells,
+            } => old_cells.heap_bytes(),
             Diff::SetArrayValue {
                 sheet: _,
                 row: _,

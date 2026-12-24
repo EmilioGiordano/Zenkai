@@ -416,6 +416,51 @@ fn ctrl_enter_fills_every_area_in_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(inputs(&mut app), ["1", "2", "3", "4", "5"]);
 }
 
+// A formula of its own in every cell weighs far more than a byte for each.
+fn assert_ctrl_enter_shares_one_formula(app: &mut Harness<'_>, areas: &[&str], cells: usize) {
+    let history = |app: &mut Harness<'_>| {
+        app.with_workbook(|workbook, _| (workbook.undo_depth(), workbook.undo_history_bytes()))
+    };
+    let (depth, bytes) = history(app);
+    app.select_areas(areas);
+    app.commit_to_selection("=$A1*2");
+    let (depth_after, bytes_after) = history(app);
+    assert_eq!(depth_after, depth + 1);
+    let step = bytes_after - bytes;
+    assert!(step < cells, "{step} bytes to undo {cells} cells");
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_with_a_formula_stores_it_once_for_the_whole_area(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    assert_ctrl_enter_shares_one_formula(&mut app, &["G1:G3000"], 3000);
+    assert_eq!(app.input("G2"), "=$A2*2");
+    assert_eq!(app.input("G3000"), "=$A3000*2");
+    let text = |app: &mut Harness<'_>, a1: &str| {
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, at(a1)).text)
+    };
+    assert_eq!([text(&mut app, "G1"), text(&mut app, "G2")], ["2", "4"]);
+    app.undo();
+    assert_eq!([app.input("G1"), app.input("G3000")], ["", ""]);
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_with_a_formula_stores_it_once_for_each_of_several_areas(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let areas = ["G1:G3000", "I1:J1500"];
+    assert_ctrl_enter_shares_one_formula(&mut app, &areas, 6000);
+    let filled = ["G1", "G3000", "I1", "J1500"];
+    assert_eq!(
+        filled.map(|a1| app.input(a1)),
+        ["=$A1*2", "=$A3000*2", "=$A1*2", "=$A1500*2"]
+    );
+    app.undo();
+    assert_eq!(filled.map(|a1| app.input(a1)), ["", "", "", ""]);
+    assert_eq!(inputs(&mut app), ["1", "2", "3", "4", "5"]);
+    app.dispatch(actions::Redo);
+    assert_eq!(app.input("J1500"), "=$A1500*2");
+}
+
 fn hidden_rows(app: &mut Harness<'_>) -> Vec<u32> {
     app.with_workbook(|workbook, sheet| {
         let mut rows: Vec<u32> = workbook

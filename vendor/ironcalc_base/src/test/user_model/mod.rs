@@ -24,6 +24,7 @@ mod test_dynamic_arrays;
 mod test_evaluation;
 mod test_extend_copied_value;
 mod test_fill_formula;
+mod test_fill_formula_random;
 mod test_fill_style;
 mod test_filtered_subtotal;
 mod test_fn_formulatext;

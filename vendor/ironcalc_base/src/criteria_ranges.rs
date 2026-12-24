@@ -5,9 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{
     calc_result::CalcResult,
+    cell_areas::CellSet,
     cell_hash::CellHashMap,
     criteria_totals::{Total, TotalKey},
-    dependency_index::CellKey,
     expressions::types::CellReferenceIndex,
     functions::util::{criterion_key, value_keys, MatchKey},
     locale::Locale,
@@ -160,7 +160,7 @@ impl CriteriaRanges {
     // Only valid when nothing but the `changed` cells changed since the last evaluation.
     pub(crate) fn start_incremental(
         &mut self,
-        changed: &HashSet<CellKey>,
+        changed: &CellSet,
         locale: &Locale,
         date_system: DateSystem,
     ) {
@@ -176,7 +176,7 @@ impl CriteriaRanges {
             let offsets: Vec<(i32, i32)> = changed
                 .iter()
                 .filter(|(cell_sheet, _, _)| *cell_sheet == sheet)
-                .map(|&(_, cell_row, cell_column)| (cell_row - row, cell_column - column))
+                .map(|(_, cell_row, cell_column)| (cell_row - row, cell_column - column))
                 .filter(|(row_offset, column_offset)| {
                     (0..height).contains(row_offset) && (0..width).contains(column_offset)
                 })
@@ -461,14 +461,13 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::collections::HashSet;
-
     use std::sync::OnceLock;
 
     use super::{
         CriteriaIndex, CriteriaRanges, INDEX_CELL_BYTES, INDEX_KEY_BYTES, KEPT_BYTES, SLOT_BYTES,
     };
     use crate::calc_result::CalcResult;
+    use crate::cell_areas::CellSet;
     use crate::criteria_totals::{TotalKey, USER_BYTES};
     use crate::exact_sum::ExactSum;
     use crate::expressions::types::CellReferenceIndex;
@@ -673,7 +672,7 @@ mod tests {
         drop(values);
         let kept = model.criteria_ranges.totals.len() == 1;
         model.criteria_ranges.finish();
-        let changed = HashSet::from([(0, 1, 2)]);
+        let changed = CellSet::from_iter([(0, 1, 2)]);
         let locale = model.locale;
         model
             .criteria_ranges
@@ -724,7 +723,7 @@ mod tests {
         drop(values);
         model.criteria_ranges.finish();
         model.criteria_ranges.delta_work = delta_work;
-        let changed: HashSet<_> = (1..=changed_rows).map(|row| (0, row, 1)).collect();
+        let changed: CellSet = (1..=changed_rows).map(|row| (0, row, 1)).collect();
         let locale = model.locale;
         model
             .criteria_ranges
