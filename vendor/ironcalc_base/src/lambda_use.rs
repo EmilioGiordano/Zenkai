@@ -1,5 +1,5 @@
 //! What the LAMBDA calls of a formula may use. One that calls itself too many times gives `#NUM!`,
-//! as in Excel, instead of running out of stack.
+//! as in Excel, instead of running out of stack or of time.
 
 use std::{panic::resume_unwind, thread};
 
@@ -13,18 +13,23 @@ use crate::{
 /// documents the error, but not the number.
 const MAX_DEPTH: u32 = 4_096;
 
+/// How many LAMBDA calls a formula may make: 16 for each element of an array as long as a column.
+const MAX_CALLS: u32 = 16 * 1_048_576;
+
 /// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
 /// without optimizations, so `MAX_DEPTH` of them fit.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
 pub(crate) struct LambdaLimits {
     pub(crate) depth: u32,
+    pub(crate) calls: u32,
     pub(crate) stack_bytes: usize,
 }
 
 #[derive(Default)]
 struct FormulaCalls {
     running: u32,
+    made: u32,
     // Why a call was refused. Nothing else is called until the first LAMBDA ends, or one that
     // calls itself twice would try again at each level.
     refusal: Option<&'static str>,
@@ -46,6 +51,7 @@ impl Default for LambdaUse {
         LambdaUse {
             limits: LambdaLimits {
                 depth: MAX_DEPTH,
+                calls: MAX_CALLS,
                 stack_bytes: STACK_BYTES,
             },
             formula: FormulaCalls::default(),
@@ -60,8 +66,11 @@ impl LambdaUse {
     // Returns why the call cannot be made, if so.
     fn start_call(&mut self) -> Option<&'static str> {
         self.formula.running += 1;
+        self.formula.made = self.formula.made.saturating_add(1);
         if self.formula.refusal.is_some() {
             self.formula.refusal
+        } else if self.formula.made > self.limits.calls {
+            Some("Too many LAMBDA calls")
         } else if self.formula.running > self.limits.depth {
             Some("Too many nested LAMBDA calls")
         } else if self.is_stack_used() {
@@ -73,7 +82,7 @@ impl LambdaUse {
 
     fn end_call(&mut self) {
         self.formula.running -= 1;
-        if self.formula.running == 0 {
+        if self.formula.running == 0 && self.formula.made <= self.limits.calls {
             self.formula.refusal = None;
         }
     }
