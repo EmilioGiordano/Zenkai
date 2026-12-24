@@ -25,6 +25,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
+use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
@@ -1250,12 +1251,12 @@ impl Workbook {
             .filter_map(|(index, series)| {
                 let index = index as u32;
                 let line = rest_line(index);
-                if let Some(Series::Dates { format, .. }) = series {
+                if let Some(Series::Moments { format, .. }) = series {
                     return Some((line, format.clone()));
                 }
                 if mode == FillMode::Copy
                     && let Some(format) =
-                        self.copied_date_format(sheet, source_line(source, direction, index))
+                        self.copied_moment_format(sheet, source_line(source, direction, index))
                 {
                     return Some((line, format));
                 }
@@ -1458,8 +1459,8 @@ impl Workbook {
     }
 
     // What Excel's AutoFill continues along one source line: numbers (two or more, or one
-    // when `mode` asks for a series), dates (one or more, a day apart when alone) and text
-    // ending in a number ("Item 1"). Anything else repeats, and `Copy` repeats everything.
+    // when `mode` asks for a series), dates or times (one or more) and text ending in a number
+    // ("Item 1"). Anything else repeats, and `Copy` repeats everything.
     fn series(
         &self,
         sheet: SheetId,
@@ -1484,21 +1485,11 @@ impl Workbook {
                 .filter(|value| value.is_finite() && value.abs() < 1e290)
         };
         // Dates first: a date loaded from a file may read back as its bare serial.
-        let last_serial = self.date_system().last_serial();
-        let dates = cells
-            .iter()
-            .map(|(_, view)| {
-                // Excel dates run from serial 0 to the serial of 9999-12-31.
-                view.number
-                    .filter(|serial| (0.0..=last_serial).contains(serial))
-                    .filter(|_| is_date_format(&view.style.num_fmt))
-            })
-            .collect::<Option<Vec<f64>>>();
-        if let Some(serials) = dates {
-            return Some(Series::Dates {
-                trend: Trend::fit_or_step(&serials),
+        let views: Vec<&CellView> = cells.iter().map(|(_, view)| view).collect();
+        if let Some(moments) = Moments::of(&views, self.date_system().last_serial()) {
+            return Some(Series::Moments {
+                moments,
                 format: cells[0].1.style.num_fmt.clone(),
-                last_serial,
             });
         }
         if let Some(values) = cells
@@ -1510,14 +1501,17 @@ impl Workbook {
             .collect::<Option<Vec<_>>>()
         {
             return (values.len() >= 2 || mode == FillMode::Series)
-                .then(|| Series::Numbers(Trend::fit_or_step(&values)));
+                .then(|| Series::Numbers(Trend::fit_or_step(&values, 1.0)));
         }
         let parts = cells
             .iter()
             .map(|(input, view)| {
+                // The input of a time ends in a number too.
+                if view.kind != ValueKind::Text {
+                    return None;
+                }
                 split_trailing_number(input).or_else(|| {
-                    let text_digits = view.kind == ValueKind::Text
-                        && view.style.num_fmt == "@"
+                    let text_digits = view.style.num_fmt == "@"
                         && !input.is_empty()
                         && input.len() <= 15
                         && input.bytes().all(|byte| byte.is_ascii_digit());
@@ -1535,18 +1529,18 @@ impl Workbook {
         Some(Series::Text {
             prefix,
             width,
-            trend: Trend::fit_or_step(&numbers),
+            trend: Trend::fit_or_step(&numbers, 1.0),
         })
     }
 
-    // A copied date keeps its date format, which the copied serial alone would lose.
-    fn copied_date_format(
+    // A copied date or time keeps its format, which the copied serial alone would lose.
+    fn copied_moment_format(
         &self,
         sheet: SheetId,
         line: impl Iterator<Item = CellPos>,
     ) -> Option<String> {
         match self.series(sheet, line, FillMode::Auto) {
-            Some(Series::Dates { format, .. }) => Some(format),
+            Some(Series::Moments { format, .. }) => Some(format),
             _ => None,
         }
     }
@@ -4255,7 +4249,7 @@ impl SortKey {
 
 // A least-squares line, as Excel's AutoFill trend: the value at step k is first + slope * k.
 #[derive(Clone, Copy, Debug)]
-struct Trend {
+pub(crate) struct Trend {
     first: f64,
     slope: f64,
 }
@@ -4278,18 +4272,18 @@ impl Trend {
         }
     }
 
-    // A single value counts up by one, as Excel does for a date or "Item 1".
-    fn fit_or_step(values: &[f64]) -> Trend {
+    // A single value counts up by `lone_step`.
+    pub(crate) fn fit_or_step(values: &[f64], lone_step: f64) -> Trend {
         match values {
             [only] => Trend {
                 first: *only,
-                slope: 1.0,
+                slope: lone_step,
             },
             _ => Trend::fit(values),
         }
     }
 
-    fn at(self, step: f64) -> f64 {
+    pub(crate) fn at(self, step: f64) -> f64 {
         self.first + self.slope * step
     }
 }
@@ -4362,10 +4356,9 @@ fn source_line(
 #[derive(Clone, Debug)]
 enum Series {
     Numbers(Trend),
-    Dates {
-        trend: Trend,
+    Moments {
+        moments: Moments,
         format: String,
-        last_serial: f64,
     },
     Text {
         prefix: String,
@@ -4382,11 +4375,9 @@ impl Series {
                 let rounded = (trend.at(step) * 1e12).round() / 1e12;
                 format!("{rounded}")
             }
-            // Written as the serial and given the source's date format afterwards: no typed
-            // text reads back as serial 0, which Excel shows as 1/0/1900.
-            Series::Dates {
-                trend, last_serial, ..
-            } => format!("{}", trend.at(step).round().clamp(0.0, *last_serial)),
+            // Written as the serial and given the source's format afterwards: no typed text
+            // reads back as serial 0, which Excel shows as 1/0/1900.
+            Series::Moments { moments, .. } => moments.at(step).to_string(),
             Series::Text {
                 prefix,
                 width,
