@@ -21,9 +21,9 @@ const MAX_DEPTH: usize = 16_380;
 /// How many LAMBDA calls a formula may make: 16 for each element of an array as long as a column.
 const MAX_CALLS: u32 = 16 * 1_048_576;
 
-/// How many bytes the arguments of the LAMBDAs running may hold: a recursion of 4,096 calls that
-/// passes an array of 20,000 numbers fits.
-const MAX_HELD_BYTES: usize = 2 * 1024 * 1024 * 1024;
+/// How many bytes the arguments of the LAMBDAs running may hold: 8,190 calls that each pass an
+/// array of 2,700 numbers fit.
+const MAX_HELD_BYTES: usize = 512 * 1024 * 1024;
 
 /// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
 /// without optimizations: there is room for 57 KB in each of 8,190.
