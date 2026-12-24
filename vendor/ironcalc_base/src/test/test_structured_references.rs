@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::expressions::parser::structured_reference::TableMoves;
 use crate::expressions::types::{Area, CellReferenceIndex};
 use crate::model::Model;
-use crate::types::{Table, TableColumn, TableStyleInfo};
+use crate::types::{DefinedName, Table, TableColumn, TableStyleInfo};
 use crate::UserModel;
 
 // Each formula that names the table next to the range it reads, written out. They sit in
@@ -203,6 +204,76 @@ fn deleting_an_end_of_a_span_of_table_columns_gives_ref() {
                 "column {deleted}, row {row}"
             );
         }
+    }
+}
+
+// As in Excel, a reference keeps its text while the table has the columns it names. Redo does
+// the same, for the defined names too.
+#[test]
+fn deleting_a_column_of_a_carried_table_keeps_references_to_the_others() {
+    let mut model = sales_model();
+    model.workbook.defined_names.push(DefinedName {
+        name: "Items".to_string(),
+        formula: "Sales[Item]".to_string(),
+        sheet_id: None,
+    });
+    let tables = model.workbook.tables.clone();
+    let mut user = UserModel::from_model(model);
+    let mut moves = TableMoves::default();
+    moves.insert("Sales", "A1:A5".to_string());
+    moves.set_columns("Sales", vec!["Qty".to_string()]);
+    user.carry_tables(moves);
+    user.delete_columns(0, 1, 1).unwrap();
+
+    let assert_deleted = |user: &UserModel, step: &str| {
+        let model = user.get_model();
+        let formula = |row, column| model.get_cell_formula(0, row, column).unwrap().unwrap();
+        for (row, (structured, _)) in (1..).zip(PAIRS) {
+            if structured == "=SUM(Sales[[Item]:[Qty]])" {
+                assert_eq!(formula(row, 3), "=SUM(#REF!)", "{step}");
+                assert_eq!(model._get_text_at(0, row, 3), "#REF!", "{step}");
+                continue;
+            }
+            assert_eq!(formula(row, 3), structured, "{step}");
+            let plain = model._get_text_at(0, row, 4);
+            assert_eq!(model._get_text_at(0, row, 3), plain, "{step}: {structured}");
+        }
+        assert_eq!(formula(3, 5), "=Sales[[#This Row],[Qty]]*2", "{step}");
+        assert_eq!(model._get_text_at(0, 3, 5), "24", "{step}");
+        assert_eq!(formula(3, 9), "=SUM(#REF!)", "{step}");
+        assert_eq!(model.workbook.defined_names[0].formula, "#REF!", "{step}");
+    };
+    assert_deleted(&user, "deleted");
+    user.undo().unwrap();
+    user.set_parser_tables(tables);
+    assert_written_as_read(user.get_model(), 0, "undone");
+    assert_pairs_agree(user.get_model(), 0, 0, "undone");
+    let name = &user.get_model().workbook.defined_names[0];
+    assert_eq!(name.formula, "Sales[Item]");
+    user.redo().unwrap();
+    assert_deleted(&user, "redone");
+}
+
+#[test]
+fn a_reference_to_missing_totals_is_lost_with_the_column_it_names() {
+    let mut model = sales_model_with_totals(0);
+    model
+        .set_user_input(0, 1, 6, "=SUM(Sales[[#Totals],[Item]])".to_string())
+        .unwrap();
+    model
+        .set_user_input(0, 2, 6, "=SUM(Sales[[#Totals],[Qty]])".to_string())
+        .unwrap();
+    let mut user = UserModel::from_model(model);
+    let mut moves = TableMoves::default();
+    moves.insert("Sales", "A1:A5".to_string());
+    moves.set_columns("Sales", vec!["Qty".to_string()]);
+    user.carry_tables(moves);
+    user.delete_columns(0, 1, 1).unwrap();
+    for (row, formula) in [(1, "=SUM(#REF!)"), (2, "=SUM(Sales[[#Totals],[Qty]])")] {
+        let model = user.get_model();
+        let written = model.get_cell_formula(0, row, 5).unwrap();
+        assert_eq!(written.as_deref(), Some(formula));
+        assert_eq!(model._get_text_at(0, row, 5), "#REF!");
     }
 }
 

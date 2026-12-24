@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
-use ironcalc::base::expressions::parser::structured_reference::TableMoves;
+use ironcalc::base::expressions::parser::structured_reference::{TableMoves, columns_named};
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
@@ -29,8 +29,7 @@ use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
-    CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
-    walk_within,
+    CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
 };
 use crate::number_text::{
     Affix, ENGLISH, ParsedNumber, Separators, SkipReason, is_ambiguous_text, parse_number_text,
@@ -48,7 +47,7 @@ use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
-use crate::table_xml::format_table_range;
+use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
@@ -1947,8 +1946,9 @@ impl Workbook {
         let mut moves = self
             .sheet_key(sheet)
             .and_then(|id| self.carried.sheet_tables(id))
-            .map(|tables| table_moves(tables, op))
+            .map(|tables| table_moves(tables, op, self.display_language))
             .unwrap_or_default();
+        let headers = self.headers_of_new_columns(sheet, op);
         for (first, count) in later {
             moves.delete_later(col_i32(*first), i32::from(*count));
         }
@@ -1963,10 +1963,12 @@ impl Workbook {
             return Err(error);
         }
         self.log_lines(sheet, op);
+        // First, as a table is dropped when its header cells do not hold its columns.
+        let named = self.write_headers(sheet, &headers);
         self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         self.settle_step();
-        Ok(())
+        named
     }
 
     // Deletes several runs of columns, given from left to right and apart from each other, as
@@ -2022,8 +2024,13 @@ impl Workbook {
                 .model
                 .undo_depth()
                 .saturating_sub(usize::from(!group_open));
-            self.carried
-                .lines_moved(id, op, &self.model.get_model().workbook, depth);
+            self.carried.lines_moved(
+                id,
+                op,
+                self.display_language,
+                &self.model.get_model().workbook,
+                depth,
+            );
             self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
@@ -2043,20 +2050,19 @@ impl Workbook {
         for ws in &book.worksheets {
             if let Some(SheetTables::Tracked(list)) = self.carried.sheet_tables(ws.sheet_id) {
                 for table in list {
-                    tracked_by_name.insert(
-                        table.name.to_ascii_lowercase(),
-                        (ws.sheet_id, format_table_range(table.range)),
-                    );
+                    tracked_by_name.insert(table.name.to_ascii_lowercase(), (ws.sheet_id, table));
                 }
             }
         }
         let mut parser_tables = std::collections::HashMap::new();
         for (key, orig) in &book.tables {
-            if let Some((sheet_id, reference)) =
-                tracked_by_name.get(&orig.name.to_ascii_lowercase())
+            if let Some((sheet_id, tracked)) = tracked_by_name.get(&orig.name.to_ascii_lowercase())
             {
                 let mut updated = orig.clone();
-                updated.reference = reference.clone();
+                updated.reference = format_table_range(tracked.range);
+                updated.columns = columns_named(&orig.columns, &tracked.columns);
+                // A deleted column takes its criteria with it.
+                updated.has_filters = orig.has_filters && has_filters(&tracked.xml);
                 if let Some(current_name) = name_by_id.get(sheet_id) {
                     updated.sheet_name = current_name.clone();
                 }
@@ -2319,20 +2325,22 @@ impl Workbook {
         }
     }
 
-    fn step_history<T>(
-        &mut self,
-        step: HistoryStep,
-        run: impl FnOnce(&mut UserModel<'static>, HistoryTake) -> Result<T, String>,
-    ) -> Result<T, EngineError> {
+    fn step_history(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
         let had_step = match step {
             HistoryStep::Undo => self.model.can_undo(),
             HistoryStep::Redo => self.model.can_redo(),
         };
         let before = had_step.then(|| self.sheet_states());
         let moved = self.replay_moves(step);
-        let result = self.model.step(step, run).map_err(rejected);
+        let started = Instant::now();
+        let (taken, result) = self.model.take_step(step);
+        let edit = started.elapsed();
         Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
+        // Evaluated only now: the replay leaves the tables SUBTOTAL reads where they were.
+        let started = Instant::now();
+        self.model.finish_step(taken);
+        let recalculation = started.elapsed();
         // The step is on the other side now, and what it holds changed places with the sheets.
         self.weigh_step(match step {
             HistoryStep::Undo => HistoryStep::Redo,
@@ -2345,11 +2353,17 @@ impl Workbook {
             };
         }
         self.keep_selection_visible();
-        result
+        result.map_err(rejected)?;
+        Ok(EditProfile {
+            edit,
+            recalculation,
+            mode: recalc_mode(&self.model),
+            warm_used_areas: Duration::ZERO,
+        })
     }
 
     fn step_profiled(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
-        let profile = self.step_history(step, |model, take| profiled(model, take))?;
+        let profile = self.step_history(step)?;
         Ok(self.warmed(profile))
     }
 
@@ -3377,7 +3391,7 @@ impl Engine for Workbook {
             self.ignore_replayed(&op);
             return Ok(());
         }
-        self.step_history(HistoryStep::Undo, |model, take| take(model))
+        self.step_history(HistoryStep::Undo).map(|_| ())
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
@@ -3387,7 +3401,7 @@ impl Engine for Workbook {
             self.ignore_replayed(&op);
             return Ok(());
         }
-        self.step_history(HistoryStep::Redo, |model, take| take(model))
+        self.step_history(HistoryStep::Redo).map(|_| ())
     }
 
     fn sizes(&self, sheet: SheetId) -> SheetSizes {
@@ -3761,7 +3775,7 @@ impl Engine for Workbook {
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.edit_lines(sheet, op, |book| {
+        self.insert_columns_into_tables(sheet, op, |book| {
             book.model
                 .insert_columns(sheet.0, col_i32(at), i32::from(count))
                 .map_err(rejected)

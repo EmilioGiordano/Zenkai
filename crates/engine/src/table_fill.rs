@@ -1,14 +1,15 @@
-// Rows inserted into a table's data body take the formula of each calculated column, as in
-// Excel, in the same undo step as the insert.
+// Rows inserted into a table's data body take the formula of each calculated column, and columns
+// inserted inside a table take a header, as in Excel, in the same undo step as the insert.
 
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::stringify::to_english_string;
 use ironcalc::base::expressions::types::CellReferenceRC;
-use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
 use crate::paste_special::formula_parser;
-use crate::table_shift::{CarriedTable, SheetTables};
+use crate::table_columns::inserted_inside;
+use crate::table_shift::{CarriedTable, SheetTables, tables_taking_columns};
 use crate::table_xml::calculated_column_formulas;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, rejected, row_i32};
 
@@ -33,18 +34,92 @@ impl Workbook {
         if growing.is_empty() {
             return self.edit_lines(sheet, op, insert);
         }
+        self.in_a_step_or_taken_back(|book| {
+            book.edit_lines(sheet, op, insert)?;
+            book.fill_calculated_columns(sheet, op, &growing)
+        })
+    }
+
+    pub(crate) fn insert_columns_into_tables(
+        &mut self,
+        sheet: SheetId,
+        op: LineOp,
+        insert: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        if self.headers_of_new_columns(sheet, op).is_empty() {
+            return self.edit_lines(sheet, op, insert);
+        }
+        self.in_a_step_or_taken_back(|book| book.edit_lines(sheet, op, insert))
+    }
+
+    fn in_a_step_or_taken_back(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
         // Inside a caller's step the caller owns the step, so only an insert that opens its
         // own takes it back.
         let owns_step = !self.model.is_edit_group_open();
         let depth = self.undo_depth();
-        let inserted = self.as_one_undo_step(|book| {
-            book.edit_lines(sheet, op, insert)?;
-            book.fill_calculated_columns(sheet, op, &growing)
-        });
-        if inserted.is_err() && owns_step {
+        let edited = self.as_one_undo_step(edit);
+        if edited.is_err() && owns_step {
             self.take_back_past(depth)?;
         }
-        inserted
+        edited
+    }
+
+    // The header cells of the columns `op` inserts inside tables, one run for each table, known
+    // before it runs. A table the insert drops takes none: its cells are a plain range by then.
+    pub(crate) fn headers_of_new_columns(
+        &self,
+        sheet: SheetId,
+        op: LineOp,
+    ) -> Vec<(CellPos, Vec<String>)> {
+        let book = &self.model.get_model().workbook;
+        let Some(worksheet) = book.worksheets.get(sheet.0 as usize) else {
+            return Vec::new();
+        };
+        let Some(tables) = self.carried.sheet_tables(worksheet.sheet_id) else {
+            return Vec::new();
+        };
+        tables_taking_columns(tables, op, self.display_language, worksheet, book)
+            .into_iter()
+            .filter(|table| table.header_rows > 0)
+            .filter_map(|mut table| {
+                let at = inserted_inside(table.range, op)?;
+                let new = table.columns.drain(at..);
+                let new = new.take(usize::try_from(op.count).ok()?).collect();
+                let first = ColIdx::new(u16::try_from(op.at).ok()?)?;
+                Some((CellPos::new(table.range.start.row, first), new))
+            })
+            .collect()
+    }
+
+    pub(crate) fn write_headers(
+        &mut self,
+        sheet: SheetId,
+        headers: &[(CellPos, Vec<String>)],
+    ) -> Result<(), EngineError> {
+        for (first, names) in headers {
+            let last = first.col.offset(names.len() as i64 - 1);
+            let area = Range::new(*first, CellPos::new(first.row, last));
+            self.log_bookkeeping(sheet, area);
+            let written = self.model.write_within(sheet, area, |model| {
+                let was_paused = model.is_evaluation_paused();
+                model.pause_evaluation();
+                let written = (col_i32(first.col)..)
+                    .zip(names)
+                    .try_for_each(|(column, name)| {
+                        model.set_user_input(sheet.0, row_i32(first.row), column, name)
+                    });
+                if !was_paused {
+                    model.resume_evaluation();
+                    model.evaluate();
+                }
+                written
+            });
+            written.map_err(rejected)?;
+        }
+        Ok(())
     }
 
     // The tables with a calculated column that `op` adds data rows to, known before it

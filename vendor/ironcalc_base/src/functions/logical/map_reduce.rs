@@ -81,6 +81,9 @@ impl<'a> Model<'a> {
                     .map(|arr| array_node_to_calc_result(&arr[i][j], cell))
                     .collect();
                 let cell_result = self.call_lambda_with_values(lambda_result.clone(), values, cell);
+                if let Some(error) = self.refused_lambda_call(cell) {
+                    return error;
+                }
                 result[i][j] = calc_result_to_array_node(cell_result);
             }
         }

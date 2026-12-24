@@ -67,7 +67,7 @@ impl Model<'_> {
             .map(|(place, name, parsed)| {
                 let tables = match parsed {
                     ParsedDefinedName::Formula(formula) => structured_tables(formula.node()),
-                    ParsedDefinedName::LambdaDefinition(_, body) => structured_tables(body),
+                    ParsedDefinedName::LambdaDefinition(lambda) => structured_tables(&lambda.body),
                     ParsedDefinedName::InvalidDefinedNameFormula => {
                         words_before_brackets(&name.formula)
                             .filter_map(|word| known.get(&word.to_lowercase()))
@@ -114,8 +114,8 @@ impl Model<'_> {
                 ParsedDefinedName::Formula(formula) => {
                     may_read_tables(formula.node(), changed, sheets_gone)
                 }
-                ParsedDefinedName::LambdaDefinition(_, body) => {
-                    may_read_tables(body, changed, sheets_gone)
+                ParsedDefinedName::LambdaDefinition(lambda) => {
+                    may_read_tables(&lambda.body, changed, sheets_gone)
                 }
                 ParsedDefinedName::InvalidDefinedNameFormula => {
                     words_before_brackets(&name.formula).any(changed)

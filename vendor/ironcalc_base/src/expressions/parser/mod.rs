@@ -343,6 +343,7 @@ pub struct Parser<'a> {
     trailing_name: Option<(String, usize)>,
     // The minus signs around the operand being parsed.
     nested_minuses: usize,
+    has_met_lambda: bool,
 }
 
 pub fn new_parser_english<'a>(
@@ -380,8 +381,15 @@ impl<'a> Parser<'a> {
             expecting_here: vec![ExpectedTokens::Other],
             trailing_name: None,
             nested_minuses: 0,
+            has_met_lambda: false,
         }
     }
+
+    /// Whether any formula parsed until now has a LAMBDA.
+    pub(crate) fn has_met_lambda(&self) -> bool {
+        self.has_met_lambda
+    }
+
     pub fn set_lexer_mode(&mut self, mode: lexer::LexerMode) {
         self.lexer.set_lexer_mode(mode)
     }

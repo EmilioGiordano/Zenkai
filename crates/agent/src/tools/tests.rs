@@ -240,6 +240,16 @@ fn a_block_write_recalculates_and_undoes_in_one_step() {
 }
 
 #[test]
+fn a_written_recursion_without_end_is_an_error_in_its_cell() {
+    let mut host = host();
+    let endless = "=LET(f,LAMBDA(g,g(g)),f(f))";
+    host.handle(&write_cells("A5", &[&[endless, "=IFERROR(A5,B2)"]]))
+        .unwrap();
+    assert_eq!(host.workbook.cell(SheetId(0), pos("A5")).text, "#NUM!");
+    assert_eq!(host.workbook.cell(SheetId(0), pos("B5")).text, "3");
+}
+
+#[test]
 fn bad_writes_are_refused_before_touching_the_workbook() {
     let mut host = host();
     let refused = [

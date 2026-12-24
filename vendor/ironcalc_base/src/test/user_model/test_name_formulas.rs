@@ -573,3 +573,78 @@ fn undoing_a_rename_gives_back_every_formula_as_it_was() {
         assert!(state(&model) == renamed);
     }
 }
+
+#[test]
+fn a_name_that_calls_a_lambda_that_calls_itself_follows_the_edits() {
+    const DEPTH: usize = 150;
+    let mut model = new_empty_user_model();
+    model.model.lambda_use.limits.depth = DEPTH;
+    model.set_user_input(0, 1, 1, "5").unwrap();
+    model.set_user_input(0, 2, 1, "2").unwrap();
+    for (name, formula) in [
+        ("weight", "=Sheet1!$A$2*1"),
+        ("weighted", "=LAMBDA(n,IF(n=0,0,n*weight+weighted(n-1)))"),
+        ("total", "=SUM(weighted(Sheet1!$A$1))"),
+        ("own", "=own+1"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    for (row, formula) in (1..).zip(["=total", "=SUM(weighted(A1))+weight", "=SUM(own)"]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["30", "32", "#NAME?"]);
+    let assert_step = |model: &UserModel, values: [&str; 3]| {
+        let last = model.get_model().last_recalculation();
+        assert_eq!(last, Recalculation::Incremental, "{values:?}");
+        assert_eq!(shown(model), values);
+        let mut full = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+        full.model.lambda_use.limits.depth = DEPTH;
+        full.evaluate();
+        assert_eq!(shown(&full), values);
+    };
+    for (row, input, values) in [
+        (1, "4", ["20", "22", "#NAME?"]),
+        (2, "3", ["30", "33", "#NAME?"]),
+        (1, "-1", ["#NUM!", "#NUM!", "#NAME?"]),
+    ] {
+        model.set_user_input(0, row, 1, input).unwrap();
+        assert_step(&model, values);
+    }
+    model.undo().unwrap();
+    assert_step(&model, ["30", "33", "#NAME?"]);
+}
+
+// `pick` is read in each call, and what it gave in the one before is gone.
+#[test]
+fn a_name_that_gives_a_lambda_is_read_in_every_call() {
+    let mut model = new_empty_model();
+    for (name, formula) in [
+        ("pick", "=IF(TRUE,LAMBDA(x,x+1),0)"),
+        ("total", "=SUM(MAP({1,2,3},LAMBDA(y,SUM(MAP({1},pick)))))"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    model._set("A1", "=total");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "6");
+}
+
+// `kept` calls 40 deep, which does not fit inside the 50 of `deep`.
+#[test]
+fn a_name_refused_inside_a_recursion_is_read_again_outside_it() {
+    let mut model = new_empty_model();
+    model.lambda_use.limits.depth = 150;
+    for (name, formula) in [
+        ("down", "=LAMBDA(n,IF(n=0,1,down(n-1)))"),
+        ("kept", "=SUM(down(40))"),
+        ("deep", "=LAMBDA(n,IF(n=0,kept,deep(n-1)))"),
+        ("total", "=IFERROR(deep(50),0)+kept"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    model._set("A1", "=deep(50)");
+    model._set("A2", "=total");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "#NUM!");
+    assert_eq!(model._get_text("A2"), "1");
+}

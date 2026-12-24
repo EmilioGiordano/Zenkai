@@ -71,6 +71,7 @@ mod formula_styles;
 mod functions;
 mod implicit_intersection;
 mod incremental;
+mod lambda_use;
 mod lookup_indexes;
 mod model;
 mod name_cuts;
@@ -102,7 +103,7 @@ pub mod mock_time;
 
 pub use functions::{implemented_function_names, Function};
 pub use incremental::Recalculation;
-pub use line_edit::{with_sheet_lost, with_sheet_renamed};
+pub use line_edit::{with_sheet_lost, with_sheet_renamed, LostColumns};
 pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;
 pub use model::FmtSettings;

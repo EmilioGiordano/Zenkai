@@ -23,7 +23,7 @@ use crate::{
             structured_reference::{
                 forget_structured_references, has_structured_reference, may_read_tables, TableMoves,
             },
-            ArrayNode, CompletionContext, NamedVariable, Node, Parser,
+            ArrayNode, CompletionContext, Node, Parser,
         },
         token::{get_error_by_name, Error, OpProduct, OpSum, OpUnary},
         types::*,
@@ -44,6 +44,7 @@ use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
+use crate::lambda_use::{Lambda, LambdaUse, StoredLambda};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula};
@@ -129,7 +130,7 @@ pub(crate) enum ParsedDefinedName {
     /// A Range (`=C4:D6`)
     RangeReference(Range),
     /// `=LAMBDA(params..., body)`
-    LambdaDefinition(Vec<NamedVariable>, Node),
+    LambdaDefinition(Arc<Lambda>),
     /// A constant or a formula (`=0.21`, `=SUM(Sheet1!$A$1:$A$5)*2`)
     Formula(Arc<NameFormula>),
     /// A reference to a sheet the workbook lacks, or `=#REF!`
@@ -240,9 +241,10 @@ pub struct Model<'a> {
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
-    pub(crate) lambdas: HashMap<usize, (Vec<NamedVariable>, Node)>,
+    pub(crate) lambdas: HashMap<usize, StoredLambda>,
     /// Last lambda id used. It is incremented every time a new lambda is created.
     pub(crate) last_lambda_id: usize,
+    pub(crate) lambda_use: LambdaUse,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
@@ -272,6 +274,8 @@ pub struct Model<'a> {
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
     pub(crate) full_evaluations: u64,
+    /// How many times a formula of a cell was evaluated, since the model was created.
+    pub(crate) formula_evaluations: u64,
     /// How many times every conditional formatting rule was evaluated, since the model was
     /// created.
     pub(crate) conditional_formatting_evaluations: u64,
@@ -327,7 +331,7 @@ impl<'a> Model<'a> {
         id
     }
     pub(crate) fn clear_variable_stack(&mut self) {
-        self.variable_stack.clear();
+        self.remove_every_variable();
         self.variable_cells.clear();
         self.last_variable_id = 0;
     }
@@ -617,7 +621,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        Some(self.evaluate_node_in_context(&node, context_index))
+        Some(self.evaluate_formula_node(&node, context_index))
     }
 
     pub(crate) fn reference_range(
@@ -780,10 +784,8 @@ impl<'a> Model<'a> {
                         .or_else(|| self.parsed_defined_names.get(&(None, name_lower)))
                         .cloned();
                     match found {
-                        Some(ParsedDefinedName::LambdaDefinition(param_names, body)) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
+                        Some(ParsedDefinedName::LambdaDefinition(lambda)) => {
+                            self.add_lambda(lambda)
                         }
                         _ => {
                             return CalcResult::new_error(
@@ -807,11 +809,7 @@ impl<'a> Model<'a> {
                         ParsedDefinedName::RangeReference(range) => {
                             self.reference_range(range.left, range.right)
                         }
-                        ParsedDefinedName::LambdaDefinition(param_names, body) => {
-                            let lambda_id = self.get_next_lambda_id();
-                            self.lambdas.insert(lambda_id, (param_names, body));
-                            CalcResult::Lambda(lambda_id)
-                        }
+                        ParsedDefinedName::LambdaDefinition(lambda) => self.add_lambda(lambda),
                         ParsedDefinedName::Formula(formula) => {
                             self.evaluate_name(&formula, NameReading::Value, cell)
                         }
@@ -964,15 +962,13 @@ impl<'a> Model<'a> {
                             "Implicit intersection of an empty array".to_string(),
                         ),
                     },
-                    // Not evaluated again: a chain of names would double it at each one.
-                    value if matches!(child.without_parentheses(), DefinedNameKind(_)) => value,
-                    _ => self.evaluate_node_in_context(child, cell),
+                    // Not evaluated again: a LAMBDA that calls itself, or a chain of names, would
+                    // double it at each one.
+                    value => value,
                 }
             }
             LambdaDefKind { parameters, body } => {
-                let id = self.get_next_lambda_id();
-                self.lambdas.insert(id, (parameters.clone(), *body.clone()));
-                CalcResult::Lambda(id)
+                self.define_lambda(parameters.clone(), *body.clone())
             }
             LambdaCallKind { lambda, args } => {
                 let lambda_result = self.evaluate_node_in_context(lambda, cell);
@@ -1577,6 +1573,12 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// How many times a formula of a cell was evaluated, since the model was created, so a caller
+    /// can check that an edit evaluates each formula it reaches once.
+    pub fn formula_evaluations(&self) -> u64 {
+        self.formula_evaluations
+    }
+
     // Evaluates a cell and returns the value in the cell
     // FIXME: CalcResult cannot be Array or Range, should we have a different type?
     // Only for `evaluate_cell`.
@@ -1649,6 +1651,7 @@ impl<'a> Model<'a> {
                 }
                 let original_cell = cell.clone();
                 let mut held = (1, 1);
+                self.formula_evaluations += 1;
                 // Clear the pre-existing spill area of a dynamic formula before re-evaluating.
                 // This must happen after the CellState check so that a recursive call from a
                 // spill cell does not wipe out spill cells that were just written.
@@ -1704,7 +1707,7 @@ impl<'a> Model<'a> {
                     _ => None,
                 };
                 let node = cut.as_deref().unwrap_or(node);
-                let result = self.evaluate_node_in_context(node, cell_reference);
+                let result = self.evaluate_formula_node(node, cell_reference);
 
                 // At this point a range needs to be transformed into an array
                 let result = if let CalcResult::Range { left, right } = result {
@@ -1971,6 +1974,7 @@ impl<'a> Model<'a> {
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
+            lambda_use: LambdaUse::default(),
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
@@ -1987,6 +1991,7 @@ impl<'a> Model<'a> {
             range_totals: RangeTotals::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            formula_evaluations: 0,
             conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
@@ -3646,6 +3651,10 @@ impl<'a> Model<'a> {
     /// already been written, regular cells always read the correct spill values.
     pub fn evaluate(&mut self) {
         self.evaluation_milliseconds = get_milliseconds_since_epoch();
+        self.with_room_for_lambdas(Self::evaluate_every_cell);
+    }
+
+    fn evaluate_every_cell(&mut self) {
         self.dependencies = None;
         self.settled = false;
         self.last_recalculation = Recalculation::Full;

@@ -76,7 +76,7 @@ fn formula_of<'n>(
     key: &NameKey,
 ) -> Option<(&'n [NamedVariable], &'n Node)> {
     match names.get(key)? {
-        ParsedDefinedName::LambdaDefinition(params, body) => Some((params, body)),
+        ParsedDefinedName::LambdaDefinition(lambda) => Some((&lambda.parameters, &lambda.body)),
         ParsedDefinedName::Formula(formula) => Some((&[], formula.node())),
         _ => None,
     }

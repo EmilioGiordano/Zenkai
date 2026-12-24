@@ -177,8 +177,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
 - A name that reads a table, such as `=Sales[Price]`, keeps its text while the file holds the table, and is saved as the cells it reads once a save drops it, instead of naming a table the file lacks.
   ([#760](https://github.com/EmilioGiordano/Zenkai/issues/760))
+- A LAMBDA that calls itself without end, or too many times, gives `#NUM!` in its cell, as in Excel, instead of closing the app, whether it is typed, pasted or comes in a file. One that ends can call itself thousands of times. Names that each call the one before twice also end with `#NUM!` instead of calculating forever.
+  ([#784](https://github.com/EmilioGiordano/Zenkai/issues/784))
 - Deleting a column that a table reference names at either end, such as `Price` in `=SUM(Sales[[Quantity]:[Price]])`, gives `#REF!`, as in Excel. Before, the formula went on adding the columns that were left, with no warning. Deleting a column in between only takes it out of the total, and undo gives the formula and the table back.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- Deleting a column of a table keeps the table, in the workbook and in the saved file, with its other columns, and the formulas that name them keep their text. Deleting another column later still gives `#REF!` in the formulas that name it, as in Excel. Before, the first delete turned the table into plain cells and its references into ranges, so a later one left a number.
+  ([#785](https://github.com/EmilioGiordano/Zenkai/issues/785))
+- Inserting columns inside a table makes them part of it, in the workbook and in the saved file, with the headers `Column1`, `Column2` and so on, as in Excel (`Columna1` in Spanish). The formulas that name the table keep their text, and a span such as `Sales[[Quantity]:[Price]]` also reads the columns inserted between its ends. Before, the table was turned into plain cells.
+  ([#785](https://github.com/EmilioGiordano/Zenkai/issues/785))
+- SUBTOTAL leaves out the rows the filter of a table hides also after inserting or deleting rows or columns moves the table, as in Excel. Before, it could count some of them, with no error, until the file was opened again. Goal Seek also reads a moved table where it is now.
+  ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
+- SUBTOTAL over a filtered table is about 4.5 times faster: 10 formulas over 200,000 rows take 0.15 s instead of 0.7 s after an edit.
+  ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
 - A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 - A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.
