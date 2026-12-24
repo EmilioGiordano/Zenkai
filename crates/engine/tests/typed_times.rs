@@ -363,19 +363,20 @@ fn a_criterion_written_as_a_time_finds_a_typed_time() {
     assert_eq!(book.cell(SHEET, at("C2")).number, Some(5.0));
 }
 
+// Excel counts the text under `<>` as well; deliberate.
 #[test]
-fn a_criterion_treats_the_text_of_a_time_as_the_text_of_a_date() {
+fn a_criterion_finds_the_text_of_a_date_or_a_time_by_equality() {
     for text in ["1/1/2020", "10:30"] {
         let mut book = Workbook::new_empty().unwrap();
-        let rows = [
-            vec![format!("'{text}")],
-            vec![format!("=COUNTIF(A1,\"{text}\")")],
-            vec![format!("=COUNTIF(A1,\"<>{text}\")")],
-        ];
+        let mut rows = vec![vec![format!("'{text}")]];
+        rows.extend(["", "<>", ">="].map(|operator| {
+            let formula = format!("=COUNTIF(A1,\"{operator}{text}\")");
+            vec![formula]
+        }));
         book.set_inputs(SHEET, at("A1"), &rows).unwrap();
         assert_eq!(book.cell(SHEET, at("A1")).kind, ValueKind::Text, "{text}");
-        assert_eq!(book.cell(SHEET, at("A2")).number, Some(0.0), "{text}");
-        assert_eq!(book.cell(SHEET, at("A3")).number, Some(1.0), "{text}");
+        let counts = ["A2", "A3", "A4"].map(|a1| book.cell(SHEET, at(a1)).number);
+        assert_eq!(counts, [Some(1.0), Some(1.0), Some(0.0)], "{text}");
     }
 }
 

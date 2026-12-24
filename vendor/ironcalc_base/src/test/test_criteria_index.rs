@@ -6,7 +6,7 @@ use crate::Model;
 
 const ROWS: i32 = 1100;
 
-const KEYS: [&str; 34] = [
+const KEYS: [&str; 39] = [
     "apple",
     "APPLE",
     "Apple",
@@ -41,6 +41,11 @@ const KEYS: [&str; 34] = [
     "=\"10:30\"",
     "=DATE(2020,1,1)+TIME(10,30,0)",
     "=1+TIME(1,30,0)",
+    "'10:30:00",
+    "'0.4375",
+    "'1/1/2020",
+    "'43831",
+    "' 3",
 ];
 const AMOUNTS: [&str; 7] = [
     "0.1",

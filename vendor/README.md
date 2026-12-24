@@ -1915,8 +1915,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and the database functions. It was compared as text, so it found no time. The reader is strict and
   `24:00` is a whole day, unlike in `parse_time_string`; Zenkai reads typed times with it too
   (`src/formatter/clock.rs`, `parse_date_time_criterion` in `src/functions/util.rs`,
-  `src/functions/database.rs`). A cell that holds the text of a time does not match it, as with
-  dates. Needs the date system and criteria index patches. Tests: `src/test/test_time_criteria.rs`,
+  `src/functions/database.rs`). `parse_date` allocates nothing until its format is asked for
+  (`src/formatter/format.rs`). Needs the date system patch. Tests: `src/test/test_time_criteria.rs`.
+- A criterion that is a number, a date or a time matches by equality a text that reads as it, as in
+  Excel, where only a text that parses as a plain number did, and none in the database functions.
+  `<>` still counts every text, and `<` and `>` none (`text_as_number` and `value_keys` in
+  `src/functions/util.rs`, `src/criteria_ranges.rs`, `src/functions/database.rs`). Needs the patch
+  above and the criteria index patch. Tests: `src/test/test_time_criteria.rs`,
   `src/test/test_criteria_index.rs` and `src/functions/util.rs`.
 
 Zenkai-only, not for upstream:
