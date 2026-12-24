@@ -642,10 +642,9 @@ fn a_cell_is_not_rejected_while_its_mark_is_where_it_was(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn a_cell_the_user_enters_as_the_agent_left_it_leaves_the_review(cx: &mut TestAppContext) {
     let mut app = zeros_over_one_two_three(cx);
-    app.select("A1");
-    focus_grid(&mut app);
-    app.type_text("0");
-    app.press("enter");
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.commit_text(SHEET, at("A1"), "0".to_string(), window, cx));
+    });
     assert_eq!(marked(&mut app), ["A2", "A3"]);
     app.select("A2");
     app.commit_to_selection("0");
