@@ -624,6 +624,9 @@ fn rectangles(mut sorted: Vec<&CellChange>) -> Vec<RestoreBlock> {
 mod property;
 
 #[cfg(test)]
+mod timing;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
