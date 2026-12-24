@@ -73,7 +73,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
-- Filling a formula down or right with Ctrl+D, Ctrl+R or the fill handle is faster on large sheets and uses less memory: each cell is written once, and undo keeps nothing for cells that were empty. Entering a formula in a whole selection with Ctrl+Enter and pasting one copied formula over a range take the same path.
+- Filling a formula down or right with Ctrl+D, Ctrl+R or the fill handle is faster on large sheets and uses less memory: each cell is written once, and undo keeps nothing for cells that were empty. Entering a formula in a whole selection with Ctrl+Enter and pasting one copied formula over a range take the same path. Pasting many values into cells that formulas read is faster too.
   ([#744](https://github.com/EmilioGiordano/Zenkai/issues/744))
 - Redo of Ctrl+Enter over several areas, or of a paste in several pieces, no longer loses a cell written over the results of an array formula such as SEQUENCE.
   ([#744](https://github.com/EmilioGiordano/Zenkai/issues/744))
