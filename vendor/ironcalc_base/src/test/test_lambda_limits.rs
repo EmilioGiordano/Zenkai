@@ -374,3 +374,37 @@ fn a_smaller_stack_is_used_when_the_large_one_cannot_be_made() {
     assert_eq!(text_of(&mut model, &sum_to(100)), "5050");
     assert_eq!(text_of(&mut model, ENDLESS), "#NUM!");
 }
+
+// Each of the 40 cells recurses 50 calls deep and reads the next at the end.
+#[test]
+fn a_chain_of_cells_that_recurse_goes_on_in_another_stack() {
+    for backwards in [false, true] {
+        let mut model = new_empty_model();
+        model.lambda_use.limits.stack_bytes = 4 * 1024 * 1024;
+        model.lambda_use.limits.stacks = 64;
+        for row in 1..=40 {
+            let next = if backwards { row - 1 } else { row + 1 };
+            let next = if (1..=40).contains(&next) {
+                format!("A{next}")
+            } else {
+                "7".to_string()
+            };
+            let formula = format!("=LET(f,LAMBDA(g,n,IF(n=0,{next},g(g,n-1))),f(f,50))");
+            model._set(&format!("A{row}"), &formula);
+        }
+        model.evaluate();
+        for row in 1..=40 {
+            assert_eq!(model._get_text(&format!("A{row}")), "7", "row {row}");
+        }
+    }
+}
+
+#[test]
+fn the_stacks_in_use_at_once_are_limited() {
+    let mut model = new_empty_model();
+    model.lambda_use.limits.depth = usize::MAX;
+    model.lambda_use.limits.stack_bytes = 4 * 1024 * 1024;
+    model.lambda_use.limits.stacks = 3;
+    assert_eq!(text_of(&mut model, ENDLESS), "#NUM!");
+    assert_eq!(model.lambda_use.stacks_made, 3);
+}

@@ -29,6 +29,10 @@ const MAX_HELD_BYTES: usize = 512 * 1024 * 1024;
 /// without optimizations: there is room for 56 KB in each of 8,190.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
+/// How many of them may be in use at once, 2 GB in all. One is enough for any formula in a release
+/// build, but not for a long chain of cells that each recurse and read the next one.
+const MAX_STACKS: usize = 4;
+
 /// Tried in turn when that much cannot be reserved. The room left is measured, so a recursion gives
 /// `#NUM!` earlier on them.
 const SMALLER_STACKS: [usize; 2] = [64 * 1024 * 1024, 16 * 1024 * 1024];
@@ -62,6 +66,7 @@ pub(crate) struct LambdaLimits {
     pub(crate) calls: u32,
     pub(crate) held_bytes: usize,
     pub(crate) stack_bytes: usize,
+    pub(crate) stacks: usize,
 }
 
 #[derive(Default)]
@@ -98,6 +103,7 @@ pub(crate) struct LambdaUse {
     formula: FormulaCalls,
     // The one made for LAMBDAs, while the evaluation runs on it.
     stack: Option<Stack>,
+    stacks_in_use: usize,
     #[cfg(test)]
     pub(crate) stacks_made: usize,
 }
@@ -110,9 +116,11 @@ impl Default for LambdaUse {
                 calls: MAX_CALLS,
                 held_bytes: MAX_HELD_BYTES,
                 stack_bytes: STACK_BYTES,
+                stacks: MAX_STACKS,
             },
             formula: FormulaCalls::default(),
             stack: None,
+            stacks_in_use: 0,
             #[cfg(test)]
             stacks_made: 0,
         }
@@ -134,7 +142,7 @@ impl LambdaUse {
             Some("Too many nested LAMBDA calls")
         } else if self.held_bytes() > self.limits.held_bytes {
             Some("Nested LAMBDA calls hold too much memory")
-        } else if self.stack.is_some_and(|stack| !stack.has_room()) {
+        } else if !self.has_room() && self.stacks_in_use >= self.limits.stacks {
             Some("Nested LAMBDA calls take too much stack")
         } else {
             None
@@ -148,6 +156,10 @@ impl LambdaUse {
         } else {
             self.formula.defined_bytes
         }
+    }
+
+    fn has_room(&self) -> bool {
+        self.stack.is_some_and(Stack::has_room)
     }
 
     fn end_call(&mut self, lambda: &Lambda) {
@@ -231,7 +243,7 @@ impl Model<'_> {
         let first_lambda = self.last_lambda_id;
         let result = match self.lambda_use.start_call(lambda) {
             Some(reason) => self.refuse_lambda_call(reason, cell),
-            None if self.lambda_use.stack.is_some() => self.evaluate_node_in_context(body, cell),
+            None if self.lambda_use.has_room() => self.evaluate_node_in_context(body, cell),
             None => self
                 .on_a_lambda_stack(|model| model.evaluate_node_in_context(body, cell))
                 .unwrap_or_else(|| self.refuse_lambda_call("Could not start a thread", cell)),
@@ -280,6 +292,8 @@ impl Model<'_> {
     #[inline(never)]
     fn on_a_lambda_stack<T: Send>(&mut self, run: impl Fn(&mut Self) -> T + Sync) -> Option<T> {
         let run = &run;
+        let outer = self.lambda_use.stack;
+        self.lambda_use.stacks_in_use += 1;
         let largest = self.lambda_use.limits.stack_bytes;
         let smaller = SMALLER_STACKS.into_iter().filter(|bytes| *bytes < largest);
         for bytes in std::iter::once(largest).chain(smaller) {
@@ -296,7 +310,7 @@ impl Model<'_> {
                     .ok()
                     .map(|thread| thread.join())
             });
-            self.lambda_use.stack = None;
+            self.lambda_use.stack = outer;
             let Some(ended) = ended else {
                 continue;
             };
@@ -304,11 +318,13 @@ impl Model<'_> {
             {
                 self.lambda_use.stacks_made += 1;
             }
+            self.lambda_use.stacks_in_use -= 1;
             return match ended {
                 Ok(value) => Some(value),
                 Err(panic) => resume_unwind(panic),
             };
         }
+        self.lambda_use.stacks_in_use -= 1;
         None
     }
 
