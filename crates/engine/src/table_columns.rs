@@ -53,6 +53,10 @@ pub(crate) fn formulas_without(xml: &str, table: &str, lost: &LostColumns) -> Op
         if !is_main(node, "calculatedColumnFormula") && !is_main(node, "totalsRowFormula") {
             continue;
         }
+        // `rewrite_table_same_sheet` and `rewrite_table_other_sheet` refuse such a formula.
+        if !node.children().all(|child| child.is_text()) {
+            continue;
+        }
         let formula: String = node.children().filter_map(|child| child.text()).collect();
         if let Some(left) = lost.taken_out(&formula, Some(table)) {
             edits.push((inner_text_range(xml, node)?, escape_xml_text(&left)));
