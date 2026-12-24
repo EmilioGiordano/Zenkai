@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::test::user_model::util::new_empty_user_model;
+use crate::test::util::new_empty_model;
 use crate::{Recalculation, UserModel};
 
 fn shown(model: &UserModel) -> Vec<String> {
@@ -66,6 +67,27 @@ fn renaming_a_name_renames_it_in_the_cells_and_in_the_names_that_read_it() {
     assert_eq!(formula_of(&model, "total"), before);
     model.redo().unwrap();
     assert_eq!(shown(&model), ["0.5", "15", "15.5"]);
+}
+
+#[test]
+fn a_rename_without_undo_renames_in_the_names_that_read_it_too() {
+    let mut model = new_empty_model();
+    model._set("A1", "10");
+    model.new_defined_name("rate", None, "=0.5").unwrap();
+    model
+        .new_defined_name("total", None, "=Sheet1!$A$1*rate")
+        .unwrap();
+    model._set("B1", "=total+rate");
+    model
+        .update_defined_name("rate", None, "share", None, "=0.25")
+        .unwrap();
+    model.evaluate();
+    assert_eq!(model._get_formula("B1"), "=total+share");
+    assert_eq!(
+        model.workbook.defined_names[1].formula,
+        "=Sheet1!$A$1*share"
+    );
+    assert_eq!(model._get_text("B1"), "2.75");
 }
 
 // `lone` reads a name there is none of until `rate` takes it.
@@ -261,6 +283,7 @@ fn every_function_that_takes_a_reference_takes_a_name_for_it() {
     for name in ["cell", "picked", "chosen", "through"] {
         for (formula, value) in [
             ("=ROW({})", "2"),
+            ("=ROW(@{})", "2"),
             ("=COLUMN({})", "1"),
             ("=ROWS({})&COLUMNS({})", "11"),
             ("=OFFSET({},-1,0)", "10"),
@@ -293,6 +316,36 @@ fn every_function_that_takes_a_reference_takes_a_name_for_it() {
         ("=LET(x,Sheet1!A4,ROW(x))", "4"),
     ] {
         check(formula, value);
+    }
+}
+
+// The cell with a subtotal is left out of another one, and the one with an error is an area.
+#[test]
+fn a_function_that_takes_a_reference_gets_the_cell_of_a_name_and_not_its_value() {
+    let mut model = with_names();
+    model.set_user_input(0, 4, 1, "=SUBTOTAL(9,A1:A2)").unwrap();
+    model.set_user_input(0, 5, 1, "=1/0").unwrap();
+    for (name, formula) in [
+        ("subtotalled", "=Sheet1!$A$4"),
+        ("subtotalled_picked", "=INDEX(Sheet1!$A$1:$B$9,4,1)"),
+        ("broken", "=Sheet1!$A$5"),
+        ("broken_picked", "=INDEX(Sheet1!$A$1:$B$9,5,1)"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    for (row, (formula, value)) in (5..).zip([
+        ("=SUBTOTAL(9,subtotalled)", "0"),
+        ("=SUBTOTAL(9,subtotalled_picked)", "0"),
+        ("=SUBTOTAL(2,subtotalled)", "0"),
+        ("=SUBTOTAL(2,subtotalled_picked)", "0"),
+        ("=SUBTOTAL(3,subtotalled)", "0"),
+        ("=SUBTOTAL(3,subtotalled_picked)", "0"),
+        ("=AREAS(broken)", "1"),
+        ("=AREAS(broken_picked)", "1"),
+    ]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+        let shown = model.get_formatted_cell_value(0, row, 3).unwrap();
+        assert_eq!(shown, value, "{formula}");
     }
 }
 
