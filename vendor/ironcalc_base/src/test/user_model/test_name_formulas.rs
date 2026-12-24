@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::test::user_model::util::new_empty_user_model;
-use crate::UserModel;
+use crate::{Recalculation, UserModel};
 
 fn shown(model: &UserModel) -> Vec<String> {
     (1..=3)
@@ -153,4 +153,32 @@ fn functions_that_take_a_reference_find_the_one_a_name_gives() {
         let shown = model.get_formatted_cell_value(0, row, 3).unwrap();
         assert_eq!(shown, value, "{formula}");
     }
+}
+
+// Excel saves `=total` as a dynamic array too, as a name may give several cells.
+#[test]
+fn a_typed_formula_over_a_name_that_gives_one_value_is_recalculated_alone() {
+    let mut model = with_names();
+    model
+        .new_defined_name("both", None, "=Sheet1!$A$1:$A$2*rate")
+        .unwrap();
+    model.set_user_input(0, 1, 5, "=ROUND(total,0)*2").unwrap();
+    model.set_user_input(0, 1, 1, "30").unwrap();
+    assert_eq!(shown(&model), ["0.5", "25", "25.5"]);
+    assert_eq!(model.get_formatted_cell_value(0, 1, 5).unwrap(), "50");
+    assert_eq!(
+        model.get_model().last_recalculation(),
+        Recalculation::Incremental
+    );
+
+    model.set_user_input(0, 1, 7, "=both").unwrap();
+    model.set_user_input(0, 2, 1, "40").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 2, 7).unwrap(), "20");
+    assert_eq!(model.get_model().last_recalculation(), Recalculation::Full);
+
+    model
+        .update_defined_name("total", None, "total", None, "=Sheet1!$A$1:$A$2*1")
+        .unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 5).unwrap(), "60");
+    assert_eq!(model.get_formatted_cell_value(0, 2, 5).unwrap(), "80");
 }

@@ -48,7 +48,7 @@ use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
-use crate::name_formulas::{can_be_a_name, NameFormula};
+use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula};
 use crate::open_budget::{OpenAllowance, ResultText};
 use crate::range_totals::RangeTotals;
 use crate::spill_reads::SpillReads;
@@ -3537,7 +3537,11 @@ impl<'a> Model<'a> {
             self.parsed_formulas
                 .get(sheet as usize)
                 .and_then(|formulas| formulas.get(usize::try_from(array.f).ok()?))
-                .is_some_and(|(node, result)| !result.may_spill() || gives_one_value(node))
+                .is_some_and(|(node, result)| {
+                    !result.may_spill()
+                        || gives_one_value(node)
+                        || gives_one_value_by_names(node, &self.parsed_defined_names)
+                })
         };
         let is_blocked =
             || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);

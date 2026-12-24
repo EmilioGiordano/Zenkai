@@ -1920,6 +1920,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),
   one that reaches an unknown function through a name keeps the value of the file
   (`src/unknown_functions.rs`), and a cut moves the references of the name (`src/cut_paste.rs`).
+  A typed formula over a name that gives one value is still stored as a dynamic array, as Excel
+  does, but an edit no longer evaluates everything for it (`Model::may_spill`).
   Needs the cut, unknown function and name cut patches. Tests: in `src/name_formulas.rs` and
   `src/test/user_model/test_name_formulas.rs`.
 - Renaming a defined name renames it in the names that read it, and undoing the edit or deletion

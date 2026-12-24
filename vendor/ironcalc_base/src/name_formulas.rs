@@ -1,12 +1,13 @@
 //! The names that hold a constant or a formula instead of cells. They are evaluated in the cell
 //! that uses the name, as if their formula was written there.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
         parser::{
+            static_analysis::{gives_one_value, run_static_analysis_on_node},
             stringify::{rename_defined_name_in_node, to_english_string},
             structured_reference::{any_node, change_leaves, push_children},
             Node,
@@ -30,6 +31,8 @@ const MAX_NODES: usize = 100_000;
 pub(crate) struct NameFormula {
     node: Node,
     is_relative: bool,
+    // Known once the names it reads are, in `refuse_endless_names`.
+    gives_one_value: bool,
 }
 
 impl NameFormula {
@@ -39,7 +42,11 @@ impl NameFormula {
             return None;
         }
         let is_relative = any_node(&node, &is_relative);
-        Some(NameFormula { node, is_relative })
+        Some(NameFormula {
+            node,
+            is_relative,
+            gives_one_value: false,
+        })
     }
 
     pub(crate) fn node(&self) -> &Node {
@@ -59,6 +66,38 @@ impl NameFormula {
         change_leaves(&mut node, &mut |leaf| fix_reference(leaf, cell));
         Cow::Owned(node)
     }
+}
+
+/// Whether a formula gives one value because each name in it that could give several is known to
+/// give one.
+pub(crate) fn gives_one_value_by_names(
+    node: &Node,
+    names: &HashMap<NameKey, ParsedDefinedName>,
+) -> bool {
+    let is_one = |leaf: &Node| match leaf {
+        Node::DefinedNameKind((name, scope, _)) => {
+            match names.get(&(*scope, name.to_lowercase())) {
+                Some(ParsedDefinedName::Formula(formula)) => formula.gives_one_value,
+                Some(ParsedDefinedName::CellReference(_)) => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    if !any_node(node, &is_one) {
+        return false;
+    }
+    let mut node = node.clone();
+    change_leaves(&mut node, &mut |leaf| {
+        if is_one(leaf) {
+            *leaf = Node::NumberKind(0.0);
+        }
+    });
+    is_one_value(&node)
+}
+
+fn is_one_value(node: &Node) -> bool {
+    !run_static_analysis_on_node(node).may_spill() || gives_one_value(node)
 }
 
 /// Whether a name can be defined as this formula: it parses, and tells which cells it reads.
@@ -309,6 +348,23 @@ pub(crate) fn refuse_endless_names(names: &mut HashMap<NameKey, ParsedDefinedNam
             refuse(names, &keys, &group);
         } else {
             costs[first] = cost;
+            if let Some(key) = keys.get(first) {
+                learn_values_given(names, key);
+            }
+        }
+    }
+}
+
+fn learn_values_given(names: &mut HashMap<NameKey, ParsedDefinedName>, key: &NameKey) {
+    let gives_one_value = match names.get(key) {
+        Some(ParsedDefinedName::Formula(formula)) => {
+            is_one_value(&formula.node) || gives_one_value_by_names(&formula.node, names)
+        }
+        _ => return,
+    };
+    if let Some(ParsedDefinedName::Formula(formula)) = names.get_mut(key) {
+        if let Some(formula) = Arc::get_mut(formula) {
+            formula.gives_one_value = gives_one_value;
         }
     }
 }
