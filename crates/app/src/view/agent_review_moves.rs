@@ -255,7 +255,7 @@ fn named(cells: &[(&str, &str)]) -> Vec<(String, String)> {
 fn a_change_stays_in_its_sheet_when_another_is_deleted(cx: &mut TestAppContext) {
     let mut app = a_write_in_the_second_sheet(cx);
     app.dispatch(DeleteSheet);
-    app.answer_prompt(&t!("button.delete"));
+    app.answer_prompt(t!("button.delete"));
     assert_eq!(pending(&mut app), 1);
     reject_all(&mut app);
     assert_eq!(
@@ -301,7 +301,7 @@ fn the_changes_of_a_deleted_sheet_leave_even_if_undo_brings_it_back(cx: &mut Tes
     let mut app = a_write_in_the_second_sheet(cx);
     show_sheet(&mut app, "Sheet2");
     app.dispatch(DeleteSheet);
-    app.answer_prompt(&t!("button.delete"));
+    app.answer_prompt(t!("button.delete"));
     assert_eq!(pending(&mut app), 0);
     app.undo();
     assert_eq!(pending(&mut app), 0);
