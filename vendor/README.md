@@ -1910,6 +1910,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
   `src/test/user_model/test_cut_over_cells.rs`.
+- A defined name that holds a constant or a formula, such as `=0.21` or
+  `=SUM(Sheet1!$A$1:$A$5)*2`, is evaluated in the cell that uses it instead of giving `#NAME?`
+  (`src/name_formulas.rs`, `src/model.rs`, `src/new_empty.rs`). Its relative references read from
+  that cell, a name that reads itself gives `#CIRC!`, and chains of names that nest or multiply
+  past a limit give `#NAME?`. One that does not parse, or has a reference with no sheet, still gives
+  `#NAME?` and keeps its text. The functions that take a reference find the one the name gives
+  (`src/reference_operand.rs`, `src/functions/information/mod.rs`), a plain formula takes one cell
+  of a name that may give several (`src/name_cuts.rs`, `src/expressions/parser/static_analysis.rs`),
+  one that reaches an unknown function through a name keeps the value of the file
+  (`src/unknown_functions.rs`), and a cut moves the references of the name (`src/cut_paste.rs`).
+  Needs the cut, unknown function and name cut patches. Tests: in `src/name_formulas.rs` and
+  `src/test/user_model/test_name_formulas.rs`.
+- Renaming a defined name renames it in the names that read it, and undoing the edit or deletion
+  of a name gives its formula back as it was stored, which was read again in the language of the
+  model (`src/model.rs`, `src/user_model/undo_redo.rs`, `src/user_model/clipboard.rs`). Needs the
+  patch above. Tests: `renaming_a_name_renames_it_in_the_cells_and_in_the_names_that_read_it` and
+  `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
+  `src/test/user_model/test_name_formulas.rs`.
 
 Zenkai-only, not for upstream:
 
