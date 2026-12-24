@@ -34,7 +34,8 @@ impl<'a> Model<'a> {
             Ok(ws) => ws,
             Err(_) => return false,
         };
-        for table in self.workbook.tables.values() {
+        // Row and column edits move the tables of the parser, not those of the workbook.
+        for table in self.parser.tables().values() {
             if worksheet.name != table.sheet_name {
                 continue;
             }
