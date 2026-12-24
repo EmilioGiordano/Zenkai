@@ -69,7 +69,7 @@ fn zenkai_base(path: &Path) -> Workbook {
 // As the app does: a save that cannot copy from the file is made again, whole.
 fn save(book: &Workbook, path: &Path) {
     match save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()) {
-        Err(EngineError::BaseUnusable { .. }) => {
+        Err(EngineError::RowsNotCopied { .. }) => {
             save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()).unwrap()
         }
         written => written.unwrap(),
@@ -381,7 +381,7 @@ fn a_changed_shared_formula_kept_rows_take_fails_once_then_is_written_whole() {
     book.set_input(SheetId(0), pos(0, 2), "=A1*3").unwrap();
     let refused = save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap());
     assert!(
-        matches!(refused, Err(EngineError::BaseUnusable { .. })),
+        matches!(refused, Err(EngineError::RowsNotCopied { .. })),
         "{refused:?}"
     );
     save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap()).unwrap();
@@ -427,7 +427,7 @@ fn rows_the_copy_cannot_read_fail_once_then_are_written_whole() {
     book.set_input(SheetId(0), pos(49, 0), "1000").unwrap();
     let refused = save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap());
     assert!(
-        matches!(refused, Err(EngineError::BaseUnusable { .. })),
+        matches!(refused, Err(EngineError::RowsNotCopied { .. })),
         "{refused:?}"
     );
     save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap()).unwrap();
@@ -527,7 +527,7 @@ fn a_sheet_the_copy_refuses_is_the_only_one_written_whole_afterwards() {
     book.set_input(SheetId(0), pos(49, 0), "1000").unwrap();
     let refused = save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap());
     assert!(
-        matches!(refused, Err(EngineError::BaseUnusable { .. })),
+        matches!(refused, Err(EngineError::RowsNotCopied { .. })),
         "{refused:?}"
     );
     save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap()).unwrap();

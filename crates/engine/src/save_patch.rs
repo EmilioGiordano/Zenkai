@@ -756,10 +756,14 @@ pub(crate) fn write_patch<W: Write + Seek>(
                         tracing::debug_span!("save_part", kind = "rows", part = %name).entered();
                     parts.start_generated(&name)?;
                     if let Err(error) = write_rows(&mut base, &mut parts, &job, value_metadata) {
-                        if is_cannot_splice(&error) {
-                            refused.rows = Some(name);
+                        if !is_cannot_splice(&error) {
+                            return Err(copy_failed(error));
                         }
-                        return Err(copy_failed(error));
+                        refused.rows = Some(name);
+                        return Err(EngineError::RowsNotCopied {
+                            path: saved.path.clone(),
+                            reason: error.to_string(),
+                        });
                     }
                 }
                 SheetPatch::Zoom { zoom, .. } => {
