@@ -364,3 +364,13 @@ fn a_formula_pays_for_the_lambdas_its_calls_return() {
     assert_eq!(text_of(&mut model, &formula), "#VALUE!");
     assert_eq!(model._get_text("A60"), "#NUM!");
 }
+
+// More than the addresses a process has.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_smaller_stack_is_used_when_the_large_one_cannot_be_made() {
+    let mut model = new_empty_model();
+    model.lambda_use.limits.stack_bytes = 1 << 47;
+    assert_eq!(text_of(&mut model, &sum_to(100)), "5050");
+    assert_eq!(text_of(&mut model, ENDLESS), "#NUM!");
+}
