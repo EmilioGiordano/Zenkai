@@ -13,9 +13,10 @@ use crate::{
     model::Model,
 };
 
-/// How many LAMBDAs may be running at once in a formula, each called by the one before. Excel
-/// documents the error, but not the number.
-const MAX_DEPTH: u32 = 4_096;
+/// What the LAMBDAs running at once in a formula may take, each one more than its parameters: 8,190
+/// calls with one parameter and 5,460 with two. Users found Excel's limit by testing, as Microsoft
+/// does not document it.
+const MAX_DEPTH: usize = 16_380;
 
 /// How many LAMBDA calls a formula may make: 16 for each element of an array as long as a column.
 const MAX_CALLS: u32 = 16 * 1_048_576;
@@ -25,11 +26,11 @@ const MAX_CALLS: u32 = 16 * 1_048_576;
 const MAX_HELD_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 /// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
-/// without optimizations, so `MAX_DEPTH` of them fit.
+/// without optimizations: there is room for 57 KB in each of 8,190.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
 pub(crate) struct LambdaLimits {
-    pub(crate) depth: u32,
+    pub(crate) depth: usize,
     pub(crate) calls: u32,
     pub(crate) held_bytes: usize,
     pub(crate) stack_bytes: usize,
@@ -38,6 +39,7 @@ pub(crate) struct LambdaLimits {
 #[derive(Default)]
 struct FormulaCalls {
     running: u32,
+    depth: usize,
     made: u32,
     // Why a call was refused. Nothing else is called until the first LAMBDA ends, or one that
     // calls itself twice would try again at each level.
@@ -76,14 +78,15 @@ impl Default for LambdaUse {
 
 impl LambdaUse {
     // Returns why the call cannot be made, if so.
-    fn start_call(&mut self) -> Option<&'static str> {
+    pub(crate) fn start_call(&mut self, parameters: usize) -> Option<&'static str> {
         self.formula.running += 1;
+        self.formula.depth += parameters + 1;
         self.formula.made = self.formula.made.saturating_add(1);
         if self.formula.refusal.is_some() {
             self.formula.refusal
         } else if self.formula.made > self.limits.calls {
             Some("Too many LAMBDA calls")
-        } else if self.formula.running > self.limits.depth {
+        } else if self.formula.depth > self.limits.depth {
             Some("Too many nested LAMBDA calls")
         } else if self.formula.running > 1 && self.held_bytes > self.limits.held_bytes {
             // The first is given any array, as a LET is.
@@ -95,8 +98,9 @@ impl LambdaUse {
         }
     }
 
-    fn end_call(&mut self) {
+    fn end_call(&mut self, parameters: usize) {
         self.formula.running -= 1;
+        self.formula.depth -= parameters + 1;
         if self.formula.running == 0 && self.formula.made <= self.limits.calls {
             self.formula.refusal = None;
         }
@@ -146,14 +150,15 @@ impl Model<'_> {
         result
     }
 
-    /// Evaluates the body of a LAMBDA, its arguments already bound.
+    /// Evaluates the body of a LAMBDA with that many parameters, already bound.
     pub(crate) fn evaluate_lambda_body(
         &mut self,
         body: &Node,
+        parameters: usize,
         cell: CellReferenceIndex,
     ) -> CalcResult {
         let first_lambda = self.last_lambda_id;
-        let result = match self.lambda_use.start_call() {
+        let result = match self.lambda_use.start_call(parameters) {
             Some(reason) => self.refuse_lambda_call(reason, cell),
             None if self.lambda_use.stack_start.is_some() => {
                 self.evaluate_node_in_context(body, cell)
@@ -169,7 +174,7 @@ impl Model<'_> {
         self.forget_lambdas(first_lambda, returned);
         // Also when the body took the error for a value, as IFERROR does.
         let result = self.refused_lambda_call(cell).unwrap_or(result);
-        self.lambda_use.end_call();
+        self.lambda_use.end_call(parameters);
         result
     }
 

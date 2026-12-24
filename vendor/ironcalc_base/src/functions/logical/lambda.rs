@@ -59,7 +59,7 @@ impl<'a> Model<'a> {
             }
         }
 
-        let result = self.evaluate_lambda_body(&patched_body, cell);
+        let result = self.evaluate_lambda_body(&patched_body, parameters.len(), cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);
@@ -116,7 +116,7 @@ impl<'a> Model<'a> {
             self.set_variable(*raw_id, val);
         }
 
-        let result = self.evaluate_lambda_body(&patched_body, cell);
+        let result = self.evaluate_lambda_body(&patched_body, parameters.len(), cell);
 
         for raw_id in bound_ids {
             self.unbind_variable(raw_id);

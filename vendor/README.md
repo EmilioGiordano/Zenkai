@@ -1910,8 +1910,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
   `src/test/user_model/test_cut_over_cells.rs`.
-- A LAMBDA that calls itself past 4,096 calls deep gives `#NUM!`, as Excel does when a recursion is
-  too deep, instead of ending the process (`src/lambda_use.rs`). So does a formula that makes more
+- A LAMBDA that calls itself past 16,380 / (parameters + 1) calls deep, the limit users found in
+  Excel, gives `#NUM!`, as there, instead of ending the process (`src/lambda_use.rs`). So does a formula that makes more
   than 16 million LAMBDA calls, and nested calls whose arguments hold more than 2 GB. The counts are
   of each formula, so what a cell gives does not depend on which is evaluated first. A model with a
   LAMBDA is evaluated on a thread with a stack of 512 MB, started once per evaluation, and a call

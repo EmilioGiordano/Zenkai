@@ -3,6 +3,7 @@
 use std::mem::size_of;
 
 use crate::expressions::parser::ArrayNode;
+use crate::lambda_use::LambdaUse;
 use crate::model::Model;
 use crate::test::util::new_empty_model;
 use crate::UserModel;
@@ -77,33 +78,45 @@ fn a_recursion_without_end_through_an_array_function_gives_num() {
 #[test]
 fn a_recursion_that_ends_gives_its_value() {
     let mut model = new_empty_model();
-    assert_eq!(text_of(&mut model, &sum_to(2_000)), "2001000");
+    assert_eq!(text_of(&mut model, &sum_to(3_000)), "4501500");
     define(
         &mut model,
         &[("sum_down", "=LAMBDA(n,IF(n=0,0,n+sum_down(n-1)))")],
     );
-    assert_eq!(text_of(&mut model, "=sum_down(2000)"), "2001000");
+    assert_eq!(text_of(&mut model, "=sum_down(5000)"), "12502500");
+}
+
+#[test]
+fn a_lambda_with_more_parameters_nests_less() {
+    for (parameters, calls) in [(0, 16_380), (1, 8_190), (2, 5_460), (3, 4_095)] {
+        let mut lambda_use = LambdaUse::default();
+        for call in 1..=calls {
+            assert_eq!(lambda_use.start_call(parameters), None, "call {call}");
+        }
+        assert!(lambda_use.start_call(parameters).is_some(), "{parameters}");
+    }
 }
 
 #[test]
 fn the_depth_allowed_is_exact() {
     let mut model = new_empty_model();
-    model.lambda_use.limits.depth = 50;
+    // 50 calls with two parameters, or 75 with one.
+    model.lambda_use.limits.depth = 150;
     assert_eq!(text_of(&mut model, &sum_to(49)), "1225");
     assert_eq!(text_of(&mut model, &sum_to(50)), "#NUM!");
     // The arguments of a call are evaluated before it, so they do not nest.
     let in_arguments = format!(
         "=LET(f,LAMBDA(x,x+1),{}1{})",
-        "f(".repeat(55),
-        ")".repeat(55)
+        "f(".repeat(80),
+        ")".repeat(80)
     );
-    assert_eq!(text_of(&mut model, &in_arguments), "56");
+    assert_eq!(text_of(&mut model, &in_arguments), "81");
 }
 
 #[test]
 fn a_recursion_that_uses_all_of_its_stack_gives_num() {
     let mut model = new_empty_model();
-    model.lambda_use.limits.depth = u32::MAX;
+    model.lambda_use.limits.depth = usize::MAX;
     model.lambda_use.limits.stack_bytes = 32 * 1024 * 1024;
     assert_eq!(text_of(&mut model, ENDLESS), "#NUM!");
     assert_eq!(text_of(&mut model, &sum_to(10)), "55");
@@ -199,7 +212,7 @@ fn nothing_is_left_after_the_error() {
 fn a_cell_does_not_share_its_calls_with_the_one_that_reads_it() {
     for (reader, read) in [("A1", "B9"), ("B9", "A1")] {
         let mut model = new_empty_model();
-        model.lambda_use.limits.depth = 50;
+        model.lambda_use.limits.depth = 150;
         model.lambda_use.limits.calls = 60;
         let formula = format!("=LET(f,LAMBDA(g,n,IF(n=0,{read},g(g,n-1))),f(f,40))");
         model._set(reader, &formula);
