@@ -84,7 +84,7 @@ fn reject_on_the_popover_restores_only_its_cell_in_one_undo_step(cx: &mut TestAp
     assert_eq!(reviewed_inputs(&mut app), strings(["9", "8"]));
 }
 
-fn find_and_replace(app: &mut Harness<'_>, query: &str, replacement: &str) {
+pub(super) fn find_and_replace(app: &mut Harness<'_>, query: &str, replacement: &str) {
     app.dispatch(Replace);
     app.type_text(query);
     let replacement = replacement.to_string();

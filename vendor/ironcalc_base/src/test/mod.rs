@@ -106,6 +106,7 @@ mod test_criteria_over_one_cell;
 mod test_criteria_ranges;
 mod test_criteria_semantics;
 mod test_criteria_totals;
+mod test_signed_times;
 mod test_time_criteria;
 mod test_cycle_reference;
 mod test_datetime_format;

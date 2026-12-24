@@ -341,6 +341,7 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::FillTooManyCells => Some(t!("notice.fill_too_many_cells")),
         EngineError::StyleTooManyCells => Some(t!("notice.style_too_many_cells")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
+        EngineError::PartOfArray => Some(t!("notice.part_of_array")),
         EngineError::TooManyIgnoredErrors => Some(t!("error_checking.too_many_ignored")),
         _ => None,
     }
@@ -589,6 +590,7 @@ mod tests {
                 t!("notice.style_too_many_cells"),
             ),
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
+            (EngineError::PartOfArray, t!("notice.part_of_array")),
         ];
         for (error, notice) in cases {
             let shown = warning_notice(&error).unwrap();
