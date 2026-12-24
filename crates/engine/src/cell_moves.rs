@@ -325,6 +325,7 @@ mod tests {
 
     use super::*;
     use crate::error::EngineError;
+    use crate::fill::FillMode;
     use crate::workbook::Engine;
 
     type Edit = fn(&mut Workbook) -> Result<(), EngineError>;
@@ -495,6 +496,28 @@ mod tests {
         assert_eq!(follower.place(key, at("A5")), Ok(at("A7")));
         assert_eq!(follower.place(key, at("A6")), Err(Unfollowed::Gone));
         assert!(!follower.is_still());
+    }
+
+    #[test]
+    fn a_fill_writes_over_every_cell_past_its_source() {
+        let fills: [Edit; 2] = [
+            |book| book.fill(SHEET, Range::new(at("C1"), at("C300")), true),
+            |book| {
+                let target = Range::new(at("C1"), at("C300"));
+                book.extend(SHEET, Range::single(at("C1")), target, FillMode::Auto)
+            },
+        ];
+        for fill in fills {
+            let mut book = formulas(&[("C1", "=$A1*2")]);
+            let (key, seen) = (book.sheet_key(SHEET).unwrap(), book.moves_seen());
+            fill(&mut book).unwrap();
+            let follower = book.follower(seen).unwrap();
+            assert_eq!(follower.place(key, at("C1")), Ok(at("C1")));
+            for a1 in ["C2", "C300"] {
+                assert_eq!(follower.place(key, at(a1)), Err(Unfollowed::Gone));
+            }
+            assert_eq!(follower.place(key, at("C301")), Ok(at("C301")));
+        }
     }
 
     #[test]

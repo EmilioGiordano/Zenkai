@@ -1363,6 +1363,7 @@ impl Workbook {
             if styled {
                 self.model.count_copy_edit();
             }
+            self.log_filled(sheet, rest, &skipped);
         })
     }
 
@@ -1378,6 +1379,12 @@ impl Workbook {
                 })
                 .map_err(rejected)
         })
+    }
+
+    // Only the user fills: an agent enters each of its cells.
+    fn log_filled(&mut self, sheet: SheetId, rest: Range, skipped: &HashSet<u32>) {
+        let written = crate::auto_filter::lines_around(vec![(None, rest)], skipped);
+        self.log_overwritten(sheet, written.into_iter().map(|(_, area)| area));
     }
 
     // The lines still to be given the format of their source.
@@ -3037,6 +3044,7 @@ impl Engine for Workbook {
             if styled {
                 self.model.count_copy_edit();
             }
+            self.log_filled(sheet, rest, &skipped);
         })
     }
 
