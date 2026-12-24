@@ -768,6 +768,7 @@ mod tests {
             let mut planner = SheetPlanner {
                 edit: &edit,
                 tables: None,
+                names: Names::untold(),
                 sheet,
                 formulas: &[],
                 plan: FormulaPlan::default(),
