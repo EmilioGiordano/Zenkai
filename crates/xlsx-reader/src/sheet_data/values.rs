@@ -9,9 +9,14 @@ const REFUSED_CODES: [&str; 6] = [
     "#CIRC!", "#N/IMPL!", "#N/IMPL", "#ERROR!", "#SPILL!", "#CALC!",
 ];
 
+// Excel opens a number of 200 characters and refuses one of 255. It writes at most 24, so past
+// this only Zenkai or a stranger wrote it.
+const LONGEST_NUMBER: usize = 200;
+
 pub(super) fn excel_refuses(cell_type: &str, value: Option<&str>) -> bool {
     match cell_type {
         "e" => value.is_some_and(|value| REFUSED_CODES.contains(&value)),
+        "n" => value.is_some_and(|value| value.len() > LONGEST_NUMBER),
         _ => false,
     }
 }

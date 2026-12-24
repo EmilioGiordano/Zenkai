@@ -49,13 +49,14 @@ use crate::export::conditional_formatting::get_conditional_formatting_xml;
 use super::{
     error_codes::{excel_code, is_excel_code, written_code},
     escape::escape_xml,
+    number_text::NumberText,
     shared_formulas::written_in_full,
     xml_constants::XML_DECLARATION,
 };
 
 enum ExportedFormulaValue<'a> {
     Boolean(bool),
-    Number(f64),
+    Number(NumberText),
     Text(&'a str),
     Error(&'static str),
     Stored(&'a StoredValue),
@@ -85,6 +86,34 @@ fn stored_parts(stored: &StoredValue, value_metadata: ValueMetadata) -> (&str, S
     (t, vm, escape_xml(&stored.text).to_string())
 }
 
+// A file can hold no infinity and no NaN; one read from a hostile file is saved as the error
+// Excel gives for them.
+fn exported_number<'a>(number: f64) -> ExportedFormulaValue<'a> {
+    if number.is_finite() {
+        ExportedFormulaValue::Number(NumberText(number))
+    } else {
+        ExportedFormulaValue::Error(written_code(&Error::NUM))
+    }
+}
+
+fn write_plain_number<W: Write>(
+    writer: &mut W,
+    cell_name: &str,
+    style: &str,
+    number: f64,
+) -> io::Result<()> {
+    if number.is_finite() {
+        let number = NumberText(number);
+        write!(writer, "<c r=\"{cell_name}\"{style}><v>{number}</v></c>")
+    } else {
+        let code = written_code(&Error::NUM);
+        write!(
+            writer,
+            "<c r=\"{cell_name}\" t=\"e\"{style}><v>{code}</v></c>"
+        )
+    }
+}
+
 // An error Excel has no code for goes as another one, which opening the file replaces with what
 // the formula gives. For a formula whose stored value may be kept instead, no value is written:
 // the other code would be shown as if Excel had computed it.
@@ -104,12 +133,12 @@ fn exported_formula_value<'a>(
             "Model needs to be evaluated before saving!",
         )),
         FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
-        FormulaValue::Number(v) => Ok(ExportedFormulaValue::Number(*v)),
+        FormulaValue::Number(v) => Ok(exported_number(*v)),
         FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
         FormulaValue::Error(error) => Ok(exported_error(&error.ei, formula)),
         FormulaValue::Cached(cached) => match &**cached {
             CachedValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
-            CachedValue::Number(v) => Ok(ExportedFormulaValue::Number(*v)),
+            CachedValue::Number(v) => Ok(exported_number(*v)),
             CachedValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
             // A value the file wrote that has no name in the model goes back as written, unless
             // Excel refuses it.
@@ -247,7 +276,7 @@ pub fn write_worksheet_xml<W: Write>(
         if min > max {
             continue;
         }
-        let width = col.width;
+        let width = NumberText(col.width);
         let custom_width = i32::from(col.custom_width);
         let column_style = match col.style {
             Some(s) => format!(" style=\"{s}\""),
@@ -441,7 +470,7 @@ fn row_style_attributes(row_style: Option<&Row>) -> String {
                 ""
             };
             let height_str = if row_style.has_height {
-                format!(r#" ht="{}""#, row_style.height)
+                format!(r#" ht="{}""#, NumberText(row_style.height))
             } else {
                 String::new()
             };
@@ -609,7 +638,7 @@ fn write_cell<W: Write>(
             //     <v>3</v>
             // </c>
             let style = get_cell_style_attribute(*s);
-            write!(writer, "<c r=\"{cell_name}\"{style}><v>{v}</v></c>")
+            write_plain_number(writer, &cell_name, &style, *v)
         }
         Cell::ErrorCell { ei, s } => {
             let style = get_cell_style_attribute(*s);
@@ -681,9 +710,7 @@ fn write_cell<W: Write>(
                     let b = i32::from(*v);
                     write!(writer, "<c r=\"{cell_name}\" t=\"b\"{style}><v>{b}</v></c>")
                 }
-                SpillValue::Number(v) => {
-                    write!(writer, "<c r=\"{cell_name}\"{style}><v>{v}</v></c>")
-                }
+                SpillValue::Number(v) => write_plain_number(writer, &cell_name, &style, *v),
                 SpillValue::Error(ei) => write!(
                     writer,
                     "<c r=\"{cell_name}\" t=\"e\"{style}><v>{}</v></c>",

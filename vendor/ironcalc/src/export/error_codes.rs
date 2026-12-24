@@ -26,13 +26,6 @@ pub(super) fn written_code(error: &Error) -> &'static str {
 pub(super) fn is_excel_code(text: &str) -> bool {
     matches!(
         text,
-        "#REF!"
-            | "#NAME?"
-            | "#VALUE!"
-            | "#DIV/0!"
-            | "#N/A"
-            | "#NUM!"
-            | "#NULL!"
-            | "#GETTING_DATA"
+        "#REF!" | "#NAME?" | "#VALUE!" | "#DIV/0!" | "#N/A" | "#NUM!" | "#NULL!" | "#GETTING_DATA"
     )
 }

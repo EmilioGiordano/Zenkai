@@ -7,6 +7,7 @@ mod doc_props;
 mod dxfs_styles;
 mod error_codes;
 mod escape;
+mod number_text;
 mod shared_formulas;
 mod shared_strings;
 mod styles;
@@ -32,6 +33,7 @@ use ironcalc_base::types::Workbook;
 use ironcalc_base::{get_milliseconds_since_epoch, Model};
 
 pub use self::auto_filter::get_filter_database_xml;
+pub use self::number_text::NumberText;
 pub use self::shared_formulas::excel_never_shares;
 pub use self::shared_strings::get_shared_string_item_xml;
 pub use self::styles::{get_style_items_xml, StyleItemCounts, StyleItems};

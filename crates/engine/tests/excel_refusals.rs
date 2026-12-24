@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use proptest::prelude::*;
 use rust_xlsxwriter::{Formula, Workbook as Source};
 use zenkai_engine::{
     Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
@@ -431,4 +432,180 @@ fn an_error_that_is_not_a_formula_is_saved_as_one_excel_has() {
     save(&book, &file);
     assert!(part(&file, MAIN_PART).contains(r##"<c r="B1" t="e"><v>#VALUE!</v></c>"##));
     assert_eq!(refusals(&file), Vec::<String>::new());
+}
+
+const LONG_NUMBERS: [(&str, &str); 6] = [
+    ("1E-307", "1E-307"),
+    ("-9.99E+307", "-9.99E+307"),
+    ("1.25E-300", "1.25E-300"),
+    ("1E+21", "1E+21"),
+    ("-0.00000125", "-1.25E-6"),
+    ("5E-320", "5E-320"),
+];
+// Written as before: only what is long gets an exponent.
+const PLAIN_NUMBERS: [&str; 7] = [
+    "0",
+    "0.1",
+    "-1234.5",
+    "0.30000000000000004",
+    "0.00001",
+    "1234567890123456",
+    "100000000000000000000",
+];
+
+#[test]
+fn a_number_is_saved_with_no_more_digits_than_excel_writes_and_read_back_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let numbers: Vec<(&str, &str)> = LONG_NUMBERS
+        .into_iter()
+        .chain(PLAIN_NUMBERS.map(|number| (number, number)))
+        .collect();
+    let file = dir.path().join("numbers.xlsx");
+    let cells = |row: u32| {
+        numbers
+            .get(row as usize - 1)
+            .map(|(number, _)| {
+                format!(
+                    r#"<c r="B{row}"><v>{number}</v></c><c r="C{row}"><f>B{row}</f><v>{number}</v></c>"#
+                )
+            })
+            .unwrap_or_default()
+    };
+    for way in ["rows", "sheet", "package"] {
+        file_with_cells(&file, cells);
+        let mut book = open_xlsx(&file).unwrap().workbook;
+        book.set_input(MAIN, at("E1"), "=B1:B13").unwrap();
+        match way {
+            "rows" => save(&book, &file),
+            "sheet" => {
+                book.set_frozen(MAIN, 1, 0).unwrap();
+                save(&book, &file);
+            }
+            _ => std::fs::write(&file, book.to_xlsx().unwrap()).unwrap(),
+        }
+        let sheet = part(&file, MAIN_PART);
+        for (row, (number, written)) in (1..).zip(&numbers) {
+            let cell = format!(r#"<c r="B{row}"><v>{written}</v></c>"#);
+            assert!(sheet.contains(&cell), "{way} {cell}");
+            let exact = number.parse::<f64>().unwrap().to_bits();
+            for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+                let reopened = open_xlsx_with(&file, reader).unwrap().workbook;
+                for column in ["B", "C", "E"] {
+                    let cell = at(&format!("{column}{row}"));
+                    let read = reopened.cell(MAIN, cell).number.map(f64::to_bits);
+                    assert_eq!(read, Some(exact), "{way} {column}{row} {number}");
+                }
+            }
+        }
+        assert_excel_takes(&Saved {
+            way,
+            book,
+            file: file.clone(),
+        });
+    }
+}
+
+#[test]
+fn a_file_that_holds_a_number_with_all_its_digits_is_saved_in_order() {
+    let cells = |row: u32| match row {
+        1 => format!(r#"<c r="B1"><v>{}</v></c>"#, 9.99e307),
+        2 => format!(r#"<c r="B2"><f>1E-307</f><v>{}</v></c>"#, 1e-307),
+        _ => String::new(),
+    };
+    assert_repaired(
+        cells,
+        &[("B1", "9.99e307", "9.99E+307"), ("B2", "=1e-307", "1E-307")],
+    );
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Fill {
+        column: char,
+        row: u32,
+        rows: u32,
+        formula: String,
+    },
+    InsertRow(i64),
+    DeleteRow(i64),
+    Save,
+}
+
+// Every formula reads only column A and the other sheet, so no edit makes a circle, whose
+// codes depend on where the evaluation starts.
+fn formula() -> impl Strategy<Value = String> {
+    let operand = prop_oneof![
+        4 => (1..60u32).prop_map(|row| format!("A{row}")),
+        2 => (1..60u32).prop_map(|row| format!("Datos!A{row}")),
+        1 => (1..60u32).prop_map(|row| format!("Datos!$A${row}")),
+        1 => (1..60u32).prop_map(|row| format!("Main!A{row}")),
+        1 => (1..60u32).prop_map(|row| format!("SUM(Datos!A1:A{row})")),
+        1 => (1..60u32).prop_map(|row| format!("SUM(A{row}:INDEX(A$1:A$50,3))")),
+        1 => Just("SUM({1,2,3})".to_string()),
+        1 => Just("1E-300".to_string()),
+        1 => Just("9.99E+300".to_string()),
+        1 => Just("#REF!".to_string()),
+        1 => Just("FORECAST.ETS(5,A1:A4,A1:A4)".to_string()),
+        1 => Just("UNKNOWN(A1)".to_string()),
+        1 => Just("LEN(\"Datos!A1\")".to_string()),
+    ];
+    let joined = prop::collection::vec(operand, 1..4).prop_map(|parts| parts.join("*"));
+    prop_oneof![
+        12 => joined.prop_map(|formula| format!("={formula}")),
+        1 => Just("=A1;A2".to_string()),
+        1 => Just("=FILTER(A1:A3,A1:A3<0)".to_string()),
+        1 => Just("=SEQUENCE(4)*1E-300".to_string()),
+        1 => Just("-1.2345678901234567E-300".to_string()),
+    ]
+}
+
+fn edit() -> impl Strategy<Value = Edit> {
+    prop_oneof![
+        6 => (prop::char::range('B', 'H'), 1..100u32, 1..40u32, formula()).prop_map(
+            |(column, row, rows, formula)| Edit::Fill { column, row, rows, formula }
+        ),
+        1 => (0..100i64).prop_map(Edit::InsertRow),
+        1 => (0..100i64).prop_map(Edit::DeleteRow),
+        2 => Just(Edit::Save),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    #[test]
+    fn no_save_after_random_edits_holds_what_excel_refuses(
+        edits in prop::collection::vec(edit(), 1..12),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.xlsx");
+        base_file(&file);
+        let mut book = open_xlsx(&file).unwrap().workbook;
+        for edit in edits.into_iter().chain([Edit::Save]) {
+            match edit {
+                Edit::Fill { column, row, rows, formula } => {
+                    let first = format!("{column}{row}");
+                    // A cell of a spill refuses the edit, as any part of an array does.
+                    if book.set_input(MAIN, at(&first), &formula).is_ok() && rows > 1 {
+                        let last = format!("{column}{}", row + rows - 1);
+                        let _refused_over_an_array = book.fill(MAIN, range(&first, &last), true);
+                    }
+                }
+                Edit::InsertRow(row) => {
+                    let _refused_inside_an_array = book.insert_rows(MAIN, RowIdx::clamped(row), 1);
+                }
+                Edit::DeleteRow(row) => {
+                    let _refused_inside_an_array = book.delete_rows(MAIN, RowIdx::clamped(row), 1);
+                }
+                Edit::Save => {
+                    save(&book, &file);
+                    prop_assert_eq!(refusals(&file), Vec::<String>::new());
+                }
+            }
+        }
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let reopened = open_xlsx_with(&file, reader).unwrap().workbook;
+            assert_same(&book, &reopened, "random edits");
+        }
+    }
 }
