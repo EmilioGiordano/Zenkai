@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use proptest::prelude::*;
 use rust_xlsxwriter::{Formula, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, EngineError, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with,
+    save_xlsx,
 };
 use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
@@ -51,6 +52,14 @@ fn base_file(path: &Path) {
 
 fn save(book: &Workbook, path: &Path) {
     save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()).unwrap();
+}
+
+// As the app does: a save that cannot copy the rows it kept is made again, with the sheet whole.
+fn save_as_the_app(book: &Workbook, path: &Path) {
+    match save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()) {
+        Err(EngineError::BaseUnusable { .. }) => save(book, path),
+        written => written.unwrap(),
+    }
 }
 
 struct Saved {
@@ -882,7 +891,7 @@ proptest! {
                     let _refused_inside_an_array = book.delete_rows(MAIN, RowIdx::clamped(row), 1);
                 }
                 Edit::Save => {
-                    save(&book, &file);
+                    save_as_the_app(&book, &file);
                     prop_assert_eq!(refusals(&file), Vec::<String>::new());
                 }
             }
