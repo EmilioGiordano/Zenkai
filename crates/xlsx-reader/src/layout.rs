@@ -108,7 +108,8 @@ pub(crate) fn shared_strings_layout<R: Read + Seek>(
 }
 
 // Counts <si> start tags across chunk boundaries. Text holds no '<', so every match is
-// a tag, except inside CDATA, whose presence alone makes the part unaligned. The head
+// a tag, except inside CDATA or a comment, whose presence alone makes the part unaligned:
+// a </sst inside one would also pass for the closing tag a save writes before. The head
 // and the last characters other than white space are kept to check the part can be
 // appended to the way a save does it.
 #[derive(Default)]
@@ -116,7 +117,7 @@ pub(crate) struct StringScan {
     carry: Vec<u8>,
     items: usize,
     unprefixed_root: bool,
-    character_data: bool,
+    hidden_markup: bool,
     head: Vec<u8>,
     ending: Vec<u8>,
 }
@@ -126,11 +127,11 @@ const ENDING: &[u8] = b"</sst>";
 
 impl StringScan {
     // The number of items, when a save can append to the part: an unprefixed open root
-    // near the start, no character data and </sst> last.
+    // near the start, no character data or comment and </sst> last.
     pub(crate) fn appendable_items(mut self) -> Option<usize> {
         self.finish();
         let closed = sst_root(&self.head).is_some() && self.ending == ENDING;
-        (self.unprefixed_root && !self.character_data && closed).then_some(self.items)
+        (self.unprefixed_root && !self.hidden_markup && closed).then_some(self.items)
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) {
@@ -171,8 +172,8 @@ impl StringScan {
                 self.items += 1;
             } else if delimited(at, b"<sst") {
                 self.unprefixed_root = true;
-            } else if window[at..].starts_with(b"<![CDATA[") {
-                self.character_data = true;
+            } else if window[at..].starts_with(b"<![CDATA[") || window[at..].starts_with(b"<!--") {
+                self.hidden_markup = true;
             }
         }
         self.carry = window[scanned..].to_vec();
@@ -217,7 +218,7 @@ mod tests {
             let scan = scanned(xml, chunk);
             assert_eq!(scan.items, 3, "chunk {chunk}");
             assert!(scan.unprefixed_root);
-            assert!(!scan.character_data);
+            assert!(!scan.hidden_markup);
         }
     }
 
@@ -227,7 +228,19 @@ mod tests {
         assert!(!prefixed.unprefixed_root);
         assert_eq!(prefixed.items, 0);
         let cdata = scanned(r#"<sst><si><t><![CDATA[<si>]]></t></si></sst>"#, 5);
-        assert!(cdata.character_data);
+        assert!(cdata.hidden_markup);
+    }
+
+    #[test]
+    fn a_part_with_a_comment_takes_no_appended_items_whatever_the_chunks() {
+        let xml = "<sst><!-- </sst --><si><t>a b</t></si></sst>";
+        for chunk in 1..xml.len() {
+            assert_eq!(
+                scanned(xml, chunk).appendable_items(),
+                None,
+                "chunk {chunk}"
+            );
+        }
     }
 
     #[test]
