@@ -44,6 +44,26 @@ fn asks_for_itself(text: &str) -> bool {
         && !["true", "false"].contains(&bare.to_lowercase().as_str())
 }
 
+// Rust reads these as numbers, and Excel as texts.
+#[test]
+fn a_criterion_written_nan_or_inf_is_a_text() {
+    for (criterion, longer) in [("Nan", "Nancy"), ("inf", "Infrastructure")] {
+        let book = book_of(&[
+            ("A1", "Field".to_string()),
+            ("B1", "Field".to_string()),
+            ("A2", longer.to_string()),
+            ("A3", criterion.to_string()),
+            ("A4", "Alba".to_string()),
+            ("B2", criterion.to_string()),
+            ("C1", "=DCOUNTA(A1:A4,A1,B1:B2)".to_string()),
+            ("C2", format!("=COUNTIF(A2:A4,\">{criterion}\")")),
+        ]);
+        let number = |a1| book.cell(SHEET, at(a1)).number;
+        assert_eq!(number("C1"), Some(2.0), "{criterion}");
+        assert_eq!(number("C2"), Some(1.0), "{criterion}");
+    }
+}
+
 #[test]
 fn a_text_is_found_by_itself_whatever_is_read_in_it() {
     for text in [
