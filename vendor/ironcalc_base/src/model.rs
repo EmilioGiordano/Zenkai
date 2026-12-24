@@ -30,6 +30,7 @@ use crate::{
         utils::{self, is_valid_column_number, is_valid_identifier, is_valid_row},
     },
     formatter::{
+        clock::is_signed_time_or_rows,
         format::{format_number, format_number_with_date_system, parse_formatted_number},
         lexer::{is_likely_date_number_format, is_likely_percent_number_format},
     },
@@ -431,7 +432,8 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// The formula in an input, which starts with `=`, or with a sign when it is no number.
+    /// The formula in an input, which starts with `=`, or with a sign when it is no number, time
+    /// or two rows.
     pub fn formula_without_prefix<'b>(&self, value: &'b str) -> Option<&'b str> {
         if let Some(stripped) = value.strip_prefix('=') {
             if stripped.is_empty() {
@@ -440,7 +442,10 @@ impl<'a> Model<'a> {
                 Some(stripped)
             }
         } else if let Some(stripped) = value.strip_prefix(['+', '-']) {
-            if stripped.is_empty() || self.cast_number(stripped).is_some() {
+            if stripped.is_empty()
+                || self.cast_number(stripped).is_some()
+                || is_signed_time_or_rows(value)
+            {
                 None
             } else {
                 Some(value)

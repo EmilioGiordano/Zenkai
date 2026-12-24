@@ -112,6 +112,7 @@ pub use trace::Dependents;
 pub use unknown_functions::{has_parse_error, may_keep_stored_value};
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;
+pub use user_model::MovedLines;
 pub use user_model::PaintFormatError;
 pub use user_model::RemoveDuplicatesError;
 pub use user_model::RemovedRows;

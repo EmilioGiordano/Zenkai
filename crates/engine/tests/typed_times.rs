@@ -344,6 +344,38 @@ fn ctrl_enter_reads_a_time_as_enter_does_in_every_cell() {
     }
 }
 
+// Our choice until typing it in Excel is measured: a formula over those rows may read itself.
+#[test]
+fn a_time_after_a_sign_is_text_however_it_is_entered() {
+    for text in [
+        "-10:30",
+        "+10:30",
+        "- 10:30",
+        "-10:30:15",
+        "-1:2",
+        "-10:300",
+    ] {
+        for language in LANGUAGES {
+            let cell = typed(text, language).cell(SHEET, at("A1"));
+            assert_eq!(cell.kind, ValueKind::Text, "{text} in {language:?}");
+            assert_eq!(cell.text, text, "{language:?}");
+            assert_eq!(cell.style.num_fmt, "general", "{text} in {language:?}");
+        }
+        let mut book = Workbook::new_empty().unwrap();
+        let rows = vec![vec![text.to_string(), "1".to_string()]];
+        book.set_inputs(SHEET, at("A1"), &rows).unwrap();
+        let cell = book.cell(SHEET, at("A1"));
+        assert_eq!(
+            (cell.kind, cell.text.as_str()),
+            (ValueKind::Text, text),
+            "{text}"
+        );
+        assert_eq!(book.input(SHEET, at("A1")), text);
+    }
+    let cell = typed("=-10:30", Language::Spanish).input(SHEET, at("A1"));
+    assert_eq!(cell, "=-10:30");
+}
+
 // The reading of typed times is not shared with formulas or with cells written as a block,
 // which is how a csv and pasted text come in.
 #[test]

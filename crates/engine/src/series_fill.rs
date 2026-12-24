@@ -222,6 +222,8 @@ impl Workbook {
                         .try_for_each(|(origin, rows)| book.set_inputs(sheet, *origin, rows))
                 });
                 self.settled(filled)?;
+                let runs = lines.iter().flat_map(|line| line.runs.iter().copied());
+                self.log_overwritten(sheet, runs);
             }
         }
         Ok(plan)

@@ -83,6 +83,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
 - The formula bar and F2 show the whole date and time of a cell, as in Excel and as Find reads it: the short date in the interface language and the time with its seconds, or only the time under one day, such as `6/18/2022  11:49:00 PM` in a cell that shows `23:49`. Editing one part of it no longer swaps the day and the month in a cell that shows them in the other order. Find reads the first day of a workbook with the 1904 date system as `1/1/1904` instead of a time.
   ([#748](https://github.com/EmilioGiordano/Zenkai/issues/748))
+- The fill handle, and a double click on it, continue a time by the hour, two or more times by what separates them, and a date with a time by the day, as in Excel, keeping the format. A date or a time repeated beside other cells keeps its format too. A time filled back past midnight goes on from `23:30`. Before, `10:30` gave the texts `10:31` and `10:32`, and a date lost its time.
+  ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
+- A time after a sign, such as `-10:30` or `+10:30`, stays text when it is pasted, written by an agent or typed. Before, it could become a formula over the rows 10 to 30. Write `=-10:30` for that formula.
+  ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
+- Rejecting a change of an agent gives a cell back its exact value, type and number format, and a formula that fills several cells fills them again. A format you gave the cell after the change stays. Before, a time came back as text, and a date could come back with its day and month swapped.
+  ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
+- Changes an agent wrote and you have not decided on follow their cells when rows, columns or sheets are inserted, deleted, moved, copied, renamed or undone, so Reject puts the old contents back in the right cells. Before, it could write them in other cells. A deleted cell leaves the review.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- Reject keeps the pending agent changes when it cannot run, such as during a Goal Seek preview or while a command is running, and says why. Before, they left the review without being put back.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- The buttons and shortcuts of the agent review work while Find and Replace is open, and say why when a cell is being edited. Before, they did nothing.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- A notice tells how many agent changes can no longer be rejected one by one, because a sort, a cut or an edit made it unsafe or because the review is full. They stay as the agent left them.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- While the workbook is calculating, Keep, Keep all and the Reject of one cell say so and change nothing, as the marks may be about to move. Reject all waits its turn. Before, a change shown as kept could still be put back by an earlier Reject.
+  ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 
 ### Formulas and functions
 
