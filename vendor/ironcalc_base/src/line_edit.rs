@@ -25,10 +25,12 @@ use crate::locale::get_default_locale;
 use crate::model::Model;
 use crate::types::{ArrayFormulaCell, ArrayKind, Cell, Col, Row, Worksheet};
 
+mod lost_columns;
 mod merges;
 mod name_text;
 mod names;
 
+pub use lost_columns::LostColumns;
 pub(crate) use name_text::reads_lost_cells;
 pub use name_text::{with_sheet_lost, with_sheet_renamed};
 pub(crate) use names::LostName;

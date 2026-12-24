@@ -32,19 +32,19 @@ enum Before {
     Other,
 }
 
-const LOST: &str = "#REF!";
+pub(super) const LOST: &str = "#REF!";
 
-fn is_in_word(c: char) -> bool {
+pub(super) fn is_in_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?' | '$')
 }
 
-fn word(text: &str) -> &str {
+pub(super) fn word(text: &str) -> &str {
     let end = text.find(|c: char| !is_in_word(c)).unwrap_or(text.len());
     &text[..end]
 }
 
 // The length of what the quote at the start of `text` opens. A doubled quote closes nothing.
-fn quoted(text: &str, quote: char) -> Option<usize> {
+pub(super) fn quoted(text: &str, quote: char) -> Option<usize> {
     let mut at = 1;
     loop {
         at += text.get(at..)?.find(quote)? + 1;
@@ -56,7 +56,7 @@ fn quoted(text: &str, quote: char) -> Option<usize> {
 }
 
 // The length of what the bracket at the start of `text` opens. A `'` escapes what follows it.
-fn bracketed(text: &str) -> Option<usize> {
+pub(super) fn bracketed(text: &str) -> Option<usize> {
     let mut depth = 0;
     let mut chars = text.char_indices();
     while let Some((at, c)) = chars.next() {
