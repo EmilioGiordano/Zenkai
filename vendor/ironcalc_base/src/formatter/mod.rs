@@ -1,3 +1,4 @@
+pub mod clock;
 pub mod dates;
 pub mod format;
 pub mod lexer;

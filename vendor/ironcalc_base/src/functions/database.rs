@@ -5,7 +5,10 @@ use crate::{
     Model,
 };
 
-use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex, same_number};
+use super::util::{
+    compare_values, from_wildcard_to_regex, parse_date_time_criterion, result_matches_regex,
+    same_number,
+};
 
 impl<'a> Model<'a> {
     // =DAVERAGE(database, field, criteria)
@@ -765,16 +768,15 @@ impl<'a> Model<'a> {
             }
         }
 
-        let formatted_number = parse_formatted_number(
-            &criteria,
-            &[],
-            self.locale,
-            self.workbook.settings.date_system,
-        );
+        let date_system = self.workbook.settings.date_system;
+        let criteria_number = parse_formatted_number(&criteria, &[], self.locale, date_system)
+            .ok()
+            .map(|(number, _)| number)
+            .or_else(|| parse_date_time_criterion(&criteria, self.locale, date_system));
 
         match op {
             ">" | ">=" | "<" | "<=" => {
-                if let Ok((t, _)) = formatted_number {
+                if let Some(t) = criteria_number {
                     // numeric comparison
                     if let CalcResult::Number(_) = db_val {
                         let c = compare_values(db_val, &CalcResult::Number(t));
@@ -818,7 +820,7 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
-                let rhs = if let Ok((n, _)) = formatted_number {
+                let rhs = if let Some(n) = criteria_number {
                     CalcResult::Number(n)
                 } else {
                     CalcResult::String(criteria.to_lowercase())
@@ -831,7 +833,7 @@ impl<'a> Model<'a> {
             }
             _ => {
                 // equality. For strings, support wildcards (*, ?)
-                if let Ok((n, _)) = formatted_number {
+                if let Some(n) = criteria_number {
                     // numeric equals
                     if let CalcResult::Number(m) = db_val {
                         same_number(*m, n)

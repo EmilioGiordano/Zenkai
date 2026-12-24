@@ -7,24 +7,39 @@ use std::sync::OnceLock;
 use crate::{
     calc_result::CalcResult,
     expressions::token::{is_english_error_string, Error},
-    formatter::format::parse_date,
+    formatter::{clock::read_clock, format::parse_date},
     locale::Locale,
     number_format::to_excel_precision,
     types::DateSystem,
 };
 
-/// If `s` looks like a date literal in the given locale, return its Excel
-/// serial number as `f64`. Pure numeric strings are rejected here because the
-/// numeric branch in `build_criteria` handles them already, and date parsing
-/// must not shadow the simpler number path.
-fn parse_date_criterion(s: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
+/// If `s` looks like a date in the given locale, a time, or a date followed by a
+/// time, return its Excel serial number as `f64`. Pure numeric strings are rejected
+/// here because the numeric branch in `build_criteria` handles them already, and
+/// date parsing must not shadow the simpler number path.
+pub(crate) fn parse_date_time_criterion(
+    s: &str,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> Option<f64> {
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed.parse::<f64>().is_ok() {
         return None;
     }
-    parse_date(trimmed, locale, date_system)
-        .ok()
-        .map(|(serial, _)| serial as f64)
+    let date = |text: &str| {
+        parse_date(text, locale, date_system)
+            .ok()
+            .map(|(serial, _)| serial as f64)
+    };
+    if let Some(serial) = date(trimmed) {
+        return Some(serial);
+    }
+    if let Some(time) = read_clock(trimmed) {
+        return Some(time.days);
+    }
+    let (day, time) = trimmed.split_once(' ')?;
+    let time = read_clock(time.trim_start_matches(' ')).filter(|time| time.follows_a_date())?;
+    Some(date(day)? + time.days)
 }
 
 fn error_sort_rank(e: &Error) -> u8 {
@@ -523,7 +538,7 @@ pub(crate) fn build_criteria<'a>(
                     Box::new(move |x| result_is_less_or_equal_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
+                } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_less_or_equal_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -535,7 +550,7 @@ pub(crate) fn build_criteria<'a>(
                     Box::new(move |x| result_is_greater_or_equal_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
+                } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_greater_or_equal_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -553,7 +568,7 @@ pub(crate) fn build_criteria<'a>(
                     Box::new(move |x| wildcard.matches(x) == Some(false))
                 } else if v.is_empty() {
                     Box::new(result_is_not_equal_to_empty)
-                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
+                } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_not_equal_to_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -565,7 +580,7 @@ pub(crate) fn build_criteria<'a>(
                     Box::new(move |x| result_is_less_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
+                } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_less_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -577,7 +592,7 @@ pub(crate) fn build_criteria<'a>(
                     Box::new(move |x| result_is_greater_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
+                } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_greater_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -598,7 +613,7 @@ pub(crate) fn build_criteria<'a>(
                 } else if v.contains('*') || v.contains('?') {
                     let wildcard = Wildcard::new(v);
                     Box::new(move |x| wildcard.matches(x) == Some(true))
-                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
+                } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_equal_to_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -665,7 +680,7 @@ pub(crate) fn criterion_key(
                 || v.contains(['*', '?'])
             {
                 None
-            } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
+            } else if let Some(f) = parse_date_time_criterion(v, locale, date_system) {
                 MatchKey::number(f)
             } else {
                 Some(MatchKey::Text(v.to_lowercase().into()))
@@ -723,6 +738,10 @@ mod tests {
             "true",
             "#N/A",
             "1/1/2020",
+            "10:30",
+            "10:30 PM",
+            "25:30",
+            "1/1/2020 10:30",
             "",
             "NaN",
             "inf",
@@ -749,6 +768,10 @@ mod tests {
             10.0,
             -7.0,
             43831.0,
+            0.4375,
+            0.9375,
+            1.0625,
+            43831.4375,
             1e300,
         ]
         .into_iter()

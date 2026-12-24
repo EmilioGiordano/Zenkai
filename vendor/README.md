@@ -1910,6 +1910,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   when it was cut (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `a_formula_that_is_cut_loses_a_cell_in_the_language_of_the_model` in
   `src/test/user_model/test_cut_over_cells.rs`.
+- A criterion that writes a time, or a date and a time, such as `10:30` or `>1/1/2020 10:30`, is
+  compared as its number, as one that writes a date was, in COUNTIF, SUMIF, the functions like them
+  and the database functions. It was compared as text, so it found no time. The reader is strict and
+  `24:00` is a whole day, unlike in `parse_time_string`; Zenkai reads typed times with it too
+  (`src/formatter/clock.rs`, `parse_date_time_criterion` in `src/functions/util.rs`,
+  `src/functions/database.rs`). A cell that holds the text of a time does not match it, as with
+  dates. Needs the date system and criteria index patches. Tests: `src/test/test_time_criteria.rs`,
+  `src/test/test_criteria_index.rs` and `src/functions/util.rs`.
 
 Zenkai-only, not for upstream:
 
