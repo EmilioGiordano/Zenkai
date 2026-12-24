@@ -45,11 +45,23 @@ fn part(file: &Path, name: &str) -> String {
 
 fn assert_reopens(file: &Path, inputs: &[(CellPos, &str)]) {
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
-        let book = open_xlsx_with(file, reader).unwrap().workbook;
+        let opened = open_xlsx_with(file, reader).unwrap();
+        assert_eq!(opened.fallback, None, "{reader:?}");
+        let book = opened.workbook;
         for (at, text) in inputs {
             assert_eq!(book.input(SHEET, *at), *text, "{reader:?} {at:?}");
         }
     }
+}
+
+fn assert_marked_when_padded(node: roxmltree::Node, xml: &str) {
+    let text = node.text().unwrap_or_default();
+    let padded = [text.chars().next(), text.chars().last()]
+        .iter()
+        .any(|end| matches!(end, Some(' ' | '\t' | '\n' | '\r')));
+    let preserved =
+        node.attribute(("http://www.w3.org/XML/1998/namespace", "space")) == Some("preserve");
+    assert_eq!(preserved, padded, "{text:?} in {xml}");
 }
 
 // Every <t> with white space at an end says so, no other one does, and each text is there.
@@ -61,18 +73,26 @@ fn assert_strings_written(file: &Path, texts: &[&str]) {
         .descendants()
         .filter(|node| node.tag_name().name() == "t")
     {
-        let text = node.text().unwrap_or_default();
-        let padded = [text.chars().next(), text.chars().last()]
-            .iter()
-            .any(|end| matches!(end, Some(' ' | '\t' | '\n' | '\r')));
-        let preserved =
-            node.attribute(("http://www.w3.org/XML/1998/namespace", "space")) == Some("preserve");
-        assert_eq!(preserved, padded, "{text:?} in {xml}");
-        written.push(text.to_string());
+        assert_marked_when_padded(node, &xml);
+        written.push(node.text().unwrap_or_default().to_string());
     }
     for text in texts {
         assert!(written.iter().any(|held| held == text), "{text:?}: {xml}");
     }
+}
+
+fn assert_results_written(file: &Path, results: usize) {
+    let xml = part(file, SHEET_PART);
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    let mut seen = 0;
+    for value in document.descendants().filter(|node| {
+        node.tag_name().name() == "v"
+            && node.parent().and_then(|cell| cell.attribute("t")) == Some("str")
+    }) {
+        assert_marked_when_padded(value, &xml);
+        seen += 1;
+    }
+    assert_eq!(seen, results, "{xml}");
 }
 
 fn in_first_column<'a>(texts: &[&'a str]) -> Vec<(CellPos, &'a str)> {
@@ -232,6 +252,124 @@ fn a_header_that_keeps_its_spaces_still_says_so_after_a_save() {
     }
 }
 
+const PRESERVE: &str = " xml:space=\"preserve\"";
+const UNMARKED_TEXTS: [&str; 5] = ["  two spaces", "trailing ", "\ttabbed\t", "   ", "plain"];
+
+// What Zenkai 0.1.4 left: padded strings without the attribute. Returns the part as it was
+// with it, which is what a repair must give back byte for byte.
+fn unmarked_file(dir: &Path, file: &Path, edit: impl Fn(&str) -> String) -> (String, String) {
+    let source = dir.join("source.xlsx");
+    let mut theirs = Source::new();
+    let sheet = theirs.add_worksheet();
+    for (text, row) in UNMARKED_TEXTS.iter().zip(0..) {
+        sheet.write_string(row, 0, *text).unwrap();
+    }
+    theirs.save(&source).unwrap();
+    let marked = edit(&part(&source, STRINGS_PART));
+    let unmarked = marked.replace(PRESERVE, "");
+    with_part_edited(&source, file, STRINGS_PART, |_| unmarked.clone());
+    (marked, unmarked)
+}
+
+fn opened_fast(file: &Path) -> Workbook {
+    let opened = open_xlsx(file).unwrap();
+    assert_eq!(opened.fallback, None);
+    opened.workbook
+}
+
+#[test]
+fn a_save_of_an_edit_marks_the_strings_the_file_left_unmarked() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    // Another cell, the same text in another cell, the same text again in its own cell.
+    for (at, input) in [
+        (pos(0, 1), "7"),
+        (pos(0, 2), "  two spaces"),
+        (pos(0, 0), "  two spaces"),
+    ] {
+        let (marked, unmarked) = unmarked_file(dir.path(), &file, str::to_string);
+        assert_ne!(marked, unmarked);
+        let mut book = opened_fast(&file);
+        book.set_input(SHEET, at, input).unwrap();
+        save(&book, &file);
+        assert_eq!(part(&file, STRINGS_PART), marked, "{input:?} at {at:?}");
+        assert_reopens(&file, &in_first_column(&UNMARKED_TEXTS));
+
+        book.set_input(SHEET, pos(9, 9), "8").unwrap();
+        save(&book, &file);
+        assert_eq!(part(&file, STRINGS_PART), marked, "a second save");
+    }
+}
+
+#[test]
+fn a_save_that_appends_strings_marks_the_old_ones_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    unmarked_file(dir.path(), &file, str::to_string);
+    let mut book = opened_fast(&file);
+    book.set_input(SHEET, pos(5, 0), "new ").unwrap();
+    save(&book, &file);
+    assert!(!part(&file, STRINGS_PART).contains("uniqueCount"));
+    let mut texts = UNMARKED_TEXTS.to_vec();
+    texts.push("new ");
+    assert_strings_written(&file, &texts);
+    assert_reopens(&file, &in_first_column(&texts));
+}
+
+#[test]
+fn the_texts_of_rich_runs_are_marked_and_phonetic_ones_are_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    let (marked, _) = unmarked_file(dir.path(), &file, |xml| {
+        let runs = concat!(
+            "<si><r><t xml:space=\"preserve\">Hello </t></r>",
+            "<r><rPr><b/></rPr><t>wide</t></r>",
+            "<r><t xml:space=\"preserve\"> world</t></r>",
+            "<rPh sb=\"0\" eb=\"1\"><t>reading</t></rPh></si>",
+        );
+        let with_runs = xml.replace("<si><t>plain</t></si>", runs);
+        assert_ne!(with_runs, xml);
+        with_runs
+    });
+    // A padded phonetic text stays as the file has it.
+    let padded = |xml: &str| xml.replace("<t>reading</t>", "<t> reading </t>");
+    let unmarked = padded(&part(&file, STRINGS_PART));
+    with_part_edited(&file, &dir.path().join("padded.xlsx"), STRINGS_PART, |_| {
+        unmarked.clone()
+    });
+    std::fs::copy(dir.path().join("padded.xlsx"), &file).unwrap();
+
+    let mut book = opened_fast(&file);
+    book.set_input(SHEET, pos(0, 1), "7").unwrap();
+    save(&book, &file);
+    assert_eq!(part(&file, STRINGS_PART), padded(&marked));
+    assert_eq!(
+        opened_fast(&file).input(SHEET, pos(4, 0)),
+        "Hello wide world"
+    );
+}
+
+#[test]
+fn a_save_without_edits_leaves_the_strings_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    let (_, unmarked) = unmarked_file(dir.path(), &file, str::to_string);
+    save(&opened_fast(&file), &file);
+    assert_eq!(part(&file, STRINGS_PART), unmarked);
+}
+
+#[test]
+fn a_part_with_nothing_to_repair_keeps_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    another_applications_file(&file);
+    let before = part(&file, STRINGS_PART);
+    let mut book = opened_fast(&file);
+    book.set_input(SHEET, pos(0, 1), "7").unwrap();
+    save(&book, &file);
+    assert_eq!(part(&file, STRINGS_PART), before);
+}
+
 // No letters that spell a boolean or an error, and nothing that reads as a number.
 fn text() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -251,21 +389,40 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("book.xlsx");
         let mut texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let mut book = typed(&in_first_column(&texts));
+        let formulas: Vec<String> = (1..=texts.len() + 1).map(|row| format!("=A{row}")).collect();
+        let cells = |texts: &[&str]| {
+            let mut cells: Vec<(CellPos, String)> = Vec::new();
+            for ((text, formula), row) in texts.iter().zip(&formulas).zip(0..) {
+                cells.push((pos(row, 0), text.to_string()));
+                cells.push((pos(row, 1), formula.clone()));
+            }
+            cells
+        };
+        let check = |texts: &[&str]| {
+            assert_strings_written(&file, texts);
+            assert_results_written(&file, texts.len());
+            let cells = cells(texts);
+            let inputs: Vec<(CellPos, &str)> =
+                cells.iter().map(|(at, text)| (*at, text.as_str())).collect();
+            assert_reopens(&file, &inputs);
+        };
+        let mut book = Workbook::new_empty().unwrap();
+        for (at, text) in cells(&texts) {
+            book.set_input(SHEET, at, &text).unwrap();
+        }
         save(&book, &file);
-        assert_strings_written(&file, &texts);
-        assert_reopens(&file, &in_first_column(&texts));
+        check(&texts);
 
-        let at = pos(i64::try_from(texts.len()).unwrap(), 0);
-        book.set_input(SHEET, at, &added).unwrap();
+        // On top of the first save, which the second copies from.
+        let row = i64::try_from(texts.len()).unwrap();
+        book.set_input(SHEET, pos(row, 0), &added).unwrap();
+        book.set_input(SHEET, pos(row, 1), &formulas[texts.len()]).unwrap();
         texts.push(&added);
         save(&book, &file);
-        assert_strings_written(&file, &texts);
-        assert_reopens(&file, &in_first_column(&texts));
+        check(&texts);
 
         book.rename_sheet(SHEET, "Renamed").unwrap();
         save(&book, &file);
-        assert_strings_written(&file, &texts);
-        assert_reopens(&file, &in_first_column(&texts));
+        check(&texts);
     }
 }
