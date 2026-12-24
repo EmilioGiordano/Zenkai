@@ -10,6 +10,7 @@ use zenkai_types::{
     CellPos, ColIdx, ContentSpan, LoggedChange, Range, RowIdx, SheetChange, SheetId,
 };
 
+use crate::cell_moves::{LoggedMove, MAX_LOGGED_AREAS};
 use crate::error::EngineError;
 use crate::undo_limit::UNDO_HISTORY_BYTES;
 use crate::workbook::{col_i32, row_i32};
@@ -24,20 +25,29 @@ pub struct CachedModel {
     line_styles: Mutex<HashMap<SheetId, bool>>,
     hidden_rows: Mutex<HashMap<SheetId, Vec<i32>>>,
     format_edits: FormatEdits,
-    log: ChangeLog,
+    log: ChangeLog<LoggedChange>,
+    moves: ChangeLog<LoggedMove>,
 }
 
 // Changes are numbered from one and the oldest are dropped first.
 const MAX_LOGGED_CHANGES: usize = 1024;
 
-#[derive(Default)]
-struct ChangeLog {
-    kept: VecDeque<LoggedChange>,
+struct ChangeLog<T> {
+    kept: VecDeque<T>,
     last: u64,
 }
 
-impl ChangeLog {
-    fn push(&mut self, change: LoggedChange) {
+impl<T> Default for ChangeLog<T> {
+    fn default() -> ChangeLog<T> {
+        ChangeLog {
+            kept: VecDeque::new(),
+            last: 0,
+        }
+    }
+}
+
+impl<T: Clone> ChangeLog<T> {
+    fn push(&mut self, change: T) {
         self.last += 1;
         self.kept.push_back(change);
         if self.kept.len() > MAX_LOGGED_CHANGES {
@@ -45,7 +55,13 @@ impl ChangeLog {
         }
     }
 
-    fn since(&self, seen: u64) -> Option<Vec<LoggedChange>> {
+    fn forget_after(&mut self, seen: u64) {
+        while self.last > seen && self.kept.pop_back().is_some() {
+            self.last -= 1;
+        }
+    }
+
+    fn since(&self, seen: u64) -> Option<Vec<T>> {
         if seen > self.last {
             return None;
         }
@@ -54,7 +70,7 @@ impl ChangeLog {
             return None;
         }
         let skip = usize::try_from(seen + 1 - oldest).unwrap_or(usize::MAX);
-        Some(self.kept.iter().skip(skip).copied().collect())
+        Some(self.kept.iter().skip(skip).cloned().collect())
     }
 }
 
@@ -235,6 +251,7 @@ impl CachedModel {
             hidden_rows: Mutex::new(HashMap::new()),
             format_edits: FormatEdits::default(),
             log: ChangeLog::default(),
+            moves: ChangeLog::default(),
         }
     }
 
@@ -262,6 +279,29 @@ impl CachedModel {
 
     pub fn changes_since(&self, seen: u64) -> Option<Vec<LoggedChange>> {
         self.log.since(seen)
+    }
+
+    pub(crate) fn record_move(&mut self, moved: LoggedMove) {
+        self.moves.push(moved);
+        let mut areas: usize = self.moves.kept.iter().map(LoggedMove::areas).sum();
+        // The newest stays whatever its size: nothing has followed it yet.
+        while areas > MAX_LOGGED_AREAS && self.moves.kept.len() > 1 {
+            let dropped = self.moves.kept.pop_front();
+            areas -= dropped.map_or(0, |oldest| oldest.areas());
+        }
+    }
+
+    // For a step taken back whole, which leaves every cell where it was.
+    pub(crate) fn forget_moves_after(&mut self, seen: u64) {
+        self.moves.forget_after(seen);
+    }
+
+    pub(crate) fn moves_seen(&self) -> u64 {
+        self.moves.last
+    }
+
+    pub(crate) fn moves_since(&self, seen: u64) -> Option<Vec<LoggedMove>> {
+        self.moves.since(seen)
     }
 
     pub(crate) fn sheet_key(&self, index: u32) -> Option<u32> {

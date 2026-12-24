@@ -99,13 +99,59 @@ impl CellEntry {
         }
     }
 
+    pub fn formula(&self) -> Option<&str> {
+        match &self.content {
+            // Under the format of texts it would be entered as a text.
+            EntryContent::Input(input) if self.written_under.code() != "@" => Some(input.as_str()),
+            EntryContent::Array { formula, .. } => Some(formula.as_str()),
+            _ => None,
+        }
+        .filter(|text| text.starts_with('='))
+    }
+
+    pub(crate) fn with_formula(self, formula: String) -> CellEntry {
+        let content = match self.content {
+            EntryContent::Array { size, .. } => EntryContent::Array { formula, size },
+            _ => EntryContent::Input(formula),
+        };
+        CellEntry { content, ..self }
+    }
+
+    // The cell with the formula that spills over it, and that formula.
+    pub(crate) fn spill(&self) -> Option<(CellPos, &Arc<str>)> {
+        match &self.content {
+            EntryContent::Spilled(spill) => Some((spill.anchor, &spill.formula)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_spill(self, anchor: CellPos, formula: Arc<str>) -> CellEntry {
+        CellEntry {
+            content: EntryContent::Spilled(Spill { anchor, formula }),
+            ..self
+        }
+    }
+
     // A cell under a spill holds nothing of its own, so another formula there is no change.
+    fn has_content_of(&self, other: &CellEntry) -> bool {
+        let both_spilled = self.spill().is_some() && other.spill().is_some();
+        both_spilled || self.content == other.content
+    }
+
+    // Whether only a write in the cell itself can make it hold something else than this, left by a
+    // write over `before`. A spill may cover a cell, or leave it, for a write elsewhere.
+    pub fn waits_for_a_write(&self, before: &CellEntry) -> bool {
+        let has_own = match &self.content {
+            EntryContent::Input(input) => !input.is_empty(),
+            EntryContent::Array { .. } => true,
+            EntryContent::Spilled(_) | EntryContent::ArrayPart(_) => false,
+        };
+        // Else a format, which no log of what was written tells of, is what it left.
+        has_own && !self.has_content_of(before)
+    }
+
     pub fn is_unchanged_from(&self, before: &CellEntry) -> bool {
-        let both_spilled = matches!(
-            (&self.content, &before.content),
-            (EntryContent::Spilled(_), EntryContent::Spilled(_))
-        );
-        (both_spilled || self.content == before.content)
+        self.has_content_of(before)
             && self.written_under == before.written_under
             && self.shown_under == before.shown_under
     }
@@ -177,8 +223,8 @@ impl Workbook {
     }
 
     // Whether the cell has the value, text or formula that a write over `before` left, under any
-    // format; a cell under a spill, that the same formula spills there. Where the write left a
-    // spill that is gone since, the cell is still as written.
+    // format unless the format is all it changed; a cell under a spill, that the same formula
+    // spills there. Where the write left a spill that is gone since, the cell is still as written.
     pub fn still_holds(
         &self,
         sheet: SheetId,
@@ -186,6 +232,9 @@ impl Workbook {
         written: &CellEntry,
         before: &CellEntry,
     ) -> bool {
+        if written.has_content_of(before) {
+            return self.cell_entry(sheet, pos) == *written;
+        }
         let content = self.entry_content(sheet, pos, &mut SpillFormulas::new());
         let spill_gone = || {
             matches!(written.content, EntryContent::Spilled(_))

@@ -712,6 +712,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   removes or moves sheets, so a caller tracking row moves need not assume the worst on
   every replay (`src/user_model/history.rs`, `common.rs`). Tests:
   `src/test/user_model/test_sheets_moved.rs`.
+- `UserModel::lines_moved_by_undo` and `lines_moved_by_redo` list the rows and columns the next
+  undo or redo inserts and deletes, in order (`MovedLines`), or `None` when the step moves some
+  elsewhere or also adds, removes or moves sheets, so a caller that keeps the place of a cell
+  can follow it (`src/user_model/history.rs`, `src/user_model/common.rs`). Stands on its own.
+  Tests: `src/test/user_model/test_sheets_moved.rs`.
 - `UserModel::undo_cells` and `UserModel::redo_cells` tell which cells the next undo or
   redo step can change (`StepCells`: cell areas and the sheets whose rows or columns move,
   or `None` for the workbook; size, visibility, style, pane and sheet-setting diffs add

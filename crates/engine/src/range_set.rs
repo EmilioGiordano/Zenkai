@@ -12,7 +12,7 @@ const STEPS_PER_RANGE: usize = 4;
 
 // Sorted by top-left cell, rows first. The middle of a slice of `hulls` is the hull of that
 // slice of `ranges`, halves nesting alike, so a lookup skips every half it cannot meet.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RangeSet {
     ranges: Vec<Range>,
     hulls: Vec<Range>,

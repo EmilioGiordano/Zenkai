@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::time::{Duration, Instant};
 use zenkai_i18n::t;
 
@@ -16,7 +16,7 @@ use zenkai_types::{
     WorkbookId,
 };
 
-use crate::agent_review::Review;
+use crate::agent_review::{CaughtUp, FollowUp, Review};
 use crate::csv_options::{CsvBinding, CsvOptions};
 use crate::entry::{FileSeen, display_name};
 use crate::files;
@@ -124,6 +124,8 @@ pub struct Document {
     pub view: ViewState,
     pub find: Option<FindBar>,
     pub review: Review,
+    // The review as the running batch left it, for when the batch ends.
+    review_followed: Arc<Mutex<Option<FollowUp>>>,
     pub last_used: Instant,
     last_edited: Option<Instant>,
     autosave_attempted: Instant,
@@ -269,6 +271,7 @@ impl Document {
             view: ViewState::default(),
             find: None,
             review: Review::default(),
+            review_followed: Arc::default(),
             last_used: Instant::now(),
             last_edited: None,
             autosave_attempted: Instant::now(),
@@ -304,15 +307,18 @@ impl Document {
         }
     }
 
-    // Called when a batch of edits ends; a busy workbook is checked after the next one.
-    pub fn revalidate_review(&mut self) {
-        if self.review.is_empty() {
-            return;
-        }
-        let Ok(workbook) = self.workbook.try_read() else {
-            return;
-        };
-        self.review.retain_unchanged(&workbook);
+    // Called when a batch of edits ends. `None` when there was nothing to review.
+    pub fn finish_review(&mut self) -> Option<CaughtUp> {
+        let followed = self
+            .review_followed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        Some(self.review.take_followed(followed))
+    }
+
+    pub fn has_queued_edits(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     pub fn stale_slot(&self) -> Arc<StaleSlot> {
@@ -483,14 +489,20 @@ impl Document {
     }
 
     pub fn take_batch(&mut self) -> Option<(SharedWorkbook, Vec<Edit>)> {
-        if self.batch_running || self.pending.is_empty() {
+        if self.batch_running || (self.pending.is_empty() && !self.review.is_behind()) {
             return None;
         }
         self.batch_running = true;
-        Some((
-            Arc::clone(&self.workbook),
-            std::mem::take(&mut self.pending),
-        ))
+        let mut edits = std::mem::take(&mut self.pending);
+        if let Some(review) = self.review.follow_up() {
+            let left = Arc::clone(&self.review_followed);
+            edits.push(Box::new(move |workbook| {
+                let followed = review.catch_up(workbook);
+                *left.lock().unwrap_or_else(PoisonError::into_inner) = Some(followed);
+                Ok(())
+            }));
+        }
+        Some((Arc::clone(&self.workbook), edits))
     }
 
     pub fn generation(&self) -> u64 {
@@ -1579,6 +1591,38 @@ mod tests {
         }));
         let (shared, edits) = document.take_batch().unwrap();
         assert!(run_batch_serving(&shared, edits, None).is_empty());
+    }
+
+    #[test]
+    fn a_batch_follows_the_review_where_its_edits_run() {
+        use crate::agent_review::{Written, cells_in, changes_since};
+        let mut document = document();
+        let (sheet, first) = (SheetId(0), CellPos::default());
+        let written = {
+            let mut book = document.workbook.write().unwrap();
+            let before = cells_in(&book, sheet, Range::single(first));
+            book.set_input(sheet, first, "0").unwrap();
+            let changes = changes_since(&book, sheet, before);
+            Written::now(&book, sheet, changes)
+        };
+        let names = ["agent", "Sheet1", "write"].map(str::to_string);
+        let [agent, sheet_name, description] = names;
+        document
+            .review
+            .record(agent, sheet_name, description, written);
+        document.queue(Box::new(move |book| book.insert_rows(sheet, first.row, 1)));
+        let (shared, edits) = document.take_batch().unwrap();
+        run_batch_serving(&shared, edits, None);
+        assert!(document.review.marks(sheet).contains(&first));
+        assert!(document.finish_batch(document.generation()));
+        assert_eq!(document.finish_review().unwrap().lost, 0);
+        let moved = CellPos::parse_a1("A2").unwrap();
+        assert_eq!(
+            document.review.marks(sheet),
+            std::collections::HashSet::from([moved])
+        );
+        assert!(document.take_batch().is_none());
+        assert!(document.finish_review().is_none());
     }
 
     #[test]

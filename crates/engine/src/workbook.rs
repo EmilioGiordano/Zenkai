@@ -17,6 +17,7 @@ use ironcalc::base::{
 };
 use ironcalc::import::load_from_xlsx_bytes;
 
+use crate::cell_moves::CellMove;
 use crate::column_units;
 use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
@@ -417,9 +418,9 @@ pub enum SheetChangeCause {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct SheetSnapshot {
-    id: u32,
-    name: String,
+pub(crate) struct SheetSnapshot {
+    pub(crate) id: u32,
+    pub(crate) name: String,
     state: ironcalc::base::types::SheetState,
     color: String,
 }
@@ -1361,6 +1362,7 @@ impl Workbook {
             if styled {
                 self.model.count_copy_edit();
             }
+            self.log_filled(sheet, rest, &skipped);
         })
     }
 
@@ -1376,6 +1378,12 @@ impl Workbook {
                 })
                 .map_err(rejected)
         })
+    }
+
+    // Only the user fills: an agent enters each of its cells.
+    fn log_filled(&mut self, sheet: SheetId, rest: Range, skipped: &HashSet<u32>) {
+        let written = crate::auto_filter::lines_around(vec![(None, rest)], skipped);
+        self.log_overwritten(sheet, written.into_iter().map(|(_, area)| area));
     }
 
     // The lines still to be given the format of their source.
@@ -1656,6 +1664,7 @@ impl Workbook {
             })
             .map_err(rejected);
         self.settled(written)?;
+        self.log_move(sheet, CellMove::Mixed(range));
         self.model.count_moved_edit();
         if styled {
             self.model.count_copy_edit();
@@ -1848,7 +1857,7 @@ impl Workbook {
         self.last_sheet_change
     }
 
-    fn sheet_states(&self) -> Vec<SheetSnapshot> {
+    pub(crate) fn sheet_states(&self) -> Vec<SheetSnapshot> {
         self.model
             .get_model()
             .workbook
@@ -1983,6 +1992,7 @@ impl Workbook {
             return Err(error);
         }
         self.log_lines(sheet, op);
+        self.log_move(sheet, CellMove::Lines(op));
         // First, as a table is dropped when its header cells do not hold its columns.
         let named = self.write_headers(sheet, &headers);
         self.lines_moved(sheet, op);
@@ -2300,6 +2310,7 @@ impl Workbook {
             })
             .map_err(rejected)?;
         self.carried.open_move_step();
+        let moves_seen = self.moves_seen();
         let edited = edit(self);
         let taken_back = edited.is_err() && failed == FailedStep::TakenBack;
         let ended = if taken_back {
@@ -2313,6 +2324,7 @@ impl Workbook {
         self.settle_step();
         if taken_back {
             ended?;
+            self.model.forget_moves_after(moves_seen);
             return edited;
         }
         let value = edited?;
@@ -2351,6 +2363,7 @@ impl Workbook {
             HistoryStep::Redo => self.model.can_redo(),
         };
         let before = had_step.then(|| self.sheet_states());
+        let cells_moved = self.moves_of_step(step);
         let moved = self.replay_moves(step);
         let started = Instant::now();
         let (taken, result) = self.model.take_step(step);
@@ -2366,6 +2379,9 @@ impl Workbook {
             HistoryStep::Undo => HistoryStep::Redo,
             HistoryStep::Redo => HistoryStep::Undo,
         });
+        if let Some(before) = &before {
+            self.log_step(step, cells_moved.filter(|_| result.is_ok()), before);
+        }
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
                 HistoryStep::Undo => SheetChangeCause::Undo,
@@ -2772,6 +2788,7 @@ impl Engine for Workbook {
             .map_err(engine_error);
         let rows = self.settled(rows)?;
         if rows.removed > 0 {
+            self.log_move(sheet, CellMove::Mixed(range));
             self.model.count_moved_edit();
             if styled {
                 self.model.count_copy_edit();
@@ -2913,17 +2930,15 @@ impl Engine for Workbook {
         self.model
             .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
         self.log_content(sheet, target);
+        let corner = |row: i32, col: i32| {
+            CellPos::new(
+                RowIdx::clamped(i64::from(row) - 1),
+                ColIdx::clamped(i64::from(col) - 1),
+            )
+        };
+        let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
         if cut {
-            let corner = |row: i32, col: i32| {
-                CellPos::new(
-                    RowIdx::clamped(i64::from(row) - 1),
-                    ColIdx::clamped(i64::from(col) - 1),
-                )
-            };
-            self.log_content(
-                SheetId(source_sheet),
-                Range::new(corner(first_row, first_col), corner(last_row, last_col)),
-            );
+            self.log_content(SheetId(source_sheet), source);
         }
         let write = |model: &mut UserModel<'static>| {
             model.paste_from_clipboard_with_conditional_formats(
@@ -2947,6 +2962,9 @@ impl Engine for Workbook {
             // and none of them is logged.
             if cut {
                 self.model.record_unknown();
+                self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+                self.log_overwritten(sheet, [target]);
+                self.log_move(sheet, CellMove::Cut);
             }
         });
         self.settled(pasted)
@@ -3099,6 +3117,7 @@ impl Engine for Workbook {
             if styled {
                 self.model.count_copy_edit();
             }
+            self.log_filled(sheet, rest, &skipped);
         })
     }
 
@@ -4117,8 +4136,10 @@ impl Engine for Workbook {
 
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError> {
         let old = self.sheet_name(sheet).filter(|old| old != name);
+        let before = self.sheet_states();
         let depth = self.model.undo_depth();
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
+        self.log_sheets_since(&before);
         if let Some(old) = old {
             let change = SheetEdit::Renamed {
                 old: &old,
@@ -4141,8 +4162,10 @@ impl Engine for Workbook {
         }
         let id = self.sheet_key(sheet);
         let name = self.sheet_name(sheet);
+        let before = self.sheet_states();
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
+        self.log_sheets_since(&before);
         if let Some(id) = id {
             self.carried.delete_sheet(id, depth);
             if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
