@@ -1,5 +1,6 @@
-// What moved cells, sheets or references, logged so that something kept about a cell outside the
-// model can follow it. What only writes cells is not here: the reader compares their contents.
+// What moved cells, sheets or references, and what the user wrote over, logged so that something
+// kept about a cell outside the model can follow it. The writes of an agent are not here: the
+// reader compares the contents of the cells.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -37,7 +38,6 @@ pub(crate) enum CellMove {
     Unknown,
 }
 
-// `sheet` is the `sheet_key` of the sheet of a move that is about one.
 impl CellMove {
     fn carry(&self, pos: CellPos) -> Result<CellPos, Unfollowed> {
         match self {
@@ -50,6 +50,7 @@ impl CellMove {
     }
 }
 
+// `sheet` is the `sheet_key` of the sheet of a move that is about one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoggedMove {
     sheet: Option<u32>,
