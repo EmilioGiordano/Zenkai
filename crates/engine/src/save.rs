@@ -72,7 +72,7 @@ pub(crate) struct FullPlan {
 
 enum Plan {
     Full(FullPlan),
-    Patch(PatchPlan),
+    Patch(Box<PatchPlan>),
 }
 
 pub struct SaveSnapshot {
@@ -292,7 +292,7 @@ fn full_contents(
 
 enum Chosen {
     Full(Vec<SheetJob>),
-    Patch(PatchPlan),
+    Patch(Box<PatchPlan>),
 }
 
 struct Choice {
@@ -364,7 +364,7 @@ fn choose(
                 dropped: dropped.union(&lost).copied().collect(),
                 kept: contents.held.all().into_iter().collect(),
             };
-            (Chosen::Patch(plan), contents, fate)
+            (Chosen::Patch(Box::new(plan)), contents, fate)
         }
         None => (
             Chosen::Full(full_sheets(data, carried)?),
@@ -482,7 +482,7 @@ fn write_plan<W: Write + Seek>(
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     tracing::info_span!("save_write").in_scope(|| match plan {
         Plan::Full(plan) => write_full(plan, writer),
-        Plan::Patch(plan) => write_patch(plan, writer, refused),
+        Plan::Patch(plan) => write_patch(*plan, writer, refused),
     })
 }
 
