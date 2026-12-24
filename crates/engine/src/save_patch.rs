@@ -75,6 +75,8 @@ pub(crate) struct PatchPlan {
     strings_in_file: usize,
     // `Unmarked` when the copy of the part must also mark the texts Excel would trim.
     end_spaces: EndSpaces,
+    // What the part may take with its marks; past it they are left out.
+    pub(crate) strings_limit: u64,
     // The styles the edits created, which go at the end of the file's styles part.
     styles: Option<Box<StyleAppendix>>,
     filter_names: Option<FilterNames>,
@@ -454,6 +456,7 @@ pub(crate) fn patch_plan(
             strings,
             strings_in_file,
             end_spaces,
+            strings_limit: MAX_WHOLE_PART_BYTES,
             styles: appendix.map(Box::new),
             filter_names,
             names,
@@ -574,11 +577,11 @@ pub(crate) fn write_patch<W: Write + Seek>(
     if end_spaces != EndSpaces::Marked || !strings_left.is_empty() {
         let size = base.part_size(&strings_part).map_err(read_failed)?;
         let appended = strings_left.len() as u64;
-        end_spaces = repair_within_limit(end_spaces, size, appended, MAX_WHOLE_PART_BYTES);
+        end_spaces = repair_within_limit(end_spaces, size, appended, plan.strings_limit);
         strings_left = within_limit(
             strings_left,
             size + end_spaces.marking_bytes(),
-            MAX_WHOLE_PART_BYTES,
+            plan.strings_limit,
         );
     }
     // Appending and repairing check the count as they copy.

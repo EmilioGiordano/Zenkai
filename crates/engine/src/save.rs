@@ -68,6 +68,7 @@ impl SheetJob {
 pub(crate) struct FullPlan {
     parts: Vec<(String, String)>,
     sheets: Vec<SheetJob>,
+    strings_limit: u64,
 }
 
 enum Plan {
@@ -101,6 +102,15 @@ impl SaveSnapshot {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_strings_limit(mut self, limit: u64) -> SaveSnapshot {
+        match &mut self.plan {
+            Plan::Full(plan) => plan.strings_limit = limit,
+            Plan::Patch(plan) => plan.strings_limit = limit,
+        }
+        self
     }
 
     // Relative to the workbook's own file, so a copy elsewhere reports what it lacks too.
@@ -244,13 +254,7 @@ fn package_parts(model: &Model<'_>) -> Result<Vec<(String, String)>, EngineError
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let mut parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
-    for (name, content) in &mut parts {
-        if name == SHARED_STRINGS_PART {
-            *content = within_limit(std::mem::take(content), 0, MAX_WHOLE_PART_BYTES);
-        }
-    }
-    Ok(parts)
+    get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))
 }
 
 pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
@@ -259,6 +263,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     Ok(FullPlan {
         parts: package_parts(model)?,
         sheets,
+        strings_limit: MAX_WHOLE_PART_BYTES,
     })
 }
 
@@ -410,6 +415,7 @@ pub(crate) fn snapshot(
         Chosen::Full(sheets) => Plan::Full(FullPlan {
             parts: tracing::info_span!("save_package_parts").in_scope(|| package_parts(model))?,
             sheets,
+            strings_limit: MAX_WHOLE_PART_BYTES,
         }),
     };
     Ok(SaveSnapshot {
@@ -455,7 +461,10 @@ pub(crate) fn write_full<W: Write + Seek>(
     writer: W,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     let mut parts = PartWriter::new(writer)?;
-    for (name, content) in plan.parts {
+    for (name, mut content) in plan.parts {
+        if name == SHARED_STRINGS_PART {
+            content = within_limit(content, 0, plan.strings_limit);
+        }
         let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
         parts.start_generated(&name)?;
         parts.write_all(content.as_bytes()).map_err(rejected)?;
@@ -664,6 +673,65 @@ mod tests {
         book.set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         book
+    }
+
+    fn strings_part(path: &std::path::Path) -> String {
+        use std::io::Read;
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut text = String::new();
+        archive
+            .by_name("xl/sharedStrings.xml")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    fn save_within(book: &Workbook, path: &std::path::Path, limit: u64) -> String {
+        let snapshot = book.save_snapshot(path, super::SaveTarget::Document);
+        super::save_xlsx(snapshot.unwrap().with_strings_limit(limit)).unwrap();
+        strings_part(path)
+    }
+
+    const MARKED: &str = "<si><t xml:space=\"preserve\">";
+
+    #[test]
+    fn a_save_leaves_the_marks_out_when_only_they_pass_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        // A workbook never saved, so its save writes every part.
+        let typed = || {
+            let mut book = Workbook::new_empty().unwrap();
+            let a1 = CellPos::parse_a1("A1").unwrap();
+            book.set_input(SheetId(0), a1, "  first  ").unwrap();
+            book
+        };
+
+        // A full write.
+        let marked = save_within(&typed(), &path, u64::MAX);
+        let limit = marked.len() as u64;
+        assert_eq!(save_within(&typed(), &path, limit), marked);
+        let unmarked = save_within(&typed(), &path, limit - 1);
+        assert_eq!(unmarked, marked.replace(MARKED, "<si><t>"));
+
+        // A patch: the marks of the older text are not repaired past the limit.
+        let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
+        let b1 = CellPos::parse_a1("B1").unwrap();
+        book.set_input(SheetId(0), b1, "7").unwrap();
+        let kept = save_within(&book, &path, unmarked.len() as u64);
+        assert_eq!(kept, unmarked);
+
+        // A patch: an appended text goes in without its mark.
+        let added = format!("{MARKED}  second  </t></si>");
+        let c1 = CellPos::parse_a1("C1").unwrap();
+        book.set_input(SheetId(0), c1, "  second  ").unwrap();
+        let limit = (unmarked.len() + added.len() - 1) as u64;
+        let appended = save_within(&book, &path, limit);
+        assert!(
+            appended.contains("<si><t>  second  </t></si>"),
+            "{appended}"
+        );
+        assert!(!appended.contains("uniqueCount"), "{appended}");
     }
 
     #[test]
