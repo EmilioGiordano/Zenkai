@@ -359,6 +359,20 @@ fn a_save_without_edits_leaves_the_strings_as_they_were() {
 }
 
 #[test]
+fn a_recovery_copy_leaves_the_strings_to_the_save_of_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("book.xlsx");
+    let copy = dir.path().join("recovery.xlsx");
+    let (marked, unmarked) = unmarked_file(dir.path(), &file, str::to_string);
+    let mut book = opened_fast(&file);
+    book.set_input(SHEET, pos(0, 1), "7").unwrap();
+    save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+    assert_eq!(part(&copy, STRINGS_PART), unmarked);
+    save(&book, &file);
+    assert_eq!(part(&file, STRINGS_PART), marked);
+}
+
+#[test]
 fn a_part_with_nothing_to_repair_keeps_its_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("book.xlsx");

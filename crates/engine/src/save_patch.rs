@@ -21,7 +21,7 @@ use crate::file::Unsupported;
 use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::save::{
-    History, ModelData, SHEET_BUFFER_BYTES, SheetJob, rejected, sheet_job, write_sheet,
+    History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job, write_sheet,
 };
 use crate::save_parts::PartWriter;
 use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
@@ -149,6 +149,7 @@ pub(crate) fn patch_plan(
     book: u64,
     prints: &[SheetPrint],
     data: ModelData<'_>,
+    target: SaveTarget,
     history: History,
     carried: &Carried,
 ) -> Result<Option<Patched>, EngineError> {
@@ -185,8 +186,10 @@ pub(crate) fn patch_plan(
         Strings::Aligned(count, _) => count,
         Strings::Absent => 0,
     };
-    // A save of an edit repairs the part; one without edits copies it as it is.
-    let edited = history == History::Edited || !changed.is_empty();
+    // A save of the document with an edit repairs the part; one without edits, and a
+    // recovery copy, copy it as it is.
+    let edited =
+        target == SaveTarget::Document && (history == History::Edited || !changed.is_empty());
     let end_spaces = match saved.strings {
         Strings::Aligned(_, EndSpaces::Unmarked) if edited => EndSpaces::Unmarked,
         _ => EndSpaces::Marked,
@@ -742,7 +745,7 @@ mod tests {
     use crate::error::EngineError;
     use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
-    use crate::save::{History, ModelData};
+    use crate::save::{History, ModelData, SaveTarget};
     use crate::saved::{
         Contents, Metadata, Remains, SavedFile, Stamp, Strings, sheet_ids, sheet_prints,
     };
@@ -792,6 +795,7 @@ mod tests {
             book,
             &prints,
             data,
+            SaveTarget::Document,
             History::Edited,
             &carried,
         ) else {

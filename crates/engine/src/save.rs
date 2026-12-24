@@ -340,7 +340,7 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, book, &prints, data, history, carried))?,
+            .in_scope(|| patch_plan(base, book, &prints, data, target, history, carried))?,
         None => {
             tracing::info!("no file of the same kind to copy from; the save writes everything");
             None
