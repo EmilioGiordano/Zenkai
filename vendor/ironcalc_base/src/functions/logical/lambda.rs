@@ -54,7 +54,7 @@ impl<'a> Model<'a> {
             match call_args.get(i) {
                 Some(arg) => self.bind_variable(*raw_id, arg, cell),
                 None => {
-                    self.variable_stack.insert(*raw_id, CalcResult::EmptyArg);
+                    self.set_variable(*raw_id, CalcResult::EmptyArg);
                 }
             }
         }
@@ -113,7 +113,7 @@ impl<'a> Model<'a> {
             } else {
                 CalcResult::EmptyArg
             };
-            self.variable_stack.insert(*raw_id, val);
+            self.set_variable(*raw_id, val);
         }
 
         let result = self.evaluate_lambda_body(&patched_body, cell);

@@ -324,7 +324,7 @@ impl<'a> Model<'a> {
         id
     }
     pub(crate) fn clear_variable_stack(&mut self) {
-        self.variable_stack.clear();
+        self.remove_every_variable();
         self.variable_cells.clear();
         self.last_variable_id = 0;
     }

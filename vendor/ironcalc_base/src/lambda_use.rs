@@ -1,11 +1,15 @@
 //! What the LAMBDA calls of a formula may use. One that calls itself too many times gives `#NUM!`,
-//! as in Excel, instead of running out of stack or of time.
+//! as in Excel, instead of running out of stack, of time or of memory.
 
-use std::{panic::resume_unwind, thread};
+use std::{mem::size_of, panic::resume_unwind, thread};
 
 use crate::{
     calc_result::CalcResult,
-    expressions::{parser::Node, token::Error, types::CellReferenceIndex},
+    expressions::{
+        parser::{ArrayNode, Node},
+        token::Error,
+        types::CellReferenceIndex,
+    },
     model::Model,
 };
 
@@ -16,6 +20,10 @@ const MAX_DEPTH: u32 = 4_096;
 /// How many LAMBDA calls a formula may make: 16 for each element of an array as long as a column.
 const MAX_CALLS: u32 = 16 * 1_048_576;
 
+/// How many bytes the arguments of the LAMBDAs running may hold: a recursion of 4,096 calls that
+/// passes an array of 20,000 numbers fits.
+const MAX_HELD_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
 /// Reserved, and only used as far as a recursion goes. A call takes a few KB, and tens of KB
 /// without optimizations, so `MAX_DEPTH` of them fit.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
@@ -23,6 +31,7 @@ const STACK_BYTES: usize = 512 * 1024 * 1024;
 pub(crate) struct LambdaLimits {
     pub(crate) depth: u32,
     pub(crate) calls: u32,
+    pub(crate) held_bytes: usize,
     pub(crate) stack_bytes: usize,
 }
 
@@ -40,6 +49,7 @@ pub(crate) struct LambdaUse {
     // Of the formula being evaluated. A cell it reads has its own, so what a cell gives does not
     // depend on which formula evaluated it.
     formula: FormulaCalls,
+    pub(crate) held_bytes: usize,
     // The address the stack made for LAMBDAs starts at, while the evaluation runs on it.
     stack_start: Option<usize>,
     #[cfg(test)]
@@ -52,9 +62,11 @@ impl Default for LambdaUse {
             limits: LambdaLimits {
                 depth: MAX_DEPTH,
                 calls: MAX_CALLS,
+                held_bytes: MAX_HELD_BYTES,
                 stack_bytes: STACK_BYTES,
             },
             formula: FormulaCalls::default(),
+            held_bytes: 0,
             stack_start: None,
             #[cfg(test)]
             stacks_made: 0,
@@ -73,6 +85,9 @@ impl LambdaUse {
             Some("Too many LAMBDA calls")
         } else if self.formula.running > self.limits.depth {
             Some("Too many nested LAMBDA calls")
+        } else if self.formula.running > 1 && self.held_bytes > self.limits.held_bytes {
+            // The first is given any array, as a LET is.
+            Some("The arguments of nested LAMBDA calls are too large")
         } else if self.is_stack_used() {
             Some("Nested LAMBDA calls take too much stack")
         } else {
@@ -98,6 +113,21 @@ impl LambdaUse {
 fn stack_position() -> usize {
     let local = 0u8;
     std::ptr::from_ref(&local) as usize
+}
+
+fn held_by(value: &CalcResult) -> usize {
+    match value {
+        CalcResult::String(text) => text.len(),
+        CalcResult::Array(rows) => rows
+            .iter()
+            .flatten()
+            .map(|element| match element {
+                ArrayNode::String(text) => size_of::<ArrayNode>() + text.len(),
+                _ => size_of::<ArrayNode>(),
+            })
+            .sum(),
+        _ => 0,
+    }
 }
 
 impl Model<'_> {
@@ -210,5 +240,21 @@ impl Model<'_> {
             Some(id) if id >= first => id + 1,
             _ => first,
         };
+    }
+
+    pub(crate) fn set_variable(&mut self, id: usize, value: CalcResult) {
+        self.lambda_use.held_bytes += held_by(&value);
+        self.variable_stack.insert(id, value);
+    }
+
+    pub(crate) fn remove_variable(&mut self, id: usize) {
+        if let Some(value) = self.variable_stack.remove(&id) {
+            self.lambda_use.held_bytes -= held_by(&value);
+        }
+    }
+
+    pub(crate) fn remove_every_variable(&mut self) {
+        self.variable_stack.clear();
+        self.lambda_use.held_bytes = 0;
     }
 }

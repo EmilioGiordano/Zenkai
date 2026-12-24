@@ -98,11 +98,11 @@ impl<'a> Model<'a> {
             self.variable_cells.insert(id, reference);
         }
         let value = self.evaluate_node_in_context(node, cell);
-        self.variable_stack.insert(id, value);
+        self.set_variable(id, value);
     }
 
     pub(super) fn unbind_variable(&mut self, id: usize) {
-        self.variable_stack.remove(&id);
+        self.remove_variable(id);
         self.variable_cells.remove(&id);
     }
 
