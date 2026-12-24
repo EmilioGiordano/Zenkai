@@ -225,7 +225,7 @@ fn functions_that_take_a_reference_find_the_one_a_name_gives() {
         (5, "=ROW(last)", "4"),
         (6, "=SHEET(last)", "2"),
         (7, "=SHEETS(last)", "1"),
-        (8, "=ROWS(Sheet2!A1:last)", "4"),
+        (8, "=ROWS(last:Sheet2!A1)", "4"),
     ] {
         model.set_user_input(0, row, 3, formula).unwrap();
         let shown = model.get_formatted_cell_value(0, row, 3).unwrap();
@@ -273,7 +273,7 @@ fn every_function_that_takes_a_reference_takes_a_name_for_it() {
             ("=SUMIF({},\">10\")", "20"),
             ("=SUMIF(Sheet1!A2,\">10\",{})", "20"),
             ("=SUM(SUMIF({},{10,20}))", "20"),
-            ("=SUM(Sheet1!A1:{})", "30"),
+            ("=SUM({}:Sheet1!A1)", "30"),
         ] {
             check(&formula.replace("{}", name), value);
         }
