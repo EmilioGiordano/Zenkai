@@ -297,3 +297,21 @@ fn a_name_that_reads_itself_for_the_value_of_a_variable_gives_name() {
     model.set_user_input(0, 1, 3, "=again").unwrap();
     assert_eq!(shown(&model)[0], "#NAME?");
 }
+
+#[test]
+fn a_variable_that_is_called_does_not_call_the_name_called_like_it() {
+    let mut model = with_names();
+    for (name, formula) in [
+        ("twice", "=LET(twice,LAMBDA(x,x*2),twice(4))"),
+        ("apply", "=LAMBDA(reader,reader(3))"),
+        ("reader", "=apply(LAMBDA(x,x+1))"),
+        // The call after the LET is the one of the name.
+        ("after", "=LET(after,LAMBDA(x,x),after(1))+after(1)"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    for (row, formula) in (1..).zip(["=twice", "=reader", "=after"]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["8", "4", "#NAME?"]);
+}
