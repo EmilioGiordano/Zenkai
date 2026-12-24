@@ -4344,7 +4344,11 @@ impl<'a> Model<'a> {
             if let Node::ParseErrorKind { .. } = node {
                 node = self.parse_internal_formula(formula_body, &dummy_ref);
             }
-            if !matches!(node, Node::LambdaDefKind { .. }) && !can_be_a_name(&node) {
+            let is_valid = match node.without_parentheses() {
+                Node::LambdaDefKind { .. } => matches!(node, Node::LambdaDefKind { .. }),
+                _ => can_be_a_name(&node),
+            };
+            if !is_valid {
                 return Err("Formula: Invalid defined name formula".to_string());
             }
         }
