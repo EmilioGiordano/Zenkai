@@ -86,7 +86,6 @@ impl Workspace {
         let clip = pasting.clip.clone();
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = (!clip.cut).then(|| clip.clone());
-        let cut_source = clip.cut.then_some(clip.range);
         let outcome: Outcome = Arc::default();
         let job_outcome = outcome.clone();
         let job = Job {
@@ -109,9 +108,6 @@ impl Workspace {
             return;
         }
         self.forget_review_range(sheet, target, cx);
-        if let Some(source) = cut_source {
-            self.forget_review_range(sheet, source, cx);
-        }
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(&[], cx);
             grid.select(target.start, target.end, cx);

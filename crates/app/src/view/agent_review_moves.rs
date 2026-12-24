@@ -94,6 +94,12 @@ fn pending(app: &mut Harness<'_>) -> usize {
     })
 }
 
+// Whether the app told that `count` changes stay as the agent left them.
+fn says_kept(app: &mut Harness<'_>, count: usize) -> bool {
+    let text = t!("notice.agent_changes_kept", count = count).to_string();
+    app.notice_severity(&text) == Some(Severity::Info)
+}
+
 fn reject_all(app: &mut Harness<'_>) {
     app.update_in_window(|workspace, window, cx| workspace.reject_all_review(window, cx));
 }
@@ -471,11 +477,10 @@ fn a_review_past_its_limit_says_that_the_oldest_changes_are_kept(cx: &mut TestAp
     app.update(|workspace, _| {
         workspace.documents.active_mut().unwrap().review = Review::with_budget(4)
     });
-    let kept = "The oldest agent changes can no longer be rejected one by one.";
-    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["00"]);
-    assert_eq!(app.notice_severity(kept), None);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["50"]);
+    assert!(!says_kept(&mut app, 1));
     agent_writes(&mut app, calls.remove(0), "Sheet1", "A2", &["55"]);
-    assert_eq!(app.notice_severity(kept), Some(Severity::Info));
+    assert!(says_kept(&mut app, 1));
     reject_all(&mut app);
-    assert_eq!(inputs(&mut app, ["A1", "A2"]), ["0", "2"]);
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), ["50", "2"]);
 }

@@ -1632,6 +1632,7 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
+        let quiet = quiet || !document.has_queued_edits();
         let Some((shared, edits)) = document.take_batch() else {
             return;
         };
@@ -1698,7 +1699,7 @@ impl Workspace {
                 let lossy_changed = lossy_state(document) != lossy_before;
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();
-                document.revalidate_review();
+                let review = document.finish_review();
                 if let Some(target) = pending_sheet
                     && errors.is_empty()
                 {
@@ -1721,6 +1722,9 @@ impl Workspace {
                 }
                 if let Some(error) = errors.first() {
                     this.notify_edit_error(error, cx);
+                }
+                if let Some(caught_up) = review {
+                    this.review_caught_up(caught_up, cx);
                 }
                 if shown {
                     if sheet_changed {
@@ -3001,10 +3005,6 @@ impl Workspace {
             self.paste_tiled(clip, target, window, cx);
             return;
         }
-        let cut_source = internal
-            .as_ref()
-            .filter(|clip| clip.cut)
-            .map(|clip| clip.range);
         let written = match (internal, external) {
             (Some(clip), _) => {
                 let kept = Arc::clone(&clip);
@@ -3023,9 +3023,6 @@ impl Workspace {
             return;
         }
         self.forget_review_range(sheet, Range::new(origin, end), cx);
-        if let Some(source) = cut_source {
-            self.forget_review_range(sheet, source, cx);
-        }
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(&[], cx);
             grid.select(origin, end, cx);
@@ -3606,7 +3603,6 @@ impl Workspace {
             self.notify(Severity::Info, t!("notice.nothing_to_sort"), cx);
             return;
         }
-        self.forget_review_range(sheet, range, cx);
         self.edit(window, cx, move |wb| wb.sort(sheet, range, key, descending));
     }
 

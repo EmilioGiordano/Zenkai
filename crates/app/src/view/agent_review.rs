@@ -6,10 +6,10 @@ use zenkai_grid::PENDING_COLOR;
 use zenkai_i18n::t;
 use zenkai_types::{CellRef, Range, SheetId, WorkbookId};
 
-use super::Workspace;
 use super::dialog_button::{ButtonLook, bar_button, click_button, in_place, with_shortcut_tip};
+use super::{Severity, Workspace};
 use crate::actions::*;
-use crate::agent_review::{CellChange, reject_unchanged};
+use crate::agent_review::{Batch, CaughtUp, Written};
 use crate::calm::Calm;
 use crate::interface_scale::rem_px;
 use crate::keymap;
@@ -46,7 +46,7 @@ impl Workspace {
     pub(super) fn record_agent_review(
         &mut self,
         write: AgentWrite,
-        changes: Vec<CellChange>,
+        written: Written,
         cx: &mut Context<Self>,
     ) {
         let Some(document) = self
@@ -56,10 +56,31 @@ impl Workspace {
         else {
             return;
         };
-        document
-            .review
-            .record(write.agent, write.sheet_name, write.description, changes);
+        let dropped =
+            document
+                .review
+                .record(write.agent, write.sheet_name, write.description, written);
+        self.tell_changes_kept(dropped, cx);
         self.sync_review_marks(cx);
+        self.flush_edits(write.id, cx);
+    }
+
+    pub(super) fn review_caught_up(&mut self, caught_up: CaughtUp, cx: &mut Context<Self>) {
+        let CaughtUp { lost, replaced } = caught_up;
+        cx.background_executor()
+            .spawn(async move { drop(replaced) })
+            .detach();
+        self.tell_changes_kept(lost, cx);
+    }
+
+    fn tell_changes_kept(&mut self, count: usize, cx: &mut Context<Self>) {
+        if count > 0 {
+            self.notify(
+                Severity::Info,
+                t!("notice.agent_changes_kept", count = count),
+                cx,
+            );
+        }
     }
 
     pub(super) fn sync_review_marks(&mut self, cx: &mut Context<Self>) {
@@ -156,11 +177,18 @@ impl Workspace {
             sheet: document.sheet,
             pos: active,
         };
-        let changes = document.review.forget(cell);
-        if changes.is_empty() {
-            return;
+        match resolution {
+            Resolution::Keep => {
+                document.review.keep(cell);
+                self.sync_review_marks(cx);
+                self.release_review_focus(window, cx);
+            }
+            Resolution::Reject => {
+                if let Some(changes) = document.review.change_at(cell) {
+                    self.reject_changes(changes, window, cx);
+                }
+            }
         }
-        self.finish_resolution(resolution, changes, window, cx);
     }
 
     fn resolve_all_review(
@@ -175,24 +203,30 @@ impl Workspace {
         let Some(document) = self.documents.active_mut() else {
             return;
         };
-        let changes = document.review.take_all();
-        self.finish_resolution(resolution, changes, window, cx);
+        match resolution {
+            Resolution::Keep => {
+                document.review.keep_all();
+                self.sync_review_marks(cx);
+                self.release_review_focus(window, cx);
+            }
+            Resolution::Reject => {
+                if let Some(changes) = document.review.current().cloned() {
+                    self.reject_changes(changes, window, cx);
+                }
+            }
+        }
     }
 
-    fn finish_resolution(
-        &mut self,
-        resolution: Resolution,
-        changes: Vec<CellChange>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if resolution == Resolution::Reject && !changes.is_empty() {
-            self.edit(window, cx, move |workbook| {
-                reject_unchanged(workbook, &changes)
-            });
+    // The changes stay in the review until the batch that writes them back ends, so a reject
+    // that cannot run, or that the engine refuses, loses none.
+    fn reject_changes(&mut self, changes: Batch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_during_goal_seek_preview(cx) {
+            return;
         }
-        self.sync_review_marks(cx);
-        self.release_review_focus(window, cx);
+        let queued = self.edit(window, cx, move |workbook| changes.reject(workbook));
+        if !queued && self.editing_blocked() {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+        }
     }
 
     // A button of the bar that held the focus goes away with the bar; the grid takes it.

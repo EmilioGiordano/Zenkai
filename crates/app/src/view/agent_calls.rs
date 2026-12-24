@@ -17,7 +17,7 @@ use super::agent_review::AgentWrite;
 use super::dialog_button::{ButtonLook, bar_button};
 use super::{Severity, Workspace};
 use crate::actions::{AllowAgentChange, DenyAgentChange, ShowAgentChange};
-use crate::agent_review::{CellChange, cells_in, changes_since};
+use crate::agent_review::{Written, cells_in, changes_since};
 use crate::agent_routing;
 use crate::agent_settings::{AgentConfig, BridgeStatus};
 use crate::calm::{Calm, Rule};
@@ -414,7 +414,7 @@ impl Workspace {
             sheet_name: plan.sheet_name().to_string(),
         };
         let (sheet, block) = (plan.sheet(), plan.input_block());
-        let (done, finished) = async_channel::bounded::<Result<Vec<CellChange>, String>>(1);
+        let (done, finished) = async_channel::bounded::<Result<Written, String>>(1);
         // An armed painter belongs to the active workbook, so only a write there can move its
         // source.
         if self.documents.active_id() == Some(id) {
@@ -426,7 +426,9 @@ impl Workspace {
             let outcome = applied
                 .as_ref()
                 .map(|_| {
-                    before.map_or_else(Vec::new, |before| changes_since(workbook, sheet, before))
+                    let cells = before
+                        .map_or_else(Vec::new, |before| changes_since(workbook, sheet, before));
+                    Written::now(workbook, sheet, cells)
                 })
                 .map_err(ToString::to_string);
             if done.try_send(outcome).is_err() {
@@ -445,9 +447,9 @@ impl Workspace {
         );
         cx.spawn(async move |this, cx| {
             let reply = match finished.recv().await {
-                Ok(Ok(changes)) => {
+                Ok(Ok(written)) => {
                     let recorded =
-                        this.update(cx, |this, cx| this.record_agent_review(write, changes, cx));
+                        this.update(cx, |this, cx| this.record_agent_review(write, written, cx));
                     if recorded.is_err() {
                         tracing::debug!("workspace closed before an agent write was recorded");
                     }

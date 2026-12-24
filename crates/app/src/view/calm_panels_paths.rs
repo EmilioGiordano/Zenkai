@@ -8,7 +8,7 @@ use super::Severity;
 use super::agent_review::AgentWrite;
 use super::harness::Harness;
 use crate::actions::{KeepAllAgentChanges, RejectAllAgentChanges, Replace};
-use crate::agent_review::CellChange;
+use crate::agent_review::{CellChange, Written};
 use crate::agent_settings::AgentConfig;
 use crate::focus_ring::InputMode;
 
@@ -45,7 +45,10 @@ pub(super) fn pending_review_over<'a>(cx: &'a mut TestAppContext, a1_now: &str) 
             after: new.into(),
         };
         let changes = vec![change("A1", "1", "9"), change("B1", "2", "8")];
-        workspace.record_agent_review(write, changes, cx);
+        let workbook = document.workbook().expect("no recalculation is running");
+        let written = Written::now(&workbook, SHEET, changes);
+        drop(workbook);
+        workspace.record_agent_review(write, written, cx);
     });
     app.settle();
     focus_grid(&mut app);
