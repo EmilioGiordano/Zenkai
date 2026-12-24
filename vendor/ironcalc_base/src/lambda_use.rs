@@ -109,8 +109,10 @@ impl Model<'_> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         let outer = std::mem::take(&mut self.lambda_use.formula);
+        let first_lambda = self.last_lambda_id;
         let result = self.evaluate_node_in_context(node, cell);
         self.lambda_use.formula = outer;
+        self.forget_lambdas(first_lambda, None);
         result
     }
 
@@ -120,6 +122,7 @@ impl Model<'_> {
         body: &Node,
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        let first_lambda = self.last_lambda_id;
         let result = match self.lambda_use.start_call() {
             Some(reason) => self.refuse_lambda_call(reason, cell),
             None if self.lambda_use.stack_start.is_some() => {
@@ -129,6 +132,11 @@ impl Model<'_> {
                 .on_a_lambda_stack(|model| model.evaluate_node_in_context(body, cell))
                 .unwrap_or_else(|| self.refuse_lambda_call("Could not start a thread", cell)),
         };
+        let returned = match result {
+            CalcResult::Lambda(id) => Some(id),
+            _ => None,
+        };
+        self.forget_lambdas(first_lambda, returned);
         // Also when the body took the error for a value, as IFERROR does.
         let result = self.refused_lambda_call(cell).unwrap_or(result);
         self.lambda_use.end_call();
@@ -189,5 +197,18 @@ impl Model<'_> {
             Ok(value) => Some(value),
             Err(panic) => resume_unwind(panic),
         }
+    }
+
+    // Those defined since `first`, which nothing can call once what defined them ended.
+    fn forget_lambdas(&mut self, first: usize, returned: Option<usize>) {
+        for id in first..self.last_lambda_id {
+            if returned != Some(id) {
+                self.lambdas.remove(&id);
+            }
+        }
+        self.last_lambda_id = match returned {
+            Some(id) if id >= first => id + 1,
+            _ => first,
+        };
     }
 }
