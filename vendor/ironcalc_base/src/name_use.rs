@@ -27,6 +27,7 @@ pub(crate) struct NameUse {
     // The cell that uses the name. Another cell, evaluated because a name reads it, starts its
     // own, so what a cell gives does not depend on which is evaluated first.
     cell: Option<CellReferenceIndex>,
+    // Those of the names inside, each time one is evaluated.
     nodes: usize,
     // By the address of the formula, which does not change during an evaluation.
     kept: HashMap<(usize, NameReading), CalcResult>,
@@ -91,6 +92,10 @@ impl Model<'_> {
         if let Some(value) = self.name_use.kept.get(&key) {
             return value.clone();
         }
+        self.name_use.nodes = self.name_use.nodes.saturating_add(formula.nodes());
+        if self.name_use.nodes > MAX_NODES {
+            return takes_too_much(cell);
+        }
         let value = self.evaluate_name_formula(formula, reading, cell);
         if !formula.is_random() {
             let bytes = value_bytes(&value);
@@ -108,10 +113,6 @@ impl Model<'_> {
         reading: NameReading,
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        self.name_use.nodes = self.name_use.nodes.saturating_add(formula.nodes());
-        if self.name_use.nodes > MAX_NODES {
-            return takes_too_much(cell);
-        }
         let node = formula.read_from(cell);
         match reading {
             NameReading::Value => self.evaluate_node_in_context(&node, cell),
