@@ -313,6 +313,27 @@ mod tests {
         assert_eq!(model._get_text("I1"), "#NAME?");
     }
 
+    // Also when the values of the range are kept, so no cell is evaluated.
+    #[test]
+    fn the_cells_a_criterion_reads_again_are_counted() {
+        for formula in [
+            "=COUNTIF(Sheet1!$A$1:$A$5000,\">\"&RAND())",
+            "=SUMIF(Sheet1!$A$1:$A$5000,\">\"&RAND())",
+            "=AVERAGEIFS(Sheet1!$A$1:$A$5000,Sheet1!$A$1:$A$5000,\">\"&RAND())",
+        ] {
+            let mut model = doubling(formula, 1);
+            for is_kept in [false, true] {
+                if is_kept {
+                    model.criteria_ranges.start_full();
+                }
+                assert_eq!(work_of(&mut model, "n_0"), 0, "{formula}");
+                let work = work_of(&mut model, "n_1");
+                assert!(work >= ELEMENTS, "{formula} counts {work}");
+                assert!(work < 4 * ELEMENTS, "{formula} counts {work}");
+            }
+        }
+    }
+
     #[test]
     fn the_first_evaluation_of_each_name_is_free_whatever_its_size() {
         let mut model = new_empty_model();
