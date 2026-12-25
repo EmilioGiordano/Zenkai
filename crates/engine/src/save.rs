@@ -11,7 +11,6 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
 };
@@ -24,20 +23,20 @@ use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_f
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
-use crate::save_parts::PartWriter;
+use crate::save_parts::{Packing, PartWriter};
 use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
-    Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, SheetList, Stamp, Strings,
-    same_file, selected_sheet, sheet_ids, sheet_names, sheet_prints, sheet_states,
+    Contents, FileStrings, KnownFile, Metadata, Remains, SavedFile, SavedSlot, SheetList, Stamp,
+    Strings, same_file, selected_sheet, sheet_ids, sheet_names, sheet_prints, sheet_states,
 };
 use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
-use crate::string_marks::{MARKS_LEFT_OUT, within_limit};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
+use crate::unused_texts::{TextLimits, fitting, packing};
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -89,7 +88,7 @@ impl SheetJob {
 pub(crate) struct FullPlan {
     parts: Vec<(String, Vec<u8>)>,
     sheets: Vec<SheetJob>,
-    strings_limit: u64,
+    strings_packing: Packing,
 }
 
 enum Plan {
@@ -123,15 +122,6 @@ impl SaveSnapshot {
 
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_strings_limit(mut self, limit: u64) -> SaveSnapshot {
-        match &mut self.plan {
-            Plan::Full(plan) => plan.strings_limit = limit,
-            Plan::Patch(plan) => plan.strings_limit = limit,
-        }
-        self
     }
 
     // Relative to the workbook's own file, so a copy elsewhere reports what it lacks too.
@@ -316,16 +306,19 @@ fn full_links(
     Ok(links)
 }
 
-fn package_parts(
+// With what the file will hold of the model's strings.
+fn package_plan(
     model: &Model<'_>,
+    sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
-) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
-    let sheets: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
+    limits: TextLimits,
+) -> Result<(FullPlan, Strings), EngineError> {
+    let listed: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
     let left_out = model
         .workbook
         .defined_names
         .iter()
-        .filter(|name| name.sheet_id.is_some_and(|id| !sheets.contains(&id)))
+        .filter(|name| name.sheet_id.is_some_and(|id| !listed.contains(&id)))
         .count();
     if left_out > 0 {
         tracing::warn!(
@@ -333,14 +326,38 @@ fn package_parts(
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
-    match links.is_empty() {
-        true => Ok(parts
+    let mut parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
+    let texts = &model.workbook.shared_strings;
+    let mut strings = Strings::Absent;
+    let mut strings_packing = Packing::Compressed;
+    if let Some((_, xml)) = parts
+        .iter_mut()
+        .find(|(name, _)| name == SHARED_STRINGS_PART)
+    {
+        let cells = sheets.iter().map(|job| &job.sheet);
+        let (written, emptied) = fitting(std::mem::take(xml), 0, 0, limits.part, cells);
+        strings_packing = packing(texts, &emptied, limits.empty);
+        strings = Strings::Aligned(FileStrings {
+            count: texts.len(),
+            spaces: EndSpaces::Marked,
+            bytes: written.len() as u64,
+            emptied: emptied.into(),
+        });
+        *xml = written;
+    }
+    let parts = match links.is_empty() {
+        true => parts
             .into_iter()
             .map(|(name, text)| (name, text.into_bytes()))
-            .collect()),
-        false => with_links(parts, links),
-    }
+            .collect(),
+        false => with_links(parts, links)?,
+    };
+    let plan = FullPlan {
+        parts,
+        sheets,
+        strings_packing,
+    };
+    Ok((plan, strings))
 }
 
 fn with_links(
@@ -379,11 +396,8 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     let data = ModelData::of(model);
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
     let links = full_links(&sheets, data.book, carried, SaveTarget::Document)?;
-    Ok(FullPlan {
-        parts: package_parts(model, links)?,
-        sheets,
-        strings_limit: MAX_WHOLE_PART_BYTES,
-    })
+    let (plan, _) = package_plan(model, sheets, links, TextLimits::OF_AN_OPEN)?;
+    Ok(plan)
 }
 
 fn full_contents(
@@ -411,7 +425,8 @@ fn full_contents(
             true => held.with_external_links(),
             false => held,
         },
-        strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
+        // `snapshot` sets them once it has the part.
+        strings: Strings::Absent,
         styles: StylesBase::written(&data.book.styles)?,
         book,
         filters: filter_areas(data.book),
@@ -434,10 +449,12 @@ enum Chosen {
     Patch(Box<PatchPlan>),
 }
 
-struct Asked<'a> {
-    path: &'a Path,
-    target: SaveTarget,
-    history: History,
+#[derive(Clone, Copy)]
+pub(crate) struct Asked<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) target: SaveTarget,
+    pub(crate) history: History,
+    pub(crate) text_limits: TextLimits,
 }
 
 struct Choice {
@@ -456,11 +473,7 @@ fn choose(
     slot: &SavedSlot,
     opened: &[Unsupported],
 ) -> Result<Choice, EngineError> {
-    let Asked {
-        path,
-        target,
-        history,
-    } = asked;
+    let Asked { path, target, .. } = asked;
     let source = slot.current();
     let through = source
         .as_ref()
@@ -509,7 +522,7 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, &book, &prints, data, target, history, carried))?
+            .in_scope(|| patch_plan(base, &book, &prints, data, asked, carried))?
             .filter(|patched| {
                 // A patch copies the names whose text is the same, and Excel repairs a file
                 // with a name that reads a table it lacks.
@@ -565,10 +578,8 @@ pub(crate) enum History {
 // Runs under the workbook's read lock; everything here is proportional to the
 // workbook in memory, never to the file on disk.
 pub(crate) fn snapshot(
-    path: &Path,
-    target: SaveTarget,
+    asked: Asked<'_>,
     model: &Model<'_>,
-    history: History,
     carried: &Carried,
     slot: &SavedSlot,
     opened: &[Unsupported],
@@ -576,27 +587,24 @@ pub(crate) fn snapshot(
     let _span = tracing::info_span!("save_snapshot").entered();
     let data = ModelData::of(model);
     let tables_in_names = model.tables_in_names();
-    let asked = Asked {
-        path,
-        target,
-        history,
-    };
     let Choice {
         chosen,
-        adoption,
+        mut adoption,
         fate,
     } = run_with_engine_stack(|| choose(asked, data, &tables_in_names, carried, slot, opened))?;
     let plan = match chosen {
         Chosen::Patch(plan) => Plan::Patch(plan),
-        Chosen::Full(sheets, links) => Plan::Full(FullPlan {
-            parts: tracing::info_span!("save_package_parts")
-                .in_scope(|| package_parts(model, links))?,
-            sheets,
-            strings_limit: MAX_WHOLE_PART_BYTES,
-        }),
+        Chosen::Full(sheets, links) => {
+            let (plan, strings) = tracing::info_span!("save_package_parts")
+                .in_scope(|| package_plan(model, sheets, links, asked.text_limits))?;
+            if let Some(contents) = &mut adoption {
+                contents.strings = strings;
+            }
+            Plan::Full(plan)
+        }
     };
     Ok(SaveSnapshot {
-        path: path.to_path_buf(),
+        path: asked.path.to_path_buf(),
         plan,
         slot: slot.clone(),
         known: slot.known(),
@@ -638,17 +646,13 @@ pub(crate) fn write_full<W: Write + Seek>(
     writer: W,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     let mut parts = PartWriter::new(writer)?;
-    for (name, mut content) in plan.parts {
-        if name == SHARED_STRINGS_PART {
-            let marked = content.len();
-            let items = String::from_utf8(content).map_err(rejected)?;
-            content = within_limit(items, 0, plan.strings_limit).into_bytes();
-            if content.len() < marked {
-                tracing::warn!("{MARKS_LEFT_OUT}");
-            }
-        }
+    for (name, content) in plan.parts {
         let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
-        parts.start_generated(&name)?;
+        let packing = match name == SHARED_STRINGS_PART {
+            true => plan.strings_packing,
+            false => Packing::Compressed,
+        };
+        parts.start_packed(&name, packing)?;
         parts.write_all(&content).map_err(rejected)?;
     }
     for job in plan.sheets {
@@ -902,6 +906,9 @@ mod corruption;
 mod failed_writes;
 
 #[cfg(test)]
+mod text_limits;
+
+#[cfg(test)]
 mod tests {
     use zenkai_types::{CellPos, SheetId};
 
@@ -917,65 +924,6 @@ mod tests {
         book.set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         book
-    }
-
-    fn strings_part(path: &std::path::Path) -> String {
-        use std::io::Read;
-        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-        let mut text = String::new();
-        archive
-            .by_name("xl/sharedStrings.xml")
-            .unwrap()
-            .read_to_string(&mut text)
-            .unwrap();
-        text
-    }
-
-    fn save_within(book: &Workbook, path: &std::path::Path, limit: u64) -> String {
-        let snapshot = book.save_snapshot(path, super::SaveTarget::Document);
-        super::save_xlsx(snapshot.unwrap().with_strings_limit(limit)).unwrap();
-        strings_part(path)
-    }
-
-    const MARKED: &str = "<si><t xml:space=\"preserve\">";
-
-    #[test]
-    fn a_save_leaves_the_marks_out_when_only_they_pass_the_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("book.xlsx");
-        // A workbook never saved, so its save writes every part.
-        let typed = || {
-            let mut book = Workbook::new_empty().unwrap();
-            let a1 = CellPos::parse_a1("A1").unwrap();
-            book.set_input(SheetId(0), a1, "  first  ").unwrap();
-            book
-        };
-
-        // A full write.
-        let marked = save_within(&typed(), &path, u64::MAX);
-        let limit = marked.len() as u64;
-        assert_eq!(save_within(&typed(), &path, limit), marked);
-        let unmarked = save_within(&typed(), &path, limit - 1);
-        assert_eq!(unmarked, marked.replace(MARKED, "<si><t>"));
-
-        // A patch: the marks of the older text are not repaired past the limit.
-        let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
-        let b1 = CellPos::parse_a1("B1").unwrap();
-        book.set_input(SheetId(0), b1, "7").unwrap();
-        let kept = save_within(&book, &path, unmarked.len() as u64);
-        assert_eq!(kept, unmarked);
-
-        // A patch: an appended text goes in without its mark.
-        let added = format!("{MARKED}  second  </t></si>");
-        let c1 = CellPos::parse_a1("C1").unwrap();
-        book.set_input(SheetId(0), c1, "  second  ").unwrap();
-        let limit = (unmarked.len() + added.len() - 1) as u64;
-        let appended = save_within(&book, &path, limit);
-        assert!(
-            appended.contains("<si><t>  second  </t></si>"),
-            "{appended}"
-        );
-        assert!(!appended.contains("uniqueCount"), "{appended}");
     }
 
     #[test]
@@ -996,8 +944,7 @@ mod tests {
         leftovers.assert_untouched();
     }
 
-    // Zenkai writes no such list of views; other tools' files may hold one.
-    fn with_unknown_views(path: &std::path::Path) {
+    pub(super) fn edit_part(path: &std::path::Path, part: &str, edit: impl Fn(String) -> String) {
         use std::io::{Read, Write};
         let file = std::fs::File::open(path).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
@@ -1007,9 +954,8 @@ mod tests {
             let name = entry.name().to_string();
             let mut text = String::new();
             entry.read_to_string(&mut text).unwrap();
-            if name == "xl/worksheets/sheet1.xml" {
-                let data = text.find("<sheetData").unwrap();
-                text.insert_str(data, "<sheetViews/>");
+            if name == part {
+                text = edit(text);
             }
             out.start_file(name, zip::write::FileOptions::default())
                 .unwrap();
@@ -1025,7 +971,10 @@ mod tests {
         let path = dir.path().join("book.xlsx");
         let document = super::SaveTarget::Document;
         super::save_xlsx(book().save_snapshot(&path, document).unwrap()).unwrap();
-        with_unknown_views(&path);
+        // Zenkai writes no such list of views; other tools' files may hold one.
+        edit_part(&path, "xl/worksheets/sheet1.xml", |part| {
+            part.replacen("<sheetData", "<sheetViews/><sheetData", 1)
+        });
         let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
         let key = book.sheet_key(SheetId(0)).unwrap();
         let zoom = zenkai_types::SheetZoom::new(150).unwrap();
