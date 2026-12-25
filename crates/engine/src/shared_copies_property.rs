@@ -776,29 +776,6 @@ fn a_sheet_with_more_than_one_result_is_compared_by_what_was_entered() {
 }
 
 #[test]
-fn a_circle_that_reads_a_broken_reference_shows_what_a_whole_evaluation_does() {
-    let setups = [
-        set("C6", "=SUM(ABS(C4:E1))"),
-        set("C8", "0"),
-        set("C1", "=SUBTOTAL(9,B7:A8)"),
-        set("D1", "0"),
-        set("B7", "=SEQUENCE(1,MAX(1,MIN(3,E1)))"),
-        set("A1", "0"),
-        set("C7", "=A1*2"),
-        set("D1", "=SUBTOTAL(9,A1:A1)"),
-    ];
-    let writes = [
-        (Written::Pasted(SHEET, at("C7")), area("E4:E5")),
-        (
-            Written::Typed(at("E1"), "=SUM(ABS(C1:A3))".to_string()),
-            area("E4"),
-        ),
-        (Written::Pasted(SHEET, at("D1")), area("B1:B7")),
-    ];
-    check(&setups, &writes, Steps::OfEachWrite, &Counts::default()).unwrap();
-}
-
-#[test]
 fn an_array_blocked_by_one_that_shrinks_is_not_compared_with_a_whole_evaluation() {
     let setups = [set("C8", "=SEQUENCE(1,MAX(1,MIN(3,B5)))"), set("E4", "2")];
     let writes = [(
@@ -867,6 +844,29 @@ fn a_formula_that_read_a_blocked_array_is_compared_by_what_it_shows() {
             assert_eq!(compared.left_out.get(), 0, "{setups:?}");
         }
     }
+}
+
+#[test]
+fn a_circle_that_reads_a_broken_reference_shows_what_a_whole_evaluation_does() {
+    let setups = [
+        set("C6", "=SUM(ABS(C4:E1))"),
+        set("C8", "0"),
+        set("C1", "=SUBTOTAL(9,B7:A8)"),
+        set("D1", "0"),
+        set("B7", "=SEQUENCE(1,MAX(1,MIN(3,E1)))"),
+        set("A1", "0"),
+        set("C7", "=A1*2"),
+        set("D1", "=SUBTOTAL(9,A1:A1)"),
+    ];
+    let writes = [
+        (Written::Pasted(SHEET, at("C7")), area("E4:E5")),
+        (
+            Written::Typed(at("E1"), "=SUM(ABS(C1:A3))".to_string()),
+            area("E4"),
+        ),
+        (Written::Pasted(SHEET, at("D1")), area("B1:B7")),
+    ];
+    check(&setups, &writes, Steps::OfEachWrite, &Counts::default()).unwrap();
 }
 
 #[test]
