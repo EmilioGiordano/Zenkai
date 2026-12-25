@@ -178,7 +178,7 @@ fn a_circle_that_reads_one_without_values_is_circular_too() {
         (2, 7, "=G1", Some(3.0)),
     ];
     let through_an_offset = [
-        (1, 5, "=OFFSET(E1,1,0)", Some(6.0)),
+        (1, 5, "=OFFSET(F1,1,-1)", Some(6.0)),
         (2, 5, "=E1", Some(6.0)),
         (1, 7, "=G2", Some(3.0)),
         (2, 7, "=G1", Some(3.0)),
