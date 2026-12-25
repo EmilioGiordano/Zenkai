@@ -108,7 +108,8 @@ pub fn operands(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Vec<V
                         (ValueKind::Number, Some(number)) => Operand::Number(number),
                         (ValueKind::Empty, _) => Operand::Blank,
                         (ValueKind::Error, _) => Operand::Error(view.text),
-                        _ => Operand::Text(view.text),
+                        (ValueKind::Text, _) => Operand::Text(view.text),
+                        _ => Operand::Logical(view.text),
                     }
                 })
                 .collect()
