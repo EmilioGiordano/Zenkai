@@ -1118,6 +1118,42 @@ fn a_let_keeps_a_range_whole_and_takes_one_cell_of_it_to_compute() {
             "_xlfn.LET(_xlpm.x,Start,_xlpm.y,_xlpm.x,SUM(_xlpm.y))",
             "LET(x,Start,y,x,SUM(y))",
         ),
+        (
+            "_xlfn.LET(_xlpm.x,OFFSET(A1,0,0,3,1),_xlpm.x*2)",
+            "LET(x,OFFSET(A1,0,0,3,1),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,INDEX(A1:A3,0),_xlpm.x*2)",
+            "LET(x,INDEX(A1:A3,0),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,INDEX(A1:A3,2),_xlpm.x*2)",
+            "LET(x,INDEX(A1:A3,2),x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,IF(TRUE,Start),_xlpm.x*2)",
+            "LET(x,IF(TRUE,Start),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,ROW(A1:A3),_xlpm.x*2)",
+            "LET(x,@ROW(A1:A3),x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,{1,2,3},SUM(_xlpm.x*2))",
+            "LET(x,{1,2,3},SUM(@x*2))",
+        ),
+        (
+            "SUMPRODUCT(_xlfn.LET(_xlpm.x,Start,_xlpm.x*2))",
+            "SUMPRODUCT(LET(x,Start,@x*2))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,_xlpm.y,_xlfn.LET(_xlpm.z,_xlpm.x,_xlpm.z),_xlpm.y*2)",
+            "LET(x,Start,y,LET(z,x,z),@y*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,IFERROR(_xlpm.x,0))",
+            "LET(x,Start,IFERROR(@x,0))",
+        ),
         ("_xlfn.LET(_xlpm.x,1,_xlpm.x*2)", "LET(x,1,x*2)"),
         (
             "_xlfn.LET(_xlpm.x,A1,_xlpm.y,_xlpm.x,_xlpm.y*2)",

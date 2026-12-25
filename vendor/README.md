@@ -2137,6 +2137,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
   `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
   formula patches above. Test: `src/test/test_names_redefined.rs`.
+- In a plain formula the values and the result of LET keep a range whole, and what computes on it, or
+  on a variable that may hold one, takes the cell of the row through an `@`, as Excel reads it; upstream
+  took the first cell (`intersect_let` and `may_give_several` in
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches. Tests:
+  `a_let_keeps_a_range_whole_and_takes_one_cell_of_it_to_compute` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
   choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
   its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
