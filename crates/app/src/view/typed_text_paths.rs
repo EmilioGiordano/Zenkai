@@ -131,7 +131,7 @@ fn hiding_the_sheet_enters_the_text(cx: &mut TestAppContext) {
 fn deleting_the_sheet_enters_the_text_and_undo_brings_it_back(cx: &mut TestAppContext) {
     let mut app = typing(cx, two_sheets(), "kept");
     app.dispatch(actions::DeleteSheet);
-    app.answer_prompt(&t!("button.delete"));
+    app.answer_prompt(t!("button.delete"));
     assert_eq!(edited(&mut app), None);
     assert_eq!(sheet_count(&mut app), 1);
     app.undo();
@@ -143,7 +143,7 @@ fn deleting_the_sheet_enters_the_text_and_undo_brings_it_back(cx: &mut TestAppCo
 fn a_sheet_deletion_that_is_cancelled_keeps_the_text(cx: &mut TestAppContext) {
     let mut app = typing(cx, two_sheets(), "kept");
     app.dispatch(actions::DeleteSheet);
-    app.answer_prompt(&t!("button.cancel"));
+    app.answer_prompt(t!("button.cancel"));
     assert_eq!(sheet_count(&mut app), 2);
     assert_entered(&mut app, "kept");
 }
