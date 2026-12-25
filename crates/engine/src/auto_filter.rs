@@ -327,9 +327,8 @@ impl Workbook {
             .inspect(|()| self.model.count_style_edit())
     }
 
-    // Hides the data rows `filter`'s criteria reject, shows the others and lists the ones it
-    // hides in the filter. A row hidden by hand stays so only from one set of criteria to
-    // another; Excel shows it when a filter starts to apply or ends.
+    // As in Excel, a filter that starts to apply or ends shows the rows hidden by hand that it
+    // does not reject; from one set of criteria to another they stay hidden.
     fn refilter(
         &mut self,
         sheet: SheetId,
