@@ -2082,9 +2082,9 @@ mod tests {
             }
         }
         for unclosed in [
-            "<!-- <a> <sheetData>",
-            "<![CDATA[<a> <sheetData>",
-            "<?pi <a> <sheetData>",
+            "<!-- <a> <sheetData></sheetData>",
+            "<![CDATA[<a> <sheetData></sheetData>",
+            "<?pi <a> <sheetData></sheetData>",
         ] {
             assert_eq!(split_at_cell_data(unclosed), (unclosed, "", ""));
         }

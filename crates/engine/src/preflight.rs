@@ -298,7 +298,7 @@ mod tests {
         let sheet = |levels: usize| {
             let inner = levels - 1;
             format!(
-                r#"<worksheet><![CDATA[ > <sheetData> ]]><sheetData></sheetData><autoFilter ref="A1:B2"/><!-- ]]>{}{} --></worksheet>"#,
+                r#"<worksheet><sheetData><row r="1"/></sheetData><autoFilter ref="A1:B2"/>{}{}</worksheet>"#,
                 "<a>".repeat(inner),
                 "</a>".repeat(inner)
             )
