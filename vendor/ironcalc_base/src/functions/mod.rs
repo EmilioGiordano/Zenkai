@@ -2926,10 +2926,11 @@ mod tests {
             if written == name {
                 bare.insert(name);
             } else {
-                let unprefixed = written
-                    .strip_prefix("_xlfn._xlws.")
-                    .or_else(|| written.strip_prefix("_xlfn."));
-                assert_eq!(unprefixed, Some(name.as_str()));
+                let prefix = match function {
+                    Function::Filter | Function::Sort => "_xlfn._xlws.",
+                    _ => "_xlfn.",
+                };
+                assert_eq!(written, format!("{prefix}{name}"));
             }
         }
         let missing_prefix: Vec<_> = bare.difference(&expected).collect();
