@@ -310,3 +310,103 @@ fn a_file_the_part_does_not_fit_in_is_written_whole_by_the_next_save() {
     assert!(dropped_by_saving(&book, &path).contains(&Unsupported::Comments));
     assert_reads_the_same(&book, &path);
 }
+
+const BOLD_WORD: &str = concat!(
+    r#"<r><t xml:space="preserve">Edited </t></r>"#,
+    r#"<r><rPr><b/><sz val="11"/><color rgb="FFFF0000"/></rPr><t>2</t></r>"#
+);
+
+// A3 and A4 show the same text, and only A3 holds a word in bold.
+fn source_with_a_bold_word(dir: &Path) -> PathBuf {
+    let path = source(dir, |sheet| {
+        sheet.write_string(3, 0, "Edited 2").unwrap();
+        sheet.insert_note(1, 1, &Note::new("checked")).unwrap();
+    });
+    let mut parts = parts(&path);
+    let (_, sheet) = parts
+        .iter_mut()
+        .find(|(name, _)| name == EDITED_PART)
+        .unwrap();
+    let plain = "<is><t>Edited 2</t></is>";
+    let xml = String::from_utf8(sheet.clone()).unwrap();
+    assert_eq!(xml.matches(plain).count(), 2);
+    *sheet = xml
+        .replacen(plain, &format!("<is>{BOLD_WORD}</is>"), 1)
+        .into_bytes();
+    write_parts(&path, &parts);
+    path
+}
+
+// The <si> of the shared string a cell of a part names.
+fn shared_item(parts: &[Part], part: &str, cell: &str) -> String {
+    let sheet = text(parts, part);
+    let sheet = roxmltree::Document::parse(&sheet).unwrap();
+    let cell = sheet
+        .descendants()
+        .find(|node| node.attribute("r") == Some(cell))
+        .unwrap();
+    assert_eq!(cell.attribute("t"), Some("s"));
+    let value = cell.children().find(|node| node.has_tag_name("v")).unwrap();
+    let index: usize = value.text().unwrap().parse().unwrap();
+    let strings = text(parts, STRINGS_PART);
+    let list = roxmltree::Document::parse(&strings).unwrap();
+    let mut items = list.descendants().filter(|node| node.has_tag_name("si"));
+    let item = items.nth(index).unwrap();
+    strings[item.range()].to_string()
+}
+
+#[test]
+fn a_word_in_bold_stays_when_its_row_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_with_a_bold_word(dir.path());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D1"), "first").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let saved = parts(&path);
+    let bold = format!("<si>{BOLD_WORD}</si>");
+    let plain = "<si><t>Edited 2</t></si>";
+    assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
+    assert_eq!(shared_item(&saved, EDITED_PART, "A4"), plain);
+    assert_reads_the_same(&book, &path);
+
+    // Of the two, the one typed over is the only one that changes.
+    book.set_input(EDITED, at("A3"), "typed").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let typed = "<si><t>typed</t></si>";
+    assert_eq!(shared_item(&parts(&path), EDITED_PART, "A3"), typed);
+    book.undo().unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    assert_eq!(shared_item(&parts(&path), EDITED_PART, "A3"), bold);
+    assert_eq!(shared_item(&parts(&path), EDITED_PART, "A4"), plain);
+    assert_reads_the_same(&book, &path);
+}
+
+#[test]
+fn a_word_in_bold_stays_in_a_file_written_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_with_a_bold_word(dir.path());
+    let mut listed = parts(&path);
+    let (_, types) = listed
+        .iter_mut()
+        .find(|(name, _)| name == TYPES_PART)
+        .unwrap();
+    let as_another_part =
+        r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/xml"/></Types>"#;
+    *types = String::from_utf8(types.clone())
+        .unwrap()
+        .replace("</Types>", as_another_part)
+        .into_bytes();
+    write_parts(&path, &listed);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D1"), "first").unwrap();
+    let refused = save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap());
+    assert!(
+        matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+        "{refused:?}"
+    );
+    assert!(dropped_by_saving(&book, &path).contains(&Unsupported::Comments));
+    let saved = parts(&path);
+    let bold = format!("<si>{BOLD_WORD}</si>");
+    assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
+    assert_reads_the_same(&book, &path);
+}
