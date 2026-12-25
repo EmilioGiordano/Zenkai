@@ -847,6 +847,10 @@ impl Carried {
                 Some(tables) => self.tables.insert(entry.id, tables),
                 None => self.tables.remove(&entry.id),
             };
+            if matches!(step, HistoryStep::Undo) && self.has_surviving_tables(entry.id) {
+                self.restored
+                    .add(entry.id, BTreeSet::from([Unsupported::Tables]));
+            }
             match step {
                 HistoryStep::Undo => self.deleted_tables_undone.push(entry),
                 HistoryStep::Redo => self.deleted_tables_done.push(entry),
