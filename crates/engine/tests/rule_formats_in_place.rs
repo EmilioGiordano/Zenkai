@@ -268,7 +268,8 @@ fn a_styles_part_that_takes_no_formats_is_written_whole_when_a_written_rule_need
     assert!(text(&path, STYLES_PART).contains("<m:dxfs "));
 
     book.set_input(READER, at("D1"), "5").unwrap();
-    assert_eq!(save(&book, &path), [Unsupported::Charts]);
+    let dropped = [Unsupported::Charts, Unsupported::Images];
+    assert_eq!(save(&book, &path), dropped);
     assert_formats_are_held(&path);
     for book in [&book, &open_xlsx(&path).unwrap().workbook] {
         assert_eq!(fill(book, READER, "A1"), Some(OWN));
