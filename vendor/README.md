@@ -352,6 +352,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Anything that is not a full structured reference, such as `A1[`, is read as before. Stands
   on its own. Tests: `src/expressions/lexer/test/test_tables.rs` and
   `src/expressions/parser/tests/test_tables.rs`.
+- A reference to a sheet of another workbook as files write it without quotes, `[1]Sheet1!A1`,
+  reads as `'[1]Sheet1'!A1` does, a reference to a sheet that is not there, instead of not
+  parsing (`consume_linked_sheet` in `src/expressions/lexer/mod.rs`). The other cells of its
+  formula then move with inserted lines and shift with a fill, and typed it gives `#REF!`, as
+  the quoted form does. `[1]!Name`, `[1]Jan:Mar!A1` and `[Book.xlsx]Sheet1!A1` still do not parse.
+  Stands on its own. Tests: `src/expressions/lexer/test/test_links.rs`.
 - A structured reference whose column name has no closing `]`, such as `tbInfo[Qty`, is an
   illegal token instead of a reference to a column named `Qty`
   (`src/expressions/lexer/structured_references.rs`). Stands on its own. Test:
