@@ -513,10 +513,10 @@ impl<'a> Parser<'a> {
     fn get_sheet_index_by_name(&self, name: &str) -> Option<u32> {
         let exact = self.worksheets.iter().position(|sheet| sheet == name);
         let index = exact.or_else(|| {
-            let upper = name.to_uppercase();
-            self.worksheets
-                .iter()
-                .position(|sheet| sheet.to_uppercase() == upper)
+            self.worksheets.iter().position(|sheet| {
+                let spelled = sheet.chars().flat_map(char::to_uppercase);
+                spelled.eq(name.chars().flat_map(char::to_uppercase))
+            })
         })?;
         Some(index as u32)
     }
