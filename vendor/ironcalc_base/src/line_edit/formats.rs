@@ -1,5 +1,6 @@
 //! Inserted rows take the format of the row above and inserted columns that of the column on
-//! their left, as in Excel. Only the format: no content, size or hidden state.
+//! their left, as in Excel. No content or hidden state. In the columns the caller names, the
+//! ones of a table whose header is above, new rows take the format of the row below.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -23,6 +24,23 @@ struct StyledCell {
     style: i32,
     // What the new cells beside it show without one of their own.
     line_style: i32,
+}
+
+/// Rows to insert, with the format each part of them takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowInsert {
+    pub first: i32,
+    pub count: i32,
+    /// The ranges of columns, `(first, last)`, whose new cells take the format of the row
+    /// below the new ones instead of the one above.
+    pub from_below: Vec<(i32, i32)>,
+}
+
+// What the new lines get, read before the edit moves anything.
+#[derive(Default)]
+pub(crate) struct InheritedFormats {
+    cells: Vec<StyledCell>,
+    row_style: Option<i32>,
 }
 
 impl LineEdit {
@@ -76,25 +94,71 @@ impl Worksheet {
             .filter(|cell| cell.style != cell.line_style)
     }
 
-    fn inherit_row_format(
+    fn row_style_in_force(&self, row: i32) -> Option<i32> {
+        self.row_entry(row)
+            .filter(|entry| entry.custom_format)
+            .map(|entry| entry.s)
+    }
+
+    // The cells of a new row at `at`: like the row above, and in `from_below` like the row
+    // that is at `at` now.
+    fn styled_cells_of_new_row(
+        &self,
+        at: i32,
+        from_below: &[(i32, i32)],
+    ) -> Result<Vec<StyledCell>, String> {
+        let is_from_below = |column: i32| {
+            from_below
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&column))
+        };
+        let mut cells: Vec<StyledCell> = self
+            .styled_cells_of_row(at - 1)
+            .filter(|cell| !is_from_below(cell.at))
+            .collect();
+        let new_row = self.row_style_in_force(at - 1);
+        let row_below = self.row_style_in_force(at);
+        for (first, last) in from_below {
+            let columns = self.column_styles(*first, *last)?;
+            let mut wanted: Vec<i32> = columns
+                .iter()
+                .map(|column| row_below.unwrap_or(*column))
+                .collect();
+            for (column, cell) in self.sheet_data.row_cells(at) {
+                if (*first..=*last).contains(&column) {
+                    wanted[(column - first) as usize] = cell.get_style();
+                }
+            }
+            cells.extend(
+                (*first..)
+                    .zip(wanted)
+                    .zip(columns)
+                    .map(|((at, style), column)| StyledCell {
+                        at,
+                        style,
+                        line_style: new_row.unwrap_or(column),
+                    })
+                    .filter(|cell| cell.style != cell.line_style),
+            );
+        }
+        cells.sort_by_key(|cell| cell.at);
+        cells.dedup_by_key(|cell| cell.at);
+        Ok(cells)
+    }
+
+    fn give_row_format(
         &mut self,
-        above: i32,
         rows: RangeInclusive<i32>,
-        styles: &mut Styles,
-    ) -> Result<(), String> {
-        let cells = inherited_cells(self.styled_cells_of_row(above), styles)?;
+        cells: &[StyledCell],
+        row_style: Option<i32>,
+    ) {
         if !cells.is_empty() {
             for row in rows.clone() {
                 self.sheet_data
                     .insert_row(row, cells.iter().map(|cell| (cell.at, cell.empty())));
             }
         }
-        let row_style = self
-            .row_entry(above)
-            .filter(|entry| entry.custom_format)
-            .map(|entry| entry.s);
         if let Some(s) = row_style {
-            let s = without_quote_prefix(s, styles)?;
             self.insert_row_entries(
                 rows.map(|r| Row {
                     r,
@@ -108,7 +172,6 @@ impl Worksheet {
                 .collect(),
             );
         }
-        Ok(())
     }
 
     /// The column entries once the one an insert at `column` made has `width`, in the unit of
@@ -123,16 +186,12 @@ impl Worksheet {
         Some(cols)
     }
 
-    fn inherit_column_format(
+    fn give_column_style(
         &mut self,
         left: i32,
         columns: RangeInclusive<i32>,
         styles: &mut Styles,
     ) -> Result<(), String> {
-        for cell in inherited_cells(self.styled_cells_of_column(left), styles)? {
-            self.sheet_data
-                .insert_empty_run(cell.at, columns.clone(), cell.style);
-        }
         let style = self.column_style_in_force(left);
         let (min, max) = columns.into_inner();
         // Columns inserted inside a run of columns with one entry are already in it.
@@ -207,19 +266,21 @@ impl<'a> Differing<'a> {
     }
 }
 
-fn inherited_cells(
-    cells: impl Iterator<Item = StyledCell>,
-    styles: &mut Styles,
-) -> Result<Vec<StyledCell>, String> {
-    let mut inherited = Vec::new();
+fn differing_cells(mut cells: Vec<StyledCell>, styles: &Styles) -> Result<Vec<StyledCell>, String> {
     let mut differing = Differing::new(styles);
-    for cell in cells {
-        if differing.holds(&cell)? {
-            inherited.push(cell);
-        }
-    }
+    let mut failed = None;
+    cells.retain(|cell| {
+        differing.holds(cell).unwrap_or_else(|error| {
+            failed = Some(error);
+            false
+        })
+    });
+    failed.map_or(Ok(cells), Err)
+}
+
+fn take_quote_prefixes(cells: &mut [StyledCell], styles: &mut Styles) -> Result<(), String> {
     let mut unquoted: HashMap<i32, i32> = HashMap::new();
-    for cell in &mut inherited {
+    for cell in cells {
         cell.style = match unquoted.get(&cell.style) {
             Some(style) => *style,
             None => {
@@ -229,63 +290,77 @@ fn inherited_cells(
             }
         };
     }
-    Ok(inherited)
+    Ok(())
 }
 
-fn count_inherited(
-    cells: impl Iterator<Item = StyledCell>,
-    styles: &Styles,
-) -> Result<usize, String> {
-    let mut differing = Differing::new(styles);
-    let mut count = 0;
-    for cell in cells {
-        count += usize::from(differing.holds(&cell)?);
-    }
-    Ok(count)
+fn too_many(axis: Axis) -> String {
+    let name = if axis == Axis::Row { "rows" } else { "columns" };
+    format!("Cannot insert so many {name} at once because of the formatted cells beside them")
 }
 
 impl Model<'_> {
     /// Refuses inserts whose new lines would together hold too many cells with a style of
-    /// their own. None of `edits` may move the line before another one.
-    pub(crate) fn check_inherited_formats(&self, edits: &[LineEdit]) -> Result<(), String> {
+    /// their own. None of `runs` may move the lines beside another one.
+    pub(crate) fn check_inherited_formats<'r>(
+        &self,
+        axis: Axis,
+        runs: impl Iterator<Item = (LineEdit, &'r [(i32, i32)])>,
+    ) -> Result<(), String> {
         let mut total: i64 = 0;
-        for edit in edits {
-            total = total.saturating_add(self.count_inherited_formats(edit)?);
+        for (edit, from_below) in runs {
+            let formats = self.read_formats(&edit, from_below)?;
+            total = total.saturating_add(formats.made_by(&edit));
         }
         if total > MAX_INHERITED {
-            let rows = edits.iter().any(|edit| edit.axis == Axis::Row);
-            let name = if rows { "rows" } else { "columns" };
-            return Err(format!(
-                "Cannot insert so many {name} at once because of the formatted cells beside them"
-            ));
+            return Err(too_many(axis));
         }
         Ok(())
     }
 
-    fn count_inherited_formats(&self, edit: &LineEdit) -> Result<i64, String> {
-        let Some((neighbour, lines)) = edit.inheriting() else {
-            return Ok(0);
-        };
-        let worksheet = self.workbook.worksheet(edit.sheet)?;
-        let styles = &self.workbook.styles;
-        let cells = match edit.axis {
-            Axis::Row => {
-                let entry = worksheet
-                    .row_entry(neighbour)
-                    .filter(|entry| entry.custom_format);
-                let cells = count_inherited(worksheet.styled_cells_of_row(neighbour), styles)?;
-                cells + usize::from(entry.is_some())
-            }
-            Axis::Column => count_inherited(worksheet.styled_cells_of_column(neighbour), styles)?,
-        };
-        let count = i64::from(lines.end() - lines.start()) + 1;
-        Ok(count.saturating_mul(cells as i64))
+    /// The format the lines `edit` inserts will take, or an error when they would hold too
+    /// many cells. It is read before the edit, whose neighbours stay as they are.
+    pub(crate) fn formats_to_inherit(
+        &self,
+        edit: &LineEdit,
+        from_below: &[(i32, i32)],
+    ) -> Result<InheritedFormats, String> {
+        let formats = self.read_formats(edit, from_below)?;
+        if formats.made_by(edit) > MAX_INHERITED {
+            return Err(too_many(edit.axis));
+        }
+        Ok(formats)
     }
 
-    /// Gives the lines `edit` inserted the format of the line before them. The opposite edit
-    /// takes it back with them.
-    pub(crate) fn inherit_formats(&mut self, edit: &LineEdit) -> Result<(), String> {
+    fn read_formats(
+        &self,
+        edit: &LineEdit,
+        from_below: &[(i32, i32)],
+    ) -> Result<InheritedFormats, String> {
         let Some((neighbour, lines)) = edit.inheriting() else {
+            return Ok(InheritedFormats::default());
+        };
+        let worksheet = self.workbook.worksheet(edit.sheet)?;
+        let (cells, row_style) = match edit.axis {
+            Axis::Row => (
+                worksheet.styled_cells_of_new_row(*lines.start(), from_below)?,
+                worksheet.row_style_in_force(neighbour),
+            ),
+            Axis::Column => (worksheet.styled_cells_of_column(neighbour).collect(), None),
+        };
+        Ok(InheritedFormats {
+            cells: differing_cells(cells, &self.workbook.styles)?,
+            row_style,
+        })
+    }
+
+    /// Gives `formats` to the lines `edit` inserted. The opposite edit takes them back with
+    /// the lines.
+    pub(crate) fn inherit_formats(
+        &mut self,
+        edit: &LineEdit,
+        mut formats: InheritedFormats,
+    ) -> Result<(), String> {
+        let Some((_, lines)) = edit.inheriting() else {
             return Ok(());
         };
         let Workbook {
@@ -294,10 +369,37 @@ impl Model<'_> {
         let worksheet = worksheets
             .get_mut(edit.sheet as usize)
             .ok_or("Invalid sheet index")?;
+        take_quote_prefixes(&mut formats.cells, styles)?;
         match edit.axis {
-            Axis::Row => worksheet.inherit_row_format(neighbour, lines, styles),
-            Axis::Column => worksheet.inherit_column_format(neighbour, lines, styles),
+            Axis::Row => {
+                let row_style = formats
+                    .row_style
+                    .map(|style| without_quote_prefix(style, styles))
+                    .transpose()?;
+                worksheet.give_row_format(lines, &formats.cells, row_style);
+            }
+            Axis::Column => {
+                for cell in &formats.cells {
+                    worksheet
+                        .sheet_data
+                        .insert_empty_run(cell.at, lines.clone(), cell.style);
+                }
+                worksheet.give_column_style(*lines.start() - 1, lines, styles)?;
+            }
         }
+        Ok(())
+    }
+}
+
+impl InheritedFormats {
+    // The cells and row entries it comes to in the lines of `edit`.
+    fn made_by(&self, edit: &LineEdit) -> i64 {
+        let Some((_, lines)) = edit.inheriting() else {
+            return 0;
+        };
+        let count = i64::from(lines.end() - lines.start()) + 1;
+        let each = self.cells.len() + usize::from(self.row_style.is_some());
+        count.saturating_mul(each as i64)
     }
 }
 
@@ -323,14 +425,30 @@ mod tests {
         model
     }
 
+    fn rows(first: i32, count: i32) -> RowInsert {
+        RowInsert {
+            first,
+            count,
+            from_below: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cells_taken_from_the_row_below_count() {
+        let mut model = bold_cells_in_first_row(200);
+        model.insert_rows(0, 1, 1).unwrap();
+        let mut insert = rows(2, 100_000);
+        assert!(model
+            .check_row_inserts(0, std::slice::from_ref(&insert))
+            .is_ok());
+        insert.from_below = vec![(1, 200)];
+        assert!(model.check_row_inserts(0, &[insert]).is_err());
+    }
+
     #[test]
     fn an_insert_that_would_make_too_many_cells_is_refused_and_changes_nothing() {
-        let all_other_rows = LineEdit::insert(0, Axis::Row, 2, LAST_ROW - 1);
         let model = bold_cells_in_first_row(16);
-        assert!(model
-            .get_model()
-            .check_inherited_formats(&[all_other_rows])
-            .is_ok());
+        assert!(model.check_row_inserts(0, &[rows(2, LAST_ROW - 1)]).is_ok());
 
         let mut model = bold_cells_in_first_row(17);
         let depth = model.undo_depth();
@@ -349,11 +467,13 @@ mod tests {
     fn inserts_that_would_together_make_too_many_cells_are_refused() {
         let mut model = bold_cells_in_first_row(200);
         model.insert_rows(0, 2, 1).unwrap();
-        let rows = [(2, 50_000), (3, 50_000)];
-        for run in rows {
-            assert!(model.check_row_inserts(0, &[run]).is_ok());
+        let runs = [rows(2, 50_000), rows(3, 50_000)];
+        for run in &runs {
+            assert!(model
+                .check_row_inserts(0, std::slice::from_ref(run))
+                .is_ok());
         }
-        assert!(model.check_row_inserts(0, &rows).is_err());
+        assert!(model.check_row_inserts(0, &runs).is_err());
     }
 
     #[test]

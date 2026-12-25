@@ -453,7 +453,9 @@ impl<'a> UserModel<'a> {
                         }
                     }
                 }
-                Diff::InsertRows { sheet, row, count } => {
+                Diff::InsertRows {
+                    sheet, row, count, ..
+                } => {
                     self.shift_lines(&LineEdit::delete(*sheet, Axis::Row, *row, *count))?;
                     needs_evaluation = true;
                 }
@@ -1221,8 +1223,14 @@ impl<'a> UserModel<'a> {
                         style_index,
                     )?;
                 }
-                Diff::InsertRows { sheet, row, count } => {
-                    self.insert_lines(&LineEdit::insert(*sheet, Axis::Row, *row, *count))?;
+                Diff::InsertRows {
+                    sheet,
+                    row,
+                    count,
+                    from_below,
+                } => {
+                    let edit = LineEdit::insert(*sheet, Axis::Row, *row, *count);
+                    self.insert_lines(&edit, from_below)?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteRows {
@@ -1239,7 +1247,10 @@ impl<'a> UserModel<'a> {
                     column,
                     count,
                 } => {
-                    self.insert_lines(&LineEdit::insert(*sheet, Axis::Column, *column, *count))?;
+                    self.insert_lines(
+                        &LineEdit::insert(*sheet, Axis::Column, *column, *count),
+                        &[],
+                    )?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteColumns {

@@ -31,6 +31,7 @@ mod merges;
 mod name_text;
 mod names;
 
+pub use formats::RowInsert;
 pub use lost_columns::LostColumns;
 pub(crate) use name_text::{
     is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_lost_cells,

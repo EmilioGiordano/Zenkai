@@ -3804,7 +3804,7 @@ impl Engine for Workbook {
     }
 
     fn insert_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
+        let insert = self.row_insert(sheet, at.get(), count)?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Insert,
@@ -3813,7 +3813,7 @@ impl Engine for Workbook {
         };
         self.insert_rows_filling_tables(sheet, op, |book| {
             book.model
-                .insert_rows(sheet.0, row_i32(at), rows)
+                .insert_rows_with_formats(sheet.0, insert)
                 .map_err(rejected)
         })
     }

@@ -1,6 +1,7 @@
 // Rows inserted into a table's data body take the formula of each calculated column, and columns
 // inserted inside a table take a header, as in Excel, in the same undo step as the insert.
 
+use ironcalc::base::RowInsert;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::stringify::to_english_string;
 use ironcalc::base::expressions::types::CellReferenceRC;
@@ -35,21 +36,50 @@ impl Workbook {
         axis: LineAxis,
         runs: &[(u32, u32)],
     ) -> Result<(), EngineError> {
-        let runs = runs
-            .iter()
-            .map(|(first, count)| {
-                Ok((
-                    i32::try_from(*first)?.saturating_add(1),
-                    i32::try_from(*count)?,
-                ))
-            })
-            .collect::<Result<Vec<_>, std::num::TryFromIntError>>()
-            .map_err(|error| rejected(error.to_string()))?;
         match axis {
-            LineAxis::Row => self.model.check_row_inserts(sheet.0, &runs),
-            LineAxis::Column => self.model.check_column_inserts(sheet.0, &runs),
+            LineAxis::Row => {
+                let runs = runs
+                    .iter()
+                    .map(|(first, count)| self.row_insert(sheet, *first, *count))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.model.check_row_inserts(sheet.0, &runs)
+            }
+            LineAxis::Column => {
+                let runs = runs
+                    .iter()
+                    .map(|(first, count)| Ok((line_i32(*first)?, count_i32(*count)?)))
+                    .collect::<Result<Vec<_>, EngineError>>()?;
+                self.model.check_column_inserts(sheet.0, &runs)
+            }
         }
         .map_err(rejected)
+    }
+
+    // Excel gives a row inserted right under the header of a table the format of its first
+    // data row, in the columns of the table, not the one of the header.
+    pub(crate) fn row_insert(
+        &self,
+        sheet: SheetId,
+        first: u32,
+        count: u32,
+    ) -> Result<RowInsert, EngineError> {
+        let tables = match self
+            .sheet_key(sheet)
+            .and_then(|id| self.carried.sheet_tables(id))
+        {
+            Some(SheetTables::Tracked(tables)) => tables.as_slice(),
+            _ => &[],
+        };
+        let from_below = tables
+            .iter()
+            .filter(|table| is_first_data_row(table, first))
+            .map(|table| (col_i32(table.range.start.col), col_i32(table.range.end.col)))
+            .collect();
+        Ok(RowInsert {
+            first: line_i32(first)?,
+            count: count_i32(count)?,
+            from_below,
+        })
     }
 
     pub(crate) fn insert_rows_filling_tables(
@@ -287,6 +317,21 @@ fn fill_fits(rows: u32, lengths: &[usize]) -> bool {
 
 // Rows inserted below the header row and up to the totals row join the data body; at the
 // header row they move the table, below the totals row they leave it alone.
+fn is_first_data_row(table: &CarriedTable, row: u32) -> bool {
+    let first = u64::from(table.range.start.row.get()) + u64::from(table.header_rows);
+    let has_data = first + u64::from(table.totals_rows) <= u64::from(table.range.end.row.get());
+    table.header_rows > 0 && has_data && u64::from(row) == first
+}
+
+fn count_i32(count: u32) -> Result<i32, EngineError> {
+    i32::try_from(count).map_err(|error| rejected(error.to_string()))
+}
+
+// The number of the line at an index.
+fn line_i32(index: u32) -> Result<i32, EngineError> {
+    Ok(count_i32(index)?.saturating_add(1))
+}
+
 fn adds_data_rows(table: &CarriedTable, op: LineOp) -> bool {
     op.axis == LineAxis::Row
         && op.change == LineChange::Insert

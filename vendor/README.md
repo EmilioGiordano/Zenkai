@@ -1368,8 +1368,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the style of the row or column, and an empty cell where a cell has another one
   (`src/line_edit/formats.rs`, `CellStore::insert_empty_run` in `src/cell_store.rs`). The
   quote prefix is left out, as it belongs to the text. `Diff::InsertRows` and
-  `Diff::InsertColumns` did not change: redo reads the same line again, and undo deletes the
-  new ones with what they hold. An insert that would make more than 16 columns of such cells
+  `Diff::InsertColumns` keep no format: redo reads the same line again, and undo deletes the
+  new ones with what they hold. `UserModel::insert_rows_with_formats` takes the columns whose
+  new cells look like the row below instead (`RowInsert::from_below`), the ones of a table
+  whose header is above; `Diff::InsertRows` keeps them for redo, so the bitcode encoding of an
+  undo step changed. An insert that would make more than 16 columns of such cells
   is refused before it changes anything, and `UserModel::check_row_inserts` and
   `check_column_inserts` tell it for several inserts together. A new column with the style of
   the one on its left gets the width the caller says a column without an entry has

@@ -9,7 +9,7 @@ use rust_xlsxwriter::{Format, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{
     Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange, ValueKind};
+use zenkai_types::{CellPos, ColIdx, LineAxis, Range, RowIdx, SheetId, StyleChange, ValueKind};
 
 const SHEET: SheetId = SheetId(0);
 const DATE: &str = "yyyy-mm-dd";
@@ -535,4 +535,126 @@ fn an_inserted_column_with_a_style_has_no_width_of_its_own() {
             .unwrap();
         assert!(book.column_sizes(SHEET, &[column("C")])[0].own);
     }
+}
+
+// Two tables of three data rows with bold headers: A1:B4, and D1:E4 or, lower, D2:E5. Column
+// F is outside both.
+fn beside_tables(dir: &Path, second_header: u32) -> Workbook {
+    let path = dir.join(format!("beside_{second_header}.xlsx"));
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for (name, top, left) in [("Left", 0, 0), ("Right", second_header, 3)] {
+        let columns = ["One", "Two"].map(|header| TableColumn::new().set_header(header));
+        let table = Table::new().set_name(name).set_columns(&columns);
+        sheet
+            .add_table(top, left, top + 3, left + 1, &table)
+            .unwrap();
+    }
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let row = second_header + 1;
+    bold(&mut book, "A1:B1");
+    bold(&mut book, &format!("D{row}:E{row}"));
+    format(&mut book, "A2:A4", DATE);
+    format(&mut book, &format!("E{}:E{}", row + 1, row + 3), "0.00");
+    book
+}
+
+fn looks<const N: usize>(book: &Workbook, cells: [&str; N]) -> [(String, bool); N] {
+    cells.map(|cell| (code(book, cell), is_bold(book, cell)))
+}
+
+#[test]
+fn rows_inserted_under_the_header_of_a_table_take_the_format_of_its_first_data_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = beside_tables(dir.path(), 0);
+    enter(&mut book, "A2", "45000");
+    format(&mut book, "F1", "@");
+    format(&mut book, "F2", "0%");
+    let (start, depth) = (shown(&book), book.undo_depth());
+    book.insert_rows(SHEET, row(2), 2).unwrap();
+    assert_eq!(book.undo_depth(), depth + 1);
+    let plain = (plain(), false);
+    let (date, number) = ((DATE.to_string(), false), ("0.00".to_string(), false));
+    for line in 2..=4 {
+        let cells = ["A", "B", "D", "E"].map(|letter| format!("{letter}{line}"));
+        assert_eq!(
+            looks(&book, cells.each_ref().map(String::as_str)),
+            [date.clone(), plain.clone(), plain.clone(), number.clone()],
+            "row {line}"
+        );
+    }
+    assert_eq!(codes(&book, ["F2", "F3", "F4"]), ["@", "@", "0%"]);
+    assert_eq!(text(&book, "A2"), "");
+    let inserted = shown(&book);
+    for _ in 0..2 {
+        book.undo().unwrap();
+        assert_eq!(shown(&book), start);
+        book.redo().unwrap();
+        assert_eq!(shown(&book), inserted);
+    }
+}
+
+#[test]
+fn a_row_under_one_header_is_an_ordinary_row_of_the_table_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = beside_tables(dir.path(), 1);
+    // Row 2 is the first data row of the left table and the header of the right one.
+    bold(&mut book, "A2:B2");
+    book.insert_rows(SHEET, row(3), 1).unwrap();
+    assert_eq!(
+        looks(&book, ["A3", "B3", "D3", "E3"]),
+        [
+            (DATE.to_string(), true),
+            (plain(), true),
+            (plain(), false),
+            ("0.00".to_string(), false)
+        ]
+    );
+}
+
+// The style of the whole row above reaches the new row, but not the columns of the table.
+#[test]
+fn a_table_under_a_formatted_row_keeps_the_look_of_its_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = beside_tables(dir.path(), 0);
+    bold(&mut book, "A1:XFD1");
+    book.insert_rows(SHEET, row(2), 1).unwrap();
+    assert!(
+        ["A2", "B2", "D2", "E2"]
+            .iter()
+            .all(|cell| !is_bold(&book, cell))
+    );
+    assert!(["C2", "F2", "XFD2"].iter().all(|cell| is_bold(&book, cell)));
+}
+
+#[test]
+fn the_first_row_of_a_table_without_a_header_is_like_any_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("headless.xlsx");
+    let mut source = Source::new();
+    let table = Table::new().set_header_row(false);
+    source
+        .add_worksheet()
+        .add_table(1, 0, 3, 1, &table)
+        .unwrap();
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    format(&mut book, "A2", "@");
+    format(&mut book, "A3", "0%");
+    book.insert_rows(SHEET, row(3), 1).unwrap();
+    assert_eq!(codes(&book, ["A2", "A3", "A4"]), ["@", "@", "0%"]);
+}
+
+#[test]
+fn the_cells_a_table_row_gives_count_for_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = beside_tables(dir.path(), 0);
+    let (start, depth) = (shown(&book), book.undo_depth());
+    // Two cells of the data row have a format; the four bold ones of the header do not count,
+    // or five of these runs would pass the limit of 16 full columns.
+    let runs = |count: usize| vec![(1, 1_048_570); count];
+    assert!(book.check_inserts(SHEET, LineAxis::Row, &runs(7)).is_ok());
+    assert!(book.check_inserts(SHEET, LineAxis::Row, &runs(9)).is_err());
+    assert_eq!((shown(&book), book.undo_depth()), (start, depth));
 }
