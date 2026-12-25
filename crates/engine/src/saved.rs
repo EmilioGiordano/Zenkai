@@ -396,7 +396,8 @@ pub(crate) struct SavedFile {
     pub(crate) stamp: Stamp,
     pub(crate) contents: Contents,
     // Worksheet parts a row-level save found it cannot splice, so the next save writes them
-    // whole instead of finding out again after the work is done.
+    // whole instead of finding out again after the work is done, and those an open found with
+    // misplaced elements, which a splice would leave there.
     pub(crate) unspliceable: Vec<String>,
     pub(crate) sheet_list: SheetList,
 }
@@ -610,6 +611,15 @@ pub(crate) fn opened(
         return None;
     }
     let refused_by_excel = refused_by_excel(&layout, data, carried.links().listed());
+    let is_misplaced = |id: u32| carried.get(id).is_some_and(|settings| settings.misplaced);
+    let misplaced: Vec<String> = data
+        .book
+        .worksheets
+        .iter()
+        .zip(&layout.worksheets)
+        .filter(|(sheet, _)| is_misplaced(sheet.sheet_id))
+        .map(|(_, part)| part.clone())
+        .collect();
     let prints = StylesBase::opened(layout.styles, &data.book.styles).and_then(|styles| {
         let book = book_print(data.book)?;
         Ok((styles, book, sheet_prints(data, carried)?))
@@ -652,7 +662,7 @@ pub(crate) fn opened(
                 links: carried.links().listed(),
                 load: LoadCalculation::AsSet,
             },
-            unspliceable: Vec::new(),
+            unspliceable: misplaced,
             sheet_list: SheetList::Editable,
         }),
         Err(error) => {

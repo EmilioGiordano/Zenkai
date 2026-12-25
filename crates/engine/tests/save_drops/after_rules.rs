@@ -3,9 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{ConditionalFormatDataBar, Table, Worksheet};
+use rust_xlsxwriter::{
+    Chart, ChartType, ConditionalFormatDataBar, DataValidation, DataValidationRule, Note, Table,
+    Worksheet,
+};
 
-use super::{Edit, WORKSHEET_ORDER, children, held_sheet, part, saved_after, source};
+use super::{Edit, WORKSHEET_ORDER, assert_sound, children, held_sheet, part, saved_after, source};
 use super::{HELD_PART, with_held_sheet_replaced};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -22,7 +25,21 @@ fn add_bars_and_print_settings(held: &mut Worksheet) {
     }
 }
 
-fn add_link_and_table(held: &mut Worksheet) {
+const LINKED: [&str; 5] = [
+    "dataValidations",
+    "hyperlinks",
+    "drawing",
+    "legacyDrawing",
+    "tableParts",
+];
+
+fn add_linked(held: &mut Worksheet) {
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values("Held!$A$1:$A$3");
+    held.insert_chart(5, 5, &chart).unwrap();
+    held.insert_note(8, 0, &Note::new("Said")).unwrap();
+    let rule = DataValidation::new().allow_whole_number(DataValidationRule::Between(1, 10));
+    held.add_data_validation(9, 3, 9, 3, &rule).unwrap();
     held.write_url(6, 0, "https://example.com").unwrap();
     held.add_table(10, 0, 13, 1, &Table::new()).unwrap();
 }
@@ -90,29 +107,35 @@ fn print_settings_go_after_the_rule_of_a_data_bar() {
     }
 }
 
-// The save was refused, as the check did not find them in the sheet.
+// The save counted them as kept.
 #[test]
-fn a_link_and_a_table_go_after_the_rule_of_a_data_bar() {
+fn charts_notes_links_and_tables_go_after_the_rule_of_a_data_bar() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), |held| {
         add_bars_and_print_settings(held);
-        add_link_and_table(held);
+        add_linked(held);
     });
+    let original = std::fs::read(&path).unwrap();
     let saved = saved_after(&path, Edit::SameSheet);
+    assert_sound(&saved, &original);
     assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
     let sheet = held_sheet(&saved.bytes);
     assert_well_placed(&sheet);
-    for name in PRINT_SETTINGS.iter().chain(&["hyperlinks", "tableParts"]) {
+    for name in PRINT_SETTINGS.iter().chain(&LINKED) {
         assert!(children(&sheet).iter().any(|n| n == name), "{name}");
     }
 }
 
-// As version 0.1.4 saved it: the print settings are in the rule of the first bar.
-fn damaged(dir: &Path) -> PathBuf {
-    let path = source(dir, add_bars_and_print_settings);
+// As version 0.1.4 saved it: what follows the rules is in the rule of the first bar.
+fn damaged(dir: &Path, add: impl FnOnce(&mut Worksheet)) -> PathBuf {
+    let path = source(dir, |held| {
+        add_bars_and_print_settings(held);
+        add(held);
+    });
     let sheet = held_sheet(&std::fs::read(&path).unwrap());
     let in_rule = sheet.find("<extLst").unwrap();
-    let start = sheet.find("<pageMargins").unwrap();
+    let last_rule = "</conditionalFormatting>";
+    let start = sheet.rfind(last_rule).unwrap() + last_rule.len();
     let end = sheet.rfind("<extLst").unwrap();
     assert!(in_rule < start && start < end);
     let moved = [
@@ -133,7 +156,7 @@ fn damaged(dir: &Path) -> PathBuf {
 #[test]
 fn print_settings_an_older_save_left_in_a_rule_go_back_to_the_sheet() {
     let dir = tempfile::tempdir().unwrap();
-    let saved = saved_after(&damaged(dir.path()), Edit::SameSheet);
+    let saved = saved_after(&damaged(dir.path(), |_| {}), Edit::SameSheet);
     let sheet = held_sheet(&saved.bytes);
     assert_well_placed(&sheet);
 
@@ -149,8 +172,39 @@ fn print_settings_an_older_save_left_in_a_rule_go_back_to_the_sheet() {
 #[test]
 fn a_damaged_sheet_nobody_edited_is_copied_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
-    let path = damaged(dir.path());
+    let path = damaged(dir.path(), add_linked);
     let before = std::fs::read(&path).unwrap();
     let saved = saved_after(&path, Edit::OtherSheet);
     assert_eq!(part(&saved.bytes, HELD_PART), part(&before, HELD_PART));
+}
+
+#[test]
+fn a_chart_an_older_save_left_in_a_rule_goes_back_to_the_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = damaged(dir.path(), add_linked);
+    let original = std::fs::read(&path).unwrap();
+    let misplaced = held_sheet(&original);
+    let saved = saved_after(&path, Edit::SameSheet);
+    assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+    assert_sound(&saved, &original);
+    let sheet = held_sheet(&saved.bytes);
+    assert_well_placed(&sheet);
+    let pointing = ["drawing", "legacyDrawing"];
+    assert_eq!(texts(&sheet, &pointing), texts(&misplaced, &pointing));
+    for name in PRINT_SETTINGS.iter().chain(&LINKED) {
+        assert!(children(&sheet).iter().any(|n| n == name), "{name}");
+    }
+}
+
+// A save of a small edit in a long sheet copies what is around its rows, damage included.
+#[test]
+fn a_long_damaged_sheet_is_repaired_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = damaged(dir.path(), |held| {
+        for row in 20..6_000 {
+            held.write_number(row, 0, f64::from(row)).unwrap();
+        }
+    });
+    let saved = saved_after(&path, Edit::SameSheet);
+    assert_well_placed(&held_sheet(&saved.bytes));
 }
