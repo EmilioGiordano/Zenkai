@@ -1296,6 +1296,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Below that, a formula rule is evaluated over its whole range once the cells
   that read the changed ones, repeated ones included, pass both `MAX_LISTED_READERS`
   (262,144) and the number of cells of its ranges
+  readers looked at. The conditional formats are applied whole when finding the ones those cells
+  change would look at cells more than `MAX_FORMATS_CHECKS` (50,000,000) times. In any
+  incremental recalculation the cells of a formula rule that read the changed ones are listed
+  once for all the changed cells they read through an absolute reference, and the rule is
+  evaluated over its whole range past `MAX_LISTED_READERS` (16,777,216) readers listed, which
+  only several long references that move with the cell reach
   (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
   `src/dependency_index.rs`, `formats_checks` and `cells_reading` in `src/cf_runs.rs`). Needs
   the patch above and the conditional formatting one of the incremental recalculation.
