@@ -250,6 +250,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - A save that writes the whole workbook, for example after adding a sheet, keeps the calculation options of the file, such as iterative calculation with its limits, manual calculation and precision as displayed. Before, they were lost, and Excel then warned about the circular references of a workbook that iterates and stopped calculating them. Zenkai still calculates in its own way.
   ([#813](https://github.com/EmilioGiordano/Zenkai/issues/813))
+- A workbook saved with cells that show `#CIRC!` makes Excel calculate them again when it opens it. Before, they were saved as `#VALUE!`, which Excel kept even in a workbook that iterates. A circular reference that still shows the numbers of the file is saved with them, as before.
+  ([#814](https://github.com/EmilioGiordano/Zenkai/issues/814))
 - A workbook with more than 64 MB of text opens. Before, Zenkai saved it without a word and then refused to open it, recovery copies included. A save that would write a file past Zenkai's size limits stops with an error and leaves the one on disk as it was.
   ([#772](https://github.com/EmilioGiordano/Zenkai/issues/772))
 - Zenkai checks every part of a workbook that it parses before opening it, whatever the part is called.
