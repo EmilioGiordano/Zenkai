@@ -18,7 +18,7 @@ use crate::{
     name_dependencies::NAMES_SHEET,
     name_formulas::depends_on_the_sheets,
     open_budget::cell_text_bytes,
-    types::{Cell, FormulaValue},
+    types::{CachedValue, Cell, FormulaValue},
     user_model::recalculation::Edits,
 };
 
@@ -115,6 +115,16 @@ impl OpenedValues {
             Some(FormulaValue::Number(number)) => *number == 0.0,
             _ => false,
         }
+    }
+}
+
+// A 0 the file holds for a formula that cannot be calculated here.
+fn keeps_a_zero(cell: &Cell) -> bool {
+    match cell.formula_value() {
+        Some(FormulaValue::Cached(cached)) => {
+            matches!(&**cached, CachedValue::Number(number) if *number == 0.0)
+        }
+        _ => false,
     }
 }
 
@@ -311,10 +321,14 @@ impl Model<'_> {
                 self.evaluate_indexed();
             }
         }
-        // Any other formula without a value is a reason of its own to ask.
+        // Any other formula without a value is a reason of its own to ask, and so is one with a 0
+        // that only the program that opens the file next can calculate.
         let shows_error =
             |cell: &CellKey| self.cell_at(*cell).is_some_and(Cell::shows_circular_error);
-        if are_left_out && without_value.is_some_and(|cells| cells.iter().all(shows_error)) {
+        if are_left_out
+            && without_value.is_some_and(|cells| cells.iter().all(shows_error))
+            && self.cells_that(keeps_a_zero).is_empty()
+        {
             let settings = &mut self.workbook.settings;
             settings.calculation.full_calculation_on_load = false;
         }

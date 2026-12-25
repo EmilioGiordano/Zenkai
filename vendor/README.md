@@ -1277,8 +1277,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - In an opened file that asks for `fullCalcOnLoad`, a circle whose cells hold only zeros, or no
   value, shows `#CIRC!`: that is how the export writes it, and Excel a circle it does not
   iterate. The request then leaves the settings, so a later export asks again only for a circle
-  that is still there, unless another formula has no value. A circle with any other number keeps
-  its values, and the cells of a file that does not ask are not looked at
+  that is still there, unless another formula has no value or keeps a 0 that cannot be
+  calculated here. A circle with any other number keeps its values, and the cells of a file that
+  does not ask are not looked at
   (`Model::without_value_if_asked` and `Model::restore_circles` in `src/circles.rs`,
   `src/open_budget.rs`). Needs the calculation settings patch and the values of circles below.
   Tests: `src/test/user_model/test_circular_values.rs` and
