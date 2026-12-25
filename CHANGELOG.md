@@ -207,6 +207,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#785](https://github.com/EmilioGiordano/Zenkai/issues/785))
 - SUBTOTAL leaves out the rows the filter of a table hides also after inserting or deleting rows or columns moves the table, as in Excel. Before, it could count some of them, with no error, until the file was opened again. Goal Seek also reads a moved table where it is now.
   ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
+- `SUBTOTAL(110,...)` and `SUBTOTAL(111,...)`, the variances, leave out the rows hidden by hand, as 101 to 109 already did and as in Excel. Before, they counted them and gave another number.
+  ([#794](https://github.com/EmilioGiordano/Zenkai/issues/794))
 - SUBTOTAL over a filtered table is about 4.5 times faster: 10 formulas over 200,000 rows take 0.15 s instead of 0.7 s after an edit.
   ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
 - A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.
@@ -234,6 +236,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - A save that writes the whole workbook, for example after adding a sheet, keeps the calculation options of the file, such as iterative calculation with its limits, manual calculation and precision as displayed. Before, they were lost, and Excel then warned about the circular references of a workbook that iterates and stopped calculating them. Zenkai still calculates in its own way.
   ([#813](https://github.com/EmilioGiordano/Zenkai/issues/813))
+- A workbook with more than 64 MB of text opens. Before, Zenkai saved it without a word and then refused to open it, recovery copies included. A save that would write a file past Zenkai's size limits stops with an error and leaves the one on disk as it was.
+  ([#772](https://github.com/EmilioGiordano/Zenkai/issues/772))
 
 ### Window and appearance
 

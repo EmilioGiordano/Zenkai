@@ -327,6 +327,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `a_spelling_two_entries_share_is_an_error_and_one_above_the_root_names_no_entry` in
   `src/import/part_names.rs` and `test_two_spellings_of_a_part_read_by_name_fail_the_import`
   in `tests/test.rs`.
+- `load_from_xlsx_bytes_with_strings` loads a workbook with shared strings its caller has
+  already read, and `read_shared_strings_from_string`, which reads them from XML, is public.
+  A caller can then read a very large part piece by piece instead of holding its whole tree
+  (`src/import/mod.rs`, `src/import/shared_strings.rs`). Stands on its own. Test:
+  `given_shared_strings_take_the_place_of_the_part` in `src/import/mod.rs`.
+- A shared string inside another, which the schema does not allow, fails the import. Each
+  level held the text of the ones inside it, so a small file could ask for many gigabytes
+  (`read_shared_strings_from_string` in `src/import/shared_strings.rs`). Stands on its own.
+  Test: `test_an_item_inside_an_item_is_an_error` in the same file.
+- A text a cell holds itself (`inlineStr` or `str`) finds its shared string in an index
+  instead of being compared with every string, which grew with the square of their number
+  (`SharedStrings` in `src/import/shared_strings.rs`, `src/import/worksheets.rs`,
+  `src/import/mod.rs`). The strings and their numbers are the same. Stands on its own; its
+  test loads with `load_from_xlsx_bytes_with_strings`. Test:
+  `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -544,6 +559,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
   rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
   `src/test/user_model/test_filtered_subtotal.rs`.
+- SUBTOTAL 110 and 111 leave out the rows hidden by hand, as 101 to 109 do
+  (`src/functions/subtotal.rs`). Tests in the same file.
 - Hiding or showing a sheet leaves nothing to recalculate: a sheet's visibility changes no
   value, so `Diff::SetSheetState` no longer makes the next evaluation a full one
   (`src/user_model/recalculation.rs`). Needs the incremental recalculation. Test:
