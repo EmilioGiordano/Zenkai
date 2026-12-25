@@ -475,13 +475,18 @@ fn a_recovery_copy_and_a_dump_do_not_pass_the_attribute_on() {
     assert_eq!(calc_pr(&path), ITERATIVE);
 }
 
-// The first formula has no value and is no circle; the second is one with a value.
+// The first formula has no value and is no circle; the second is one with a value; in the third
+// a circle without a value comes with another formula without one.
 #[test]
 fn a_file_that_asks_without_such_a_cell_is_not_taken_for_one_of_ours() {
     let own = r#"<calcPr fullCalcOnLoad="1" iterate="1"/>"#;
     for (cell, shown) in [
         (r#"<c r="C1"><f>J1+1</f></c>"#, "2"),
         (r#"<c r="C1" t="e"><f>C1</f><v>#VALUE!</v></c>"#, "#CIRC!"),
+        (
+            r#"<c r="C1"><f>C1</f></c><c r="D1"><f>J1+1</f></c>"#,
+            "#CIRC!",
+        ),
     ] {
         for reader in READERS {
             let dir = tempfile::tempdir().unwrap();

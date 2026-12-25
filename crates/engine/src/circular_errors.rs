@@ -67,15 +67,16 @@ impl AskingFile {
         AskingFile { without_value }
     }
 
-    // Whether one of them shows the circular error in the evaluated `book`, as in a file a save
-    // made ask because of it.
+    // Whether they all show the circular error in the evaluated `book`, as in a file a save
+    // made ask because of them. Any other asks for itself.
     pub(crate) fn asks_for_a_circle(&self, book: &Workbook) -> bool {
-        self.without_value.iter().any(|&(sheet, row, column)| {
+        let shows_it = |&(sheet, row, column): &(usize, i32, i32)| {
             book.worksheets
                 .get(sheet)
                 .and_then(|sheet| sheet.sheet_data.get(row, column))
                 .is_some_and(Cell::shows_circular_error)
-        })
+        };
+        !self.without_value.is_empty() && self.without_value.iter().all(shows_it)
     }
 }
 
