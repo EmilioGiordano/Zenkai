@@ -1828,8 +1828,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_rows_columns.rs` and `crates/engine/tests/ranges_to_functions.rs`.
 - A range between two references, each written there or in INDEX, such as `A$1:INDEX(A:A,ROW())`, is
   followed as the smallest range that holds both, since what INDEX gives lies inside its first
-  argument. It was evaluated after every edit. Ends that move apart down a column are kept cell by
-  cell, not as one run. OFFSET, INDIRECT, a name or a computed argument at an end, two sheets, LET,
+  argument. It was evaluated after every edit. OFFSET, INDIRECT, a name or a computed argument at an end, two sheets, LET,
   LAMBDA, SUMIF and AVERAGEIF with a range to add, and a name that holds such a range inside COUNTIF
   and the like are still evaluated after every edit (`visit_range_between` in
   `src/dependency_index.rs`). Needs the incremental recalculation patches. Tests:
