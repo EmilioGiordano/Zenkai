@@ -1433,8 +1433,13 @@ impl<'a> Model<'a> {
             BooleanCell { v, .. } => CalcResult::Boolean(*v),
             NumberCell { v, .. } => CalcResult::Number(*v),
             ErrorCell { ei, .. } => {
-                let message = ei.to_localized_error_string(self.language);
-                CalcResult::new_error(ei.clone(), cell_reference, message)
+                // A constant is no circle, and the export writes this one as #VALUE!.
+                let error = match ei {
+                    Error::CIRC => Error::VALUE,
+                    _ => ei.clone(),
+                };
+                let message = error.to_localized_error_string(self.language);
+                CalcResult::new_error(error, cell_reference, message)
             }
             SharedString { si, .. } => {
                 if let Some(s) = self.workbook.shared_strings.get(*si as usize) {
