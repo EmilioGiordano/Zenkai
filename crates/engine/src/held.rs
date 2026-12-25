@@ -189,6 +189,13 @@ impl Held {
             .is_some_and(|owned| owned.elements.contains(&kind))
     }
 
+    pub(crate) fn linked(&self, index: usize) -> BTreeSet<Unsupported> {
+        self.sheets
+            .get(index)
+            .map(|owned| owned.linked.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn links_to(&self, index: usize, kind: Unsupported) -> bool {
         self.sheets
             .get(index)
