@@ -196,6 +196,24 @@ fn nested_calls_hold_as_much_as_allowed() {
     assert_eq!(text_of(&mut model, alone), "50005000");
 }
 
+// Six arrays of 1,000 numbers, one after the other, where four fit.
+#[test]
+fn a_call_that_ended_gives_back_what_its_arguments_held() {
+    let mut model = new_empty_model();
+    model.lambda_use.limits.held_bytes = 4_500 * size_of::<ArrayNode>();
+    let calls = ["h(SEQUENCE(1000))"; 6].join("+");
+    let formula = format!("=LET(h,LAMBDA(a,ROWS(a)),f,LAMBDA(g,{calls}),f(f))");
+    assert_eq!(text_of(&mut model, &formula), "6000");
+}
+
+// Evaluated alone, as the next formula would take the same id and remove what is left.
+#[test]
+fn a_name_repeated_in_a_let_leaves_no_variable() {
+    let mut model = new_empty_model();
+    assert_eq!(text_of(&mut model, "=LET(a,SEQUENCE(10),a,1,a)"), "#ERROR!");
+    assert!(model.variable_stack.is_empty());
+}
+
 #[test]
 fn nothing_is_left_after_the_error() {
     for formula in [
@@ -249,6 +267,16 @@ fn a_formula_outside_the_cells_has_the_same_limits() {
     let mut model = new_empty_model();
     assert_eq!(model.evaluate_formula(ENDLESS, 0), None);
     assert_eq!(model.evaluate_formula(&sum_to(10), 0), Some(55.0));
+}
+
+// 60 calls each time.
+#[test]
+fn each_formula_outside_the_cells_counts_its_own_calls() {
+    let mut model = new_empty_model();
+    model.lambda_use.limits.calls = 100;
+    for _ in 0..2 {
+        assert_eq!(model.evaluate_formula(&sum_to(59), 0), Some(1770.0));
+    }
 }
 
 #[test]
@@ -381,6 +409,19 @@ fn nested_calls_pay_for_the_copies_of_their_bodies() {
     // One after the other they hold one copy at a time.
     let in_turn = "=SUM(MAP(SEQUENCE(60),LAMBDA(x,long_down(0)+1)))";
     assert_eq!(text_of(&mut model, in_turn), "60");
+}
+
+// The five calls hold six copies of the sum, and the LETs of four of them one more each.
+#[test]
+fn nested_calls_pay_for_the_copies_of_their_lets() {
+    let sum = long_sum();
+    let mut model = new_empty_model();
+    model.lambda_use.limits.held_bytes = 8 * 2_000 * size_of::<Node>();
+    let recursion = |step: &str| format!("=LET(f,LAMBDA(g,n,IF(n=0,0,{step})),f(f,4))");
+    let without_let = recursion(&format!("IF(n<0,{sum},g(g,n-1))"));
+    assert_eq!(text_of(&mut model, &without_let), "0");
+    let with_let = recursion(&format!("LET(a,IF(n<0,{sum},0),g(g,n-1))"));
+    assert_eq!(text_of(&mut model, &with_let), "#NUM!");
 }
 
 #[test]
