@@ -1292,8 +1292,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   comes to light, and past `MAX_EVALUATED_AGAIN` (1,000,000 cells) or `MAX_DEPENDENT_VISITS`
   readers looked at. In any incremental recalculation the conditional formats are applied whole
   when finding the ones the changed cells reach would look at cells more than
-  `MAX_FORMATS_CHECKS` (50,000,000) times (`update_formats` in `src/incremental.rs`). In any
-  incremental recalculation a formula rule is evaluated over its whole range once the cells
+  `MAX_FORMATS_CHECKS` (50,000,000) times (`update_formats` in `src/incremental.rs`).
+  Below that, a formula rule is evaluated over its whole range once the cells
   that read the changed ones, repeated ones included, pass both `MAX_LISTED_READERS`
   (262,144) and the number of cells of its ranges
   (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
