@@ -22,6 +22,7 @@ const PIECE_BYTES: usize = 64 * 1024;
 const SHEET_DATA: &str = "<sheetData>";
 const MAX_COLUMN: u32 = 16_384;
 const SHEET_DATA_END: &str = "</sheetData>";
+const RULES_END: &str = "</conditionalFormatting>";
 
 fn other(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -337,15 +338,19 @@ fn filter_length(elements: &str) -> usize {
 }
 
 // `tail` starts with </sheetData>; IronCalc writes <autoFilter>, <mergeCells>,
-// <conditionalFormatting> and its own <extLst> after it. A rule the filter keeps may hold
-// an <extLst> of its own, so the sheet's is looked for after the filter.
+// <conditionalFormatting> and its own <extLst> after it. A rule of the filter and the rule of
+// a data bar may hold an <extLst> of their own, so the sheet's is looked for after both.
 fn write_tail(out: &mut impl Write, tail: &str, settings: &SheetSettings) -> io::Result<()> {
     let rest = tail
         .strip_prefix(SHEET_DATA_END)
         .ok_or_else(|| other("the written sheet data is not closed"))?;
     let (filter, after_filter) = rest.split_at(filter_length(rest));
-    let at = after_filter
+    let rules_end = after_filter
+        .rfind(RULES_END)
+        .map_or(0, |at| at + RULES_END.len());
+    let at = after_filter[rules_end..]
         .find("<extLst")
+        .map(|at| rules_end + at)
         .or_else(|| after_filter.rfind("</worksheet>"))
         .ok_or_else(|| other("the written sheet is not closed"))?;
     let (ironcalc_elements, closing) = after_filter.split_at(at);
