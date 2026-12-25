@@ -3028,7 +3028,8 @@ impl Workspace {
                 return;
             }
             PasteRoute::FillSelection => {
-                self.fill_filtered_selection(internal, external, selection, window, cx);
+                let filled = tiled.unwrap_or(selection);
+                self.fill_filtered_selection(internal, external, filled, window, cx);
                 return;
             }
             PasteRoute::Plain => {}
