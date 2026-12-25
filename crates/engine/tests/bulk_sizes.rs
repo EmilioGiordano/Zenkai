@@ -89,14 +89,18 @@ fn a_sheet_column_width_resets_the_styled_columns_that_drew_at_the_default_and_k
     book.set_default_column_width(SHEET, 145.0).unwrap();
     let sizes = book.sizes(SHEET);
     assert_eq!(sizes.default_column_width, Some(145.0));
-    assert_eq!(sizes.columns.len(), 1);
-    assert_eq!(sizes.columns[0].width, 145.0);
+    assert!(sizes.columns.is_empty());
+    let size = book.column_sizes(SHEET, &[column(2)])[0];
+    assert_eq!((size.pixels, size.own), (145.0, false));
     let xml = sheet_xml(&book, &dir.path().join("styled.xlsx"));
     let entry = xml
         .split("<col ")
         .find(|tag| tag.starts_with(r#"min="3" max="3""#))
         .unwrap();
-    assert!(entry.contains(r#"width="20.7109375""#), "{entry}");
+    assert!(
+        entry.contains(r#"width="20.7109375" customWidth="0""#),
+        "{entry}"
+    );
     assert!(entry.contains(" style=\""), "{entry}");
     book.undo().unwrap();
     assert_eq!(book.sizes(SHEET), before);

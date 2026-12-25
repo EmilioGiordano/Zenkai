@@ -1289,7 +1289,12 @@ fn a_copy_of_rows_that_a_rename_refuses_ends_in_a_whole_save() {
 fn a_defined_name_the_model_does_not_follow_leaves_the_rename_to_a_whole_save() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path());
-    edit_part(&path, "xl/workbook.xml", "Data!$A$2:$A$4", "data!$A$2:$A$4");
+    edit_part(
+        &path,
+        "xl/workbook.xml",
+        "Data!$A$2:$A$4",
+        "Data:Plots!$A$2",
+    );
     let mut book = open(&path);
     book.rename_sheet(SheetId(2), "Answers").unwrap();
     assert_eq!(save(&book, &path), []);

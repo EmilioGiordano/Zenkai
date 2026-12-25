@@ -19,6 +19,7 @@ mod worksheets;
 mod xml_constants;
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::BufWriter;
 use std::{
     fs,
@@ -98,10 +99,23 @@ fn get_selected_sheet(workbook: &Workbook) -> u32 {
     }
 }
 
+/// What a package asks of Excel when it is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadCalculation {
+    /// What the calculation settings of the workbook say.
+    AsSet,
+    /// To calculate everything, as some cell is written with a 0 for its circular error.
+    Full,
+}
+
 /// Every part of the xlsx package but the worksheets, as (path in the zip, content), in
 /// the order `save_xlsx_to_writer` writes them. The worksheets come from
-/// `write_worksheet_xml`.
-pub fn get_package_parts(model: &Model) -> Result<Vec<(String, String)>, XlsxError> {
+/// `write_worksheet_xml`. `load` is [LoadCalculation::Full] when one of them has a cell that
+/// [shows a circular error](ironcalc_base::types::Cell::shows_circular_error).
+pub fn get_package_parts(
+    model: &Model,
+    load: LoadCalculation,
+) -> Result<Vec<(String, String)>, XlsxError> {
     let workbook = &model.workbook;
     let milliseconds = get_milliseconds_since_epoch();
     Ok(vec![
@@ -132,6 +146,7 @@ pub fn get_package_parts(model: &Model) -> Result<Vec<(String, String)>, XlsxErr
                 workbook,
                 model.parser_tables(),
                 get_selected_sheet(workbook),
+                load,
             ),
         ),
         (
@@ -179,7 +194,19 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
     let options = zip::write::FileOptions::default();
 
     let mut directories: Vec<String> = vec![];
-    for (name, content) in get_package_parts(model)? {
+    let shows_circles: Vec<bool> = workbook
+        .worksheets
+        .iter()
+        .map(|sheet| {
+            let mut cells = sheet.sheet_data.iter();
+            cells.any(|(_, _, cell)| cell.shows_circular_error())
+        })
+        .collect();
+    let load = match shows_circles.contains(&true) {
+        true => LoadCalculation::Full,
+        false => LoadCalculation::AsSet,
+    };
+    for (name, content) in get_package_parts(model, load)? {
         if let Some((directory, _)) = name.rsplit_once('/') {
             if !directories.iter().any(|d| d == directory) {
                 zip.add_directory(directory, options)?;
@@ -208,10 +235,16 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
         // The rows are written in many small pieces; the deflate stream takes them in
         // larger chunks.
         let mut buffered = BufWriter::new(&mut zip);
+        let formulas = formulas_without_tables(model, sheet_index);
+        let keep_value = match shows_circles[sheet_index] {
+            true => model.formulas_that_keep_file_values(sheet_index as u32, &formulas),
+            false => HashSet::new(),
+        };
         worksheets::write_worksheet_xml(
             &mut buffered,
             worksheet,
-            &formulas_without_tables(model, sheet_index),
+            &formulas,
+            &keep_value,
             sheet_dimension_str,
             is_sheet_selected,
             // The metadata part this package holds is IronCalc's own.

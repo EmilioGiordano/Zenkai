@@ -5,6 +5,7 @@ mod auto_filter;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;
+mod circular_errors;
 mod column_units;
 mod conditional_format;
 #[cfg(test)]
@@ -85,7 +86,6 @@ mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 mod streamed_write;
-mod string_marks;
 mod style_growth;
 #[cfg(test)]
 mod subtotal_tables_tests;
@@ -117,6 +117,7 @@ mod typed_digits;
 mod typed_entry;
 mod typed_time;
 mod undo_limit;
+mod unused_texts;
 #[cfg(test)]
 mod used_end_property;
 mod watch;

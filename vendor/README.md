@@ -43,8 +43,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/export/shared_formulas.rs`, `src/export/worksheets.rs`). Needs the shared formula runs
   above and `any_node`, `may_keep_stored_value` and `Function` from the `ironcalc_base` patches.
   Tests: `crates/engine/tests/excel_refusals.rs`.
-- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
-  `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
+- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#N/IMPL!`, `#ERROR!`,
+  `#SPILL!`, `#CALC!`, and a `#CIRC!` that is not the result of a formula), as Excel does for the last two, and no value for a formula
   whose stored value the import may keep, which any formula with a name counts as, so it is
   evaluated when the file is opened
   (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
@@ -225,6 +225,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   settings patch in `ironcalc_base`. Tests:
   `the_calculation_settings_round_trip_without_the_state_of_the_last_calculation` in
   `src/export/test/test_export.rs` and `crates/engine/tests/calc_settings.rs`.
+- The xlsx export writes a 0 for a formula, or a cell an array fills, that shows `#CIRC!`, and
+  `get_package_parts` takes whether the package then asks for `fullCalcOnLoad`
+  (`LoadCalculation`, a new argument). Excel saves the 0 for a circle it does not iterate, and
+  asked to calculate it iterates from it; from no value or an error it gives `#VALUE!` for good.
+  A formula that leads to a function not known here has no value instead, as the import would
+  keep the 0: `write_worksheet_xml` and `write_rows_xml` take which ones do.
+  `save_xlsx_to_writer` finds the cells by looking at all (`src/export/mod.rs`,
+  `src/export/workbook.rs`, `src/export/worksheets.rs`). Needs `Cell::shows_circular_error` and
+  `Model::formulas_that_keep_file_values` from the `ironcalc_base` patches and the export of the
+  calculation settings above. Tests: `a_circular_error_is_written_as_0_and_asks_for_a_calculation` in
+  `src/export/test/test_export.rs` and `crates/engine/tests/circular_saves.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
   byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
@@ -324,10 +335,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   overwriting the first two characters of a comments or table target with the sheet's
   base folder, which turned an absolute target into `xll/comments/...` and failed the
   file. An external, empty or overlong (`MAX_TARGET_BYTES`) target, or one climbing above
-  the package root, names no part and fails the import (`src/import/part_names.rs`,
+  the package root, names no part and fails the import, except the external comments or
+  table of a sheet, which is left out (`src/import/part_names.rs`,
   `src/import/mod.rs`, `src/import/worksheets.rs`). Stands on its own. Tests: in
-  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`
-  and `comments_above_the_package_root_or_external_are_an_error` in
+  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`,
+  `comments_above_the_package_root_are_an_error` and
+  `an_external_comments_or_table_relationship_names_nothing_to_load` in
   `src/import/worksheets.rs`.
 - Every resolved part is opened through `PartEntries`, which finds the entry the archive
   holds: its exact name first, else the only entry spelling it with other ASCII case or
@@ -582,6 +595,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
   `order_grown_spills`). Upstream has the fault. Tests:
   `src/test/dynamic_evaluation/test_evaluation_order.rs`.
+- A formula that a spill blocked is evaluated again when that spill shrinks later in the same
+  evaluation, instead of keeping `#SPILL!` over empty cells until the next one; each spill
+  that shrinks repeats the evaluation of the spills once at most
+  (`src/spill_reads.rs`, `evaluate_cells` and `set_cells_with_result` in `src/model.rs`).
+  Needs the patch before this one. Tests:
+  `src/test/dynamic_evaluation/test_spill_after_shrink.rs` and
+  `only_a_spill_that_blocked_a_formula_frees_cells` in `src/spill_reads.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is
@@ -668,6 +688,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   above, whose keys it replaces. Tests: `src/test/test_exact_number_lookups.rs`,
   `src/test/test_lookup_indexes.rs`,
   `src/functions/util.rs`, `src/lookup_indexes.rs`.
+- XLOOKUP and XMATCH for the next smaller or larger item take a blank as larger than anything else, as
+  Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
+  The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the
+  exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
@@ -923,7 +947,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `scattered_cells_take_styles_and_only_those_that_change_are_written` and
   `a_style_the_workbook_lacks_or_a_cell_outside_the_sheet_changes_nothing` in
   `src/test/user_model/test_fill_style.rs`.
-- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
+- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths`,
+  `set_column_widths_by_default` (which does not mark them as set by hand) and
   `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
   entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
   and after, and `Diff::SetColumnEntries`, the column entries before and after), where the
@@ -1294,6 +1319,28 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
+  own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
+  `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
+- In an opened file that asks for `fullCalcOnLoad`, a circle whose cells hold only zeros, or no
+  value, shows `#CIRC!`: that is how the export writes it, and Excel a circle it does not
+  iterate. The request then leaves the settings, so a later export asks again only for a circle
+  that is still there, unless another formula has no value or keeps a 0 that cannot be
+  calculated here. A circle with any other number keeps its values, and the cells of a file that
+  does not ask are not looked at
+  (`Model::without_value_if_asked` and `Model::restore_circles` in `src/circles.rs`,
+  `src/open_budget.rs`). Needs the calculation settings patch and the values of circles below.
+  Tests: `src/test/user_model/test_circular_values.rs` and
+  `crates/engine/tests/circular_saves.rs`.
+- `Model::formulas_that_keep_file_values` tells which formulas of a sheet lead to a function not
+  known here or to another workbook, themselves or through names, as opening a file decides it
+  (`src/unknown_functions.rs`). Needs the unknown function cached values patch. Test:
+  `a_circle_through_a_name_is_saved_as_0_unless_it_leads_to_a_function_not_known` in
+  `crates/engine/tests/circular_saves.rs`.
+- A formula reads a cell that holds `#CIRC!` as a constant as `#VALUE!`, which is what the export
+  writes for it, so only the formulas of a circle, and what reads them, show `#CIRC!`
+  (`Model::get_cell_value` in `src/model.rs`). Stands on its own. Test:
+  `a_circular_error_pasted_as_a_value_is_no_circle` in `crates/engine/tests/circular_saves.rs`.
 - The cells of a circular reference of an opened file keep its values (`FormulaValue::Circular`)
   instead of evaluating to `#CIRC!`, and what reads them is evaluated from those. `evaluate_opened`
   holds the values of the file from the first circle it meets, up to `MAX_OPENED_BYTES`, finds the
@@ -1395,6 +1442,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   row or column when an insert leaves them as they were, which the opposite edit would shrink.
   Needs the patch above that moves cells as they are stored. Test:
   `crates/engine/tests/line_edits.rs`.
+- `UserModel::insert_rows` and `insert_columns` give the new lines the format of the row above
+  or of the column on the left, as Excel does (#778), where IronCalc left them without one:
+  the style of the row or column, and an empty cell where a cell has another one
+  (`src/line_edit/formats.rs`, `CellStore::insert_empty_run` in `src/cell_store.rs`). The
+  quote prefix is left out, as it belongs to the text. `Diff::InsertRows` and
+  `Diff::InsertColumns` keep no format: redo reads the same line again, and undo deletes the
+  new ones with what they hold. `UserModel::insert_rows_with_formats` takes the columns whose
+  new cells look like the row below instead (`RowInsert::from_below`), the ones of a table
+  whose header is above; `Diff::InsertRows` keeps them for redo, so the bitcode encoding of an
+  undo step changed. An insert that would make more than 16 columns of such cells is refused
+  before it changes anything, and `UserModel::check_row_inserts` and `check_column_inserts` tell
+  it for several inserts together. The new lines also take the height set by hand of the row
+  above, or the width of the column on the left when it is not the default one, and are shown
+  even when that line is hidden. A new column with a style and no such width gets the width the
+  caller says a column without an entry has (`UserModel::insert_columns_of_width`), not marked
+  as set by hand. The column entries go in a `Diff::SetColumnEntries` of the same step.
+  `Model::insert_rows` and `insert_columns`, and undoing a deletion, give neither. Needs the patch above that moves cells as they are stored. Tests:
+  in the module, `crates/engine/tests/line_formats.rs` and `crates/engine/tests/line_edits.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
@@ -1739,7 +1804,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `sheet_functions_take_a_reference` in `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
   Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
   (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
-  as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
+  as in `SHEETS(CHOOSE(1,INDEX(...)))`, still gives a value.
+- `SHEET` reads every defined name as a reference argument, so a lost one gives `#REF!`, and an array
+  gives `#N/A`; `ISFORMULA` of a value gives `#VALUE!` and of an error that error. Upstream gives
+  `#ERROR!` (`src/functions/information/mod.rs`). Both take the reference IF, IFS, SWITCH,
+  CHOOSE and XLOOKUP give.
+  Depends on the two entries above. Tests:
+  `src/test/test_sheet_and_isformula_of_no_reference.rs`.
 - A typed formula that gives one value through `INDIRECT`, `INDEX`, `CELL` or `INFO` is
   stored, and saved to xlsx, as a plain formula, as Excel saves it, instead of a one-cell
   dynamic array (`cm="1"`, `t="array"`). `INDIRECT` of a bare A1 address such as `"B2"`
@@ -2401,6 +2472,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
   criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:
   `src/test/test_time_text.rs`.
+- IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
+  two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
+  `src/expressions/parser/static_analysis.rs`). A blank cell is zero and a real number goes with
+  both suffixes. In a plain formula they read one cell of a range they compute on, as SUM does,
+  which needs the reference arguments (`is_reference_argument`) of the plain formulas above. Tests:
+  `src/test/engineering/test_complex.rs`, `src/test/test_arrays_in_one_value_arguments.rs`.
 
 Zenkai-only, not for upstream:
 

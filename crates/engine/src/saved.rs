@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::{SheetState, Workbook};
-use ironcalc::export::{ValueMetadata, names_a_sheet};
+use ironcalc::export::{LoadCalculation, ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
 
@@ -54,11 +54,22 @@ impl Stamp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Strings {
     Absent,
-    // The file's shared strings part holds the model's first `n` strings in order.
-    Aligned(usize, EndSpaces),
+    Aligned(FileStrings),
+}
+
+// A shared strings part that holds the model's first `count` strings in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStrings {
+    pub(crate) count: usize,
+    pub(crate) spaces: EndSpaces,
+    // Never less than the part takes: a copy may drop its counts.
+    pub(crate) bytes: u64,
+    // The numbers, in order, of the strings no cell held, which are empty in it. An undo can
+    // bring one back, and then only a save that writes everything writes it.
+    pub(crate) emptied: Arc<[usize]>,
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.
@@ -164,6 +175,9 @@ pub(crate) struct Contents {
     pub(crate) stored_errors: Vec<StoredErrors>,
     // How many links to other workbooks its workbook part lists.
     pub(crate) links: usize,
+    // `AsSet` for a file just read, whose settings hold what it asks for, unless it asks because
+    // of its circles (`SavedSlot::asks_for_circles`).
+    pub(crate) load: LoadCalculation,
 }
 
 impl Contents {
@@ -365,7 +379,8 @@ pub(crate) fn sheet_states(book: &Workbook) -> Vec<SheetState> {
 pub(crate) enum SheetList {
     #[default]
     Editable,
-    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs.
+    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs,
+    // or the workbook part does not say where its calculation options are.
     Refused,
 }
 
@@ -436,6 +451,25 @@ impl SavedSlot {
     // Only the file saves copy from; what is known of the path on disk stays.
     pub(crate) fn set(&self, file: Option<SavedFile>) {
         self.lock().file = file.map(Arc::new);
+    }
+
+    // The file just read asks for a calculation because of its circles, and the settings of
+    // `book` no longer do. Nothing else holds the file yet.
+    pub(crate) fn asks_for_circles(&self, book: &Workbook) {
+        let print = book_print(book);
+        let mut held = self.lock();
+        match print {
+            Ok(print) => {
+                if let Some(file) = held.file.as_mut().and_then(Arc::get_mut) {
+                    file.contents.book = print;
+                    file.contents.load = LoadCalculation::Full;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the first save writes the whole file");
+                held.file = None;
+            }
+        }
     }
 
     pub(crate) fn known(&self) -> Option<Arc<KnownFile>> {
@@ -554,7 +588,16 @@ pub(crate) fn opened(
 ) -> Option<SavedFile> {
     let strings = match layout.shared_strings {
         SharedStrings::Absent => Strings::Absent,
-        SharedStrings::Aligned(count, spaces) => Strings::Aligned(count, spaces),
+        SharedStrings::Aligned {
+            items,
+            bytes,
+            spaces,
+        } => Strings::Aligned(FileStrings {
+            count: items,
+            spaces,
+            bytes,
+            emptied: Arc::default(),
+        }),
         SharedStrings::Unaligned => {
             tracing::info!("the shared strings do not line up; the first save writes everything");
             return None;
@@ -607,6 +650,7 @@ pub(crate) fn opened(
                 deletion: carried.deletion(),
                 refused_by_excel,
                 links: carried.links().listed(),
+                load: LoadCalculation::AsSet,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,

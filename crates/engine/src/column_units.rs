@@ -9,6 +9,8 @@ const PADDING_PIXELS: f64 = 5.0;
 pub(crate) const MAX_PIXELS: f64 = 255.0 * DIGIT_PIXELS + PADDING_PIXELS;
 // Excel gives a column with no width of its own a whole number of 8 pixel steps.
 const DEFAULT_STEP_PIXELS: f64 = 8.0;
+// The baseColWidth of a sheet that gives none.
+pub(crate) const DEFAULT_BASE_CHARACTERS: f64 = 8.0;
 
 // What the widest column, 255 characters, is stored as; it is the most `<col width>` and
 // `defaultColWidth` can validly say.

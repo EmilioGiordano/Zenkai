@@ -160,7 +160,8 @@ fn apply(book: &mut Workbook, edit: &Edit, number: usize) -> bool {
                 > 0;
         }
         Edit::Write(row, col) => {
-            // Cells a move inserted have no Text format, so a number there is not text.
+            // Cells inserted before the first line have no Text format, so a number there is not
+            // text.
             if book.input(SHEET, pos(row, col)).is_empty() {
                 return false;
             }

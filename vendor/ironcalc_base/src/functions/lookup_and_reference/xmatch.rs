@@ -5,6 +5,7 @@ use regex_lite::Regex;
 
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
+use crate::lookup_indexes::SearchFrom;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -14,7 +15,7 @@ use crate::functions::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
-    util::{compare_lookup_values, exact_matcher, wildcard_matcher},
+    util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
 };
 
 #[derive(PartialEq)]
@@ -70,7 +71,7 @@ fn linear_search(
             for i in 0..len {
                 let idx = item(i);
                 let v = &array[idx];
-                let c = compare_lookup_values(v, lookup_value);
+                let c = compare_neighbours(v, lookup_value);
                 if c == 0 {
                     return Some(idx);
                 } else if c == m {
@@ -80,7 +81,7 @@ fn linear_search(
                             best_idx = Some(idx);
                         }
                         Some(p) => {
-                            if compare_lookup_values(p, v) == m {
+                            if compare_neighbours(p, v) == m {
                                 best_val = Some(v.clone());
                                 best_idx = Some(idx);
                             }
@@ -171,6 +172,8 @@ impl<'a> Model<'a> {
         // Materialise `lookup_array` into a one-dimensional vector of values.
         // It may be a range reference or an in-formula array constant `{…}`;
         // either way it must be a single row or single column.
+        // Its cells before a whole column or row is cut to the used area.
+        let whole: i32;
         let array: Vec<CalcResult> = match self.evaluate_node_in_context(&args[1], cell) {
             CalcResult::Range { left, right } => {
                 let is_col_vec = left.column == right.column;
@@ -184,6 +187,7 @@ impl<'a> Model<'a> {
                 }
 
                 // Honour entire-column/row references: clamp to worksheet used range.
+                whole = (right.row - left.row).max(right.column - left.column) + 1;
                 let mut row2 = right.row;
                 let mut col2 = right.column;
                 if left.row == 1 && row2 == LAST_ROW {
@@ -230,6 +234,7 @@ impl<'a> Model<'a> {
                         "lookup_array must be a single row or column".to_string(),
                     );
                 }
+                whole = n_rows.max(n_cols) as i32;
                 rows.iter()
                     .flatten()
                     .map(|node| super::array_node_to_calc_result(node, cell))
@@ -247,7 +252,14 @@ impl<'a> Model<'a> {
 
         self.per_criteria(values, cell, |model, values, _| {
             model
-                .xmatch_position(&values[0], &values[1], &values[2], &array, cell)
+                .xmatch_position(
+                    &values[0],
+                    &values[1],
+                    &values[2],
+                    &array,
+                    whole as usize,
+                    cell,
+                )
                 .unwrap_or_else(|error| error)
         })
     }
@@ -258,6 +270,7 @@ impl<'a> Model<'a> {
         match_mode: &CalcResult,
         search_mode: &CalcResult,
         array: &[CalcResult],
+        whole: usize,
         cell: CellReferenceIndex,
     ) -> Result<CalcResult, CalcResult> {
         if lookup_value.is_error() {
@@ -290,7 +303,20 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
-                match linear_search(lookup_value, array, &search_mode, match_mode) {
+                let found = linear_search(lookup_value, array, &search_mode, match_mode);
+                let from = if search_mode == SearchMode::FirstToLast {
+                    SearchFrom::First
+                } else {
+                    SearchFrom::Last
+                };
+                let found = match match_mode {
+                    MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
+                        let is_larger = match_mode == MatchMode::ExactMatchLarger;
+                        neighbour_in_whole(lookup_value, array, found, whole, from, is_larger)
+                    }
+                    MatchMode::Exact | MatchMode::Wildcard | MatchMode::Regex => found,
+                };
+                match found {
                     Some(idx) => CalcResult::Number(idx as f64 + 1.0),
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                 }

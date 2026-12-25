@@ -178,12 +178,25 @@ impl<'a> Model<'a> {
         self.is_parity(args, cell, 0)
     }
 
+    // The reference a function such as IF gives too, which `evaluate_reference_operand` reads as the
+    // value of its cell.
+    fn reference_or_value(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node.without_parentheses() {
+            node @ Node::FunctionKind { .. } => self.evaluate_argument(node, cell),
+            node => self.evaluate_reference_operand(node, cell),
+        }
+    }
+
     // ISFORMULA arg needs to be a reference or something that evaluates to a reference
     pub(crate) fn fn_isformula(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell) {
+        let operand = self.reference_or_value(&args[0], cell);
+        if operand.is_error() {
+            return operand;
+        }
+        if let CalcResult::Range { left, right } = operand {
             if left.sheet != right.sheet {
                 return CalcResult::Error {
                     error: Error::ERROR,
@@ -219,7 +232,7 @@ impl<'a> Model<'a> {
             )
         } else {
             CalcResult::Error {
-                error: Error::ERROR,
+                error: Error::VALUE,
                 origin: cell,
                 message: "Argument must be a reference".to_string(),
             }
@@ -274,41 +287,8 @@ impl<'a> Model<'a> {
             // Sheets are 0-indexed`
             return CalcResult::Number(cell.sheet as f64 + 1.0);
         }
-        // The arg could be a defined name or a table
+        // The arg could be a table
         match without_implicit_intersection(&args[0]) {
-            Node::DefinedNameKind((name, scope, _)) if !self.is_name_formula(name, *scope) => {
-                // Let's see if it is a defined name
-                if let Some(defined_name) = self
-                    .parsed_defined_names
-                    .get(&(*scope, name.to_lowercase()))
-                {
-                    match defined_name {
-                        ParsedDefinedName::CellReference(reference) => {
-                            return CalcResult::Number(reference.sheet as f64 + 1.0)
-                        }
-                        ParsedDefinedName::RangeReference(range) => {
-                            return CalcResult::Number(range.left.sheet as f64 + 1.0)
-                        }
-                        ParsedDefinedName::MissingReference
-                        | ParsedDefinedName::InvalidDefinedNameFormula
-                        | ParsedDefinedName::Formula(_)
-                        | ParsedDefinedName::LambdaDefinition(..) => {
-                            return CalcResult::Error {
-                                error: Error::ERROR,
-                                origin: cell,
-                                message: "Invalid name".to_string(),
-                            };
-                        }
-                    }
-                } else {
-                    // This should never happen
-                    return CalcResult::Error {
-                        error: Error::ERROR,
-                        origin: cell,
-                        message: "Invalid name".to_string(),
-                    };
-                }
-            }
             Node::TableNameKind(name) => {
                 // Now let's see if it is a table
                 for (table_name, table) in &self.workbook.tables {
@@ -328,10 +308,11 @@ impl<'a> Model<'a> {
                     message: format!("Name not found: {name}"),
                 }
             }
-            arg => match self.evaluate_reference_operand(arg, cell) {
+            arg => match self.reference_or_value(arg, cell) {
                 CalcResult::Range { left, .. } => {
                     return CalcResult::Number(left.sheet as f64 + 1.0);
                 }
+                CalcResult::Array(_) | CalcResult::Lambda(_) => {}
                 value => {
                     let sheet_name = match self.cast_to_string(value, cell) {
                         Ok(s) => s,
