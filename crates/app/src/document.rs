@@ -195,6 +195,7 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::PrinterSettings => t!("unsupported.printer_settings"),
         Unsupported::DamagedFilter => t!("unsupported.damaged_filter"),
         Unsupported::ErrorValues => t!("unsupported.error_values"),
+        Unsupported::UnknownExtensions => t!("unsupported.unknown_extensions"),
     }
 }
 
