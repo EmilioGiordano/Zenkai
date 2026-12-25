@@ -48,9 +48,28 @@ pub(crate) struct Package {
     pub(crate) names_place: NamesPlace,
     pub(crate) worksheets: Vec<WorksheetPart>,
     pub(crate) shared_strings: Option<String>,
+    // Every theme the relationships name, any of which the importer may take.
+    themes: Vec<String>,
 }
 
 impl Package {
+    // Without its theme part the importer takes the default theme, and without a sheet's
+    // relationships it drops the comments and tables, both with no error.
+    pub(crate) fn check_no_part_is_skipped(&self) -> Result<(), ReadError> {
+        let sheets = self.worksheets.iter().map(|sheet| &sheet.path);
+        match self
+            .themes
+            .iter()
+            .chain(sheets)
+            .find(|part| skipped_part(part))
+        {
+            Some(part) => Err(ReadError::Unsupported(format!(
+                "{part} is in a folder this reader skips"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn names_of(&self, position: usize) -> SheetNames<'_> {
         SheetNames {
             sheet: &self.worksheets[position].name,
@@ -217,6 +236,11 @@ pub(crate) fn read_package<R: Read + Seek>(
         .find(|(kind, _)| kind.ends_with("/sharedStrings"))
         .map(|(_, part)| entry_of(part))
         .transpose()?;
+    let themes = targets
+        .values()
+        .filter(|(kind, _)| kind.ends_with("/theme"))
+        .filter_map(|(_, part)| part.clone())
+        .collect();
     Ok(Package {
         hidden: sheets.iter().map(|s| s.hidden).collect(),
         sheet_names: sheets.into_iter().map(|s| s.name).collect(),
@@ -224,6 +248,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         names_place,
         worksheets,
         shared_strings,
+        themes,
     })
 }
 

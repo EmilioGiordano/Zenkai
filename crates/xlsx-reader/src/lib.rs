@@ -261,6 +261,7 @@ fn read_phases<R: Read + Seek>(
     let budgets = Budgets::with_whole_cap(plan.cells, plan.whole_cap).with_stop(cancel.clone());
     let package = tracing::info_span!("open_read_package")
         .in_scope(|| read_package(&mut archive, meter, &budgets))?;
+    package.check_no_part_is_skipped()?;
 
     let positions: std::collections::HashMap<&str, usize> = package
         .worksheets
