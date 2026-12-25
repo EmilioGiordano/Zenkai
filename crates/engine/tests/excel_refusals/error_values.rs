@@ -31,8 +31,8 @@ fn edited(dir: &Path, way: &str, edit: impl Fn(&mut Workbook)) -> (Workbook, Pat
     edit(&mut book);
     match way {
         "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
-        // A hidden sheet makes the save write every part.
-        "package" => book.hide_sheet(DATA).unwrap(),
+        // Another kind of file makes the save write every part.
+        "package" => return (book, file.with_extension("xlsm")),
         _ => {}
     }
     (book, file)
@@ -125,10 +125,10 @@ fn a_value_the_file_already_holds_changed_is_told_once() {
     assert_eq!(told(&book, &file, "rows"), [], "its row");
     book.set_frozen(MAIN, 1, 0).unwrap();
     assert_eq!(told(&book, &file, "sheet"), [], "its sheet");
-    book.hide_sheet(DATA).unwrap();
-    assert_eq!(told(&book, &file, "package"), [], "every part");
+    // Each save as the other kind of file writes every part.
+    let other_kind = file.with_extension("xlsm");
+    assert_eq!(told(&book, &other_kind, "package"), [], "every part");
     assert_eq!(told(&book, &file, "recovery copy"), [], "a copy");
-    book.unhide_sheets(&[DATA]).unwrap();
     assert_eq!(told(&book, &file, "package"), [], "every part again");
 
     book.set_input(DATA, at("D1"), "#CALC!").unwrap();
@@ -229,12 +229,12 @@ fn a_value_only_the_file_holds_is_told_by_the_save_that_writes_its_cell() {
     for stored in ONLY_IN_THE_FILE {
         for way in ["rows", "sheet", "package", "recovery copy"] {
             let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("book.xlsx");
+            let mut file = dir.path().join("book.xlsx");
             file_with_stored(&file, stored);
             let mut book = open_xlsx(&file).unwrap().workbook;
             match way {
                 "rows" => book.set_input(MAIN, at("C150"), "5").unwrap(),
-                "package" => book.hide_sheet(DATA).unwrap(),
+                "package" => file.set_extension("xlsm"),
                 _ => book.set_frozen(MAIN, 1, 0).unwrap(),
             }
             assert_eq!(told(&book, &file, way), LOST, "{stored} {way}");
