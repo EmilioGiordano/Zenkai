@@ -260,6 +260,7 @@ impl Model<'_> {
                     self.result_text.replace(|| Some(&*place), &cell);
                     *place = cell;
                     self.keeps_circles = true;
+                    self.history_keeps_circles = true;
                 }
             }
             self.evaluate_indexed();

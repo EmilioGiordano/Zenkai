@@ -1226,7 +1226,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   holds the values of the file from the first circle it meets, up to `MAX_OPENED_BYTES`, finds the
   whole circle in the dependency index and evaluates again. A circle is kept whole or not at all:
   not when a cell of it has no value, an error Excel does not leave in one, or fills other cells,
-  when it reads a circle that is not kept, or when only an `OFFSET` or an `INDIRECT` closes it.
+  when a reference it writes reads a circle that is not kept, or when only an `OFFSET` or an `INDIRECT` closes it.
   No circle is kept, and nothing says so as this crate has no log, past `MAX_CIRCULAR_CELLS`
   (100,000 cells met twice), `MAX_WALKED_CELLS` (1,000,000 cells followed) or
   `MAX_DEPENDENT_VISITS` (4,000,000 readers looked at); past `MAX_OPENED_BYTES` (64 MB), none
