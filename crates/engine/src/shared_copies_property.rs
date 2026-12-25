@@ -766,23 +766,9 @@ fn a_sheet_with_more_than_one_result_is_compared_by_what_was_entered() {
         set("A1", "3"),
         set("D3", "5"),
     ];
-    let cycle = [
-        set("C5", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
-        set("F5", "=C10*2"),
-        set("A1", "3"),
-        set("B10", "=SUM(ABS(F9:A5))"),
-        set("F3", "=E4+A1"),
-    ];
     for (setups, writes) in [
         (&own_spill[..], vec![typed_at_a1("=A1*2", "D3:D11")]),
         (&two_arrays[..], vec![typed_at_a1("=A1*2", "A1")]),
-        (
-            &cycle[..],
-            vec![
-                (Written::Pasted(SHEET, at("F3")), area("C6:C9")),
-                typed_at_a1("=A1*2", "D4:D5"),
-            ],
-        ),
     ] {
         let (_, left_out) = undone_whole(setups, &writes);
         assert_eq!(left_out, 1, "{setups:?}");
@@ -827,7 +813,29 @@ fn an_array_blocked_by_one_that_shrinks_is_not_compared_with_a_whole_evaluation(
 // Writing each cell shows C4 as #REF! and D2 as 1 until the paste is redone, and as #CIRC! after.
 #[test]
 fn a_shared_formula_in_a_cycle_with_an_array_is_compared_by_what_was_entered() {
-    let through_a_range = [
+    let setups = [set("A1", "0"), set("B3", "=NOW()-NOW()+$E$2")];
+    let writes = [
+        typed_at_a1("=A1*2", "A3:A4"),
+        typed_at_a1("=SEQUENCE(1,MAX(1,MIN(3,$C$4)))", "D1:D2"),
+        (Written::Pasted(SHEET, at("B3")), area("C1:C5")),
+    ];
+    let counts = Counts::default();
+    check(&setups, &writes, Steps::OfEachWrite, &counts).unwrap();
+    assert!(counts.each.left_out.get() > 0);
+}
+
+// SUM(ABS()) reads the #SPILL! of a blocked array in these, and its error stays the same however
+// often the sheet is evaluated.
+#[test]
+fn a_formula_that_read_a_blocked_array_is_compared_by_what_it_shows() {
+    let one_reader = [
+        set("C5", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
+        set("F5", "=C10*2"),
+        set("A1", "3"),
+        set("B10", "=SUM(ABS(F9:A5))"),
+        set("F3", "=E4+A1"),
+    ];
+    let several_readers = [
         set("A7", "=SEQUENCE(1,MAX(1,MIN(3,D7)))"),
         set("A1", "0"),
         set("A4", "0"),
@@ -835,28 +843,29 @@ fn a_shared_formula_in_a_cycle_with_an_array_is_compared_by_what_was_entered() {
         set("B1", "=$A1*2"),
         Setup::Set(OTHER, at("C4"), "=SUM(F10,A$1)".to_string()),
     ];
-    let through_a_spill = [set("A1", "0"), set("B3", "=NOW()-NOW()+$E$2")];
     for (setups, writes) in [
         (
-            &through_a_range[..],
+            &one_reader[..],
+            vec![
+                (Written::Pasted(SHEET, at("F3")), area("C6:C9")),
+                typed_at_a1("=A1*2", "D4:D5"),
+            ],
+        ),
+        (
+            &several_readers[..],
             vec![
                 (Written::Pasted(SHEET, at("A11")), area("F7:F10")),
                 (Written::Pasted(SHEET, at("B1")), area("B5:B7")),
                 (Written::Pasted(OTHER, at("C4")), area("C1:C4")),
             ],
         ),
-        (
-            &through_a_spill[..],
-            vec![
-                typed_at_a1("=A1*2", "A3:A4"),
-                typed_at_a1("=SEQUENCE(1,MAX(1,MIN(3,$C$4)))", "D1:D2"),
-                (Written::Pasted(SHEET, at("B3")), area("C1:C5")),
-            ],
-        ),
     ] {
         let counts = Counts::default();
         check(setups, &writes, Steps::OfEachWrite, &counts).unwrap();
-        assert!(counts.each.left_out.get() > 0, "{setups:?}");
+        for compared in [&counts.each, &counts.undone] {
+            assert!(compared.whole.get() > 0, "{setups:?}");
+            assert_eq!(compared.left_out.get(), 0, "{setups:?}");
+        }
     }
 }
 
