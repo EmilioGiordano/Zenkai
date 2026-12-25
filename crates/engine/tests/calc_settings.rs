@@ -199,6 +199,29 @@ fn a_save_that_copies_the_part_keeps_it_as_it_was() {
 }
 
 #[test]
+fn a_sheet_renamed_added_or_moved_keeps_the_settings_as_they_were() {
+    let edits: [fn(&mut Workbook); 3] = [
+        |book| book.rename_sheet(SHEET, "Rates").unwrap(),
+        |book| {
+            book.add_sheet().unwrap();
+        },
+        |book| book.move_sheet(SHEET, 2).unwrap(),
+    ];
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), ITERATIVE);
+        let mut book = open(&path, reader);
+        for edit in edits {
+            edit(&mut book);
+            save(&book, &path, SaveTarget::Document);
+            let part = part_of(&std::fs::read(&path).unwrap(), WORKBOOK_PART);
+            assert!(part.contains(COPIED), "{reader:?} {part}");
+            assert_eq!(calc_pr_of(&part), ITERATIVE, "{reader:?}");
+        }
+    }
+}
+
+#[test]
 fn undo_a_recovery_copy_and_another_kind_of_file_keep_the_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), ITERATIVE);
