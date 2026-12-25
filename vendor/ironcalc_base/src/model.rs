@@ -332,6 +332,12 @@ pub(crate) struct StoredFormula {
     pub(crate) is_dynamic: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    // The shared formulas read in this thread to find the one to store.
+    pub(crate) static FORMULAS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where a sheet has each of its shared formulas, for a caller storing many in it, which
 /// keeps one while nothing else changes the shared formulas. `last` is the one stored last
 /// and `by_text`, all of them by their text, is built when a formula is another one.
@@ -339,6 +345,15 @@ pub(crate) struct StoredFormula {
 pub(crate) struct KnownFormulas {
     last: Option<StoredFormula>,
     by_text: Option<HashMap<String, i32>>,
+}
+
+// Fewer inputs look their formulas up one by one: the index reads every formula of the sheet.
+const INPUTS_WORTH_AN_INDEX: usize = 16;
+
+impl KnownFormulas {
+    pub(crate) fn worth_for(inputs: usize) -> bool {
+        inputs > INPUTS_WORTH_AN_INDEX
+    }
 }
 
 impl<'a> Model<'a> {
@@ -3076,7 +3091,11 @@ impl<'a> Model<'a> {
             .worksheet(sheet)?
             .shared_formulas
             .iter()
-            .position(|x| x == &s);
+            .position(|x| {
+                #[cfg(test)]
+                FORMULAS_READ.with(|read| read.set(read.get() + 1));
+                x == &s
+            });
         let formula_index = match found {
             Some(index) => index as i32,
             None => self.push_shared_formula(sheet, s, parsed_formula, static_result)?,
@@ -3123,6 +3142,8 @@ impl<'a> Model<'a> {
         }
         let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
         let known = known.get_or_insert_with(|| {
+            #[cfg(test)]
+            FORMULAS_READ.with(|read| read.set(read.get() + shared_formulas.len()));
             let mut known = HashMap::with_capacity(shared_formulas.len());
             for (index, text) in (0..).zip(shared_formulas) {
                 known.entry(text.clone()).or_insert(index);
