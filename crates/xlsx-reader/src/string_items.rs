@@ -1,10 +1,11 @@
 use std::io::{Read, Seek};
 
-use ironcalc::import::read_shared_strings_from_string;
+use ironcalc::import::{PartEntries, read_shared_strings_from_string};
 use zip::result::ZipError;
 
 use crate::ReadError;
 use crate::nesting::NestingCheck;
+use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::stream::{
     Budgets, CHUNK_BYTES, CompressedMeter, Guard, item_too_big, local_part, name_end,
 };
@@ -167,11 +168,42 @@ pub(crate) fn shared_strings<R: Read + Seek>(
     read_pieces(guard, name, budgets, PIECE_BYTES)
 }
 
+// The shared strings IronCalc's importer cannot be left to read, because the part is past
+// what it may hold as a tree. None leaves them to it.
+pub(crate) fn strings_past_tree<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    meter: &CompressedMeter,
+    budgets: &Budgets,
+) -> Result<Option<Vec<String>>, ReadError> {
+    let name = PartEntries::default().entry_name(archive, SHARED_STRINGS_PART)?;
+    let mut inflated = 0u64;
+    match archive.by_name(&name) {
+        Ok(entry) => {
+            let mut guard = budgets.stream_reread(entry, meter, &name);
+            let mut chunk = vec![0u8; CHUNK_BYTES];
+            loop {
+                match guard.read_chunk(&mut chunk)? {
+                    0 => break,
+                    read => inflated += read as u64,
+                }
+            }
+        }
+        Err(ZipError::FileNotFound) => return Ok(None),
+        Err(error) => return Err(ReadError::Unreadable(error.to_string())),
+    }
+    if inflated <= budgets.whole_cap() {
+        budgets.check_tree(&name, inflated)?;
+        return Ok(None);
+    }
+    shared_strings(archive, &name, meter, budgets).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io::{Cursor, Write};
+
     use super::*;
     use crate::limits::{self, CellBudget};
-    use crate::shared_strings::SHARED_STRINGS_PART;
 
     const PART: &str = SHARED_STRINGS_PART;
     const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -314,6 +346,32 @@ mod tests {
         let error = in_pieces(xml.as_bytes(), 64, 1, &short).unwrap_err();
         assert!(matches!(error, ReadError::Unsafe(_)), "{error}");
         assert!(error.to_string().contains("needs about"), "{error}");
+    }
+
+    fn zipped(name: &str, xml: &str) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(xml.as_bytes()).unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn only_strings_past_the_whole_cap_are_kept_from_the_importer() {
+        let xml = "<sst><si><t>a</t></si><si><t>b</t></si></sst>";
+        let read = |name: &str, whole_cap: u64| {
+            let bytes = zipped(name, xml);
+            let meter = CompressedMeter::new();
+            let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
+            strings_past_tree(&mut archive, &meter, &roomy(whole_cap)).unwrap()
+        };
+        let size = xml.len() as u64;
+        assert_eq!(read(PART, size), None);
+        let strings = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(read(PART, size - 1), Some(strings.clone()));
+        assert_eq!(read("xl/SharedStrings.xml", size - 1), Some(strings));
+        assert_eq!(read("xl/other.xml", size - 1), None);
     }
 
     proptest::proptest! {

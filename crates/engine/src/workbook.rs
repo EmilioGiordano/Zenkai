@@ -15,7 +15,7 @@ use ironcalc::base::types::{
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
 };
-use ironcalc::import::load_from_xlsx_bytes;
+use ironcalc::import::{load_from_xlsx_bytes, load_from_xlsx_bytes_with_strings};
 
 use crate::cell_moves::CellMove;
 use crate::column_units;
@@ -483,7 +483,13 @@ pub(crate) fn read_book(
     bytes: &[u8],
     name: &str,
 ) -> Result<ironcalc::base::types::Workbook, EngineError> {
-    load_from_xlsx_bytes(bytes, name, LOCALE, timezone()).map_err(read_error)
+    match zenkai_xlsx_reader::importer_strings(bytes).map_err(crate::xlsx_read::engine_error)? {
+        Some(strings) => {
+            load_from_xlsx_bytes_with_strings(bytes, strings, name, LOCALE, timezone())
+        }
+        None => load_from_xlsx_bytes(bytes, name, LOCALE, timezone()),
+    }
+    .map_err(read_error)
 }
 
 fn read_error(error: ironcalc::error::XlsxError) -> EngineError {

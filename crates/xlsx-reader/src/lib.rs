@@ -576,6 +576,7 @@ fn scan_archive<R: Read + Seek>(
         Some(sheets) => importer_part_loads(archive, &mut entries, meter, budgets, sheets)?,
         None => std::collections::HashMap::new(),
     };
+    let strings_name = entries.entry_name(archive, SHARED_STRINGS_PART)?;
     for index in 0..archive.len() {
         let entry_name = {
             let entry = archive
@@ -602,15 +603,21 @@ fn scan_archive<R: Read + Seek>(
             inspect(&entry_name, &[])?;
             continue;
         }
+        // `importer_strings` bounds how the shared strings are held, unless the importer
+        // parses the part as something else too.
+        let part_use = if count_cells {
+            PartUse::ImportedWorksheet
+        } else if entry_name == strings_name && !part_loads.contains_key(&entry_name) {
+            PartUse::SharedStrings
+        } else {
+            PartUse::Whole
+        };
         let (_, part, usage) = read_part_if_checked(
             archive,
             index,
             meter,
             budgets,
-            match count_cells {
-                true => PartUse::ImportedWorksheet,
-                false => PartUse::Whole,
-            },
+            part_use,
             part_loads
                 .get(&entry_name)
                 .copied()
@@ -622,6 +629,15 @@ fn scan_archive<R: Read + Seek>(
         inspect(&entry_name, &part)?;
     }
     Ok(())
+}
+
+// The shared strings to give IronCalc's importer when the part is too large for it to
+// read; None when it reads them itself.
+pub fn importer_strings(bytes: &[u8]) -> Result<Option<Vec<String>>, ReadError> {
+    let meter = CompressedMeter::new();
+    let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
+        .map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    string_items::strings_past_tree(&mut archive, &meter, &Budgets::production())
 }
 
 // The worksheet configurations for a reader that parses the rows itself, without
@@ -939,6 +955,37 @@ mod tests {
         let meter = CompressedMeter::new();
         let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes.as_slice()))).unwrap();
         scan_archive(&mut archive, &meter, &roomy, &|_, _| Ok(())).unwrap();
+    }
+
+    // A theme, a table or comments the importer parses whole.
+    #[test]
+    fn the_fallback_walk_caps_strings_whole_only_when_the_importer_parses_them_as_more() {
+        let strings = format!("<sst>{}</sst>", "<si><t>a</t></si>".repeat(200));
+        let walk = |theme: &str| {
+            let workbook = format!(
+                "<workbook xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\"><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+            );
+            let rels = format!(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{REL_NS}/theme\" Target=\"{theme}\"/></Relationships>"
+            );
+            let bytes = zipped(
+                &[
+                    ("xl/workbook.xml", workbook.as_bytes()),
+                    ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+                    ("xl/worksheets/sheet1.xml", sheet_with_cells(1).as_bytes()),
+                    (SHARED_STRINGS_PART, strings.as_bytes()),
+                ],
+                true,
+            );
+            let cells = CellBudget::max_cells_for_test(u64::MAX);
+            let budgets = Budgets::with_whole_cap(cells, 1_000);
+            let meter = CompressedMeter::new();
+            let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
+            scan_archive(&mut archive, &meter, &budgets, &|_, _| Ok(()))
+        };
+        walk("theme/theme1.xml").unwrap();
+        let error = walk("sharedStrings.xml").unwrap_err();
+        assert!(error.to_string().contains("kept whole"), "{error}");
     }
 
     #[test]
