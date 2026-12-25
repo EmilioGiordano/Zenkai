@@ -1579,12 +1579,13 @@ impl<'a> UserModel<'a> {
     }
 
     /// Writes each cell as it is, in place of what (`row`, `column`) of `sheet` holds, with
-    /// its formula given as written there, as one undo step. It is for a cell that keeps a
-    /// cached value, which no input would give back, moved by a caller such as a sort.
+    /// its formula given as written there, as one undo step. A spill cell has none. It is for a
+    /// cell that keeps a cached value, which no input would give back, or is part of an array
+    /// that does, moved or put back by the caller.
     pub fn set_kept_cells(
         &mut self,
         sheet: u32,
-        cells: Vec<(i32, i32, String, Cell)>,
+        cells: Vec<(i32, i32, Option<String>, Cell)>,
     ) -> Result<(), String> {
         let mut diff_list = Vec::with_capacity(cells.len());
         for (row, column, formula, cell) in cells {
@@ -1596,7 +1597,7 @@ impl<'a> UserModel<'a> {
                 .cloned();
             let new_value =
                 self.model
-                    .place_cached_cell(sheet, row, column, Some(&formula), cell)?;
+                    .place_cached_cell(sheet, row, column, formula.as_deref(), cell)?;
             diff_list.push(Diff::SetCell {
                 sheet,
                 row,

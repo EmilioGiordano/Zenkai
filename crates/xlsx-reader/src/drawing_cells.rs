@@ -45,7 +45,7 @@ pub(crate) fn names_cells(drawing: impl Read) -> io::Result<bool> {
 
 // No encoding means UTF-8; any other, even one whose bytes read as UTF-8, may spell the
 // names differently.
-fn declares_utf8(declaration: &BytesDecl) -> bool {
+pub(crate) fn declares_utf8(declaration: &BytesDecl) -> bool {
     match declaration.encoding() {
         None => true,
         Some(Ok(encoding)) => {

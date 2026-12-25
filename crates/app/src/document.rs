@@ -195,6 +195,7 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::PrinterSettings => t!("unsupported.printer_settings"),
         Unsupported::DamagedFilter => t!("unsupported.damaged_filter"),
         Unsupported::ErrorValues => t!("unsupported.error_values"),
+        Unsupported::UnknownExtensions => t!("unsupported.unknown_extensions"),
     }
 }
 
@@ -850,17 +851,17 @@ impl Document {
         let workbook = self.workbook()?;
         let mut unread = None;
         let mut cells = read_cells_noting(&workbook, self.sheet, ranges, formulas, &mut unread);
-        add_rule_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
+        add_formatted_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
         note_unread_styles(self.sheet, unread);
         Some(cells)
     }
 }
 
-// The first rule style the engine could not read in one refresh, logged once per sheet and
+// The first style the engine could not read in one refresh, logged once per sheet and
 // refresh instead of once per cell.
 fn note_unread_styles(sheet: SheetId, unread: Option<EngineError>) {
     if let Some(error) = unread {
-        tracing::warn!(%error, sheet = sheet.0, "conditional styles unread; showing the cells' own styles");
+        tracing::warn!(%error, sheet = sheet.0, "styles unread; showing the cells without them");
     }
 }
 
@@ -901,10 +902,10 @@ fn read_cells_noting(
         .collect()
 }
 
-// A rule over a whole column formats the blank cells below the used range too, and
+// A column, a row or a rule over them formats the blank cells past the used range too, and
 // `read_cells` stops one row and column past it. Only the cells of the ranges asked for are
 // asked, so the work follows what is on screen.
-fn add_rule_blanks(
+fn add_formatted_blanks(
     workbook: &Workbook,
     sheet: SheetId,
     ranges: &[Range],
@@ -913,24 +914,34 @@ fn add_rule_blanks(
 ) {
     let end = workbook.used_end(sheet);
     let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
-    let beyond = ranges
+    let beyond: Vec<CellPos> = ranges
         .iter()
         .flat_map(Range::positions)
-        .filter(|pos| pos.row > limit.row || pos.col > limit.col);
+        .filter(|pos| pos.row > limit.row || pos.col > limit.col)
+        .collect();
+    let mut show = |pos, style| {
+        if draws_nothing(&style) {
+            cells.remove(&pos);
+        } else {
+            let blank = GridCell {
+                text: "".into(),
+                kind: zenkai_types::ValueKind::Empty,
+                style,
+                number_as_text: false,
+            };
+            cells.insert(pos, blank);
+        }
+    };
+    match workbook.line_styles(sheet, &beyond) {
+        Ok(styles) => styles.into_iter().for_each(|(pos, style)| show(pos, style)),
+        Err(error) => {
+            unread.get_or_insert(error);
+        }
+    }
     for pos in beyond {
         match workbook.rule_style(sheet, pos) {
-            Ok(Some(style)) if !draws_nothing(&style) => {
-                cells.insert(
-                    pos,
-                    GridCell {
-                        text: "".into(),
-                        kind: zenkai_types::ValueKind::Empty,
-                        style,
-                        number_as_text: false,
-                    },
-                );
-            }
-            Ok(_) => {}
+            Ok(Some(style)) => show(pos, style),
+            Ok(None) => {}
             Err(error) => {
                 unread.get_or_insert(error);
             }
@@ -1057,15 +1068,19 @@ fn with_snapshot<T: std::fmt::Debug>(
     let locked_ms = started.elapsed().as_millis();
     let mut first = snapshot.and_then(&attempt);
     // An ordinary edit can leave rows that cannot be copied, one sheet found on each attempt
-    // and written whole by the next.
+    // and written whole by the next. A renamed, new or moved sheet the file cannot take is one
+    // more attempt, which writes everything.
     let mut sheets_left = None;
-    while let Err(error @ EngineError::RowsNotCopied { .. }) = &first {
-        let left = sheets_left.unwrap_or_else(|| read_shared(shared).sheets().len());
+    while let Err(
+        error @ (EngineError::RowsNotCopied { .. } | EngineError::SheetListNotCopied { .. }),
+    ) = &first
+    {
+        let left = sheets_left.unwrap_or_else(|| read_shared(shared).sheets().len() + 1);
         if left == 0 {
             break;
         }
         sheets_left = Some(left - 1);
-        tracing::info!(?job, %error, "saving again with that sheet whole");
+        tracing::info!(?job, %error, "saving again without that copy");
         // The engine looks again at the file it copies from, which is not always the target.
         first = if changed == ChangedFile::Ask && file_changed_since(guard, target) {
             Err(EngineError::ChangedOnDisk(target.to_path_buf()))
@@ -1383,6 +1398,64 @@ mod tests {
         assert!(blank.text.is_empty());
         assert_eq!(blank.style.fill, RULE_FILL);
         assert_eq!(cells[&CellPos::parse_a1("A1").unwrap()].style.fill, None);
+    }
+
+    const LINE_FILL: zenkai_types::Rgb = zenkai_types::Rgb(0xFF_FF_00);
+
+    fn filled_lines(lines: &[&str]) -> Workbook {
+        let mut workbook = Workbook::new_empty().unwrap();
+        for a1 in ["A1", "A2"] {
+            workbook
+                .set_input(SheetId(0), CellPos::parse_a1(a1).unwrap(), "x")
+                .unwrap();
+        }
+        for line in lines {
+            let change = zenkai_types::StyleChange::Fill(Some(LINE_FILL));
+            workbook
+                .apply_style(SheetId(0), Range::parse_a1(line).unwrap(), change)
+                .unwrap();
+        }
+        workbook
+    }
+
+    fn fills(workbook: Workbook, viewport: &str) -> HashMap<String, zenkai_types::Rgb> {
+        let document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+        document
+            .cells(&[Range::parse_a1(viewport).unwrap()], false)
+            .unwrap()
+            .into_iter()
+            .filter_map(|(pos, cell)| Some((pos.to_string(), cell.style.fill?)))
+            .collect()
+    }
+
+    #[test]
+    fn a_filled_column_or_row_shows_its_fill_past_the_used_cells() {
+        let filled = fills(filled_lines(&["E1:E1048576"]), "A1:G30");
+        assert_eq!(filled.len(), 30, "{filled:?}");
+        assert!((1..=30).all(|row| filled.get(&format!("E{row}")) == Some(&LINE_FILL)));
+
+        let filled = fills(filled_lines(&["A9:XFD9"]), "A1:G30");
+        assert_eq!(filled.len(), 7, "{filled:?}");
+        assert!(('A'..='G').all(|col| filled.get(&format!("{col}9")) == Some(&LINE_FILL)));
+    }
+
+    #[test]
+    fn a_rule_wins_over_the_fill_of_its_column_past_the_used_cells() {
+        use zenkai_engine::Preset;
+        let mut workbook = filled_lines(&["E1:E1048576"]);
+        workbook
+            .add_highlight_rule(
+                SheetId(0),
+                &[Range::parse_a1("E20:E1048576").unwrap()],
+                &HighlightRule::LessThan("10".into()),
+                Preset::LightRedFillDarkRedText,
+                || false,
+            )
+            .unwrap();
+        let filled = fills(workbook, "D18:F22");
+        assert_eq!(filled.len(), 5, "{filled:?}");
+        assert_eq!(filled["E19"], LINE_FILL);
+        assert_eq!(Some(filled["E20"]), RULE_FILL);
     }
 
     #[test]
@@ -2700,10 +2773,8 @@ mod tests {
     // Sparklines stay while the rows of their sheet are copied, and a row without its number
     // cannot be.
     fn sparklines_beside_a_row_without_its_number(path: &Path) {
-        use std::io::{Cursor, Read, Write};
         let mut source = rust_xlsxwriter::Workbook::new();
         let sheet = source.add_worksheet();
-        // Without a text the file has no shared strings, and every save writes it all.
         sheet.write_string(0, 1, "text").unwrap();
         for row in 0..200 {
             sheet.write_number(row, 0, f64::from(row)).unwrap();
@@ -2711,7 +2782,12 @@ mod tests {
         let sparkline = rust_xlsxwriter::Sparkline::new().set_range("Sheet1!$A$1:$A$9");
         sheet.add_sparkline(0, 4, &sparkline).unwrap();
         let bytes = source.save_to_buffer().unwrap();
+        let edited = with_part_edited(bytes, "xl/worksheets/sheet1.xml", "<row r=\"100\"", "<row");
+        std::fs::write(path, edited).unwrap();
+    }
 
+    fn with_part_edited(bytes: Vec<u8>, part: &str, from: &str, to: &str) -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for index in 0..archive.len() {
@@ -2719,16 +2795,49 @@ mod tests {
             let name = entry.name().unwrap().into_owned();
             let mut text = String::new();
             entry.read_to_string(&mut text).unwrap();
-            if name == "xl/worksheets/sheet1.xml" {
-                assert!(text.contains("<row r=\"100\""));
-                text = text.replacen("<row r=\"100\"", "<row", 1);
+            if name == part {
+                assert!(text.contains(from), "{text}");
+                text = text.replacen(from, to, 1);
             }
             writer
                 .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             writer.write_all(text.as_bytes()).unwrap();
         }
-        std::fs::write(path, writer.finish().unwrap().into_inner()).unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_renamed_sheet_the_file_cannot_follow_waits_for_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("book.xlsx");
+        let mut source = rust_xlsxwriter::Workbook::new();
+        let sheet = source.add_worksheet();
+        sheet.write_string(0, 0, "text").unwrap();
+        let mut chart = rust_xlsxwriter::Chart::new(rust_xlsxwriter::ChartType::Line);
+        chart.add_series().set_values("Sheet1!$B$1:$B$3");
+        sheet.insert_chart(2, 2, &chart).unwrap();
+        source.add_worksheet();
+        let bytes = source.save_to_buffer().unwrap();
+        let uncertain = "Sheet1:Sheet2!$B$1:$B$3";
+        let edited = with_part_edited(bytes, "xl/charts/chart1.xml", "Sheet1!$B$1:$B$3", uncertain);
+        std::fs::write(&target, &edited).unwrap();
+        let mut book = zenkai_engine::open_xlsx(&target).unwrap().workbook;
+        book.rename_sheet(SheetId(0), "Sales").unwrap();
+        let shared = RwLock::new(book);
+        let save = |accepted: &[Unsupported]| {
+            let write = zenkai_engine::save_xlsx;
+            save_document_file(&shared, &target, accepted, ChangedFile::Ask, None, write).unwrap()
+        };
+        let DocumentSave::Refused { dropped } = save(&[]) else {
+            panic!("the chart goes without a word");
+        };
+        assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), edited);
+        assert!(matches!(save(&dropped), DocumentSave::Written { .. }));
+        let written = zenkai_engine::open_xlsx(&target).unwrap().workbook;
+        assert_eq!(written.sheets()[0].name, "Sales");
+        assert_eq!(saved_text(&target), "text");
     }
 
     #[test]

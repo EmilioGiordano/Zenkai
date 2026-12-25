@@ -97,14 +97,16 @@ pub fn run(path: &Path, way: Way, limit: Option<u32>, measure: &mut Measure<'_>)
                 column.filled,
                 NO_DATE,
             )?,
-            (Way::Pasted, Some(copied)) => workbook.paste_special(
-                SHEET,
-                column.filled,
-                copied,
-                PasteContent::All,
-                Orientation::AsCopied,
-                Blanks::Paste,
-            )?,
+            (Way::Pasted, Some(copied)) => {
+                workbook.paste_special(
+                    SHEET,
+                    column.filled,
+                    copied,
+                    PasteContent::All,
+                    Orientation::AsCopied,
+                    Blanks::Paste,
+                )?;
+            }
             (Way::Pasted, None) => bail!("nothing was copied"),
         }
         let edited = started.elapsed();

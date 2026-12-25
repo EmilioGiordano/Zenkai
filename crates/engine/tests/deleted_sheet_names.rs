@@ -125,9 +125,10 @@ fn a_new_sheet_does_not_take_the_names_of_a_deleted_one() {
     assert_eq!(names(&reopened), ["Global"]);
 }
 
-// A chart sheet is not opened, so a name that belongs to it has no sheet to be written with.
+// A chart sheet is not opened, so a save that writes every part has no sheet to write a name that
+// belongs to it with.
 #[test]
-fn a_file_with_a_name_on_a_chart_sheet_saves_without_it() {
+fn a_name_on_a_chart_sheet_stays_until_a_save_writes_every_part() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chart.xlsx");
     let mut source = Source::new();
@@ -146,6 +147,11 @@ fn a_file_with_a_name_on_a_chart_sheet_saves_without_it() {
     let scoped = book.defined_names().into_iter();
     assert_eq!(scoped.filter(|name| name.scope.is_some()).count(), 0);
     let saved = dir.path().join("saved.xlsx");
+    save(&book, &saved, SaveTarget::Document);
+    let reopened = open_xlsx(&saved).unwrap().workbook;
+    assert_eq!(names(&reopened), ["Global", "Total"]);
+
+    let saved = dir.path().join("saved.xlsm");
     save(&book, &saved, SaveTarget::Document);
     let reopened = open_xlsx(&saved).unwrap().workbook;
     assert_eq!(names(&reopened), ["Global"]);

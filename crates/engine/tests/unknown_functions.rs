@@ -531,9 +531,9 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
             assert!(saved.contains(expected), "{expected} in {saved}");
         }
 
-        // A new sheet makes the save write every part, with a metadata part of its own.
-        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
-        book.add_sheet().unwrap();
+        // Another kind of file makes the save write every part, with a metadata part of its own.
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        let path = path.with_extension("xlsm");
         save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
         let saved = read_sheet1_xml(&path);
         for expected in [getting_data, calc_without_index, date] {
@@ -669,8 +669,8 @@ fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_in
         std::fs::write(&path, build_xlsx(&xml)).unwrap();
         let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
 
-        // A new sheet makes the save write every part, IronCalc's metadata part among them.
-        book.add_sheet().unwrap();
+        // Another kind of file makes the save write every part, IronCalc's metadata part among them.
+        let path = path.with_extension("xlsm");
         save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
         let saved = read_sheet1_xml(&path);
         assert!(saved.contains(dropped), "{saved}");

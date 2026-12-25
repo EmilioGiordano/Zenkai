@@ -338,7 +338,7 @@ fn a_new_sheet_does_not_take_the_settings_of_a_deleted_one() {
     )
     .unwrap();
     let saved = std::fs::read(&saved_path).unwrap();
-    assert_none_of_the_report_settings(&part(&saved, "xl/worksheets/sheet2.xml"));
+    assert_none_of_the_report_settings(&part(&saved, "xl/worksheets/sheet3.xml"));
 
     let again = open_xlsx(&saved_path).unwrap().workbook.to_xlsx().unwrap();
     assert_none_of_the_report_settings(&part(&again, "xl/worksheets/sheet2.xml"));
