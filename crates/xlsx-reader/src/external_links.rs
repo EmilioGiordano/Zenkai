@@ -191,8 +191,13 @@ pub fn external_links<R: Read + Seek>(source: R) -> Result<ExternalLinks, ReadEr
 }
 
 pub(crate) fn before_the_end(text: &str, added: String) -> Result<String, ReadError> {
-    let end = text
+    let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+    let root = document.root_element().range();
+    // Nothing but the name follows `</` in the end tag that closes the range.
+    let end = text[root.clone()]
         .rfind("</")
+        .filter(|_| !text[root.clone()].ends_with("/>"))
+        .map(|end| root.start + end)
         .ok_or_else(|| unreadable("a part of the package holds nothing"))?;
     Ok(format!("{}{added}{}", &text[..end], &text[end..]))
 }
@@ -309,6 +314,19 @@ mod tests {
         ExternalLink {
             xml: b"<externalLink/>".to_vec(),
             relationships: Some(b"<Relationships/>".to_vec()),
+        }
+    }
+
+    #[test]
+    fn what_is_added_goes_inside_the_root_whatever_follows_it() {
+        let root = "<Types><Override/><!-- </Types> --></Types >";
+        for after in ["", "\n<!-- </Types> -->", "<?x </Types>?>"] {
+            let written = before_the_end(&format!("{root}{after}"), "<New/>".to_string()).unwrap();
+            let expected = "<Types><Override/><!-- </Types> --><New/></Types >";
+            assert_eq!(written, format!("{expected}{after}"));
+        }
+        for empty in ["<Types/>", "<Types/><!-- </Types> -->", ""] {
+            assert!(before_the_end(empty, String::new()).is_err(), "{empty}");
         }
     }
 
