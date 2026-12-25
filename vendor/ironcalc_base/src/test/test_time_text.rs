@@ -18,15 +18,20 @@ fn value_of(model: &mut Model, formula: &str) -> String {
     model._get_text("B1")
 }
 
+// The answers here are those of Excel 2021.
 #[test]
 fn arithmetic_reads_a_time_held_as_text() {
     for (text, days) in [
         ("12:30", 12.5 / 24.0),
+        ("12:30  ", 12.5 / 24.0),
+        ("12:60", 13.0 / 24.0),
         ("9:05:30", 32_730.0 / 86_400.0),
         ("6:45 PM", 0.78125),
         ("24:00", 1.0),
         ("36:00", 1.5),
         ("1/1/2020 6:00", NEW_YEAR_2020 + 0.25),
+        ("6:00 1/1/2020", NEW_YEAR_2020 + 0.25),
+        ("2024-01-10 ", 45_301.0),
     ] {
         let mut model = with_text(text);
         for formula in [
@@ -72,7 +77,10 @@ fn a_text_that_is_no_time_is_still_no_number() {
         ":30",
         "1:2:3:4",
         "32/13/2020 10:30",
-        // Excel refuses it, as the workbooks of `calc_tests` hold.
+        "-12:30",
+        " 12:30",
+        "12:30\t",
+        "12:30\u{a0}",
         " 2024-01-10 ",
     ] {
         let mut model = with_text(text);

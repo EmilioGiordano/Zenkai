@@ -60,11 +60,13 @@ impl<'a> Model<'a> {
     /// The number a text is worth where one is needed: also a time, or a date with a time.
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
         self.cast_number_or_date(s).or_else(|| {
-            // Excel refuses a date with spaces around it here, which a criterion takes.
-            if s.trim().len() != s.len() {
+            // Excel takes the spaces after a date or a time and nothing else around it, where a
+            // criterion takes any.
+            let text = s.trim_end_matches(' ');
+            if text.trim() != text {
                 return None;
             }
-            criterion_number(s, self.locale, self.workbook.settings.date_system)
+            criterion_number(text, self.locale, self.workbook.settings.date_system)
         })
     }
 
