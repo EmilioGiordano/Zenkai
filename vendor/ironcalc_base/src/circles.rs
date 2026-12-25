@@ -88,7 +88,7 @@ impl OpenedValues {
             None if self.is_full || fills_other_cells(cell) => return None,
             None => cell.formula_value()?,
         };
-        // A circle without a value is saved as #VALUE!, which then stands for none.
+        // Other builds saved a circle without a value as #VALUE!, which then stands for none.
         let is_kept = match value {
             FormulaValue::Error(error) => matches!(
                 error.ei,
