@@ -13,10 +13,10 @@ use crate::{
         parser::{structured_reference::any_node, Node},
         token::Error,
     },
-    functions::Function,
     line_edit::{may_read_a_name, LineEdit},
     model::Model,
     name_dependencies::NAMES_SHEET,
+    name_formulas::depends_on_the_sheets,
     open_budget::cell_text_bytes,
     types::{Cell, FormulaValue},
     user_model::recalculation::Edits,
@@ -102,21 +102,6 @@ impl OpenedValues {
 
 fn fills_other_cells(cell: &Cell) -> bool {
     matches!(cell, Cell::ArrayFormula(array) if array.r != (1, 1))
-}
-
-// Whether adding or renaming a sheet may change what the formula gives.
-fn depends_on_the_sheets(node: &Node) -> bool {
-    any_node(node, &|node| {
-        matches!(
-            node,
-            Node::WrongReferenceKind { .. }
-                | Node::WrongRangeKind { .. }
-                | Node::FunctionKind {
-                    kind: Function::Sheet | Function::Sheets,
-                    ..
-                }
-        )
-    })
 }
 
 // Stands for what formulas such as OFFSET read, which can be any cell. No name has this row.
@@ -410,7 +395,9 @@ impl Model<'_> {
             last: (LAST_ROW, LAST_COLUMN),
         });
         self.circular_values_reached(&Edits {
-            cells: self.cells_whose_formula(&depends_on_the_sheets),
+            cells: self.cells_whose_formula(&|node| {
+                depends_on_the_sheets(node, &self.parsed_defined_names)
+            }),
             areas: areas.into_iter().collect(),
             ..Edits::default()
         })
