@@ -1131,6 +1131,39 @@ fn a_let_keeps_a_range_whole_and_takes_one_cell_of_it_to_compute() {
             "LET(x,INDEX(A1:A3,2),x*2)",
         ),
         (
+            "_xlfn.LET(_xlpm.x,INDEX(A1:B3,2),_xlpm.x*2)",
+            "LET(x,INDEX(A1:B3,2),x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,INDEX(A1:B3,2,0),_xlpm.x*2)",
+            "LET(x,INDEX(A1:B3,2,0),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,INDEX(Start,A2/20),_xlpm.x*2)",
+            "LET(x,INDEX(Start,A2/20),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,_xlfn.XLOOKUP(20,A1:A3,A1:A3),_xlpm.x*2)",
+            "LET(x,XLOOKUP(20,A1:A3,A1:A3),x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,_xlfn.XLOOKUP(20,A1:A3,A1:B3),_xlpm.x*2)",
+            "LET(x,XLOOKUP(20,A1:A3,A1:B3),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,_xlfn.UNIQUE(A1:A3),_xlpm.x*2)",
+            "LET(x,UNIQUE(A1:A3),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,_xlfn.SEQUENCE(3),_xlpm.x*2)",
+            "LET(x,SEQUENCE(3),@x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,SUM(Start),_xlpm.x*2)",
+("_xlfn.LET(_xlpm.x,SUM(Start),_xlpm.x*2)", "LET(x,SUM(Start),x*2)"),
+("_xlfn.LET(_xlpm.x,AVERAGE(Start),_xlpm.x*2)", "LET(x,AVERAGE(Start),x*2)"),
+("_xlfn.LET(_xlpm.x,COUNT(Start),_xlpm.x*2)", "LET(x,COUNT(Start),x*2)"),
+        (
             "_xlfn.LET(_xlpm.x,IF(TRUE,Start),_xlpm.x*2)",
             "LET(x,IF(TRUE,Start),@x*2)",
         ),

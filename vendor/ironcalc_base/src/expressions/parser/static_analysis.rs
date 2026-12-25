@@ -427,11 +427,59 @@ fn may_give_several(node: &Node, variables: &mut Variables) -> bool {
             kind: Function::Index,
             args,
         } if args.iter().skip(1).all(is_position) => false,
+        Node::FunctionKind { kind, args } => match static_analysis_on_function(kind, args) {
+            StaticResult::Unknown => gives_an_array(kind),
+            result => result.may_spill(),
+        },
         node => matches!(
             run_static_analysis_on_node(node),
-            StaticResult::Range(_, _) | StaticResult::Array(_, _) | StaticResult::OneCellOrMore
+            StaticResult::Range(_, _) | StaticResult::Array(_, _)
         ),
     }
+}
+
+// Of the functions whose result has an unknown shape, those that may give several cells. The others,
+// as AVERAGE and TODAY, give one value.
+fn gives_an_array(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::Bycol
+            | Function::Byrow
+            | Function::Choosecols
+            | Function::Chooserows
+            | Function::Drop
+            | Function::Expand
+            | Function::Filter
+            | Function::Frequency
+            | Function::Growth
+            | Function::Hstack
+            | Function::Linest
+            | Function::Logest
+            | Function::Makearray
+            | Function::Map
+            | Function::Minverse
+            | Function::Mmult
+            | Function::ModeMult
+            | Function::Munit
+            | Function::Randarray
+            | Function::Reduce
+            | Function::Scan
+            | Function::Sequence
+            | Function::Sort
+            | Function::Sortby
+            | Function::Take
+            | Function::Textsplit
+            | Function::Tocol
+            | Function::Torow
+            | Function::Transpose
+            | Function::Trend
+            | Function::Trimrange
+            | Function::Unique
+            | Function::Vstack
+            | Function::Wrapcols
+            | Function::Wraprows
+            | Function::Xlookup
+    )
 }
 
 /// Whether a typed formula, with this static result, is stored and saved as a dynamic array: it
