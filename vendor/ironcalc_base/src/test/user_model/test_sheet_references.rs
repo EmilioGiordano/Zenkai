@@ -295,10 +295,12 @@ fn the_tables_of_a_deleted_sheet_do_not_follow_another_that_takes_its_name() {
     assert_eq!(sheet_of(&model), "");
     model.new_sheet().unwrap();
     let added = model.model.workbook.worksheets.len() as u32 - 1;
+    // The new sheet takes the free name by itself, and a rename to the same name is no step.
+    model.rename_sheet(added, "Other").unwrap();
     model.rename_sheet(added, "Sheet2").unwrap();
     assert_eq!(sheet_of(&model), "");
-    // The rename, the new sheet and the deletion.
-    for _ in 0..3 {
+    // The two renames, the new sheet and the deletion.
+    for _ in 0..4 {
         model.undo().unwrap();
     }
     assert_eq!(sheet_of(&model), "Sheet2");
