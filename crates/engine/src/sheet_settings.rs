@@ -984,7 +984,7 @@ impl Carried {
         };
         if pending.contains(&Unsupported::Tables)
             && self.has_surviving_tables(sheet.sheet_id)
-            && matches!(remains, Remains::Unlinked | Remains::Nothing)
+            && !remains.links_tables()
         {
             lost.insert(Unsupported::Tables);
         }

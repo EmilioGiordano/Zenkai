@@ -3,7 +3,7 @@
 // their new cells. Anything else in the relationships, or a part that cannot be read here,
 // leaves the sheet without them, and a move on it drops its relationships as before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
 use crate::ReadError;
@@ -36,6 +36,9 @@ pub struct NoteParts {
     // The relationship id the sheet's legacyDrawing names.
     pub drawing_id: String,
     pub threaded: Option<NotePart>,
+    // The ids of the relationships to the parts above, which a save keeps when it leaves out
+    // those of a table.
+    pub note_ids: Vec<String>,
     // The ids of the table relationships beside the notes, which the sheet's tableParts
     // must list for a move to shift them.
     pub table_ids: Vec<String>,
@@ -85,24 +88,41 @@ struct Targets {
     drawing: String,
     drawing_id: String,
     threaded: Option<String>,
+    note_ids: Vec<String>,
     table_ids: Vec<String>,
 }
 
 // The note parts a sheet's relationships point at; None when they point at anything but
 // one comments part, one VML drawing, at most one threaded comments part, tables, which a
-// move shifts on its own, and printer settings, which name no cell.
+// move shifts on its own, and printer settings, which name no cell. A save picks the
+// relationships to keep by their ids, so each must have one of its own.
 fn note_targets(found: &[Relationship]) -> Option<Targets> {
     let mut comments = Vec::new();
     let mut drawings = Vec::new();
     let mut threaded = Vec::new();
+    let mut note_ids = Vec::new();
     let mut table_ids = Vec::new();
+    let mut ids = HashSet::new();
     for relationship in found {
         let part = relationship.part.clone()?;
+        let id = relationship.id.clone()?;
+        if !ids.insert(id.clone()) {
+            return None;
+        }
         match relationship.kind.as_str() {
-            "comments" => comments.push(part),
-            "vmlDrawing" => drawings.push((part, relationship.id.clone()?)),
-            "threadedComment" => threaded.push(part),
-            "table" => table_ids.push(relationship.id.clone()?),
+            "comments" => {
+                comments.push(part);
+                note_ids.push(id);
+            }
+            "vmlDrawing" => {
+                drawings.push((part, id.clone()));
+                note_ids.push(id);
+            }
+            "threadedComment" => {
+                threaded.push(part);
+                note_ids.push(id);
+            }
+            "table" => table_ids.push(id),
             "printerSettings" => {}
             _ => return None,
         }
@@ -116,6 +136,7 @@ fn note_targets(found: &[Relationship]) -> Option<Targets> {
         drawing,
         drawing_id,
         threaded: threaded.pop(),
+        note_ids,
         table_ids,
     })
 }
@@ -206,6 +227,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             drawing,
             drawing_id: targets.drawing_id,
             threaded,
+            note_ids: targets.note_ids,
             table_ids: targets.table_ids,
         }))
     }
@@ -380,6 +402,7 @@ mod tests {
             parts.threaded.map(|part| part.text),
             Some("<ThreadedComments/>".to_string())
         );
+        assert_eq!(parts.note_ids, ["rId1", "rId2", "rId3"]);
     }
 
     #[test]
@@ -393,7 +416,19 @@ mod tests {
         links.push(SheetLink::Table);
         let parts = notes_of(&entries(rels(&with_table)), &links).unwrap();
         assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.note_ids, ["rId1", "rId2"]);
         assert_eq!(parts.table_ids, ["rId3"]);
+    }
+
+    #[test]
+    fn notes_beside_a_relationship_without_an_id_of_its_own_are_not_read() {
+        let mut links = NOTES.to_vec();
+        links.push(SheetLink::Table);
+        let table = relationship(2, "table", "../tables/table1.xml");
+        let repeated = format!("{}{table}", noted());
+        assert_eq!(notes_of(&entries(rels(&repeated)), &links), None);
+        let without = noted().replace(r#" Id="rId2""#, "");
+        assert_eq!(notes_of(&entries(rels(&without)), &NOTES), None);
     }
 
     #[test]
