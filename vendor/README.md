@@ -352,6 +352,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/import/mod.rs`). The strings and their numbers are the same. Stands on its own; its
   test loads with `load_from_xlsx_bytes_with_strings`. Test:
   `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
+- The import splits the cell a formula is in, `<sheet>!<cell>`, at the last `!` instead of the
+  first, so a workbook with a formula on a sheet such as `hey!` opens (`parse_reference` in
+  `src/import/worksheets.rs`). Stands on its own. Test:
+  `parse_reference_splits_at_the_last_exclamation_mark` in the same file.
 
 Zenkai-only, not for upstream:
 
@@ -1941,6 +1945,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   read back as a cell of Sheet2 (`src/expressions/parser/stringify.rs`). Needs the `:` patch above.
   Tests: `test_ranges.rs` in `src/expressions/lexer/test` and `src/expressions/parser/tests`,
   `src/test/test_rows_columns.rs` and `crates/engine/tests/ranges_to_functions.rs`.
+- A range between two references, each written there or in INDEX, such as `A$1:INDEX(A:A,ROW())`, is
+  followed as the smallest range that holds both, since what INDEX gives lies inside its first
+  argument. It was evaluated after every edit. OFFSET, INDIRECT, a name or a computed argument at an end, two sheets, LET,
+  LAMBDA, SUMIF and AVERAGEIF with a range to add, and a name that holds such a range inside COUNTIF
+  and the like are still evaluated after every edit (`visit_range_between` in
+  `src/dependency_index.rs`). Needs the incremental recalculation patches. Tests:
+  `src/test/test_bounded_ranges.rs` and `crates/engine/tests/bounded_ranges_recalc.rs`.
 - Every minus of a formula is kept, so `--x` turns text and booleans into numbers and is written
   back; the parser dropped them in pairs, and `SUMPRODUCT(--(A1:A3>0))` gave 0
   (`src/expressions/parser/mod.rs`). Past 64 nested signs a run is read as the one or two that give
@@ -2288,6 +2299,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
   `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
   times. Tests: `src/test/test_signed_times.rs`.
+- `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
+  the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
+  (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
 
 Zenkai-only, not for upstream:
 

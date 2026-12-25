@@ -207,6 +207,8 @@ fn a_rename_reaches_the_rules_and_validations_of_the_saved_file() {
         ("New data", "'New data'"),
         ("R&D", "'R&D'"),
         ("It's", "'It''s'"),
+        ("hey!", "'hey!'"),
+        ("a'!b", "'a''!b'"),
         ("data", "data"),
     ] {
         for target in [SaveTarget::Document, SaveTarget::Copy] {
@@ -482,7 +484,7 @@ fn deleting_the_sheet_that_holds_the_validations_warns_about_nothing() {
     assert_eq!(save(&book, &path, SaveTarget::Document), []);
 }
 
-const NAMES: [&str; 5] = ["Data", "Data 2", "R&D", "It's", "Sales"];
+const NAMES: [&str; 6] = ["Data", "Data 2", "R&D", "It's", "a'!b", "Sales"];
 
 #[derive(Clone, Debug)]
 enum Op {
