@@ -3020,7 +3020,8 @@ impl<'a> Model<'a> {
                     let style = self.workbook.styles.get_style(new_style_index)?;
                     self.set_cell_style(sheet, row, column, &style)?;
                 }
-                // Update the "spill" area with placeholders
+                // Cells of the array from the start, so a formula evaluated before it that reads
+                // one evaluates the array first.
                 for r in row..row + height {
                     for c in column..column + width {
                         if r == row && c == column {
@@ -3038,7 +3039,14 @@ impl<'a> Model<'a> {
                                 .get_style_without_quote_prefix(new_style_index_spill)?;
                         }
 
-                        self.set_cell_with_string(sheet, r, c, "", new_style_index_spill)?;
+                        let placeholder = Cell::new_spill_cell(
+                            new_style_index_spill,
+                            (row, column),
+                            SpillValue::Number(0.0),
+                        );
+                        self.workbook
+                            .worksheet_mut(sheet)?
+                            .update_cell(r, c, placeholder)?;
                     }
                 }
                 return Ok(());

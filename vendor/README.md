@@ -311,6 +311,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   first value was shown and summed
   (`src/array_cells.rs`, `Model::evaluate_opened` in `src/open_budget.rs`). Needs the open
   budget. Tests: `src/array_cells.rs` and `crates/engine/tests/array_missing_cells.rs`.
+- The other cells of an array formula that is entered are cells of the array from the start, not
+  an empty text, so a formula evaluated before the array that reads one evaluates the array first
+  instead of keeping `#VALUE!` (`Model::set_user_array_formula` in `src/model.rs`). Stands on its
+  own. Tests: `a_formula_above_an_array_reads_its_other_cells_at_once` in
+  `src/test/user_model/test_array_formulas.rs` and
+  `a_formula_above_an_array_that_comes_back_is_right_and_saved_so` in
+  `crates/engine/src/cell_entry.rs`.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
   cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
