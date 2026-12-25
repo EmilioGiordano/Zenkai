@@ -1,4 +1,4 @@
-// Spec: renaming a sheet keeps the charts, links, tables, pivot sources and everything else the
+// Spec: renaming or adding a sheet keeps the charts, links, tables, pivot sources and everything else the
 // file holds, and gives each the new name, in the next save, after an undo and in any path.
 #![allow(clippy::unwrap_used)]
 
@@ -210,12 +210,37 @@ const PARTS_OF_THE_MODEL: [&str; 6] = [
     "docProps/core.xml",
 ];
 
+fn assert_relationships_resolve(parts: &Parts) {
+    for (name, part) in parts.iter().filter(|(name, _)| name.ends_with(".rels")) {
+        let (folder, _) = name.split_once("_rels/").unwrap();
+        let document = roxmltree::Document::parse(part).unwrap();
+        for target in document
+            .descendants()
+            .filter(|node| node.attribute("TargetMode") != Some("External"))
+            .filter_map(|node| node.attribute("Target"))
+            .filter(|target| !target.starts_with('#'))
+        {
+            let mut path: Vec<&str> = match target.strip_prefix('/') {
+                Some(_) => Vec::new(),
+                None => folder.split_terminator('/').collect(),
+            };
+            for segment in target.trim_start_matches('/').split('/') {
+                match segment {
+                    ".." => drop(path.pop()),
+                    segment => path.push(segment),
+                }
+            }
+            assert!(parts.contains_key(&path.join("/")), "{name}: {target}");
+        }
+    }
+}
+
 fn assert_follows(source: &Parts, saved: &Path, names: [&str; 3]) {
     let saved = parts(saved);
-    assert_eq!(
-        source.keys().collect::<Vec<_>>(),
-        saved.keys().collect::<Vec<_>>()
-    );
+    for name in saved.keys().filter(|name| !source.contains_key(*name)) {
+        assert!(name.starts_with("xl/worksheets/sheet"), "{name}");
+    }
+    assert_relationships_resolve(&saved);
     for (name, part) in source {
         if PARTS_OF_THE_MODEL.contains(&name.as_str()) || name.starts_with("xl/comments") {
             continue;
@@ -236,7 +261,7 @@ fn names_of(book: &Workbook) -> Vec<String> {
 fn assert_same_model(book: &Workbook, saved: &Path) {
     let reopened = open(saved);
     assert_eq!(names_of(&reopened), names_of(book));
-    for sheet in (0..3).map(SheetId) {
+    for sheet in (0..names_of(book).len() as u32).map(SheetId) {
         for at in ["A1", "A2", "A3", "B2", "B4"].map(pos) {
             assert_eq!(reopened.input(sheet, at), book.input(sheet, at));
             assert_eq!(reopened.cell(sheet, at).text, book.cell(sheet, at).text);
@@ -322,7 +347,7 @@ fn a_reference_that_cannot_be_read_leaves_the_rename_to_a_whole_save() {
         let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
         let refused = save_xlsx(snapshot);
         assert!(
-            matches!(refused, Err(EngineError::SheetNamesNotCopied { .. })),
+            matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
             "{part}: {refused:?}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -464,8 +489,89 @@ fn a_formula_of_a_table_moves_with_the_rows_of_the_renamed_sheet_it_reads() {
     );
 }
 
+#[test]
+fn a_new_sheet_joins_the_file_and_nothing_else_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    let added = book.add_sheet().unwrap();
+    book.rename_sheet(added, "R&D <new>").unwrap();
+    book.set_input(added, pos("A1"), "some text").unwrap();
+    book.set_input(added, pos("A2"), "=Data!A2*3").unwrap();
+    book.set_input(PLOTS, pos("A3"), "='R&D <new>'!A2").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_follows(&held, &path, NAMES);
+    assert_same_model(&book, &path);
+
+    let mut book = open(&path);
+    book.set_input(added, pos("A2"), "=Data!A2*4").unwrap();
+    book.rename_sheet(added, "Later").unwrap();
+    book.add_sheet().unwrap();
+    let copy = dir.path().join("copy.xlsx");
+    assert_eq!(save(&book, &copy), []);
+    assert_follows(&held, &copy, NAMES);
+    assert_same_model(&book, &copy);
+    assert_eq!(names_of(&book).len(), 5);
+}
+
+#[test]
+fn an_undone_new_sheet_leaves_the_file_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let before = std::fs::read(&path).unwrap();
+    let mut book = open(&path);
+    book.add_sheet().unwrap();
+    book.undo().unwrap();
+    assert_eq!(save(&book, &path), []);
+    let held = parts(&path);
+    std::fs::write(&path, before).unwrap();
+    assert_eq!(held, parts(&path));
+}
+
+// The model does not hold chart sheets, so it may give a new sheet the number of one.
+#[test]
+fn a_new_sheet_with_the_number_of_a_chart_sheet_is_left_to_a_whole_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart_sheet.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Data").unwrap();
+    let mut chart = Chart::new(ChartType::Line);
+    chart.add_series().set_values("Data!$A$1:$A$3");
+    let shown = source.add_chartsheet().set_name("Chart1").unwrap();
+    shown.insert_chart(0, 0, &chart).unwrap();
+    source.save(&path).unwrap();
+    let mut book = open(&path);
+    assert_eq!(names_of(&book), ["Data"]);
+
+    book.rename_sheet(DATA, "New").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert!(parts(&path)["xl/charts/chart1.xml"].contains("New!$A$1:$A$3"));
+
+    book.rename_sheet(DATA, "Chart1").unwrap();
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    let refused = save_xlsx(snapshot);
+    assert!(matches!(
+        refused,
+        Err(EngineError::SheetListNotCopied { .. })
+    ));
+    book.undo().unwrap();
+
+    let mut book = open(&path);
+    book.add_sheet().unwrap();
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    let refused = save_xlsx(snapshot);
+    assert!(matches!(
+        refused,
+        Err(EngineError::SheetListNotCopied { .. })
+    ));
+    assert!(save(&book, &path).contains(&Unsupported::Charts));
+    assert_eq!(names_of(&open(&path)).len(), 2);
+}
+
 #[derive(Clone, Debug)]
 enum Step {
+    Add,
     Rename(u32, &'static str),
     Set(u32, i32),
     Undo,
@@ -486,6 +592,7 @@ fn step() -> impl Strategy<Value = Step> {
         "Año",
     ];
     prop_oneof![
+        1 => Just(Step::Add),
         4 => (0u32..3, prop::sample::select(names.to_vec())).prop_map(|(s, n)| Step::Rename(s, n)),
         2 => (0u32..3, -9i32..9).prop_map(|(s, n)| Step::Set(s, n)),
         2 => Just(Step::Undo),
@@ -499,15 +606,20 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     #[test]
-    fn any_renames_edits_and_undos_leave_the_file_with_the_names_of_the_model(
+    fn any_renames_additions_edits_and_undos_leave_the_file_with_the_names_of_the_model(
         steps in prop::collection::vec(step(), 1..14),
     ) {
         let dir = tempfile::tempdir().unwrap();
         let path = source(dir.path());
         let held = parts(&path);
         let mut book = open(&path);
+        let mut in_file = NAMES.len();
         for (at, step) in steps.into_iter().chain([Step::Save]).enumerate() {
             let saved = match step {
+                Step::Add => {
+                    book.add_sheet().unwrap();
+                    continue;
+                }
                 // Refused when another sheet has the name.
                 Step::Rename(sheet, name) => {
                     let taken = names_of(&book).iter().any(|held| held == name);
@@ -529,8 +641,13 @@ proptest! {
                 Step::Save => path.clone(),
                 Step::SaveElsewhere => dir.path().join(format!("copy{at}.xlsx")),
             };
-            prop_assert_eq!(save(&book, &saved), []);
             let names = names_of(&book);
+            // Undoing the addition of a sheet the file has takes it out, which a whole save does.
+            if names.len() < in_file {
+                break;
+            }
+            in_file = names.len();
+            prop_assert_eq!(save(&book, &saved), []);
             let renamed = [names[0].as_str(), names[1].as_str(), names[2].as_str()];
             // The first save that renames nothing leaves the titles of the sheets.
             if parts(&saved)["docProps/app.xml"].contains("TitlesOfParts") {
