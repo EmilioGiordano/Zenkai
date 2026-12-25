@@ -59,6 +59,11 @@ fn formats(model: &Model) -> Vec<String> {
         .collect()
 }
 
+fn asks(model: &Model) -> bool {
+    let settings = &model.workbook.settings;
+    settings.calculation.full_calculation_on_load
+}
+
 #[track_caller]
 fn assert_same(model: &Model, whole: &Model, what: &str) {
     assert_eq!(cells(model), cells(whole), "{what}");
@@ -68,6 +73,7 @@ fn assert_same(model: &Model, whole: &Model, what: &str) {
     let circular = |model: &Model| model.dependencies.as_ref().map(|d| d.circular.clone());
     assert_eq!(circular(model), circular(whole), "{what}");
     assert_eq!(model.missing_dependencies(), Some(Vec::new()), "{what}");
+    assert_eq!(asks(model), asks(whole), "{what}");
 }
 
 // Opens the book both ways and gives the one under test.
@@ -156,6 +162,30 @@ fn a_circle_met_only_with_the_values_of_another_evaluates_everything_again() {
     let model = opened_as_whole(&book);
     assert_eq!(model._get_text("A3"), "50");
     assert!(model.full_evaluations() > 1);
+}
+
+// The zeros in C are met only until A has its values, and the circle in D only from then on, so
+// what reads D is evaluated apart after a circle was left out.
+#[test]
+fn a_file_asks_for_a_calculation_as_when_everything_is_evaluated_again() {
+    let circles = [
+        ("C1", "=IFERROR(IF(A1=5,1,1),C2)", Some(0.0)),
+        ("C2", "=C1", Some(0.0)),
+        ("D1", "=IFERROR(IF(A1=5,D2,0),0)", Some(8.0)),
+        ("D2", "=D1", Some(8.0)),
+    ];
+    for (value, still_asks) in [(Some(0.0), false), (None, true)] {
+        let mut others = circles.to_vec();
+        others.push(("D3", "=D1*2", value));
+        let mut book = circle_and(&others);
+        book.settings.calculation.full_calculation_on_load = true;
+        let model = opened_as_whole(&book);
+        assert_eq!(model._get_text("C2"), "1");
+        assert_eq!(model._get_text("D3"), "16");
+        assert_eq!(asks(&model), still_asks);
+        assert_eq!(model.full_evaluations(), 2);
+        assert_eq!(opened(&book, EVERYTHING_AGAIN).full_evaluations(), 3);
+    }
 }
 
 // From 1,024 cells on, what a range holds is kept while the formulas are evaluated.
@@ -399,44 +429,138 @@ impl Random {
         }
         model.workbook
     }
+
+    // A circle that reads `other`. Some are met only while `other` has no value, and some only
+    // once it has one.
+    fn circle(
+        &mut self,
+        model: &mut Model,
+        other: &str,
+        value: fn(&mut Random) -> FormulaValue,
+    ) -> String {
+        let ring: Vec<String> = (0..1 + self.below(3)).map(|_| self.cell()).collect();
+        for (cell, read) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let formula = match self.below(5) {
+                0 => format!("={read}"),
+                1 => format!("={read}+{other}"),
+                2 => format!("=IF({other}>4,{read},{read}+1)"),
+                3 => format!("=IFERROR(IF({other}>0,1,1),{read})"),
+                _ => format!("=IFERROR(IF({other}>0,{read},0),0)"),
+            };
+            model._set(cell, &formula);
+            store(model, cell, value(self));
+        }
+        ring[0].clone()
+    }
+
+    fn zero_or_missing(&mut self) -> FormulaValue {
+        match self.below(3) {
+            0 => FormulaValue::Unevaluated,
+            _ => FormulaValue::Number(0.0),
+        }
+    }
+
+    fn number(&mut self) -> FormulaValue {
+        FormulaValue::Number(1.0 + self.below(8) as f64)
+    }
+
+    // One that asks for a full calculation, where a circle of zeros has no values.
+    fn asking_book(&mut self) -> Workbook {
+        let mut model = Model::from_workbook(self.book(), "en").unwrap();
+        let mut read = self.cell();
+        if self.below(3) != 0 {
+            let other = self.cell();
+            read = self.circle(&mut model, &other, Random::zero_or_missing);
+        }
+        for _ in 0..1 + self.below(2) {
+            let other = match self.below(2) {
+                0 => read.clone(),
+                _ => self.cell(),
+            };
+            self.circle(&mut model, &other, Random::number);
+        }
+        if self.below(3) == 0 {
+            let (cell, other) = (self.cell(), self.cell());
+            model._set(&cell, &format!("={other}*2"));
+            store(&mut model, &cell, FormulaValue::Unevaluated);
+        }
+        let settings = &mut model.workbook.settings;
+        settings.calculation.full_calculation_on_load = true;
+        model.workbook
+    }
 }
 
-// Opens books both ways, edits both alike and compares them after each step.
+struct Compared {
+    keeps_circles: bool,
+    is_apart: bool,
+    reads_at_run_time: bool,
+    asks: bool,
+}
+
+// Opens a book both ways, edits both alike and compares them after each step. Gives how it opened.
+fn compare_book(seed: u64, book: &Workbook, random: &mut Random) -> Compared {
+    let model = opened(book, MAX_EVALUATED_AGAIN);
+    let whole = opened(book, EVERYTHING_AGAIN);
+    assert_same(&model, &whole, &format!("seed {seed}, opened"));
+    let dependencies = model.dependencies.as_ref().unwrap();
+    let compared = Compared {
+        keeps_circles: whole.keeps_circles,
+        is_apart: model.full_evaluations() < whole.full_evaluations(),
+        reads_at_run_time: dependencies.index.has_reads_at_run_time(),
+        asks: asks(&model),
+    };
+    let mut model = UserModel::from_model(model);
+    let mut whole = UserModel::from_model(whole);
+    for step in 0..3 {
+        let sheet = random.below(SHEETS) as u32;
+        let row = 1 + random.below(ROWS as u64) as i32;
+        let column = 1 + random.below(COLUMNS as u64) as i32;
+        let input = random.input(false);
+        let edited = model.set_user_input(sheet, row, column, &input);
+        assert_eq!(edited, whole.set_user_input(sheet, row, column, &input));
+        if random.below(3) == 0 {
+            model.undo().unwrap();
+            whole.undo().unwrap();
+        }
+        let what = format!("seed {seed}, step {step}");
+        assert_same(model.get_model(), whole.get_model(), &what);
+    }
+    compared
+}
+
 fn compare_books(seeds: std::ops::Range<u64>) {
     let books = seeds.end - seeds.start;
     let (mut kept, mut apart, mut at_run_time) = (0, 0, 0);
     for seed in seeds {
         let mut random = Random(seed);
         let book = random.book();
-        let model = opened(&book, MAX_EVALUATED_AGAIN);
-        let whole = opened(&book, EVERYTHING_AGAIN);
-        assert_same(&model, &whole, &format!("seed {seed}, opened"));
-        kept += u64::from(whole.keeps_circles);
-        if model.full_evaluations() < whole.full_evaluations() {
-            apart += 1;
-            let dependencies = model.dependencies.as_ref().unwrap();
-            at_run_time += u64::from(dependencies.index.has_reads_at_run_time());
-        }
-        let mut model = UserModel::from_model(model);
-        let mut whole = UserModel::from_model(whole);
-        for step in 0..3 {
-            let sheet = random.below(SHEETS) as u32;
-            let row = 1 + random.below(ROWS as u64) as i32;
-            let column = 1 + random.below(COLUMNS as u64) as i32;
-            let input = random.input(false);
-            let edited = model.set_user_input(sheet, row, column, &input);
-            assert_eq!(edited, whole.set_user_input(sheet, row, column, &input));
-            if random.below(3) == 0 {
-                model.undo().unwrap();
-                whole.undo().unwrap();
-            }
-            let what = format!("seed {seed}, step {step}");
-            assert_same(model.get_model(), whole.get_model(), &what);
-        }
+        let compared = compare_book(seed, &book, &mut random);
+        kept += u64::from(compared.keeps_circles);
+        apart += u64::from(compared.is_apart);
+        at_run_time += u64::from(compared.is_apart && compared.reads_at_run_time);
     }
     assert!(kept * 2 > books, "only {kept} of {books} keep a circle");
     assert!(apart * 3 > books, "only {apart} of {books} apart");
     assert!(at_run_time * 10 > books, "only {at_run_time} of {books}");
+}
+
+#[test]
+fn random_books_that_ask_for_a_calculation_open_as_evaluated_whole() {
+    const BOOKS: u64 = 250;
+    let (mut kept, mut apart, mut asking) = (0, 0, 0);
+    for seed in 0..BOOKS {
+        let mut random = Random(seed);
+        let book = random.asking_book();
+        let compared = compare_book(seed, &book, &mut random);
+        kept += u64::from(compared.keeps_circles);
+        apart += u64::from(compared.is_apart);
+        asking += u64::from(compared.asks);
+    }
+    assert!(kept * 4 > BOOKS, "only {kept} of {BOOKS} keep a circle");
+    assert!(apart * 20 > BOOKS, "only {apart} of {BOOKS} apart");
+    assert!(asking * 20 > BOOKS, "only {asking} of {BOOKS} still ask");
+    let answered = BOOKS - asking;
+    assert!(answered * 20 > BOOKS, "only {answered} of {BOOKS} do not");
 }
 
 #[test]
