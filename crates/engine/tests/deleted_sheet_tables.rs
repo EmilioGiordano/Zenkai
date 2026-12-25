@@ -1,6 +1,5 @@
-// Spec: deleting a sheet puts #REF! in the formulas the tables that stay hold for their columns,
-// where they read the sheet or a table of it, as in the cells. Undo gives them back, and a save
-// changes nothing else of a table part.
+// Spec: a deleted sheet and its tables read #REF! in the column formulas of the other tables, as
+// in the cells. Undo gives them back, and a save changes nothing else of a table part.
 #![allow(clippy::unwrap_used)]
 
 use std::io::Read;
@@ -8,7 +7,7 @@ use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, TableFunction, Workbook as Source};
 use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, RowIdx, SheetId};
 
 const KEEP: SheetId = SheetId(0);
 const COSTS: SheetId = SheetId(1);
@@ -119,6 +118,7 @@ fn the_formulas_of_a_table_lose_a_table_of_a_deleted_sheet() {
 fn the_formulas_of_a_table_lose_the_cells_of_a_deleted_sheet() {
     for (formula, lost) in [
         ("Gone!$A$2*2", "#REF!*2"),
+        ("SUM(Gone!Other[Q])", "SUM(#REF!)"),
         (
             "SUM(Gone!$A$2:$A$3)+SUM(Other[Q])+Costs!$A$2",
             "SUM(#REF!)+SUM(#REF!)+Costs!$A$2",
@@ -151,6 +151,21 @@ fn undo_gives_the_formulas_of_a_table_back_and_redo_takes_them_again() {
     book.undo().unwrap();
     save(&book, &path, SaveTarget::Document);
     assert_eq!(part(&path, STAY_PART), in_file);
+}
+
+#[test]
+fn undo_of_a_moved_row_and_a_deletion_gives_the_table_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path, "SUM(Other[Q])+Costs!$A$2");
+    let in_file = part(&path, STAY_PART);
+    book.delete_sheet(GONE).unwrap();
+    book.insert_rows(COSTS, RowIdx::new(0).unwrap(), 1).unwrap();
+    let moved = copied(&book, dir.path());
+    assert!(moved.contains(">SUM(#REF!)+Costs!$A$3</"), "{moved}");
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(copied(&book, dir.path()), in_file);
 }
 
 #[test]
