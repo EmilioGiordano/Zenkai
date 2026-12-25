@@ -242,7 +242,7 @@ fn compare(model: &UserModel, op: &Op) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-// Four tests, each with its own seed, so that they run at the same time.
+// Six tests, each with its own seed, so that they run at the same time.
 #[test]
 fn ranges_to_index_match_a_full_evaluation_1() {
     check_random_edits(1);
@@ -261,6 +261,16 @@ fn ranges_to_index_match_a_full_evaluation_3() {
 #[test]
 fn ranges_to_index_match_a_full_evaluation_4() {
     check_random_edits(4);
+}
+
+#[test]
+fn ranges_to_index_match_a_full_evaluation_5() {
+    check_random_edits(5);
+}
+
+#[test]
+fn ranges_to_index_match_a_full_evaluation_6() {
+    check_random_edits(6);
 }
 
 // Formulas that read one another nest deeper than the stack of a test holds in an unoptimized
