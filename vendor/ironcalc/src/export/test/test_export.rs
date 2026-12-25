@@ -557,6 +557,58 @@ fn test_defined_name_lambda_exports_excel_prefixes() {
 }
 
 #[test]
+fn functions_are_saved_with_the_prefix_excel_expects() {
+    let formulas = [
+        ("FORECAST.LINEAR(4,B1:B3,C1:C3)", "_xlfn."),
+        ("DAYS(10,3)", "_xlfn."),
+        ("GAUSS(1)", "_xlfn."),
+        ("GAMMA.DIST(1,2,3,TRUE)", "_xlfn."),
+        ("CEILING(2.5,1)", ""),
+        ("GAMMALN(4)", ""),
+        ("ISO.CEILING(2.5)", ""),
+    ];
+    let mut model = new_empty_model();
+    for (row, value) in [(1, "1"), (2, "2"), (3, "4")] {
+        for column in [2, 3] {
+            model
+                .set_user_input(0, row, column, value.to_string())
+                .unwrap();
+        }
+    }
+    for (row, (formula, _)) in (1..).zip(formulas) {
+        model
+            .set_user_input(0, row, 1, format!("={formula}"))
+            .unwrap();
+    }
+    model.evaluate();
+
+    let temp_file_name = "temp_file_test_function_prefixes.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let file = fs::File::open(temp_file_name).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut sheet_xml = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("xl/worksheets/sheet1.xml").unwrap(),
+        &mut sheet_xml,
+    )
+    .unwrap();
+    drop(archive);
+    let loaded = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+
+    for (row, (formula, prefix)) in (1..).zip(formulas) {
+        assert!(
+            sheet_xml.contains(&format!(">{prefix}{formula}</f>")),
+            "{prefix}{formula} is not in {sheet_xml}"
+        );
+        assert_eq!(
+            loaded.get_cell_formula(0, row, 1).unwrap(),
+            Some(format!("={formula}"))
+        );
+    }
+}
+
+#[test]
 fn unevaluated_formula_is_an_error_not_a_panic() {
     let mut model = new_empty_model();
     model.set_user_input(0, 1, 1, "=1+1".to_string()).unwrap();
