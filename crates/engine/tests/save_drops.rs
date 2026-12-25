@@ -13,7 +13,8 @@ use rust_xlsxwriter::{
     DataValidationRule, Format, Formula, Note, Table, Workbook as Source, Worksheet,
 };
 use zenkai_engine::{
-    Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx, scan_unsupported,
+    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    scan_unsupported,
 };
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
@@ -423,6 +424,73 @@ fn extended_validations_that_cannot_be_read_are_dropped_and_said_so() {
         !written.iter().any(|e| e == "dataValidations"),
         "{written:?}"
     );
+}
+
+// The readers skip the comment, and the settings of the sheet, taken from its text, do not.
+fn with_unreadable_settings(path: &Path) {
+    let comment = "<!-- 1 > 0 <sheetData> --><sheetData>";
+    with_held_sheet_replaced(path, &[("<sheetData>", comment)]);
+}
+
+fn whole_numbers(sheet: &mut Worksheet) {
+    let rule = DataValidation::new().allow_whole_number(DataValidationRule::Between(1, 10));
+    sheet.add_data_validation(0, 0, 2, 0, &rule).unwrap();
+}
+
+#[test]
+fn validations_of_a_sheet_whose_settings_cannot_be_read_are_told_beside_a_readable_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), whole_numbers);
+    let validations = held_sheet(&std::fs::read(&path).unwrap());
+    let from = validations.find("<dataValidations").unwrap();
+    let to = validations.find("</dataValidations>").unwrap() + "</dataValidations>".len();
+    with_part_replaced(
+        &path,
+        "xl/worksheets/sheet2.xml",
+        &[(
+            "</sheetData>",
+            &format!("</sheetData>{}", &validations[from..to]),
+        )],
+    );
+    with_unreadable_settings(&path);
+    let book = open_xlsx_with(&path, XlsxReader::IronCalc)
+        .unwrap()
+        .workbook;
+    let saved = save(&book, &dir.path().join("saved.xlsx"));
+    assert!(!held_sheet(&saved.bytes).contains("dataValidations"));
+    let other = part(&saved.bytes, "xl/worksheets/sheet2.xml").unwrap();
+    assert!(
+        String::from_utf8(other)
+            .unwrap()
+            .contains("<dataValidations")
+    );
+    assert_eq!(saved.dropped, [Unsupported::DataValidation]);
+}
+
+#[test]
+fn a_copy_of_a_sheet_whose_settings_cannot_be_read_tells_its_validations_are_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), whole_numbers);
+    with_unreadable_settings(&path);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.duplicate_sheet(SheetId(0)).unwrap();
+    book.delete_sheet(SheetId(0)).unwrap();
+    let saved = save(&book, &dir.path().join("saved.xlsx"));
+    assert!(!scan(&saved.bytes).contains(&Unsupported::DataValidation));
+    assert_eq!(saved.dropped, [Unsupported::DataValidation]);
+}
+
+#[test]
+fn unreadable_settings_without_validations_tell_of_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |_| {});
+    with_unreadable_settings(&path);
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.set_input(SheetId(0), pos("D10"), "5").unwrap();
+        let saved = save(&book, &dir.path().join(format!("{reader:?}.xlsx")));
+        assert!(!saved.dropped.contains(&Unsupported::DataValidation));
+    }
 }
 
 #[test]
