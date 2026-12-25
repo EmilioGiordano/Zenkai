@@ -937,7 +937,7 @@ fn deleting_the_whole_filter_range_removes_the_filter() {
 }
 
 #[test]
-fn subtotal_leaves_filtered_rows_out_and_rows_hidden_by_hand_only_from_101_on() {
+fn subtotal_9_counts_rows_hidden_by_hand_only_without_a_filter() {
     let mut book = people();
     book.set_input(SHEET, pos("D1"), "=SUBTOTAL(9,B2:B7)")
         .unwrap();
@@ -950,9 +950,59 @@ fn subtotal_leaves_filtered_rows_out_and_rows_hidden_by_hand_only_from_101_on() 
         .unwrap();
     assert_eq!(book.cell(SHEET, pos("E1")).text, "11");
     book.set_rows_hidden(SHEET, range("A2:A2"), true).unwrap();
-    // Excel: SUBTOTAL 1 to 11 still counts rows hidden by hand, never filtered ones.
-    assert_eq!(book.cell(SHEET, pos("D1")).text, "11");
+    // Excel: with a filter on, SUBTOTAL 1 to 11 leaves out rows hidden by hand as well.
+    assert_eq!(book.cell(SHEET, pos("D1")).text, "10");
     assert_eq!(book.cell(SHEET, pos("E1")).text, "10");
+}
+
+// The list of #884, with the values Excel 2021 gives at each step.
+#[test]
+fn subtotal_of_a_filtered_list_is_the_same_after_saving_and_opening() {
+    let mut book = Workbook::new_empty().unwrap();
+    let cities = [
+        ("Cba", "10"),
+        ("Salta", "50"),
+        ("Cba", "20"),
+        ("Salta", "40"),
+        ("Cba", "30"),
+        ("Salta", "60"),
+        ("Salta", "70"),
+        ("Cba", "80"),
+    ];
+    let mut input = vec![vec!["City".to_string(), "Amount".to_string()]];
+    input.extend(cities.map(|(city, amount)| vec![city.to_string(), amount.to_string()]));
+    book.set_inputs(SHEET, pos("A1"), &input).unwrap();
+    let below = [vec!["1000".to_string()], vec!["2000".to_string()]];
+    book.set_inputs(SHEET, pos("B12"), &below).unwrap();
+    let formulas = ["=SUBTOTAL(9,B2:B9)", "=SUBTOTAL(9,B2:B13)"].map(str::to_string);
+    book.set_inputs(SHEET, pos("D1"), &[formulas.to_vec()])
+        .unwrap();
+    let totals = |book: &Workbook| ["D1", "E1"].map(|cell| book.cell(SHEET, pos(cell)).text);
+
+    book.toggle_auto_filter(SHEET, range("A1:B9")).unwrap();
+    book.set_rows_hidden(SHEET, range("A12"), true).unwrap();
+    assert_eq!(totals(&book), ["360", "3360"]);
+    book.set_column_filter(SHEET, col('A'), shown(&["salta"], false))
+        .unwrap();
+    assert_eq!(totals(&book), ["220", "2220"]);
+    book.set_rows_hidden(SHEET, range("A8"), true).unwrap();
+    assert_eq!(totals(&book), ["150", "2150"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list.xlsx");
+    std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
+    let mut reopened = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+    assert_eq!(totals(&reopened), ["150", "2150"]);
+    reopened
+        .set_input(SHEET, pos("D1"), "=SUBTOTAL(9,B2:B9)+0")
+        .unwrap();
+    assert_eq!(totals(&reopened), ["150", "2150"]);
+
+    book.clear_filters(SHEET).unwrap();
+    assert_eq!(hidden_rows(&book), [12]);
+    assert_eq!(totals(&book), ["360", "3360"]);
+    book.undo().unwrap();
+    assert_eq!(totals(&book), ["150", "2150"]);
 }
 
 #[test]

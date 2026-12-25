@@ -27,7 +27,8 @@ const FUNCTIONS: [u32; 22] = [
 type Edit = fn(&mut Workbook) -> Result<(), crate::EngineError>;
 
 // The table Sales over C3:F8 of Data, whose filter on Kind hides rows 6 and 8, and row 10 below
-// it, hidden by hand. Readers holds every SUBTOTAL over its first and last columns.
+// it, hidden by hand, which SUBTOTAL leaves out while that filter is on. Readers holds every
+// SUBTOTAL over its first and last columns.
 fn filtered_book(path: &Path) -> Workbook {
     let mut source = Source::new();
     source.add_worksheet().set_name("Readers").unwrap();
@@ -208,10 +209,10 @@ fn subtotal_skips_the_filtered_rows_of_a_table_that_moves() {
     for (step, edit) in edits {
         let mut book = filtered_book(&path);
         let before = shown(&book);
-        assert_eq!(reader(&book, 8, 0), "111");
+        assert_eq!(reader(&book, 8, 0), "11");
         assert_eq!(reader(&book, 19, 0), "11");
-        assert_eq!(reader(&book, 8, 1), "1110");
-        assert_eq!(reader(&book, 0, 2), "222");
+        assert_eq!(reader(&book, 8, 1), "110");
+        assert_eq!(reader(&book, 0, 2), "22");
         assert_eq!(reader(&book, 0, 3), "110");
 
         edit(&mut book).unwrap();
@@ -432,9 +433,9 @@ fn goal_seek_reads_a_table_where_it_moved() {
     book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
     let change = cell(0, 5);
     book.set_input(READERS, change, "0").unwrap();
-    // 111 and 310 before what the changing cell adds.
+    // 11 and 310 before what the changing cell adds.
     for (row, read, target) in [
-        (0, "SUBTOTAL(9,Data!C5:C11)", 120.0),
+        (0, "SUBTOTAL(9,Data!C5:C11)", 20.0),
         (1, "SUM(Sales[Price])", 319.0),
     ] {
         let set = cell(row, 6);
@@ -477,7 +478,7 @@ fn random_edits_leave_the_subtotals_a_full_evaluation_and_the_saved_file_give() 
     let (mut incremental, mut moved) = (0, 0);
     for round in 0..40 {
         let mut book = filtered_book(&path);
-        assert_eq!(reader(&book, 8, 0), "111");
+        assert_eq!(reader(&book, 8, 0), "11");
         for step in 0..12 {
             let before = book.model.get_model().full_evaluations();
             if random_edit(&mut random, &mut book).is_err() {
