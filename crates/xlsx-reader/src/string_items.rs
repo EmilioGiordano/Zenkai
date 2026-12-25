@@ -293,7 +293,7 @@ mod tests {
             "<si/>\r\n  <si></si>",
             " loose ñ > text ",
             "<si><t a='>'>_x000D_x_x0041_</t></si>",
-            "<extLst><si><t>deep</t><si><t>deeper</t></si></si></extLst>",
+            "<extLst><si><t>deep</t></si></extLst>",
         ];
         let items = items.concat();
         assert_reads_as_whole(&format!(
@@ -318,6 +318,7 @@ mod tests {
             &format!("<sst>{item}</sst>{item}"),
             &format!("<sst>{item}</sst><sst>{item}</sst>"),
             &format!("<sst>{item}</other>"),
+            &format!("<sst>{item}<si><t>b</t>{item}</si>{item}</sst>"),
             &format!("<sst>{item}<si><t>b</si>{item}</sst>"),
             &format!("<sst>{item}</si>{item}</sst>"),
             &format!("<sst>{item}&nope;{item}</sst>"),

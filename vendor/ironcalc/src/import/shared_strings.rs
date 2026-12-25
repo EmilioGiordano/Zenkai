@@ -127,6 +127,20 @@ mod tests {
     }
 
     #[test]
+    fn test_an_item_inside_an_item_is_an_error() {
+        for inner in ["<si/>", "<r><si><t>b</t></si></r>"] {
+            let xml = format!("<sst><si><t>a</t>{inner}</si></sst>");
+            let error = read_shared_strings_from_string(&xml).unwrap_err();
+            assert!(error.to_string().contains("inside another"), "{error}");
+        }
+        let siblings = "<sst><si><t>a</t></si><si/><extLst><si><t>b</t></si></extLst></sst>";
+        assert_eq!(
+            read_shared_strings_from_string(siblings).unwrap(),
+            ["a", "", "b"]
+        );
+    }
+
+    #[test]
     fn test_phonetic_runs_are_not_part_of_the_text() {
         let xml_string = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2"><si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr fontId="1"/></si><si><r><t>大</t></r><r><t>阪</t></r><rPh sb="0" eb="1"><t>オオ</t></rPh><rPh sb="1" eb="2"><t>サカ</t></rPh></si></sst>"#;
         let shared_strings = read_shared_strings_from_string(xml_string).unwrap();
