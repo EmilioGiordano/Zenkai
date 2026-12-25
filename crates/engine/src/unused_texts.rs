@@ -1,5 +1,8 @@
 // The model's list of texts only grows, as an undo may name any of them. A save that copies the
-// file leaves some empty only past a limit: bringing one back loses what only a copy keeps.
+// file leaves out those no cell holds only past a limit or once a sheet was deleted: finding
+// them reads every cell.
+
+use std::collections::BTreeSet;
 
 use ironcalc::base::types::{CachedValue, Cell, FormulaValue, StoredKind, Worksheet};
 use zenkai_xlsx_reader::limits::{MAX_ENTRY_BYTES, MAX_WHOLE_PART_BYTES, RATIO_GATE_BYTES};
@@ -8,7 +11,7 @@ use crate::save_parts::Packing;
 
 const ITEM: &str = "<si>";
 const ITEM_END: &str = "</si>";
-const EMPTY_ITEM: &str = "<si><t></t></si>";
+pub(crate) const EMPTY_ITEM: &str = "<si><t></t></si>";
 // A run of empty items compresses past the ratio an open takes, which it checks from
 // `RATIO_GATE_BYTES` on. Up to half of those bytes, the other texts outweigh the run.
 const MOST_EMPTY_BYTES: u64 = RATIO_GATE_BYTES / 2;
@@ -90,8 +93,33 @@ pub(crate) fn fits(items: &str, other_bytes: u64, limit: u64) -> bool {
 }
 
 // `numbers` are in order.
-pub(crate) fn name_any<'s>(sheets: impl Iterator<Item = &'s Worksheet>, numbers: &[usize]) -> bool {
-    !numbers.is_empty() && named_in(sheets).any(|number| numbers.binary_search(&number).is_ok())
+pub(crate) fn named_among<'s>(
+    sheets: impl Iterator<Item = &'s Worksheet>,
+    numbers: &[usize],
+) -> BTreeSet<usize> {
+    if numbers.is_empty() {
+        return BTreeSet::new();
+    }
+    named_in(sheets)
+        .filter(|number| numbers.binary_search(number).is_ok())
+        .collect()
+}
+
+// The numbers of `texts` no cell of `sheets` holds, in order.
+pub(crate) fn unused_in<'s>(
+    texts: &[String],
+    sheets: impl Iterator<Item = &'s Worksheet>,
+) -> Vec<usize> {
+    let mut unused: Vec<bool> = texts.iter().map(|text| !text.is_empty()).collect();
+    for number in named_in(sheets) {
+        if let Some(unused) = unused.get_mut(number) {
+            *unused = false;
+        }
+    }
+    (0..)
+        .zip(unused)
+        .filter_map(|(number, unused)| unused.then_some(number))
+        .collect()
 }
 
 // For a part that holds `texts`, those numbered in `emptied` as empty ones.

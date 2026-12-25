@@ -13,8 +13,8 @@ use ironcalc::export::{
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet, RowFormulas,
-    SHARED_STRINGS_PART, STYLES_PART, SheetStates, StyleAppendix, TabMark, ViewEdit, WORKBOOK_PART,
-    Written, active_sheet, cannot_splice, is_cannot_splice, normalized_part_name,
+    SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix, TabMark, ViewEdit,
+    WORKBOOK_PART, Written, active_sheet, cannot_splice, is_cannot_splice, normalized_part_name,
     relationships_part, shared_strings_part, with_full_calculation, with_sheets_in_order,
 };
 
@@ -42,7 +42,7 @@ use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::SheetTables;
-use crate::unused_texts::{TextLimits, fits, fitting, name_any, packing};
+use crate::unused_texts::{EMPTY_ITEM, TextLimits, fits, fitting, named_among, packing, unused_in};
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -124,6 +124,8 @@ enum StringsPatch {
 struct AppendedStrings {
     // How many strings the file's part holds.
     in_file: usize,
+    // By number, in order: the elements that go in the place of those of the file.
+    replaced: Vec<(usize, String)>,
     // Whole <si> elements for the strings the model added since, which go after those.
     added: String,
     // `Unmarked` when the copy must also mark the texts Excel would trim.
@@ -137,12 +139,14 @@ struct StringsPlan {
 }
 
 // None when only a save that writes everything can write the texts. `sheets` are all those
-// written: only they can hold a text the file lacks.
+// written: only they can hold a text the file lacks. `after_deletion` are all the sheets of the
+// workbook, once one of the file was deleted.
 fn strings_plan(
     in_file: &Strings,
     sheet_list: SheetList,
     texts: &[String],
     sheets: &[SheetPatch],
+    after_deletion: Option<&[Worksheet]>,
     asked: Asked<'_>,
 ) -> Option<StringsPlan> {
     let writes_cells = sheets.iter().any(SheetPatch::writes_cells);
@@ -170,10 +174,14 @@ fn strings_plan(
         return None;
     };
     let cells = || sheets.iter().filter_map(SheetPatch::cells);
-    if name_any(cells(), &file.emptied) {
-        tracing::info!("a cell holds a text the file lacks; the save writes everything");
-        return None;
-    }
+    let back = named_among(cells(), &file.emptied);
+    let left_out: Vec<usize> = match after_deletion {
+        Some(sheets) => unused_in(texts, sheets.iter())
+            .into_iter()
+            .filter(|number| *number < file.count && file.emptied.binary_search(number).is_err())
+            .collect(),
+        None => Vec::new(),
+    };
     // A save of the document with an edit repairs the part; one without edits, and a
     // recovery copy, copy it as it is.
     let edited =
@@ -182,20 +190,34 @@ fn strings_plan(
         true => file.spaces,
         false => EndSpaces::Marked,
     };
-    if added.is_empty() && spaces == EndSpaces::Marked {
+    let mut replaced: Vec<(usize, String)> = left_out
+        .iter()
+        .map(|number| (*number, EMPTY_ITEM.to_string()))
+        .collect();
+    let mut back_bytes = 0;
+    for number in &back {
+        let item = get_shared_string_item_xml(texts.get(*number)?);
+        back_bytes += item.len() as u64;
+        replaced.push((*number, item));
+    }
+    replaced.sort_unstable_by_key(|(number, _)| *number);
+    if added.is_empty() && replaced.is_empty() && spaces == EndSpaces::Marked {
         return Some(as_it_is);
     }
     let items = items_of(added);
-    let copied = file.bytes + spaces.marking_bytes();
+    let copied = file.bytes + spaces.marking_bytes() + back_bytes;
     let (items, emptied) = fitting(items, file.count, copied, asked.text_limits.part, cells());
     if !fits(&items, copied, asked.text_limits.part) {
         tracing::info!("the texts do not fit after those of the file; the save writes everything");
         return None;
     }
-    let emptied: Arc<[usize]> = match emptied.is_empty() {
-        true => file.emptied.clone(),
-        false => file.emptied.iter().copied().chain(emptied).collect(),
-    };
+    let still_empty = file.emptied.iter().filter(|number| !back.contains(number));
+    let mut all_emptied: Vec<usize> = still_empty
+        .copied()
+        .chain(left_out)
+        .chain(emptied)
+        .collect();
+    all_emptied.sort_unstable();
     let written = FileStrings {
         count: file.count + added.len(),
         spaces: match edited {
@@ -203,11 +225,12 @@ fn strings_plan(
             false => file.spaces,
         },
         bytes: copied + items.len() as u64,
-        emptied,
+        emptied: all_emptied.into(),
     };
     Some(StringsPlan {
         patch: Some(StringsPatch::Append(AppendedStrings {
             in_file: file.count,
+            replaced,
             added: items,
             spaces,
             packing: packing(texts, &written.emptied, asked.text_limits.empty),
@@ -660,7 +683,15 @@ pub(crate) fn patch_plan(
         }
     }
     let texts = &data.book.shared_strings;
-    let Some(strings) = strings_plan(&saved.strings, base.sheet_list, texts, &sheets, asked) else {
+    let after_deletion = (!removed.is_empty()).then_some(data.book.worksheets.as_slice());
+    let Some(strings) = strings_plan(
+        &saved.strings,
+        base.sheet_list,
+        texts,
+        &sheets,
+        after_deletion,
+        asked,
+    ) else {
         return Ok(None);
     };
     let mut tables = Vec::new();
@@ -1340,7 +1371,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
             let mut buffered = BufWriter::new(&mut parts);
             base.copy_shared_strings(
                 strings.in_file,
-                strings.added.as_bytes(),
+                StringChanges {
+                    replaced: &strings.replaced,
+                    appended: strings.added.as_bytes(),
+                },
                 strings.spaces,
                 &mut buffered,
             )

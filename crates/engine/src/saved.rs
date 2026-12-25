@@ -67,8 +67,8 @@ pub(crate) struct FileStrings {
     pub(crate) spaces: EndSpaces,
     // Never less than the part takes: a copy may drop its counts.
     pub(crate) bytes: u64,
-    // The numbers, in order, of the strings no cell held, which are empty in it. An undo can
-    // bring one back, and then only a save that writes everything writes it.
+    // The numbers, in order, of the strings no cell held, which are empty in it. A save that
+    // copies the part writes back those a cell holds again.
     pub(crate) emptied: Arc<[usize]>,
 }
 
