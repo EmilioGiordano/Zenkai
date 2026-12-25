@@ -508,6 +508,12 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
         ("IMSUM(A1:A3)", "IMSUM(A1:A3)"),
         ("IMPRODUCT(A1:A3,B1:B3)", "IMPRODUCT(A1:A3,B1:B3)"),
         ("IMSUM(A1:A3&\"\")", "IMSUM(@A1:A3&\"\")"),
+        ("IMSUM(ROW(A1:A3))", "IMSUM(@ROW(A1:A3))"),
+        ("IMSUM(OFFSET(B1,{0,1},0))", "IMSUM(OFFSET(B1,@{0,1},0))"),
+        (
+            "SUMPRODUCT(LEN(IMSUM(A1:A3*1)))",
+            "SUMPRODUCT(LEN(IMSUM(A1:A3*1)))",
+        ),
         (
             "IMPRODUCT(IF(A1:A3=\"x\",1,2))",
             "IMPRODUCT(IF(@A1:A3=\"x\",1,2))",

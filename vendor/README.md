@@ -2322,7 +2322,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
   two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
   `src/expressions/parser/static_analysis.rs`). A blank cell is zero and a real number goes with
-  both suffixes. Tests: `src/test/engineering/test_complex.rs`.
+  both suffixes. In a plain formula they read one cell of a range they compute on, as SUM does,
+  which needs the reference arguments (`is_reference_argument`) of the plain formulas above. Tests:
+  `src/test/engineering/test_complex.rs`, `src/test/test_arrays_in_one_value_arguments.rs`.
 
 Zenkai-only, not for upstream:
 
