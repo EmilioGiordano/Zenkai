@@ -7,6 +7,7 @@ mod test_batch_row_column_diff;
 mod test_border;
 mod test_bytes_with_history;
 mod test_cached_arrays;
+mod test_circles_through_index;
 mod test_circular_values;
 mod test_clear_areas;
 mod test_clear_cells;
