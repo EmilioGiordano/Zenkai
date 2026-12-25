@@ -1217,6 +1217,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- The cells of a circular reference of an opened file keep its values (`FormulaValue::Circular`)
+  instead of evaluating to `#CIRC!`, and what reads them is evaluated from those. `evaluate_opened`
+  holds the values of the file from the first circle it meets, up to `MAX_OPENED_BYTES`, finds the
+  whole circle in the dependency index and evaluates again. A circle is kept whole or not at all:
+  not when a cell of it has no value, an error Excel does not leave in one, or fills other cells.
+  A `UserModel` edit that reaches what a circle reads leaves its cells to the evaluation, as steps
+  of the same edit, so undo gives the values back; undo and redo never do it themselves. Row and
+  column inserts keep the values where blank cells change nothing (`other_values` of a line plan).
+  The dump with the history says whether it may hold such values, so its layout changed
+  (`src/circles.rs`, `src/incremental.rs`, `src/line_plan.rs`, `src/user_model/common.rs`,
+  `src/user_model/history.rs`, `src/types.rs`; `ironcalc` writes the value in
+  `src/export/worksheets.rs`). Needs the unknown function cached values patch, the incremental
+  recalculation patches and the patch below. Tests: `src/circles.rs`,
+  `src/test/user_model/test_circular_values.rs`, `crates/engine/tests/circular_values.rs` and
+  `crates/engine/tests/incremental_recalc.rs`.
 - `N` and `T` count as functions that give the same value wherever their formula is, so a row or
   column edit does not evaluate them again (`src/line_plan.rs`). Needs the patch that works out
   which formulas such an edit may change. Test: `src/test/test_line_recalculation.rs`.
