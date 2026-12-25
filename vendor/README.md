@@ -607,14 +607,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
   is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
   whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
-  above: both diffs recalculate the formulas calling SUBTOTAL
-  (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
+  above: rows shown or hidden, and a filter that starts or ends, recalculate the formulas
+  calling SUBTOTAL (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
 - SUBTOTAL 1 to 11 leave out every hidden row of a sheet while a filter with criteria, the
   AutoFilter or that of a table, is on it, and count the rows hidden by hand otherwise, as
   Excel does (`is_filtering` in `src/functions/subtotal.rs`) (#884). A step that starts or ends
   a filter evaluates the SUBTOTAL over the sheet even when it hides or shows no row
   (`FilterFrames::start_or_end_filtering` in `src/auto_filter.rs`,
-  `src/user_model/recalculation.rs`). Needs the AutoFilter model above. Tests:
+  `src/user_model/recalculation.rs`). The importer only says that a table has filters when a
+  column of its filter holds a rule (`ironcalc/src/import/tables.rs`). Needs the AutoFilter
+  model above. Tests: `crates/engine/src/subtotal_tables_tests.rs` in Zenkai and
   `src/test/user_model/test_filtered_subtotal.rs`.
 - SUBTOTAL 110 and 111 leave out the rows hidden by hand, as 101 to 109 do
   (`src/functions/subtotal.rs`). Tests in the same file.
