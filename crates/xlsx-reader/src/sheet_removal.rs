@@ -33,8 +33,8 @@ pub enum Removal {
         // The entries that go with them.
         dropped: Vec<String>,
     },
-    // This worksheet reads one of them outside its rows, so only the model can write it.
-    ReadBy(String),
+    // These worksheets read one of them outside their rows, so only the model can write them.
+    ReadBy(Vec<String>),
 }
 
 // What tells a sheet by its number, or a table of it, where this does not look.
@@ -245,13 +245,15 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet
             return Err(cannot_splice("a view of the workbook opens on it"));
         }
     }
-    let opened_after = opened_after(&place_now, &left);
     let mut left_before = Vec::with_capacity(place_now.len());
     let mut count = 0;
     for place in &place_now {
         left_before.push(count);
         count += usize::from(place.is_some());
     }
+    // Past the end is as the place of a deleted sheet: the last visible one opens.
+    place_now.push(None);
+    let opened_after = opened_after(&place_now, &left);
     let names = main_child(&document, "definedNames").map_err(cannot_splice)?;
     let mut names_left = 0;
     for (node, attribute) in by_place(&document)? {
@@ -262,7 +264,7 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet
         if attribute == "localSheetId" {
             match place {
                 None => names_left += 1,
-                Some(Ok(place)) => match place_now.get(place) {
+                Some(Ok(place)) => match place_now[..listed.len()].get(place) {
                     Some(Some(place)) => {
                         names_left += 1;
                         edits.push(attribute_edit(text, start, attribute, &place.to_string())?);
@@ -403,6 +405,7 @@ impl BasePackage {
         let names = |parts: Vec<(bool, String)>| parts.into_iter().map(|(_, name)| name);
         let (dropped, stay) = (names(dropped).collect(), names(stay));
 
+        let mut read_by = Vec::new();
         for name in stay {
             if name == workbook_name || written_whole.contains(name.as_str()) {
                 continue;
@@ -416,8 +419,11 @@ impl BasePackage {
             match self.names_any_sheet_of(&gone, &name, RowFormulas::OfTheModel) {
                 Ok(false) => {}
                 Err(error) if !is_cannot_splice(&error) => return Err(error),
-                Ok(true) | Err(_) => return Ok(Removal::ReadBy(name)),
+                Ok(true) | Err(_) => read_by.push(name),
             }
+        }
+        if !read_by.is_empty() {
+            return Ok(Removal::ReadBy(read_by));
         }
 
         let (types_name, types) = self
@@ -545,9 +551,15 @@ mod tests {
 
     #[test]
     fn a_window_opens_on_a_visible_sheet_next_to_the_deleted_one() {
-        for (active, deleted, expected) in [(0, 1, 1), (2, 3, 0), (9, 3, 0)] {
+        let hidden_last = [THREE[0], THREE[2], THREE[1]];
+        for (sheets, active, deleted, expected) in [
+            (THREE, 0, 1, 1),
+            (THREE, 2, 3, 0),
+            (THREE, 9, 3, 0),
+            (hidden_last, 9, 1, 0),
+        ] {
             let view = |active: usize| format!(r#"<workbookView activeTab="{active}"/>"#);
-            let before = workbook(&view(active), &THREE.concat(), "");
+            let before = workbook(&view(active), &sheets.concat(), "");
             let (after, _) = without_listed(&before, &HashSet::from([deleted])).unwrap();
             assert!(
                 after.contains(&view(expected)),

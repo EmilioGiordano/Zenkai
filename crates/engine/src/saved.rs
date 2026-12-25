@@ -448,9 +448,9 @@ impl SavedSlot {
 
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
     // another file by now is left alone.
-    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, part: String) {
+    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, parts: Vec<String>) {
         let mut unspliceable = base.unspliceable.clone();
-        unspliceable.push(part);
+        unspliceable.extend(parts);
         self.refuse(base, unspliceable, base.sheet_list);
     }
 

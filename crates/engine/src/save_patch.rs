@@ -774,8 +774,8 @@ fn check_strings(
 // The worksheet parts a save could not write in place.
 #[derive(Debug, Default)]
 pub(crate) struct Refused {
-    // Its rows: the save failed, and the next one writes the sheet whole.
-    pub(crate) rows: Option<String>,
+    // Their rows: the save failed, and the next one writes the sheets whole.
+    pub(crate) rows: Vec<String>,
     // Their zoom alone: the save went on, and the file keeps the zoom it has.
     pub(crate) zooms: Vec<String>,
     // The new, moved, renamed, hidden or shown sheets: the save failed, and the next one writes everything.
@@ -957,11 +957,11 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 left_out.clone_from(&gone);
                 dropped.extend(gone);
             }
-            Removal::ReadBy(part) => {
-                refused.rows = Some(part);
+            Removal::ReadBy(parts) => {
+                refused.rows = parts;
                 return Err(EngineError::RowsNotCopied {
                     path: saved.path.clone(),
-                    reason: "the sheet reads a deleted one".to_string(),
+                    reason: "a sheet reads a deleted one".to_string(),
                 });
             }
         }
@@ -1166,7 +1166,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
                         if !is_cannot_splice(&error) {
                             return Err(copy_failed(error));
                         }
-                        refused.rows = Some(name);
+                        refused.rows = vec![name];
                         return Err(EngineError::RowsNotCopied {
                             path: saved.path.clone(),
                             reason: error.to_string(),

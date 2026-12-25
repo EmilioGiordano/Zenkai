@@ -860,9 +860,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
                 | EngineError::BaseUnusable { .. }
                 | EngineError::VerifyFailed(_)
         );
-        if let (Some(held), Some(part)) = (&held, refused.rows) {
-            tracing::warn!(%error, %part, "a sheet cannot be spliced; the next save writes it whole");
-            slot.refuse_splice(held, part);
+        if let (Some(held), false) = (&held, refused.rows.is_empty()) {
+            tracing::warn!(%error, parts = ?refused.rows, "sheets that cannot be spliced; the next save writes them whole");
+            slot.refuse_splice(held, refused.rows);
         } else if let (Some(held), SheetList::Refused) = (&held, refused.sheet_list) {
             tracing::warn!(%error, "the sheets cannot be changed in place; the next save writes everything");
             slot.refuse_sheet_list(held);

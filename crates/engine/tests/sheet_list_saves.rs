@@ -1678,9 +1678,9 @@ fn a_deleted_sheet_takes_a_table_nothing_reads() {
     assert_eq!(names_of(&open(&path)), ["Charted"]);
 }
 
-// The model does not hold sparklines, so the sheet that has one of the deleted sheet loses it.
+// The model does not hold sparklines, so the sheets with one that reads the deleted sheet lose it.
 #[test]
-fn only_the_sheet_that_reads_a_deleted_one_outside_its_cells_is_written_again() {
+fn only_the_sheets_that_read_a_deleted_one_outside_their_cells_are_written_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sparkline.xlsx");
     let mut source = Source::new();
@@ -1688,6 +1688,9 @@ fn only_the_sheet_that_reads_a_deleted_one_outside_its_cells_is_written_again() 
     reader.write_number(0, 0, 1.0).unwrap();
     let line = Sparkline::new().set_range("Data!A1:A3");
     reader.add_sparkline(0, 1, &line).unwrap();
+    let second = source.add_worksheet().set_name("Second").unwrap();
+    second.write_number(0, 0, 1.0).unwrap();
+    second.add_sparkline(0, 1, &line).unwrap();
     let charted = source.add_worksheet().set_name("Charted").unwrap();
     let mut chart = Chart::new(ChartType::Column);
     chart.add_series().set_values(("Charted", 0, 0, 2, 0));
@@ -1696,7 +1699,7 @@ fn only_the_sheet_that_reads_a_deleted_one_outside_its_cells_is_written_again() 
     source.save(&path).unwrap();
     let held = parts(&path);
     let mut book = open(&path);
-    book.delete_sheet(SheetId(2)).unwrap();
+    book.delete_sheet(SheetId(3)).unwrap();
     let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     let refused = save_xlsx(snapshot).unwrap_err();
     assert!(
@@ -1710,7 +1713,9 @@ fn only_the_sheet_that_reads_a_deleted_one_outside_its_cells_is_written_again() 
         written["xl/charts/chart1.xml"],
         held["xl/charts/chart1.xml"]
     );
-    assert!(!written["xl/worksheets/sheet1.xml"].contains("Data!"));
+    for part in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+        assert!(!written[part].contains("Data!"), "{part}");
+    }
     assert_names_only_its_sheets(&path, &names_of(&book));
     assert_one_tab_is_active(&path);
 }
