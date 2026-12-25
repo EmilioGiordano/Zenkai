@@ -2269,15 +2269,38 @@ mod tests {
     }
 
     #[test]
-    fn notes_beside_a_table_a_move_drops_go_with_it() {
+    fn notes_beside_a_table_a_move_drops_stay_and_move() {
+        let read = noted_beside_tables().notes().unwrap().print();
+        let one_table = concat!(
+            r#"<legacyDrawing r:id="rId1"/>"#,
+            r#"<tableParts count="1"><tablePart r:id="rId2"/></tableParts>"#
+        );
         let mut one_left = noted_beside_tables();
         one_left.moved_keeping_tables(rows_from(1), &table_ids(&["rId2"]));
-        assert_eq!(one_left.relationships(), Relationships::TablesOnly);
-        assert_eq!(one_left.notes(), None);
-        let mut none_left = noted_beside_tables();
-        none_left.moved_keeping_tables(rows_from(1), &[]);
-        assert_eq!(none_left.relationships(), Relationships::Dropped);
-        assert_eq!(none_left.notes(), None);
+        assert_eq!(written(&one_left), one_table);
+        assert_ne!(one_left.notes().unwrap().print(), read);
+        // Then the other one goes too, and the notes are alone in the next move.
+        one_left.moved_keeping_tables(rows_from(1), &[]);
+        assert_eq!(written(&one_left), r#"<legacyDrawing r:id="rId1"/>"#);
+        let alone = one_left.notes().unwrap().print();
+        one_left.moved(rows_from(1));
+        assert_ne!(one_left.notes().unwrap().print(), alone);
+        assert_eq!(one_left.moved_elsewhere(), None);
+
+        // A move on another sheet drops a table and moves no note.
+        for (left, body) in [
+            (table_ids(&["rId2"]), one_table),
+            (Vec::new(), r#"<legacyDrawing r:id="rId1"/>"#),
+        ] {
+            let mut elsewhere = noted_beside_tables();
+            let before = elsewhere.clone();
+            assert_eq!(
+                elsewhere.moved_elsewhere_with_tables(false, &left),
+                Some(before)
+            );
+            assert_eq!(written(&elsewhere), body);
+            assert_eq!(elsewhere.notes().unwrap().print(), read);
+        }
         // Tables the carried layer cannot shift move through `moved`.
         let mut unmanaged = noted_beside_tables();
         unmanaged.moved(rows_from(1));
