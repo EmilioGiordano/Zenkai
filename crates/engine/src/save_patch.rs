@@ -208,6 +208,10 @@ pub(crate) fn patch_plan(
         tracing::info!("the list of sheets cannot be edited in place; the save writes everything");
         return Ok(None);
     }
+    if saved.lacks_a_text_of(data.book) {
+        tracing::info!("a cell uses a text the file holds empty; the save writes everything");
+        return Ok(None);
+    }
     if !saved.styles.unchanged(&data.book.styles)? {
         tracing::info!("a style the file holds changed; the save writes everything");
         return Ok(None);
@@ -550,6 +554,7 @@ pub(crate) fn patch_plan(
     let contents = Contents {
         worksheets: saved.worksheets.clone(),
         strings: written_strings,
+        emptied_strings: saved.emptied_strings.clone(),
         styles,
         book,
         filters,
@@ -1082,6 +1087,7 @@ mod tests {
             contents: Contents {
                 worksheets: Vec::new(),
                 strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
+                emptied_strings: Vec::new(),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
                 book,
                 filters: filter_areas(data.book),

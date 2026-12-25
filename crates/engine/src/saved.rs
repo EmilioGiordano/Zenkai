@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::{SheetState, Workbook};
-use ironcalc::export::{ValueMetadata, names_a_sheet};
+use ironcalc::export::{ValueMetadata, names_a_sheet, shared_strings_in_use};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
 
@@ -121,6 +121,9 @@ impl Remains {
 pub(crate) struct Contents {
     pub(crate) worksheets: Vec<String>,
     pub(crate) strings: Strings,
+    // Places in the shared strings part of the texts no cell used when it was written, which
+    // it holds empty.
+    pub(crate) emptied_strings: Vec<usize>,
     pub(crate) styles: StylesBase,
     pub(crate) book: u64,
     // The filter ranges the workbook part names, by sheet position.
@@ -167,6 +170,16 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
+    // Whether a cell uses a text the file holds empty: an undo or an edit brought it back.
+    pub(crate) fn lacks_a_text_of(&self, book: &Workbook) -> bool {
+        if self.emptied_strings.is_empty() {
+            return false;
+        }
+        let in_use = shared_strings_in_use(book);
+        let used = |place: &usize| in_use.get(*place) == Some(&true);
+        self.emptied_strings.iter().any(used)
+    }
+
     // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
     // a sheet the book does not, or one that was hidden or shown since.
     pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
@@ -585,6 +598,7 @@ pub(crate) fn opened(
                 table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,
                 strings,
+                emptied_strings: Vec::new(),
                 styles,
                 book,
                 filters: filter_areas(data.book),

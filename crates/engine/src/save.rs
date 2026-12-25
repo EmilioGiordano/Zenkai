@@ -10,7 +10,9 @@ use ironcalc::base::Model;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
-use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
+use ironcalc::export::{
+    ValueMetadata, get_package_parts, shared_strings_in_use, write_worksheet_xml,
+};
 use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
@@ -411,6 +413,12 @@ fn full_contents(
             false => held,
         },
         strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
+        emptied_strings: shared_strings_in_use(data.book)
+            .iter()
+            .enumerate()
+            .filter(|(_, used)| !**used)
+            .map(|(place, _)| place)
+            .collect(),
         styles: StylesBase::written(&data.book.styles)?,
         book,
         filters: filter_areas(data.book),

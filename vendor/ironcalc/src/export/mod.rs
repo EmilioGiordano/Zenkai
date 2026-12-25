@@ -36,7 +36,7 @@ pub use self::auto_filter::get_filter_database_xml;
 pub use self::error_codes::excel_code;
 pub use self::number_text::NumberText;
 pub use self::shared_formulas::names_a_sheet;
-pub use self::shared_strings::get_shared_string_item_xml;
+pub use self::shared_strings::{get_shared_string_item_xml, shared_strings_in_use};
 pub use self::styles::{get_style_items_xml, StyleItemCounts, StyleItems};
 pub use self::workbook::get_defined_name_formulas;
 pub use self::worksheets::{

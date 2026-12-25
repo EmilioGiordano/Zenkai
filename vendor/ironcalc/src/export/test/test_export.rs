@@ -598,6 +598,21 @@ fn written_worksheet_matches_the_saved_part() {
 }
 
 #[test]
+fn a_shared_string_no_cell_uses_is_written_empty_in_its_place() {
+    let mut model = new_empty_model();
+    for (row, text) in [(1, "deleted"), (2, "kept"), (1, "")] {
+        model.set_user_input(0, row, 1, text.to_string()).unwrap();
+    }
+    let parts = crate::export::get_package_parts(&model).unwrap();
+    let (_, strings) = parts
+        .iter()
+        .find(|(name, _)| name == "xl/sharedStrings.xml")
+        .unwrap();
+    assert!(strings.contains("<si><t></t></si><si><t>kept</t></si>"));
+    assert_eq!(model.workbook.shared_strings[0], "deleted");
+}
+
+#[test]
 fn a_shared_string_item_is_escaped() {
     assert_eq!(
         crate::export::get_shared_string_item_xml("a<b & \u{1}"),
