@@ -1,6 +1,5 @@
-// Spec: a saved file names a table only while it holds it. An undo brings a table back into the
-// workbook, never into a file that a save left without it: what reads the table is then written
-// as the cells it covers now (#955).
+// Spec: a saved file names a table only while it holds it. What reads a table that an undo
+// brought back after a save left it out is written as the cells it covers now (#955).
 #![allow(
     clippy::unwrap_used,
     reason = "a failed unwrap in a test is a failed test"

@@ -17,29 +17,29 @@ use crate::sheet_settings::Carried;
 use crate::table_shift::SheetTables;
 
 // What a file holds of the tables of a sheet it links to table parts.
-enum Linked {
+enum TablesInFile {
     // Which ones is not known.
     Every,
     // By name in lowercase, as table names are matched without case.
     Named(HashSet<String>),
 }
 
-impl Linked {
+impl TablesInFile {
     // `left` are the table relationships in the file, when a save left some out.
-    fn of(tables: Option<&SheetTables>, left: Option<&BTreeSet<String>>) -> Linked {
+    fn of(tables: Option<&SheetTables>, left: Option<&BTreeSet<String>>) -> TablesInFile {
         let Some(SheetTables::Tracked(tables)) = tables else {
-            return Linked::Every;
+            return TablesInFile::Every;
         };
         let in_file = tables
             .iter()
             .filter(|table| left.is_none_or(|ids| ids.contains(&table.rel_id)));
-        Linked::Named(in_file.map(|table| table.name.to_lowercase()).collect())
+        TablesInFile::Named(in_file.map(|table| table.name.to_lowercase()).collect())
     }
 
     fn holds(&self, table: &str) -> bool {
         match self {
-            Linked::Every => true,
-            Linked::Named(names) => names.contains(&table.to_lowercase()),
+            TablesInFile::Every => true,
+            TablesInFile::Named(names) => names.contains(&table.to_lowercase()),
         }
     }
 }
@@ -52,7 +52,7 @@ pub(crate) fn kept_tables(
     held: &Held,
     kept_table_rels: &[Option<BTreeSet<String>>],
 ) -> BTreeSet<String> {
-    let linked: HashMap<&str, Linked> = book
+    let linked: HashMap<&str, TablesInFile> = book
         .worksheets
         .iter()
         .enumerate()
@@ -60,7 +60,7 @@ pub(crate) fn kept_tables(
         .map(|(index, sheet)| {
             let left = kept_table_rels.get(index).and_then(Option::as_ref);
             let tables = carried.sheet_tables(sheet.sheet_id);
-            (sheet.name.as_str(), Linked::of(tables, left))
+            (sheet.name.as_str(), TablesInFile::of(tables, left))
         })
         .collect();
     book.tables
@@ -103,7 +103,7 @@ mod tests {
 
     use zenkai_types::Range;
 
-    use super::Linked;
+    use super::TablesInFile;
     use crate::table_shift::{CarriedTable, SheetTables};
 
     fn table(name: &str, rel_id: &str) -> CarriedTable {
@@ -124,10 +124,10 @@ mod tests {
     fn a_file_holds_the_tables_whose_relationships_are_left() {
         let tables = SheetTables::Tracked(vec![table("First", "rId1"), table("Second", "rId2")]);
         let left = BTreeSet::from(["rId1".to_string()]);
-        let pruned = Linked::of(Some(&tables), Some(&left));
+        let pruned = TablesInFile::of(Some(&tables), Some(&left));
         assert!(pruned.holds("First") && pruned.holds("FIRST"));
         assert!(!pruned.holds("Second"));
-        let as_read = Linked::of(Some(&tables), None);
+        let as_read = TablesInFile::of(Some(&tables), None);
         assert!(as_read.holds("First") && as_read.holds("Second"));
         assert!(!as_read.holds("Dropped"));
     }
@@ -140,7 +140,7 @@ mod tests {
         let left = BTreeSet::new();
         for tables in [Some(&unmanaged), None] {
             for left in [Some(&left), None] {
-                assert!(Linked::of(tables, left).holds("Any"));
+                assert!(TablesInFile::of(tables, left).holds("Any"));
             }
         }
     }
