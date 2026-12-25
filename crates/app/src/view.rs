@@ -4188,6 +4188,9 @@ impl Workspace {
             .get(sheet.0 as usize)
             .map(|s| s.name.clone())
             .unwrap_or_default();
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         let answer = self.ask(
             PromptLevel::Warning,
             &t!("sheet.delete_title", name = name),
