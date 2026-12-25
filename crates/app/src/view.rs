@@ -5700,7 +5700,10 @@ fn widen_for_numbers(
     let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
         let view = wb.cell(sheet, pos);
-        if columns[&pos.col].own || view.number.is_none() || view.style.num_fmt == "general" {
+        if columns[&pos.col].own
+            || view.number.is_none()
+            || view.style.shows_numbers_as_general()
+        {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
