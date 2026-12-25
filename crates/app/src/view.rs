@@ -337,6 +337,15 @@ enum StructureEdit {
     FreezePanes,
 }
 
+// The window keeps the tooltip of a component `Button` until the pointer leaves it, so it stays
+// when the pill goes away first. This one goes with its element.
+fn pill_tip(name: &'static str, tip: String) -> Stateful<Div> {
+    div()
+        .id(name)
+        .debug_selector(move || name.into())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
+
 // Excel asks with a dialog for a plain cell range; without one, only whole rows or columns act.
 fn sort_verdict(workspace: &Workspace, _: &App) -> Verdict {
     if workspace.editing_blocked() {
@@ -4200,31 +4209,34 @@ impl Workspace {
                         .child(busy)
                         .when(self.open_loads.newest_cancellable(), |pill| {
                             pill.child(
-                                Button::new("cancel-open")
-                                    .debug_selector(|| "cancel-open".into())
-                                    .small()
-                                    .label(t!("button.cancel"))
-                                    .tooltip(keymap::labeled(
-                                        cx,
-                                        t!("palette.cancel_open"),
-                                        &CancelOpen,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.cancel_open(window, cx);
-                                    })),
+                                pill_tip(
+                                    "cancel-open",
+                                    keymap::labeled(cx, t!("palette.cancel_open"), &CancelOpen),
+                                )
+                                .child(
+                                    Button::new("cancel-open")
+                                        .small()
+                                        .label(t!("button.cancel"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_open(window, cx);
+                                        })),
+                                ),
                             )
                         })
                         .when(filtering, |pill| {
                             pill.child(
-                                Button::new("cancel-filter")
-                                    .small()
-                                    .label(t!("button.cancel"))
-                                    .tooltip(keymap::labeled(
-                                        cx,
-                                        t!("palette.cancel_filter"),
-                                        &CancelFilter,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_filter(cx))),
+                                pill_tip(
+                                    "cancel-filter",
+                                    keymap::labeled(cx, t!("palette.cancel_filter"), &CancelFilter),
+                                )
+                                .child(
+                                    Button::new("cancel-filter")
+                                        .small()
+                                        .label(t!("button.cancel"))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.cancel_filter(cx)),
+                                        ),
+                                ),
                             )
                         }),
                 ),
