@@ -25,8 +25,8 @@ use crate::{
     locale::{get_default_locale, get_locale},
     model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
     types::{
-        DateSystem, DefinedName, Metadata, SheetState, Workbook, WorkbookSettings, WorkbookView,
-        Worksheet, WorksheetView,
+        CalculationSettings, DateSystem, DefinedName, Metadata, SheetState, Workbook,
+        WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
     },
     utils::ParsedReference,
 };
@@ -794,6 +794,7 @@ impl<'a> Model<'a> {
                 tz: timezone.to_string(),
                 locale: locale_id.to_string(),
                 date_system: DateSystem::Date1900,
+                calculation: CalculationSettings::default(),
             },
             metadata: Metadata {
                 application: APPLICATION.to_string(),

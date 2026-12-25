@@ -15,8 +15,9 @@ use ironcalc_base::{
     },
     open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
-        ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
-        SheetState, SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
+        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf,
+        FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
+        WorksheetView,
     },
     LAST_COLUMN, MAX_ROW_HEIGHT,
 };
@@ -49,6 +50,7 @@ pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
     pub(crate) defined_names: Vec<DefinedName>,
     pub(crate) date_system: DateSystem,
+    pub(crate) calculation: CalculationSettings,
 }
 
 pub(crate) struct Relationship {
