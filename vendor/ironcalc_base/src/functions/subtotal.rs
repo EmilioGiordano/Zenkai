@@ -264,8 +264,8 @@ impl<'a> Model<'a> {
             107 => self.subtotal_stdevs(args, cell, SubTotalMode::SkipHidden),
             108 => self.subtotal_stdevp(args, cell, SubTotalMode::SkipHidden),
             109 => self.subtotal_sum(args, cell, SubTotalMode::SkipHidden),
-            110 => self.subtotal_vars(args, cell, SubTotalMode::Full),
-            111 => self.subtotal_varp(args, cell, SubTotalMode::Full),
+            110 => self.subtotal_vars(args, cell, SubTotalMode::SkipHidden),
+            111 => self.subtotal_varp(args, cell, SubTotalMode::SkipHidden),
             _ => CalcResult::new_error(
                 Error::VALUE,
                 cell,
