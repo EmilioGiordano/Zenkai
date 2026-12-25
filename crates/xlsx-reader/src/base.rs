@@ -18,8 +18,9 @@ use crate::sheet_list::{
     without_sheet_titles,
 };
 use crate::splice::{
-    ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewZoom, cannot_splice,
-    check_zoom, copy_with_zoom, is_cannot_splice, names_renamed_sheet, splice_rows,
+    ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewEdit, cannot_splice,
+    check_views, copy_with_views, is_cannot_splice, names_renamed_sheet, splice_rows,
+    tab_is_selected,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
@@ -889,37 +890,44 @@ impl BasePackage {
         out.write_all(appended(&text, expected, appendix)?.as_bytes())
     }
 
-    // The worksheet `part` as it is, with only the zoom of its main view changed.
-    pub fn copy_with_zoom<W: Write>(
+    // The worksheet `part` as it is, with only its views changed.
+    pub fn copy_with_views<W: Write>(
         &mut self,
         part: &str,
-        zoom: &ViewZoom,
+        views: &ViewEdit,
         out: &mut W,
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
         with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            copy_with_zoom(part, zoom, out)
+            copy_with_views(part, views, out)
         })
     }
 
-    // An error means `copy_with_zoom` cannot write the part.
-    pub fn check_zoom(&mut self, part: &str, zoom: &ViewZoom) -> io::Result<()> {
+    // Whether the worksheet `part` has its tab selected.
+    pub fn tab_is_selected(&mut self, part: &str) -> io::Result<bool> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
+        tab_is_selected(GuardRead(&mut guard))
+    }
+
+    // An error means `copy_with_views` cannot write the part.
+    pub fn check_views(&mut self, part: &str, views: &ViewEdit) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
         with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            check_zoom(part, zoom)
+            check_views(part, views)
         })
     }
 
-    // The worksheet `part` with its zoom, when one is given, and the rows of `spans` replaced
+    // The worksheet `part` with its views changed, when that is given, and the rows of `spans` replaced
     // by what `write_span` writes and every other row copied byte for byte. An error means the part cannot be spliced
     // safely and has to be written whole.
     pub fn splice_rows<W: Write>(
         &mut self,
         part: &str,
         dimension: &str,
-        zoom: Option<&ViewZoom>,
+        views: Option<&ViewEdit>,
         spans: &[RowSpan],
         out: &mut W,
         write_span: impl FnMut(&RowSpan, &[ReachingAnchor], &mut W) -> io::Result<()>,
@@ -927,7 +935,7 @@ impl BasePackage {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
         let spliced = with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            splice_rows(part, out, dimension, zoom, spans, write_span)
+            splice_rows(part, out, dimension, views, spans, write_span)
         });
         // The checksum is compared at the end of the part, so what a damaged one holds is no
         // reason to refuse the copy until the rest was read.
