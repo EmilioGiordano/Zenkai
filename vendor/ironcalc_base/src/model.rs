@@ -3767,7 +3767,7 @@ impl<'a> Model<'a> {
             // The cells it left stay empty, so whatever it blocked fits in the next round.
             if !retry {
                 for anchor in self.spill_reads.take_freed_by() {
-                    retry |= freed_by.insert(anchor);
+                    freed_by.insert(anchor);
                 }
             }
         }
