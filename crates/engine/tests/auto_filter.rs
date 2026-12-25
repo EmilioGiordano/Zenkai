@@ -955,6 +955,24 @@ fn subtotal_leaves_filtered_rows_out_and_rows_hidden_by_hand_only_from_101_on() 
     assert_eq!(book.cell(SHEET, pos("E1")).text, "10");
 }
 
+#[test]
+fn subtotal_leaves_out_the_rows_already_hidden_that_a_new_filter_rejects() {
+    let mut book = people();
+    book.set_input(SHEET, pos("D1"), "=SUBTOTAL(9,B2:B7)")
+        .unwrap();
+    book.set_rows_hidden(SHEET, range("A3:A3"), true).unwrap();
+    book.set_rows_hidden(SHEET, range("A5:A7"), true).unwrap();
+    assert_eq!(book.cell(SHEET, pos("D1")).text, "21");
+    book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
+        .unwrap();
+    assert_eq!(hidden_rows(&book), [3, 5, 6, 7]);
+    assert_eq!(book.cell(SHEET, pos("D1")).text, "4");
+    book.undo().unwrap();
+    assert_eq!(hidden_rows(&book), [3, 5, 6, 7]);
+    assert!(book.auto_filter(SHEET).unwrap().filtered_out.is_empty());
+    assert_eq!(book.cell(SHEET, pos("D1")).text, "21");
+}
+
 // The usual formula that counts, of the rows a filter leaves, those that hold a value.
 #[test]
 fn a_subtotal_per_row_counts_only_the_rows_left() {
