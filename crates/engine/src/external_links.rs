@@ -233,8 +233,11 @@ fn links_in_text(formula: &str) -> Vec<(usize, String)> {
 }
 
 fn sheet_element(sheet: &str) -> String {
-    // A control character is not XML, and no sheet of Excel has one in its name.
-    let name: String = sheet.chars().filter(|c| !c.is_control()).collect();
+    // None of these is XML, and no sheet of Excel has one in its name.
+    let name: String = sheet
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+        .collect();
     let name = escape_xml_text(&name).replace('"', "&quot;");
     format!(r#"<sheetName val="{name}"/>"#)
 }
@@ -286,6 +289,14 @@ mod tests {
 
     fn found(formula: &str) -> Vec<(usize, String)> {
         links_in_text(formula)
+    }
+
+    #[test]
+    fn a_sheet_name_is_written_without_the_characters_xml_forbids() {
+        assert_eq!(
+            sheet_element("a\u{1}b\u{FFFE}c\u{FFFF}\u{E000}"),
+            "<sheetName val=\"abc\u{E000}\"/>"
+        );
     }
 
     #[test]
