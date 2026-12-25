@@ -334,7 +334,7 @@ fn package_plan(
         .find(|(name, _)| name == SHARED_STRINGS_PART)
     {
         let cells = sheets.iter().map(|job| &job.sheet);
-        let (written, emptied) = without_unused(xml, 0, cells);
+        let (written, emptied) = without_unused(std::mem::take(xml), 0, cells);
         strings_packing = packing(texts, &emptied, limits.empty);
         strings = Strings::Aligned(FileStrings {
             count: texts.len(),

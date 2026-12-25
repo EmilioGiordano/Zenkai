@@ -1,7 +1,5 @@
-// The model's list of texts only grows, as the undo history may still name any of them. Those
-// no cell holds are written empty, and the others keep their numbers: always in a save that
-// writes everything, and past what an open reads in one that copies the file, as bringing one
-// back then takes a save that writes everything, which can lose what the copy keeps.
+// The model's list of texts only grows, as an undo may name any of them. A save that copies the
+// file leaves some empty only past a limit: bringing one back loses what only a copy keeps.
 
 use ironcalc::base::types::{CachedValue, Cell, FormulaValue, StoredKind, Worksheet};
 use zenkai_xlsx_reader::limits::{MAX_ENTRY_BYTES, MAX_WHOLE_PART_BYTES, RATIO_GATE_BYTES};
@@ -43,13 +41,13 @@ pub(crate) fn fitting<'s>(
     if fits(&items, other_bytes, limit) {
         return (items, Vec::new());
     }
-    without_unused(&items, first, sheets)
+    without_unused(items, first, sheets)
 }
 
 // `sheets` hold every cell that names one of `items`. Also returns the numbers of those left
 // empty, in order.
 pub(crate) fn without_unused<'s>(
-    items: &str,
+    items: String,
     first: usize,
     sheets: impl Iterator<Item = &'s Worksheet>,
 ) -> (String, Vec<usize>) {
@@ -59,6 +57,9 @@ pub(crate) fn without_unused<'s>(
         if let Some(used) = place.and_then(|place| used.get_mut(place)) {
             *used = true;
         }
+    }
+    if used.iter().all(|used| *used) {
+        return (items, Vec::new());
     }
     let mut emptied = Vec::new();
     let mut kept = String::with_capacity(items.len());

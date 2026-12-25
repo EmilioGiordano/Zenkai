@@ -12,7 +12,10 @@ use zenkai_types::{CellPos, SheetId};
 
 const FIRST: SheetId = SheetId(0);
 const FIRST_SHEET: &str = "xl/worksheets/sheet1.xml";
-const FORMULA: &str = r#"<c r="A1" t="s"><f>BDP(1)</f><v>0</v></c>"#;
+const FORMULAS: [&str; 2] = [
+    r#"<c r="A1" t="s"><f>BDP(1)</f><v>0</v></c>"#,
+    r#"<c r="A1" t="s"><f t="array" ref="A1">BDP(1)</f><v>0</v></c>"#,
+];
 
 fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
@@ -36,7 +39,7 @@ fn shared_strings(path: &Path) -> String {
 
 // The first cell of the first sheet becomes a formula Zenkai cannot compute, whose value is
 // still the text the cell had.
-fn make_first_cell_a_formula(path: &Path) {
+fn make_first_cell(path: &Path, formula: &str) {
     const TEXT: &str = r#"<c r="A1" t="s"><v>0</v></c>"#;
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -48,7 +51,7 @@ fn make_first_cell_a_formula(path: &Path) {
         if name == FIRST_SHEET {
             let text = String::from_utf8(content).unwrap();
             assert!(text.contains(TEXT), "{text}");
-            content = text.replace(TEXT, FORMULA).into_bytes();
+            content = text.replace(TEXT, formula).into_bytes();
         }
         writer
             .start_file(name, zip::write::FileOptions::default())
@@ -142,11 +145,12 @@ fn a_save_that_copies_the_file_keeps_the_places_of_the_texts() {
 
 #[test]
 fn the_text_kept_as_the_value_of_a_formula_is_in_the_file() {
-    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+    let readers = [XlsxReader::Fast, XlsxReader::IronCalc];
+    for (reader, formula) in readers.into_iter().flat_map(|r| FORMULAS.map(|f| (r, f))) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         save(&three_texts(), &path);
-        make_first_cell_a_formula(&path);
+        make_first_cell(&path, formula);
 
         let opened = open_xlsx_with(&path, reader).unwrap();
         assert_eq!(opened.fallback, None);
@@ -156,7 +160,9 @@ fn the_text_kept_as_the_value_of_a_formula_is_in_the_file() {
         book.hide_sheet(added).unwrap();
         save(&book, &path);
         let sheet = part(&path, FIRST_SHEET);
-        assert!(sheet.contains(FORMULA), "{sheet}");
+        for kept in [r#" t="s""#, ">BDP(1)</f><v>0</v></c>"] {
+            assert!(sheet.contains(kept), "{sheet}");
+        }
         let strings = shared_strings(&path);
         assert!(strings.contains("SECRETCELL"), "{strings}");
     }
