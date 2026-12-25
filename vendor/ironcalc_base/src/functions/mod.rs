@@ -2174,6 +2174,7 @@ impl Function {
             Function::Imcsc => "_xlfn.IMCSC".to_string(),
             Function::Imcsch => "_xlfn.IMCSCH".to_string(),
             Function::Imsec => "_xlfn.IMSEC".to_string(),
+            Function::Imsech => "_xlfn.IMSECH".to_string(),
             Function::ErfcPrecise => "_xlfn.ERFC.PRECISE".to_string(),
             Function::ErfPrecise => "_xlfn.ERF.PRECISE".to_string(),
             Function::Valuetotext => "_xlfn.VALUETOTEXT".to_string(),
@@ -2185,12 +2186,11 @@ impl Function {
             Function::Sheet => "_xlfn.SHEET".to_string(),
             Function::Formulatext => "_xlfn.FORMULATEXT".to_string(),
             Function::Isoweeknum => "_xlfn.ISOWEEKNUM".to_string(),
-            Function::Ceiling => "_xlfn.CEILING".to_string(),
+            Function::Days => "_xlfn.DAYS".to_string(),
             Function::CeilingMath => "_xlfn.CEILING.MATH".to_string(),
             Function::CeilingPrecise => "_xlfn.CEILING.PRECISE".to_string(),
             Function::FloorMath => "_xlfn.FLOOR.MATH".to_string(),
             Function::FloorPrecise => "_xlfn.FLOOR.PRECISE".to_string(),
-            Function::IsoCeiling => "_xlfn.ISO.CEILING".to_string(),
             Function::Base => "_xlfn.BASE".to_string(),
             Function::Decimal => "_xlfn.DECIMAL".to_string(),
             Function::Arabic => "_xlfn.ARABIC".to_string(),
@@ -2206,8 +2206,8 @@ impl Function {
             Function::Acot => "_xlfn.ACOT".to_string(),
             Function::GammaLnPrecise => "_xlfn.GAMMALN.PRECISE".to_string(),
             Function::Gamma => "_xlfn.GAMMA".to_string(),
+            Function::GammaDist => "_xlfn.GAMMA.DIST".to_string(),
             Function::GammaInv => "_xlfn.GAMMA.INV".to_string(),
-            Function::GammaLn => "_xlfn.GAMMALN".to_string(),
             Function::BetaDist => "_xlfn.BETA.DIST".to_string(),
             Function::BetaInv => "_xlfn.BETA.INV".to_string(),
 
@@ -2247,6 +2247,7 @@ impl Function {
             Function::NormSInv => "_xlfn.NORM.S.INV".to_string(),
 
             Function::Phi => "_xlfn.PHI".to_string(),
+            Function::Gauss => "_xlfn.GAUSS".to_string(),
 
             Function::PoissonDist => "_xlfn.POISSON.DIST".to_string(),
 
@@ -2276,6 +2277,7 @@ impl Function {
             Function::PercentileInc => "_xlfn.PERCENTILE.INC".to_string(),
             Function::PercentrankExc => "_xlfn.PERCENTRANK.EXC".to_string(),
             Function::PercentrankInc => "_xlfn.PERCENTRANK.INC".to_string(),
+            Function::Percentof => "_xlfn.PERCENTOF".to_string(),
             Function::Permutationa => "_xlfn.PERMUTATIONA".to_string(),
             Function::QuartileExc => "_xlfn.QUARTILE.EXC".to_string(),
             Function::QuartileInc => "_xlfn.QUARTILE.INC".to_string(),
@@ -2284,6 +2286,7 @@ impl Function {
             Function::ForecastEtsConfint => "_xlfn.FORECAST.ETS.CONFINT".to_string(),
             Function::ForecastEtsSeasonality => "_xlfn.FORECAST.ETS.SEASONALITY".to_string(),
             Function::ForecastEtsStat => "_xlfn.FORECAST.ETS.STAT".to_string(),
+            Function::ForecastLinear => "_xlfn.FORECAST.LINEAR".to_string(),
 
             _ => {
                 let language = get_default_language();

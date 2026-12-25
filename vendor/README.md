@@ -2281,6 +2281,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
   `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
   times. Tests: `src/test/test_signed_times.rs`.
+- The xlsx export writes `_xlfn.` before `DAYS`, `FORECAST.LINEAR`, `GAMMA.DIST`, `GAUSS`,
+  `IMSECH` and `PERCENTOF`, which lacked it, and no longer before `CEILING`, `GAMMALN` and
+  `ISO.CEILING`, which the format writes bare (`to_xlsx_string` in `src/functions/mod.rs`).
+  Tests: `only_the_functions_excel_writes_bare_lack_the_prefix` in that file and
+  `functions_are_saved_with_the_prefix_excel_expects` in `ironcalc`'s
+  `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
