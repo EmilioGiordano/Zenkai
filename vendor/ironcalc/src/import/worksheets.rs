@@ -28,7 +28,7 @@ use crate::error::XlsxError;
 
 use super::{
     auto_filter::load_auto_filter,
-    conditional_formatting::{load_conditional_formatting, LoadedRules, MAX_RULES},
+    conditional_formatting::{load_conditional_formatting, LoadedRules, RuleRoom},
     part_names::{relationship_part_name, relationships_part, PartEntries},
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, SharedStrings},
     tables::load_table,
@@ -795,7 +795,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
     style_count: usize,
-    room_for_rules: usize,
+    room_for_rules: &mut RuleRoom,
 ) -> Result<LoadedSheet, XlsxError> {
     let sheet_name = &settings.name;
     let sheet_id = settings.id;
@@ -1328,7 +1328,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     let worksheets: &Vec<String> = &workbook.worksheets.iter().map(|s| s.name.clone()).collect();
     let mut sheets: Vec<Worksheet> = Vec::new();
     let mut rules_cut = Vec::new();
-    let mut room_for_rules = MAX_RULES;
+    let mut room_for_rules = RuleRoom::workbook();
     let mut selected_sheet = 0;
     let mut sheet_index = 0;
 
@@ -1361,12 +1361,11 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 theme,
                 dxfs,
                 style_count,
-                room_for_rules,
+                &mut room_for_rules,
             )?;
             if loaded.is_selected {
                 selected_sheet = sheet_index;
             }
-            room_for_rules -= loaded.worksheet.conditional_formatting.len();
             if loaded.rules_cut {
                 rules_cut.push(sheets.len());
             }

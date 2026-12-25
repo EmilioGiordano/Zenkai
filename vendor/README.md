@@ -356,11 +356,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   first, so a workbook with a formula on a sheet such as `hey!` opens (`parse_reference` in
   `src/import/worksheets.rs`). Stands on its own. Test:
   `parse_reference_splits_at_the_last_exclamation_mark` in the same file.
-- The import reads at most `MAX_RULES` conditional formatting rules, over all the sheets of a
-  workbook; a small part can hold hundreds of thousands, and each one costs memory and time at
-  every calculation (`src/import/conditional_formatting.rs`, `src/import/worksheets.rs`).
+- The import reads at most `MAX_RULES` conditional formatting rules, holding at most
+  `MAX_RANGE_BYTES` of ranges, over all the sheets of a workbook; a small part can hold hundreds
+  of thousands, and each one costs memory and time at every calculation (`src/import/conditional_formatting.rs`, `src/import/worksheets.rs`).
   `load_from_xlsx_bytes_reporting` tells which sheets lack rules (`src/import/mod.rs`). Stands on
-  its own. Test: `rules_past_the_room_left_are_not_read_and_the_sheet_says_so` in
+  its own. Tests: `rules_past_the_room_left_are_not_read_and_the_sheet_says_so` and
+  `a_rule_that_is_never_read_past_a_full_room_is_not_told` in
   `src/import/conditional_formatting.rs`.
 
 Zenkai-only, not for upstream:
