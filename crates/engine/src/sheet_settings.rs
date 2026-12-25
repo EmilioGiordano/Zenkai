@@ -18,7 +18,7 @@ use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
 };
 use crate::column_units;
-use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
+use crate::data_validations::{ChangedElement, SheetChange, SheetChangeHistory, SheetEdit};
 use crate::external_links::CarriedLinks;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
@@ -484,6 +484,7 @@ struct DeletedSheet {
     from: usize,
     held: Option<SheetSettings>,
     zoom: Option<SheetZoom>,
+    source: Option<u32>,
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -494,12 +495,14 @@ pub struct Carried {
     tables: HashMap<u32, SheetTables>,
     // The zoom of the sheets shown at another one than their settings hold.
     zooms: HashMap<u32, SheetZoom>,
+    // The sheet each copy was made from.
+    copy_sources: HashMap<u32, u32>,
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
     // The last deletion of each sheet id whose step the history dropped.
     dropped_deletions: HashMap<u32, u64>,
-    validations: ValidationHistory,
+    changes: SheetChangeHistory,
     taken: Moves,
     deleted_tables_done: Vec<DeletedSheetTables>,
     deleted_tables_undone: Vec<DeletedSheetTables>,
@@ -534,11 +537,12 @@ impl Carried {
             sheets,
             tables,
             zooms: HashMap::new(),
+            copy_sources: HashMap::new(),
             deleted: Vec::new(),
             undeleted: Vec::new(),
             deletions: 0,
             dropped_deletions: HashMap::new(),
-            validations: ValidationHistory::default(),
+            changes: SheetChangeHistory::default(),
             taken: Moves::default(),
             deleted_tables_done: Vec::new(),
             deleted_tables_undone: Vec::new(),
@@ -605,6 +609,10 @@ impl Carried {
     fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
         self.get(sheet_id)
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
+    }
+
+    pub(crate) fn copy_sources(&self) -> &HashMap<u32, u32> {
+        &self.copy_sources
     }
 
     pub(crate) fn zoom(&self, sheet_id: u32) -> SheetZoom {
@@ -967,7 +975,7 @@ impl Carried {
         self.taken.redo_emptied();
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
-        self.validations.redo_emptied();
+        self.changes.redo_emptied();
     }
 
     fn element_bytes_left(&self) -> usize {
@@ -975,26 +983,38 @@ impl Carried {
         MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held)
     }
 
-    // The step after `model_depth` renamed or deleted a sheet, which the validations of the
-    // sheets that are left follow.
+    // The step after `model_depth` renamed or deleted a sheet, which the elements and the
+    // tables of the sheets that are left follow.
     pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, model_depth: usize) {
         let mut left = self.element_bytes_left();
         let mut ids: Vec<u32> = self.sheets.keys().copied().collect();
         ids.sort_unstable();
-        let mut sheets = Vec::new();
+        let mut elements = Vec::new();
         for id in ids {
             let Some(settings) = self.sheets.get_mut(&id) else {
                 continue;
             };
             let before = settings.elements.bytes();
-            if let Some(validations) = settings.elements.sheet_changed(change, left) {
-                left = (left + before).saturating_sub(settings.elements.bytes());
-                sheets.push((id, Some(validations)));
-            }
+            let changed = settings.elements.sheet_changed(change, left);
+            left = (left + before).saturating_sub(settings.elements.bytes());
+            elements.extend(changed.into_iter().map(|(name, held)| ChangedElement {
+                sheet_id: id,
+                name,
+                held: Some(held),
+            }));
         }
-        self.validations.push(ChangedValidations {
+        let tables = match change.renames() {
+            Some(renames) => self
+                .tables
+                .iter_mut()
+                .filter_map(|(id, tables)| Some((*id, tables.rename_sheets(&renames)?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.changes.push(SheetChange {
             from: model_depth,
-            sheets,
+            elements,
+            tables,
         });
     }
 
@@ -1005,21 +1025,30 @@ impl Carried {
         model_depth: usize,
         replayed: bool,
     ) {
-        while let Some(mut changed) = self.validations.pop(step, model_depth) {
+        while let Some(mut changed) = self.changes.pop(step, model_depth) {
             if !replayed {
                 continue;
             }
-            for (id, validations) in &mut changed.sheets {
-                match self.sheets.get_mut(id) {
-                    Some(settings) => {
-                        *validations = settings.elements.exchange_validations(validations.take());
-                    }
+            for ChangedElement {
+                sheet_id,
+                name,
+                held,
+            } in &mut changed.elements
+            {
+                match self.sheets.get_mut(sheet_id) {
+                    Some(settings) => *held = settings.elements.exchange(name, held.take()),
                     None => {
-                        tracing::warn!(sheet_id = *id, "validations of a missing sheet changed");
+                        tracing::warn!(sheet_id = *sheet_id, "elements of a missing sheet changed");
                     }
                 }
             }
-            self.validations.push_inverse(step, changed);
+            for (id, held) in &mut changed.tables {
+                match self.tables.get_mut(id) {
+                    Some(tables) => std::mem::swap(tables, held),
+                    None => tracing::warn!(sheet_id = *id, "tables of a missing sheet changed"),
+                }
+            }
+            self.changes.push_inverse(step, changed);
         }
     }
 
@@ -1049,6 +1078,7 @@ impl Carried {
             from: model_depth,
             held,
             zoom: self.zooms.remove(&id),
+            source: self.copy_sources.insert(id, source),
         });
     }
 
@@ -1067,13 +1097,18 @@ impl Carried {
                 held.weigh(weight);
             }
         }
-        for changed in self.validations.of_step(step, from) {
-            weight.list(&changed.sheets);
-            for (id, validations) in &changed.sheets {
-                if let Some(validations) = validations {
-                    self.texts_still_held(*id, weight);
-                    validations.weigh(weight);
+        for changed in self.changes.of_step(step, from) {
+            weight.list(&changed.elements);
+            for element in &changed.elements {
+                if let Some(held) = &element.held {
+                    self.texts_still_held(element.sheet_id, weight);
+                    held.weigh(weight);
                 }
+            }
+            weight.list(&changed.tables);
+            for (id, tables) in &changed.tables {
+                self.texts_still_held(*id, weight);
+                tables.weigh(weight);
             }
         }
         for entry in tables.iter().rev().take_while(|entry| entry.from == from) {
@@ -1123,7 +1158,7 @@ impl Carried {
     // The model dropped the steps before `bottom`, so no undo asks for what they took.
     pub(crate) fn steps_dropped(&mut self, bottom: usize) {
         self.taken.drop_before(bottom);
-        self.validations.steps_dropped(bottom);
+        self.changes.steps_dropped(bottom);
         let dropped = self.deleted.iter().take_while(|sheet| sheet.from < bottom);
         self.dropped_deletions
             .extend(dropped.filter_map(|sheet| Some((sheet.id, sheet.deletion?))));
@@ -1141,6 +1176,7 @@ impl Carried {
             from: model_depth,
             held: self.sheets.remove(&id),
             zoom: self.zooms.remove(&id),
+            source: self.copy_sources.remove(&id),
         });
     }
 
@@ -1187,6 +1223,10 @@ impl Carried {
             sheet.zoom = match sheet.zoom.take() {
                 Some(zoom) => self.zooms.insert(sheet.id, zoom),
                 None => self.zooms.remove(&sheet.id),
+            };
+            sheet.source = match sheet.source.take() {
+                Some(source) => self.copy_sources.insert(sheet.id, source),
+                None => self.copy_sources.remove(&sheet.id),
             };
             match step {
                 HistoryStep::Undo => self.undeleted.push(sheet),
@@ -1799,7 +1839,7 @@ mod tests {
         }
         carried.steps_dropped(2);
         let mut kept = Vec::new();
-        while let Some(changed) = carried.validations.pop(HistoryStep::Undo, 0) {
+        while let Some(changed) = carried.changes.pop(HistoryStep::Undo, 0) {
             kept.push(changed.from);
         }
         assert_eq!(kept, [2]);

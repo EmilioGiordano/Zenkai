@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use ironcalc::base::types::Workbook;
+use ironcalc::base::types::{SheetState, Workbook};
 use ironcalc::export::{ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
@@ -17,7 +17,7 @@ use crate::fingerprint::{
     sheet_print,
 };
 use crate::held::Held;
-use crate::replaced_errors::StoredErrors;
+use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
@@ -140,6 +140,13 @@ pub(crate) struct Contents {
     pub(crate) remains: Vec<Remains>,
     // The model's id of each sheet, by position, as `worksheets`.
     pub(crate) sheet_ids: Vec<u32>,
+    // `Carried::copy_sources` when the file was written: the save that wrote it said what those
+    // copies lack.
+    pub(crate) copy_sources: HashMap<u32, u32>,
+    // By position, as `worksheets`.
+    pub(crate) sheet_names: Vec<String>,
+    // By position, as `worksheets`.
+    pub(crate) sheet_states: Vec<SheetState>,
     // Table part digests currently on disk, keyed by exact archive part name.
     pub(crate) table_digests: HashMap<String, u64>,
     // For sheets pruned to TablesOnly, the table relationship IDs still present in `.rels`.
@@ -160,6 +167,101 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
+    // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
+    // a sheet the book does not, or one that was hidden or shown since.
+    pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
+        let places: HashMap<u32, usize> = self
+            .sheet_ids
+            .iter()
+            .enumerate()
+            .map(|(place, id)| (*id, place))
+            .collect();
+        let mut origins = Vec::with_capacity(book.worksheets.len());
+        for sheet in &book.worksheets {
+            let origin = places.get(&sheet.sheet_id).copied();
+            let in_file = origin.and_then(|place| self.sheet_states.get(place));
+            if *in_file.unwrap_or(&SheetState::Visible) != sheet.state {
+                return None;
+            }
+            origins.push(origin);
+        }
+        let found = origins.iter().flatten().collect::<HashSet<_>>().len();
+        (found == self.sheet_ids.len()).then_some(origins)
+    }
+
+    // As if the file held the sheets of `data` where they are now, the new ones empty and in the
+    // parts a save writes them to. `prints` are those of the sheets of `data`.
+    pub(crate) fn arranged(
+        &self,
+        origins: &[Option<usize>],
+        data: ModelData<'_>,
+        prints: &[SheetPrint],
+    ) -> Contents {
+        let last_number = self
+            .worksheets
+            .iter()
+            .filter_map(|part| {
+                let stem = part.strip_suffix(".xml")?;
+                let digits = stem.trim_start_matches(|c: char| !c.is_ascii_digit());
+                digits.parse::<u32>().ok()
+            })
+            .fold(0u64, |last, number| last.max(u64::from(number)));
+        let mut new_parts =
+            (last_number + 1..).map(|number| format!("xl/worksheets/sheet{number}.xml"));
+        let mut worksheets = arranged(&self.worksheets, origins, String::new());
+        for part in worksheets.iter_mut().filter(|part| part.is_empty()) {
+            *part = new_parts.next().unwrap_or_default();
+        }
+        let names_now = sheet_names(data.book);
+        let sheets = origins.iter().zip(prints).map(|(origin, now)| {
+            let in_file = origin.and_then(|place| self.sheets.get(place));
+            in_file.unwrap_or(now).clone()
+        });
+        let sheet_names = origins.iter().zip(names_now).map(|(origin, now)| {
+            let in_file = origin.and_then(|place| self.sheet_names.get(place));
+            in_file.cloned().unwrap_or(now)
+        });
+        let selected = origins
+            .iter()
+            .position(|origin| *origin == Some(self.selected));
+        Contents {
+            worksheets,
+            sheets: sheets.collect(),
+            sheet_ids: sheet_ids(data.book),
+            sheet_names: sheet_names.collect(),
+            sheet_states: sheet_states(data.book),
+            filters: arranged(&self.filters, origins, None),
+            zooms: arranged(&self.zooms, origins, SheetZoom::default()),
+            selected: selected.unwrap_or(self.selected),
+            held: self.held.arranged(origins),
+            remains: arranged(&self.remains, origins, Remains::Nothing),
+            kept_table_rels: arranged(&self.kept_table_rels, origins, None),
+            refused_by_excel: arranged(&self.refused_by_excel, origins, false),
+            stored_errors: arranged(
+                &self.stored_errors,
+                origins,
+                StoredErrors::Replaced(ReplacedErrors::default()),
+            ),
+            ..self.clone()
+        }
+    }
+
+    // What the copies made since lack of the sheets they were made from, as the file holds them.
+    pub(crate) fn left_out_of_copies(&self, carried: &Carried) -> BTreeSet<Unsupported> {
+        let made_since = carried
+            .copy_sources()
+            .iter()
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source));
+        made_since
+            .filter_map(|(copy, source)| {
+                let source = self.sheet_ids.iter().position(|id| id == source)?;
+                let written = carried.kinds_written_whole(*copy);
+                Some(&self.held.of_sheet(source) - &written)
+            })
+            .flatten()
+            .collect()
+    }
+
     // By the sheet's own id, as the sheets may have moved. A sheet the file lacks has none.
     pub(crate) fn stored_errors_of(&self, sheet_id: u32) -> Option<StoredErrors> {
         let index = self.sheet_ids.iter().position(|id| *id == sheet_id)?;
@@ -237,6 +339,32 @@ impl Contents {
     }
 }
 
+pub(crate) fn sheet_names(book: &Workbook) -> Vec<String> {
+    let names = book.worksheets.iter().map(|sheet| sheet.name.clone());
+    names.collect()
+}
+
+// What the file keeps by sheet, with each one where `origins` puts it and `new` for a new one.
+pub(crate) fn arranged<T: Clone>(by_sheet: &[T], origins: &[Option<usize>], new: T) -> Vec<T> {
+    let in_file = |origin: &Option<usize>| origin.and_then(|place| by_sheet.get(place));
+    let placed = origins.iter().map(in_file);
+    placed.map(|held| held.unwrap_or(&new).clone()).collect()
+}
+
+pub(crate) fn sheet_states(book: &Workbook) -> Vec<SheetState> {
+    let states = book.worksheets.iter().map(|sheet| sheet.state.clone());
+    states.collect()
+}
+
+// Whether a save can change which sheets a file lists, and their names, in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SheetList {
+    #[default]
+    Editable,
+    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs.
+    Refused,
+}
+
 pub(crate) fn sheet_ids(book: &Workbook) -> Vec<u32> {
     book.worksheets.iter().map(|sheet| sheet.sheet_id).collect()
 }
@@ -251,6 +379,7 @@ pub(crate) struct SavedFile {
     // Worksheet parts a row-level save found it cannot splice, so the next save writes them
     // whole instead of finding out again after the work is done.
     pub(crate) unspliceable: Vec<String>,
+    pub(crate) sheet_list: SheetList,
 }
 
 impl SavedFile {
@@ -316,6 +445,17 @@ impl SavedSlot {
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
     // another file by now is left alone.
     pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, part: String) {
+        let mut unspliceable = base.unspliceable.clone();
+        unspliceable.push(part);
+        self.refuse(base, unspliceable, base.sheet_list);
+    }
+
+    // As `refuse_splice`, for the list of its sheets.
+    pub(crate) fn refuse_sheet_list(&self, base: &Arc<SavedFile>) {
+        self.refuse(base, base.unspliceable.clone(), SheetList::Refused);
+    }
+
+    fn refuse(&self, base: &Arc<SavedFile>, unspliceable: Vec<String>, sheet_list: SheetList) {
         let mut held = self.lock();
         if !held
             .file
@@ -324,13 +464,12 @@ impl SavedSlot {
         {
             return;
         }
-        let mut unspliceable = base.unspliceable.clone();
-        unspliceable.push(part);
         held.file = Some(Arc::new(SavedFile {
             path: base.path.clone(),
             stamp: base.stamp,
             contents: base.contents.clone(),
             unspliceable,
+            sheet_list,
         }));
     }
 }
@@ -439,6 +578,9 @@ pub(crate) fn opened(
             contents: Contents {
                 remains: vec![Remains::All; layout.worksheets.len()],
                 sheet_ids: sheet_ids(data.book),
+                copy_sources: carried.copy_sources().clone(),
+                sheet_names: sheet_names(data.book),
+                sheet_states: sheet_states(data.book),
                 kept_table_rels: vec![None; layout.worksheets.len()],
                 table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,
@@ -463,6 +605,7 @@ pub(crate) fn opened(
                 links: carried.links().listed(),
             },
             unspliceable: Vec::new(),
+            sheet_list: SheetList::Editable,
         }),
         Err(error) => {
             tracing::warn!(%error, "the first save writes the whole file");

@@ -1895,6 +1895,30 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   does not hold, as Zenkai keeps data validations, rewrites them in the same way
   (`src/line_edit.rs`, `src/lib.rs`). Needs the two sheet patches above. Test:
   `crates/engine/src/data_validations.rs` in Zenkai.
+- `with_sheets_renamed` renames several sheets in a formula at once, so two can swap their names, and
+  tells a formula that cannot be read from one that does not change (`src/line_edit/name_text.rs`).
+  Needs the patch above. Test: `two_sheets_swap_their_names_at_once` in the same file.
+- A sheet name without quotes in the text of a defined name takes the symbols beside it, as
+  `Sales📈!$A$1`, which Excel quotes and other writers do not. Read as another sheet and cells before,
+  it was renamed or moved by the edits of the wrong sheet. A name beside an invisible character is not
+  read (`src/line_edit/name_text.rs`). Needs the patch that moves the names a row or column edit
+  touches. Tests: `a_name_without_quotes_takes_the_symbols_beside_it`,
+  `a_name_without_a_clear_edge_is_not_read` and, in `names.rs`,
+  `the_symbols_beside_a_sheet_name_belong_to_it`.
+- An error in the text of a defined name is read whole, as `#REF!` was, so `#VALUE!` is not taken for a
+  reference to a sheet called Value (`src/line_edit/name_text.rs`, `src/language/mod.rs`). Needs the
+  patch that moves the names a row or column edit touches. Test: `no_error_is_read_as_a_sheet` in the
+  first file.
+- A formula of a cell that does not parse follows a renamed sheet in its text, as a defined name does,
+  and comes back with the undo (`src/sheet_references.rs`). Needs the patch that gives a rename back.
+  Test: `a_formula_that_does_not_parse_follows_a_renamed_sheet` in
+  `src/test/user_model/test_sheet_references.rs`.
+- The tables of a deleted sheet are left without a sheet until the deletion is undone, so a sheet that
+  takes the name later, and is renamed or undone, no longer takes them along (`tables` in
+  `SheetLosses`, so the bitcode encoding of the history changes). Needs the patch that turns the
+  references to a deleted sheet into `#REF!`. Test:
+  `the_tables_of_a_deleted_sheet_do_not_follow_another_that_takes_its_name` in
+  `src/test/user_model/test_sheet_references.rs`.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
