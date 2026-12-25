@@ -6,13 +6,12 @@ use std::io;
 use std::ops::Range;
 
 use ironcalc::base::with_sheets_renamed;
-use ironcalc::import::relationship_part_name;
 
 use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART, main_child, spliced, tag_prefix};
 use crate::external_links::{
     CONTENT_TYPES, OFFICE_RELATIONSHIPS, PACKAGE_RELATIONSHIPS, PackageLists, before_the_end,
 };
-use crate::links::{normalized_part_name, relationships_part};
+use crate::links::{relationships_part, resolve};
 use crate::splice::{
     SheetRenames, attributes, cannot_splice, escaped, is_utf8_after, with_sheets_renamed_in_xml,
 };
@@ -222,8 +221,9 @@ pub(crate) fn check_names_follow(
 impl PackageLists {
     // Lists `added` after the sheets the workbook has. `taken` holds the parts of the package.
     pub fn add_sheets(&mut self, added: &[AddedSheet], taken: &[String]) -> io::Result<()> {
-        let taken = self.known_parts(taken)?;
-        let is_taken = |part: &str| taken.contains(&normalized_part_name(part));
+        let types = parsed(&self.content_types)?;
+        let taken = known_parts(taken, &types, &parsed(&self.relationships)?);
+        let is_taken = |part: &str| taken.contains(&part.to_ascii_lowercase());
         if added
             .iter()
             .any(|sheet| is_taken(&sheet.part) || is_taken(&relationships_part(&sheet.part)))
@@ -251,26 +251,6 @@ impl PackageLists {
         Ok(())
     }
 
-    // `held`, the parts of the package, and the ones its lists name, which it may lack.
-    fn known_parts(&self, held: &[String]) -> io::Result<HashSet<String>> {
-        let types = parsed(&self.content_types)?;
-        let relationships = parsed(&self.relationships)?;
-        let overridden = types
-            .descendants()
-            .filter_map(|node| node.attribute("PartName"))
-            .map(normalized_part_name);
-        let targets = relationships.descendants().filter_map(|node| {
-            let target = relationship_part_name(
-                WORKBOOK_PART,
-                node.attribute("Target")?,
-                node.attribute("TargetMode"),
-            )?;
-            Some(normalized_part_name(&target))
-        });
-        let held = held.iter().map(|name| normalized_part_name(name));
-        Ok(held.chain(overridden).chain(targets).collect())
-    }
-
     fn free_ids(&self, count: usize) -> io::Result<Vec<String>> {
         let document = parsed(&self.relationships)?;
         let held: HashSet<&str> = document
@@ -282,6 +262,29 @@ impl PackageLists {
             .filter(|id| !held.contains(id.as_str()));
         Ok(free.take(count).collect())
     }
+}
+
+// `held`, the parts of the package, and the ones its lists name, which it may lack. In lower
+// case and spelled as a reader resolves them.
+pub(crate) fn known_parts(
+    held: &[String],
+    types: &roxmltree::Document,
+    relationships: &roxmltree::Document,
+) -> HashSet<String> {
+    let overridden = types
+        .descendants()
+        .filter_map(|node| node.attribute("PartName"));
+    let targets = relationships.descendants().filter_map(|node| {
+        let mode = node.attribute("TargetMode");
+        let is_external = mode.is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
+        node.attribute("Target").filter(|_| !is_external)
+    });
+    held.iter()
+        .map(String::as_str)
+        .chain(overridden)
+        .filter_map(|name| resolve("", name))
+        .chain(targets.filter_map(|target| resolve(WORKBOOK_PART, target)))
+        .collect()
 }
 
 fn with_sheets_added(text: &str, added: &[AddedSheet], ids: &[String]) -> io::Result<String> {
@@ -526,6 +529,7 @@ mod tests {
             "xl\\worksheets\\Sheet3.xml",
             "/xl/worksheets/sheet3.xml",
             "xl//./worksheets/sheet3.xml",
+            "xl/x/../worksheets/sheet3.xml",
             "xl/worksheets\\_rels/sheet3.xml.rels",
         ] {
             refused(&mut lists(), &[held.to_string()]);
