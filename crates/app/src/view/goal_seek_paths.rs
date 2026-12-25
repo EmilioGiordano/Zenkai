@@ -4,10 +4,12 @@ use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
+use super::Overwrite;
 use super::goal_seek::Session;
 use super::harness::Harness;
 use crate::actions;
-use crate::document::FileJob;
+use crate::csv_options::CsvBinding;
+use crate::document::{ChangedFile, FileJob};
 use crate::pending_save::{AfterJob, JobEnd};
 use crate::whole_history;
 use zenkai_i18n::t;
@@ -303,4 +305,77 @@ fn a_save_that_waited_does_not_write_the_preview(cx: &mut TestAppContext) {
     app.dispatch(actions::Save);
     let stored: f64 = stored_a1(&path).parse().unwrap();
     assert!((stored - 4.0).abs() < 1e-6, "the next save writes {stored}");
+}
+
+fn assert_save_refused(app: &mut Harness<'_>, case: &str) {
+    assert!(in_status(app), "{case}");
+    assert!(
+        app.notice_texts()
+            .contains(&t!("goal.finish_first").to_string()),
+        "{case}"
+    );
+    app.dispatch(actions::CloseGoalSeek);
+    assert_eq!(app.input("A1"), "2", "{case}");
+}
+
+#[gpui_kit::test]
+fn a_file_dialog_answered_over_the_preview_writes_no_file(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, path) = open_saved_book(cx, directory.path());
+    for name in ["copy.xlsx", "copy.csv", "book.xlsx"] {
+        app.dispatch(actions::SaveAs);
+        solve_b1_to_twelve(&mut app);
+        let target = directory.path().join(name);
+        app.choose_new_path(&target);
+        assert_eq!(target.exists(), target == path, "{name}");
+        assert_eq!(stored_a1(&path), "2", "{name}");
+        assert_save_refused(&mut app, name);
+    }
+}
+
+#[gpui_kit::test]
+fn replacing_an_existing_file_over_the_preview_keeps_that_file(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, path) = open_saved_book(cx, directory.path());
+    let other = directory.path().join("other.xlsx");
+    std::fs::copy(&path, &other).unwrap();
+    app.dispatch(actions::SaveAs);
+    solve_b1_to_twelve(&mut app);
+    // The name without its extension, so the question comes from Zenkai.
+    app.choose_new_path(&directory.path().join("other"));
+    app.answer_prompt(t!("button.replace"));
+    assert_eq!(stored_a1(&other), "2");
+    assert_save_refused(&mut app, "replace");
+}
+
+#[gpui_kit::test]
+fn replacing_a_changed_file_over_the_preview_keeps_that_file(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, path) = open_saved_book(cx, directory.path());
+    solve_b1_to_twelve(&mut app);
+    let target = path.clone();
+    app.update_in_window(|workspace, window, cx| {
+        let id = workspace.documents.active_id().unwrap();
+        workspace.confirm_changed_file(id, target, Overwrite::InPlace, window, cx);
+    });
+    app.answer_prompt(t!("button.replace"));
+    assert_eq!(stored_a1(&path), "2");
+    assert_save_refused(&mut app, "changed file");
+}
+
+#[gpui_kit::test]
+fn saving_a_csv_over_the_preview_is_refused(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("book.csv");
+    std::fs::write(&path, "2,6\n").unwrap();
+    let mut app = Harness::open(cx, tripled());
+    solve_b1_to_twelve(&mut app);
+    let target = path.clone();
+    app.update_in_window(|workspace, window, cx| {
+        let id = workspace.documents.active_id().unwrap();
+        let binding = CsvBinding::unresolved();
+        workspace.save_csv(id, target, binding, ChangedFile::Replace, window, cx);
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "2,6\n");
+    assert_save_refused(&mut app, "csv");
 }
