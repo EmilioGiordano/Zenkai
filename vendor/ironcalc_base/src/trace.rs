@@ -215,7 +215,7 @@ impl Model<'_> {
             && is_valid_column_number(last_column)
     }
 
-    fn parsed_formula_node(&self, sheet: u32, row: i32, column: i32) -> Option<&Node> {
+    pub(crate) fn parsed_formula_node(&self, sheet: u32, row: i32, column: i32) -> Option<&Node> {
         let cell = self
             .workbook
             .worksheets
