@@ -63,6 +63,8 @@ fn a_reference_elsewhere_and_prose_stay() {
         "<a><worksheetSource r:id=\"rId1\" sheet=\"Data\"/></a>",
         "<R><Relationship Target=\"other.xlsx#Data!A1\" TargetMode=\"External\"/></R>",
         "<sst><si><f>Data!A1</f></si></sst>",
+        "<c:s><c:f>Data😀!$A$1</c:f><c:f>Sales📈Data!A1</c:f><c:f>Data\u{301}!A1</c:f></c:s>",
+        "<a><!-- x --><unknown>text<!-- x --></unknown><!-- x --><other>Other!A1</other></a>",
         "not <xml",
         "",
     ] {
@@ -81,6 +83,7 @@ fn a_reference_elsewhere_and_prose_stay() {
 fn a_reference_that_is_not_certain_is_refused() {
     for xml in [
         "<c:s><c:f>Data:Other!$A$1</c:f></c:s>",
+        "<c:s><c:f>My\u{A0}Data!$A$1</c:f></c:s>",
         "<c:s><c:f>'Data!$A$1</c:f></c:s>",
         "<c:s><c:f>Da<!-- -->ta!$A$1</c:f></c:s>",
         "<c:s><c:f><![CDATA[Data!$A$1]]></c:f></c:s>",
@@ -88,6 +91,9 @@ fn a_reference_that_is_not_certain_is_refused() {
         "<a><f>&d;!A1</f></a>",
         "<a unknown=\"Data!A1\"/>",
         "<a><unknown>Data!A1</unknown></a>",
+        "<a><unknown><![CDATA[Data!A1]]></unknown></a>",
+        "<a><unknown>Da<!-- -->ta!A1</unknown></a>",
+        "<a><unknown>Data<?x?>\n<!-- -->!A1</unknown></a>",
         "<a><unknown sheet=\"Data\"/></a>",
         "<a x=\"Data!A1\" y></a>",
         "<a><f>Data!A1",
@@ -270,6 +276,16 @@ fn a_pivot_chart_keeps_the_way_its_source_is_quoted() {
     assert!(is_cannot_splice(&error));
     // The name of anything but the source is prose.
     assert_kept("<c><c:pivotSource/><c:name>[B.xlsx]Other!P1</c:name></c>");
+}
+
+#[test]
+fn a_sheet_called_with_a_symbol_is_followed_without_quotes() {
+    for old in ["Data😀", "Cafe\u{301}"] {
+        assert_eq!(
+            renamed(&format!("<a><f>{old}!$A$1</f></a>"), &[(old, "New")]).unwrap(),
+            Some("<a><f>New!$A$1</f></a>".to_string())
+        );
+    }
 }
 
 #[test]

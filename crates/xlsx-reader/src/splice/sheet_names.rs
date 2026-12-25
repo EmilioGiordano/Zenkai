@@ -109,13 +109,13 @@ impl SheetRenames {
         self.new_names.is_empty()
     }
 
-    fn new_name(&self, sheet: &str) -> Option<&str> {
+    pub(crate) fn new_name(&self, sheet: &str) -> Option<&str> {
         self.new_names
             .get(&sheet.to_uppercase())
             .map(String::as_str)
     }
 
-    fn mentioned_in(&self, text: &str) -> bool {
+    pub(crate) fn mentioned_in(&self, text: &str) -> bool {
         let text = text.replace("''", "'").to_uppercase();
         self.new_names.keys().any(|old| text.contains(old))
     }
@@ -359,6 +359,9 @@ pub(crate) struct Renamed<'r, R> {
     text: Text,
     in_pivot_source: bool,
     in_utf8: bool,
+    // A comment or a processing instruction cuts the text being read in two.
+    split: bool,
+    has_text: bool,
     // Part of the text being read is written already, unchecked but for what may name a sheet.
     cut: bool,
     changed: bool,
@@ -376,6 +379,8 @@ impl<'r, R: Read> Renamed<'r, R> {
             text: Text::Unknown,
             in_pivot_source: false,
             in_utf8: true,
+            split: false,
+            has_text: false,
             cut: false,
             changed: false,
             ready: Vec::new(),
@@ -500,6 +505,10 @@ impl<'r, R: Read> Renamed<'r, R> {
         if std::mem::take(&mut self.cut) && may_hold_reference(&held) {
             return Err(cannot_splice("a text too long to tell what it names"));
         }
+        if self.split && may_hold_reference(&held) {
+            return Err(cannot_splice("a comment inside a reference"));
+        }
+        self.has_text |= held.iter().any(|byte| !byte.is_ascii_whitespace());
         self.check_unknown(&held)?;
         self.ready.append(&mut held);
         Ok(run)
@@ -545,6 +554,8 @@ impl<'r, R: Read> Renamed<'r, R> {
                 return Ok(());
             }
         }
+        self.split = kind == Markup::Other && (self.split || self.has_text);
+        self.has_text &= kind == Markup::Other;
         match kind {
             Markup::Other if matches!(self.text, Text::Formula | Text::PivotSource) => {
                 return Err(cannot_splice("a comment inside a reference"));
