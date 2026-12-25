@@ -212,8 +212,9 @@ fn fallback_to_ironcalc(bytes: &[u8], name: &str, declined: &ReadError) -> Outco
         });
     }
     tracing::warn!(%declined, "the fast xlsx reader left this file to IronCalc's");
-    let book = run_with_engine_stack(|| read_book(bytes, name))?;
-    Ok((book, take_unsupported(found)?))
+    let loaded = run_with_engine_stack(|| read_book(bytes, name))?;
+    let unsupported = with_rules_cut(take_unsupported(found)?, &loaded.sheets_with_rules_cut);
+    Ok((loaded.workbook, unsupported))
 }
 
 fn read_settings(bytes: &[u8]) -> Result<Vec<SheetSettings>, EngineError> {
@@ -238,8 +239,17 @@ fn read_with_ironcalc(bytes: &[u8], name: &str) -> Outcome<EngineError> {
     let found: Found = Mutex::new(Vec::new());
     let inspect = |part: &str, data: &[u8]| inspect_part(&found, part, data);
     zenkai_xlsx_reader::scan_with_caps(bytes, &inspect).map_err(engine_error)?;
-    let book = run_with_engine_stack(|| read_book(bytes, name))?;
-    Ok((book, take_unsupported(found)?))
+    let loaded = run_with_engine_stack(|| read_book(bytes, name))?;
+    let unsupported = with_rules_cut(take_unsupported(found)?, &loaded.sheets_with_rules_cut);
+    Ok((loaded.workbook, unsupported))
+}
+
+fn with_rules_cut(mut unsupported: Vec<Unsupported>, sheets: &[usize]) -> Vec<Unsupported> {
+    if !sheets.is_empty() {
+        unsupported.push(Unsupported::ExcessConditionalFormats);
+        unsupported.sort();
+    }
+    unsupported
 }
 
 fn take_unsupported(found: Found) -> Result<Vec<Unsupported>, EngineError> {
@@ -261,9 +271,14 @@ fn read_streaming(
             run_with_engine_stack(|| Ok(read_book_streaming(path, name, &inspect, cancel)))
         })
         .map_err(|error| ReadError::Unsupported(error.to_string()))??;
-    let found = found
+    let mut found = found
         .into_inner()
         .map_err(|_| ReadError::Unsupported("a part check stopped".to_string()))?;
+    let cut = opened
+        .sheets_with_rules_cut
+        .iter()
+        .filter_map(|&index| opened.layout.worksheets.get(index));
+    found.extend(cut.map(|part| (part.clone(), Unsupported::ExcessConditionalFormats)));
     let held = Held::of(&found, &opened.layout);
     let mut budget = ElementBudget::workbook();
     let settings = opened
@@ -312,12 +327,13 @@ fn read_streaming(
 fn read_fast(bytes: &[u8], name: &str) -> Outcome<ReadError> {
     let found: Found = Mutex::new(Vec::new());
     let inspect = |part: &str, data: &[u8]| inspect_part(&found, part, data);
-    let book = run_with_engine_stack(|| Ok(read_book_fast(bytes, name, &inspect)))
+    let opened = run_with_engine_stack(|| Ok(read_book_fast(bytes, name, &inspect)))
         .map_err(|error| ReadError::Unsupported(error.to_string()))??;
     let found = found
         .into_inner()
         .map_err(|_| ReadError::Unsupported("a part check stopped".to_string()))?;
-    Ok((book, kinds(&found)))
+    let unsupported = with_rules_cut(kinds(&found), &opened.sheets_with_rules_cut);
+    Ok((opened.book, unsupported))
 }
 
 #[derive(Debug)]

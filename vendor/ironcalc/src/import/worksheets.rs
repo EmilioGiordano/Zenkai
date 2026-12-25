@@ -26,6 +26,7 @@ use thiserror::Error;
 
 use crate::error::XlsxError;
 
+use super::conditional_formatting::{LoadedRules, RuleRoom};
 use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
@@ -798,7 +799,8 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
     style_count: usize,
-) -> Result<(Worksheet, bool), XlsxError> {
+    room_for_rules: &mut RuleRoom,
+) -> Result<LoadedSheet, XlsxError> {
     let sheet_name = &settings.name;
     let sheet_id = settings.id;
     let state = &settings.state;
@@ -1241,7 +1243,10 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
     let merge_cells = load_merge_cells(ws)?;
 
-    let conditional_formatting = load_conditional_formatting(ws, theme, dxfs)?;
+    let LoadedRules {
+        rules: conditional_formatting,
+        cut: rules_cut,
+    } = load_conditional_formatting(ws, theme, dxfs, room_for_rules)?;
     // pageSetup
     // <pageSetup orientation="portrait" r:id="rId1"/>
 
@@ -1279,7 +1284,24 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         default_sizes: Default::default(),
     };
     worksheet.mark_filtered_rows();
-    Ok((worksheet, sheet_view.is_selected))
+    Ok(LoadedSheet {
+        worksheet,
+        is_selected: sheet_view.is_selected,
+        rules_cut,
+    })
+}
+
+pub(super) struct LoadedSheet {
+    worksheet: Worksheet,
+    is_selected: bool,
+    rules_cut: bool,
+}
+
+pub(super) struct LoadedSheets {
+    pub(super) worksheets: Vec<Worksheet>,
+    pub(super) selected: u32,
+    /// The positions of those read without all their conditional formatting rules.
+    pub(super) rules_cut: Vec<usize>,
 }
 
 pub(super) fn load_sheets<R: Read + std::io::Seek>(
@@ -1292,7 +1314,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
     style_count: usize,
-) -> Result<(Vec<Worksheet>, u32), XlsxError> {
+) -> Result<LoadedSheets, XlsxError> {
     // load comments and tables
     let mut comments = HashMap::new();
     for sheet in &workbook.worksheets {
@@ -1308,7 +1330,9 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
 
     // load all sheets
     let worksheets: &Vec<String> = &workbook.worksheets.iter().map(|s| s.name.clone()).collect();
-    let mut sheets = Vec::new();
+    let mut sheets: Vec<Worksheet> = Vec::new();
+    let mut rules_cut = Vec::new();
+    let mut room_for_rules = RuleRoom::workbook();
     let mut selected_sheet = 0;
     let mut sheet_index = 0;
 
@@ -1330,7 +1354,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                     .ok_or_else(|| XlsxError::Xml("Corrupt XML structure".to_string()))?
                     .to_vec(),
             };
-            let (s, is_selected) = load_sheet(
+            let loaded = load_sheet(
                 archive,
                 &path,
                 settings,
@@ -1341,15 +1365,23 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 theme,
                 dxfs,
                 style_count,
+                &mut room_for_rules,
             )?;
-            if is_selected {
+            if loaded.is_selected {
                 selected_sheet = sheet_index;
             }
-            sheets.push(s);
+            if loaded.rules_cut {
+                rules_cut.push(sheets.len());
+            }
+            sheets.push(loaded.worksheet);
             sheet_index += 1;
         }
     }
-    Ok((sheets, selected_sheet))
+    Ok(LoadedSheets {
+        worksheets: sheets,
+        selected: selected_sheet,
+        rules_cut,
+    })
 }
 
 #[cfg(test)]
