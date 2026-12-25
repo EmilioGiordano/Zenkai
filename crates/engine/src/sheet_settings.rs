@@ -1585,6 +1585,10 @@ fn read_row_outline(data: &str, rows: &mut Indexed) {
     let mut unnumbered: Option<Outline> = None;
     let mut rest = data;
     while let Some(at) = rest.find('<') {
+        if let Some(skipped) = skipped_markup(&rest[at..]) {
+            rest = &rest[at + skipped..];
+            continue;
+        }
         rest = &rest[at + 1..];
         let end = rest.find('>').unwrap_or(rest.len());
         let tag = &rest[..end];
@@ -1663,10 +1667,24 @@ pub(crate) fn split_at_cell_data(part: &str) -> (&str, &str, &str) {
     (&part[..start], &part[open_end..close], &part[close_end..])
 }
 
+// How much of `rest` is the comment, CDATA section or processing instruction it starts with, where
+// a `<` opens nothing. One that never closes takes all of it.
+fn skipped_markup(rest: &str) -> Option<usize> {
+    let (open, close) = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+        .into_iter()
+        .find(|(open, _)| rest.starts_with(open))?;
+    let end = rest[open.len()..].find(close);
+    Some(end.map_or(rest.len(), |end| open.len() + end + close.len()))
+}
+
 fn cell_data_start(part: &str) -> Option<(usize, usize)> {
     let mut offset = 0;
     while let Some(at) = part[offset..].find('<') {
         let start = offset + at;
+        if let Some(skipped) = skipped_markup(&part[start..]) {
+            offset = start + skipped;
+            continue;
+        }
         let end = start + part[start..].find('>')? + 1;
         let tag = &part[start + 1..end - 1];
         let name = tag
@@ -1716,14 +1734,8 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
     while let Some(at) = part[offset..].find('<') {
         let start = offset + at;
         let rest = &part[start..];
-        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
-            .into_iter()
-            .find(|(open, _)| rest.starts_with(open));
-        if let Some((open, close)) = skipped {
-            let Some(end) = rest[open.len()..].find(close) else {
-                return found;
-            };
-            offset = start + open.len() + end + close.len();
+        if let Some(skipped) = skipped_markup(rest) {
+            offset = start + skipped;
             continue;
         }
         offset = start + 1;
