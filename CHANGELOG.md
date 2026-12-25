@@ -294,6 +294,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#759](https://github.com/EmilioGiordano/Zenkai/issues/759))
 - Cells in a circular reference keep the last number the file holds, as Excel does, and the cells that read them calculate with it. Before, opening and saving such a file replaced those numbers with `#VALUE!`. The number is lost when an edit reaches the circle, by changing something its cells read: they show `#CIRC!`, as a circular formula typed in Zenkai does. Undo gives the number back. A circle that only an `OFFSET` or an `INDIRECT` closes, or that reads one without numbers in the file, still opens as `#CIRC!`.
   ([#777](https://github.com/EmilioGiordano/Zenkai/issues/777))
+- A circular reference that goes through a range ending in INDEX, such as `=SUM(A1:INDEX(C1:C3,1))`, keeps the numbers of the file when a cell the range does not reach holds an error. Before, its cells opened as `#CIRC!`.
+  ([#834](https://github.com/EmilioGiordano/Zenkai/issues/834))
 - A large workbook with a circular reference opens almost as fast as one without: only the cells that read the circle are calculated a second time, not the whole workbook. A workbook with a formula that spills into other cells is still calculated twice.
   ([#836](https://github.com/EmilioGiordano/Zenkai/issues/836))
 - Very large and very small numbers, such as `1E-307` or `9.99E+307`, are saved with an exponent, as Excel does, instead of hundreds of digits that Excel refuses.
