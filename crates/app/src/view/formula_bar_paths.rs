@@ -4,6 +4,8 @@ use zenkai_types::{CellPos, SheetId};
 
 use super::harness::Harness;
 
+type Leave = fn(&mut Harness<'_>);
+
 const LINES: &str = "one\ntwo\r\nthree";
 
 fn lines_in_a1() -> Workbook {
@@ -31,7 +33,7 @@ fn leaving_the_bar_with_nothing_typed_keeps_the_lines_of_the_cell(cx: &mut TestA
     let mut app = Harness::open(cx, lines_in_a1());
     let before = app.input("A1");
     assert_eq!(before.lines().count(), 3, "{before:?}");
-    let leave: [(&str, fn(&mut Harness<'_>)); 3] = [
+    let ways: [(&str, Leave); 3] = [
         ("Enter", |app| app.press("enter")),
         ("F6", |app| app.press("f6")),
         ("a click elsewhere or a save", |app| {
@@ -40,7 +42,7 @@ fn leaving_the_bar_with_nothing_typed_keeps_the_lines_of_the_cell(cx: &mut TestA
             })
         }),
     ];
-    for (way, leave) in leave {
+    for (way, leave) in ways {
         open_bar(&mut app);
         leave(&mut app);
         assert!(
