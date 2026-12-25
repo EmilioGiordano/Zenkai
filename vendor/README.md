@@ -320,6 +320,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   A caller can then read a very large part piece by piece instead of holding its whole tree
   (`src/import/mod.rs`, `src/import/shared_strings.rs`). Stands on its own. Test:
   `given_shared_strings_take_the_place_of_the_part` in `src/import/mod.rs`.
+- A shared string inside another, which the schema does not allow, fails the import. Each
+  level held the text of the ones inside it, so a small file could ask for many gigabytes
+  (`read_shared_strings_from_string` in `src/import/shared_strings.rs`). Stands on its own.
+  Test: `test_an_item_inside_an_item_is_an_error` in the same file.
 
 Zenkai-only, not for upstream:
 

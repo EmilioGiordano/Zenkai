@@ -25,14 +25,19 @@ pub(crate) fn read_shared_strings<R: Read + std::io::Seek>(
 pub fn read_shared_strings_from_string(text: &str) -> Result<Vec<String>, XlsxError> {
     let doc = roxmltree::Document::parse(text)?;
     let mut shared_strings = Vec::new();
-    let nodes: Vec<Node> = doc.descendants().filter(|n| n.has_tag_name("si")).collect();
-    for node in nodes {
-        let text = node
-            .descendants()
-            .filter(|n| n.has_tag_name("t") && !is_phonetic_run_text(*n))
-            .map(|n| decode_xlsx_escapes(n.text().unwrap_or("")))
-            .collect::<Vec<String>>()
-            .join("");
+    for node in doc.descendants().filter(|n| n.has_tag_name("si")) {
+        let mut text = String::new();
+        for inner in node.descendants().skip(1) {
+            // The schema has no such thing, and every level would hold the text again.
+            if inner.has_tag_name("si") {
+                return Err(XlsxError::Xml(
+                    "A shared string is inside another".to_string(),
+                ));
+            }
+            if inner.has_tag_name("t") && !is_phonetic_run_text(inner) {
+                text.push_str(&decode_xlsx_escapes(inner.text().unwrap_or("")));
+            }
+        }
         shared_strings.push(text);
     }
     Ok(shared_strings)
