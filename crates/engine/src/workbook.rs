@@ -53,6 +53,7 @@ use crate::sort_header::sort_has_header;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
+use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
@@ -2203,14 +2204,14 @@ impl Workbook {
         path: &std::path::Path,
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
-        self.save_snapshot_within(path, target, zenkai_xlsx_reader::limits::MAX_ENTRY_BYTES)
+        self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
     }
 
     pub(crate) fn save_snapshot_within(
         &self,
         path: &std::path::Path,
         target: SaveTarget,
-        strings_limit: u64,
+        text_limits: TextLimits,
     ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
         let history = match self.model.undo_depth() {
@@ -2222,7 +2223,7 @@ impl Workbook {
                 path,
                 target,
                 history,
-                strings_limit,
+                text_limits,
             },
             model,
             &self.carried,

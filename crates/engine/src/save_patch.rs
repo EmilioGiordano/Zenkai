@@ -173,8 +173,8 @@ fn strings_plan(
         .map(|text| get_shared_string_item_xml(text))
         .collect();
     let copied = file.bytes + spaces.marking_bytes();
-    let (items, emptied) = fitting(items, file.count, copied, asked.strings_limit, cells());
-    if !fits(&items, copied, asked.strings_limit) {
+    let (items, emptied) = fitting(items, file.count, copied, asked.text_limits.part, cells());
+    if !fits(&items, copied, asked.text_limits.part) {
         tracing::info!("the texts do not fit after those of the file; the save writes everything");
         return None;
     }
@@ -196,7 +196,7 @@ fn strings_plan(
             in_file: file.count,
             added: items,
             spaces,
-            packing: packing(texts, &written.emptied),
+            packing: packing(texts, &written.emptied, asked.text_limits.empty),
         }),
         written: Strings::Aligned(written),
     })
@@ -1105,6 +1105,7 @@ mod tests {
     };
     use crate::sheet_settings::Carried;
     use crate::style_growth::StylesBase;
+    use crate::unused_texts::TextLimits;
 
     #[test]
     fn a_changed_sheet_missing_from_the_saved_parts_fails_the_save() {
@@ -1165,7 +1166,7 @@ mod tests {
                 path: &path,
                 target: SaveTarget::Document,
                 history: History::Edited,
-                strings_limit: u64::MAX,
+                text_limits: TextLimits::OF_AN_OPEN,
             },
             &carried,
         ) else {

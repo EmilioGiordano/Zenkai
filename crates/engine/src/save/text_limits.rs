@@ -8,6 +8,7 @@ use zenkai_types::{CellPos, SheetId};
 use super::tests::edit_part;
 use super::{SaveSnapshot, SaveTarget, save_xlsx};
 use crate::file::{Unsupported, open_xlsx};
+use crate::unused_texts::TextLimits;
 use crate::workbook::{Engine, Workbook};
 
 fn strings_part(path: &Path) -> String {
@@ -22,7 +23,11 @@ fn strings_part(path: &Path) -> String {
 }
 
 fn snapshot_within(book: &Workbook, path: &Path, target: SaveTarget, limit: u64) -> SaveSnapshot {
-    book.save_snapshot_within(path, target, limit).unwrap()
+    let limits = TextLimits {
+        part: limit,
+        ..TextLimits::OF_AN_OPEN
+    };
+    book.save_snapshot_within(path, target, limits).unwrap()
 }
 
 fn save_within(book: &Workbook, path: &Path, limit: u64) -> String {

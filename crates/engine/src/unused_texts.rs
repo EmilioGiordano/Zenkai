@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use ironcalc::base::types::{Cell, Worksheet};
-use zenkai_xlsx_reader::limits::{MAX_WHOLE_PART_BYTES, RATIO_GATE_BYTES};
+use zenkai_xlsx_reader::limits::{MAX_ENTRY_BYTES, MAX_WHOLE_PART_BYTES, RATIO_GATE_BYTES};
 
 use crate::save_parts::Packing;
 
@@ -14,6 +14,21 @@ const EMPTY_ITEM: &str = "<si><t></t></si>";
 // A run of empty items compresses past the ratio an open takes, which it checks from
 // `RATIO_GATE_BYTES` on. Up to half of those bytes, the other texts outweigh the run.
 const MOST_EMPTY_BYTES: u64 = RATIO_GATE_BYTES / 2;
+
+#[derive(Clone, Copy)]
+pub(crate) struct TextLimits {
+    // What the shared strings part may take.
+    pub(crate) part: u64,
+    // What its empty items may take in a compressed part.
+    pub(crate) empty: u64,
+}
+
+impl TextLimits {
+    pub(crate) const OF_AN_OPEN: TextLimits = TextLimits {
+        part: MAX_ENTRY_BYTES,
+        empty: MOST_EMPTY_BYTES,
+    };
+}
 
 // `items` are whole <si> elements, the first of them number `first`, that go into a part
 // holding `other_bytes` more, which may take `limit`. `sheets` hold every cell that names
@@ -63,9 +78,9 @@ pub(crate) fn name_any<'s>(sheets: impl Iterator<Item = &'s Worksheet>, numbers:
 }
 
 // For a part that holds `texts`, those numbered in `emptied` as empty ones.
-pub(crate) fn packing(texts: &[String], emptied: &[usize]) -> Packing {
+pub(crate) fn packing(texts: &[String], emptied: &[usize], most_empty_bytes: u64) -> Packing {
     let empty = emptied.len() + texts.iter().filter(|text| text.is_empty()).count();
-    match empty as u64 * EMPTY_ITEM.len() as u64 > MOST_EMPTY_BYTES {
+    match empty as u64 * EMPTY_ITEM.len() as u64 > most_empty_bytes {
         true => Packing::Stored,
         false => Packing::Compressed,
     }
@@ -105,7 +120,7 @@ mod tests {
         let items = "<si><t>a</t></si>".repeat(PAST_THE_GATE);
         let (written, emptied) = fitting(items, 0, 0, 1, std::iter::empty());
         assert_eq!(emptied.len(), PAST_THE_GATE);
-        write(&written, packing(&[], &emptied)).unwrap();
+        write(&written, packing(&[], &emptied, MOST_EMPTY_BYTES)).unwrap();
     }
 
     // Why such a part is not compressed.
@@ -122,10 +137,10 @@ mod tests {
         let most = usize::try_from(MOST_EMPTY_BYTES).unwrap() / EMPTY_ITEM.len();
         let mut texts = vec![String::new(); most];
         texts.push("text".to_string());
-        assert_eq!(packing(&texts, &[]), Packing::Compressed);
-        assert_eq!(packing(&texts, &[most]), Packing::Stored);
+        assert_eq!(packing(&texts, &[], MOST_EMPTY_BYTES), Packing::Compressed);
+        assert_eq!(packing(&texts, &[most], MOST_EMPTY_BYTES), Packing::Stored);
         texts.push(String::new());
-        assert_eq!(packing(&texts, &[]), Packing::Stored);
+        assert_eq!(packing(&texts, &[], MOST_EMPTY_BYTES), Packing::Stored);
     }
 
     #[test]

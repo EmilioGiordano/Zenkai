@@ -11,7 +11,6 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::limits::MAX_ENTRY_BYTES;
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
 };
@@ -37,7 +36,7 @@ use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
-use crate::unused_texts::{fitting, packing};
+use crate::unused_texts::{TextLimits, fitting, packing};
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -311,7 +310,7 @@ fn package_plan(
     model: &Model<'_>,
     sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
-    strings_limit: u64,
+    limits: TextLimits,
 ) -> Result<(FullPlan, Strings), EngineError> {
     let listed: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
     let left_out = model
@@ -335,8 +334,8 @@ fn package_plan(
         .find(|(name, _)| name == SHARED_STRINGS_PART)
     {
         let cells = sheets.iter().map(|job| &job.sheet);
-        let (written, emptied) = fitting(std::mem::take(xml), 0, 0, strings_limit, cells);
-        strings_packing = packing(texts, &emptied);
+        let (written, emptied) = fitting(std::mem::take(xml), 0, 0, limits.part, cells);
+        strings_packing = packing(texts, &emptied, limits.empty);
         strings = Strings::Aligned(FileStrings {
             count: texts.len(),
             spaces: EndSpaces::Marked,
@@ -396,7 +395,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     let data = ModelData::of(model);
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
     let links = full_links(&sheets, data.book, carried, SaveTarget::Document)?;
-    let (plan, _) = package_plan(model, sheets, links, MAX_ENTRY_BYTES)?;
+    let (plan, _) = package_plan(model, sheets, links, TextLimits::OF_AN_OPEN)?;
     Ok(plan)
 }
 
@@ -454,8 +453,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) path: &'a Path,
     pub(crate) target: SaveTarget,
     pub(crate) history: History,
-    // What the shared strings part may take.
-    pub(crate) strings_limit: u64,
+    pub(crate) text_limits: TextLimits,
 }
 
 struct Choice {
@@ -597,7 +595,7 @@ pub(crate) fn snapshot(
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets, links) => {
             let (plan, strings) = tracing::info_span!("save_package_parts")
-                .in_scope(|| package_plan(model, sheets, links, asked.strings_limit))?;
+                .in_scope(|| package_plan(model, sheets, links, asked.text_limits))?;
             if let Some(contents) = &mut adoption {
                 contents.strings = strings;
             }
