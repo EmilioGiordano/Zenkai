@@ -339,6 +339,7 @@ fn a_number_read_as_a_text_has_fifteen_digits() {
         ("CONCAT(0.1+0.2,\"x\")", "\"0.3x\""),
         ("CONCATENATE(0.1+0.2,\"x\")", "\"0.3x\""),
         ("TEXTJOIN(\"-\",TRUE,0.1+0.2,1)", "\"0.3-1\""),
+        ("TEXTSPLIT(\"a0.3b\",0.1+0.2)", "{\"a\",\"b\"}"),
         ("LEN(123456.789)", "10"),
         ("LEN(100000)", "6"),
     ]);
