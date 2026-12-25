@@ -14,7 +14,7 @@ use crate::stream::CHUNK_BYTES;
 mod sheet_names;
 mod views;
 
-pub(crate) use sheet_names::{Renamed, attributes, escaped, names_renamed_sheet};
+pub(crate) use sheet_names::{Renamed, attributes, escaped, is_utf8_after, names_renamed_sheet};
 pub use sheet_names::{RowFormulas, SheetRenames, with_sheets_renamed_in_xml};
 pub use views::ViewZoom;
 pub(crate) use views::{check_zoom, copy_with_zoom};

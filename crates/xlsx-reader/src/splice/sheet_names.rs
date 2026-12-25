@@ -9,8 +9,10 @@ use std::ops::Range;
 
 use ironcalc::base::expressions::utils::quote_name;
 use ironcalc::base::with_sheets_renamed;
+use quick_xml::events::{BytesDecl, BytesStart};
 
 use super::{MAX_FORMULA_BYTES, Markup, Scanner, cannot_splice, scanner, skip_space, tag_name};
+use crate::drawing_cells::declares_utf8;
 use crate::limits::MAX_FORMULA_CHARS;
 use crate::stream::CHUNK_BYTES;
 
@@ -195,14 +197,31 @@ fn percent_decoded(text: &str) -> Option<String> {
 fn percent_encoded(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for c in text.chars() {
-        match c {
-            ' ' | '%' | '#' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' => {
-                encoded.push_str(&format!("%{:02X}", u32::from(c)));
+        let special = matches!(
+            c,
+            ' ' | '%' | '#' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}'
+        );
+        if special || c.is_control() {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                encoded.push_str(&format!("%{byte:02X}"));
             }
-            _ => encoded.push(c),
+        } else {
+            encoded.push(c);
         }
     }
     encoded
+}
+
+// `text` as a part holds it. A character reference of the part may stand for one XML has no
+// place for.
+fn written(text: &str) -> io::Result<String> {
+    let has_no_place = |c: char| matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}');
+    match text.contains(has_no_place) {
+        true => Err(cannot_splice(
+            "a reference with a character XML cannot hold",
+        )),
+        false => Ok(escaped(text)),
+    }
 }
 
 pub(crate) fn escaped(text: &str) -> String {
@@ -226,6 +245,19 @@ pub(crate) fn escaped(text: &str) -> String {
 fn unescaped(raw: &[u8]) -> io::Result<Cow<'_, str>> {
     let text = std::str::from_utf8(raw).map_err(cannot_splice)?;
     quick_xml::escape::unescape(text).map_err(cannot_splice)
+}
+
+// Of the markup a part starts with, which may be its XML declaration.
+pub(crate) fn is_utf8_after(markup: &[u8]) -> bool {
+    if !markup
+        .strip_prefix(b"<?xml")
+        .and_then(<[u8]>::first)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
+        return true;
+    }
+    let declaration = markup[2..].strip_suffix(b"?>").map(std::str::from_utf8);
+    matches!(declaration, Some(Ok(text)) if declares_utf8(&BytesDecl::from_start(BytesStart::from_content(text, 3))))
 }
 
 fn local_name(name: &[u8]) -> &[u8] {
@@ -299,6 +331,15 @@ enum Text {
     Unknown,
 }
 
+// How far a step got through the text between two tags.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    // The next step goes on with it.
+    Unfinished,
+    ToTheMarkup,
+    ToTheEnd,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Start,
@@ -317,6 +358,9 @@ pub(crate) struct Renamed<'r, R> {
     place: Place,
     text: Text,
     in_pivot_source: bool,
+    in_utf8: bool,
+    // Part of the text being read is written already, unchecked but for what may name a sheet.
+    cut: bool,
     changed: bool,
     ready: Vec<u8>,
     read: usize,
@@ -331,12 +375,15 @@ impl<'r, R: Read> Renamed<'r, R> {
             place: Place::Start,
             text: Text::Unknown,
             in_pivot_source: false,
+            in_utf8: true,
+            cut: false,
             changed: false,
             ready: Vec::new(),
             read: 0,
         }
     }
 
+    // Adds to `ready` at most a window, a tag or a reference, whatever the part holds.
     fn step(&mut self) -> io::Result<()> {
         match self.place {
             Place::Start => self.start(),
@@ -351,14 +398,15 @@ impl<'r, R: Read> Renamed<'r, R> {
                 Ok(())
             }
             Place::Prolog | Place::Content | Place::Rows => {
-                let more = match (self.place, self.text) {
+                let run = match (self.place, self.text) {
                     (Place::Content, Text::Formula | Text::PivotSource) => self.reference()?,
                     (Place::Content, Text::Unknown) => self.unknown_text()?,
-                    _ => self.scan.text(Some(&mut self.ready))?,
+                    _ => self.plain_text()?,
                 };
-                match more {
-                    true => self.markup(),
-                    false => {
+                match run {
+                    Run::Unfinished => Ok(()),
+                    Run::ToTheMarkup => self.markup(),
+                    Run::ToTheEnd => {
                         self.place = Place::End;
                         Ok(())
                     }
@@ -369,23 +417,46 @@ impl<'r, R: Read> Renamed<'r, R> {
     }
 
     // A part that is not XML, such as a picture, is copied. The scan reads ASCII markup, so one
-    // in UTF-16 is refused.
+    // in UTF-16 or UTF-32 is refused.
     fn start(&mut self) -> io::Result<()> {
         let window = self.scan.input.available(CHUNK_BYTES)?;
-        if window.starts_with(&[0xFE, 0xFF]) || window.starts_with(&[0xFF, 0xFE]) {
-            return Err(cannot_splice("a part in UTF-16"));
+        let marked = [&[0xFE, 0xFF][..], &[0xFF, 0xFE], &[0, 0, 0xFE, 0xFF]];
+        if marked.iter().any(|mark| window.starts_with(mark)) {
+            return Err(cannot_splice("a part in UTF-16 or UTF-32"));
         }
         let text = window.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(window);
-        let first = text.iter().find(|byte| !byte.is_ascii_whitespace());
-        self.place = match first {
-            Some(b'<') => Place::Prolog,
+        let is_blank = |byte: &u8| *byte == 0 || byte.is_ascii_whitespace();
+        self.place = match text.iter().position(|byte| !is_blank(byte)) {
+            Some(at) if text[at] == b'<' && text[..at].contains(&0) => {
+                return Err(cannot_splice("a part in UTF-16 or UTF-32"));
+            }
+            Some(at) if text[at] == b'<' => Place::Prolog,
+            // Markup may come after so much blank space.
+            None if window.len() >= CHUNK_BYTES => {
+                return Err(cannot_splice("a part that starts with only blank space"));
+            }
             _ => Place::Rest,
         };
         Ok(())
     }
 
-    // The text of an element that holds a reference. False at the end of the part.
-    fn reference(&mut self) -> io::Result<bool> {
+    fn plain_text(&mut self) -> io::Result<Run> {
+        let window = self.scan.input.available(1)?;
+        if window.is_empty() {
+            return Ok(Run::ToTheEnd);
+        }
+        let found = window.iter().position(|b| *b == b'<');
+        let count = found.unwrap_or(window.len());
+        self.ready.extend_from_slice(&window[..count]);
+        self.scan.input.consume(count);
+        Ok(match found {
+            Some(_) => Run::ToTheMarkup,
+            None => Run::Unfinished,
+        })
+    }
+
+    // The text of an element that holds a reference.
+    fn reference(&mut self) -> io::Result<Run> {
         let mut raw = Vec::new();
         self.scan.text_into(&mut raw)?;
         let renamed = match (may_hold_reference(&raw), self.text) {
@@ -396,42 +467,42 @@ impl<'r, R: Read> Renamed<'r, R> {
         match renamed {
             Some(renamed) => {
                 self.changed = true;
-                self.ready.extend_from_slice(escaped(&renamed).as_bytes());
+                self.ready.extend_from_slice(written(&renamed)?.as_bytes());
             }
             None => self.ready.append(&mut raw),
         }
-        Ok(true)
+        Ok(Run::ToTheMarkup)
     }
 
-    fn unknown_text(&mut self) -> io::Result<bool> {
+    fn unknown_text(&mut self) -> io::Result<Run> {
         let mut held = Vec::new();
-        let mut cut = false;
-        let more = loop {
+        let run = loop {
             let window = self.scan.input.available(1)?;
             if window.is_empty() {
-                break false;
+                break Run::ToTheEnd;
             }
             let found = window.iter().position(|b| *b == b'<');
             let count = found.unwrap_or(window.len());
-            if held.len() + count > MAX_FORMULA_BYTES {
-                if may_hold_reference(&held) {
+            if !held.is_empty() && held.len() + count > MAX_FORMULA_BYTES {
+                if may_hold_reference(&held) || held.ends_with(b"&") {
                     return Err(cannot_splice("a text too long to tell what it names"));
                 }
                 self.ready.append(&mut held);
-                cut = true;
+                self.cut = true;
+                return Ok(Run::Unfinished);
             }
             held.extend_from_slice(&window[..count]);
             self.scan.input.consume(count);
             if found.is_some() {
-                break true;
+                break Run::ToTheMarkup;
             }
         };
-        if cut && may_hold_reference(&held) {
+        if std::mem::take(&mut self.cut) && may_hold_reference(&held) {
             return Err(cannot_splice("a text too long to tell what it names"));
         }
         self.check_unknown(&held)?;
         self.ready.append(&mut held);
-        Ok(more)
+        Ok(run)
     }
 
     fn check_unknown(&self, raw: &[u8]) -> io::Result<()> {
@@ -448,6 +519,9 @@ impl<'r, R: Read> Renamed<'r, R> {
         if self.scan.tag.contains(&0) {
             return Err(cannot_splice("a tag that is not in UTF-8"));
         }
+        if self.place == Place::Prolog {
+            self.in_utf8 &= is_utf8_after(&self.scan.tag);
+        }
         let name = local_name(tag_name(&self.scan.tag));
         if self.place == Place::Rows {
             if kind == Markup::End && name == b"sheetData" {
@@ -463,6 +537,9 @@ impl<'r, R: Read> Renamed<'r, R> {
                 true => Place::Rest,
                 false => Place::Content,
             };
+            if self.place == Place::Content && !self.in_utf8 {
+                return Err(cannot_splice("a part in an encoding other than UTF-8"));
+            }
             if self.place == Place::Rest {
                 self.ready.extend_from_slice(&self.scan.tag);
                 return Ok(());
@@ -550,7 +627,7 @@ impl<'r, R: Read> Renamed<'r, R> {
             if let Some(renamed) = renamed {
                 self.changed = true;
                 self.ready.extend_from_slice(&tag[copied..held.value.start]);
-                self.ready.extend_from_slice(escaped(&renamed).as_bytes());
+                self.ready.extend_from_slice(written(&renamed)?.as_bytes());
                 copied = held.value.end;
             }
         }

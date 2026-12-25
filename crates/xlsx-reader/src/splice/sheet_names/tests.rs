@@ -3,10 +3,11 @@ use std::io::{self, Read};
 use proptest::prelude::*;
 
 use super::{
-    MAX_FORMULA_BYTES, Renamed, RowFormulas, SheetRenames, names_renamed_sheet,
-    with_sheets_renamed_in_xml,
+    MAX_FORMULA_BYTES, Place, Renamed, RowFormulas, SheetRenames, names_renamed_sheet,
+    percent_encoded, with_sheets_renamed_in_xml,
 };
 use crate::is_cannot_splice;
+use crate::stream::CHUNK_BYTES;
 
 fn renamed(xml: &str, renames: &[(&str, &str)]) -> io::Result<Option<String>> {
     with_sheets_renamed_in_xml(xml, &SheetRenames::new(renames.iter().copied()))
@@ -126,6 +127,97 @@ fn a_long_text_is_copied_unless_it_may_name_a_sheet() {
     let long = "x".repeat(MAX_FORMULA_BYTES * 3);
     assert_kept(&format!("<a><unknown>{long}</unknown></a>"));
     assert_refused(&format!("<a><unknown>{long}!</unknown></a>"));
+}
+
+#[test]
+fn a_character_reference_cut_in_two_by_a_long_text_is_refused() {
+    // The first window ends right after the `&`.
+    let head = "<a><unknown>";
+    let long = "x".repeat(CHUNK_BYTES - head.len() - 1);
+    assert_refused(&format!("{head}{long}&#33;{long}</unknown></a>"));
+}
+
+// However long a text is, a step holds no more than a window of it.
+#[test]
+fn a_long_text_is_copied_a_window_at_a_time() {
+    let renames = SheetRenames::new([("Data", "New")]);
+    let long = "x".repeat(CHUNK_BYTES * 20);
+    for xml in [
+        format!("<a><t>{long}</t></a>"),
+        format!("<a><unknown>{long}</unknown></a>"),
+        format!("<worksheet><sheetData>{long}</sheetData></worksheet>"),
+        format!("<a/>{long}"),
+        format!("picture{long}"),
+    ] {
+        let mut part = Renamed::new(xml.as_bytes(), &renames, RowFormulas::OfTheModel);
+        let mut copy = Vec::new();
+        while part.place != Place::End {
+            part.ready.clear();
+            part.step().unwrap();
+            assert!(part.ready.len() <= 2 * CHUNK_BYTES);
+            copy.extend_from_slice(&part.ready);
+        }
+        assert!(copy == xml.as_bytes());
+        let named = names_renamed_sheet(xml.as_bytes(), &renames, RowFormulas::OfTheModel);
+        assert!(!named.unwrap());
+    }
+}
+
+#[test]
+fn a_character_a_part_cannot_hold_is_coded_or_refused() {
+    assert_eq!(percent_encoded("a\u{1}\u{7f}\u{85}é"), "a%01%7F%C2%85é");
+    for new in ["a\u{1}b", "a\u{FFFE}b", "a\u{FFFF}b"] {
+        for xml in [
+            "<a><f>Data!A1</f></a>",
+            "<a textlink=\"Data!A1\"/>",
+            "<a><dataRef sheet=\"Data\"/></a>",
+        ] {
+            let error = renamed(xml, &[("Data", new)]).unwrap_err();
+            assert!(is_cannot_splice(&error), "{xml}: {error}");
+        }
+    }
+    let target = "<R><Relationship Target=\"#Data!A1\"/></R>";
+    assert!(renamed(target, &[("Data", "a\u{FFFE}b")]).is_err());
+}
+
+fn copied(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let renames = SheetRenames::new([("Data", "New")]);
+    let mut copy = Vec::new();
+    Renamed::new(bytes, &renames, RowFormulas::OfThePart).read_to_end(&mut copy)?;
+    Ok(copy)
+}
+
+#[test]
+fn markup_the_first_window_does_not_show_is_refused() {
+    let xml = "<a><f>Data!A1</f></a>";
+    let utf16: Vec<u8> = xml.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let utf32: Vec<u8> = xml
+        .chars()
+        .flat_map(|c| u32::from(c).to_be_bytes())
+        .collect();
+    let after_blank = format!("{}{xml}", " ".repeat(CHUNK_BYTES));
+    let spaced = [&[0, b' '][..], &utf16].concat();
+    for bytes in [&utf16[..], &utf32, &spaced, after_blank.as_bytes()] {
+        assert!(is_cannot_splice(&copied(bytes).unwrap_err()));
+    }
+    // An icon, and a part with nothing but blank space.
+    for bytes in [&[0, 0, 1, 0, 1, 0, b'<', b'!'][..], b" \n "] {
+        assert_eq!(copied(bytes).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_part_in_another_encoding_is_refused_when_it_can_name_a_sheet() {
+    let declared = |encoding: &str, root: &str| {
+        format!("<?xml version=\"1.0\" encoding=\"{encoding}\"?><{root}><f>x</f></{root}>")
+    };
+    for encoding in ["windows-1252", "UTF-16", "ISO-2022-JP", "US-ASCII"] {
+        assert_refused(&declared(encoding, "a"));
+        assert_kept(&declared(encoding, "sst"));
+    }
+    assert_refused("<?xml version='1.0' encoding='utf-8?><a/>");
+    assert_kept(&declared("utf-8", "a"));
+    assert_kept("<?xml version=\"1.0\"?><a><f>x</f></a>");
 }
 
 #[test]
