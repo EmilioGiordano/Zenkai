@@ -2384,6 +2384,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
   (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
   own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
+- A time held as text, or a date with a time, is a number where one is needed, as in Excel:
+  `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
+  criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:
+  `src/test/test_time_text.rs`.
 
 Zenkai-only, not for upstream:
 
