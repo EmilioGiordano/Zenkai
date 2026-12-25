@@ -43,9 +43,8 @@ const KNOWN_EXTENSIONS: [&str; 6] = [
 // targets to any path and also parses formulas outside worksheets (defined names,
 // conditional-format rules, validations). Parts that are not XML are left to the engine.
 pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
-    let mut found = Vec::new();
     let Ok(text) = std::str::from_utf8(bytes) else {
-        return Ok(found);
+        return Ok(Vec::new());
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let names: BTreeSet<&str> = start_tag_names(text.as_bytes())
@@ -53,11 +52,10 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
         .collect();
     // Judged on the sheet without its cells, so a part whose cell data does not parse still
     // reports its filter.
-    let damaged_filter = names.contains("autoFilter")
-        && root_start_tag(text) == Some("worksheet")
-        && is_filter_damaged(text)?;
-    let unknown = root_start_tag(text) == Some("worksheet")
-        && holds_unknown_extensions(text, names.contains("ext"))?;
+    let mut found = match root_start_tag(text) {
+        Some("worksheet") => kinds_outside_cells(text, &names)?,
+        _ => Vec::new(),
+    };
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
@@ -65,17 +63,10 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
         let kinds: BTreeSet<Unsupported> = names
             .into_iter()
             .filter_map(element_kind)
-            .chain(damaged_filter.then_some(Unsupported::DamagedFilter))
+            .chain(found)
             .chain(protected.then_some(Unsupported::WorkbookProtection))
-            .chain(unknown.then_some(Unsupported::UnknownExtensions))
             .collect();
         return Ok(kinds.into_iter().collect());
-    }
-    if damaged_filter {
-        found.push(Unsupported::DamagedFilter);
-    }
-    if unknown {
-        found.push(Unsupported::UnknownExtensions);
     }
     // The engine reads parts with this same roxmltree, so a part it cannot parse can
     // never feed it a formula; rejecting here would only refuse valid files (VML).
@@ -134,39 +125,69 @@ fn root_start_tag(mut rest: &str) -> Option<&str> {
     }
 }
 
-// Whether the part is a sheet whose <autoFilter> holds something the reader drops, judged as
-// the reader judges it, on the sheet without its cells, which may be most of the part.
-fn is_filter_damaged(text: &str) -> Result<bool, EngineError> {
-    let outside = without_cells(text)?;
-    Ok(roxmltree::Document::parse(&outside).is_ok_and(|document| {
-        let sheet = document.root_element();
-        sheet.tag_name().name() == "worksheet" && ironcalc::import::is_auto_filter_damaged(sheet)
-    }))
-}
-
-fn without_cells(sheet: &str) -> Result<Cow<'_, str>, EngineError> {
+// Of a sheet without its cells, which may be most of the part: whether its <autoFilter> holds
+// something the reader drops, judged as the reader judges it, and whether it holds extensions
+// or attributes of other namespaces that a save writing the sheet again leaves out.
+fn kinds_outside_cells(
+    sheet: &str,
+    names: &BTreeSet<&str>,
+) -> Result<Vec<Unsupported>, EngineError> {
     let (head, data, tail) = split_at_cell_data(sheet);
-    if data.is_empty() {
-        return Ok(Cow::Borrowed(sheet));
+    let filtered = names.contains("autoFilter");
+    let extended =
+        names.contains("ext") || declares_other_namespace(head) || declares_other_namespace(tail);
+    if !filtered && !extended {
+        return Ok(Vec::new());
     }
-    check_without_cells(head, tail).map_err(engine_error)?;
-    Ok(Cow::Owned(format!("{head}{tail}")))
+    let outside = if data.is_empty() {
+        Cow::Borrowed(sheet)
+    } else {
+        check_without_cells(head, tail).map_err(engine_error)?;
+        Cow::Owned(format!("{head}{tail}"))
+    };
+    let Ok(document) = roxmltree::Document::parse(&outside) else {
+        return Ok(Vec::new());
+    };
+    let sheet = document.root_element();
+    if sheet.tag_name().name() != "worksheet" {
+        return Ok(Vec::new());
+    }
+    let damaged = filtered && ironcalc::import::is_auto_filter_damaged(sheet);
+    let unknown = extended && holds_unknown_extensions(sheet);
+    Ok([
+        damaged.then_some(Unsupported::DamagedFilter),
+        unknown.then_some(Unsupported::UnknownExtensions),
+    ]
+    .into_iter()
+    .flatten()
+    .collect())
 }
 
-// Whether a sheet holds, outside its cells, extensions or attributes of other namespaces that
-// a save writing the sheet again leaves out and no other kind reports.
-fn holds_unknown_extensions(sheet: &str, has_extensions: bool) -> Result<bool, EngineError> {
-    let (head, _, tail) = split_at_cell_data(sheet);
-    if !has_extensions && !declares_other_namespace(head) && !declares_other_namespace(tail) {
-        return Ok(false);
-    }
-    let outside = without_cells(sheet)?;
-    Ok(roxmltree::Document::parse(&outside).is_ok_and(|document| {
-        document
-            .descendants()
+fn holds_unknown_extensions(sheet: roxmltree::Node<'_, '_>) -> bool {
+    has_unknown_attribute(sheet)
+        || sheet
+            .children()
             .filter(roxmltree::Node::is_element)
-            .any(|node| is_unknown_extension(node) || has_unknown_attribute(node))
-    }))
+            .any(|child| match child.tag_name().name() {
+                "autoFilter" => filter_loses_attributes(child),
+                _ => child
+                    .descendants()
+                    .any(|node| is_unknown_extension(node) || has_unknown_attribute(node)),
+            })
+}
+
+// The model keeps the rules and the extension lists of a filter as they are; of these four it
+// keeps only the attributes of no namespace.
+fn filter_loses_attributes(filter: roxmltree::Node<'_, '_>) -> bool {
+    let parts = filter.children();
+    let conditions = filter.children().flat_map(|part| part.children());
+    has_unknown_attribute(filter)
+        || parts.chain(conditions).any(|node| {
+            matches!(
+                node.tag_name().name(),
+                "filterColumn" | "sortState" | "sortCondition"
+            ) && has_unknown_attribute(node)
+        })
 }
 
 // By text alone, so that a sheet as Excel writes most of them is not parsed for this.
@@ -501,6 +522,18 @@ mod tests {
             ("", ignored),
             (r#"xmlns:n="urn:n" n:note="1""#, ""),
             ("xmlns:n='urn:n' n:note='1'", ""),
+            (
+                "",
+                r#"<sortState ref="A1:A2"><extLst><ext><n:a xmlns:n="urn:n"/></ext></extLst></sortState>"#,
+            ),
+            (
+                r#"xmlns:n="urn:n""#,
+                r#"<autoFilter ref="A1:B2"><filterColumn colId="0" n:note="1"/></autoFilter>"#,
+            ),
+            (
+                r#"xmlns:n="urn:n""#,
+                r#"<autoFilter ref="A1:B2"><sortState ref="A2:B2"><sortCondition ref="A2" n:note="1"/></sortState></autoFilter>"#,
+            ),
         ];
         let excel = concat!(
             r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" "#,
@@ -514,6 +547,15 @@ mod tests {
             (excel, r#"<sheetFormatPr x14ac:dyDescent="0.25"/>"#),
             (r#"xmlns:n="urn:n""#, ""),
             ("", r#"<extLst><ext uri="{0}"/></extLst>"#),
+            (
+                r#"xmlns:n="urn:n""#,
+                concat!(
+                    r#"<autoFilter ref="A1:B2"><filterColumn colId="0"><customFilters>"#,
+                    r#"<customFilter val="1" n:on="1"/></customFilters><extLst><ext><n:a n:on="1"/></ext>"#,
+                    r#"</extLst></filterColumn><sortState ref="A2:B2"><extLst><ext><n:a/></ext></extLst>"#,
+                    r#"</sortState><extLst><ext><n:a/></ext></extLst></autoFilter>"#
+                ),
+            ),
             (
                 "",
                 r#"<conditionalFormatting><cfRule><extLst><ext uri="{0}"><n:id xmlns:n="urn:n">1</n:id></ext></extLst></cfRule></conditionalFormatting>"#,
