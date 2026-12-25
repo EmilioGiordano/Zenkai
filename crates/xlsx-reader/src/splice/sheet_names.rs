@@ -88,11 +88,21 @@ const PROSE_ATTRIBUTES: [&[u8]; 14] = [
     b"v",
 ];
 
+// What happens to a link or the source of a pivot table that leads to one of the sheets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Links {
+    #[default]
+    Follow,
+    // Excel leaves those that lead to a deleted sheet as they are.
+    Stay,
+}
+
 // The sheets that get another name, all at once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetRenames {
     // By the old name in upper case, as Excel compares them.
     new_names: HashMap<String, String>,
+    links: Links,
 }
 
 impl SheetRenames {
@@ -102,6 +112,15 @@ impl SheetRenames {
                 .into_iter()
                 .map(|(old, new)| (old.to_uppercase(), new.to_string()))
                 .collect(),
+            links: Links::Follow,
+        }
+    }
+
+    // To find what reads sheets that are deleted, which get a name no sheet can have.
+    pub(crate) fn removed<'a>(names: impl IntoIterator<Item = &'a str>) -> SheetRenames {
+        SheetRenames {
+            links: Links::Stay,
+            ..SheetRenames::new(names.into_iter().map(|name| (name, "?")))
         }
     }
 
@@ -602,12 +621,13 @@ impl<'r, R: Read> Renamed<'r, R> {
         let linked = attributes
             .iter()
             .any(|held| local_name(&tag[held.name.clone()]) == b"id");
+        let stays = linked || self.renames.links == Links::Stay;
         let mut copied = 0;
         for held in &attributes {
             let name = local_name(&tag[held.name.clone()]);
             let raw = &tag[held.value.clone()];
             let renamed = match name {
-                b"sheet" if linked && SHEET_NAME_ELEMENTS.contains(&element) => None,
+                b"sheet" if stays && SHEET_NAME_ELEMENTS.contains(&element) => None,
                 b"sheet" => {
                     let new = self.renames.new_name(&unescaped(raw)?);
                     if new.is_some() && !SHEET_NAME_ELEMENTS.contains(&element) {
@@ -619,10 +639,11 @@ impl<'r, R: Read> Renamed<'r, R> {
                 }
                 _ if !may_hold_reference(raw) => None,
                 // With a relationship, it is a place in another file.
-                b"location" if element == b"hyperlink" && linked => None,
+                b"location" if element == b"hyperlink" && stays => None,
                 b"location" if element == b"hyperlink" => {
                     self.renames.in_formula(&unescaped(raw)?)?
                 }
+                b"Target" if element == b"Relationship" && stays => None,
                 b"Target" if element == b"Relationship" => {
                     self.renames.in_target(&unescaped(raw)?)?
                 }

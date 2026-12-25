@@ -240,6 +240,8 @@ pub struct Model<'a> {
     pub(crate) variable_stack: HashMap<usize, CalcResult>,
     /// The cell a variable stands for, where `variable_stack` has the value in it.
     pub(crate) variable_cells: HashMap<usize, CellReferenceIndex>,
+    /// The cell the value of the next variable was read from, until the variable is set.
+    pub(crate) noted_cell: Option<CellReferenceIndex>,
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
@@ -348,6 +350,7 @@ impl<'a> Model<'a> {
     pub(crate) fn clear_variable_stack(&mut self) {
         self.remove_every_variable();
         self.variable_cells.clear();
+        self.noted_cell = None;
         self.last_variable_id = 0;
     }
     pub(crate) fn get_next_lambda_id(&mut self) -> usize {
@@ -1992,6 +1995,7 @@ impl<'a> Model<'a> {
             view_id: 0,
             variable_stack: HashMap::new(),
             variable_cells: HashMap::new(),
+            noted_cell: None,
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
@@ -4436,7 +4440,7 @@ impl<'a> Model<'a> {
         scope: Option<u32>,
         new_name: &str,
         new_scope: Option<u32>,
-        internal_formula: String,
+        mut internal_formula: String,
         renamed: Option<&RenamedTexts>,
     ) -> Result<RenamedTexts, String> {
         // A file can hold names this check refuses, and they have to follow their cells.
@@ -4488,7 +4492,9 @@ impl<'a> Model<'a> {
                     RenamedTexts::default()
                 }
                 None if is_renamed => {
-                    self.check_no_variable_hides(name, scope, new_name)?;
+                    self.check_reads_the_same(name, scope, new_name, &internal_formula)?;
+                    internal_formula =
+                        self.rename_in_its_formula(internal_formula, name, scope, new_name);
                     RenamedTexts {
                         names: self.rename_in_names(i, name, scope, new_name),
                         formulas: self.rename_in_cells(name, scope, new_name),

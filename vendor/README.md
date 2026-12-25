@@ -79,7 +79,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `get_shared_string_item_xml` writes one `<si>` element of the shared
   strings part, so a caller can append strings to an existing part
   (`src/export/shared_strings.rs`). Tests: `src/export/test/test_export.rs`.
-- `get_style_items_xml` writes the font, fill, border, number format and cell format
+- `get_style_items_xml` writes the font, fill, border, number format, cell format and dxf
   elements a styles part lacks past the first N of each list, so a caller can append
   styles to an existing part and keep every existing style index and byte
   (`src/export/styles.rs`; the whole-list writers now share the per-item writers). Tests:
@@ -150,9 +150,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/export/auto_filter.rs`, `src/export/worksheets.rs`). Needs the AutoFilter model of
   the `ironcalc_base` patch. Tests: the module tests of `src/import/auto_filter.rs` and
   `an_auto_filter_round_trips_with_the_rows_it_hides` in `src/export/test/test_export.rs`.
+- A comment inside a `<definedName>` does not cut its formula: the import joins all the text
+  of the element (`src/import/workbook.rs`). Stands on its own. Test:
+  `a_comment_inside_a_defined_name_does_not_cut_its_formula` in Zenkai's
+  `crates/engine/tests/comments_in_names.rs`.
 - The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
   reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
   its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
+- The export writes U+FFFE and U+FFFF, which XML forbids, as `_xFFFE_` and `_xFFFF_`, as it
+  does control characters (`src/export/escape.rs`). Stands on its own. Test:
+  `test_noncharacters_xml_forbids_are_encoded` there.
+- An empty `<t/>` in a comment reads as no text instead of a panic
+  (`src/import/worksheets.rs`). Stands on its own. Test:
+  `a_workbook_with_an_empty_comment_opens_with_its_formulas` in Zenkai's
+  `crates/engine/tests/odd_texts.rs`.
 - The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
   sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
   drops the file's own one for a filtered sheet so it is never written twice
@@ -276,6 +287,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   through the API may hold, as it already did for a formula rule, since a `<formula>` with
   one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
+- The first evaluation of an opened workbook gives each Ctrl+Shift+Enter formula it
+  evaluates the cells of its range that the file leaves out or holds blank, charged to the
+  open budget. Without them the evaluation stopped at the first one missing, so only the
+  first value was shown and summed
+  (`src/array_cells.rs`, `Model::evaluate_opened` in `src/open_budget.rs`). Needs the open
+  budget. Tests: `src/array_cells.rs` and `crates/engine/tests/array_missing_cells.rs`.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
   cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
@@ -2140,7 +2157,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
   choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
   its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
-  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`). SUMIF and
+  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`, also the one
+  that IF, IFS, SWITCH, INDEX or XLOOKUP picks: `evaluate_noting_cell`). SUMIF and
   AVERAGEIF add as many cells as the criteria range has, whatever the size of the range to add, and
   keep that total. `src/dependency_index.rs` knows those cells, also where a variable of LET or
   LAMBDA is written as a range, and takes the formula as volatile where only the evaluation tells
@@ -2243,6 +2261,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the two patches above. Tests: those about a rename and
   `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
   `src/test/user_model/test_name_formulas.rs`.
+- Renaming a name that holds a LAMBDA renames its calls too, which gave `#NAME?` after it: in the
+  cells, in other names and in its own formula. A call to a variable called like the name stays,
+  and so does one that reaches the name of its sheet. A rename to the name of a function is refused
+  when a formula calls the name, as the call would be one to the function, and so is one when a
+  LAMBDA of the workbook calls the name and another scope has one called like it, as that LAMBDA
+  takes the names of the sheet that uses it (`src/name_rename.rs`, `src/name_formulas.rs`,
+  `src/model.rs`). `rename_defined_name_in_node` is replaced by `Renamed`,
+  and `push_children_mut` holds the walk of `change_leaves_and_calls`
+  (`src/expressions/parser/structured_reference.rs`). Needs the patch above. Tests: those about a
+  LAMBDA that is renamed in `src/test/user_model/test_name_formulas.rs`.
 - A formula that uses a name is no longer volatile. The dependency index keeps what a name reads
   once, as a node of its own that the cells using it read, joined in areas of a column: 20 bytes
   for each stretch of rows, and one entry for a filled area. A constant name adds nothing, and
@@ -2316,9 +2344,30 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
   `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
   times. Tests: `src/test/test_signed_times.rs`.
+- The xlsx export writes `_xlfn.` before `DAYS`, `FORECAST.LINEAR`, `GAMMA.DIST`, `GAUSS`,
+  `IMSECH` and `PERCENTOF`, which lacked it, and no longer before `CEILING`, `GAMMALN` and
+  `ISO.CEILING`, which the format writes bare (`to_xlsx_string` in `src/functions/mod.rs`).
+  Tests: `only_the_functions_excel_writes_bare_lack_the_prefix` in that file and
+  `functions_are_saved_with_the_prefix_excel_expects` in `ironcalc`'s
+  `src/export/test/test_export.rs`.
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
+- The parser finds the sheet a reference names whatever its case, as `Model` already did, and gives
+  the reference the name as the sheet spells it, so `=sales!A1` reads `Sales` and is shown as
+  `=Sales!A1` (`sheet_of_reference` in `src/expressions/parser/mod.rs`). Stands on its own. Tests:
+  `src/test/test_sheet_names.rs` and `crates/engine/tests/sheet_name_case.rs`.
+- A number read as a text has at most 15 digits, as in Excel, so `LEN(0.1+0.2)` is 3 and
+  `(0.1+0.2)&""` is `0.3` (`number_text` in `src/cast.rs`; used in `src/functions/text`,
+  `src/functions/database.rs` and `src/conditional_formatting.rs`), and `TYPE` of a range of one
+  cell is the type of the cell (`src/functions/information/mod.rs`). Stands on its own. Tests:
+  `src/test/test_one_value_functions_over_arrays.rs`, `src/test/test_fn_type.rs`,
+  `src/test/test_database.rs` and `src/test/conditional_formatting/text.rs`.
+- A number under Text (`@`) is written as under General instead of rounded; `[$ARS]` and other
+  currencies of several letters are read, and a currency is written where the format has it, not
+  always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
+  (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
+  own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
 
 Zenkai-only, not for upstream:
 

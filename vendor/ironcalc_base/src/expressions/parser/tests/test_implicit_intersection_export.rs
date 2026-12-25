@@ -460,6 +460,7 @@ fn check_shown_by_excel(cases: &[(&str, &str)]) {
         "F.TEST(",
         "CHISQ.TEST(",
         "MODE.SNGL(",
+        "FORECAST.LINEAR(",
         "IFNA(",
         "XOR(",
         "SKEW.P(",

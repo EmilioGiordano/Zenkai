@@ -44,7 +44,7 @@ fn get_dxf_num_fmt_xml(num_fmt: &NumFmt) -> String {
     )
 }
 
-fn get_dxf_xml(dxf: &Dxf) -> String {
+pub(crate) fn get_dxf_xml(dxf: &Dxf) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(font) = &dxf.font {
         let inner = get_dxf_font_xml(font);

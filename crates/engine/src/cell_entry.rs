@@ -297,6 +297,11 @@ impl Workbook {
         self.read_entry(sheet, pos, &mut SpillFormulas::new())
     }
 
+    // Whether the cell shows a value that a formula elsewhere spills over it.
+    pub fn is_spilled_over(&self, sheet: SheetId, pos: CellPos) -> bool {
+        self.cell_entry(sheet, pos).spill().is_some()
+    }
+
     // The entry of each cell, reading once the formula that spills over many.
     pub fn cell_entries(
         &self,

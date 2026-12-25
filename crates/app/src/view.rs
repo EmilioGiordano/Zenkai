@@ -31,6 +31,8 @@ use zenkai_types::{
 mod agent_access;
 mod agent_calls;
 mod agent_chip;
+#[cfg(test)]
+mod agent_copy_mode_paths;
 mod agent_files;
 mod agent_review;
 #[cfg(test)]
@@ -74,6 +76,8 @@ mod disabled_paths;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+#[cfg(test)]
+mod edit_spilled_paths;
 mod error_convert;
 mod error_convert_orchestration;
 mod error_convert_render;
@@ -1423,11 +1427,14 @@ impl Workspace {
                 self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 // Unknown while a recalculation holds the workbook: editing an empty
                 // text would clear the cell on Enter.
-                let Some(text) = self
+                let Some((text, filled)) = self
                     .documents
                     .active()
                     .and_then(|document| Some((document.workbook()?, document.sheet)))
-                    .map(|(wb, sheet)| wb.edit_text(sheet, *pos, zenkai_i18n::active().language()))
+                    .map(|(wb, sheet)| {
+                        let text = wb.edit_text(sheet, *pos, zenkai_i18n::active().language());
+                        (text, wb.is_spilled_over(sheet, *pos))
+                    })
                 else {
                     self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
                     return;
@@ -1435,7 +1442,10 @@ impl Workspace {
                 let pos = *pos;
                 self.grid.update(cx, |grid, cx| {
                     let caret = text.len();
-                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx)
+                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
+                    if filled {
+                        grid.enter_only_if_changed();
+                    }
                 });
             }
             GridEvent::Commit { pos, text } => {
@@ -1574,15 +1584,19 @@ impl Workspace {
             return false;
         }
         self.cancel_filter_for_edit(cx);
-        // Any edit ends copy mode, as in Excel, so a later paste never reads cells or
-        // sheets that changed since the copy.
-        if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
-        }
+        self.end_copy_mode(cx);
         let Some(id) = self.documents.active_id() else {
             return false;
         };
         self.edit_document(id, window, cx, edit)
+    }
+
+    // Any edit ends copy mode, as in Excel, so a later paste never reads cells or sheets that
+    // changed since the copy. `edit_document` does not: it may write to a workbook off screen.
+    fn end_copy_mode(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard_source.take().is_some() {
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
+        }
     }
 
     fn edit_document(
@@ -5710,7 +5724,7 @@ fn widen_for_numbers(
     let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
         let view = wb.cell(sheet, pos);
-        if columns[&pos.col].own || view.number.is_none() || view.style.num_fmt == "general" {
+        if columns[&pos.col].own || view.number.is_none() || view.style.shows_numbers_as_general() {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
@@ -5978,6 +5992,16 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "5").unwrap();
         wb.set_number_format(SHEET, Range::single(a1()), "0.0")
+            .unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        assert!(!column_is_widened(&wb));
+    }
+
+    #[test]
+    fn a_number_under_text_does_not_widen_its_column() {
+        let mut wb = Workbook::new_empty().unwrap();
+        wb.set_input(SHEET, a1(), "123456.789123456").unwrap();
+        wb.set_number_format(SHEET, Range::single(a1()), "@")
             .unwrap();
         widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert!(!column_is_widened(&wb));

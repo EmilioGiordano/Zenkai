@@ -1,5 +1,6 @@
 use crate::{
     calc_result::CalcResult,
+    cast::number_text,
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
@@ -185,7 +186,7 @@ impl<'a> Model<'a> {
         let result = self.evaluate_node_in_context(node, cell);
         match result {
             CalcResult::String(s) => Ok(vec![s]),
-            CalcResult::Number(n) => Ok(vec![n.to_string()]),
+            CalcResult::Number(n) => Ok(vec![number_text(n)]),
             CalcResult::EmptyArg | CalcResult::EmptyCell => Ok(vec![]),
             CalcResult::Array(arr) => {
                 let mut delims = Vec::new();
@@ -193,7 +194,7 @@ impl<'a> Model<'a> {
                     for item in row {
                         match item {
                             ArrayNode::String(s) => delims.push(s),
-                            ArrayNode::Number(n) => delims.push(n.to_string()),
+                            ArrayNode::Number(n) => delims.push(number_text(n)),
                             ArrayNode::Empty => {}
                             _ => {
                                 return Err(CalcResult::new_error(
@@ -214,7 +215,7 @@ impl<'a> Model<'a> {
                     for item in row {
                         match item {
                             ArrayNode::String(s) => delims.push(s),
-                            ArrayNode::Number(n) => delims.push(n.to_string()),
+                            ArrayNode::Number(n) => delims.push(number_text(n)),
                             ArrayNode::Empty => {}
                             _ => {
                                 return Err(CalcResult::new_error(

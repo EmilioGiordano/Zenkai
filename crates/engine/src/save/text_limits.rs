@@ -240,6 +240,73 @@ fn the_text_a_formula_keeps_from_its_file_is_not_left_out() {
     });
 }
 
+// Its texts are in the cells, as openpyxl writes them, and it has no shared strings part.
+fn keep_texts_in_the_cells(path: &Path, texts: [&str; 3]) {
+    let without_the_tag_naming = |xml: String, named: &str| {
+        let at = xml.find(named).unwrap();
+        let start = xml[..at].rfind('<').unwrap();
+        let end = at + xml[at..].find("/>").unwrap() + 2;
+        format!("{}{}", &xml[..start], &xml[end..])
+    };
+    edit_part(path, "[Content_Types].xml", |types| {
+        without_the_tag_naming(types, "/xl/sharedStrings.xml")
+    });
+    edit_part(path, "xl/_rels/workbook.xml.rels", |links| {
+        without_the_tag_naming(links, "\"sharedStrings.xml\"")
+    });
+    edit_part(path, "xl/worksheets/sheet1.xml", |sheet| {
+        (0..).zip(texts).fold(sheet, |sheet, (number, text)| {
+            let shared = format!(" t=\"s\"><v>{number}</v>");
+            assert!(sheet.contains(&shared), "{sheet}");
+            let inline = format!(" t=\"inlineStr\"><is><t xml:space=\"preserve\">{text}</t></is>");
+            sheet.replace(&shared, &inline)
+        })
+    });
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index).unwrap();
+        if entry.name() != "xl/sharedStrings.xml" {
+            out.raw_copy_file(entry).unwrap();
+        }
+    }
+    drop(archive);
+    std::fs::write(path, out.finish().unwrap().into_inner()).unwrap();
+}
+
+#[test]
+fn the_strings_part_a_file_gets_leaves_out_the_texts_no_cell_holds_past_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let texts = ["  first  ", "second", "third"];
+    let opened = || {
+        opened_with_picture(&path, texts);
+        keep_texts_in_the_cells(&path, texts);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        type_in(&mut book, "A2", "replaced");
+        type_in(&mut book, "A2", "last");
+        book
+    };
+    let first = format!("{MARKED}  first  </t></si>");
+    let whole = save_within(&opened(), &path, u64::MAX);
+    assert!(whole.contains(&first), "{whole}");
+    assert!(whole.contains(REPLACED), "{whole}");
+    assert!(has_picture(&path));
+    let limit = whole.len() as u64;
+    assert_eq!(save_within(&opened(), &path, limit), whole);
+
+    let mut book = opened();
+    let used = save_within(&book, &path, limit - 1);
+    assert!(used.contains(&first), "{used}");
+    assert!(!used.contains(REPLACED), "{used}");
+    assert!(has_picture(&path));
+    assert_reads(&path, ["  first  ", "last", "third"]);
+
+    book.undo().unwrap();
+    save_within(&book, &path, u64::MAX);
+    assert_reads(&path, ["  first  ", "replaced", "third"]);
+}
+
 #[test]
 fn a_save_that_cannot_mark_the_texts_of_the_file_tells_what_it_loses_before_it() {
     let dir = tempfile::tempdir().unwrap();

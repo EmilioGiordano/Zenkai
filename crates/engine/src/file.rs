@@ -39,6 +39,7 @@ pub enum Unsupported {
     PrinterSettings,
     DamagedFilter,
     ErrorValues,
+    UnknownExtensions,
 }
 
 impl Unsupported {
@@ -71,6 +72,7 @@ impl Unsupported {
             Unsupported::PrinterSettings => "printer settings",
             Unsupported::DamagedFilter => "a damaged filter",
             Unsupported::ErrorValues => "error values a file cannot hold",
+            Unsupported::UnknownExtensions => "extension data Zenkai does not know",
         }
     }
 }
@@ -260,10 +262,6 @@ pub(crate) fn remove_temp(temp: &Path) {
     if let Err(error) = fs::remove_file(temp) {
         tracing::warn!(?temp, %error, "could not remove temp file after failed save");
     }
-}
-
-pub(crate) fn temp_path(path: &Path) -> PathBuf {
-    sibling_temp(path, &std::process::id().to_string())
 }
 
 fn sibling_temp(path: &Path, suffix: &str) -> PathBuf {
