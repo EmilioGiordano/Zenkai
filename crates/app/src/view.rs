@@ -5700,10 +5700,7 @@ fn widen_for_numbers(
     let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
         let view = wb.cell(sheet, pos);
-        if columns[&pos.col].own
-            || view.number.is_none()
-            || view.style.shows_numbers_as_general()
-        {
+        if columns[&pos.col].own || view.number.is_none() || view.style.shows_numbers_as_general() {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
@@ -5971,6 +5968,16 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "5").unwrap();
         wb.set_number_format(SHEET, Range::single(a1()), "0.0")
+            .unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        assert!(!column_is_widened(&wb));
+    }
+
+    #[test]
+    fn a_number_under_text_does_not_widen_its_column() {
+        let mut wb = Workbook::new_empty().unwrap();
+        wb.set_input(SHEET, a1(), "123456.789123456").unwrap();
+        wb.set_number_format(SHEET, Range::single(a1()), "@")
             .unwrap();
         widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert!(!column_is_widened(&wb));
