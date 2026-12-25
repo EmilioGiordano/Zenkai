@@ -257,6 +257,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 - A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- Rejecting an agent's change over an array formula, or a redo that writes one again, gives the right value at once to the formulas above it that read its other cells. Before, they could show `#VALUE!`, and be saved with it, until the next calculation.
+  ([#972](https://github.com/EmilioGiordano/Zenkai/issues/972))
 - Array formulas in files made by libraries such as openpyxl show all their values, instead of only the first.
   ([#746](https://github.com/EmilioGiordano/Zenkai/issues/746))
 - A formula finds a sheet whatever the case its name is typed in, so `=sales!A1` reads the sheet Sales instead of giving `#REF!`.
