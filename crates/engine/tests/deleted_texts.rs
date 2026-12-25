@@ -2,7 +2,7 @@
 // (#752), and one that comes back is in the next file.
 #![allow(clippy::unwrap_used)]
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use zenkai_engine::{
@@ -11,6 +11,8 @@ use zenkai_engine::{
 use zenkai_types::{CellPos, SheetId};
 
 const FIRST: SheetId = SheetId(0);
+const FIRST_SHEET: &str = "xl/worksheets/sheet1.xml";
+const FORMULA: &str = r#"<c r="A1" t="s"><f>BDP(1)</f><v>0</v></c>"#;
 
 fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
@@ -20,12 +22,41 @@ fn save(book: &Workbook, path: &Path) {
     save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()).unwrap();
 }
 
-fn shared_strings(path: &Path) -> String {
+fn part(path: &Path, name: &str) -> String {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    let mut part = archive.by_name("xl/sharedStrings.xml").unwrap();
+    let mut part = archive.by_name(name).unwrap();
     let mut text = String::new();
     part.read_to_string(&mut text).unwrap();
     text
+}
+
+fn shared_strings(path: &Path) -> String {
+    part(path, "xl/sharedStrings.xml")
+}
+
+// The first cell of the first sheet becomes a formula Zenkai cannot compute, whose value is
+// still the text the cell had.
+fn make_first_cell_a_formula(path: &Path) {
+    const TEXT: &str = r#"<c r="A1" t="s"><v>0</v></c>"#;
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        if name == FIRST_SHEET {
+            let text = String::from_utf8(content).unwrap();
+            assert!(text.contains(TEXT), "{text}");
+            content = text.replace(TEXT, FORMULA).into_bytes();
+        }
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(&content).unwrap();
+    }
+    drop(archive);
+    std::fs::write(path, writer.finish().unwrap().into_inner()).unwrap();
 }
 
 fn assert_first_column(path: &Path, texts: [&str; 3]) {
@@ -107,4 +138,26 @@ fn a_save_that_copies_the_file_keeps_the_places_of_the_texts() {
     book.set_input(FIRST, at("A3"), "SECRETCELL").unwrap();
     save(&book, &path);
     assert_first_column(&path, ["another", "kept", "SECRETCELL"]);
+}
+
+#[test]
+fn the_text_kept_as_the_value_of_a_formula_is_in_the_file() {
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        save(&three_texts(), &path);
+        make_first_cell_a_formula(&path);
+
+        let opened = open_xlsx_with(&path, reader).unwrap();
+        assert_eq!(opened.fallback, None);
+        let mut book = opened.workbook;
+        // A hidden sheet makes the save write every part.
+        let added = book.add_sheet().unwrap();
+        book.hide_sheet(added).unwrap();
+        save(&book, &path);
+        let sheet = part(&path, FIRST_SHEET);
+        assert!(sheet.contains(FORMULA), "{sheet}");
+        let strings = shared_strings(&path);
+        assert!(strings.contains("SECRETCELL"), "{strings}");
+    }
 }

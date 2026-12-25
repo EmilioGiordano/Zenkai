@@ -81,7 +81,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/export/shared_strings.rs`). Tests: `src/export/test/test_export.rs`.
 - The export writes a shared string that no cell uses as an empty item, in its place, so a
   deleted text is not left inside the file; `shared_strings_in_use` tells which ones a cell
-  uses (`src/export/shared_strings.rs`). Test:
+  uses, as its text or as the value kept for its formula (`src/export/shared_strings.rs`). Test:
   `a_shared_string_no_cell_uses_is_written_empty_in_its_place` in
   `src/export/test/test_export.rs`.
 - `get_style_items_xml` writes the font, fill, border, number format and cell format

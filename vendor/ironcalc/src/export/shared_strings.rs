@@ -1,4 +1,4 @@
-use ironcalc_base::types::{Cell, Workbook};
+use ironcalc_base::types::{CachedValue, Cell, FormulaValue, StoredKind, Workbook};
 
 use super::{
     escape::{escape_xml, space_attribute},
@@ -11,15 +11,35 @@ pub fn get_shared_string_item_xml(text: &str) -> String {
     format!("<si><t{space}>{}</t></si>", escape_xml(text))
 }
 
-/// Whether each shared string is the text of some cell, by its place in the list.
+// The place of the text a cell is written with, when it is written as a shared string.
+fn shared_string_of(cell: &Cell) -> Option<usize> {
+    let value = match cell {
+        Cell::SharedString { si, .. } => return usize::try_from(*si).ok(),
+        Cell::CellFormula { v, .. } => v,
+        Cell::ArrayFormula(formula) => &formula.v,
+        _ => return None,
+    };
+    let error = match value {
+        FormulaValue::Error(error) => error.as_ref(),
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
+            CachedValue::Error(error) => error,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let stored = error.stored.as_ref()?;
+    match stored.kind {
+        StoredKind::SharedString => stored.text.trim().parse().ok(),
+        StoredKind::Error | StoredKind::Date => None,
+    }
+}
+
+/// Whether some cell is written with each shared string, by its place in the list.
 pub fn shared_strings_in_use(workbook: &Workbook) -> Vec<bool> {
     let mut in_use = vec![false; workbook.shared_strings.len()];
     for worksheet in &workbook.worksheets {
         for (_, _, cell) in worksheet.sheet_data.iter() {
-            let Cell::SharedString { si, .. } = cell else {
-                continue;
-            };
-            if let Some(used) = usize::try_from(*si).ok().and_then(|si| in_use.get_mut(si)) {
+            if let Some(used) = shared_string_of(cell).and_then(|si| in_use.get_mut(si)) {
                 *used = true;
             }
         }
