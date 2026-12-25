@@ -246,6 +246,40 @@ fn moving_rows_over_cached_arrays_moves_them_whole() {
 }
 
 #[test]
+fn kept_cells_put_back_a_cached_array_that_was_cleared() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+    for (at, (width, height), formula) in [
+        (SPILL, (2, 9), "=BDH(A1,\"PX_LAST\")"),
+        (CSE, (2, 2), "=BDS(A1,\"TOP\")"),
+    ] {
+        let area = Area {
+            sheet: 0,
+            row: at.0,
+            column: at.1,
+            width,
+            height,
+        };
+        let kept = (at.0..at.0 + height)
+            .flat_map(|row| (at.1..at.1 + width).map(move |column| (row, column)))
+            .map(|(row, column)| {
+                let formula = ((row, column) == at).then(|| formula.to_string());
+                (row, column, formula, before[&(row, column)].clone())
+            })
+            .collect();
+        model.range_clear_contents(&area).unwrap();
+        let cleared = cells(&model);
+        model.set_kept_cells(0, kept).unwrap();
+        assert_eq!(cells(&model), before);
+        assert_arrays_at(&model, SPILL, CSE, "A1");
+        model.undo().unwrap();
+        assert_eq!(cells(&model), cleared);
+        model.redo().unwrap();
+        assert_eq!(cells(&model), before);
+    }
+}
+
+#[test]
 fn a_step_that_would_split_a_cached_array_is_refused() {
     let mut model = cached_arrays();
     let before = cells(&model);
