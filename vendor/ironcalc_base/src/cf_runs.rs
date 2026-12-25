@@ -726,8 +726,10 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::collections::HashMap;
+
     use super::{
-        cell_with_value, inside, CellSet, Refresh, MAX_CHECKED_RANGES, MAX_LISTED_READERS,
+        cell_with_value, inside, CellSet, CfRun, Refresh, MAX_CHECKED_RANGES, MAX_LISTED_READERS,
         MAX_PARTIAL_CELLS,
     };
     use crate::cf_index::checks;
@@ -972,6 +974,45 @@ mod tests {
             model.reevaluate_conditional_formatting(&changed, &[]);
             for (row, results) in [(1, 1), (3, 1), (4, 0)] {
                 assert_eq!(model.cf_results(0, row, 3).len(), results, "C{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_over_a_long_range_lists_as_many_readers_as_it_has_cells() {
+        // Each changed cell is read by the hundred cells above and beside it.
+        const WINDOW: i32 = 100;
+        const EDITED: i32 = 3000;
+        let ranges = vec![(1, 3, EDITED * WINDOW, 3)];
+        let rule = CfRule::Formula {
+            formula: "SUM(A1:A100)>0".to_string(),
+            dxf_id: 0,
+            stop_if_true: false,
+        };
+        let mut model = new_empty_model();
+        let (reads, readers, hidden_rows_read) = model.cf_reads(0, &rule, &ranges);
+        let run = CfRun {
+            rule,
+            bounds: ranges[0],
+            ranges,
+            reads,
+            readers,
+            hidden_rows_read,
+            day: None,
+            results: HashMap::new(),
+            blanks: Vec::new(),
+        };
+        let cells = usize::try_from(EDITED * WINDOW).unwrap();
+        assert!(cells > MAX_LISTED_READERS);
+        for (edited, whole) in [(EDITED, false), (EDITED + 1, true)] {
+            let changed: CellSet = (1000..1000 + edited).map(|row| (0, row, 1)).collect();
+            checks::take();
+            let refresh = run.cells_reading(run.readers.as_ref().unwrap(), &changed);
+            assert_eq!(checks::take(), cells, "readers listed");
+            assert_eq!(matches!(refresh, Refresh::Whole), whole, "{edited} cells");
+            if let Refresh::Cells(readers) = refresh {
+                let distinct = usize::try_from(EDITED + WINDOW - 1).unwrap();
+                assert_eq!(readers.len(), distinct);
             }
         }
     }
