@@ -2049,6 +2049,61 @@ mod tests {
         assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
     }
 
+    // Each holds a whole tag before the lookalike, so the `>` of that tag does not end the markup.
+    const HIDDEN: [&str; 3] = [
+        "<!-- <a> LOOKALIKE -->",
+        "<?pi <a> LOOKALIKE ?>",
+        "<sheetPr><![CDATA[<a> LOOKALIKE]]></sheetPr>",
+    ];
+
+    #[test]
+    fn cell_data_starts_at_its_own_start_tag_and_never_at_one_inside_markup() {
+        let data = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
+        for lookalike in ["<sheetData>", "<sheetData/>", "<x:sheetData>"] {
+            for hidden in HIDDEN {
+                let hidden = hidden.replace("LOOKALIKE", lookalike);
+                let part = sheet(&format!("{hidden}<sheetData>{data}</sheetData><a/>"));
+                let (head, cells, tail) = split_at_cell_data(&part);
+                assert!(head.ends_with(&hidden), "{head}");
+                assert_eq!(cells, data, "{hidden}");
+                assert_eq!(tail, "<a/></worksheet>", "{hidden}");
+            }
+        }
+        for unclosed in [
+            "<!-- <a> <sheetData>",
+            "<![CDATA[<a> <sheetData>",
+            "<?pi <a> <sheetData>",
+        ] {
+            assert_eq!(split_at_cell_data(unclosed), (unclosed, "", ""));
+        }
+    }
+
+    #[test]
+    fn a_sheet_tag_inside_a_comment_loses_no_settings() {
+        let settings = r#"<sheetPr><tabColor rgb="FFFF0000"/></sheetPr><cols><col min="2" max="3" width="9" outlineLevel="1"/></cols>"#;
+        let rest =
+            r#"<sheetData><row r="2" outlineLevel="1"/></sheetData><printOptions gridLines="1"/>"#;
+        let plain = sheet(&format!("{settings}{rest}"));
+        let commented = sheet(&format!("<!-- <a> <sheetData> -->{settings}{rest}"));
+        let read = |part: &str| read(part, &mut ElementBudget::workbook());
+        assert!(!read(&plain).properties.is_empty() && !read(&plain).print.is_empty());
+        assert_eq!(read(&commented), read(&plain));
+    }
+
+    #[test]
+    fn a_row_inside_markup_groups_nothing() {
+        for hidden in HIDDEN {
+            let hidden = hidden.replace("LOOKALIKE", r#"<row r="5" outlineLevel="3"/>"#);
+            let mut rows = Indexed::default();
+            read_row_outline(
+                &format!(r#"{hidden}<row r="9" outlineLevel="1"/>"#),
+                &mut rows,
+            );
+            let levels: Vec<_> = rows.outline.iter().map(|(r, o)| (*r, o.level)).collect();
+            assert_eq!(levels, [(9, 1)], "{hidden}");
+        }
+    }
+
     #[test]
     fn cell_data_split_survives_lookalike_text() {
         let part = sheet(
