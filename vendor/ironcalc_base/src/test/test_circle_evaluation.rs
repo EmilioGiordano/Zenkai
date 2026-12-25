@@ -5,6 +5,7 @@
 
 use crate::cf_types::{CfRuleInput, ValueOperator};
 use crate::circles::MAX_EVALUATED_AGAIN;
+use crate::incremental::MAX_FORMATS_CHECKS;
 use crate::test::util::new_empty_model;
 use crate::types::{Cell, Dxf, FormulaValue, Workbook};
 use crate::{Model, UserModel};
@@ -209,6 +210,43 @@ fn large_ranges_that_hold_what_reads_the_circle_are_read_again() {
         whole.undo().unwrap();
         assert_same(model.get_model(), whole.get_model(), "undone");
     }
+}
+
+// Whether opening applied every rule again, with 5,000 cells that read a circle and rules over
+// `ranges` ranges of a cell none of them reaches.
+fn applies_every_rule_again(ranges: usize) -> bool {
+    let mut model = new_empty_model();
+    for (cell, input, _) in CIRCLE {
+        model._set(cell, input);
+    }
+    for row in 4..=5000 {
+        model._set(&format!("A{row}"), "=A1");
+    }
+    for (cell, value) in [("A1", 5.0), ("A2", 7.0)] {
+        store(&mut model, cell, FormulaValue::Number(value));
+    }
+    let cells: Vec<String> = (1..=ranges).map(|row| format!("C{row}")).collect();
+    for cells in cells.chunks(64) {
+        let rule = CfRuleInput::Top10 {
+            rank: 2,
+            percent: false,
+            format: Dxf::default(),
+            stop_if_true: false,
+        };
+        let range = cells.join(" ");
+        model.add_conditional_formatting(0, &range, rule).unwrap();
+    }
+    let model = opened_as_whole(&model.workbook);
+    assert_eq!(model.full_evaluations(), 1);
+    // Building the model applies them once and the first evaluation again.
+    model.conditional_formatting_evaluations() == 3
+}
+
+#[test]
+fn formats_are_applied_whole_when_looking_for_the_changed_ones_takes_longer() {
+    let most = MAX_FORMATS_CHECKS / 5000;
+    assert!(!applies_every_rule_again(most));
+    assert!(applies_every_rule_again(most + 1));
 }
 
 const ROWS: i32 = 6;

@@ -337,6 +337,22 @@ impl Model<'_> {
         self.range_totals.finish();
     }
 
+    // How many times `reevaluate_conditional_formatting` may look at one of the `changed` cells
+    // to find what they change: at each for every range of a rule and every cell it reads.
+    pub(crate) fn formats_checks(&self, changed: &CellSet) -> usize {
+        let runs = self.cf_runs.iter().flat_map(|cf_sheet| &cf_sheet.runs);
+        let checks_per_cell = runs.fold(0usize, |checks, run| {
+            let ranges = run.ranges.len().min(MAX_CHECKED_RANGES);
+            let reads = match (&run.readers, &run.reads) {
+                (Some(readers), _) => ranges.saturating_mul(readers.precedents.len()),
+                (None, Reads::Cells(rects)) => rects.len(),
+                (None, _) => 0,
+            };
+            checks.saturating_add(ranges).saturating_add(reads)
+        });
+        changed.len().saturating_mul(checks_per_cell)
+    }
+
     // Evaluates again only the rules the `changed` cells, or the rows shown or hidden on
     // `sheets_with_rows_shown_or_hidden`, can change, and in them only the cells they can
     // change when the rule looks at one cell at a time. The result is the one

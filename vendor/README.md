@@ -1290,8 +1290,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   kept. The whole workbook is evaluated again, as before, when it holds a formula that spills or
   one of the cells to evaluate is an array, when a circle was left without its values or another
   comes to light, and past `MAX_EVALUATED_AGAIN` (1,000,000 cells) or `MAX_DEPENDENT_VISITS`
+  readers looked at. The conditional formats are applied whole when finding the ones those cells
+  change would look at cells more than `MAX_FORMATS_CHECKS` (50,000,000) times
   (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
-  `src/dependency_index.rs`). Needs the patch above. Tests: `src/test/test_circle_evaluation.rs`.
+  `src/dependency_index.rs`, `formats_checks` in `src/cf_runs.rs`). Needs the patch above.
+  Tests: `src/test/test_circle_evaluation.rs`.
 - `N` and `T` count as functions that give the same value wherever their formula is, so a row or
   column edit does not evaluate them again (`src/line_plan.rs`). Needs the patch that works out
   which formulas such an edit may change. Test: `src/test/test_line_recalculation.rs`.
