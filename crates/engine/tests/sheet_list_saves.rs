@@ -1,5 +1,6 @@
-// Spec: renaming or adding a sheet keeps the charts, links, tables, pivot sources and everything else the
-// file holds, and gives each the new name, in the next save, after an undo and in any path.
+// Spec: renaming, adding, copying or moving a sheet keeps the charts, links, tables, pivot sources
+// and everything else the file holds, and gives each the new name, in the next save, after an undo
+// and in any path.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use rust_xlsxwriter::{
     Sparkline, Table, TableColumn, Workbook as Source,
 };
 use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
-use zenkai_types::{CellPos, RowIdx, SheetId};
+use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
 const NAMES: [&str; 3] = ["Data", "Plots", "Q&A's"];
 const DATA: SheetId = SheetId(0);
@@ -96,8 +97,8 @@ fn source(dir: &Path) -> PathBuf {
     plots.add_sparkline(6, 0, &line).unwrap();
     let mut chart = Chart::new(ChartType::Column);
     for (values, name) in [
-        ("Data!$A$2:$A$4", "Data!$B$1"),
-        ("'Q&A''s'!$A$1:$A$2", "Plots!$A$1"),
+        (("Data", 1, 0, 3, 0), "Data!$B$1"),
+        (("Q&A's", 0, 0, 1, 0), "Plots!$A$1"),
     ] {
         chart.add_series().set_values(values).set_name(name);
     }
@@ -109,6 +110,20 @@ fn source(dir: &Path) -> PathBuf {
         questions.write_number(row, 0, 5.0).unwrap();
     }
     book.define_name("Items", "=Data!$A$2:$A$4").unwrap();
+    for (index, name) in NAMES.into_iter().enumerate() {
+        let sheet = book.worksheet_from_index(index).unwrap();
+        sheet.write_number(0, 25, index as f64).unwrap();
+        sheet
+            .write_formula(
+                0,
+                2,
+                Formula::new("=Mine+1").set_result((index + 1).to_string()),
+            )
+            .unwrap();
+        let mine = format!("'{}'", name.replace('\'', "''"));
+        book.define_name(format!("{mine}!Mine"), &format!("={mine}!$Z$1"))
+            .unwrap();
+    }
     book.save(&path).unwrap();
 
     let mut held = parts(&path);
@@ -258,11 +273,21 @@ fn names_of(book: &Workbook) -> Vec<String> {
     book.sheets().into_iter().map(|sheet| sheet.name).collect()
 }
 
+// The names the sheets of the source have now, wherever they are.
+fn names_of_the_source(book: &Workbook) -> [String; 3] {
+    let names = names_of(book);
+    [0, 1, 2].map(|index: usize| {
+        let at = (0..names.len())
+            .find(|&at| book.input(SheetId(at as u32), pos("Z1")) == index.to_string());
+        names[at.unwrap()].clone()
+    })
+}
+
 fn assert_same_model(book: &Workbook, saved: &Path) {
     let reopened = open(saved);
     assert_eq!(names_of(&reopened), names_of(book));
     for sheet in (0..names_of(book).len() as u32).map(SheetId) {
-        for at in ["A1", "A2", "A3", "B2", "B4"].map(pos) {
+        for at in ["A1", "A2", "A3", "B2", "B4", "C1"].map(pos) {
             assert_eq!(reopened.input(sheet, at), book.input(sheet, at));
             assert_eq!(reopened.cell(sheet, at).text, book.cell(sheet, at).text);
         }
@@ -569,8 +594,119 @@ fn a_new_sheet_with_the_number_of_a_chart_sheet_is_left_to_a_whole_save() {
     assert_eq!(names_of(&open(&path)).len(), 2);
 }
 
+#[test]
+fn a_moved_sheet_takes_what_the_file_tells_by_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.move_sheet(DATA, 2).unwrap();
+    assert_eq!(names_of(&book), ["Plots", "Q&A's", "Data"]);
+    assert_eq!(save(&book, &path), []);
+    assert_follows(&held, &path, NAMES);
+    assert_same_model(&book, &path);
+    assert!(parts(&path)["xl/workbook.xml"].contains(r#"activeTab="2""#));
+    assert!(!parts(&path).contains_key("xl/calcChain.xml"));
+
+    book.undo().unwrap();
+    book.set_input(PLOTS, pos("A1"), "8").unwrap();
+    let copy = dir.path().join("copy.xlsx");
+    assert_eq!(save(&book, &copy), []);
+    assert_follows(&held, &copy, NAMES);
+    assert_same_model(&book, &copy);
+
+    let mut book = open(&path);
+    book.move_sheet(SheetId(2), 0).unwrap();
+    book.rename_sheet(DATA, "Sales").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_follows(&held, &path, ["Sales", "Plots", "Q&A's"]);
+    assert_same_model(&book, &path);
+}
+
+#[test]
+fn the_filters_of_moved_sheets_keep_their_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("filters.xlsx");
+    let mut source = Source::new();
+    for (index, name) in ["One", "Two", "Three"].into_iter().enumerate() {
+        let sheet = source.add_worksheet().set_name(name).unwrap();
+        for row in 0..4 {
+            sheet.write_number(row, 0, f64::from(row)).unwrap();
+        }
+        if index < 2 {
+            sheet.autofilter(0, 0, 2 + index as u32, 0).unwrap();
+        }
+    }
+    source.save(&path).unwrap();
+    let mut book = open(&path);
+    book.move_sheet(SheetId(0), 2).unwrap();
+    assert_eq!(save(&book, &path), []);
+    let names = |path: &Path| {
+        let workbook = parts(path).remove("xl/workbook.xml").unwrap();
+        let document = roxmltree::Document::parse(&workbook).unwrap();
+        let mut names: Vec<(String, String)> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("definedName"))
+            .map(|node| {
+                let place = node.attribute("localSheetId").unwrap().to_string();
+                (place, node.text().unwrap().to_string())
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    let named = |place: &str, area: &str| (place.to_string(), area.to_string());
+    assert_eq!(
+        names(&path),
+        [named("0", "Two!$A$1:$A$4"), named("2", "One!$A$1:$A$3")]
+    );
+
+    let mut book = open(&path);
+    book.toggle_auto_filter(SheetId(1), Range::parse_a1("A1:A2").unwrap())
+        .unwrap();
+    book.move_sheet(SheetId(1), 0).unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(names(&path).len(), 3);
+    assert_eq!(names(&path)[0].0, "0");
+    assert!(names(&path)[0].1.starts_with("Three!"));
+    assert_eq!(names(&path)[1], named("1", "Two!$A$1:$A$4"));
+    assert_eq!(names(&path)[2], named("2", "One!$A$1:$A$3"));
+}
+
+#[test]
+fn a_copied_sheet_goes_next_to_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copied.xlsx");
+    let mut source = Source::new();
+    for name in ["One", "Two"] {
+        let sheet = source.add_worksheet().set_name(name).unwrap();
+        sheet.write_string(0, 0, name).unwrap();
+        let mut chart = Chart::new(ChartType::Line);
+        chart.add_series().set_values((name, 0, 0, 2, 0));
+        sheet.insert_chart(2, 2, &chart).unwrap();
+    }
+    source.save(&path).unwrap();
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.duplicate_sheet(SheetId(0)).unwrap();
+    assert_eq!(save(&book, &path), []);
+    let saved = parts(&path);
+    assert_relationships_resolve(&saved);
+    for name in [
+        "xl/charts/chart1.xml",
+        "xl/charts/chart2.xml",
+        "xl/worksheets/sheet2.xml",
+    ] {
+        assert_eq!(saved[name], held[name], "{name}");
+    }
+    let copy = roxmltree::Document::parse(&saved["xl/worksheets/sheet3.xml"]).unwrap();
+    assert!(!copy.descendants().any(|node| node.has_tag_name("drawing")));
+    assert_same_model(&book, &path);
+}
+
 #[derive(Clone, Debug)]
 enum Step {
+    Move(u32, u32),
     Add,
     Rename(u32, &'static str),
     Set(u32, i32),
@@ -593,6 +729,7 @@ fn step() -> impl Strategy<Value = Step> {
     ];
     prop_oneof![
         1 => Just(Step::Add),
+        2 => (0u32..3, 0u32..3).prop_map(|(from, to)| Step::Move(from, to)),
         4 => (0u32..3, prop::sample::select(names.to_vec())).prop_map(|(s, n)| Step::Rename(s, n)),
         2 => (0u32..3, -9i32..9).prop_map(|(s, n)| Step::Set(s, n)),
         2 => Just(Step::Undo),
@@ -606,7 +743,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     #[test]
-    fn any_renames_additions_edits_and_undos_leave_the_file_with_the_names_of_the_model(
+    fn any_sheet_edits_and_undos_leave_the_file_with_the_sheets_of_the_model(
         steps in prop::collection::vec(step(), 1..14),
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -618,6 +755,10 @@ proptest! {
             let saved = match step {
                 Step::Add => {
                     book.add_sheet().unwrap();
+                    continue;
+                }
+                Step::Move(from, to) => {
+                    book.move_sheet(SheetId(from), to).unwrap();
                     continue;
                 }
                 // Refused when another sheet has the name.
@@ -648,7 +789,8 @@ proptest! {
             }
             in_file = names.len();
             prop_assert_eq!(save(&book, &saved), []);
-            let renamed = [names[0].as_str(), names[1].as_str(), names[2].as_str()];
+            let renamed = names_of_the_source(&book);
+            let renamed = renamed.each_ref().map(String::as_str);
             // The first save that renames nothing leaves the titles of the sheets.
             if parts(&saved)["docProps/app.xml"].contains("TitlesOfParts") {
                 prop_assert_eq!(renamed, NAMES);

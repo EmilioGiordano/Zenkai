@@ -232,7 +232,8 @@ fn a_save_without_the_table_writes_ranges(reader: XlsxReader) {
         .unwrap();
     book.set_input(SHEET, at("G3"), "=Tbl1[[#This Row],[Qty]]*2")
         .unwrap();
-    book.rename_sheet(SHEET, "Data").unwrap();
+    let added = book.add_sheet().unwrap();
+    book.hide_sheet(added).unwrap();
     assert_eq!(book.input(SHEET, at("D1")), "=SUM(Tbl1[Qty])");
 
     let saved = dir.path().join("saved.xlsx");
