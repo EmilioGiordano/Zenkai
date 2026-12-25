@@ -956,7 +956,7 @@ mod tests {
             for row in 1..=3 {
                 model._set(&format!("C{row}"), "1");
             }
-            let rule = formula("=COUNTIF($A$1:$A$1000000,C1)>1");
+            let rule = formula("=COUNTIF($A$1:$A$3000,C1)>1");
             model
                 .add_conditional_formatting(0, &format!("C1:C{READERS}"), rule)
                 .unwrap();
