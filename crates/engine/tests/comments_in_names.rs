@@ -9,7 +9,7 @@ use rust_xlsxwriter::{Formula, Workbook as Source};
 use zenkai_engine::{
     Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, RowIdx, SheetId};
 
 const DATA: SheetId = SheetId(0);
 const TOTAL: &str = "SUM(Data!$A$1:$A$3)";
@@ -83,5 +83,20 @@ fn a_comment_inside_a_defined_name_does_not_cut_its_formula() {
         let saved = dir.path().join("saved.xlsx");
         save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
         assert_name_reads_the_three_cells(&open_xlsx(&saved).unwrap().workbook, "13");
+    }
+}
+
+#[test]
+fn a_defined_name_with_a_comment_moves_with_its_cells_and_is_saved_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.xlsx");
+    write_source(&path, "SUM(Data!$A$1:<!-- to the last -->$A$3)");
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    for book in [&book, &reopened] {
+        assert_eq!(book.defined_names()[0].refers_to, "SUM(Data!$A$2:$A$4)");
+        assert_eq!(book.cell(DATA, at("B2")).text, "6");
     }
 }
