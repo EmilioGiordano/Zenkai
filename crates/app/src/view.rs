@@ -2184,6 +2184,12 @@ impl Workspace {
         if self.refuse_during_save_as(id, cx) {
             return;
         }
+        // The preview can come up while the save waits for another job.
+        if self.goal_seek_previews(id) {
+            self.notify(Severity::Warning, t!("goal.finish_first"), cx);
+            self.save_ended(id, false, window, cx);
+            return;
+        }
         let Some(document) = self.documents.get(id) else {
             self.save_ended(id, false, window, cx);
             return;
