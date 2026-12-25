@@ -910,8 +910,9 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
         PartUse::ImportedWorksheet => WholeLimit::DomCharged,
         PartUse::Whole | PartUse::Unclaimed => WholeLimit::KeptWhole,
     };
+    // By position, not by name: another entry may have the same one.
     let entry = archive
-        .by_name(&name)
+        .by_index(index)
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
     Ok((
         name.clone(),

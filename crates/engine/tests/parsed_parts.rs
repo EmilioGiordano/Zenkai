@@ -280,8 +280,7 @@ fn a_part_nothing_parses_is_left_alone() {
     }
 }
 
-// The first is shallow and names a formula; the second lies past the cap and holds a formula
-// that is refused once read, so reading it in place of the first is seen in the error.
+// The formula of the second is refused too, so the error tells which entry was read.
 fn stored_twice(entry: &str) -> Parts {
     let twice = |formula: &str| {
         (
