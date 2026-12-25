@@ -230,6 +230,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - Zenkai warns before a save changes an error value that is not the result of a formula, such as a `#SPILL!` pasted as a value or one Excel saved that way, which is saved as `#VALUE!`.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
+- Cells that read another workbook, as `='[Prices.xlsx]January 2026'!A1` or through a name, keep the value the file holds, as Excel does while its links are not updated, and the cells that read them calculate with it. Before, opening and saving such a file could replace those values with `#REF!`. Zenkai does not read the other workbook: a formula that also reads cells of this one keeps its last value when they change, and a new one typed in Zenkai is saved for Excel to calculate.
+  ([#759](https://github.com/EmilioGiordano/Zenkai/issues/759))
 - Very large and very small numbers, such as `1E-307` or `9.99E+307`, are saved with an exponent, as Excel does, instead of hundreds of digits that Excel refuses.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - A workbook with no creation date is saved without one instead of with an empty date that Excel refuses, and one whose author has an `&` in the name can be saved under another name.
