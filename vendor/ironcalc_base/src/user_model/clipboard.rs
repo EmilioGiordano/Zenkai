@@ -654,7 +654,8 @@ impl<'a> UserModel<'a> {
             None => Some(cell),
         };
         Ok(holder.is_some_and(|cell| {
-            cell.is_cached_value()
+            // The value of a circle holds for the cells it reads from where it is.
+            cell.is_cached_value() && !cell.is_circular_value()
                 || matches!(cell, Cell::ArrayFormula(array) if array.kind == ArrayKind::Cse)
         }))
     }

@@ -42,7 +42,7 @@ fn formula_value_type(value: &FormulaValue) -> CellType {
         FormulaValue::Boolean(_) => CellType::LogicalValue,
         FormulaValue::Text(_) => CellType::Text,
         FormulaValue::Error(_) => CellType::ErrorValue,
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Number(_) => CellType::Number,
             CachedValue::Boolean(_) => CellType::LogicalValue,
             CachedValue::Text(_) => CellType::Text,
@@ -77,6 +77,11 @@ impl Cell {
 
     pub fn is_cached_value(&self) -> bool {
         self.formula_value().is_some_and(FormulaValue::is_cached)
+    }
+
+    /// Whether the cell keeps its value as part of a circular reference of an opened file.
+    pub fn is_circular_value(&self) -> bool {
+        matches!(self.formula_value(), Some(FormulaValue::Circular(_)))
     }
 
     pub(crate) fn is_unevaluated(&self) -> bool {
@@ -291,7 +296,7 @@ fn formula_value_to_cell_value(v: &FormulaValue, language: &Language) -> CellVal
         FormulaValue::Error(error) => {
             CellValue::String(error.ei.to_localized_error_string(language))
         }
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Boolean(b) => CellValue::Boolean(*b),
             CachedValue::Number(n) => CellValue::Number(*n),
             CachedValue::Text(s) => CellValue::String(s.clone()),

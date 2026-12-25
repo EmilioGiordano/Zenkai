@@ -232,6 +232,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - Cells that read another workbook, as `='[Prices.xlsx]January 2026'!A1` or through a name, keep the value the file holds, as Excel does while its links are not updated, and the cells that read them calculate with it. Before, opening and saving such a file could replace those values with `#REF!`. Zenkai does not read the other workbook: a formula that also reads cells of this one keeps its last value when they change, and a new one typed in Zenkai is saved for Excel to calculate.
   ([#759](https://github.com/EmilioGiordano/Zenkai/issues/759))
+- Cells in a circular reference keep the last number the file holds, as Excel does, and the cells that read them calculate with it. Before, opening and saving such a file replaced those numbers with `#VALUE!`. The number is lost when an edit reaches the circle, by changing something its cells read: they show `#CIRC!`, as a circular formula typed in Zenkai does, and are saved as `#VALUE!`. Undo gives the number back. A circle that only an `OFFSET` or an `INDIRECT` closes, or that reads one without numbers in the file, still opens as `#CIRC!`.
+  ([#777](https://github.com/EmilioGiordano/Zenkai/issues/777))
 - Very large and very small numbers, such as `1E-307` or `9.99E+307`, are saved with an exponent, as Excel does, instead of hundreds of digits that Excel refuses.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - A workbook with no creation date is saved without one instead of with an empty date that Excel refuses, and one whose author has an `&` in the name can be saved under another name.

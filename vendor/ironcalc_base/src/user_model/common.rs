@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
+    cell_areas::CellArea,
     cf_types::ExtendedStyle,
     constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
+    dependency_index::CellKey,
     expressions::{
         parser::{
             structured_reference::{names_table, TableMoves},
@@ -35,7 +37,7 @@ use crate::user_model::history::{
 };
 
 use super::border_utils::is_max_border;
-use super::recalculation::PendingRecalculation;
+use super::recalculation::{Edits, PendingRecalculation};
 use super::set_inputs::entered_height;
 
 #[derive(Serialize, Deserialize)]
@@ -421,7 +423,8 @@ impl<'a> UserModel<'a> {
     /// caller writing to a file never holds more than one encoded section at a time. The
     /// sections are each part of the workbook (shared strings, names, styles, the
     /// settings and so on, then the number of worksheets and every worksheet on its own),
-    /// the undo history with the number of steps dropped before it, and the redo history.
+    /// the undo history with the number of steps dropped before it and whether it may
+    /// give back values of circular references, and the redo history.
     /// Each comes as an 8-byte little-endian length
     /// followed by its bytes.
     pub fn write_with_history(
@@ -462,7 +465,12 @@ impl<'a> UserModel<'a> {
         for worksheet in worksheets {
             put(bitcode::encode(worksheet))?;
         }
-        put(bitcode::encode(&(self.history.dropped() as u64)))?;
+        // The history can hold values of circles that no cell does.
+        let dropped = self.history.dropped() as u64;
+        put(bitcode::encode(&(
+            dropped,
+            self.model.history_keeps_circles,
+        )))?;
         put(bitcode::encode(&self.history.undo_stack))?;
         put(bitcode::encode(&self.history.redo_stack))
     }
@@ -506,7 +514,7 @@ impl<'a> UserModel<'a> {
         for _ in 0..count {
             worksheets.push(read_section(reader, limit)?);
         }
-        let dropped: u64 = read_section(reader, limit)?;
+        let (dropped, keeps_circles): (u64, bool) = read_section(reader, limit)?;
         // The depth of the steps is counted from it, so it has to leave room for them.
         let dropped = u32::try_from(dropped)
             .map_err(|_| "Error parsing workbook: too many steps dropped".to_string())?;
@@ -542,7 +550,9 @@ impl<'a> UserModel<'a> {
             views,
             theme,
         };
-        let model = Model::from_workbook_restored(workbook, language_id)?;
+        let mut model = Model::from_workbook_restored(workbook, language_id)?;
+        model.keeps_circles = keeps_circles;
+        model.history_keeps_circles = keeps_circles;
         Ok(UserModel {
             model,
             history: History::restored(undo_stack, redo_stack, dropped as usize),
@@ -1119,13 +1129,15 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [Model::new_sheet]
     pub fn new_sheet(&mut self) -> Result<(), String> {
+        let mut diff_list = self.release_circles_sheets_reach(None);
         let (name, index) = self.model.new_sheet();
-        self.set_selected_sheet(index)?;
-        self.push_diff_list(vec![Diff::NewSheet {
+        diff_list.push(Diff::NewSheet {
             index,
             name,
             formulas: Vec::new(),
-        }]);
+        });
+        self.set_selected_sheet(index)?;
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1135,13 +1147,17 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [Model::duplicate_sheet]
     pub fn duplicate_sheet(&mut self, sheet: u32) -> Result<(), String> {
-        let (_name, new_index) = self.model.duplicate_sheet(sheet)?;
+        let released = self.release_circles_sheets_reach(None);
+        let (_name, new_index) =
+            self.or_keep(&released, |book| book.model.duplicate_sheet(sheet))?;
         self.set_selected_sheet(new_index)?;
-        self.push_diff_list(vec![Diff::DuplicateSheet {
+        let mut diff_list = released;
+        diff_list.push(Diff::DuplicateSheet {
             source_index: sheet,
             new_index,
             formulas: Vec::new(),
-        }]);
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1172,8 +1188,11 @@ impl<'a> UserModel<'a> {
             };
         }
 
-        let (deleted, losses) = self.model.delete_sheet_and_references(sheet)?;
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let mut diff_list = self.release_circles_sheets_reach(Some(sheet));
+        let (deleted, losses) = self.or_keep(&diff_list, |book| {
+            book.model.delete_sheet_and_references(sheet)
+        })?;
+        diff_list.extend(restored);
         diff_list.push(Diff::DeleteSheet {
             sheet,
             old_data: Box::new(deleted),
@@ -1193,13 +1212,17 @@ impl<'a> UserModel<'a> {
         if old_value == new_name {
             return Ok(());
         }
-        let losses = self.model.rename_sheet_and_references(sheet, new_name)?;
-        self.push_diff_list(vec![Diff::RenameSheet {
+        let mut diff_list = self.release_circles_sheets_reach(None);
+        let losses = self.or_keep(&diff_list, |book| {
+            book.model.rename_sheet_and_references(sheet, new_name)
+        })?;
+        diff_list.push(Diff::RenameSheet {
             index: sheet,
             old_value,
             new_value: new_name.to_string(),
             losses: Box::new(losses),
-        }]);
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1229,12 +1252,16 @@ impl<'a> UserModel<'a> {
             return Ok(());
         }
         let selected = self.get_selected_sheet();
-        self.model.move_sheet(sheet_index, new_index)?;
+        let mut diff_list = self.release_circles_sheets_reach(None);
+        self.or_keep(&diff_list, |book| {
+            book.model.move_sheet(sheet_index, new_index)
+        })?;
         self.set_selected_sheet(selected_sheet_after_move(selected, sheet_index, new_index))?;
-        self.push_diff_list(vec![Diff::MoveSheet {
+        diff_list.push(Diff::MoveSheet {
             sheet_index,
             new_index,
-        }]);
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1385,12 +1412,125 @@ impl<'a> UserModel<'a> {
         edit: &LineEdit,
         structured: Option<Diff>,
     ) -> Result<DiffList, String> {
-        let losses = self.shift_lines(edit)?;
+        let mut diff_list = self.release_circles(self.model.circular_values_lines_reach(edit));
+        let losses = self.or_keep(&diff_list, |book| book.shift_lines(edit))?;
         let losses = (!losses.is_empty()).then(|| Diff::RestoreLineLosses {
             sheet: edit.sheet,
             losses: Box::new(losses),
         });
-        Ok(structured.into_iter().chain(losses).collect())
+        diff_list.extend(structured.into_iter().chain(losses));
+        Ok(diff_list)
+    }
+
+    // Leaves to the evaluation the values a file held for the cells of circles, where they are
+    // now. An edit that moves cells or sheets does it first, so that undoing it does it last.
+    fn release_circles(&mut self, cells: Vec<CellKey>) -> DiffList {
+        let released: DiffList = self
+            .model
+            .release_circular_values(cells)
+            .into_iter()
+            .map(|((sheet, row, column), old, new)| Diff::SetCell {
+                sheet,
+                row,
+                column,
+                new_value: Box::new(new),
+                old_value: Box::new(Some(old)),
+            })
+            .collect();
+        self.pending_recalculation.add(&released);
+        released
+    }
+
+    fn release_circles_sheets_reach(&mut self, deleted: Option<u32>) -> DiffList {
+        self.release_circles(self.model.circular_values_sheets_reach(deleted))
+    }
+
+    // Does an edit that comes after `released`, which is taken back when it is refused.
+    fn or_keep<T>(
+        &mut self,
+        released: &DiffList,
+        edit: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let done = edit(self);
+        if done.is_err() && !released.is_empty() {
+            self.apply_undo_diff_list(released)?;
+        }
+        done
+    }
+
+    // The values of circles that an edit already done changes. Undo gives them back with it.
+    fn release_circles_reached_by(&mut self, diff_list: &[Diff]) -> DiffList {
+        if !self.model.keeps_circles {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        let mut areas = Vec::new();
+        let mut reads_the_time_again = false;
+        let mut changed = PendingRecalculation::nothing();
+        for diff in diff_list {
+            match diff {
+                Diff::NewSheet { .. }
+                | Diff::DuplicateSheet { .. }
+                | Diff::DeleteSheet { .. }
+                | Diff::RenameSheet { .. }
+                | Diff::MoveSheet { .. } => {
+                    // What it changes was released before, and the index has the old places.
+                    self.model.dependencies = None;
+                }
+                // What `release_circles` left, whose readers it left too.
+                Diff::SetCell {
+                    old_value,
+                    new_value,
+                    ..
+                } if (**old_value).as_ref().is_some_and(|old| {
+                    old.is_circular_value()
+                        && old.get_formula() == new_value.get_formula()
+                        && !new_value.is_cached_value()
+                }) => {}
+                Diff::SetArrayValue {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    ..
+                } => areas.extend(CellArea::of(&Area {
+                    sheet: *sheet,
+                    row: *row,
+                    column: *column,
+                    width: *width,
+                    height: *height,
+                })),
+                Diff::CreateDefinedName { name, .. } | Diff::DeleteDefinedName { name, .. } => {
+                    names.push(name.to_lowercase());
+                }
+                Diff::UpdateDefinedName { name, new_name, .. } => {
+                    names.extend([name.to_lowercase(), new_name.to_lowercase()]);
+                }
+                Diff::SetTimezone { .. } => reads_the_time_again = true,
+                _ => changed.add(std::slice::from_ref(diff)),
+            }
+        }
+        let reached = match changed {
+            PendingRecalculation::Cells(mut edits)
+            | PendingRecalculation::CellsAndRules(mut edits) => {
+                edits.areas.extend(areas);
+                if !names.is_empty() {
+                    edits.cells.extend(self.model.cells_reading_names(&names));
+                }
+                if edits.has_no_cell()
+                    && edits.sheets_with_rows_shown_or_hidden.is_empty()
+                    && names.is_empty()
+                    && !reads_the_time_again
+                {
+                    return Vec::new();
+                }
+                self.model.circular_values_reached(&edits)
+            }
+            // Too many cells to follow, or a locale, which every text turned into a number reads.
+            PendingRecalculation::Workbook => self.model.circular_values(),
+        };
+        self.release_circles(reached)
     }
 
     // Does the edit, or does it again, and leaves pending what it asks to evaluate. What was
@@ -3446,6 +3586,23 @@ impl<'a> UserModel<'a> {
         if reparsed.is_empty() && filtered.is_empty() {
             return;
         }
+        // An undo or a redo changes tables too, and the cells it gives back go with them.
+        if self.model.keeps_circles && (self.edit_group.is_some() || self.history.ends_in_an_edit())
+        {
+            let edits = Edits {
+                cells: self.model.cells_with_formulas(reparsed),
+                sheets_with_rows_shown_or_hidden: filtered.clone(),
+                ..Edits::default()
+            };
+            let reached = self.model.circular_values_reached(&edits);
+            let released = self.release_circles(reached);
+            if let Some(group) = &mut self.edit_group {
+                group.diffs.extend(released);
+            } else if !released.is_empty() {
+                self.queue_diff_list(DiffType::Redo, &released);
+                self.history.extend_newest(released);
+            }
+        }
         for sheet in filtered {
             self.pending_recalculation.add_rows_shown_or_hidden(sheet);
         }
@@ -3493,7 +3650,8 @@ impl<'a> UserModel<'a> {
 
     // **** Private methods ****** //
 
-    pub(crate) fn push_diff_list(&mut self, diff_list: DiffList) {
+    pub(crate) fn push_diff_list(&mut self, mut diff_list: DiffList) {
+        diff_list.extend(self.release_circles_reached_by(&diff_list));
         self.pending_recalculation.add(&diff_list);
         if let Some(group) = &mut self.edit_group {
             group.diffs.extend(diff_list);

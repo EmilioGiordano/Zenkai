@@ -59,6 +59,7 @@ mod cell_areas;
 mod cell_hash;
 mod cf_index;
 mod cf_runs;
+mod circles;
 mod conditional_formatting;
 mod constants;
 mod criteria_ranges;

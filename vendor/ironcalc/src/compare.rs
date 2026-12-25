@@ -253,7 +253,7 @@ fn comparable_value(value: &FormulaValue) -> ComparableValue<'_> {
         FormulaValue::Number(v) => ComparableValue::Number(*v),
         FormulaValue::Text(v) => ComparableValue::Text(v),
         FormulaValue::Error(error) => ComparableValue::Error(error),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Boolean(v) => ComparableValue::Boolean(*v),
             CachedValue::Number(v) => ComparableValue::Number(*v),
             CachedValue::Text(v) => ComparableValue::Text(v),
@@ -269,7 +269,7 @@ fn formula_value_display(value: &FormulaValue) -> String {
         FormulaValue::Number(v) => format!("{v} (number)"),
         FormulaValue::Text(v) => format!("\"{v}\" (string)"),
         FormulaValue::Error(error) => format!("{} (error)", error.ei),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Boolean(v) => format!("{v} (cached bool)"),
             CachedValue::Number(v) => format!("{v} (cached number)"),
             CachedValue::Text(v) => format!("\"{v}\" (cached string)"),
