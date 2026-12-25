@@ -63,7 +63,6 @@ impl Workbook {
             .collect())
     }
 
-    // Asked before a fill writes any format, so one that would be refused changes nothing.
     pub(crate) fn check_whole_arrays(
         &self,
         sheet: SheetId,

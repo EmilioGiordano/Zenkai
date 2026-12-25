@@ -1325,7 +1325,9 @@ impl Workbook {
             })
             .copied()
             .collect();
+        // Asked before any format is written, so a fill that is refused changes nothing.
         self.check_whole_arrays(sheet, &texts)?;
+        check_texts(&prepared)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.in_fill_group(sheet, rest, |book| {
@@ -4383,6 +4385,15 @@ enum PreparedLine {
         line: Range,
         rows: Vec<Vec<String>>,
     },
+}
+
+fn check_texts(lines: &[PreparedLine]) -> Result<(), EngineError> {
+    lines.iter().try_for_each(|prepared| match prepared {
+        PreparedLine::Texts { rows, .. } => {
+            rows.iter().flatten().try_for_each(|text| check_input(text))
+        }
+        PreparedLine::Shared { .. } => Ok(()),
+    })
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs
