@@ -7,8 +7,8 @@ use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, open_xlsx, sav
 
 use super::support::{external_links, refusals};
 use super::{
-    MAIN, Parts, RELATIONSHIPS, Saved, assert_excel_takes, at, edit_parts, link_rels, link_xml,
-    linked_file,
+    DATA, MAIN, Parts, RELATIONSHIPS, Saved, assert_excel_takes, at, edit_parts, link_rels,
+    link_xml, linked_file,
 };
 
 const FIRST_RELS: &str = "xl/externalLinks/_rels/externalLink1.xml.rels";
