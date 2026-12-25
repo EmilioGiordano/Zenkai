@@ -1261,6 +1261,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let (writer, mut written) =
         tracing::info_span!("save_zip_finish").in_scope(|| parts.finish())?;
     written.extend(left_out.into_iter().map(|part| (part, Written::LeftOut)));
+    written.extend(
+        rels.into_iter()
+            .map(|part| (part, Written::RelationshipsDropped)),
+    );
     Ok((writer, written))
 }
 
