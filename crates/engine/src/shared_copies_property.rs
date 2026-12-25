@@ -781,7 +781,7 @@ fn an_array_blocked_by_one_that_shrinks_is_compared_with_a_whole_evaluation() {
 // D3 reads G3, which is empty and past its spill. The spill C3 had until D3 was written must not
 // keep D3 from its cells.
 #[test]
-fn a_spill_written_over_one_that_ends_blocked_is_the_same_as_written_at_once() {
+fn a_spill_written_over_one_that_ends_blocked_takes_the_cells_it_left() {
     let source = "=SEQUENCE(1,MAX(1,MIN(3,E$3)))".to_string();
     let writes = [
         (Written::Typed(at("B1"), source), area("D4:D5")),
