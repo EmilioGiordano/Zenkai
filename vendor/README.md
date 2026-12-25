@@ -276,6 +276,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   through the API may hold, as it already did for a formula rule, since a `<formula>` with
   one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
+- The first evaluation of an opened workbook gives each array formula the cells of its range
+  that the file leaves out or holds blank, charged to the open budget. Without them the
+  evaluation stopped at the first one missing, so only the first value was shown and summed
+  (`src/array_cells.rs`, `Model::evaluate_opened` in `src/open_budget.rs`). Needs the open
+  budget. Tests: `src/array_cells.rs` and `crates/engine/tests/array_missing_cells.rs`.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
   cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet

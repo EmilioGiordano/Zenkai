@@ -54,6 +54,7 @@ pub use crate::constants::ROW_HEIGHT_FACTOR;
 
 mod actions;
 mod arithmetic;
+mod array_cells;
 mod cast;
 mod cell_areas;
 mod cell_hash;
