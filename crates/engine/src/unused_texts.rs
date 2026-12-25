@@ -1,7 +1,5 @@
-// The model's list of texts only grows: one no cell holds any more stays in it, as the undo
-// history may still name it. A save writes the whole list, which keeps every text under its
-// number, until the list is past what an open reads. Then the texts no cell holds are written
-// empty, or deleting them would not make the workbook fit again.
+// The model's list of texts only grows, as the undo history may still name any of them. Past
+// what an open reads, those no cell holds are written empty, and the others keep their numbers.
 
 use std::collections::HashSet;
 
@@ -33,7 +31,7 @@ pub(crate) fn fitting<'s>(
         return (items, UnusedTexts::Written);
     }
     let used = used_in(sheets);
-    let mut kept = String::new();
+    let mut kept = String::with_capacity(items.len());
     let mut unused = UnusedTexts::Written;
     for (number, piece) in (first..).zip(items.split_inclusive(ITEM_END)) {
         match piece.find(ITEM) {
