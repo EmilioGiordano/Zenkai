@@ -1170,8 +1170,16 @@ fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
     ];
     for (index, vertical) in verticals.iter().enumerate() {
         let column = index as i32 + 1;
-        let area = Area { sheet: 0, row: 1, column, width: 1, height: 1 };
-        model.update_range_style(&area, "alignment.vertical", &vertical.to_string()).unwrap();
+        let area = Area {
+            sheet: 0,
+            row: 1,
+            column,
+            width: 1,
+            height: 1,
+        };
+        model
+            .update_range_style(&area, "alignment.vertical", &vertical.to_string())
+            .unwrap();
     }
     let shrink = Area {
         sheet: 0,
@@ -1197,12 +1205,10 @@ fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
         .update_range_style(&both, "alignment.shrink_to_fit", "true")
         .unwrap();
 
-    let bytes = crate::export::save_xlsx_to_writer(
-        model.get_model(),
-        std::io::Cursor::new(Vec::new()),
-    )
-    .unwrap()
-    .into_inner();
+    let bytes =
+        crate::export::save_xlsx_to_writer(model.get_model(), std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
     let mut part = String::new();
     use std::io::Read as _;
@@ -1262,10 +1268,7 @@ fn text_rotation_round_trip() {
 
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     // 45 as-is, -45 as 135, up 90, down -90 as 180, stacked 255, kept 200.
-    for (index, raw) in ["45", "135", "90", "180", "255", "200"]
-        .iter()
-        .enumerate()
-    {
+    for (index, raw) in ["45", "135", "90", "180", "255", "200"].iter().enumerate() {
         let area = Area {
             sheet: 0,
             row: 1,
@@ -1292,12 +1295,10 @@ fn text_rotation_round_trip() {
         Err("Invalid value for text rotation: 'sideways'.".to_string())
     );
 
-    let bytes = crate::export::save_xlsx_to_writer(
-        model.get_model(),
-        std::io::Cursor::new(Vec::new()),
-    )
-    .unwrap()
-    .into_inner();
+    let bytes =
+        crate::export::save_xlsx_to_writer(model.get_model(), std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
     let mut part = String::new();
     use std::io::Read as _;
@@ -1658,7 +1659,7 @@ fn the_first_calculation_settings_of_the_workbook_itself_are_the_ones_read() {
 }
 
 #[test]
-fn a_circular_error_is_written_without_a_value_and_asks_for_a_calculation() {
+fn a_circular_error_is_written_as_0_and_asks_for_a_calculation() {
     let written = |cells: &[(i32, &str)]| {
         let mut model = new_empty_model();
         for (row, text) in cells {
@@ -1675,7 +1676,10 @@ fn a_circular_error_is_written_without_a_value_and_asks_for_a_calculation() {
         (part("xl/worksheets/sheet1.xml"), part("xl/workbook.xml"))
     };
     let (sheet, workbook) = written(&[(1, "=A2"), (2, "=A1"), (3, "=IFERROR(A1,7)")]);
-    assert!(sheet.contains(r#"<c r="A1"><f>A2</f></c>"#), "{sheet}");
+    assert!(
+        sheet.contains(r#"<c r="A1"><f>A2</f><v>0</v></c>"#),
+        "{sheet}"
+    );
     assert!(
         sheet.contains(r#"<c r="A3"><f>IFERROR(A1,7)</f><v>7</v></c>"#),
         "{sheet}"

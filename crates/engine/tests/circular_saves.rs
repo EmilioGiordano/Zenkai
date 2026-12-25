@@ -1,6 +1,6 @@
-// Spec: Excel does not calculate again on its own a value the file holds, so a cell that shows the
-// circular error is saved with its formula and no value, and the file asks Excel to calculate
-// everything on opening for as long as it holds such a cell.
+// Spec: a cell that shows the circular error is saved with its formula and a 0, as Excel saves a
+// circle it does not iterate, and the file asks for a full calculation on opening for as long as
+// it holds such a cell. Excel iterates from the 0, and never from a cell without a value.
 #![allow(clippy::unwrap_used)]
 
 use std::io::{Cursor, Read, Write};
@@ -167,7 +167,7 @@ const SHOWN: [(SheetId, &str, &str); 6] = [
 ];
 
 #[test]
-fn a_cell_that_shows_the_circular_error_is_saved_without_a_value_whatever_way_it_is_written() {
+fn a_cell_that_shows_the_circular_error_is_saved_as_0_whatever_way_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), ITERATIVE);
     let mut book = open(&path, XlsxReader::Fast);
@@ -175,9 +175,9 @@ fn a_cell_that_shows_the_circular_error_is_saved_without_a_value_whatever_way_it
     assert_shown(&book, &SHOWN, "typed");
     for (way, file) in saved_every_way(&book, &path) {
         for (sheet, cell, written) in [
-            (MAIN, "C1", r#"<c r="C1"><f>Sheet2!C1+1</f></c>"#),
-            (OTHER, "C1", r#"<c r="C1"><f>Sheet1!C1</f></c>"#),
-            (MAIN, "D1", r#"<c r="D1"><f>C1*2</f></c>"#),
+            (MAIN, "C1", r#"<c r="C1"><f>Sheet2!C1+1</f><v>0</v></c>"#),
+            (OTHER, "C1", r#"<c r="C1"><f>Sheet1!C1</f><v>0</v></c>"#),
+            (MAIN, "D1", r#"<c r="D1"><f>C1*2</f><v>0</v></c>"#),
             (MAIN, "E1", r#"<c r="E1"><f>IFERROR(C1,7)</f><v>7</v></c>"#),
             (MAIN, "G1", r#"<c r="G1"><f>J1+1</f><v>2</v></c>"#),
         ] {
@@ -244,7 +244,10 @@ fn a_repaired_circle_takes_the_attribute_out_and_undo_brings_it_back() {
         assert_shown(&book, &SHOWN, "undone");
         save(&book, &path, SaveTarget::Document);
         assert!(asks(&path));
-        assert_eq!(element(&path, MAIN, "D1"), r#"<c r="D1"><f>C1*2</f></c>"#);
+        assert_eq!(
+            element(&path, MAIN, "D1"),
+            r#"<c r="D1"><f>C1*2</f><v>0</v></c>"#
+        );
 
         // Repaired and saved as another kind of file, which writes every part.
         book.redo().unwrap();
@@ -292,7 +295,7 @@ fn a_file_without_options_gets_them_for_the_circle_only() {
 }
 
 #[test]
-fn the_cells_of_a_shared_formula_are_saved_without_values() {
+fn the_cells_of_a_shared_formula_are_saved_as_0() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), BARE);
     let mut book = open(&path, XlsxReader::Fast);
@@ -309,11 +312,10 @@ fn the_cells_of_a_shared_formula_are_saved_without_values() {
     for (way, file) in saved_every_way(&book, &path) {
         for (cell, text) in &shown {
             let written = element(&file, MAIN, cell);
-            assert_eq!(
-                written.contains("<v>"),
-                *text != "#CIRC!",
-                "{way}: {written}"
-            );
+            let value = if *text == "#CIRC!" { "0" } else { text };
+            let end = format!("<v>{value}</v></c>");
+            assert!(written.ends_with(&end), "{way}: {written}");
+            assert!(!written.contains(r#"t="e""#), "{way}: {written}");
         }
         if way == "package" {
             let follower = element(&file, MAIN, "C2");
@@ -336,7 +338,7 @@ fn the_cells_of_a_shared_formula_are_saved_without_values() {
 
 // The array itself has a value, and the circle shows in one of the cells it fills.
 #[test]
-fn a_circular_error_spilled_from_an_array_is_saved_without_a_value() {
+fn a_circular_error_spilled_from_an_array_is_saved_as_0() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), BARE);
     let mut book = open(&path, XlsxReader::Fast);
@@ -358,7 +360,11 @@ fn a_circular_error_spilled_from_an_array_is_saved_without_a_value() {
     type_all(&mut book, &[(MAIN, "J1", "2")]);
     save(&book, &path, SaveTarget::Document);
     for (way, file) in [("package", &package), ("rows", &path)] {
-        assert_eq!(element(file, MAIN, "E2"), r#"<c r="E2"/>"#, "{way}");
+        assert_eq!(
+            element(file, MAIN, "E2"),
+            r#"<c r="E2"><v>0</v></c>"#,
+            "{way}"
+        );
         assert_eq!(element(file, MAIN, "E3"), r#"<c r="E3"><v>5</v></c>"#);
         assert!(asks(file), "{way}");
         for reader in READERS {
@@ -381,14 +387,17 @@ fn a_workbook_that_left_memory_saves_its_circle_the_same() {
     save(&woken, &path, SaveTarget::Document);
     assert_copied(&path);
     assert!(asks(&path));
-    assert_eq!(element(&path, MAIN, "D1"), r#"<c r="D1"><f>C1*2</f></c>"#);
+    assert_eq!(
+        element(&path, MAIN, "D1"),
+        r#"<c r="D1"><f>C1*2</f><v>0</v></c>"#
+    );
     type_all(&mut woken, &[(OTHER, "C1", "5")]);
     save(&woken, &path, SaveTarget::Document);
     assert_eq!(calc_pr(&path), ITERATIVE);
 }
 
-// Where a save cannot tell which options count, it writes everything instead of leaving cells
-// without a value and nothing that asks for one.
+// Where a save cannot tell which options count, it writes everything instead of leaving a 0 that
+// nothing asks to calculate.
 #[test]
 fn options_a_save_cannot_edit_make_the_next_one_write_everything() {
     let wrapped = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><calcPr iterate="1"/></mc:Fallback></mc:AlternateContent>"#;
@@ -475,36 +484,108 @@ fn a_recovery_copy_and_a_dump_do_not_pass_the_attribute_on() {
     assert_eq!(calc_pr(&path), ITERATIVE);
 }
 
-// The first formula has no value and is no circle; the second is one with a value; in the third
-// a circle without a value comes with another formula without one.
+// Puts `cells` in the first row of the first sheet, before the one it has.
+fn put_cells(path: &Path, cells: &str) {
+    edit_part(path, SHEET_PARTS[0], |sheet| {
+        let first = r#"<c r="J1""#;
+        assert_eq!(sheet.matches(first).count(), 1);
+        sheet.replacen(first, &format!("{cells}{first}"), 1)
+    });
+}
+
+const ZEROS: &str = r#"<c r="C1"><f>D1+1</f><v>0</v></c><c r="D1"><f>C1-1</f><v>0</v></c>"#;
+
+// Each asks for something else than the circles a save wrote as 0.
 #[test]
-fn a_file_that_asks_without_such_a_cell_is_not_taken_for_one_of_ours() {
+fn a_file_that_asks_for_itself_keeps_its_request() {
     let own = r#"<calcPr fullCalcOnLoad="1" iterate="1"/>"#;
-    for (cell, shown) in [
-        (r#"<c r="C1"><f>J1+1</f></c>"#, "2"),
-        (r#"<c r="C1" t="e"><f>C1</f><v>#VALUE!</v></c>"#, "#CIRC!"),
+    let with_another = format!(r#"{ZEROS}<c r="E1"><f>J1+1</f></c>"#);
+    for (cells, shown) in [
+        (r#"<c r="C1"><f>J1+1</f></c>"#, ["2", ""]),
         (
-            r#"<c r="C1"><f>C1</f></c><c r="D1"><f>J1+1</f></c>"#,
-            "#CIRC!",
+            r#"<c r="C1" t="e"><f>C1</f><v>#VALUE!</v></c>"#,
+            ["#CIRC!", ""],
+        ),
+        (with_another.as_str(), ["#CIRC!", "#CIRC!"]),
+        (
+            r#"<c r="C1"><f>D1+1</f><v>5</v></c><c r="D1"><f>C1-1</f><v>4</v></c>"#,
+            ["5", "4"],
+        ),
+        (
+            r#"<c r="C1"><f>D1+1</f><v>1</v></c><c r="D1"><f>C1-1</f><v>0</v></c>"#,
+            ["1", "0"],
         ),
     ] {
         for reader in READERS {
             let dir = tempfile::tempdir().unwrap();
             let path = file_with(dir.path(), own);
-            edit_part(&path, SHEET_PARTS[0], |sheet| {
-                let first = r#"<c r="J1""#;
-                assert_eq!(sheet.matches(first).count(), 1);
-                sheet.replacen(first, &format!("{cell}{first}"), 1)
-            });
+            put_cells(&path, cells);
             let mut book = open(&path, reader);
-            assert_shown(&book, &[(MAIN, "C1", shown)], "opened");
+            let shown = [(MAIN, "C1", shown[0]), (MAIN, "D1", shown[1])];
+            assert_shown(&book, &shown, cells);
+            type_all(&mut book, &[(OTHER, "J101", "5")]);
+            save(&book, &path, SaveTarget::Document);
+            assert_shown(&open(&path, reader), &shown, cells);
             type_all(&mut book, &[(MAIN, "C1", "4")]);
             save(&book, &path, SaveTarget::Document);
-            assert_eq!(calc_pr(&path), own, "{reader:?} {cell}");
+            assert_eq!(calc_pr(&path), own, "{reader:?} {cells}");
             let other_kind = path.with_file_name("book.xlsm");
             save(&book, &other_kind, SaveTarget::Document);
-            assert_eq!(calc_pr(&other_kind), own, "{reader:?} {cell}");
+            assert_eq!(calc_pr(&other_kind), own, "{reader:?} {cells}");
         }
+    }
+}
+
+// What Excel saves for a circle it does not iterate.
+#[test]
+fn the_zeros_of_a_file_that_asks_for_nothing_are_its_numbers() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), BARE);
+        put_cells(&path, ZEROS);
+        let mut book = open(&path, reader);
+        assert_shown(&book, &[(MAIN, "C1", "0"), (MAIN, "D1", "0")], "zeros");
+        type_all(&mut book, &[(OTHER, "J101", "5")]);
+        save(&book, &path, SaveTarget::Document);
+        assert!(!asks(&path), "{reader:?}");
+    }
+}
+
+// Zenkai keeps what a file holds for a formula that leads to a function it does not know, so a 0
+// there would pass for the value of Excel.
+#[test]
+fn a_circle_through_a_name_is_saved_as_0_unless_the_name_may_call_a_function() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), BARE);
+    edit_part(&path, WORKBOOK_PART, |part| {
+        let end = "</definedNames>";
+        assert_eq!(part.matches(end).count(), 1);
+        let names = r#"<definedName name="spot">Sheet1!$D$1</definedName><definedName name="macro">Sheet1!$D$2+MYMACRO(1)</definedName>"#;
+        part.replacen(end, &format!("{names}{end}"), 1)
+    });
+    let mut book = open(&path, XlsxReader::Fast);
+    type_all(
+        &mut book,
+        &[
+            (MAIN, "C1", "=spot+1"),
+            (MAIN, "D1", "=C1"),
+            (MAIN, "C2", "=macro"),
+            (MAIN, "D2", "=C2"),
+        ],
+    );
+    let shown = ["C1", "D1", "C2", "D2"].map(|cell| (MAIN, cell, "#CIRC!"));
+    assert_shown(&book, &shown, "typed");
+    save(&book, &path, SaveTarget::Document);
+    for (cell, written) in [
+        ("C1", r#"<c r="C1"><f>spot+1</f><v>0</v></c>"#),
+        ("D1", r#"<c r="D1"><f>C1</f><v>0</v></c>"#),
+        ("C2", r#"<c r="C2"><f>macro</f></c>"#),
+        ("D2", r#"<c r="D2"><f>C2</f><v>0</v></c>"#),
+    ] {
+        assert_eq!(element(&path, MAIN, cell), written);
+    }
+    for reader in READERS {
+        assert_shown(&open(&path, reader), &shown, "names");
     }
 }
 
@@ -550,7 +631,10 @@ fn a_circle_on_a_hidden_sheet_counts() {
     book.hide_sheet(OTHER).unwrap();
     save(&book, &path, SaveTarget::Document);
     assert!(asks(&path));
-    assert_eq!(element(&path, OTHER, "C1"), r#"<c r="C1"><f>D1</f></c>"#);
+    assert_eq!(
+        element(&path, OTHER, "C1"),
+        r#"<c r="C1"><f>D1</f><v>0</v></c>"#
+    );
     for reader in READERS {
         let reopened = open(&path, reader);
         assert_shown(&reopened, &[(OTHER, "C1", "#CIRC!")], "hidden");
@@ -602,7 +686,7 @@ fn a_failed_save_does_not_count_as_one_that_changed_the_file() {
 }
 
 #[test]
-fn an_array_formula_that_shows_the_error_is_saved_without_a_value() {
+fn an_array_formula_that_shows_the_error_is_saved_as_0() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), BARE);
     let mut book = open(&path, XlsxReader::Fast);
@@ -621,7 +705,8 @@ fn an_array_formula_that_shows_the_error_is_saved_without_a_value() {
     save(&book, &path, SaveTarget::Document);
     let array = element(&path, MAIN, "E1");
     assert!(array.contains(r#"t="array""#), "{array}");
-    assert!(!array.contains("<v>"), "{array}");
+    assert!(array.ends_with("</f><v>0</v></c>"), "{array}");
+    assert!(!array.contains(r#"t="e""#), "{array}");
     assert!(asks(&path));
     for reader in READERS {
         assert_shown(&open(&path, reader), &shown, "array");

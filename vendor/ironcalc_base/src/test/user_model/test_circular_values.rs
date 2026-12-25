@@ -194,6 +194,59 @@ fn a_circle_that_reads_one_without_values_is_circular_too() {
     }
 }
 
+// As a file that asks for a calculation gives it, and whether the book still asks for one.
+fn opened_asking(cells: &[Entry]) -> (UserModel<'static>, bool) {
+    let mut seed = stored(cells);
+    seed.workbook.settings.calculation.full_calculation_on_load = true;
+    let model = opened(seed);
+    let settings = &model.get_model().workbook.settings;
+    let asks = settings.calculation.full_calculation_on_load;
+    (model, asks)
+}
+
+#[test]
+fn zeros_of_a_circle_are_no_values_in_a_file_that_asks_for_a_calculation() {
+    let circle = |first, second| {
+        [
+            (1, 1, "=A2+1", first),
+            (2, 1, "=A1+1", second),
+            (3, 1, "=A1*2", Some(0.0)),
+        ]
+    };
+    for (first, second) in [(Some(0.0), Some(0.0)), (Some(0.0), None), (None, None)] {
+        let (model, asks) = opened_asking(&circle(first, second));
+        assert_eq!(column_a(&model), CIRCULAR);
+        assert!(!asks);
+        assert_as_evaluated_whole(&model);
+    }
+    let (model, asks) = opened_asking(&circle(Some(0.0), Some(1.0)));
+    assert_eq!(column_a(&model), ["0", "1", "0"]);
+    assert!(asks);
+    let model = opened(stored(&circle(Some(0.0), Some(0.0))));
+    assert_eq!(column_a(&model), ["0"; 3]);
+
+    // Something else has no value either, so the request is not only for the circle.
+    let mut others = circle(Some(0.0), Some(0.0)).to_vec();
+    others.push((1, 3, "=1+1", None));
+    let (model, asks) = opened_asking(&others);
+    assert_eq!(column_a(&model), CIRCULAR);
+    assert!(asks);
+}
+
+#[test]
+fn each_circle_is_taken_by_its_own_values() {
+    let (model, asks) = opened_asking(&[
+        (1, 1, "=A2+1", Some(0.0)),
+        (2, 1, "=A1+1", Some(0.0)),
+        (3, 1, "=C2+1", Some(9.0)),
+        (1, 3, "=C2-1", Some(4.0)),
+        (2, 3, "=C1+1", Some(5.0)),
+    ]);
+    assert_eq!(column_a(&model), ["#CIRC!", "#CIRC!", "6"]);
+    assert_eq!(text(&model, 1, 3), "4");
+    assert!(!asks);
+}
+
 #[test]
 fn a_book_without_circles_keeps_no_track_of_them() {
     let mut model = opened(stored(&[(1, 1, "7", None), (2, 1, "=A1*2", Some(99.0))]));

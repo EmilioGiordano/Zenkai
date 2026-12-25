@@ -112,17 +112,13 @@ fn part(path: &Path, name: &str) -> String {
     xml
 }
 
-// The `<v>` a file holds for a cell of a sheet, if any.
-fn value_in_file(path: &Path, sheet: SheetId, cell: &str) -> Option<String> {
+// The `<v>` a file holds for a cell of a sheet.
+fn saved_value(path: &Path, sheet: SheetId, cell: &str) -> String {
     let xml = part(path, &format!("xl/worksheets/sheet{}.xml", sheet.0 + 1));
     let (_, after) = xml.split_once(&format!(r#"<c r="{cell}""#)).unwrap();
     let (cell, _) = after.split_once("</c>").unwrap();
-    let (_, value) = cell.split_once("<v>")?;
-    Some(value.split_once("</v>").unwrap().0.to_string())
-}
-
-fn saved_value(path: &Path, sheet: SheetId, cell: &str) -> String {
-    value_in_file(path, sheet, cell).unwrap()
+    let (_, value) = cell.split_once("<v>").unwrap();
+    value.split_once("</v>").unwrap().0.to_string()
 }
 
 fn asks_for_a_calculation(path: &Path) -> bool {
@@ -249,8 +245,8 @@ fn an_edit_the_circle_reads_ends_its_values_and_undo_gives_them_back() {
 
         book.set_input(DATA, at("D5"), "2").unwrap();
         save(&book, path, SaveTarget::Document);
-        assert_eq!(value_in_file(path, DATA, "H5"), None);
-        assert_eq!(value_in_file(path, INDEX, "A5"), None);
+        assert_eq!(saved_value(path, DATA, "H5"), "0");
+        assert_eq!(saved_value(path, INDEX, "A5"), "0");
         assert!(asks_for_a_calculation(path));
         assert_shown(&open(path, reader), &CIRCULAR);
 

@@ -370,7 +370,7 @@ fn an_error_code_excel_does_not_have_is_saved_as_one_it_has_and_shown_again() {
     for saved in saved_every_way(dir.path(), type_own_codes) {
         let sheet = part(&saved.file, MAIN_PART);
         for cell in [
-            r#"<c r="C1"><f>D1</f></c>"#,
+            r#"<c r="C1"><f>D1</f><v>0</v></c>"#,
             r#"<c r="D2" t="e"><f>C2+1</f><v>#VALUE!</v></c>"#,
         ] {
             assert!(sheet.contains(cell), "{}: {cell}", saved.way);
