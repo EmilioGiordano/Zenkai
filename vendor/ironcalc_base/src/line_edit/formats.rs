@@ -230,33 +230,41 @@ fn count_inherited(
 }
 
 impl Model<'_> {
-    /// Refuses an insert whose new lines would hold too many cells with a style of their own.
-    pub(crate) fn check_inherited_formats(&self, edit: &LineEdit) -> Result<(), String> {
-        let Some((neighbour, lines)) = edit.inheriting() else {
-            return Ok(());
-        };
-        let worksheet = self.workbook.worksheet(edit.sheet)?;
-        let styles = &self.workbook.styles;
-        let (cells, name) = match edit.axis {
-            Axis::Row => {
-                let entry = worksheet
-                    .row_entry(neighbour)
-                    .filter(|entry| entry.custom_format);
-                let cells = count_inherited(worksheet.styled_cells_of_row(neighbour), styles)?;
-                (cells + usize::from(entry.is_some()), "rows")
-            }
-            Axis::Column => (
-                count_inherited(worksheet.styled_cells_of_column(neighbour), styles)?,
-                "columns",
-            ),
-        };
-        let count = i64::from(lines.end() - lines.start()) + 1;
-        if count.saturating_mul(cells as i64) > MAX_INHERITED {
+    /// Refuses inserts whose new lines would together hold too many cells with a style of
+    /// their own. None of `edits` may move the line before another one.
+    pub(crate) fn check_inherited_formats(&self, edits: &[LineEdit]) -> Result<(), String> {
+        let mut total: i64 = 0;
+        for edit in edits {
+            total = total.saturating_add(self.count_inherited_formats(edit)?);
+        }
+        if total > MAX_INHERITED {
+            let rows = edits.iter().any(|edit| edit.axis == Axis::Row);
+            let name = if rows { "rows" } else { "columns" };
             return Err(format!(
                 "Cannot insert so many {name} at once because of the formatted cells beside them"
             ));
         }
         Ok(())
+    }
+
+    fn count_inherited_formats(&self, edit: &LineEdit) -> Result<i64, String> {
+        let Some((neighbour, lines)) = edit.inheriting() else {
+            return Ok(0);
+        };
+        let worksheet = self.workbook.worksheet(edit.sheet)?;
+        let styles = &self.workbook.styles;
+        let cells = match edit.axis {
+            Axis::Row => {
+                let entry = worksheet
+                    .row_entry(neighbour)
+                    .filter(|entry| entry.custom_format);
+                let cells = count_inherited(worksheet.styled_cells_of_row(neighbour), styles)?;
+                cells + usize::from(entry.is_some())
+            }
+            Axis::Column => count_inherited(worksheet.styled_cells_of_column(neighbour), styles)?,
+        };
+        let count = i64::from(lines.end() - lines.start()) + 1;
+        Ok(count.saturating_mul(cells as i64))
     }
 
     /// Gives the lines `edit` inserted the format of the line before them. The opposite edit
@@ -283,6 +291,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::constants::LAST_COLUMN;
     use crate::expressions::types::Area;
     use crate::UserModel;
 
@@ -305,7 +314,7 @@ mod tests {
         let model = bold_cells_in_first_row(16);
         assert!(model
             .get_model()
-            .check_inherited_formats(&all_other_rows)
+            .check_inherited_formats(&[all_other_rows])
             .is_ok());
 
         let mut model = bold_cells_in_first_row(17);
@@ -318,6 +327,43 @@ mod tests {
         let cells = &model.get_model().workbook.worksheets[0].sheet_data;
         assert_eq!(cells.iter().count(), 17 * 1001);
         model.undo().unwrap();
+        assert_eq!(model.to_bytes(), before);
+    }
+
+    #[test]
+    fn inserts_that_would_together_make_too_many_cells_are_refused() {
+        let mut model = bold_cells_in_first_row(200);
+        model.insert_rows(0, 2, 1).unwrap();
+        let rows = [(2, 50_000), (3, 50_000)];
+        for run in rows {
+            assert!(model.check_row_inserts(0, &[run]).is_ok());
+        }
+        assert!(model.check_row_inserts(0, &rows).is_err());
+    }
+
+    #[test]
+    fn columns_that_would_make_too_many_cells_are_refused_and_change_nothing() {
+        let bold_rows = |height| {
+            let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+            let cells = Area {
+                sheet: 0,
+                row: 1,
+                column: 1,
+                width: 1,
+                height,
+            };
+            model.update_range_style(&cells, "font.b", "true").unwrap();
+            model
+        };
+        let all_other_columns = LAST_COLUMN - 1;
+        let fits = bold_rows(1024).check_column_inserts(0, &[(2, all_other_columns)]);
+        assert!(fits.is_ok());
+
+        let mut model = bold_rows(1025);
+        let depth = model.undo_depth();
+        let before = model.to_bytes();
+        assert!(model.insert_columns(0, 2, all_other_columns).is_err());
+        assert_eq!(model.undo_depth(), depth);
         assert_eq!(model.to_bytes(), before);
     }
 

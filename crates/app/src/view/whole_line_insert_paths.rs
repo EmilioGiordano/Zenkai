@@ -1,7 +1,7 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::Selection;
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, SheetId, StyleChange};
 
 use super::harness::Harness;
 use crate::actions;
@@ -28,6 +28,15 @@ fn lettered() -> Workbook {
             .unwrap();
     }
     book
+}
+
+fn bold(book: &mut Workbook, area: &str) {
+    book.apply_style(SHEET, range(area), StyleChange::Bold(true))
+        .unwrap();
+}
+
+fn is_bold(app: &mut Harness<'_>, cell: &str) -> bool {
+    app.with_workbook(|workbook, sheet| workbook.cell(sheet, at(cell)).style.bold)
 }
 
 fn undo_depth(app: &mut Harness<'_>) -> usize {
@@ -174,4 +183,26 @@ fn a_column_inserted_beside_a_text_one_keeps_the_zeros_typed_in_it(cx: &mut Test
     assert_eq!(app.input("C1"), "c1");
     assert_ne!(format_of(&mut app, "C3"), "@");
     assert_eq!(format_of(&mut app, "B3"), "@");
+}
+
+// Each area makes 10 million formatted cells, under the limit, and both together pass it.
+#[gpui_kit::test]
+fn areas_that_together_make_too_many_formatted_cells_change_nothing(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    bold(&mut book, "A1:GR1");
+    bold(&mut book, "A50002:GR50002");
+    let mut app = Harness::open(cx, book);
+    app.select("A3");
+    app.commit_to_selection("undone");
+    app.undo();
+    let depth = undo_depth(&mut app);
+    let selected = ["A2:XFD50001", "A50003:XFD100002"];
+    app.select_areas(&selected);
+    app.dispatch(actions::InsertRows);
+    assert_eq!(undo_depth(&mut app), depth);
+    assert_eq!(areas(&mut app), selected.map(range));
+    assert!(!is_bold(&mut app, "A2") && !is_bold(&mut app, "A50003"));
+    assert!(is_bold(&mut app, "A1") && is_bold(&mut app, "A50002"));
+    app.dispatch(actions::Redo);
+    assert_eq!(app.input("A3"), "undone");
 }

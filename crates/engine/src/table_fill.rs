@@ -26,6 +26,32 @@ struct ColumnFill {
 }
 
 impl Workbook {
+    // Refuses the inserts of `runs`, the first line and the count of each, that together would
+    // make too many formatted cells. A command that does them one by one asks before the first,
+    // so that being refused leaves the undo and redo history as it was.
+    pub fn check_inserts(
+        &self,
+        sheet: SheetId,
+        axis: LineAxis,
+        runs: &[(u32, u32)],
+    ) -> Result<(), EngineError> {
+        let runs = runs
+            .iter()
+            .map(|(first, count)| {
+                Ok((
+                    i32::try_from(*first)?.saturating_add(1),
+                    i32::try_from(*count)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, std::num::TryFromIntError>>()
+            .map_err(|error| rejected(error.to_string()))?;
+        match axis {
+            LineAxis::Row => self.model.check_row_inserts(sheet.0, &runs),
+            LineAxis::Column => self.model.check_column_inserts(sheet.0, &runs),
+        }
+        .map_err(rejected)
+    }
+
     pub(crate) fn insert_rows_filling_tables(
         &mut self,
         sheet: SheetId,

@@ -1550,7 +1550,7 @@ impl<'a> UserModel<'a> {
     // Unlike undoing a deletion, which is `shift_lines` alone, inserting lines gives them the
     // format of the line before them.
     pub(super) fn insert_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
-        self.model.check_inherited_formats(edit)?;
+        self.model.check_inherited_formats(&[*edit])?;
         let losses = self.shift_lines(edit)?;
         self.model.inherit_formats(edit)?;
         Ok(losses)
@@ -1997,6 +1997,26 @@ impl<'a> UserModel<'a> {
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
+    }
+
+    /// Refuses the inserts of `runs` of rows `(first, count)`, apart from each other, that
+    /// together would make too many formatted cells. For a caller that does them one by one,
+    /// before the first.
+    pub fn check_row_inserts(&self, sheet: u32, runs: &[(i32, i32)]) -> Result<(), String> {
+        self.check_inserts(sheet, Axis::Row, runs)
+    }
+
+    /// As [UserModel::check_row_inserts], for columns.
+    pub fn check_column_inserts(&self, sheet: u32, runs: &[(i32, i32)]) -> Result<(), String> {
+        self.check_inserts(sheet, Axis::Column, runs)
+    }
+
+    fn check_inserts(&self, sheet: u32, axis: Axis, runs: &[(i32, i32)]) -> Result<(), String> {
+        let edits: Vec<LineEdit> = runs
+            .iter()
+            .map(|(first, count)| LineEdit::insert(sheet, axis, *first, *count))
+            .collect();
+        self.model.check_inherited_formats(&edits)
     }
 
     /// Inserts `column_count` blank columns starting at `column` (0-based), in the format of
