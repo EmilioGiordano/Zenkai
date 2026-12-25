@@ -498,6 +498,16 @@ impl Model<'_> {
             || self.computes_array(formulas, areas)
     }
 
+    pub(crate) fn has_spills_on(&self, sheet: u32) -> bool {
+        self.workbook
+            .worksheets
+            .get(sheet as usize)
+            .is_some_and(|worksheet| {
+                let mut cells = worksheet.sheet_data.iter();
+                cells.any(|(_, _, cell)| !cell.is_cached_value() && self.may_spill(sheet, cell))
+            })
+    }
+
     // Whether the edits may grow, shrink, block or unblock a spill.
     fn edits_touch_spills(&self, spills: &[Spill], edited: &Edits) -> bool {
         let blocked = |anchor: CellKey| {

@@ -282,6 +282,10 @@ impl LineEdit {
         matches!(self.change, LineChange::Shift(_))
     }
 
+    pub(crate) fn is_insert(&self) -> bool {
+        matches!(self.change, LineChange::Shift(LineMove::Insert { .. }))
+    }
+
     fn check_lines(&self) -> Result<(), String> {
         let last = self.limit();
         let on_sheet = |line: i32| (1..=last).contains(&line);

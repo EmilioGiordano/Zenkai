@@ -14,7 +14,7 @@ use crate::{
         token::Error,
     },
     functions::Function,
-    line_edit::may_read_a_name,
+    line_edit::{may_read_a_name, LineEdit},
     model::Model,
     name_dependencies::NAMES_SHEET,
     open_budget::cell_text_bytes,
@@ -414,6 +414,23 @@ impl Model<'_> {
             areas: areas.into_iter().collect(),
             ..Edits::default()
         })
+    }
+
+    /// The cells that keep their value as part of a circle and may give another once the rows or
+    /// columns are edited. None for an edit that is refused.
+    pub(crate) fn circular_values_lines_reach(&self, edit: &LineEdit) -> Vec<CellKey> {
+        if !self.keeps_circles {
+            return Vec::new();
+        }
+        match self.plan_line_edit(edit, self.table_moves.as_ref()) {
+            // An array the edit moves can spill otherwise.
+            Ok(_) if self.has_spills_on(edit.sheet) => self.circular_values(),
+            Ok(plan) => self.circular_values_reached(&Edits {
+                cells: plan.other_values,
+                ..Edits::default()
+            }),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// The cells whose formula reads any of the names, given in lower case, or a name that may

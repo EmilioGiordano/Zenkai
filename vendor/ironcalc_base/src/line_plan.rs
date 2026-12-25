@@ -38,6 +38,9 @@ pub(crate) struct EditPlan {
     /// The formula cells, where they land, whose value the edit alone may change. What reads
     /// them is not among them. `None` when every formula has to be evaluated.
     pub(crate) stale: Option<Vec<CellKey>>,
+    /// The formula cells, where they were, that may give another value once the edit is done.
+    /// Only when the workbook keeps the values of a circle.
+    pub(crate) other_values: Vec<CellKey>,
 }
 
 // Cells from (row, column) to (row, column), both included.
@@ -65,6 +68,8 @@ struct Outcome {
     change: Change,
     // Whether the formula gives the same value where it lands.
     steady: bool,
+    // As `steady`, or it takes in blank lines that change nothing. Its reads are other ones.
+    keeps_value: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -95,6 +100,7 @@ struct SheetPlanner<'m> {
     formulas: &'m [String],
     plan: FormulaPlan,
     known: Option<HashMap<String, i32>>,
+    keeps_circles: bool,
     seen: Vec<Seen>,
     stretches: Vec<Vec<(Stretch, Alike)>>,
 }
@@ -148,6 +154,7 @@ impl SheetPlanner<'_> {
         Ok(Outcome {
             change: self.store(displaced)?,
             steady,
+            keeps_value: steady || self.ignores_new_lines(node, from, from),
         })
     }
 
@@ -190,8 +197,12 @@ impl SheetPlanner<'_> {
             return Ok(Some((stretch, Alike::No)));
         }
         let steady = self.is_steady(node, stretch.first, stretch.last);
-        let change = self.store(first)?;
-        Ok(Some((stretch, Alike::Yes(Outcome { change, steady }))))
+        let outcome = Outcome {
+            change: self.store(first)?,
+            steady,
+            keeps_value: steady || self.ignores_new_lines(node, stretch.first, stretch.last),
+        };
+        Ok(Some((stretch, Alike::Yes(outcome))))
     }
 
     // Whether the formula gives the same value after the edit in every cell from `first` to
@@ -210,6 +221,24 @@ impl SheetPlanner<'_> {
                     }
             })
         })
+    }
+
+    // Whether blank lines anywhere in what the formula reads leave its value as it is.
+    fn ignores_new_lines(&self, node: &Node, first: (i32, i32), last: (i32, i32)) -> bool {
+        if !self.keeps_circles || !self.edit.is_insert() || !ignores_position(node, self.names) {
+            return false;
+        }
+        let reads_blanks = any_node(node, &|node| {
+            matches!(node, Node::FunctionKind { kind, .. }
+                if reads(kind) == Some(Reads::Ranges) && !ignores_blanks(kind))
+        });
+        let key = |(row, column): (i32, i32)| (self.sheet, row, column);
+        !reads_blanks
+            && precedent_rects(node, key(first), key(last), self.names).is_some_and(|rects| {
+                rects.iter().all(|&(_, row1, column1, row2, column2)| {
+                    row1 >= 1 && column1 >= 1 && row2 <= LAST_ROW && column2 <= LAST_COLUMN
+                })
+            })
     }
 
     fn store(&mut self, displaced: Displaced) -> Result<Change, String> {
@@ -432,6 +461,23 @@ fn reads(kind: &Function) -> Option<Reads> {
     }
 }
 
+// Of those that take a range whole.
+fn ignores_blanks(kind: &Function) -> bool {
+    matches!(
+        kind,
+        Function::And
+            | Function::Average
+            | Function::Count
+            | Function::Counta
+            | Function::Max
+            | Function::Median
+            | Function::Min
+            | Function::Or
+            | Function::Product
+            | Function::Sum
+    )
+}
+
 // The arguments of those that take a range whole that are one value all the same. A range there
 // is an answer for each of its cells or an error, so its formula is evaluated.
 fn takes_one_value(kind: &Function, index: usize) -> bool {
@@ -523,6 +569,7 @@ impl Model<'_> {
         let mut sheets = Vec::with_capacity(self.workbook.worksheets.len());
         let mut lost = Vec::new();
         let mut stale = self.can_shift_dependencies(edit).then(Vec::new);
+        let mut other_values = Vec::new();
         let mut evaluated = 0usize;
         for (sheet, (worksheet, parsed)) in
             (0u32..).zip(self.workbook.worksheets.iter().zip(&self.parsed_formulas))
@@ -539,6 +586,7 @@ impl Model<'_> {
                 formulas: &worksheet.shared_formulas,
                 plan: FormulaPlan::default(),
                 known: None,
+                keeps_circles: self.keeps_circles,
                 seen: vec![Seen::Never; parsed.len()],
                 stretches: Vec::new(),
             };
@@ -566,7 +614,7 @@ impl Model<'_> {
                     continue;
                 };
                 let outcome = planner.outcome(index, node, from, to)?;
-                let mut steady = outcome.steady;
+                let (mut steady, mut keeps_value) = (outcome.steady, outcome.keeps_value);
                 if let Change::To {
                     formula: stored,
                     lossy,
@@ -576,6 +624,7 @@ impl Model<'_> {
                     if lossy {
                         // It may have become #REF! while the edit leaves the cells it read.
                         steady = false;
+                        keeps_value = false;
                         lost.push(LostFormula {
                             sheet,
                             row,
@@ -584,8 +633,11 @@ impl Model<'_> {
                         });
                     }
                 }
-                if cell.is_cached_value() {
+                if cell.is_cached_value() && !cell.is_circular_value() {
                     continue;
+                }
+                if self.keeps_circles && !keeps_value {
+                    other_values.push((sheet, row, column));
                 }
                 evaluated += 1;
                 if let Some(stale) = &mut stale {
@@ -600,6 +652,7 @@ impl Model<'_> {
             sheets,
             lost,
             stale: stale.filter(|stale| is_worth_following(stale.len(), evaluated)),
+            other_values,
         })
     }
 }
@@ -775,6 +828,7 @@ mod tests {
                 formulas: &[],
                 plan: FormulaPlan::default(),
                 known: None,
+                keeps_circles: false,
                 seen: Vec::new(),
                 stretches: Vec::new(),
             };

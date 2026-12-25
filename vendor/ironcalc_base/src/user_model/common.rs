@@ -1404,12 +1404,14 @@ impl<'a> UserModel<'a> {
         edit: &LineEdit,
         structured: Option<Diff>,
     ) -> Result<DiffList, String> {
-        let losses = self.shift_lines(edit)?;
+        let mut diff_list = self.release_circles(self.model.circular_values_lines_reach(edit));
+        let losses = self.or_keep(&diff_list, |book| book.shift_lines(edit))?;
         let losses = (!losses.is_empty()).then(|| Diff::RestoreLineLosses {
             sheet: edit.sheet,
             losses: Box::new(losses),
         });
-        Ok(structured.into_iter().chain(losses).collect())
+        diff_list.extend(structured.into_iter().chain(losses));
+        Ok(diff_list)
     }
 
     // Leaves to the evaluation the values a file held for the cells of circles, where they are
