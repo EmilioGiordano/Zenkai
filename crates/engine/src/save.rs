@@ -569,7 +569,8 @@ fn choose(
             .filter(|patched| {
                 // A patch copies the names whose text is the same, and Excel repairs a file
                 // with a name that reads a table it lacks.
-                let kept = kept_tables(data.book, &patched.contents.held);
+                let file = &patched.contents;
+                let kept = kept_tables(data.book, carried, &file.held, &file.kept_table_rels);
                 let holds_them = tables_in_names.is_subset(&kept);
                 if !holds_them {
                     tracing::info!(

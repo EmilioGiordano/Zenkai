@@ -497,7 +497,7 @@ pub(crate) fn patch_plan(
         dropped.extend(carried.unwritable_restored(sheet, in_file));
     }
     dropped.extend(on_disk.left_out_of_copies(carried));
-    let linked_in_file = kept_tables(data.book, &saved.held);
+    let held_in_file = kept_tables(data.book, carried, &saved.held, &saved.kept_table_rels);
     let mut sheets = Vec::with_capacity(changed.len());
     let mut notes = Vec::new();
     let mut whole: BTreeSet<usize> = (0..prints.len())
@@ -608,8 +608,8 @@ pub(crate) fn patch_plan(
             sheets.push(SheetPatch::Whole(Box::new(job)));
             written_whole.insert(index);
         }
-        let kept = kept_tables(data.book, &held);
-        let unlinked: BTreeSet<String> = linked_in_file.difference(&kept).cloned().collect();
+        let kept = kept_tables(data.book, carried, &held, &kept_table_rels);
+        let unlinked: BTreeSet<String> = held_in_file.difference(&kept).cloned().collect();
         if unlinked.is_empty() {
             break kept;
         }
