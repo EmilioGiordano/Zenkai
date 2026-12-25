@@ -3,7 +3,13 @@ use ironcalc_base::cf_types::{
     icon_set_icons, CfRule, Cfvo, ConditionalFormatting, Icon, IconThreshold, PeriodType,
     TextOperator, ValueOperator,
 };
-use ironcalc_base::types::Color;
+use ironcalc_base::expressions::parser::{
+    new_parser_english,
+    stringify::{to_english_string, to_excel_array_string},
+    Parser,
+};
+use ironcalc_base::expressions::types::CellReferenceRC;
+use ironcalc_base::types::{Color, Workbook, Worksheet};
 
 fn cfvo_xml(cfvo: &Cfvo) -> String {
     match cfvo {
@@ -541,6 +547,101 @@ fn build_cf_rule_xml(
         }
     };
     Some(rule)
+}
+
+fn threshold_formula(cfvo: &mut Cfvo) -> Option<&mut String> {
+    match cfvo {
+        Cfvo::Formula(formula) => Some(formula),
+        Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => None,
+    }
+}
+
+fn formulas_mut(rule: &mut CfRule) -> Vec<&mut String> {
+    match rule {
+        CfRule::CellIs {
+            formula, formula2, ..
+        } => std::iter::once(formula).chain(formula2).collect(),
+        CfRule::Formula { formula, .. } => vec![formula],
+        CfRule::ColorScale { thresholds } => thresholds
+            .iter_mut()
+            .filter_map(|threshold| threshold_formula(&mut threshold.cfvo))
+            .collect(),
+        CfRule::DataBar { min, max, .. } => [min, max]
+            .into_iter()
+            .flatten()
+            .filter_map(threshold_formula)
+            .collect(),
+        CfRule::IconSet { thresholds, .. } => thresholds
+            .iter_mut()
+            .filter_map(|threshold| threshold_formula(&mut threshold.cfvo))
+            .collect(),
+        CfRule::IconRating { thresholds, .. } => thresholds
+            .iter_mut()
+            .filter_map(|(cfvo, _)| threshold_formula(cfvo))
+            .collect(),
+        CfRule::DuplicateValues { .. }
+        | CfRule::UniqueValues { .. }
+        | CfRule::AboveAverage { .. }
+        | CfRule::BelowAverage { .. }
+        | CfRule::Top10 { .. }
+        | CfRule::Bottom10 { .. }
+        | CfRule::Text { .. }
+        | CfRule::TimePeriod { .. }
+        | CfRule::Blanks { .. }
+        | CfRule::NotBlanks { .. }
+        | CfRule::Errors { .. }
+        | CfRule::NoErrors { .. } => Vec::new(),
+    }
+}
+
+// The longest formula Excel takes. A file may hold a longer threshold, slow to write again.
+const MAX_FORMULA_CHARS: usize = 8192;
+
+// Excel adds no implicit intersection to the formula of a rule, so each `@` in it is written.
+// A formula the prefixes do not change, or that does not parse, gives nothing.
+fn with_prefixes(formula: &str, parser: &mut Parser, context: &CellReferenceRC) -> Option<String> {
+    if formula.chars().nth(MAX_FORMULA_CHARS).is_some() {
+        return None;
+    }
+    let node = parser.parse(formula_body(formula), context);
+    let prefixed = to_excel_array_string(&node, context);
+    // Excel's form spells a whole table another way too, which is no reason to write it again.
+    let has_prefix = prefixed.contains("_xl");
+    (has_prefix && prefixed != to_english_string(&node, context)).then_some(prefixed)
+}
+
+/// The rules of `worksheet` as [`write_worksheet_xml`](super::write_worksheet_xml) takes them:
+/// their formulas carry the prefixes Excel expects (`_xlfn.DAYS(B1,A1)`), which the stored ones
+/// lack when they were typed or moved here.
+pub fn get_rules_for_excel(
+    workbook: &Workbook,
+    worksheet: &Worksheet,
+) -> Vec<ConditionalFormatting> {
+    let mut rules = worksheet.conditional_formatting.clone();
+    let mut formulas: Vec<&mut String> = rules
+        .iter_mut()
+        .flat_map(|entry| formulas_mut(&mut entry.cf_rule))
+        .collect();
+    if formulas.is_empty() {
+        return rules;
+    }
+    let mut parser = new_parser_english(
+        workbook.worksheets.iter().map(|s| s.name.clone()).collect(),
+        workbook.get_defined_names_with_scope(),
+        workbook.tables.clone(),
+    );
+    // Read and written from the same cell, so it moves no reference.
+    let context = CellReferenceRC {
+        sheet: worksheet.name.clone(),
+        row: 1,
+        column: 1,
+    };
+    for formula in &mut formulas {
+        if let Some(prefixed) = with_prefixes(formula, &mut parser, &context) {
+            **formula = prefixed;
+        }
+    }
+    rules
 }
 
 /// Returns `(cf_sections_xml, ext_lst_xml)`.

@@ -43,10 +43,10 @@ fn hidden_by_filter(book: &Workbook) -> BTreeSet<u32> {
         .collect()
 }
 
-// Each row added up on its own: 9 leaves out what the filter hides, 109 every hidden row.
+// Each row added up on its own: 109 leaves out every hidden row, 9 only under a filter.
 fn expected_totals(book: &Workbook, last: u32) -> [f64; 2] {
     let hidden = hidden_rows(book);
-    let filtered = hidden_by_filter(book);
+    let filtering = book.auto_filter(SHEET).unwrap().is_filtering();
     let sum = |left_out: &dyn Fn(u32) -> bool| -> f64 {
         (2..=last)
             .filter(|number| !left_out(*number))
@@ -54,7 +54,7 @@ fn expected_totals(book: &Workbook, last: u32) -> [f64; 2] {
             .sum()
     };
     [
-        sum(&|number| hidden.contains(&number) && filtered.contains(&number)),
+        sum(&|number| filtering && hidden.contains(&number)),
         sum(&|number| hidden.contains(&number)),
     ]
 }
@@ -201,8 +201,8 @@ fn a_row_hidden_by_hand_shows_when_a_filter_is_cleared_or_applied() {
     assert_eq!(totals(&book), [20.0, 20.0]);
     book.set_rows_hidden(SHEET, range("A4"), true).unwrap();
     assert_eq!(hidden_rows(&book), [3, 4, 5]);
-    // Row 4 is hidden by hand, which only 109 leaves out.
-    assert_eq!(totals(&book), [20.0, 4.0]);
+    // With the filter on, 9 leaves out row 4 as 109 does.
+    assert_eq!(totals(&book), [4.0, 4.0]);
     book.clear_filters(SHEET).unwrap();
     assert!(hidden_rows(&book).is_empty());
     assert_eq!(totals(&book), [54.0, 54.0]);
@@ -224,20 +224,20 @@ fn a_rule_kept_from_excel_hides_its_rows_through_lists_and_rows_hidden_by_hand()
         assert_eq!(hidden_rows(&book), [3, 5, 9]);
         assert_eq!(totals(&book), [90.0, 90.0]);
         book.set_rows_hidden(SHEET, range("A4"), true).unwrap();
-        assert_eq!(totals(&book), [90.0, 60.0]);
+        assert_eq!(totals(&book), [60.0, 60.0]);
         book.set_column_filter(SHEET, col('A'), shown(&["y"], false))
             .unwrap();
         assert_eq!(hidden_rows(&book), [2, 3, 4, 5, 6, 9]);
-        assert_eq!(totals(&book), [30.0, 0.0]);
+        assert_eq!(totals(&book), [0.0, 0.0]);
         book.set_column_filter(SHEET, col('A'), None).unwrap();
         assert_eq!(hidden_rows(&book), [3, 4, 5, 9]);
-        assert_eq!(totals(&book), [90.0, 60.0]);
+        assert_eq!(totals(&book), [60.0, 60.0]);
         book.clear_filters(SHEET).unwrap();
         assert_eq!(hidden_rows(&book), [9]);
         assert_eq!(totals(&book), [150.0, 150.0]);
         book.undo().unwrap();
         assert_eq!(hidden_rows(&book), [3, 4, 5, 9]);
-        assert_eq!(totals(&book), [90.0, 60.0]);
+        assert_eq!(totals(&book), [60.0, 60.0]);
     }
 }
 

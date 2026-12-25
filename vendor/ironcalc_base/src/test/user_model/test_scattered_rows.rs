@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::cell::CellValue;
 use crate::constants::{DEFAULT_ROW_HEIGHT, ROW_HEIGHT_FACTOR};
-use crate::functions::subtotal::TABLE_RANGES_READ;
 use crate::test::user_model::util::new_empty_user_model;
 use crate::types::{AutoFilter, FilterColumn, FilterCriteria, Row, Table, TableStyleInfo};
 use crate::worksheet::ENTRIES_READ;
@@ -192,7 +191,7 @@ fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
                 .set_auto_filter(0, Some(filter_hiding(filtered.clone())))
                 .unwrap();
         }
-        // In the order of their names; those over another column hide nothing here.
+        // A filter over any column hides whole rows.
         let tables: Vec<(bool, i32, i32, bool)> = (0..random.below(4))
             .map(|_| {
                 let first = 1 + random.below(ROWS);
@@ -221,15 +220,9 @@ fn subtotal_counts_the_rows_each_looked_up_on_its_own_would_give() {
                     &format!("=SUBTOTAL({function},A{first}:A{last})"),
                 )
                 .unwrap();
-            let counted = (first..=last).filter(|row| {
-                let is_hidden = hidden.contains(row);
-                let in_table = tables
-                    .iter()
-                    .find(|(over_values, top, end, _)| *over_values && (top..=end).contains(&row))
-                    .is_some_and(|(_, _, _, has_filters)| *has_filters);
-                let is_filtered = is_hidden && (in_table || has_filter && filtered.contains(row));
-                !(is_filtered || function > 100 && is_hidden)
-            });
+            let is_filtering = has_filter || tables.iter().any(|(_, _, _, filters)| *filters);
+            let counted = (first..=last)
+                .filter(|row| !(hidden.contains(row) && (is_filtering || function > 100)));
             let expected: f64 = if function % 100 == 9 {
                 counted
                     .map(|row| {
@@ -275,17 +268,16 @@ fn subtotal_follows_the_filtered_tables_of_the_parser() {
         ..table_over("A1:A4")
     };
     let evaluations = model.get_model().full_evaluations();
-    for elsewhere in [
-        one(table_over("A4:A9")),
-        one(unfiltered),
-        one(renamed("")),
-        HashMap::new(),
-    ] {
+    for elsewhere in [one(unfiltered), one(renamed("")), HashMap::new()] {
         model.set_parser_tables(one(table_over("A1:A4")));
         assert_eq!(shown(&model), ["5", "10"]);
         model.set_parser_tables(elsewhere.clone());
         assert_eq!(shown(&model), ["7", "14"], "{elsewhere:?}");
     }
+    // The filter of a table leaves out the hidden rows outside it too, as Excel does.
+    model.set_parser_tables(one(table_over("D4:D9")));
+    assert_eq!(shown(&model), ["5", "10"]);
+    model.set_parser_tables(HashMap::new());
     assert_eq!(model.get_model().full_evaluations(), evaluations);
 
     model.pause_evaluation();
@@ -294,60 +286,6 @@ fn subtotal_follows_the_filtered_tables_of_the_parser() {
     model.resume_evaluation();
     model.evaluate();
     assert_eq!(shown(&model), ["5", "10"]);
-}
-
-// Excel lets no table overlap another, but a file can say so.
-#[test]
-fn the_first_table_by_name_decides_for_a_row_in_several() {
-    let mut model = new_empty_user_model();
-    for (row, value) in [(2, "1"), (3, "2"), (4, "4"), (5, "8")] {
-        model.set_user_input(0, row, 1, value).unwrap();
-    }
-    model.set_rows_hidden(0, 3, 5, true).unwrap();
-    model.set_user_input(0, 1, 2, "=SUBTOTAL(9,A2:A5)").unwrap();
-    model
-        .set_user_input(0, 1, 3, "=SUBTOTAL(109,A2:A5)")
-        .unwrap();
-    // Each map has an order of its own.
-    for _ in 0..30 {
-        let unfiltered = Table {
-            has_filters: false,
-            ..table_over("A1:A4")
-        };
-        let filtered = table_over("A3:A5");
-        model.set_parser_tables(HashMap::from([
-            ("First".to_string(), unfiltered),
-            ("Second".to_string(), filtered),
-        ]));
-        model.evaluate();
-        assert_eq!(model.get_formatted_cell_value(0, 1, 2).unwrap(), "7");
-        assert_eq!(model.get_formatted_cell_value(0, 1, 3).unwrap(), "1");
-        model.set_parser_tables(HashMap::new());
-    }
-}
-
-#[test]
-fn subtotal_reads_the_tables_once_for_all_the_rows_they_hide() {
-    const HIDDEN: i32 = 500;
-    let mut model = new_empty_user_model();
-    model.set_user_input(0, 1, 1, "1").unwrap();
-    model.set_user_input(0, HIDDEN + 2, 1, "2").unwrap();
-    model.set_rows_hidden(0, 2, HIDDEN + 1, true).unwrap();
-    let last = HIDDEN + 2;
-    let tables = ["A", "D"].map(|column| {
-        let table = table_over(&format!("{column}1:{column}{last}"));
-        (column.to_string(), table)
-    });
-    model.set_parser_tables(HashMap::from(tables));
-    for (column, function, most) in [(2, 109, 0), (3, 9, 10)] {
-        TABLE_RANGES_READ.with(|read| read.set(0));
-        model
-            .set_user_input(0, 1, column, &format!("=SUBTOTAL({function},A1:A{last})"))
-            .unwrap();
-        let read = TABLE_RANGES_READ.with(|read| read.get());
-        assert_eq!(model.get_formatted_cell_value(0, 1, column).unwrap(), "3");
-        assert!(read <= most, "SUBTOTAL({function}) read {read} ranges");
-    }
 }
 
 #[test]

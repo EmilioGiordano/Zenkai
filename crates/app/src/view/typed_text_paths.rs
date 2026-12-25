@@ -1,0 +1,221 @@
+use std::path::PathBuf;
+
+use gpui_kit::TestAppContext;
+use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
+use zenkai_types::{CellPos, SheetId};
+
+use super::harness::Harness;
+use super::move_copy_paths::{block_editing, unblock_editing};
+use crate::actions;
+
+const FIRST: SheetId = SheetId(0);
+const SECOND: SheetId = SheetId(1);
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn two_sheets() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(FIRST, at("B2"), "old").unwrap();
+    book.add_sheet().unwrap();
+    book
+}
+
+// The text is in the cell editor, not yet in the cell.
+fn typing<'a>(cx: &'a mut TestAppContext, book: Workbook, text: &str) -> Harness<'a> {
+    let mut app = Harness::open(cx, book);
+    app.select("A1");
+    app.press("f2");
+    app.type_text(text);
+    assert_eq!(edited(&mut app).as_deref(), Some(text));
+    app
+}
+
+fn edited(app: &mut Harness<'_>) -> Option<String> {
+    app.update(|workspace, cx| {
+        let grid = workspace.grid.read(cx);
+        grid.editor().map(|editor| editor.text.clone())
+    })
+}
+
+fn shown(app: &mut Harness<'_>) -> SheetId {
+    app.with_workbook(|_, sheet| sheet)
+}
+
+fn first_a1(app: &mut Harness<'_>) -> String {
+    app.with_workbook(|book, _| book.input(FIRST, at("A1")))
+}
+
+fn assert_entered(app: &mut Harness<'_>, text: &str) {
+    assert_eq!(edited(app), None);
+    assert_eq!(first_a1(app), text);
+}
+
+// Issue 904: the text was dropped with the editor.
+#[gpui_kit::test]
+fn a_click_on_another_tab_enters_the_text(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.update_in(|workspace, window, cx| workspace.switch_sheet(SECOND, window, cx));
+    app.settle();
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
+    app.undo();
+    assert_eq!(first_a1(&mut app), "");
+}
+
+#[gpui_kit::test]
+fn stepping_to_the_next_sheet_enters_the_text(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.dispatch(actions::NextSheet);
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
+}
+
+#[gpui_kit::test]
+fn go_to_another_sheet_enters_the_text_and_selects_there(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.update_in(|workspace, window, cx| workspace.go_to_target("Sheet2!C3", window, cx));
+    app.settle();
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
+    let active = app.update(|workspace, cx| workspace.grid.read(cx).selection().active);
+    assert_eq!(active, at("C3"));
+}
+
+#[gpui_kit::test]
+fn a_new_sheet_enters_the_text_and_is_shown(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.dispatch(actions::NewSheet);
+    assert_eq!(shown(&mut app), SheetId(2));
+    assert_entered(&mut app, "kept");
+}
+
+#[gpui_kit::test]
+fn a_new_sheet_is_shown_when_another_edit_was_running(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.update_in(|workspace, window, cx| {
+        workspace.edit(window, cx, |book| {
+            book.set_input(FIRST, at("C1"), "running")
+        });
+        workspace.add_sheet(window, cx);
+    });
+    app.settle();
+    assert_eq!(shown(&mut app), SheetId(2));
+}
+
+#[gpui_kit::test]
+fn a_duplicate_of_the_sheet_holds_the_text(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.dispatch(actions::DuplicateSheet);
+    assert_eq!(shown(&mut app), SheetId(1));
+    assert_entered(&mut app, "kept");
+    assert_eq!(app.input("A1"), "kept");
+}
+
+#[gpui_kit::test]
+fn hiding_the_sheet_enters_the_text(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.dispatch(actions::HideSheet);
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
+}
+
+#[gpui_kit::test]
+fn unhiding_a_sheet_enters_the_text(cx: &mut TestAppContext) {
+    let mut book = two_sheets();
+    book.hide_sheet(SECOND).unwrap();
+    let mut app = typing(cx, book, "kept");
+    app.dispatch(actions::UnhideSheet);
+    app.dispatch(actions::ConfirmUnhide);
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
+}
+
+fn typing_in_a_file(cx: &mut TestAppContext) -> (Harness<'_>, tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("typed.xlsx");
+    let snapshot = two_sheets()
+        .save_snapshot(&path, SaveTarget::Document)
+        .unwrap();
+    save_xlsx(snapshot).unwrap();
+    let mut app = typing(cx, open_xlsx(&path).unwrap().workbook, "kept");
+    let file = path.clone();
+    app.update(|workspace, _| {
+        workspace.documents.active_mut().unwrap().path = Some(file);
+    });
+    (app, directory, path)
+}
+
+#[gpui_kit::test]
+fn a_save_writes_the_text_still_being_typed(cx: &mut TestAppContext) {
+    let (mut app, _directory, path) = typing_in_a_file(cx);
+    app.dispatch(actions::Save);
+    app.advance(std::time::Duration::from_secs(1));
+    assert_entered(&mut app, "kept");
+    let stored = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(stored.input(FIRST, at("A1")), "kept");
+    assert!(!app.update(|workspace, _| workspace.documents.active().unwrap().dirty));
+}
+
+#[gpui_kit::test]
+fn an_edit_opened_and_not_changed_marks_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.select("B2");
+    app.press("f2");
+    app.dispatch(actions::NextSheet);
+    assert_eq!(shown(&mut app), SECOND);
+    assert_eq!(edited(&mut app), None);
+    assert!(!app.update(|workspace, _| workspace.documents.active().unwrap().dirty));
+}
+
+// A running conversion blocks every edit, so the text cannot be entered yet.
+#[gpui_kit::test]
+fn a_text_that_cannot_be_entered_yet_stays_in_its_cell(cx: &mut TestAppContext) {
+    let (mut app, _directory, path) = typing_in_a_file(cx);
+    block_editing(&mut app);
+    app.dispatch(actions::NextSheet);
+    app.dispatch(actions::NewSheet);
+    app.update_in(|workspace, window, cx| workspace.go_to_target("Sheet2!C3", window, cx));
+    app.dispatch(actions::Save);
+    app.advance(std::time::Duration::from_secs(1));
+    assert_eq!(shown(&mut app), FIRST);
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    assert_eq!(
+        app.with_workbook(|book, _| book.sheets().len()),
+        2,
+        "no sheet was added"
+    );
+    let stored = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(stored.input(FIRST, at("A1")), "");
+    let refused = zenkai_i18n::t!("notice.still_calculating").to_string();
+    assert!(app.notice_texts().contains(&refused));
+
+    unblock_editing(&mut app);
+    app.dispatch(actions::NextSheet);
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
+}
+
+// The same characters make a number of a number stored as text, so they are an edit.
+#[gpui_kit::test]
+fn the_same_text_typed_over_a_cell_is_entered(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("stored-as-text.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_string(0, 0, "123").unwrap();
+    source.add_worksheet();
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(FIRST, at("C1"), "=SUM(A1)").unwrap();
+    assert_eq!(book.cell(FIRST, at("C1")).text, "0");
+
+    let mut app = Harness::open(cx, book);
+    app.select("A1");
+    app.type_text("123");
+    app.dispatch(actions::NextSheet);
+    assert_eq!(shown(&mut app), SECOND);
+    let sum = app.with_workbook(|book, _| book.cell(FIRST, at("C1")).text);
+    assert_eq!(sum, "123");
+}

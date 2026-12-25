@@ -642,6 +642,7 @@ fn written_worksheet_matches_the_saved_part() {
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
         &HashSet::new(),
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:B3",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -756,6 +757,7 @@ fn a_run_of_the_same_formula_is_written_as_a_shared_formula() {
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
         &HashSet::new(),
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:C6",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -946,6 +948,7 @@ fn columns_moved_past_the_last_column_are_written_inside_the_sheet() {
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
         &HashSet::new(),
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -979,6 +982,7 @@ fn column_ranges_starting_before_the_first_column_are_written_from_column_one() 
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
         &HashSet::new(),
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1086,6 +1090,7 @@ fn cached_unknown_function_values_export_with_their_formula_and_type() {
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
         &HashSet::new(),
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1158,6 +1163,7 @@ fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
             &model.workbook.worksheets[0],
             &model.parsed_formulas[0],
             &HashSet::new(),
+            &model.workbook.worksheets[0].conditional_formatting,
             "A1:E1",
             true,
             value_metadata,
@@ -1449,6 +1455,7 @@ fn typed_formulas_that_give_one_value_are_written_as_plain_formulas() {
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
         &HashSet::new(),
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:K9",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1545,7 +1552,7 @@ fn structured_references_are_kept_and_exported_as_their_ranges() {
 }
 
 // A table Sales over A1:B4 with Qty 10, 12 and 14, and Sales[Qty] summed in D1 to D3.
-fn sales_model() -> Model<'static> {
+pub(super) fn sales_model() -> Model<'static> {
     let mut model = new_empty_model();
     for (row, (item, qty)) in (1..).zip([("Item", "Qty"), ("a", "10"), ("b", "12"), ("c", "14")]) {
         model.set_user_input(0, row, 1, item.to_string()).unwrap();
@@ -1618,6 +1625,7 @@ fn a_formula_that_names_a_table_is_written_whole() {
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
         &HashSet::new(),
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:E4",
         true,
         crate::export::ValueMetadata::Dropped,

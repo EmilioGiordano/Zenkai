@@ -73,6 +73,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_to_save_a_preview(id, window, cx) {
+            return;
+        }
         let large = self
             .large_csv_confirmed
             .get(&id)
