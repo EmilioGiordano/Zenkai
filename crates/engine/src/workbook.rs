@@ -1378,11 +1378,13 @@ impl Workbook {
             .filter_map(|prepared| match prepared {
                 PreparedLine::Texts { line, rows, .. } => {
                     let index = line_and_step(line.start).0 as usize;
+                    let formats = &formats[index];
                     Some(WrittenLine {
                         line: *line,
                         rows,
                         is_series: matches!(lines.get(index), Some(Some(_))),
-                        given_back: formats[index].iter().any(|format| format.given_back),
+                        given_back: formats.iter().any(|format| format.given_back),
+                        entered_as_default: formats.iter().all(|format| format.entered_under == 0),
                     })
                 }
                 PreparedLine::Shared { .. } => None,
@@ -1395,9 +1397,11 @@ impl Workbook {
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.in_fill_group(sheet, rest, |book| {
-            book.give_styles(sheet, rest, styles.before)?;
+            book.give_styles(sheet, rest, &styles.before, |pos| {
+                format_at(pos).entered_under
+            })?;
             book.write_lines(sheet, prepared)?;
-            book.give_styles(sheet, rest, styles.after)
+            book.give_styles(sheet, rest, &styles.after, |pos| format_at(pos).style)
         });
         self.settled(filled).inspect(|()| {
             if styled {

@@ -1,8 +1,6 @@
 // The format the fill handle gives each cell: the whole one of the source cell it repeats, also
 // where a series sets the value, as in Excel.
 
-use std::collections::HashMap;
-
 use ironcalc::base::number_format::get_num_fmt_str;
 use ironcalc::base::types::{Cell, SpillValue, Styles};
 use zenkai_types::{CellPos, Range, SheetId};
@@ -18,6 +16,8 @@ pub(crate) struct SourceFormat {
     // What the contents are entered under: a formula or a number of a cell formatted as Text
     // later would be entered as text, so it goes in as General and gets `style` once written.
     pub entered_under: i32,
+    // Whether `entered_under` is a Text format of the source.
+    pub entered_as_text: bool,
     pub is_formula: bool,
     pub is_text: bool,
     pub quote_prefix: bool,
@@ -33,16 +33,28 @@ pub(crate) struct WrittenLine<'a> {
     pub is_series: bool,
     // Whether one of its sources is `given_back`.
     pub given_back: bool,
+    // Whether all its sources are entered under the default style.
+    pub entered_as_default: bool,
 }
 
-// (row, column, style index)
-pub(crate) type StyledCell = (i32, i32, i32);
-
-// The styles the cells of a fill get before their contents are entered and after.
+// The cells of a fill that get a style before their contents are entered, `entered_under`, and
+// after, `style`. As runs of cells: a list of each one was 12 MB for a million.
 #[derive(Default)]
 pub(crate) struct FillStyles {
-    pub before: Vec<StyledCell>,
-    pub after: Vec<StyledCell>,
+    pub before: Vec<Range>,
+    pub after: Vec<Range>,
+}
+
+// Adds the next cell of a line, which is one row or one column, to its runs.
+fn add_to_runs(runs: &mut Vec<Range>, pos: CellPos) {
+    if let Some(run) = runs.last_mut()
+        && (pos == CellPos::new(run.end.row.offset(1), run.end.col)
+            || pos == CellPos::new(run.end.row, run.end.col.offset(1)))
+    {
+        run.end = pos;
+    } else {
+        runs.push(Range::single(pos));
+    }
 }
 
 fn is_text_format(styles: &Styles, style: i32) -> bool {
@@ -76,30 +88,35 @@ impl Workbook {
     ) -> Result<FillStyles, EngineError> {
         let model = self.model.get_model();
         let ws = worksheet(model, sheet)?;
-        let mut text_formats: HashMap<i32, bool> = HashMap::new();
-        let mut reads_as_text = |style: i32| {
-            *text_formats
-                .entry(style)
-                .or_insert_with(|| is_text_format(&model.workbook.styles, style))
-        };
+        let default_is_text = is_text_format(&model.workbook.styles, 0);
         let mut found = FillStyles::default();
         for written in lines {
+            if written.given_back {
+                found.after.push(written.line);
+            }
+            // Giving the default style creates no cell where none has another.
+            if written.entered_as_default {
+                found.before.push(written.line);
+                continue;
+            }
+            let (mut before, mut after) = (Vec::new(), Vec::new());
             let texts = written.rows.iter().flatten();
             for (pos, text) in written.line.positions().zip(texts) {
                 let (row, col) = (row_i32(pos.row), col_i32(pos.col));
                 let format = format_at(pos);
-                let only_after = ws.cell(row, col).is_none()
-                    && ws.get_style(row, col) == 0
+                let only_after = !default_is_text
+                    && !format.entered_as_text
                     && may_be_styled_after(text, format, written)
-                    && !reads_as_text(format.entered_under)
-                    && !reads_as_text(0);
+                    && ws.cell(row, col).is_none()
+                    && ws.get_style(row, col) == 0;
                 if !only_after {
-                    found.before.push((row, col, format.entered_under));
-                }
-                if only_after || written.given_back {
-                    found.after.push((row, col, format.style));
+                    add_to_runs(&mut before, pos);
+                } else if !written.given_back && format.style != 0 {
+                    add_to_runs(&mut after, pos);
                 }
             }
+            found.before.append(&mut before);
+            found.after.append(&mut after);
         }
         Ok(found)
     }
@@ -134,6 +151,7 @@ impl Workbook {
                 SourceFormat {
                     style,
                     entered_under: if as_general { 0 } else { style },
+                    entered_as_text: is_text_format && !as_general,
                     is_formula,
                     is_text: matches!(cell, Some(Cell::SharedString { .. })),
                     quote_prefix,
@@ -161,17 +179,22 @@ impl Workbook {
         Ok(())
     }
 
-    // `cells` lie in `area`.
+    // The cells of `runs`, which lie in `area`.
     pub(crate) fn give_styles(
         &mut self,
         sheet: SheetId,
         area: Range,
-        cells: Vec<StyledCell>,
+        runs: &[Range],
+        style_at: impl Fn(CellPos) -> i32,
     ) -> Result<(), EngineError> {
-        if cells.is_empty() {
+        if runs.is_empty() {
             return Ok(());
         }
         let _span = tracing::info_span!("fill_styles").entered();
+        let cells = runs
+            .iter()
+            .flat_map(|run| run.positions())
+            .map(|pos| (row_i32(pos.row), col_i32(pos.col), style_at(pos)));
         self.model
             .write_within(sheet, area, |model| {
                 model.set_cells_style_index(sheet.0, cells)
@@ -212,8 +235,14 @@ mod tests {
 
     const SHEET: SheetId = SheetId(0);
 
-    // How many of the nine cells below A1, which A5 is one of, get a style before the write.
-    fn styled_before(text: &str, code: &str, is_series: bool, filled: &str) -> usize {
+    // The styles of a fill of A2:A10 with `filled`, from A1 with `text` and the format `code`.
+    // A5 holds a text already.
+    fn planned(
+        text: &str,
+        code: &str,
+        is_series: bool,
+        filled: &str,
+    ) -> (Workbook, SourceFormat, FillStyles) {
         let mut book = Workbook::new_empty().unwrap();
         let source = CellPos::parse_a1("A1").unwrap();
         book.set_input(SHEET, source, text).unwrap();
@@ -228,13 +257,24 @@ mod tests {
             rows: &rows,
             is_series,
             given_back: format.given_back,
+            entered_as_default: format.entered_under == 0,
         };
         let styles = book.fill_styles(SHEET, &[line], |_| format).unwrap();
-        styles.before.len()
+        (book, format, styles)
+    }
+
+    // How many of the nine cells exist once those styled before the write are.
+    fn exist_before(text: &str, code: &str, is_series: bool, filled: &str) -> usize {
+        let (mut book, format, styles) = planned(text, code, is_series, filled);
+        let area = Range::parse_a1("A2:A10").unwrap();
+        book.give_styles(SHEET, area, &styles.before, |_| format.entered_under)
+            .unwrap();
+        let ws = worksheet(book.model.get_model(), SHEET).unwrap();
+        (2..=10).filter(|row| ws.cell(*row, 1).is_some()).count()
     }
 
     #[test]
-    fn only_a_cell_that_exists_is_styled_before_it_is_written() {
+    fn no_cell_is_created_only_to_be_styled_before_it_is_written() {
         for (text, code, filled) in [
             ("5", "general", "5"),
             ("10%", "0%", "0.1"),
@@ -246,8 +286,33 @@ mod tests {
             ("x", "0%", "x"),
             ("", "0%", ""),
         ] {
-            assert_eq!(styled_before(text, code, false, filled), 1, "{text} {code}");
+            assert_eq!(exist_before(text, code, false, filled), 1, "{text} {code}");
         }
+    }
+
+    #[test]
+    fn a_fill_keeps_runs_of_cells_and_none_to_style_a_plain_text_after() {
+        let runs = |text: &str, code: &str| {
+            let (_, _, styles) = planned(text, code, false, text);
+            let names = |runs: Vec<Range>| -> Vec<String> {
+                runs.iter()
+                    .map(|run| format!("{}:{}", run.start, run.end))
+                    .collect()
+            };
+            (names(styles.before), names(styles.after))
+        };
+        let owned =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+        assert_eq!(
+            runs("x", "general"),
+            (owned(&["A2:A10"]), owned(&[])),
+            "nothing to give after"
+        );
+        assert_eq!(
+            runs("x", "0%"),
+            (owned(&["A5:A5"]), owned(&["A2:A4", "A6:A10"]))
+        );
+        assert_eq!(runs("5", "0%"), (owned(&["A5:A5"]), owned(&["A2:A10"])));
     }
 
     // The names of the spans opened, in order.
@@ -347,8 +412,8 @@ mod tests {
 
     #[test]
     fn a_new_cell_is_styled_first_where_the_style_decides_what_is_written() {
-        assert_eq!(styled_before("x", "@", false, "x"), 9);
-        assert_eq!(styled_before("Jan 0", "general", true, "Jan 1"), 9);
+        assert_eq!(exist_before("x", "@", false, "x"), 9);
+        assert_eq!(exist_before("Jan 0", "0.0", true, "Jan 1"), 9);
     }
 
     #[test]
