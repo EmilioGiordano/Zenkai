@@ -777,6 +777,45 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
 }
 
 #[test]
+fn a_typed_link_under_a_shared_formula_is_written_without_a_value() {
+    use crate::export::SharedFormula;
+
+    let mut model = new_empty_model();
+    for row in 2..=3 {
+        model
+            .set_user_input(0, row, 2, format!("=[1]Sheet1!A{row}"))
+            .unwrap();
+    }
+    model.evaluate();
+    let worksheet = &model.workbook.worksheets[0];
+    let mut written = Vec::new();
+    crate::export::write_rows_xml(
+        &mut written,
+        worksheet,
+        &model.parsed_formulas[0],
+        &crate::export::row_styles(worksheet),
+        &[2, 3],
+        |row, _| match row {
+            2 => SharedFormula::Anchor {
+                si: 5,
+                last_row: 3,
+                last_column: 2,
+            },
+            _ => SharedFormula::Follower { si: 5 },
+        },
+        crate::export::ValueMetadata::Dropped,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        concat!(
+            r#"<row r="2"><c r="B2"><f t="shared" ref="B2:B3" si="5">[1]Sheet1!A2</f></c></row>"#,
+            r#"<row r="3"><c r="B3"><f t="shared" si="5"/></c></row>"#,
+        )
+    );
+}
+
+#[test]
 fn a_row_entry_without_a_height_is_written_without_ht() {
     use ironcalc_base::types::Row;
 

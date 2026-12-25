@@ -1,9 +1,18 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
-    expressions::parser::{static_analysis::StaticResult, NamedVariable, Node},
+    expressions::{
+        parser::{
+            static_analysis::StaticResult,
+            stringify::to_localized_string,
+            structured_reference::{any_node, change_leaves},
+            NamedVariable, Node,
+        },
+        types::CellReferenceRC,
+    },
     functions::Function,
     language::get_default_language,
+    line_edit::{is_of_another_workbook, may_read_a_name, reads_another_workbook},
     model::{Model, ParsedDefinedName},
     name_formulas::NameKey,
     types::FormulaValue,
@@ -25,17 +34,19 @@ enum Step<'n> {
 // What a formula or the formula of a name calls: the functions IronCalc does not know, and the
 // names that hold a formula or a LAMBDA, walked once each instead of inside every caller.
 // `unparsed` marks a formula IronCalc could not parse: it would only ever give #ERROR!, so
-// the value the file holds is kept, but there is no function name to report.
+// the value the file holds is kept, but there is no function name to report. `reads_link` marks
+// one that reads another workbook, whose cells are not here to evaluate it.
 #[derive(Default)]
 struct Calls {
     unknown: Vec<String>,
     names: Vec<NameKey>,
     unparsed: bool,
+    reads_link: bool,
 }
 
 impl Calls {
     fn keeps_cached_value(&self) -> bool {
-        self.unparsed || !self.unknown.is_empty()
+        self.unparsed || self.reads_link || !self.unknown.is_empty()
     }
 }
 
@@ -45,10 +56,25 @@ pub fn has_parse_error(root: &Node) -> bool {
 }
 
 /// Whether opening a file may keep the value it stores for the formula instead of evaluating it:
-/// the formula did not parse or calls a function that is not known here. A LAMBDA name counts,
-/// as its body may call one.
+/// the formula did not parse, reads another workbook or calls a function that is not known here.
+/// A LAMBDA name counts, as its body may call one.
 pub fn may_keep_stored_value(root: &Node) -> bool {
     calls_in(root, &[], 0, &HashMap::new()).keeps_cached_value()
+}
+
+/// Whether the formula reads another workbook, itself or through a name that is a link: what it
+/// evaluates to here is never its value. See also [reads_a_name_over_names].
+pub fn reads_a_link(root: &Node) -> bool {
+    calls_in(root, &[], 0, &HashMap::new()).reads_link
+}
+
+/// Whether the formula reads a name that may read other names. A formula holds the text of the
+/// names it reads and not of those under them, so any of these may be a link.
+pub fn reads_a_name_over_names(root: &Node) -> bool {
+    any_node(
+        root,
+        &|node| matches!(node, Node::DefinedNameKind((_, _, formula)) if may_read_a_name(formula)),
+    )
 }
 
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
@@ -190,12 +216,24 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                 | Node::ParenthesesKind { child } => {
                     stack.push(Step::Visit(child));
                 }
-                Node::DefinedNameKind((name, scope, _)) => {
+                Node::DefinedNameKind((name, scope, formula)) => {
                     let key = (*scope, name.to_lowercase());
                     if formula_of(names, &key).is_some() {
                         calls.names.push(key);
+                    } else {
+                        // A name that is a link has no formula: it reads a sheet that is missing,
+                        // or does not parse.
+                        calls.reads_link |= reads_another_workbook(formula);
                     }
                 }
+                Node::WrongReferenceKind {
+                    sheet_name: Some(sheet),
+                    ..
+                }
+                | Node::WrongRangeKind {
+                    sheet_name: Some(sheet),
+                    ..
+                } => calls.reads_link |= is_of_another_workbook(sheet),
                 Node::ParseErrorKind { .. } => calls.unparsed = true,
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
@@ -213,6 +251,36 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
         }
     }
     calls
+}
+
+// Makes the references to another workbook of a formula that goes `rows` down name the cells they
+// named where it was.
+fn hold_links(formula: &mut Node, rows: i32) {
+    let hold = |absolute: bool, row: &mut i32| {
+        if !absolute {
+            *row -= rows;
+        }
+    };
+    change_leaves(formula, &mut |leaf| match leaf {
+        Node::WrongReferenceKind {
+            sheet_name: Some(sheet),
+            absolute_row,
+            row,
+            ..
+        } if is_of_another_workbook(sheet) => hold(*absolute_row, row),
+        Node::WrongRangeKind {
+            sheet_name: Some(sheet),
+            absolute_row1,
+            row1,
+            absolute_row2,
+            row2,
+            ..
+        } if is_of_another_workbook(sheet) => {
+            hold(*absolute_row1, row1);
+            hold(*absolute_row2, row2);
+        }
+        _ => {}
+    });
 }
 
 // The names with a formula a sheet's formulas reach through any chain of calls, each body walked
@@ -303,6 +371,32 @@ fn calls_of_sheet(
 }
 
 impl Model<'_> {
+    /// The formula of a cell for the row it moves to together with the value it keeps: as
+    /// [Model::extend_to()], but its references to another workbook stay, as the value came from
+    /// the cells they name.
+    pub(crate) fn formula_moved_with_kept_value(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        target_row: i32,
+    ) -> Result<String, String> {
+        let mut formula = self
+            .parsed_formula_node(sheet, row, column)
+            .ok_or("The cell has no formula")?
+            .clone();
+        hold_links(&mut formula, target_row - row);
+        let target = CellReferenceRC {
+            sheet: self.workbook.worksheet(sheet)?.get_name(),
+            row: target_row,
+            column,
+        };
+        Ok(format!(
+            "={}",
+            to_localized_string(&formula, &target, self.locale, self.language)
+        ))
+    }
+
     // The cells that keep a value of the file which their formula now gives by itself, as a name
     // no longer leads it to a function that is not known. With each array come the cells it fills.
     pub(crate) fn cells_with_outdated_values(&self) -> Vec<(u32, i32, i32)> {
@@ -314,7 +408,7 @@ impl Model<'_> {
             let kept: Vec<(i32, i32, i32)> = worksheet
                 .sheet_data
                 .iter()
-                .filter(|(_, _, cell)| cell.is_cached_value())
+                .filter(|(_, _, cell)| cell.is_cached_value() && !cell.is_circular_value())
                 .filter_map(|(row, column, cell)| Some((row, column, cell.get_formula()?)))
                 .collect();
             if kept.is_empty() {
@@ -349,6 +443,7 @@ impl Model<'_> {
 
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
+        let mut keeps_file_values = false;
         let names = &self.parsed_defined_names;
         for (sheet_index, (worksheet, parsed)) in self
             .workbook
@@ -365,6 +460,7 @@ impl Model<'_> {
             if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
                 continue;
             }
+            keeps_file_values = true;
             let mut kept_roots: HashSet<&NameKey> = HashSet::new();
             for (_, _, cell) in worksheet.sheet_data.iter_mut() {
                 let Some(formula_index) = cell.get_formula() else {
@@ -393,6 +489,7 @@ impl Model<'_> {
             reach.unknown_reached_from(kept_roots.into_iter(), &mut reported);
         }
         self.unknown_functions = reported.into_iter().collect();
+        self.keeps_file_values = keeps_file_values;
     }
 }
 
@@ -403,7 +500,7 @@ mod tests {
     use crate::{
         cell::CellValue,
         expressions::token::Error,
-        types::{Cell, CellType, FormulaValue},
+        types::{Cell, CellType, DefinedName, FormulaValue},
         Model, UserModel,
     };
 
@@ -703,6 +800,85 @@ mod tests {
         assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "7.5");
         assert!(is_cached(&model, 2, 1));
         assert_eq!(model.get_formatted_cell_value(0, 2, 1).unwrap(), "185.5");
+    }
+
+    #[test]
+    fn formulas_that_read_another_workbook_keep_their_cached_values() {
+        let mut book = book_with_cached(
+            &[],
+            &[
+                (1, 1, "=[1]Sheet1!A1", FormulaValue::Number(1.5)),
+                (2, 1, "='[1]My Sheet'!A1*2+A10", FormulaValue::Number(7.0)),
+                (3, 1, "=SUM([1]Sheet1!A1:A3)", FormulaValue::Number(9.0)),
+                (4, 1, "=Price", FormulaValue::Number(3.0)),
+                (5, 1, "=Both+1", FormulaValue::Number(8.0)),
+                (6, 1, "=Far", FormulaValue::Text("far".to_string())),
+                (7, 1, "=A1*1260", FormulaValue::Number(0.0)),
+                (
+                    8,
+                    1,
+                    "='[1]My Sheet'!B1",
+                    FormulaValue::error(Error::NA, "Sheet1!A8".to_string(), "#N/A".to_string()),
+                ),
+                (9, 1, "=Missing!A1", FormulaValue::Number(5.0)),
+            ],
+        );
+        for (name, formula) in [
+            ("Price", "'[1]My Sheet'!$A$1"),
+            ("Both", "SUM(Price,1)"),
+            ("Far", "[1]!Rate"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        assert!(model.unknown_functions().is_empty());
+        model.evaluate_opened().unwrap();
+        // A cell the formulas read changes, and they are not calculated without the link.
+        model.set_user_input(0, 10, 1, "5".to_string()).unwrap();
+        model.evaluate();
+        // A sheet of this workbook that is missing is an error of the formula, not a link.
+        let shown = ["1.5", "7", "9", "3", "8", "far", "1890", "#N/A", "#REF!"];
+        for (row, text) in (1..).zip(shown) {
+            assert_eq!(
+                model.get_formatted_cell_value(0, row, 1).unwrap(),
+                text,
+                "A{row}"
+            );
+            assert_eq!(is_cached(&model, row, 1), !matches!(row, 7 | 9), "A{row}");
+        }
+
+        let mut user = UserModel::from_model(model);
+        user.update_defined_name("Price", None, "Price", None, "Sheet1!$A$10")
+            .unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 4, 1).unwrap(), "5");
+        assert_eq!(user.get_formatted_cell_value(0, 5, 1).unwrap(), "7");
+        user.undo().unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 4, 1).unwrap(), "3");
+        assert_eq!(user.get_formatted_cell_value(0, 5, 1).unwrap(), "8");
+
+        user.insert_rows(0, 1, 1).unwrap();
+        for (row, text) in (2..).zip(shown) {
+            assert_eq!(user.get_formatted_cell_value(0, row, 1).unwrap(), text);
+        }
+        // The cells of the other workbook stay, and those of this one move.
+        for (row, formula) in [
+            (2, "=[1]Sheet1!A1"),
+            (3, "='[1]My Sheet'!A1*2+A11"),
+            (4, "=SUM([1]Sheet1!A1:A3)"),
+        ] {
+            let moved = user.get_model().get_cell_formula(0, row, 1).unwrap();
+            assert_eq!(moved.as_deref(), Some(formula));
+        }
+
+        // A typed formula has no value of the file to keep.
+        user.set_user_input(0, 2, 1, "=[1]Sheet1!A1").unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 2, 1).unwrap(), "#REF!");
+        user.undo().unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 8, 1).unwrap(), "1890");
     }
 
     #[test]

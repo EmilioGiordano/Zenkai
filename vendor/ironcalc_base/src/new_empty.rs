@@ -843,6 +843,9 @@ impl<'a> Model<'a> {
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
+            opened_values: None,
+            keeps_circles: false,
+            history_keeps_circles: false,
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
@@ -855,6 +858,7 @@ impl<'a> Model<'a> {
             open_allowance: None,
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            keeps_file_values: false,
             table_moves: None,
         };
         model.parse_formulas();
