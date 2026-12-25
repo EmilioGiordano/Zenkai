@@ -35,23 +35,30 @@ fn write_of(
     let written = job
         .clip
         .write(workbook, job.sheet, &job.runs, job.choice, approved, cancel);
-    finished(workbook, depth, written, cancel.load(Ordering::SeqCst))
+    let cancelled = cancel.load(Ordering::SeqCst);
+    finished(workbook, job.sheet, depth, written, cancelled)
 }
 
 // A cancel that came while it wrote takes back the step past `depth`, as a cancelled filter
 // does.
 fn finished(
     workbook: &mut Workbook,
+    sheet: SheetId,
     depth: usize,
     written: Result<Written, EngineError>,
     cancelled: bool,
 ) -> Result<Finished, EngineError> {
     match written {
-        Ok(Written::Done { text_left, wrote }) => {
+        Ok(Written::Done {
+            text_left,
+            wrote,
+            settled,
+        }) => {
             if wrote && cancelled {
                 workbook.take_back_past(depth)?;
                 return Ok(Finished::Cancelled);
             }
+            workbook.log_overwritten(sheet, settled);
             Ok(Finished::Written { text_left })
         }
         Ok(Written::Changed(found)) => Ok(Finished::Changed(found)),
@@ -100,9 +107,6 @@ impl Workspace {
                 Ok(finished) => (finished, Ok(())),
                 Err(error) => (Finished::Failed, Err(error)),
             };
-            if matches!(settled, Finished::Written { .. }) {
-                workbook.log_overwritten(job.sheet, job.runs);
-            }
             *job_outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(settled);
             result
         });
@@ -196,8 +200,9 @@ mod tests {
         let done = Written::Done {
             text_left: 0,
             wrote: true,
+            settled: Vec::new(),
         };
-        let ended = finished(&mut book, depth, Ok(done), true);
+        let ended = finished(&mut book, SheetId(0), depth, Ok(done), true);
         assert!(matches!(ended, Ok(Finished::Cancelled)));
         whole_history::assert_whole(&mut book);
     }
