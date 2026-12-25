@@ -295,7 +295,7 @@ mod tests {
         FormulaRun::new(area, &parsed(formula, first), Names::untold())
     }
 
-    const FORMULAS: [&str; 8] = [
+    const FORMULAS: [&str; 11] = [
         "D10*2",
         "G9+1",
         "SUM(D8:E12)",
@@ -304,6 +304,9 @@ mod tests {
         "SUM(A:A)+Sheet2!D10",
         "H10+Sheet2!$A$12",
         "7",
+        "SUM(D$3:INDEX(D:D,ROW()))",
+        "SUM(D10:INDEX(D8:D14,A10))",
+        "SUM(INDEX($D$14:$E$20,1,1):INDEX($A$12:$B$16,H9,1))",
     ];
 
     // Each cell reads the ranges in the shape of the largest, which past row 60 is another one.
@@ -331,6 +334,8 @@ mod tests {
             "SUMIF($A$1:$A$60,D10,INDEX($B$1:$C$9,1,1))",
             "SUM(D$1:D10)",
             "SUM(D$40:D10)",
+            "SUM(D$40:INDEX(D10:D109,3))",
+            "SUM(D10:INDEX($D$1:$D$60,3))",
             "LET(x,D$1:D10,COUNTIF($A$1:$A$60,SUM(x)))",
         ];
         for formula in FORMULAS.iter().chain(&GROWING_CONDITIONS).chain(&others) {
@@ -451,6 +456,11 @@ mod tests {
             "NOW()",
             "OFFSET(A1,1,0)",
             "SUM($A$1:A10)",
+            "SUM($A$40:INDEX(A10:A109,3))",
+            "SUM(A10:INDEX($A$1:$A$1000,3))",
+            "SUM(A10:OFFSET(A10,1,0))",
+            "SUM(A10:INDEX(INDIRECT(\"A1:A9\"),1))",
+            "SUM(Sheet2!A10:INDEX(A10:A12,1))",
             "SUBTOTAL(9,A1:A3)",
         ] {
             assert!(run(formula, (10, 7), (29, 7)).is_none(), "{formula}");
@@ -459,6 +469,7 @@ mod tests {
             "COUNTIF($A$1:$A$60,\">\"&D10)",
             "SUMIF(A:A,D10,B:B)",
             "SUMIFS($B$1:$B$60,$A$1:$A$60,D10)",
+            "SUM(A$1:INDEX(A:A,ROW()))",
         ] {
             assert!(run(formula, (10, 7), (29, 7)).is_some(), "{formula}");
         }

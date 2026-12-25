@@ -1413,8 +1413,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as they are, with formulas rewritten for where they land; a cut that would split a cached
   array or drop it onto its own cells is refused. A copy stays a new formula that is
   evaluated. `Diff::SetCell` records a cell written as it is, and
-  `UserModel::set_kept_cells` lets a caller such as a sort write such cells as one undo
-  step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
+  `UserModel::set_kept_cells` lets a caller write such cells, the spill cells of a cached
+  array among them, as one undo step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
@@ -1962,6 +1962,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   read back as a cell of Sheet2 (`src/expressions/parser/stringify.rs`). Needs the `:` patch above.
   Tests: `test_ranges.rs` in `src/expressions/lexer/test` and `src/expressions/parser/tests`,
   `src/test/test_rows_columns.rs` and `crates/engine/tests/ranges_to_functions.rs`.
+- A range between two references, each written there or in INDEX, such as `A$1:INDEX(A:A,ROW())`, is
+  followed as the smallest range that holds both, since what INDEX gives lies inside its first
+  argument. It was evaluated after every edit. OFFSET, INDIRECT, a name or a computed argument at an end, two sheets, LET,
+  LAMBDA, SUMIF and AVERAGEIF with a range to add, and a name that holds such a range inside COUNTIF
+  and the like are still evaluated after every edit (`visit_range_between` in
+  `src/dependency_index.rs`). Needs the incremental recalculation patches. Tests:
+  `src/test/test_bounded_ranges.rs` and `crates/engine/tests/bounded_ranges_recalc.rs`.
 - Every minus of a formula is kept, so `--x` turns text and booleans into numbers and is written
   back; the parser dropped them in pairs, and `SUMPRODUCT(--(A1:A3>0))` gave 0
   (`src/expressions/parser/mod.rs`). Past 64 nested signs a run is read as the one or two that give

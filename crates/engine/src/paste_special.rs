@@ -111,6 +111,7 @@ struct Tile<'a> {
 
 // `target` is where the block lands; a target that holds the block a whole number of times
 // is filled with it, as Excel does, and any other target takes it once from its first cell.
+// Returns the cells whose content it wrote.
 pub(crate) fn paste_special(
     book: &mut Workbook,
     sheet: SheetId,
@@ -119,7 +120,7 @@ pub(crate) fn paste_special(
     content: PasteContent,
     orientation: Orientation,
     blanks: Blanks,
-) -> Result<(), EngineError> {
+) -> Result<Vec<Range>, EngineError> {
     let source = Source::read(copied)?;
     let (first_row, first_col, last_row, last_col) = source.range;
     let (rows_span, cols_span) = (last_row - first_row, last_col - first_col);
@@ -197,7 +198,8 @@ pub(crate) fn paste_special(
     match origins.as_slice() {
         [_] if blanks == Blanks::Paste => paste_tiles(book),
         _ => book.as_one_undo_step_or_nothing(paste_tiles),
-    }
+    }?;
+    Ok(written.iter().collect())
 }
 
 // Whether `copied` is one cell with a formula that every cell of `target` can share. What a
