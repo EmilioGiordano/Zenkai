@@ -60,7 +60,12 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         .collect();
     for node in name_nodes {
         let name = get_attribute(&node, "name")?.to_string();
-        let formula = node.text().unwrap_or("").to_string();
+        // A comment inside the element splits its text in several nodes.
+        let formula = node
+            .children()
+            .filter(Node::is_text)
+            .filter_map(|text| text.text())
+            .collect::<String>();
         // NOTE: In Excel the `localSheetId` is just the index of the worksheet and unrelated to the sheetId
         let sheet_id = match node.attribute("localSheetId") {
             Some(s) => {

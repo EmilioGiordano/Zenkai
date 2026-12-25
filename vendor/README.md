@@ -150,6 +150,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/export/auto_filter.rs`, `src/export/worksheets.rs`). Needs the AutoFilter model of
   the `ironcalc_base` patch. Tests: the module tests of `src/import/auto_filter.rs` and
   `an_auto_filter_round_trips_with_the_rows_it_hides` in `src/export/test/test_export.rs`.
+- A comment inside a `<definedName>` does not cut its formula: the import joins all the text
+  of the element (`src/import/workbook.rs`). Stands on its own. Test:
+  `a_comment_inside_a_defined_name_does_not_cut_its_formula` in Zenkai's
+  `crates/engine/tests/comments_in_names.rs`.
 - The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
   reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
   its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
