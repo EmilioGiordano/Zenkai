@@ -383,14 +383,14 @@ pub(crate) fn sheet_print(
         dimension: _,
         cols,
         rows,
-        // In the workbook part, and compared apart (`Contents::sheet_names`).
+        // In the workbook part, and compared apart (`Contents::sheet_names` and `sheet_states`).
         name: _,
+        state: _,
         sheet_data,
         // Which formulas share a text, which the parsed formulas tell too; it grows with
         // every formula entered, so it would make every edit change the frame.
         shared_formulas: _,
         sheet_id,
-        state,
         color,
         merge_cells,
         comments,
@@ -440,10 +440,7 @@ pub(crate) fn sheet_print(
     )
         .hash(&mut frame);
     settings.hash(&mut frame);
-    hash_debug(
-        &mut frame,
-        &(state, color, conditional_formatting, auto_filter),
-    )?;
+    hash_debug(&mut frame, &(color, conditional_formatting, auto_filter))?;
     let frame = frame.finish();
     let mut hasher = DefaultHasher::new();
     (frame, cells).hash(&mut hasher);

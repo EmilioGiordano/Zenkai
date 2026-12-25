@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
 
-use ironcalc::base::types::{DefinedName, Workbook};
+use ironcalc::base::types::{DefinedName, SheetState, Workbook};
 use ironcalc::export::{
     get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
@@ -14,8 +14,9 @@ use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, RenamedSheet, RowFormulas, SHARED_STRINGS_PART,
-    STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written, cannot_splice, is_cannot_splice,
-    normalized_part_name, relationships_part, with_sheets_in_order,
+    STYLES_PART, SheetStates, StyleAppendix, TabMark, ViewEdit, WORKBOOK_PART, Written,
+    cannot_splice, is_cannot_splice, normalized_part_name, relationships_part,
+    with_sheets_in_order,
 };
 
 use crate::error::EngineError;
@@ -29,8 +30,8 @@ use crate::save::{
 use crate::save_parts::PartWriter;
 use crate::save_rows::{RowCopy, RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{
-    Contents, Metadata, Remains, SavedFile, SheetList, Strings, sheet_ids, sheet_names,
-    sheet_states,
+    Contents, Metadata, Remains, SavedFile, SheetList, Strings, selected_sheet, sheet_ids,
+    sheet_names, sheet_states,
 };
 use crate::sheet_elements::Relationships;
 use crate::sheet_notes::Notes;
@@ -45,8 +46,8 @@ use crate::table_shift::SheetTables;
 enum SheetPatch {
     Whole(Box<SheetJob>),
     Rows(Box<RowJob>),
-    // Nothing but the zoom changed: the part is copied with it.
-    Zoom { part: String, zoom: ViewZoom },
+    // Nothing but its views changed: the part is copied with them.
+    Views { part: String, views: ViewEdit },
 }
 
 impl SheetPatch {
@@ -54,20 +55,20 @@ impl SheetPatch {
         match self {
             SheetPatch::Whole(job) => &job.part,
             SheetPatch::Rows(job) => &job.part,
-            SheetPatch::Zoom { part, .. } => part,
+            SheetPatch::Views { part, .. } => part,
         }
     }
 
-    fn zoom_in_place(&self) -> Option<(&str, ViewZoom)> {
+    fn views_in_place(&self) -> Option<(&str, ViewEdit)> {
         match self {
             SheetPatch::Whole(_) => None,
-            SheetPatch::Rows(job) => job.zoom.map(|zoom| (job.part.as_str(), zoom)),
-            SheetPatch::Zoom { part, zoom } => Some((part.as_str(), *zoom)),
+            SheetPatch::Rows(job) => Some((job.part.as_str(), job.views)),
+            SheetPatch::Views { part, views } => Some((part.as_str(), *views)),
         }
     }
 
     fn writes_cells(&self) -> bool {
-        !matches!(self, SheetPatch::Zoom { .. })
+        !matches!(self, SheetPatch::Views { .. })
     }
 }
 
@@ -100,6 +101,7 @@ pub(crate) struct PatchPlan {
     renamed: Vec<RenamedSheet>,
     // The sheets it lacks.
     added: Vec<AddedSheet>,
+    states: SheetStates,
     // The ids of all of them, once they are not the ones of the file with the new ones after.
     order: Option<Vec<u32>>,
 }
@@ -150,6 +152,36 @@ fn moved_names(
         .collect()
 }
 
+// The sheets hidden or shown since the file was written, and the one it opens with, by position.
+// That stays the one of the file until it is hidden.
+fn state_edits(saved: &Contents, book: &Workbook) -> (SheetStates, usize) {
+    let is_visible = |index: usize| {
+        let sheet = book.worksheets.get(index);
+        sheet.is_some_and(|sheet| sheet.state == SheetState::Visible)
+    };
+    let changed: Vec<(u32, SheetState)> = book
+        .worksheets
+        .iter()
+        .zip(&saved.sheet_states)
+        .filter(|(sheet, in_file)| sheet.state != **in_file)
+        .map(|(sheet, _)| (sheet.sheet_id, sheet.state.clone()))
+        .collect();
+    let was_visible = saved.sheet_states.get(saved.selected) == Some(&SheetState::Visible);
+    if is_visible(saved.selected) || !was_visible {
+        let states = SheetStates {
+            changed,
+            active: None,
+        };
+        return (states, saved.selected);
+    }
+    let shown = Some(selected_sheet(book)).filter(|&index| is_visible(index));
+    let selected = shown
+        .or_else(|| (0..book.worksheets.len()).find(|&index| is_visible(index)))
+        .unwrap_or(saved.selected);
+    let active = book.worksheets.get(selected).map(|sheet| sheet.sheet_id);
+    (SheetStates { changed, active }, selected)
+}
+
 // By position: a patch save has the sheets of the file in its order.
 fn renamed_sheets(saved: &Contents, names: &[String]) -> Vec<RenamedSheet> {
     let in_file = saved.sheet_ids.iter().zip(&saved.sheet_names);
@@ -172,8 +204,8 @@ pub(crate) struct Patched {
     pub(crate) dropped: BTreeSet<Unsupported>,
 }
 
-// None when the workbook changed in a way only a full save writes: a sheet that is gone, hidden
-// or shown, which names there are, a style the file already holds, or a dynamic array in a file
+// None when the workbook changed in a way only a full save writes: a sheet that is gone, which
+// names there are, a style the file already holds, or a dynamic array in a file
 // that may lack the metadata part.
 pub(crate) fn patch_plan(
     base: Arc<SavedFile>,
@@ -204,7 +236,25 @@ pub(crate) fn patch_plan(
     let names_now = sheet_names(data.book);
     let renamed = renamed_sheets(saved, &names_now);
     let certain = base.sheet_list == SheetList::Editable && saved.names_place == NamesPlace::Found;
-    if (!renamed.is_empty() || arranged.is_some()) && !certain {
+    let (states, selected) = state_edits(saved, data.book);
+    let hidden: HashSet<u32> = states
+        .changed
+        .iter()
+        .filter(|(_, state)| *state != SheetState::Visible)
+        .map(|(id, _)| *id)
+        .collect();
+    let views_of = |index: usize| {
+        let id = data.book.worksheets.get(index).map(|sheet| sheet.sheet_id);
+        let tab = match id.is_some_and(|id| hidden.contains(&id)) {
+            true => Some(TabMark::Unselected),
+            false => (selected != saved.selected && index == selected).then_some(TabMark::Selected),
+        };
+        ViewEdit {
+            zoom: zoom_edit(data.book, carried, &saved.zooms, index),
+            tab,
+        }
+    };
+    if (!renamed.is_empty() || arranged.is_some() || !states.is_empty()) && !certain {
         tracing::info!("the list of sheets cannot be edited in place; the save writes everything");
         return Ok(None);
     }
@@ -355,7 +405,7 @@ pub(crate) fn patch_plan(
                     dropped.extend(carried.unwritable_restored(sheet, in_file));
                 }
                 let mut job = row_job(data, carried, index, part, blocks, &prints[index].bounds())?;
-                job.zoom = zoom_edit(data.book, carried, &saved.zooms, index);
+                job.views = views_of(index);
                 written_errors.push((index, job.replaced_errors));
                 sheets.push(SheetPatch::Rows(Box::new(job)));
                 continue;
@@ -364,7 +414,7 @@ pub(crate) fn patch_plan(
                 true => in_file,
                 false => in_file.unlinked(),
             };
-            let mut job = sheet_job(data, carried, index, part, index == saved.selected, in_file)?;
+            let mut job = sheet_job(data, carried, index, part, index == selected, in_file)?;
             if let Some(Some(allowed)) = kept_table_rels.get(index)
                 && let Some(settings) = &mut job.settings
             {
@@ -467,12 +517,11 @@ pub(crate) fn patch_plan(
     }
     let written: HashSet<String> = sheets.iter().map(|job| job.part().to_string()).collect();
     for (index, part) in saved.worksheets.iter().enumerate() {
-        if !written.contains(part)
-            && let Some(zoom) = zoom_edit(data.book, carried, &saved.zooms, index)
-        {
-            sheets.push(SheetPatch::Zoom {
+        let views = views_of(index);
+        if !written.contains(part) && !views.is_empty() {
+            sheets.push(SheetPatch::Views {
                 part: part.clone(),
-                zoom,
+                views,
             });
         }
     }
@@ -500,7 +549,7 @@ pub(crate) fn patch_plan(
         let formulas = match sheet {
             SheetPatch::Whole(job) => &mut job.formulas,
             SheetPatch::Rows(job) => &mut job.formulas,
-            SheetPatch::Zoom { .. } => continue,
+            SheetPatch::Views { .. } => continue,
         };
         forget_dropped_tables(formulas, data.book, &kept);
     }
@@ -510,7 +559,7 @@ pub(crate) fn patch_plan(
         match sheet {
             SheetPatch::Whole(job) => named_links.add_formulas(&job.formulas),
             SheetPatch::Rows(job) => named_links.add_formulas(&job.formulas),
-            SheetPatch::Zoom { .. } => {}
+            SheetPatch::Views { .. } => {}
         }
     }
     let links = named_links.missing_from(saved.links);
@@ -521,7 +570,7 @@ pub(crate) fn patch_plan(
                 match sheet {
                     SheetPatch::Whole(job) => job.add_links_in_cells(&mut in_cells),
                     SheetPatch::Rows(job) => in_cells.add_formulas(&job.formulas),
-                    SheetPatch::Zoom { .. } => {}
+                    SheetPatch::Views { .. } => {}
                 }
             }
             in_cells
@@ -557,7 +606,7 @@ pub(crate) fn patch_plan(
         names_place: saved.names_place,
         sheets: prints.to_vec(),
         zooms: sheet_zooms(data.book, carried),
-        selected: saved.selected,
+        selected,
         metadata: saved.metadata,
         held,
         remains,
@@ -590,6 +639,7 @@ pub(crate) fn patch_plan(
             links,
             renamed,
             added,
+            states,
             order,
         },
         contents,
@@ -708,11 +758,11 @@ pub(crate) struct Refused {
     pub(crate) rows: Option<String>,
     // Their zoom alone: the save went on, and the file keeps the zoom it has.
     pub(crate) zooms: Vec<String>,
-    // The new, moved or renamed sheets: the save failed, and the next one writes everything.
+    // The new, moved, renamed, hidden or shown sheets: the save failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
 }
 
-// `error` stopped a part from following the renamed, new or moved sheets.
+// `error` stopped a part from following the sheets of the list.
 fn list_failed(base: &SavedFile, refused: &mut Refused, error: &std::io::Error) -> EngineError {
     if !is_cannot_splice(error) {
         return base_unusable(base)(error);
@@ -844,6 +894,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map_err(|error| list_failed(saved, refused, &error))?;
         rewritten.insert(name, workbook.into_bytes());
     }
+    if !plan.states.is_empty() {
+        let (name, workbook) = base
+            .text_of(WORKBOOK_PART, &rewritten)
+            .map_err(read_failed)?;
+        let workbook = plan
+            .states
+            .written_in(&workbook)
+            .map_err(|error| list_failed(saved, refused, &error))?;
+        rewritten.insert(name, workbook.into_bytes());
+    }
     // The names tell their sheets by their places in the list, which has to be the new one.
     if plan.filter_names.is_some() || !plan.names.is_empty() {
         let filters = plan
@@ -900,17 +960,21 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
     for mut job in plan.sheets {
         // A zoom is no reason to fail a save or to write a sheet whole.
-        if let Some((part, zoom)) = job.zoom_in_place()
-            && let Err(error) = base.check_zoom(part, &zoom)
+        if let Some((part, views)) = job.views_in_place()
+            && !views.is_empty()
+            && let Err(error) = base.check_views(part, &views)
         {
             if !is_cannot_splice(&error) {
                 return Err(copy_failed(error));
             }
+            if views.tab.is_some() {
+                return Err(list_failed(saved, refused, &error));
+            }
             tracing::warn!(%error, %part, "the zoom of a sheet is not saved");
             refused.zooms.push(part.to_string());
             match &mut job {
-                SheetPatch::Rows(rows) => rows.zoom = None,
-                SheetPatch::Zoom { .. } | SheetPatch::Whole(_) => continue,
+                SheetPatch::Rows(rows) => rows.views = ViewEdit::default(),
+                SheetPatch::Views { .. } | SheetPatch::Whole(_) => continue,
             }
         }
         sheets.insert(job.part().to_string(), job);
@@ -956,13 +1020,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
                         });
                     }
                 }
-                SheetPatch::Zoom { zoom, .. } => {
+                SheetPatch::Views { views, .. } => {
                     let _span =
-                        tracing::debug_span!("save_part", kind = "zoom", part = %name).entered();
+                        tracing::debug_span!("save_part", kind = "views", part = %name).entered();
                     parts.start_generated(&name)?;
                     let mut buffered = BufWriter::with_capacity(SHEET_BUFFER_BYTES, &mut parts);
-                    // The zoom was checked before, so only a renamed sheet can be refused here.
-                    base.copy_with_zoom(&name, &zoom, &mut buffered)
+                    // The views were checked before, so only a renamed sheet can be refused here.
+                    base.copy_with_views(&name, &views, &mut buffered)
                         .map_err(|error| match is_cannot_splice(&error) {
                             true => list_failed(saved, refused, &error),
                             false => copy_failed(error),
