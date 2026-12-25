@@ -106,6 +106,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
+- An edit that changes many cells no longer takes up to a minute in a workbook with thousands of conditional formats.
+  ([#878](https://github.com/EmilioGiordano/Zenkai/issues/878))
 - A range that starts with a cell written with its sheet or with `$` and ends in a function or a name, such as `=SUM(Sheet1!B1:INDEX(Sheet1!B:B,3))`, `=SUM($A$1:INDEX(A:A,5))` or a name like `=Data!$A$1:INDEX(Data!$A:$A,COUNTA(Data!$A:$A))`, is calculated, as in Excel. Before, typing one gave `#ERROR!`, and one from a file kept its old value and did not follow edits.
   ([#776](https://github.com/EmilioGiordano/Zenkai/issues/776), [#788](https://github.com/EmilioGiordano/Zenkai/issues/788))
 - An edit no longer recalculates every formula with a range that ends in INDEX, such as `=SUM(A1:INDEX(A:A,ROW()))`, only those that can read the edited cell. Ranges that end in OFFSET, INDIRECT or a name are still recalculated after each edit.
