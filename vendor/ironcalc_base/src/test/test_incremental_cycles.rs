@@ -182,7 +182,7 @@ fn a_spill_error_a_cell_held_does_not_change_the_result_of_a_cycle() {
     assert_matches_full_evaluation(&model);
 }
 
-// F2 is not known to spill before it is evaluated, and A1, evaluated before it, reads its spill.
+// A1 comes before F2 and reads its spill, so F2 has to be evaluated first once it is free.
 #[test]
 fn a_choice_that_was_blocked_spills_before_the_cells_that_read_it() {
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();

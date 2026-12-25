@@ -3591,9 +3591,8 @@ impl<'a> Model<'a> {
         is_blocked() || self.is_evaluated_first(sheet, cell)
     }
 
-    // The order of an evaluation leaves out a `#SPILL!` in the cell: it may have been read from
-    // another one, and then a circle would depend on what the cell held before. A formula that
-    // spills after all is a late spill.
+    // Without looking at a `#SPILL!` in the cell: it may have been read from another one, and the
+    // order, which decides the error of a circle, would depend on what the cell held before.
     fn is_evaluated_first(&self, sheet: u32, cell: &Cell) -> bool {
         let Cell::ArrayFormula(array) = cell else {
             return false;
