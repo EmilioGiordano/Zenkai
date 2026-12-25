@@ -666,6 +666,7 @@ impl<'a> Model<'a> {
             formulas,
             names,
             rules,
+            tables: Vec::new(),
         })
     }
 

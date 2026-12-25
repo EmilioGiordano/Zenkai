@@ -3,7 +3,7 @@
 use crate::cf_types::CfRuleInput;
 use crate::constants::LAST_ROW;
 use crate::test::user_model::util::new_empty_user_model;
-use crate::types::Dxf;
+use crate::types::{Dxf, Table, TableStyleInfo};
 use crate::UserModel;
 
 const READER: u32 = 0;
@@ -262,4 +262,46 @@ fn a_step_that_names_cells_off_the_sheet_is_refused() {
         assert!(model.model.put_references_back(&wrong).is_err());
     }
     model.model.put_references_back(&losses).unwrap();
+}
+
+#[test]
+fn the_tables_of_a_deleted_sheet_do_not_follow_another_that_takes_its_name() {
+    let mut model = reading(&["1"]);
+    let table = Table {
+        name: "Sales".to_string(),
+        display_name: "Sales".to_string(),
+        sheet_name: "Sheet2".to_string(),
+        reference: "A1:A3".to_string(),
+        totals_row_count: 0,
+        header_row_count: 1,
+        header_row_dxf_id: None,
+        data_dxf_id: None,
+        totals_row_dxf_id: None,
+        columns: Vec::new(),
+        style_info: TableStyleInfo {
+            name: None,
+            show_first_column: false,
+            show_last_column: false,
+            show_row_stripes: false,
+            show_column_stripes: false,
+        },
+        has_filters: false,
+    };
+    let key = table.name.clone();
+    model.model.workbook.tables.insert(key.clone(), table);
+    let sheet_of = |model: &UserModel| model.model.workbook.tables[&key].sheet_name.clone();
+
+    model.delete_sheet(1).unwrap();
+    assert_eq!(sheet_of(&model), "");
+    model.new_sheet().unwrap();
+    let added = model.model.workbook.worksheets.len() as u32 - 1;
+    model.rename_sheet(added, "Sheet2").unwrap();
+    assert_eq!(sheet_of(&model), "");
+    // The rename, the new sheet and the deletion.
+    for _ in 0..3 {
+        model.undo().unwrap();
+    }
+    assert_eq!(sheet_of(&model), "Sheet2");
+    model.redo().unwrap();
+    assert_eq!(sheet_of(&model), "");
 }

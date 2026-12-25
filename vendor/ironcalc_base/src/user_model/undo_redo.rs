@@ -716,6 +716,7 @@ impl<'a> UserModel<'a> {
                     needs_evaluation = true;
                     // The step numbers the sheets left without this one.
                     self.model.put_references_back(losses)?;
+                    self.model.give_tables_back(&losses.tables, &old_data.name);
                     // Put back whole, so no field of the sheet can be left behind.
                     let mut worksheet = old_data.as_ref().clone();
                     // A step read from bytes may list them in any order.

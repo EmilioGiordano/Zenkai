@@ -43,6 +43,8 @@ pub(crate) struct SheetLosses {
     pub(crate) formulas: Vec<FormulaRun>,
     pub(crate) names: Vec<LostName>,
     pub(crate) rules: Vec<LostRuleFormula>,
+    /// The tables of the deleted sheet, by their key in the workbook.
+    pub(crate) tables: Vec<String>,
 }
 
 // A structured reference names its table and not the sheet, and follows the table.
@@ -136,9 +138,35 @@ impl Model<'_> {
             formulas,
             names: self.lose_sheet_in_names(&deleted.name),
             rules: self.rewrite_rules(&|formula| with_sheet_lost(formula, &deleted.name)),
+            tables: self.lose_tables_of(&deleted.name),
         };
         self.reset_parsed_structures();
         Ok((deleted, losses))
+    }
+
+    // They stay in the workbook without a sheet, so none that takes the name later takes them.
+    fn lose_tables_of(&mut self, sheet: &str) -> Vec<String> {
+        let mut lost = Vec::new();
+        for (key, table) in &mut self.workbook.tables {
+            if table.sheet_name == sheet {
+                table.sheet_name = String::new();
+                lost.push(key.clone());
+            }
+        }
+        lost
+    }
+
+    /// Undoes what a deletion did to the tables of the sheet, called `sheet`. The parsed
+    /// structures still have to be reset.
+    pub(crate) fn give_tables_back(&mut self, tables: &[String], sheet: &str) {
+        let mut parser_tables = self.parser.tables().clone();
+        for key in tables {
+            let held = self.workbook.tables.get_mut(key);
+            for table in held.into_iter().chain(parser_tables.get_mut(key)) {
+                table.sheet_name = sheet.to_string();
+            }
+        }
+        self.parser.set_tables(parser_tables);
     }
 
     pub(crate) fn rename_sheet_in_formulas(

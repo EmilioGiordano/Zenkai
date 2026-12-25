@@ -1786,6 +1786,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `with_sheets_renamed` renames several sheets in a formula at once, so two can swap their names, and
   tells a formula that cannot be read from one that does not change (`src/line_edit/name_text.rs`).
   Needs the patch above. Test: `two_sheets_swap_their_names_at_once` in the same file.
+- The tables of a deleted sheet are left without a sheet until the deletion is undone, so a sheet that
+  takes the name later, and is renamed or undone, no longer takes them along (`tables` in
+  `SheetLosses`, so the bitcode encoding of the history changes). Needs the patch that turns the
+  references to a deleted sheet into `#REF!`. Test:
+  `the_tables_of_a_deleted_sheet_do_not_follow_another_that_takes_its_name` in
+  `src/test/user_model/test_sheet_references.rs`.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
