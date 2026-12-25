@@ -18,6 +18,7 @@ mod shapes;
 mod shared_strings;
 mod sheet_data;
 mod sheet_list;
+mod sheet_removal;
 mod sheet_stream;
 mod splice;
 mod stream;
@@ -56,6 +57,7 @@ pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, rel
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
 pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheet, with_sheets_in_order};
+pub use sheet_removal::{Removal, RemovedSheet};
 pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,
     cannot_splice, is_cannot_splice, with_sheets_renamed_in_xml,
