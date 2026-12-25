@@ -1,9 +1,26 @@
 use ironcalc::base::cell::CellValue;
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{CachedValue, Cell, FormulaValue, SpillValue};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use crate::EngineError;
 use crate::workbook::{MAX_FILL_CELLS, Workbook, col_i32, row_i32};
+
+fn is_text(cell: &Cell) -> bool {
+    let value = match cell {
+        Cell::SharedString { .. } => return true,
+        Cell::SpillCell(spill) => return matches!(spill.v, SpillValue::Text(_)),
+        Cell::CellFormula { v, .. } => v,
+        Cell::ArrayFormula(array) => &array.v,
+        _ => return false,
+    };
+    match value {
+        FormulaValue::Text(_) => true,
+        FormulaValue::Cached(kept) | FormulaValue::Circular(kept) => {
+            matches!(**kept, CachedValue::Text(_))
+        }
+        _ => false,
+    }
+}
 
 impl Workbook {
     // What to enter in `target` for it to hold `text` and nothing else, whatever it reads as.
@@ -21,7 +38,7 @@ impl Workbook {
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
         let model = self.model.get_model();
         let cell = model.workbook.worksheet(sheet.0).ok()?.cell(row, col)?;
-        if !matches!(cell, Cell::SharedString { .. } | Cell::SpillCell(_)) {
+        if !matches!(cell, Cell::SharedString { .. } | Cell::SpillCell(_)) || !is_text(cell) {
             return None;
         }
         match model.get_cell_value_by_index(sheet.0, row, col) {
