@@ -74,6 +74,8 @@ mod disabled_paths;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+#[cfg(test)]
+mod edit_spilled_paths;
 mod error_convert;
 mod error_convert_orchestration;
 mod error_convert_render;
@@ -1423,11 +1425,14 @@ impl Workspace {
                 self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 // Unknown while a recalculation holds the workbook: editing an empty
                 // text would clear the cell on Enter.
-                let Some(text) = self
+                let Some((text, filled)) = self
                     .documents
                     .active()
                     .and_then(|document| Some((document.workbook()?, document.sheet)))
-                    .map(|(wb, sheet)| wb.edit_text(sheet, *pos, zenkai_i18n::active().language()))
+                    .map(|(wb, sheet)| {
+                        let text = wb.edit_text(sheet, *pos, zenkai_i18n::active().language());
+                        (text, wb.is_spilled_over(sheet, *pos))
+                    })
                 else {
                     self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
                     return;
@@ -1435,7 +1440,10 @@ impl Workspace {
                 let pos = *pos;
                 self.grid.update(cx, |grid, cx| {
                     let caret = text.len();
-                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx)
+                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
+                    if filled {
+                        grid.enter_only_if_changed();
+                    }
                 });
             }
             GridEvent::Commit { pos, text } => {
