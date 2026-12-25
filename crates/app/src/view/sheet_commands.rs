@@ -1,10 +1,15 @@
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError};
 use zenkai_i18n::t;
-use zenkai_types::{SheetId, WorkbookId};
+use zenkai_types::{SheetId, SheetInfo, WorkbookId};
 
 use super::{Severity, Workspace};
 use crate::sheet_tabs;
+
+fn sheet_named(sheets: &[SheetInfo], name: &str) -> Option<SheetId> {
+    let index = sheets.iter().position(|sheet| sheet.name == name)?;
+    u32::try_from(index).ok().map(SheetId)
+}
 
 impl Workspace {
     // The sheet it hides is the active one; the sheet that takes its place is settled once
@@ -24,30 +29,37 @@ impl Workspace {
     }
 
     // While the question was open another workbook can have come to the front, and an edit
-    // queued before it can have moved the sheets, so the sheet is looked up by its name.
+    // queued before it can move the sheets, also after the answer: the name finds the sheet.
     pub(super) fn delete_confirmed_sheet(
         &mut self,
         asked: WorkbookId,
-        sheet: SheetId,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.switch_to(asked, window, cx);
-        let Some(document) = self.documents.active().filter(|open| open.id == asked) else {
+        let found = self.documents.get(asked).and_then(|document| {
+            let at = sheet_named(&document.sheets, &name)?;
+            Some((at, document.sheets.len()))
+        });
+        let Some((at, sheets)) = found else {
+            self.notify(
+                Severity::Warning,
+                t!("notice.sheet_not_deleted", name = name),
+                cx,
+            );
             return;
         };
-        let last_after = u32::try_from(document.sheets.len().saturating_sub(2)).unwrap_or(0);
+        if self.documents.shown_id() != Some(asked) {
+            self.switch_to(asked, window, cx);
+        }
         let queued = self.edit(window, cx, move |wb| {
-            let named = wb.sheets().iter().position(|info| info.name == name);
-            let found = named
-                .and_then(|index| u32::try_from(index).ok())
-                .ok_or(EngineError::UnknownSheet(sheet))?;
-            wb.delete_sheet(SheetId(found))
+            let now = sheet_named(&wb.sheets(), &name).ok_or(EngineError::UnknownSheet(at))?;
+            wb.delete_sheet(now)
         });
         // Excel shows the sheet that takes the deleted one's place.
+        let last_after = u32::try_from(sheets.saturating_sub(2)).unwrap_or(0);
         if queued && let Some(document) = self.documents.active_mut() {
-            document.show_sheet_after_edit(SheetId(sheet.0.min(last_after)));
+            document.show_sheet_after_edit(SheetId(at.0.min(last_after)));
         }
     }
 

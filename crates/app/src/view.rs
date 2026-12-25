@@ -4177,7 +4177,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Some(1)
                 && let Err(error) = this.update_in(cx, |this, window, cx| {
-                    this.delete_confirmed_sheet(asked, sheet, name, window, cx)
+                    this.delete_confirmed_sheet(asked, name, window, cx)
                 })
             {
                 tracing::debug!(%error, "workspace closed during delete prompt");
