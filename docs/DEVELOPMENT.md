@@ -321,7 +321,8 @@ GitHub Actions, in `.github/workflows/`:
 - `app-build.yml` (manual runs): joins the pull requests given on `main` and builds the Windows
   app in release, to try them by hand: `gh workflow run app-build.yml -f prs="828 829"`. The
   `zenkai-test-build` artifact holds the programs, without `pdfium.dll`, and a `commit.txt`
-  with the commits. It is not signed and is kept 7 days. It also runs on PRs that change it.
+  with the commits. It refuses pull requests from forks, whose code would run beside the cache
+  of `main`. It is not signed and is kept 7 days. It also runs on PRs that change it.
 - `release.yml` (`v*` tags): builds and packages every platform, signs the update zips in a
   separate job behind the `release-signing` environment, and publishes the release. The
   signing keys and the release procedure are in [`RELEASING.md`](RELEASING.md).
