@@ -17,6 +17,8 @@ use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, re
 // formula such as `SUM(Table1[[#This Row],[January]:[December]])*Rates[Tax]`.
 const MAX_CALCULATED_FILL_BYTES: u64 = MAX_FILL_CELLS * 64;
 
+const TEXT_FORMAT: &str = "@";
+
 struct ColumnFill {
     col: ColIdx,
     first_data_row: RowIdx,
@@ -210,7 +212,39 @@ impl Workbook {
         }
         writes
             .iter()
-            .try_for_each(|(origin, inputs)| self.set_inputs(sheet, *origin, inputs))
+            .try_for_each(|(origin, inputs)| self.fill_new_cells(sheet, *origin, inputs))
+    }
+
+    // A formula entered in a cell formatted as Text stays text, but the column of a table is
+    // calculated whatever its format, which the new cells take from the row above.
+    fn fill_new_cells(
+        &mut self,
+        sheet: SheetId,
+        origin: CellPos,
+        inputs: &[Vec<String>],
+    ) -> Result<(), EngineError> {
+        if self.cell(sheet, origin).style.num_fmt != TEXT_FORMAT {
+            return self.set_inputs(sheet, origin, inputs);
+        }
+        let column = col_i32(origin.col);
+        let cells: Vec<(i32, i32)> = (row_i32(origin.row)..)
+            .zip(inputs)
+            .map(|(row, _)| (row, column))
+            .collect();
+        self.format_new_cells(sheet, &cells, "general")?;
+        self.set_inputs(sheet, origin, inputs)?;
+        self.format_new_cells(sheet, &cells, TEXT_FORMAT)
+    }
+
+    fn format_new_cells(
+        &mut self,
+        sheet: SheetId,
+        cells: &[(i32, i32)],
+        code: &str,
+    ) -> Result<(), EngineError> {
+        self.model
+            .set_cells_number_format(sheet.0, cells, code)
+            .map_err(rejected)
     }
 }
 
