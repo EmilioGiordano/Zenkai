@@ -443,6 +443,31 @@ mod tests {
     }
 
     #[test]
+    fn a_note_part_nested_past_the_cap_is_not_read_whatever_its_name() {
+        let cap = crate::nesting::MAX_XML_DEPTH;
+        for renamed in [COMMENTS, DRAWING, THREADED] {
+            for (levels, read) in [(cap, true), (cap + 1, false)] {
+                let threaded = relationship(
+                    3,
+                    "threadedComment",
+                    "../threadedComments/threadedComment1.xml",
+                );
+                let target = |part: &str| part.replacen("xl/", "../", 1);
+                let sheet_rels = rels(&format!("{}{threaded}", noted()))
+                    .replace(&target(renamed), &target("xl/other/part1.dat"));
+                let mut parts = entries(sheet_rels);
+                let part = parts.iter_mut().find(|(name, _)| *name == renamed).unwrap();
+                *part = (
+                    "xl/other/part1.dat",
+                    format!("{}{}", "<a>".repeat(levels), "</a>".repeat(levels)),
+                );
+                let found = notes_of(&parts, &NOTES);
+                assert_eq!(found.is_some(), read, "{renamed} {levels}");
+            }
+        }
+    }
+
+    #[test]
     fn a_part_past_the_cap_leaves_the_notes_unread() {
         let mut large = entries(rels(&noted()));
         large[3].1 = format!("<xml>{}</xml>", " ".repeat(MAX_NOTE_PART_BYTES));

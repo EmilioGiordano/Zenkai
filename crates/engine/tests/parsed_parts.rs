@@ -131,6 +131,24 @@ fn with_extension(file: &str) -> Parts {
         .collect()
 }
 
+// A part a relationship of the sheet names, in a folder the readers skip.
+fn in_skipped_folder(part: &str, skipped: &str) -> Parts {
+    let target = |part: &str| part.replacen("xl/", "../", 1);
+    workbook()
+        .into_iter()
+        .map(|(name, body)| {
+            let body = String::from_utf8(body)
+                .unwrap()
+                .replace(&target(part), &target(skipped));
+            let name = match name == part {
+                true => skipped.to_string(),
+                false => name,
+            };
+            (name, body.into_bytes())
+        })
+        .collect()
+}
+
 // A part found by its name, in an entry that spells the name another way.
 fn with_spelling(part: &str) -> Parts {
     workbook()
@@ -164,6 +182,12 @@ fn cases() -> Vec<(String, Parts)> {
         ("comments1.xml", "xl/comments1.dat"),
         ("table1.xml", "xl/tables/table1.dat"),
     ];
+    let skipped = [
+        ("xl/comments1.xml", "xl/media/comments1.xml"),
+        ("xl/comments1.xml", "xl/drawings/comments1.xml"),
+        ("xl/tables/table1.xml", "xl/media/table1.xml"),
+        ("xl/tables/table1.xml", "xl/pivotTables/table1.xml"),
+    ];
     let by_name = [
         "xl/workbook.xml",
         "xl/_rels/workbook.xml.rels",
@@ -176,6 +200,11 @@ fn cases() -> Vec<(String, Parts)> {
     by_relationship
         .into_iter()
         .map(|(file, entry)| (entry.to_string(), with_extension(file)))
+        .chain(
+            skipped
+                .into_iter()
+                .map(|(part, entry)| (entry.to_string(), in_skipped_folder(part, entry))),
+        )
         .chain(
             by_name
                 .into_iter()
