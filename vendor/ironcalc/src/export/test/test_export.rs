@@ -1603,3 +1603,17 @@ fn the_calculation_settings_round_trip_without_the_state_of_the_last_calculation
         assert_eq!(calculation_settings_written(plain), "<calcPr/>", "{plain}");
     }
 }
+
+#[test]
+fn the_first_calculation_settings_of_the_workbook_itself_are_the_ones_read() {
+    let wrapped = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><calcPr iterateCount="5"/></mc:Fallback></mc:AlternateContent>"#;
+    let twice = r#"<calcPr iterate="1"/><calcPr iterateCount="7"/>"#;
+    assert_eq!(
+        calculation_settings_written(&format!("{wrapped}{twice}")),
+        r#"<calcPr iterate="1"/>"#
+    );
+    assert_eq!(
+        calculation_settings_written(r#"<calcPr iterateDelta="-0"/>"#),
+        r#"<calcPr iterateDelta="0"/>"#
+    );
+}
