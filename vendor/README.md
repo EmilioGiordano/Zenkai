@@ -1202,6 +1202,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   for it (`src/unknown_functions.rs`). Needs the unknown function cached values patch and
   the R1C1 parse patch below. Test:
   `formulas_that_do_not_parse_keep_their_cached_values` in `src/unknown_functions.rs`.
+- A formula from an opened file that reads another workbook, itself or through a name that is a
+  link, keeps its cached value like an unknown function instead of evaluating to `#REF!` or
+  `#NAME?`, and dependents read the kept value; no name is reported for it. A reference to a
+  sheet this workbook lacks is still `#REF!`. `reads_a_link` tells such a formula
+  (`src/unknown_functions.rs`, `reads_another_workbook` in `src/line_edit/name_text.rs`,
+  `src/lib.rs`). Needs the unknown function cached values patch. Tests:
+  `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
+  and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
 - `any_node`, `Function` and `may_keep_stored_value`, which tells whether opening a file may keep
   the value it stores for a formula, are public, so the export can judge a formula
   (`src/expressions/parser/structured_reference.rs`, `src/unknown_functions.rs`, `src/lib.rs`).
