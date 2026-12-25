@@ -331,6 +331,80 @@ fn the_longest_allowed_formula_opens_with_the_fast_reader() {
 
 // Past a few megabytes a sheet is read in pieces; strings, shared formulas, formulas that
 // repeat one shape and row order must come out as if it were read in one go.
+const RELATIONSHIP: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+fn relationships(items: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{items}</Relationships>"#
+    )
+}
+
+fn one_number_and(workbook_relationships: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+    let path = tempfile::NamedTempFile::new().unwrap();
+    let sheet = sheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+    std::fs::write(path.path(), workbook(&[&sheet], None)).unwrap();
+    let mut parts = parts_of(path.path());
+    for (name, body) in &mut parts {
+        if name == "xl/_rels/workbook.xml.rels" {
+            *body = relationships(workbook_relationships).into_bytes();
+        }
+    }
+    parts.extend(
+        extra
+            .iter()
+            .map(|(name, body)| (name.to_string(), body.as_bytes().to_vec())),
+    );
+    zip_of(&parts)
+}
+
+fn assert_left_to_ironcalc(label: &str, bytes: &[u8]) {
+    let comparison = compare_readers(bytes);
+    assert!(
+        matches!(comparison, ReaderComparison::FastDeclined(_)),
+        "{label}: {comparison:#?}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skipped-folder.xlsx");
+    std::fs::write(&path, bytes).unwrap();
+    let opened = open_xlsx_with(&path, XlsxReader::Fast).unwrap();
+    assert!(opened.fallback.is_some(), "{label}");
+}
+
+#[test]
+fn a_theme_in_a_skipped_folder_is_not_lost() {
+    let relationships = format!(
+        r#"<Relationship Id="rId1" Type="{RELATIONSHIP}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{RELATIONSHIP}/theme" Target="media/theme1.xml"/>"#
+    );
+    let theme = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Own"><a:themeElements><a:clrScheme name="Own"><a:accent1><a:srgbClr val="112233"/></a:accent1></a:clrScheme></a:themeElements></a:theme>"#;
+    for entry in ["xl/media/theme1.xml", "xl/Media/./Theme1.xml"] {
+        assert_left_to_ironcalc(entry, &one_number_and(&relationships, &[(entry, theme)]));
+    }
+}
+
+#[test]
+fn the_relationships_of_a_sheet_in_a_skipped_folder_are_not_lost() {
+    let workbook_relationships = format!(
+        r#"<Relationship Id="rId1" Type="{RELATIONSHIP}/worksheet" Target="media/worksheets/sheet1.xml"/>"#
+    );
+    let sheet = sheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+    let sheet_relationships = relationships(&format!(
+        r#"<Relationship Id="rId1" Type="{RELATIONSHIP}/comments" Target="/xl/comments1.xml"/>"#
+    ));
+    let comments = r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>a</author></authors><commentList><comment ref="A1" authorId="0"><text><t>kept</t></text></comment></commentList></comments>"#;
+    let bytes = one_number_and(
+        &workbook_relationships,
+        &[
+            ("xl/media/worksheets/sheet1.xml", &sheet),
+            (
+                "xl/media/worksheets/_rels/sheet1.xml.rels",
+                &sheet_relationships,
+            ),
+            ("xl/comments1.xml", comments),
+        ],
+    );
+    assert_left_to_ironcalc("a sheet in xl/media", &bytes);
+}
+
 fn large_sheet_data(rows: usize, with_array: bool) -> String {
     let mut data = String::new();
     for row in 1..=rows {
