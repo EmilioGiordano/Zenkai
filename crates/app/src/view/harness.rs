@@ -147,6 +147,13 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    // Typed while what was started before is still running.
+    pub(super) fn type_text_unsettled(&mut self, text: &str) {
+        self.cx
+            .update_window(self.window, |_, window, cx| window.input(text, cx))
+            .expect("the test window is open");
+    }
+
     pub(super) fn select(&mut self, range: &str) {
         let range = Range::parse_a1(range).unwrap_or_else(|| panic!("{range} is not a range"));
         let grid = self

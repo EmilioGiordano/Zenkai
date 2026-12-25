@@ -287,3 +287,99 @@ fn an_undo_while_typing_in_the_formula_bar_keeps_the_text(cx: &mut TestAppContex
     app.settle();
     assert_eq!(app.input("A1"), "kept");
 }
+
+// Issue 947: the end of a change of the sheets dropped what was typed while it ran.
+#[gpui_kit::test]
+fn text_typed_while_a_sheet_is_added_stays(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.select("A1");
+    app.dispatch_unsettled(actions::NewSheet);
+    app.type_text_unsettled("kept");
+    assert_eq!(sheets(&mut app), 2);
+    app.settle();
+    assert_eq!(sheets(&mut app), 3);
+    assert_eq!(shown(&mut app), FIRST);
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    app.press("enter");
+    assert_entered(&mut app, "kept");
+}
+
+#[gpui_kit::test]
+fn text_typed_while_a_new_sheet_is_undone_stays(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.dispatch(actions::NewSheet);
+    app.update_in(|workspace, window, cx| workspace.switch_sheet(FIRST, window, cx));
+    app.settle();
+    app.select("A1");
+    app.dispatch_unsettled(actions::Undo);
+    app.type_text_unsettled("kept");
+    assert_eq!(sheets(&mut app), 3);
+    app.settle();
+    assert_eq!(sheets(&mut app), 2);
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    app.press("enter");
+    assert_entered(&mut app, "kept");
+}
+
+#[gpui_kit::test]
+fn text_typed_while_its_sheet_moves_goes_with_the_sheet(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.select("A1");
+    app.dispatch_unsettled(actions::MoveSheetRight);
+    app.type_text_unsettled("kept");
+    app.settle();
+    assert_eq!(
+        app.with_workbook(|book, _| book.input(SECOND, at("B2"))),
+        "old"
+    );
+    assert_eq!(shown(&mut app), SECOND);
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    app.press("enter");
+    assert_eq!(
+        app.with_workbook(|book, _| book.input(SECOND, at("A1"))),
+        "kept"
+    );
+    assert_eq!(first_a1(&mut app), "");
+}
+
+#[gpui_kit::test]
+fn formula_bar_text_typed_while_its_sheet_moves_goes_with_the_sheet(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.select("A1");
+    app.dispatch_unsettled(actions::MoveSheetRight);
+    app.update_in(|workspace, window, cx| {
+        workspace.open_formula_bar(window, cx);
+        let bar = workspace.formula_bar.as_ref().expect("the bar opens");
+        let input = bar.input.clone();
+        input.update(cx, |input, cx| input.set_value("kept", window, cx));
+    });
+    app.settle();
+    app.update_in(|workspace, window, cx| workspace.close_formula_bar(true, window, cx));
+    app.settle();
+    assert_eq!(
+        app.with_workbook(|book, _| book.input(SECOND, at("A1"))),
+        "kept"
+    );
+    assert_eq!(first_a1(&mut app), "");
+}
+
+// Its cell is gone: the text is in no other sheet, and a notice says so.
+#[gpui_kit::test]
+fn text_typed_while_its_sheet_is_deleted_is_named_in_a_notice(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.update_in(|workspace, window, cx| workspace.switch_sheet(SECOND, window, cx));
+    app.settle();
+    app.select("A1");
+    // What the command does once its question is answered.
+    app.update_in(|workspace, window, cx| {
+        workspace.edit(window, cx, |book| book.delete_sheet(SECOND));
+    });
+    app.type_text_unsettled("lost");
+    assert_eq!(edited(&mut app).as_deref(), Some("lost"));
+    app.settle();
+    assert_eq!(sheets(&mut app), 1);
+    assert_eq!(edited(&mut app), None);
+    assert_eq!(first_a1(&mut app), "");
+    let said = zenkai_i18n::t!("notice.typed_sheet_gone").to_string();
+    assert!(app.notice_texts().contains(&said));
+}
