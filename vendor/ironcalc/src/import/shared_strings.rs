@@ -8,6 +8,12 @@ use roxmltree::Node;
 
 use crate::error::XlsxError;
 
+/// A text that a cell holds itself
+pub(crate) struct InlineText {
+    pub(crate) text: String,
+    pub(crate) has_fonts: bool,
+}
+
 /// The shared strings while the sheets are read. A text that a cell holds itself becomes one.
 pub(crate) struct SharedStrings {
     strings: Vec<String>,
@@ -26,31 +32,25 @@ impl SharedStrings {
         }
     }
 
+    /// The index of a string for the text. One with fonts of its own gets its own, so that a
+    /// caller that keeps them does not give them to an equal plain text.
+    pub(crate) fn index_of_inline(&mut self, inline: &InlineText) -> usize {
+        if !inline.has_fonts {
+            return self.index_of(&inline.text);
+        }
+        first_strings(&mut self.first, &self.strings, &self.hasher);
+        self.strings.push(inline.text.clone());
+        self.strings.len() - 1
+    }
+
     /// The index of the first string equal to `text`, which is added when there is none
     pub(crate) fn index_of(&mut self, text: &str) -> usize {
-        let strings = &self.strings;
-        let hasher = &self.hasher;
-        let find = |indexes: &[usize], text: &str| {
-            indexes
-                .iter()
-                .copied()
-                .find(|index| strings.get(*index).is_some_and(|string| string == text))
-        };
-        let first = self.first.get_or_insert_with(|| {
-            let mut first: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
-            for (index, string) in strings.iter().enumerate() {
-                let indexes = first.entry(hasher.hash_one(string.as_str())).or_default();
-                if find(indexes, string).is_none() {
-                    indexes.push(index);
-                }
-            }
-            first
-        });
-        let indexes = first.entry(hasher.hash_one(text)).or_default();
-        if let Some(index) = find(indexes, text) {
+        let first = first_strings(&mut self.first, &self.strings, &self.hasher);
+        let indexes = first.entry(self.hasher.hash_one(text)).or_default();
+        if let Some(index) = find(&self.strings, indexes, text) {
             return index;
         }
-        let index = strings.len();
+        let index = self.strings.len();
         indexes.push(index);
         self.strings.push(text.to_string());
         index
@@ -59,6 +59,30 @@ impl SharedStrings {
     pub(crate) fn into_strings(self) -> Vec<String> {
         self.strings
     }
+}
+
+fn find(strings: &[String], indexes: &[usize], text: &str) -> Option<usize> {
+    indexes
+        .iter()
+        .copied()
+        .find(|index| strings.get(*index).is_some_and(|string| string == text))
+}
+
+fn first_strings<'f>(
+    first: &'f mut Option<HashMap<u64, Vec<usize>>>,
+    strings: &[String],
+    hasher: &RandomState,
+) -> &'f mut HashMap<u64, Vec<usize>> {
+    first.get_or_insert_with(|| {
+        let mut first: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
+        for (index, string) in strings.iter().enumerate() {
+            let indexes = first.entry(hasher.hash_one(string.as_str())).or_default();
+            if find(strings, indexes, string).is_none() {
+                indexes.push(index);
+            }
+        }
+        first
+    })
 }
 
 /// Reads the list of shared strings in an Excel workbook

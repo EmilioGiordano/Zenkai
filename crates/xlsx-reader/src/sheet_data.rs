@@ -13,6 +13,7 @@ use quick_xml::events::{BytesStart, Event};
 use zenkai_types::MAX_ROW_POINTS;
 
 mod merge;
+mod runs;
 mod values;
 mod xml;
 
@@ -55,12 +56,29 @@ const DEFAULT_ROW_HEIGHT: f64 = 14.5;
 // numbers strings and formulas in document order. Formula texts are owned so row pieces
 // can be dropped as the worksheet streams in, one per shape: `shapes` gives the job of
 // each shape met so far.
+// One string of a sheet. A text with fonts of its own has a number of its own, as in IronCalc's
+// reader: joined with an equal plain one, a save would give both cells the fonts or neither.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct SheetText {
+    pub(crate) text: Arc<str>,
+    pub(crate) runs: TextRuns,
+}
+
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) enum TextRuns {
+    Plain,
+    // The content of the <si> that holds the text with them, or None when they are not kept.
+    Fonts(Option<Arc<str>>),
+}
+
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct SheetCells {
     pub(crate) rows: Vec<Row>,
     pub(crate) data: CellStore,
-    pub(crate) strings: Vec<Arc<str>>,
+    pub(crate) strings: Vec<SheetText>,
     pub(crate) string_cells: Vec<Slot>,
     pub(crate) formula_cells: Vec<Slot>,
     pub(crate) events: Vec<FormulaEvent>,
@@ -99,11 +117,24 @@ impl SheetCells {
                 let shared = shared();
                 self.string_bytes += shared.len() as u64 + BYTES_PER_UNIQUE_STRING;
                 self.string_index.insert(shared.clone(), next);
-                self.strings.push(shared);
+                self.strings.push(SheetText {
+                    text: shared,
+                    runs: TextRuns::Plain,
+                });
                 next
             }
         };
         i32::try_from(index).unwrap_or(i32::MAX)
+    }
+
+    fn add_with_fonts(&mut self, text: Arc<str>, runs: Option<Arc<str>>) -> i32 {
+        let kept = runs.as_ref().map_or(0, |runs| runs.len() as u64);
+        self.string_bytes += text.len() as u64 + kept + BYTES_PER_UNIQUE_STRING;
+        self.strings.push(SheetText {
+            text,
+            runs: TextRuns::Fonts(runs),
+        });
+        i32::try_from(self.strings.len() - 1).unwrap_or(i32::MAX)
     }
 
     pub(crate) fn totals(&self) -> Totals {
@@ -212,9 +243,14 @@ struct Scanner<'a, 's> {
 struct CellXml<'a> {
     values: usize,
     value: Option<Cow<'a, str>>,
-    inline: Option<String>,
+    inline: Option<InlineText>,
     formulas: usize,
     formula: Option<FormulaXml<'a>>,
+}
+
+struct InlineText {
+    text: String,
+    runs: TextRuns,
 }
 
 struct FormulaXml<'a> {
@@ -551,6 +587,19 @@ impl<'a> Scanner<'a, '_> {
             s,
         }
     }
+
+    fn inline_cell(&mut self, inline: InlineText, s: i32, place: Slot) -> Cell {
+        match inline.runs {
+            TextRuns::Plain => self.string_cell(inline.text, s, place),
+            TextRuns::Fonts(runs) => {
+                self.cells.string_cells.push(place);
+                Cell::SharedString {
+                    si: self.cells.add_with_fonts(Arc::from(inline.text), runs),
+                    s,
+                }
+            }
+        }
+    }
 }
 
 // IronCalc reads a formula's own cell from "<sheet>!<cell>": the leading letters are the
@@ -775,5 +824,69 @@ mod tests {
                 "{rows}"
             );
         }
+    }
+
+    fn inline_item(content: &str) -> SheetText {
+        let rows = format!(r#"<row r="1"><c r="A1" t="inlineStr"><is>{content}</is></c></row>"#);
+        let prefixes = [Vec::new(), b"x".to_vec()];
+        let cells = scan_rows(&rows, &prefixes, crate::shapes::sheet1()).unwrap();
+        cells.strings[0].clone()
+    }
+
+    #[test]
+    fn the_fonts_inside_a_text_are_kept_as_a_shared_string_writes_them() {
+        let kept = [
+            (
+                r#"<r><t>a </t></r><r><rPr><b val="1" /><rFont val="A:B"></rFont></rPr><t>b&amp;_x0041_</t></r><phoneticPr fontId="1"/>"#,
+                "a b&_x0041_",
+                r#"<r><t xml:space="preserve">a </t></r><r><rPr><b val="1"/><rFont val="A:B"></rFont></rPr><t>b&amp;_x005F_x0041_</t></r>"#,
+            ),
+            (
+                r#"<r><rPr/><t/></r><r><rPr><i/></rPr><t>c</t></r>"#,
+                "c",
+                r#"<r><t></t></r><r><rPr><i/></rPr><t>c</t></r>"#,
+            ),
+        ];
+        for (content, text, runs) in kept {
+            let read = inline_item(content);
+            assert_eq!(&*read.text, text);
+            assert_eq!(read.runs, TextRuns::Fonts(Some(Arc::from(runs))));
+        }
+    }
+
+    // The text is saved without them: a part with such an item may not open again.
+    #[test]
+    fn fonts_of_another_shape_than_excels_are_not_kept() {
+        for content in [
+            "<si><r><rPr><b/></rPr><t>a</t></r></si>",
+            "<r><rPr><si/></rPr><t>a</t></r>",
+            "<r><rPr><x:b/></rPr><t>a</t></r>",
+            r#"<r><rPr><b x:val="1"/></rPr><t>a</t></r>"#,
+            "<r><t>a</t><rPr><b/></rPr></r>",
+            "<r><rPr><b/></rPr></r><r><t>a</t></r>",
+            "<t>a</t><r><rPr><b/></rPr><t></t></r>",
+        ] {
+            let read = inline_item(content);
+            assert_eq!(&*read.text, "a", "{content}");
+            assert_eq!(read.runs, TextRuns::Fonts(None), "{content}");
+        }
+        assert_eq!(inline_item("<r><t>a</t></r>").runs, TextRuns::Plain);
+    }
+
+    #[test]
+    fn a_text_with_fonts_has_a_number_of_its_own() {
+        let bold = r#"<is><r><rPr><b/></rPr><t>ab</t></r></is>"#;
+        let rows = format!(
+            r#"<row r="1"><c r="A1" t="inlineStr">{bold}</c><c r="B1" t="inlineStr"><is><t>ab</t></is></c><c r="C1" t="inlineStr">{bold}</c><c r="D1" t="inlineStr"><is><t>ab</t></is></c></row>"#
+        );
+        let cells = scan_rows(&rows, &[Vec::new()], crate::shapes::sheet1()).unwrap();
+        let numbers: Vec<i32> = (1..=4)
+            .map(|column| match cells.data.get(1, column) {
+                Some(Cell::SharedString { si, .. }) => *si,
+                other => panic!("{other:?} is not a string"),
+            })
+            .collect();
+        assert_eq!(numbers, [0, 1, 2, 1]);
+        assert_eq!(cells.strings.len(), 3);
     }
 }

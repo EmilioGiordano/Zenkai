@@ -1,8 +1,12 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use quick_xml::events::{BytesStart, Event};
 
-use super::{CHECKED_ELEMENTS, CellXml, FormulaXml, Scanner, unreadable, unsupported};
+use super::runs::RunsXml;
+use super::{
+    CHECKED_ELEMENTS, CellXml, FormulaXml, InlineText, Scanner, TextRuns, unreadable, unsupported,
+};
 use crate::ReadError;
 use crate::limits;
 
@@ -146,7 +150,10 @@ impl<'a> Scanner<'a, '_> {
                     b"is" => {
                         self.check_element(&start)?;
                         if content.inline.is_none() {
-                            content.inline = Some(String::new());
+                            content.inline = Some(InlineText {
+                                text: String::new(),
+                                runs: TextRuns::Plain,
+                            });
                         }
                     }
                     _ => self.check_element(&start)?,
@@ -220,30 +227,46 @@ impl<'a> Scanner<'a, '_> {
 
     // All <t> texts under <is>, joined as IronCalc joins them. A phonetic run, whose text
     // IronCalc leaves out, is a checked element and leaves the file to IronCalc first.
-    pub(super) fn inline_string(&mut self) -> Result<String, ReadError> {
+    pub(super) fn inline_string(&mut self) -> Result<InlineText, ReadError> {
         let mut joined = String::new();
         let mut depth = 0usize;
+        let mut has_fonts = false;
+        let mut runs = Some(RunsXml::default());
         loop {
             match self.next()? {
                 Event::Start(start) => {
                     self.check_element(&start)?;
                     if start.local_name().as_ref() == b"t" {
-                        if let Some(text) = self.text()? {
-                            joined.push_str(&text);
-                        }
+                        let text = self.text()?.unwrap_or_default();
+                        joined.push_str(&text);
+                        runs = runs.and_then(|runs| runs.text(&text));
                     } else {
+                        has_fonts |= start.local_name().as_ref() == b"rPr";
+                        runs = runs.and_then(|runs| runs.start(&start));
                         depth += 1;
                     }
                 }
-                Event::Empty(start) => self.check_element(&start)?,
+                Event::Empty(start) => {
+                    self.check_element(&start)?;
+                    has_fonts |= start.local_name().as_ref() == b"rPr";
+                    runs = runs.and_then(|runs| match start.local_name().as_ref() {
+                        b"t" => runs.text(""),
+                        _ => runs.empty(&start),
+                    });
+                }
                 Event::Text(text) => Self::check_text(&text)?,
                 Event::GeneralRef(reference) => {
                     resolve_reference(&reference)?;
                 }
-                Event::End(_) => {
+                Event::End(end) => {
                     if depth == 0 {
-                        return Ok(joined);
+                        let runs = match has_fonts {
+                            true => TextRuns::Fonts(runs.and_then(RunsXml::finish).map(Arc::from)),
+                            false => TextRuns::Plain,
+                        };
+                        return Ok(InlineText { text: joined, runs });
                     }
+                    runs = runs.and_then(|runs| runs.end(&end));
                     depth -= 1;
                 }
                 _ => return Err(unsupported("unusual content in an inline string")),

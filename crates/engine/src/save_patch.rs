@@ -7,9 +7,7 @@ use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
 
 use ironcalc::base::types::{DefinedName, SheetState, Workbook, Worksheet};
-use ironcalc::export::{
-    LoadCalculation, get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
-};
+use ironcalc::export::{LoadCalculation, get_defined_name_formulas, get_filter_database_xml};
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet, RowFormulas,
@@ -42,6 +40,7 @@ use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::SheetTables;
+use crate::text_runs::TextRuns;
 use crate::unused_texts::{TextLimits, fits, fitting, name_any, packing};
 
 enum SheetPatch {
@@ -144,6 +143,7 @@ fn strings_plan(
     texts: &[String],
     sheets: &[SheetPatch],
     asked: Asked<'_>,
+    runs: &TextRuns,
 ) -> Option<StringsPlan> {
     let writes_cells = sheets.iter().any(SheetPatch::writes_cells);
     let as_it_is = StringsPlan {
@@ -159,7 +159,7 @@ fn strings_plan(
             );
             return None;
         }
-        Strings::Absent => return added_strings(texts, sheets, asked.text_limits),
+        Strings::Absent => return added_strings(texts, sheets, asked.text_limits, runs),
     };
     let added = match writes_cells {
         true => texts.get(file.count..),
@@ -185,8 +185,8 @@ fn strings_plan(
     if added.is_empty() && spaces == EndSpaces::Marked {
         return Some(as_it_is);
     }
-    let items = items_of(added);
     let copied = file.bytes + spaces.marking_bytes();
+    let items = runs.items_of(added, file.count, copied, asked.text_limits.part);
     let (items, emptied) = fitting(items, file.count, copied, asked.text_limits.part, cells());
     if !fits(&items, copied, asked.text_limits.part) {
         tracing::info!("the texts do not fit after those of the file; the save writes everything");
@@ -221,9 +221,10 @@ fn added_strings(
     texts: &[String],
     sheets: &[SheetPatch],
     limits: TextLimits,
+    runs: &TextRuns,
 ) -> Option<StringsPlan> {
     let cells = sheets.iter().filter_map(SheetPatch::cells);
-    let part = shared_strings_part(&items_of(texts));
+    let part = shared_strings_part(&runs.items_of(texts, 0, 0, limits.part));
     let (part, emptied) = fitting(part, 0, 0, limits.part, cells);
     if !fits(&part, 0, limits.part) {
         tracing::info!("the texts do not fit in a new part; the save writes everything");
@@ -240,13 +241,6 @@ fn added_strings(
         patch: Some(StringsPatch::Add { part, packing }),
         written,
     })
-}
-
-fn items_of(texts: &[String]) -> String {
-    texts
-        .iter()
-        .map(|text| get_shared_string_item_xml(text))
-        .collect()
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -660,7 +654,9 @@ pub(crate) fn patch_plan(
         }
     }
     let texts = &data.book.shared_strings;
-    let Some(strings) = strings_plan(&saved.strings, base.sheet_list, texts, &sheets, asked) else {
+    let runs = carried.text_runs();
+    let strings = strings_plan(&saved.strings, base.sheet_list, texts, &sheets, asked, runs);
+    let Some(strings) = strings else {
         return Ok(None);
     };
     let mut tables = Vec::new();
