@@ -143,7 +143,7 @@ fn a_name_on_a_chart_sheet_stays_until_a_save_writes_every_part() {
     source.save(&path).unwrap();
 
     let mut book = open_xlsx(&path).unwrap().workbook;
-    let added = book.add_sheet().unwrap();
+    book.add_sheet().unwrap();
     let scoped = book.defined_names().into_iter();
     assert_eq!(scoped.filter(|name| name.scope.is_some()).count(), 0);
     let saved = dir.path().join("saved.xlsx");
@@ -151,7 +151,7 @@ fn a_name_on_a_chart_sheet_stays_until_a_save_writes_every_part() {
     let reopened = open_xlsx(&saved).unwrap().workbook;
     assert_eq!(names(&reopened), ["Global", "Total"]);
 
-    book.hide_sheet(added).unwrap();
+    let saved = dir.path().join("saved.xlsm");
     save(&book, &saved, SaveTarget::Document);
     let reopened = open_xlsx(&saved).unwrap().workbook;
     assert_eq!(names(&reopened), ["Global"]);
