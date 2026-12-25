@@ -104,6 +104,7 @@ mod table_shift_tests;
 mod table_xml;
 mod table_xml_edit;
 mod text_convert;
+mod text_inputs;
 mod text_losses;
 mod text_numbers;
 mod text_preview;

@@ -1,7 +1,7 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, Range, SheetId, ShownValues};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues, ValueKind};
 
 use super::harness::Harness;
 use crate::actions;
@@ -586,4 +586,75 @@ fn paste_special_of_one_cell_beside_a_filtered_list_fills_the_visible_rows(
     assert_eq!(inputs(&mut app, &cells), ["a", "", "a", "", "a"]);
     app.undo();
     assert_eq!(inputs(&mut app, &cells), [""; 5]);
+}
+
+fn assert_text(app: &mut Harness<'_>, cell: &str, text: &str) {
+    let pasted = app.update(|workspace, _| {
+        let document = workspace.documents.active().expect("a workbook is open");
+        let book = document.workbook().expect("the workbook is not busy");
+        book.cell(document.sheet, at(cell))
+    });
+    assert_eq!(pasted.kind, ValueKind::Text, "{cell}");
+    assert_eq!(pasted.text, text, "{cell}");
+}
+
+#[gpui_kit::test]
+fn paste_values_of_a_text_pastes_the_text(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "'00123"), ("A2", "'+5")]));
+    app.select("A1:A2");
+    app.dispatch(actions::Copy);
+    app.select("C1");
+    app.dispatch(actions::PasteValues);
+    assert_text(&mut app, "C1", "00123");
+    assert_text(&mut app, "C2", "+5");
+}
+
+// More visible rows than a paste gives formats to, with row 2 hidden by a filter.
+fn many_filtered_rows() -> Workbook {
+    const ROWS: u32 = 5_100;
+    let mut book = Workbook::new_empty().unwrap();
+    let mut cells = vec![vec!["City".to_string()]];
+    for row in 1..=ROWS {
+        let city = if row == 1 { "Rome" } else { "Oslo" };
+        cells.push(vec![city.to_string()]);
+    }
+    book.set_inputs(SHEET, CellPos::default(), &cells).unwrap();
+    // The rows a filter hides are left out of a paste inside its range only.
+    let last = CellPos::new(RowIdx::clamped(ROWS.into()), at("F1").col);
+    book.toggle_auto_filter(SHEET, Range::new(CellPos::default(), last))
+        .unwrap();
+    let shown = ShownValues {
+        values: vec!["Oslo".to_string()],
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, ColIdx::default(), Some(shown))
+        .unwrap();
+    book.set_number_format(SHEET, range("E1"), "@").unwrap();
+    book.set_input(SHEET, at("E1"), "00123").unwrap();
+    book.set_number_format(SHEET, range("F4"), "@").unwrap();
+    book
+}
+
+#[gpui_kit::test]
+fn a_text_pasted_over_many_filtered_rows_stays_text(cx: &mut TestAppContext) {
+    for paste in [PasteWay::Paste, PasteWay::Values] {
+        let mut app = Harness::open(cx, many_filtered_rows());
+        app.select("E1");
+        app.dispatch(actions::Copy);
+        app.select("F1:F5101");
+        match paste {
+            PasteWay::Paste => app.dispatch(actions::Paste),
+            PasteWay::Values => app.dispatch(actions::PasteValues),
+        }
+        assert_eq!(app.input("F2"), "");
+        for cell in ["F1", "F3", "F4", "F5101"] {
+            assert_text(&mut app, cell, "00123");
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PasteWay {
+    Paste,
+    Values,
 }

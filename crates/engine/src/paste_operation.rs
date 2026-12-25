@@ -47,6 +47,7 @@ pub enum Operand {
     Blank,
     Number(f64),
     Text(String),
+    Logical(String),
     Error(String),
 }
 
@@ -112,20 +113,18 @@ fn error_write(code: &str) -> Settled {
     }
 }
 
+// What a paste of values with no operation enters in `pos`.
+fn value_input(book: &Workbook, sheet: SheetId, pos: CellPos, operand: &Operand) -> String {
+    match operand {
+        Operand::Blank => String::new(),
+        Operand::Number(number) => number_text(*number),
+        Operand::Text(text) => book.input_for_text(sheet, pos, text),
+        Operand::Logical(input) | Operand::Error(input) => input.clone(),
+    }
+}
+
 // An operation on a formula wraps it, as Excel does, so the cell keeps following its inputs.
 fn settle(operation: Operation, held: &Held, operand: &Operand) -> Settled {
-    if operation == Operation::None {
-        return Settled::Write {
-            input: match operand {
-                Operand::Blank => String::new(),
-                Operand::Number(number) => number_text(*number),
-                Operand::Text(text) if text.starts_with(['=', '\'']) => format!("'{text}"),
-                Operand::Text(text) => text.clone(),
-                Operand::Error(code) => code.clone(),
-            },
-            lost: None,
-        };
-    }
     if matches!(operand, Operand::Blank)
         && matches!(operation, Operation::Add | Operation::Subtract)
     {
@@ -141,7 +140,7 @@ fn settle(operation: Operation, held: &Held, operand: &Operand) -> Settled {
     let number = match operand {
         Operand::Blank => 0.0,
         Operand::Number(number) => *number,
-        Operand::Text(_) => return error_write("#VALUE!"),
+        Operand::Text(_) | Operand::Logical(_) => return error_write("#VALUE!"),
         Operand::Error(code) => return error_write(code),
     };
     let divides_by_zero = operation == Operation::Divide && number == 0.0;
@@ -258,7 +257,14 @@ pub(crate) fn plan(
             continue;
         }
         let held = held_at(book, &contents, sheet, pos);
-        match settle(math.operation, &held, operand) {
+        let settled = match math.operation {
+            Operation::None => Settled::Write {
+                input: value_input(book, sheet, pos, operand),
+                lost: None,
+            },
+            operation => settle(operation, &held, operand),
+        };
+        match settled {
             Settled::Unchanged => {}
             Settled::TextLeft => plan.text_left += 1,
             Settled::Write { input, lost } => {
