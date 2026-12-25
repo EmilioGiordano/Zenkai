@@ -71,6 +71,8 @@ pub enum EngineError {
     FillTooManyCells,
     #[error("the style would change more cells than can be styled at once")]
     StyleTooManyCells,
+    #[error("the range has more cells than the 1,000,000 that can be sorted at once")]
+    SortTooManyCells,
     #[error(transparent)]
     TextToColumns(#[from] crate::text_to_columns::SplitRefusal),
     #[error("the replacement cannot be written in this cell")]
