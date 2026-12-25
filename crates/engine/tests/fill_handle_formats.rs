@@ -664,6 +664,8 @@ fn content() -> impl Strategy<Value = &'static str> {
         "$10",
         "5",
         "2.5",
+        "0.000001",
+        "10000000000000000",
         "'007",
         "'10%",
         "Item 1",
@@ -688,6 +690,40 @@ fn format() -> impl Strategy<Value = Option<&'static str>> {
         Some("m/d/yyyy"),
         Some("general"),
     ])
+}
+
+// What a cell holds whatever its number format, which also decides how a number reads.
+fn held(book: &Workbook, pos: CellPos) -> (ValueKind, Option<f64>, Option<String>, Option<String>) {
+    let (cell, input) = (book.cell(SHEET, pos), book.input(SHEET, pos));
+    let is_number = cell.kind == ValueKind::Number && !input.starts_with('=');
+    let text = (cell.kind == ValueKind::Text).then_some(cell.text);
+    (cell.kind, cell.number, (!is_number).then_some(input), text)
+}
+
+// The mode that fills the same values when every format is General, as a lone dollar amount or
+// whole date counts only by its format. `None` for the other numbers with a date or time among
+// them, which have no such mode; `typed_dates_paths` and the date tests cover those.
+fn mode_without_formats(book: &Workbook, source: Range, mode: FillMode) -> Option<FillMode> {
+    let cells: Vec<CellView> = source
+        .positions()
+        .map(|pos| book.cell(SHEET, pos))
+        .collect();
+    let all_numbers = source.positions().zip(&cells).all(|(pos, cell)| {
+        cell.kind == ValueKind::Number && !book.input(SHEET, pos).starts_with('=')
+    });
+    let is_moment = |cell: &CellView| cell.style.num_fmt.contains(['y', 'h']);
+    if mode == FillMode::Copy || !all_numbers {
+        return Some(mode);
+    }
+    if let [lone] = cells.as_slice() {
+        let is_whole_date = lone
+            .number
+            .is_some_and(|n| n.fract() == 0.0 && (5.0..100_000.0).contains(&n));
+        if lone.style.num_fmt.contains('$') || (is_moment(lone) && is_whole_date) {
+            return Some(FillMode::Series);
+        }
+    }
+    (!cells.iter().any(is_moment)).then_some(mode)
 }
 
 proptest! {
@@ -732,9 +768,22 @@ proptest! {
         };
         let before = line(&book);
         let source = Range::new(place(6), place(5 + length));
+        let general_mode = mode_without_formats(&book, source, mode);
+        let mut general = typed(&[("H1", "3"), ("H2", "3/15/2024"), ("H3", "10%"), ("H4", "$7")]);
+        for (offset, (text, ..)) in (6..).zip(&cells) {
+            general.set_input(SHEET, place(offset), text).unwrap();
+        }
+        general.set_number_format(SHEET, source, "general").unwrap();
         let (first, last) = if side % 2 == 0 { (6, 5 + length + extra) } else { (6 - extra, 5 + length) };
-        book.extend(SHEET, source, Range::new(place(first), place(last)), mode).unwrap();
+        let target = Range::new(place(first), place(last));
+        book.extend(SHEET, source, target, mode).unwrap();
         let filled = line(&book);
+        if let Some(general_mode) = general_mode {
+            general.extend(SHEET, source, target, general_mode).unwrap();
+            for pos in target.positions() {
+                prop_assert_eq!(held(&book, pos), held(&general, pos), "value of {}", pos);
+            }
+        }
         for offset in 0..20 {
             let index = offset as usize;
             if (first..=last).contains(&offset) {
