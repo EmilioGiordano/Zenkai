@@ -988,3 +988,35 @@ fn a_block_tiled_over_a_target_that_contains_it_repeats_the_copied_block() {
         assert_eq!(snapshot(&book), before, "{content:?} {operation:?}");
     }
 }
+
+#[test]
+fn the_values_of_texts_stay_the_same_texts_under_any_format_of_the_target() {
+    const TEXTS: [&str; 6] = ["00123", "+5", "TRUE", "=1+1", "'x", "007"];
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = ["'00123", "'+5", "'TRUE", "'=1+1", "''x", "=\"00\"&\"7\""]
+        .iter()
+        .map(|input| vec![(*input).to_string()])
+        .collect();
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    book.set_number_format(SHEET, range("D1:D6"), "@").unwrap();
+    book.set_number_format(SHEET, range("F3"), "@").unwrap();
+    let clip = copy(&mut book, "A1:A6", &[], false);
+    for (target, orientation) in [
+        ("C1:C6", Orientation::AsCopied),
+        ("D1:D6", Orientation::AsCopied),
+        ("E3:J3", Orientation::Transposed),
+    ] {
+        clip.paste_special(
+            &mut book,
+            SHEET,
+            range(target),
+            choice(Content::Values, orientation),
+        )
+        .unwrap();
+        for (pos, text) in range(target).positions().zip(TEXTS) {
+            let pasted = book.cell(SHEET, pos);
+            assert_eq!(pasted.kind, ValueKind::Text, "{target}: {text}");
+            assert_eq!(pasted.text, text, "{target}");
+        }
+    }
+}
