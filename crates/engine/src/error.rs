@@ -34,7 +34,7 @@ pub enum EngineError {
     #[error("what {} keeps beside its cells could not follow the sheets that were renamed, added or moved ({reason}); save again to write the whole file", .path.display())]
     SheetListNotCopied { path: PathBuf, reason: String },
     #[error(
-        "a formula names link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct the formula"
+        "a formula or a defined name uses link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct it"
     )]
     UnlistedLink(usize),
     #[error("sheet {} does not exist", .0.0)]

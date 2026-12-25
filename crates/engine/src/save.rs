@@ -305,11 +305,12 @@ fn full_links(
     let links = carried.links().with_missing(&named);
     if target == SaveTarget::Document {
         named.check_listed(links.len(), || {
-            let mut in_cells = NamedLinks::default();
+            let mut written = NamedLinks::default();
+            written.add_names(book);
             for job in sheets {
-                job.add_links_in_cells(&mut in_cells);
+                job.add_links_in_cells(&mut written);
             }
-            in_cells
+            written
         })?;
     }
     Ok(links)

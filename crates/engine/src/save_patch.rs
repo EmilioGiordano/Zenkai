@@ -546,15 +546,16 @@ pub(crate) fn patch_plan(
     let links = named_links.missing_from(saved.links);
     if target == SaveTarget::Document {
         named_links.check_listed(saved.links.saturating_add(links.len()), || {
-            let mut in_cells = NamedLinks::default();
+            let mut written = NamedLinks::default();
+            written.add_names(data.book);
             for sheet in &sheets {
                 match sheet {
-                    SheetPatch::Whole(job) => job.add_links_in_cells(&mut in_cells),
-                    SheetPatch::Rows(job) => in_cells.add_formulas(&job.formulas),
+                    SheetPatch::Whole(job) => job.add_links_in_cells(&mut written),
+                    SheetPatch::Rows(job) => written.add_formulas(&job.formulas),
                     SheetPatch::Views { .. } => {}
                 }
             }
-            in_cells
+            written
         })?;
     }
     let name_prints = name_formulas(data.book);
