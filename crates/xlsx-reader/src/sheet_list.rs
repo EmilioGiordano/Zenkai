@@ -4,7 +4,11 @@ use std::collections::HashSet;
 use std::io;
 use std::ops::Range;
 
-use crate::base::{MAIN_NAMESPACE, main_child, spliced};
+use crate::base::{MAIN_NAMESPACE, main_child, spliced, tag_prefix};
+use crate::external_links::{
+    CONTENT_TYPES, OFFICE_RELATIONSHIPS, PACKAGE_RELATIONSHIPS, PackageLists, before_the_end,
+};
+use crate::links::relationships_part;
 use crate::splice::{attributes, cannot_splice, escaped};
 
 // A sheet of the file, by its `sheetId`, that a save writes under another name.
@@ -14,6 +18,17 @@ pub struct RenamedSheet {
     pub old: String,
     pub new: String,
 }
+
+// A visible worksheet a save puts after the ones of the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddedSheet {
+    pub sheet_id: u32,
+    pub name: String,
+    pub part: String,
+}
+
+const WORKSHEET_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 
 // Where the value of the attribute `name`, written without a prefix, is in the text whose
 // start tag starts at `at`.
@@ -81,6 +96,95 @@ pub(crate) fn with_sheet_names(text: &str, renamed: &[RenamedSheet]) -> io::Resu
     String::from_utf8(spliced(text, edits)).map_err(cannot_splice)
 }
 
+impl PackageLists {
+    // Lists `added` after the sheets the workbook has. `taken` holds the parts of the package.
+    pub fn add_sheets(&mut self, added: &[AddedSheet], taken: &[String]) -> io::Result<()> {
+        let taken: HashSet<String> = taken.iter().map(|name| name.to_ascii_lowercase()).collect();
+        let is_taken = |part: &str| taken.contains(&part.to_ascii_lowercase());
+        if added
+            .iter()
+            .any(|sheet| is_taken(&sheet.part) || is_taken(&relationships_part(&sheet.part)))
+        {
+            return Err(cannot_splice("the package has the part of a new sheet"));
+        }
+        let ids = self.free_ids(added.len())?;
+        self.workbook = with_sheets_added(&self.workbook, added, &ids)?;
+        let relationships = added.iter().zip(&ids).map(|(sheet, id)| {
+            format!(
+                r#"<Relationship xmlns="{PACKAGE_RELATIONSHIPS}" Id="{id}" Type="{OFFICE_RELATIONSHIPS}/worksheet" Target="/{}"/>"#,
+                sheet.part
+            )
+        });
+        self.relationships =
+            before_the_end(&self.relationships, relationships.collect()).map_err(cannot_splice)?;
+        let types = added.iter().map(|sheet| {
+            format!(
+                r#"<Override xmlns="{CONTENT_TYPES}" PartName="/{}" ContentType="{WORKSHEET_CONTENT_TYPE}"/>"#,
+                sheet.part
+            )
+        });
+        self.content_types =
+            before_the_end(&self.content_types, types.collect()).map_err(cannot_splice)?;
+        Ok(())
+    }
+
+    fn free_ids(&self, count: usize) -> io::Result<Vec<String>> {
+        let document = roxmltree::Document::parse(&self.relationships).map_err(cannot_splice)?;
+        let held: HashSet<&str> = document
+            .descendants()
+            .filter_map(|node| node.attribute("Id"))
+            .collect();
+        let free = (1..)
+            .map(|number| format!("rIdSheet{number}"))
+            .filter(|id| !held.contains(id.as_str()));
+        Ok(free.take(count).collect())
+    }
+}
+
+fn with_sheets_added(text: &str, added: &[AddedSheet], ids: &[String]) -> io::Result<String> {
+    let document = roxmltree::Document::parse(text).map_err(cannot_splice)?;
+    let sheets = main_child(&document, "sheets")
+        .map_err(cannot_splice)?
+        .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
+    let listed: Vec<_> = sheets
+        .children()
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")))
+        .collect();
+    let last = listed
+        .last()
+        .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
+    let mut held_ids: HashSet<Option<u32>> = listed
+        .iter()
+        .map(|sheet| sheet.attribute("sheetId")?.trim().parse().ok())
+        .collect();
+    let mut names: HashSet<String> = listed
+        .iter()
+        .filter_map(|sheet| sheet.attribute("name"))
+        .map(str::to_uppercase)
+        .collect();
+    let element = match tag_prefix(&text[last.range()]) {
+        Some(prefix) => format!("{prefix}:sheet"),
+        None => "sheet".to_string(),
+    };
+    let mut written = String::new();
+    for (sheet, id) in added.iter().zip(ids) {
+        // A chart sheet, which the model does not hold, may have the number or the name.
+        if !held_ids.insert(Some(sheet.sheet_id))
+            || !names.insert(sheet.name.to_uppercase())
+            || !is_plain(&sheet.name)
+        {
+            return Err(cannot_splice("the names of the sheets are not certain"));
+        }
+        written.push_str(&format!(
+            r#"<{element} xmlns:r="{OFFICE_RELATIONSHIPS}" name="{}" sheetId="{}" r:id="{id}"/>"#,
+            escaped(&sheet.name),
+            sheet.sheet_id
+        ));
+    }
+    let at = last.range().end;
+    String::from_utf8(spliced(text, vec![(at..at, written)])).map_err(cannot_splice)
+}
+
 // `text`, the extended properties, without the count and the names of the sheets, which say
 // nothing the workbook does not. `None` when it holds neither.
 pub(crate) fn without_sheet_titles(text: &str) -> Result<Option<Vec<u8>>, roxmltree::Error> {
@@ -140,6 +244,68 @@ mod tests {
             (&same_name, rename(1, "One", "New")),
         ] {
             let error = with_sheet_names(&workbook(sheets), &[renamed]).unwrap_err();
+            assert!(is_cannot_splice(&error), "{error}");
+        }
+    }
+
+    fn lists() -> PackageLists {
+        PackageLists {
+            workbook: workbook(TWO),
+            relationships: format!(
+                r#"<Relationships xmlns="{PACKAGE_RELATIONSHIPS}"><Relationship Id="rIdSheet1"/></Relationships>"#
+            ),
+            content_types: format!(r#"<Types xmlns="{CONTENT_TYPES}"></Types>"#),
+        }
+    }
+
+    fn added(sheet_id: u32, name: &str) -> AddedSheet {
+        AddedSheet {
+            sheet_id,
+            name: name.to_string(),
+            part: "xl/worksheets/sheet3.xml".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_new_sheet_is_listed_last_in_every_part() {
+        let mut lists = lists();
+        let taken = ["xl/worksheets/sheet1.xml".to_string()];
+        lists.add_sheets(&[added(8, "R&D")], &taken).unwrap();
+        let document = roxmltree::Document::parse(&lists.workbook).unwrap();
+        let sheet = main_child(&document, "sheets")
+            .unwrap()
+            .and_then(|sheets| sheets.last_child())
+            .unwrap();
+        assert!(sheet.has_tag_name((MAIN_NAMESPACE, "sheet")));
+        assert_eq!(sheet.attribute("name"), Some("R&D"));
+        assert_eq!(sheet.attribute("sheetId"), Some("8"));
+        assert_eq!(
+            sheet.attribute((OFFICE_RELATIONSHIPS, "id")),
+            Some("rIdSheet2")
+        );
+        assert!(lists.relationships.contains(r#"Id="rIdSheet2""#));
+        assert!(
+            lists
+                .content_types
+                .contains(r#"PartName="/xl/worksheets/sheet3.xml""#)
+        );
+    }
+
+    #[test]
+    fn a_new_sheet_that_meets_what_the_package_has_is_refused() {
+        let rels = "xl/worksheets/_rels/SHEET3.xml.rels".to_string();
+        for (sheet, taken) in [
+            (added(7, "New"), None),
+            (added(8, "two"), None),
+            (added(8, "_x0041_"), None),
+            (
+                added(8, "New"),
+                Some("xl/worksheets/Sheet3.xml".to_string()),
+            ),
+            (added(8, "New"), Some(rels)),
+        ] {
+            let taken: Vec<String> = taken.into_iter().collect();
+            let error = lists().add_sheets(&[sheet], &taken).unwrap_err();
             assert!(is_cannot_splice(&error), "{error}");
         }
     }

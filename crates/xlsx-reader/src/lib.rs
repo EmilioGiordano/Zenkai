@@ -53,7 +53,7 @@ pub use limits::CellBudget;
 pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
-pub use sheet_list::RenamedSheet;
+pub use sheet_list::{AddedSheet, RenamedSheet};
 pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, ViewZoom, cannot_splice,
     is_cannot_splice, with_sheets_renamed_in_xml,

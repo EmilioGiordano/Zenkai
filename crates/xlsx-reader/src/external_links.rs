@@ -19,10 +19,12 @@ pub const MAX_EXTERNAL_LINK_BYTES: usize = 64 * 1024 * 1024;
 // a file may have `limits::MAX_ENTRIES`.
 pub const MAX_EXTERNAL_LINKS: usize = 1024;
 
-const OFFICE_RELATIONSHIPS: &str =
+pub(crate) const OFFICE_RELATIONSHIPS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const PACKAGE_RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const CONTENT_TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+pub(crate) const PACKAGE_RELATIONSHIPS: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships";
+pub(crate) const CONTENT_TYPES: &str =
+    "http://schemas.openxmlformats.org/package/2006/content-types";
 const LINK_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml";
 
@@ -188,7 +190,7 @@ pub fn external_links<R: Read + Seek>(source: R) -> Result<ExternalLinks, ReadEr
     })
 }
 
-fn before_the_end(text: &str, added: String) -> Result<String, ReadError> {
+pub(crate) fn before_the_end(text: &str, added: String) -> Result<String, ReadError> {
     let end = text
         .rfind("</")
         .ok_or_else(|| unreadable("a part of the package holds nothing"))?;
@@ -205,6 +207,11 @@ pub struct PackageLists {
 
 impl PackageLists {
     pub const PARTS: [&str; 3] = [WORKBOOK_PART, WORKBOOK_RELS_PART, CONTENT_TYPES_PART];
+
+    // In the order of `PARTS`.
+    pub fn into_parts(self) -> [Vec<u8>; 3] {
+        [self.workbook, self.relationships, self.content_types].map(String::into_bytes)
+    }
 
     // Lists `links` after the ones the package has. Returns the parts to write with it, under
     // names that are not in `taken`.

@@ -41,6 +41,8 @@ pub struct BasePackage {
 
 pub struct BaseFacts {
     pub worksheets: Vec<String>,
+    // Chart sheets included, which are no worksheets.
+    pub listed_sheets: usize,
     pub styles: StyleCounts,
 }
 
@@ -150,7 +152,7 @@ fn without_ranges(text: &str, ranges: Vec<Range<usize>>) -> Vec<u8> {
 }
 
 // The prefix of an element's name in its start tag, `x` in `<x:workbook ...>`.
-fn tag_prefix(start_tag: &str) -> Option<&str> {
+pub(crate) fn tag_prefix(start_tag: &str) -> Option<&str> {
     let name = start_tag
         .trim_start_matches('<')
         .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
@@ -883,6 +885,7 @@ impl BasePackage {
         let package = read_package(&mut self.archive, &self.meter, &self.budgets)?;
         let styles_name = self.entry_name(STYLES_PART)?;
         Ok(BaseFacts {
+            listed_sheets: package.sheet_names.len(),
             worksheets: package
                 .worksheets
                 .into_iter()
