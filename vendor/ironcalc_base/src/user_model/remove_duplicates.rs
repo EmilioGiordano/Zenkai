@@ -730,7 +730,7 @@ impl UserModel<'_> {
             .row_cells(source)
             .filter(|(column, _)| columns.contains(column))
             .map(|(column, cell)| {
-                let formula = if cell.is_cached_value() {
+                let formula = if cell.is_cached_value() && !cell.is_circular_value() {
                     Some(
                         self.model
                             .formula_moved_with_kept_value(sheet, source, column, target)?,

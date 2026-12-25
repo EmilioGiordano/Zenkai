@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use super::test_cached_arrays::cells;
 use crate::constants::LAST_ROW;
+use crate::expressions::types::Area;
 use crate::types::{Cell, FormulaValue, Table, TableColumn, TableStyleInfo};
 use crate::{Model, UserModel};
 
@@ -368,6 +369,36 @@ fn a_copied_cell_of_a_circle_is_pasted_as_its_formula() {
         .unwrap();
     assert_eq!(text(&model, 2, 5), "2");
     assert_eq!(column_a(&model), KEPT);
+}
+
+#[test]
+fn a_circle_whose_row_moves_up_over_a_duplicate_ends_its_values() {
+    let mut model = opened(stored(&[
+        (1, 1, "a", None),
+        (2, 1, "a", None),
+        (3, 1, "b", None),
+        (3, 2, "=C3", Some(4.0)),
+        (3, 3, "=B3", Some(4.0)),
+    ]));
+    assert_eq!(text(&model, 3, 2), "4");
+    let before = cells(&model);
+    let area = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 3,
+        height: 3,
+    };
+    model.remove_duplicate_rows(&area, 0, &[1]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(model.get_cell_content(0, 2, 2).unwrap(), "=C2");
+        assert_eq!(text(&model, 2, 2), "#CIRC!");
+        assert_eq!(text(&model, 2, 3), "#CIRC!");
+        assert_as_evaluated_whole(&model);
+        model.undo().unwrap();
+        assert_eq!(cells(&model), before);
+        model.redo().unwrap();
+    }
 }
 
 // Every row reads A1, which adds them all up: as many cells as a real file can have in one circle.
