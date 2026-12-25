@@ -268,3 +268,22 @@ fn a_redo_while_typing_keeps_the_text(cx: &mut TestAppContext) {
     app.dispatch(actions::Redo);
     assert_eq!(sheets(&mut app), 3);
 }
+
+// The button of the toolbar does not take the focus from the bar, so nothing entered its text.
+#[gpui_kit::test]
+fn an_undo_while_typing_in_the_formula_bar_keeps_the_text(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.dispatch(actions::NewSheet);
+    app.select("A1");
+    app.update_in(|workspace, window, cx| {
+        workspace.open_formula_bar(window, cx);
+        let bar = workspace.formula_bar.as_ref().unwrap();
+        bar.input
+            .update(cx, |input, cx| input.set_value("kept", window, cx));
+    });
+    app.undo();
+    assert_eq!(sheets(&mut app), 3);
+    app.update_in(|workspace, window, cx| workspace.close_formula_bar(true, window, cx));
+    app.settle();
+    assert_eq!(app.input("A1"), "kept");
+}
