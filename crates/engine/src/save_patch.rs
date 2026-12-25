@@ -304,17 +304,7 @@ pub(crate) fn patch_plan(
     for (_, (sheet, &in_file)) in copied {
         dropped.extend(carried.unwritable_restored(sheet, in_file));
     }
-    // As a save that writes everything does, for what a copied sheet does not get.
-    let new_sheets = data.book.worksheets.iter().zip(&origins);
-    for (sheet, _) in new_sheets.filter(|(_, origin)| origin.is_none()) {
-        let source = carried
-            .copy_source(sheet.sheet_id)
-            .and_then(|source| on_disk.sheet_ids.iter().position(|id| *id == source));
-        if let Some(source) = source {
-            let copied = carried.kinds_written_whole(sheet.sheet_id);
-            dropped.extend(on_disk.held.of_sheet(source).difference(&copied));
-        }
-    }
+    dropped.extend(on_disk.left_out_of_copies(carried));
     let linked_in_file = kept_tables(data.book, &saved.held);
     let mut sheets = Vec::with_capacity(changed.len());
     let mut notes = Vec::new();
@@ -567,6 +557,7 @@ pub(crate) fn patch_plan(
         held,
         remains,
         sheet_ids: ids_now,
+        copy_sources: carried.copy_sources().clone(),
         sheet_names: names_now,
         sheet_states: sheet_states(data.book),
         table_digests,
@@ -1018,7 +1009,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
     use std::sync::Arc;
 
     use ironcalc::base::Model;
@@ -1066,6 +1057,7 @@ mod tests {
                 held: Held::written_whole(vec![BTreeSet::new()]),
                 remains: vec![Remains::All],
                 sheet_ids: sheet_ids(data.book),
+                copy_sources: HashMap::new(),
                 sheet_names: sheet_names(data.book),
                 sheet_states: sheet_states(data.book),
                 table_digests: std::collections::HashMap::new(),

@@ -140,6 +140,9 @@ pub(crate) struct Contents {
     pub(crate) remains: Vec<Remains>,
     // The model's id of each sheet, by position, as `worksheets`.
     pub(crate) sheet_ids: Vec<u32>,
+    // `Carried::copy_sources` when the file was written: the save that wrote it said what those
+    // copies lack.
+    pub(crate) copy_sources: HashMap<u32, u32>,
     // By position, as `worksheets`.
     pub(crate) sheet_names: Vec<String>,
     // By position, as `worksheets`.
@@ -241,6 +244,22 @@ impl Contents {
             ),
             ..self.clone()
         }
+    }
+
+    // What the copies made since lack of the sheets they were made from, as the file holds them.
+    pub(crate) fn left_out_of_copies(&self, carried: &Carried) -> BTreeSet<Unsupported> {
+        let made_since = carried
+            .copy_sources()
+            .iter()
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source));
+        made_since
+            .filter_map(|(copy, source)| {
+                let source = self.sheet_ids.iter().position(|id| id == source)?;
+                let written = carried.kinds_written_whole(*copy);
+                Some(&self.held.of_sheet(source) - &written)
+            })
+            .flatten()
+            .collect()
     }
 
     // By the sheet's own id, as the sheets may have moved. A sheet the file lacks has none.
@@ -559,6 +578,7 @@ pub(crate) fn opened(
             contents: Contents {
                 remains: vec![Remains::All; layout.worksheets.len()],
                 sheet_ids: sheet_ids(data.book),
+                copy_sources: carried.copy_sources().clone(),
                 sheet_names: sheet_names(data.book),
                 sheet_states: sheet_states(data.book),
                 kept_table_rels: vec![None; layout.worksheets.len()],

@@ -131,13 +131,15 @@ fn shown_without_filters(book: &Workbook) -> Vec<String> {
         .collect()
 }
 
-// The saved file holds the table where the workbook has it. Without it, the save says so.
+// The saved file holds the table where the workbook has it. Without it, or without one for a
+// copied sheet, the save says so.
 fn assert_reopens(book: &Workbook, path: &Path, step: &str) -> Workbook {
     let model = book.model.get_model();
     let kept = model.parser_tables().get("Sales");
     let snapshot = book.save_snapshot(path, SaveTarget::Copy).unwrap();
     let says_so = snapshot.dropped().contains(&Unsupported::Tables);
-    assert_eq!(says_so, kept.is_none(), "{step}");
+    let copied = !book.carried.copy_sources().is_empty();
+    assert_eq!(says_so, kept.is_none() || copied, "{step}");
     save_xlsx(snapshot).unwrap();
 
     let linked = part(path, "xl/worksheets/sheet2.xml").contains("<tablePart");

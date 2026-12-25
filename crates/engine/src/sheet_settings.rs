@@ -611,8 +611,8 @@ impl Carried {
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
     }
 
-    pub(crate) fn copy_source(&self, sheet_id: u32) -> Option<u32> {
-        self.copy_sources.get(&sheet_id).copied()
+    pub(crate) fn copy_sources(&self) -> &HashMap<u32, u32> {
+        &self.copy_sources
     }
 
     pub(crate) fn zoom(&self, sheet_id: u32) -> SheetZoom {

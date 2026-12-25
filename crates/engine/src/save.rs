@@ -401,6 +401,7 @@ fn full_contents(
         worksheets: (0..sheets.len()).map(full_part).collect(),
         remains: vec![Remains::Nothing; sheets.len()],
         sheet_ids: sheet_ids(data.book),
+        copy_sources: carried.copy_sources().clone(),
         sheet_names: sheet_names(data.book),
         sheet_states: sheet_states(data.book),
         table_digests: HashMap::new(),
