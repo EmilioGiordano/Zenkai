@@ -2342,6 +2342,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the reference the name as the sheet spells it, so `=sales!A1` reads `Sales` and is shown as
   `=Sales!A1` (`sheet_of_reference` in `src/expressions/parser/mod.rs`). Stands on its own. Tests:
   `src/test/test_sheet_names.rs` and `crates/engine/tests/sheet_name_case.rs`.
+- A number read as a text has at most 15 digits, as in Excel, so `LEN(0.1+0.2)` is 3 and
+  `(0.1+0.2)&""` is `0.3` (`number_text` in `src/cast.rs`; used in `src/functions/text`,
+  `src/functions/database.rs` and `src/conditional_formatting.rs`), and `TYPE` of a range of one
+  cell is the type of the cell (`src/functions/information/mod.rs`). Stands on its own. Tests:
+  `src/test/test_one_value_functions_over_arrays.rs`, `src/test/test_fn_type.rs`,
+  `src/test/test_database.rs` and `src/test/conditional_formatting/text.rs`.
 
 Zenkai-only, not for upstream:
 

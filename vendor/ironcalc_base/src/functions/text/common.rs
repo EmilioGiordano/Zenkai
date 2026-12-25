@@ -8,7 +8,7 @@ use regex_lite::Regex;
 use crate::{
     arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
     calc_result::CalcResult,
-    cast::{array_node_to_string, calc_result_to_array_node},
+    cast::{array_node_to_string, calc_result_to_array_node, number_text},
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
@@ -299,7 +299,7 @@ impl<'a> Model<'a> {
                 CalcResult::String(value) => result.push(&value),
                 // Once the text is too long only an error argument still matters.
                 CalcResult::Number(_) if result.is_too_long() => {}
-                CalcResult::Number(value) => result.push(&format!("{value}")),
+                CalcResult::Number(value) => result.push(&number_text(value)),
                 CalcResult::EmptyCell | CalcResult::EmptyArg => {}
                 CalcResult::Boolean(value) => result.push(if value { "TRUE" } else { "FALSE" }),
                 error @ CalcResult::Error { .. } => return error,
@@ -319,7 +319,7 @@ impl<'a> Model<'a> {
                         match self.evaluate_cell(reference) {
                             CalcResult::String(value) => result.push(&value),
                             CalcResult::Number(_) if result.is_too_long() => {}
-                            CalcResult::Number(value) => result.push(&format!("{value}")),
+                            CalcResult::Number(value) => result.push(&number_text(value)),
                             CalcResult::Boolean(value) => {
                                 result.push(if value { "TRUE" } else { "FALSE" })
                             }
@@ -984,7 +984,7 @@ impl<'a> Model<'a> {
         for arg in &args[2..] {
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(_) if joined.is_too_long() => {}
-                CalcResult::Number(value) => join(&mut joined, &format!("{value}")),
+                CalcResult::Number(value) => join(&mut joined, &number_text(value)),
                 CalcResult::Range { left, right } => {
                     if left.sheet != right.sheet {
                         return CalcResult::new_error(
@@ -1000,7 +1000,7 @@ impl<'a> Model<'a> {
                     while let Some(reference) = cells.next(self, walk(&joined)) {
                         match self.evaluate_cell(reference) {
                             CalcResult::Number(_) if joined.is_too_long() => {}
-                            CalcResult::Number(value) => join(&mut joined, &format!("{value}")),
+                            CalcResult::Number(value) => join(&mut joined, &number_text(value)),
                             CalcResult::String(value) if ignore_empty && value.is_empty() => {}
                             CalcResult::String(value) => join(&mut joined, &value),
                             CalcResult::Boolean(value) => {
