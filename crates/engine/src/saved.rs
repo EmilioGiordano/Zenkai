@@ -179,7 +179,7 @@ pub(crate) struct Contents {
 
 impl Contents {
     // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
-    // a sheet the book does not, or one that was hidden or shown since.
+    // a sheet the book does not.
     pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
         let places: HashMap<u32, usize> = self
             .sheet_ids
@@ -189,19 +189,14 @@ impl Contents {
             .collect();
         let mut origins = Vec::with_capacity(book.worksheets.len());
         for sheet in &book.worksheets {
-            let origin = places.get(&sheet.sheet_id).copied();
-            let in_file = origin.and_then(|place| self.sheet_states.get(place));
-            if *in_file.unwrap_or(&SheetState::Visible) != sheet.state {
-                return None;
-            }
-            origins.push(origin);
+            origins.push(places.get(&sheet.sheet_id).copied());
         }
         let found = origins.iter().flatten().collect::<HashSet<_>>().len();
         (found == self.sheet_ids.len()).then_some(origins)
     }
 
-    // As if the file held the sheets of `data` where they are now, the new ones empty and in the
-    // parts a save writes them to. `prints` are those of the sheets of `data`.
+    // As if the file held the sheets of `data` where they are now, the new ones visible, empty and
+    // in the parts a save writes them to. `prints` are those of the sheets of `data`.
     pub(crate) fn arranged(
         &self,
         origins: &[Option<usize>],
@@ -240,7 +235,7 @@ impl Contents {
             sheets: sheets.collect(),
             sheet_ids: sheet_ids(data.book),
             sheet_names: sheet_names.collect(),
-            sheet_states: sheet_states(data.book),
+            sheet_states: arranged(&self.sheet_states, origins, SheetState::Visible),
             filters: arranged(&self.filters, origins, None),
             zooms: arranged(&self.zooms, origins, SheetZoom::default()),
             selected: selected.unwrap_or(self.selected),

@@ -13,7 +13,7 @@ use rust_xlsxwriter::{
     Sparkline, Table, TableColumn, Workbook as Source,
 };
 use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, SheetVisibility};
 
 const NAMES: [&str; 3] = ["Data", "Plots", "Q&A's"];
 const DATA: SheetId = SheetId(0);
@@ -21,6 +21,9 @@ const PLOTS: SheetId = SheetId(1);
 
 const PIVOT_CACHE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" recordCount="0"><cacheSource type="worksheet"><worksheetSource ref="A1:B4" sheet="Data"/></cacheSource><cacheFields count="0"/></pivotCacheDefinition>"#;
+
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 type Parts = BTreeMap<String, String>;
 
@@ -178,11 +181,15 @@ fn unescaped(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-// What a save must keep of a part: a worksheet without its rows, which the model writes.
+// What a save must keep of a part: a worksheet without its rows, which the model writes, and
+// without the mark of a selected tab, which `assert_one_tab_is_active` checks.
 fn around_rows(part: &str) -> String {
+    let part = part
+        .replace(" tabSelected=\"1\"", "")
+        .replace(" tabSelected=\"0\"", "");
     match (part.find("<sheetData"), part.find("</sheetData>")) {
         (Some(start), Some(end)) => format!("{}{}", &part[..start], &part[end..]),
-        _ => part.to_string(),
+        _ => part,
     }
 }
 
@@ -271,6 +278,16 @@ fn assert_relationships_resolve(parts: &Parts) {
 }
 
 fn assert_follows(source: &Parts, saved: &Path, names: [&str; 3]) {
+    assert_parts_follow(source, saved, names);
+    assert!(!parts(saved)["docProps/app.xml"].contains("TitlesOfParts"));
+}
+
+fn assert_follows_with_titles(source: &Parts, saved: &Path) {
+    assert_parts_follow(source, saved, NAMES);
+    assert!(parts(saved)["docProps/app.xml"].contains("TitlesOfParts"));
+}
+
+fn assert_parts_follow(source: &Parts, saved: &Path, names: [&str; 3]) {
     let saved = parts(saved);
     for name in saved.keys().filter(|name| !source.contains_key(*name)) {
         assert!(name.starts_with("xl/worksheets/sheet"), "{name}");
@@ -288,7 +305,6 @@ fn assert_follows(source: &Parts, saved: &Path, names: [&str; 3]) {
         }
         assert_eq!(written, expected(part, names), "{name}");
     }
-    assert!(!saved["docProps/app.xml"].contains("TitlesOfParts"));
     for part in saved.values() {
         roxmltree::Document::parse(part).unwrap();
     }
@@ -308,9 +324,54 @@ fn names_of_the_source(book: &Workbook) -> [String; 3] {
     })
 }
 
+// The place of the sheet the file opens on, which has to be visible, and whether each of its
+// sheets has its tab selected.
+fn tabs(saved: &Path) -> (usize, Vec<bool>) {
+    let parts = parts(saved);
+    let workbook = roxmltree::Document::parse(&parts["xl/workbook.xml"]).unwrap();
+    let named = |name: &str| {
+        let nodes = workbook
+            .descendants()
+            .filter(|node| node.has_tag_name((MAIN, name)));
+        nodes.collect::<Vec<_>>()
+    };
+    let active = named("workbookView")[0]
+        .attribute("activeTab")
+        .unwrap_or("0");
+    let active: usize = active.parse().unwrap();
+    let state = named("sheet")[active].attribute("state");
+    assert!(matches!(state, None | Some("visible")), "{state:?}");
+    let relationships = roxmltree::Document::parse(&parts["xl/_rels/workbook.xml.rels"]).unwrap();
+    let selected = named("sheet").into_iter().map(|sheet| {
+        let id = sheet.attribute((RELATIONSHIPS, "id"));
+        let relationship = relationships
+            .descendants()
+            .find(|node| node.attribute("Id") == id && id.is_some());
+        let target = relationship.unwrap().attribute("Target").unwrap();
+        let part = &parts[&format!("xl/{}", target.trim_start_matches("/xl/"))];
+        part.contains("tabSelected=\"1\"")
+    });
+    (active, selected.collect())
+}
+
+// Excel edits all the selected sheets at once.
+fn assert_one_tab_is_active(saved: &Path) {
+    let (active, tabs) = tabs(saved);
+    for (index, is_selected) in tabs.into_iter().enumerate() {
+        assert_eq!(is_selected, index == active, "{index}");
+    }
+}
+
+fn visibilities(book: &Workbook) -> Vec<SheetVisibility> {
+    let sheets = book.sheets().into_iter();
+    sheets.map(|sheet| sheet.visibility).collect()
+}
+
 fn assert_same_model(book: &Workbook, saved: &Path) {
     let reopened = open(saved);
     assert_eq!(names_of(&reopened), names_of(book));
+    assert_eq!(visibilities(&reopened), visibilities(book));
+    assert_one_tab_is_active(saved);
     for sheet in (0..names_of(book).len() as u32).map(SheetId) {
         for at in ["A1", "A2", "A3", "B2", "B4", "C1"].map(pos) {
             assert_eq!(reopened.input(sheet, at), book.input(sheet, at));
@@ -750,6 +811,101 @@ fn a_formula_of_a_table_moves_with_the_rows_of_the_renamed_sheet_it_reads() {
         "{}",
         formula(&path)
     );
+}
+
+#[test]
+fn a_hidden_sheet_keeps_every_part_and_opens_on_a_visible_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    for sheet in [DATA, PLOTS] {
+        book.hide_sheet(sheet).unwrap();
+        assert_eq!(save(&book, &path), []);
+        assert_follows_with_titles(&held, &path);
+        assert_same_model(&book, &path);
+        let mut reopened = open(&path);
+        reopened.set_input(sheet, pos("A2"), "11").unwrap();
+        assert_eq!(save(&reopened, &dir.path().join("edited.xlsx")), []);
+    }
+    book.unhide_sheets(&[DATA, PLOTS]).unwrap();
+    book.set_input(PLOTS, pos("A1"), "8").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_follows_with_titles(&held, &path);
+    assert_same_model(&book, &path);
+}
+
+// Excel saves grouped sheets with several tabs selected, and other programs select none.
+#[test]
+fn hiding_a_sheet_never_leaves_one_grouped_that_was_not() {
+    let cases: [(&str, &[usize], usize, u32); 7] = [
+        ("0", &[0, 1], 1, 2),
+        ("0", &[0, 1], 0, 2),
+        ("0", &[0, 1], 0, 1),
+        ("2", &[], 0, 1),
+        ("2", &[], 2, 0),
+        ("1", &[0, 1, 2], 1, 0),
+        ("7", &[0], 1, 2),
+    ];
+    for (active, selected, hidden, front) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        let mut held = parts(&path);
+        let workbook = held.get_mut("xl/workbook.xml").unwrap();
+        *workbook = workbook.replace(
+            "<workbookView ",
+            &format!("<workbookView activeTab=\"{active}\" "),
+        );
+        for index in 0..NAMES.len() {
+            let sheet = held
+                .get_mut(&format!("xl/worksheets/sheet{}.xml", index + 1))
+                .unwrap();
+            *sheet = sheet.replace(" tabSelected=\"1\"", "");
+            if selected.contains(&index) {
+                *sheet = sheet.replace("<sheetView ", "<sheetView tabSelected=\"1\" ");
+            }
+        }
+        write_parts(&path, &held);
+        let case = format!("{active} {selected:?} {hidden} {front}");
+
+        let mut book = open(&path);
+        book.hide_sheet(SheetId(hidden as u32)).unwrap();
+        book.select_sheet(SheetId(front));
+        assert_eq!(save(&book, &path), [], "{case}");
+        assert_follows_with_titles(&held, &path);
+        let (opens_on, tabs) = tabs(&path);
+        let stayed = active.parse::<usize>().unwrap();
+        let expected = match stayed == hidden || stayed >= NAMES.len() {
+            true => front as usize,
+            false => stayed,
+        };
+        assert_eq!(opens_on, expected, "{case}");
+        let may_be_selected = |index: usize| {
+            index == expected
+                || (expected == stayed && index != hidden && selected.contains(&index))
+        };
+        for (index, is_selected) in tabs.into_iter().enumerate() {
+            assert!(!is_selected || may_be_selected(index), "{case}: {index}");
+        }
+        book.set_input(SheetId(front), pos("A2"), "8").unwrap();
+        assert_eq!(save(&book, &path), [], "{case}");
+        assert_eq!(self::tabs(&path).0, expected, "{case}");
+    }
+}
+
+#[test]
+fn a_new_sheet_is_hidden_in_its_first_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    let added = book.add_sheet().unwrap();
+    book.hide_sheet(added).unwrap();
+    book.move_sheet(added, 0).unwrap();
+    book.hide_sheet(SheetId(1)).unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_follows(&held, &path, NAMES);
+    assert_same_model(&book, &path);
 }
 
 #[test]
@@ -1389,6 +1545,9 @@ enum Step {
     Move(u32, u32),
     Add,
     Rename(u32, &'static str),
+    Hide(u32),
+    Show(u32),
+    Select(u32),
     Set(u32, i32),
     Undo,
     Redo,
@@ -1411,6 +1570,9 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Add),
         2 => (0u32..3, 0u32..3).prop_map(|(from, to)| Step::Move(from, to)),
         4 => (0u32..3, prop::sample::select(names.to_vec())).prop_map(|(s, n)| Step::Rename(s, n)),
+        3 => (0u32..3).prop_map(Step::Hide),
+        2 => (0u32..3).prop_map(Step::Show),
+        1 => (0u32..3).prop_map(Step::Select),
         2 => (0u32..3, -9i32..9).prop_map(|(s, n)| Step::Set(s, n)),
         2 => Just(Step::Undo),
         1 => Just(Step::Redo),
@@ -1450,6 +1612,12 @@ proptest! {
                 LineStep::Sheets(Step::Move(from, to)) => book.move_sheet(SheetId(from), to),
                 LineStep::Sheets(Step::Rename(sheet, name)) => {
                     book.rename_sheet(SheetId(sheet), name)
+                }
+                LineStep::Sheets(Step::Hide(sheet)) => book.hide_sheet(SheetId(sheet)),
+                LineStep::Sheets(Step::Show(sheet)) => book.unhide_sheets(&[SheetId(sheet)]),
+                LineStep::Sheets(Step::Select(sheet)) => {
+                    book.select_sheet(SheetId(sheet));
+                    Ok(())
                 }
                 LineStep::Sheets(Step::Set(sheet, value)) => {
                     book.set_input(SheetId(sheet), pos("A2"), &value.to_string())
@@ -1506,6 +1674,24 @@ proptest! {
                 Step::Rename(sheet, name) => {
                     let taken = names_of(&book).iter().any(|held| held == name);
                     prop_assert!(book.rename_sheet(SheetId(sheet), name).is_ok() || taken);
+                    continue;
+                }
+                // Refused for the last visible sheet and for one that already is so.
+                Step::Hide(sheet) => {
+                    let visible = visibilities(&book);
+                    let shown = visible.iter().filter(|held| **held == SheetVisibility::Visible);
+                    let refused = visible[sheet as usize] != SheetVisibility::Visible
+                        || shown.count() < 2;
+                    prop_assert_eq!(book.hide_sheet(SheetId(sheet)).is_err(), refused);
+                    continue;
+                }
+                Step::Show(sheet) => {
+                    let refused = visibilities(&book)[sheet as usize] == SheetVisibility::Visible;
+                    prop_assert_eq!(book.unhide_sheets(&[SheetId(sheet)]).is_err(), refused);
+                    continue;
+                }
+                Step::Select(sheet) => {
+                    book.select_sheet(SheetId(sheet));
                     continue;
                 }
                 Step::Set(sheet, value) => {
