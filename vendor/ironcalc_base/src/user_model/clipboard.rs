@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cell::CellValue,
     cf_types::{CfRule, ConditionalFormatting},
-    cut_paste::map_cf_sqref_to_target,
+    cut_paste::{
+        check_formula_length, check_rule_length, check_stored_length, map_cf_sqref_to_target,
+    },
     expressions::types::{Area, CellReferenceIndex},
     model::{CellStructure, KnownFormulas},
     name_rename::RenamedTexts,
@@ -314,6 +316,7 @@ impl<'a> UserModel<'a> {
                                 &source_area,
                             )?),
                         };
+                        formula.as_deref().map_or(Ok(()), check_formula_length)?;
                         let old_value = self
                             .model
                             .workbook
@@ -380,6 +383,9 @@ impl<'a> UserModel<'a> {
                         PastedInput::Typed,
                     )
                 };
+                if input == PastedInput::Typed {
+                    check_formula_length(&new_value)?;
+                }
 
                 let old_value = self
                     .model
@@ -556,6 +562,7 @@ impl<'a> UserModel<'a> {
                 .model
                 .get_defined_name_updates_for_cut(&source_area, target_area)?;
             for (dn_name, dn_scope, old_formula, new_formula) in dn_updates {
+                check_stored_length(&new_formula)?;
                 self.model.replace_defined_name(
                     &dn_name,
                     dn_scope,
@@ -581,6 +588,7 @@ impl<'a> UserModel<'a> {
                 selected_column,
             )?;
             for (cf_sheet, cf_idx, new_range, new_rule) in cf_updates {
+                check_rule_length(&new_rule)?;
                 let old_cf = self
                     .model
                     .workbook

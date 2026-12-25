@@ -465,6 +465,30 @@ fn cutting_and_pasting_a_cached_cell_keeps_its_value_and_copying_it_evaluates_it
 }
 
 #[test]
+fn a_cached_cell_whose_formula_passes_the_length_limit_when_cut_is_refused() {
+    let mut book = cached_arrays().get_model().workbook.clone();
+    let formula = format!(
+        "BDP(\"{}\",R[0]C[-7])",
+        "x".repeat(8_192 - "=BDP(\"\",A1)".len())
+    );
+    let cell = book.worksheets[0].sheet_data.get(1, 8).unwrap();
+    let index = cell.get_formula().unwrap() as usize;
+    book.worksheets[0].shared_formulas[index] = formula;
+    let mut model = UserModel::from_model(Model::from_workbook(book, "en").unwrap());
+    model.new_sheet().unwrap();
+    assert_eq!(model.get_cell_content(0, 1, 8).unwrap().len(), 8_192);
+    let before = cells(&model);
+
+    model.set_selected_cell(1, 8).unwrap();
+    let cut = model.copy_to_clipboard().unwrap();
+    model.set_selected_sheet(1).unwrap();
+    model.set_selected_cell(1, 8).unwrap();
+    let refused = model.paste_from_clipboard(0, (1, 8, 1, 8), &cut.data, true);
+    assert!(refused.unwrap_err().contains("8192"));
+    assert_eq!(cells(&model), before);
+}
+
+#[test]
 fn a_cut_that_splits_a_cached_array_is_refused() {
     let mut model = cached_arrays();
     let before = cells(&model);
