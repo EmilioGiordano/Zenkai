@@ -1321,7 +1321,7 @@ impl Workbook {
                 let index = line_and_step(line.start).0 as usize;
                 formats[index]
                     .iter()
-                    .any(|format| format.entered_under != format.style)
+                    .any(SourceFormat::may_change_once_entered)
             })
             .copied()
             .collect();

@@ -19,6 +19,14 @@ pub(crate) struct SourceFormat {
     pub is_formula: bool,
 }
 
+impl SourceFormat {
+    // A formula entered under General takes the format of the cells it reads, so it changes even
+    // when `style` is General too.
+    pub(crate) fn may_change_once_entered(&self) -> bool {
+        self.is_formula || self.entered_under != self.style
+    }
+}
+
 impl Workbook {
     pub(crate) fn source_formats(
         &self,
