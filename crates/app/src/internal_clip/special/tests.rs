@@ -559,7 +559,8 @@ fn multiplying_a_column_by_a_copied_factor_with_all_pastes_the_format_too_in_one
         outcome,
         Written::Done {
             text_left: 0,
-            wrote: true
+            wrote: true,
+            settled: vec![range("D2:D5")]
         }
     );
     assert_eq!(book.cell(SHEET, cell("D2")).number, Some(49.0 * 1.1));

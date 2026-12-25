@@ -6,7 +6,8 @@ use zenkai_xlsx_reader::start_tag_names;
 use crate::error::EngineError;
 use crate::extended_rules;
 use crate::file::Unsupported;
-use crate::sheet_settings::split_at_cell_data;
+use crate::sheet_settings::{check_without_cells, split_at_cell_data};
+use crate::xlsx_read::engine_error;
 
 // Engine parsing and evaluation recurse on the formula tree; a dedicated stack
 // this large keeps any formula within MAX_FORMULA_CHARS far from overflowing.
@@ -43,7 +44,7 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     // reports its filter.
     let damaged_filter = names.contains("autoFilter")
         && root_start_tag(text) == Some("worksheet")
-        && is_filter_damaged(text);
+        && is_filter_damaged(text)?;
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
@@ -118,17 +119,18 @@ fn root_start_tag(mut rest: &str) -> Option<&str> {
 
 // Whether the part is a sheet whose <autoFilter> holds something the reader drops, judged as
 // the reader judges it, on the sheet without its cells, which may be most of the part.
-fn is_filter_damaged(text: &str) -> bool {
+fn is_filter_damaged(text: &str) -> Result<bool, EngineError> {
     let (head, data, tail) = split_at_cell_data(text);
     let outside = if data.is_empty() {
         Cow::Borrowed(text)
     } else {
+        check_without_cells(head, tail).map_err(engine_error)?;
         Cow::Owned(format!("{head}{tail}"))
     };
-    roxmltree::Document::parse(&outside).is_ok_and(|document| {
+    Ok(roxmltree::Document::parse(&outside).is_ok_and(|document| {
         let sheet = document.root_element();
         sheet.tag_name().name() == "worksheet" && ironcalc::import::is_auto_filter_damaged(sheet)
-    })
+    }))
 }
 
 // Only a workbook part is built into a tree for its protection; any other part naming one,
@@ -289,6 +291,22 @@ mod tests {
             check_part(prefixed.as_bytes()).unwrap(),
             [Unsupported::DamagedFilter]
         );
+    }
+
+    #[test]
+    fn a_filter_is_judged_on_a_sheet_without_cells_only_once_its_nesting_is_checked() {
+        let sheet = |levels: usize| {
+            let inner = levels - 1;
+            format!(
+                r#"<worksheet><![CDATA[ > <sheetData> ]]><sheetData></sheetData><autoFilter ref="A1:B2"/><!-- ]]>{}{} --></worksheet>"#,
+                "<a>".repeat(inner),
+                "</a>".repeat(inner)
+            )
+        };
+        assert!(check_part(sheet(256).as_bytes()).is_ok());
+        let error = check_part(sheet(257).as_bytes()).unwrap_err();
+        assert!(matches!(&error, EngineError::Unsafe(_)), "{error}");
+        assert!(error.to_string().contains("nests"), "{error}");
     }
 
     #[test]

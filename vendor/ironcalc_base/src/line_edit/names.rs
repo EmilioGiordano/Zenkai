@@ -297,6 +297,20 @@ mod tests {
     }
 
     #[test]
+    fn the_symbols_beside_a_sheet_name_belong_to_it() {
+        let edit = LineEdit::insert(0, Axis::Row, 1, 1);
+        for other in ["Data😀!$A$3", "Sales📈Data!$A$3", "Data\u{301}!$A$3"] {
+            assert_eq!(rows(other, edit), other);
+        }
+        for name in ["Data😀", "Cafe\u{301}"] {
+            assert_eq!(
+                edit.name_formula(&format!("{name}!$A$3"), name, true),
+                Some(format!("{name}!$A$4"))
+            );
+        }
+    }
+
+    #[test]
     fn a_reference_without_a_sheet_reads_the_first_one() {
         let edit = LineEdit::insert(1, Axis::Row, 1, 1);
         assert_eq!(edit.name_formula("$A$3", "Data", false), None);

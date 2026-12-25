@@ -12,7 +12,7 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
-const NAMES: [&str; 4] = ["Sales", "Costs", "New data", "Nope"];
+const NAMES: [&str; 5] = ["Sales", "Costs", "New data", "hey!", "Nope"];
 const ROWS: usize = 9;
 
 #[derive(Clone, Debug)]
@@ -33,7 +33,14 @@ enum Op {
 // Column A holds the numbers and column C the formulas, which only read numbers, so none can
 // end up reading itself.
 fn formula() -> impl Strategy<Value = String> {
-    let sheet = prop::sample::select(vec!["Sales!", "Costs!", "'New data'!", "Nope!", ""]);
+    let sheet = prop::sample::select(vec![
+        "Sales!",
+        "Costs!",
+        "'New data'!",
+        "'hey!'!",
+        "Nope!",
+        "",
+    ]);
     let shape = prop::sample::select(vec![
         "=SUM(@A1:A3)",
         "=SUM(@A:A)+Costs!A2",

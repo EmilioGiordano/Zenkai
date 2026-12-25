@@ -140,12 +140,18 @@ fn a_save_that_drops_the_table_writes_the_cells_it_covers_now() {
     }
 }
 
+// Makes the next save write every part.
+fn add_hidden_sheet(book: &mut Workbook) {
+    let added = book.add_sheet().unwrap();
+    book.hide_sheet(added).unwrap();
+}
+
 #[test]
 fn a_save_that_writes_every_part_writes_the_cells_it_covers_now() {
     for target in TARGETS {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened(&dir.path().join("table.xlsx"));
-        book.add_sheet().unwrap();
+        add_hidden_sheet(&mut book);
         let path = dir.path().join("saved.xlsx");
         let names = ["Sheet1!$B$3:$B$5", "SUM(Sheet1!$B$3:$B$5)+Sheet1!$B$5"];
         saved(&book, &path, target, false, names);
@@ -225,9 +231,7 @@ fn a_file_that_keeps_the_table_keeps_the_names_of_all_of_it() {
 fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
     let drops: [fn(&mut Workbook); 2] = [
         |book| book.set_input(DATA, at("B2"), "Renamed").unwrap(),
-        |book| {
-            book.add_sheet().unwrap();
-        },
+        add_hidden_sheet,
     ];
     for (target, drop_table) in TARGETS
         .into_iter()

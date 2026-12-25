@@ -72,7 +72,8 @@ enum Edit {
     OtherSheet,
     SameSheet,
     CrossSheetFormula,
-    RenameSheet,
+    // Only a save that writes every part writes which sheets are hidden.
+    HideSheet,
 }
 
 struct Saved {
@@ -202,7 +203,7 @@ fn saved_after(source: &Path, edit: Edit) -> Saved {
         Edit::OtherSheet => book.set_input(SheetId(1), pos("D10"), "5"),
         Edit::SameSheet => book.set_input(SheetId(0), pos("D10"), "5"),
         Edit::CrossSheetFormula => book.set_input(SheetId(1), pos("A1"), "5"),
-        Edit::RenameSheet => book.rename_sheet(SheetId(1), "Renamed"),
+        Edit::HideSheet => book.hide_sheet(SheetId(1)),
     }
     .unwrap();
     save(&book, &source.with_file_name(format!("{edit:?}.xlsx")))
@@ -346,7 +347,7 @@ fn kept_by_each_path(source: &Path, element: Option<&str>) {
     }
     assert_sound(&same, &original);
 
-    let full = saved_after(source, Edit::RenameSheet);
+    let full = saved_after(source, Edit::HideSheet);
     let (written, lost): (Vec<Unsupported>, Vec<Unsupported>) = found
         .into_iter()
         .partition(|kind| *kind == Unsupported::DataValidation);
@@ -364,7 +365,7 @@ fn an_autofilter_is_written_by_every_save_path() {
     });
     let original = std::fs::read(&path).unwrap();
     assert!(scan(&original).is_empty(), "{:?}", scan(&original));
-    for edit in [Edit::OtherSheet, Edit::SameSheet, Edit::RenameSheet] {
+    for edit in [Edit::OtherSheet, Edit::SameSheet, Edit::HideSheet] {
         let saved = saved_after(&path, edit);
         assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
         let sheet = held_sheet(&saved.bytes);
@@ -829,7 +830,7 @@ fn a_patch_save_after_a_whole_save_brings_nothing_back() {
     });
     let found = scan(&std::fs::read(&path).unwrap());
     let mut book = open_xlsx(&path).unwrap().workbook;
-    book.rename_sheet(SheetId(1), "Renamed").unwrap();
+    book.hide_sheet(SheetId(1)).unwrap();
     let full = save(&book, &path);
     assert_eq!(full.dropped, found);
 

@@ -217,16 +217,16 @@ fn fallback_to_ironcalc(bytes: &[u8], name: &str, declined: &ReadError) -> Outco
 }
 
 fn read_settings(bytes: &[u8]) -> Result<Vec<SheetSettings>, EngineError> {
+    let mut budget = ElementBudget::workbook();
     zenkai_xlsx_reader::sheet_configs_from_bytes(bytes)
-        .map(|configs| {
-            let mut budget = ElementBudget::workbook();
+        .and_then(|configs| {
             configs
                 .iter()
                 .map(|config| {
                     if config.is_empty() {
-                        SheetSettings::default()
+                        Ok(SheetSettings::default())
                     } else {
-                        sheet_settings::read(config, &mut budget)
+                        sheet_settings::read_checked(config, &mut budget)
                     }
                 })
                 .collect()
@@ -273,16 +273,16 @@ fn read_streaming(
         .zip(&opened.notes)
         .map(|((config, links), notes)| {
             if config.is_empty() {
-                return SheetSettings::default();
+                return Ok(SheetSettings::default());
             }
-            let mut settings = sheet_settings::read(config, &mut budget);
+            let mut settings = sheet_settings::read_checked(config, &mut budget)?;
             settings.elements.links_read(links);
             if let Some(notes) = notes {
                 settings.elements.notes_read(notes);
             }
-            settings
+            Ok(settings)
         })
-        .collect();
+        .collect::<Result<_, ReadError>>()?;
     let unsupported = kinds(&found);
     let links = match unsupported.contains(&Unsupported::ExternalLinks) {
         true => {
