@@ -304,6 +304,17 @@ pub(crate) fn patch_plan(
     for (_, (sheet, &in_file)) in copied {
         dropped.extend(carried.unwritable_restored(sheet, in_file));
     }
+    // As a save that writes everything does, for what a copied sheet does not get.
+    let new_sheets = data.book.worksheets.iter().zip(&origins);
+    for (sheet, _) in new_sheets.filter(|(_, origin)| origin.is_none()) {
+        let source = carried
+            .copy_source(sheet.sheet_id)
+            .and_then(|source| on_disk.sheet_ids.iter().position(|id| *id == source));
+        if let Some(source) = source {
+            let copied = carried.kinds_written_whole(sheet.sheet_id);
+            dropped.extend(on_disk.held.of_sheet(source).difference(&copied));
+        }
+    }
     let linked_in_file = kept_tables(data.book, &saved.held);
     let mut sheets = Vec::with_capacity(changed.len());
     let mut notes = Vec::new();
@@ -819,6 +830,8 @@ pub(crate) fn write_patch<W: Write + Seek>(
             workbook,
         );
     }
+    base.check_renamed_names(&rewritten)
+        .map_err(|error| list_failed(saved, refused, &error))?;
     let mut linked = Vec::new();
     if !plan.links.is_empty() {
         let (part_names, mut lists) = package_lists(&mut base, &rewritten).map_err(read_failed)?;
@@ -846,12 +859,14 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map_err(read_failed)?;
         rewritten.insert(exact, bytes);
     }
+    let mut tables = HashSet::with_capacity(plan.tables.len());
     for (part, bytes) in plan.tables {
         let exact = names
             .iter()
             .find(|name| name.eq_ignore_ascii_case(&part))
             .ok_or_else(|| base_unusable(saved)(&"a table part is missing from it"))?
             .clone();
+        tables.insert(exact.clone());
         rewritten.insert(exact, bytes);
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
@@ -880,6 +895,17 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let mut styles_left = plan.styles;
     let mut parts = PartWriter::new(writer)?;
     for (index, name) in names.into_iter().enumerate() {
+        let rows = match worksheets.contains(name.as_str()) {
+            true => RowFormulas::OfTheModel,
+            false => RowFormulas::OfThePart,
+        };
+        let from_the_model = tables.contains(&name)
+            || matches!(sheets.get(&name), Some(SheetPatch::Whole(_)))
+            || notes.contains_key(&normalized_part_name(&name));
+        if from_the_model {
+            base.check_renamed(&name, rows)
+                .map_err(|error| list_failed(saved, refused, &error))?;
+        }
         if let Some(job) = sheets.remove(&name) {
             match job {
                 SheetPatch::Whole(job) => {
@@ -950,10 +976,6 @@ pub(crate) fn write_patch<W: Write + Seek>(
             repair = false;
         } else if renames {
             let _span = tracing::debug_span!("save_part", kind = "renamed", part = %name).entered();
-            let rows = match worksheets.contains(name.as_str()) {
-                true => RowFormulas::OfTheModel,
-                false => RowFormulas::OfThePart,
-            };
             let named = base
                 .names_renamed_sheet(&name, rows)
                 .map_err(|error| list_failed(saved, refused, &error))?;

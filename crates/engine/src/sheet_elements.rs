@@ -591,7 +591,7 @@ impl Elements {
                 Ok(Some(renamed)) => renamed,
                 Ok(None) => continue,
                 Err(error) => {
-                    // It names no sheet a reader finds, and the save that copies it refuses to.
+                    // It names no sheet a reader finds, and a save into its file refuses to.
                     tracing::debug!(%error, element = name, "a renamed sheet is not followed");
                     continue;
                 }

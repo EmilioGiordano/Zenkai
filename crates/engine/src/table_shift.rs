@@ -70,7 +70,7 @@ impl SheetTables {
             .iter()
             .map(|table| {
                 with_sheets_renamed_in_xml(&table.xml, renames).unwrap_or_else(|error| {
-                    // The save that copies the part refuses to.
+                    // A save into the file that holds the part refuses to.
                     tracing::debug!(%error, table = table.name, "a renamed sheet is not followed");
                     None
                 })
