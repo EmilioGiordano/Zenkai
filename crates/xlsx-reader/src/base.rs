@@ -15,8 +15,9 @@ use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
 use crate::sheet_list::{RenamedSheet, with_sheet_names, without_sheet_titles};
 use crate::splice::{
-    ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewZoom, check_zoom,
-    copy_with_zoom, is_cannot_splice, names_renamed_sheet, splice_rows, with_sheets_renamed_in_xml,
+    ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewZoom, cannot_splice,
+    check_zoom, copy_with_zoom, is_cannot_splice, names_renamed_sheet, splice_rows,
+    with_sheets_renamed_in_xml,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
@@ -37,6 +38,28 @@ pub struct BasePackage {
     entries: PartEntries,
     renamed: Vec<RenamedSheet>,
     renames: SheetRenames,
+    // What `names_renamed_sheet` and `copy_renamed` may still expand.
+    scan_left: u64,
+}
+
+// Each part is looked at and then copied, and what a file an open takes expands to fits
+// MAX_TOTAL_BYTES.
+const MAX_SCANNED_BYTES: u64 = 2 * limits::MAX_TOTAL_BYTES;
+
+// Past `left` the part is not copied, and the save writes the whole file from the model.
+struct Capped<'l, R> {
+    inner: R,
+    left: &'l mut u64,
+}
+
+impl<R: Read> Read for Capped<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        *self.left = self.left.checked_sub(read as u64).ok_or_else(|| {
+            cannot_splice("the parts expand past what a save looks through for the sheets")
+        })?;
+        Ok(read)
+    }
 }
 
 pub struct BaseFacts {
@@ -473,6 +496,7 @@ impl BasePackage {
             entries: PartEntries::default(),
             renamed: Vec::new(),
             renames: SheetRenames::default(),
+            scan_left: MAX_SCANNED_BYTES,
         })
     }
 
@@ -492,7 +516,11 @@ impl BasePackage {
         }
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.scan(entry, &self.meter, part);
-        names_renamed_sheet(GuardRead(&mut guard), &self.renames, rows)
+        let part = Capped {
+            inner: GuardRead(&mut guard),
+            left: &mut self.scan_left,
+        };
+        names_renamed_sheet(part, &self.renames, rows)
     }
 
     pub fn copy_renamed(
@@ -503,7 +531,11 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.scan(entry, &self.meter, part);
-        let mut renamed = Renamed::new(GuardRead(&mut guard), &self.renames, rows);
+        let part = Capped {
+            inner: GuardRead(&mut guard),
+            left: &mut self.scan_left,
+        };
+        let mut renamed = Renamed::new(part, &self.renames, rows);
         io::copy(&mut renamed, out)?;
         Ok(())
     }
@@ -1460,6 +1492,41 @@ mod tests {
             place(&format!("{names}<mc:Choice>{names}</mc:Choice>")),
             NamesPlace::Uncertain
         );
+    }
+
+    #[test]
+    fn what_a_rename_looks_through_is_charged_to_one_total() {
+        const _: () = assert!(MAX_SCANNED_BYTES == 16 * 1024 * 1024 * 1024);
+        let dir = tempfile::tempdir().unwrap();
+        let words: String = (0..100_000).map(|number| format!("{number} ")).collect();
+        let prose = format!("<a><t>{words}</t></a>");
+        let chart = format!("<a><t>{words}</t><f>Data!A1</f></a>");
+        let parts = [
+            ("xl/a.xml", prose.as_bytes()),
+            ("xl/b.xml", chart.as_bytes()),
+        ];
+        let whole = chart.len() as u64;
+        for left in [whole, whole - 1] {
+            let mut base = package(dir.path(), &parts);
+            base.rename_sheets(vec![RenamedSheet {
+                sheet_id: 1,
+                old: "Data".to_string(),
+                new: "New".to_string(),
+            }]);
+            let rows = RowFormulas::OfThePart;
+            assert!(!base.names_renamed_sheet("xl/a.xml", rows).unwrap());
+            assert_eq!(base.scan_left, MAX_SCANNED_BYTES - prose.len() as u64);
+            assert!(base.names_renamed_sheet("xl/b.xml", rows).unwrap());
+            base.scan_left = left;
+            let mut copy = Vec::new();
+            let copied = base.copy_renamed("xl/b.xml", rows, &mut copy);
+            if left == whole {
+                copied.unwrap();
+                assert_eq!(copy, chart.replace("Data", "New").as_bytes());
+            } else {
+                assert!(is_cannot_splice(&copied.unwrap_err()));
+            }
+        }
     }
 
     #[test]

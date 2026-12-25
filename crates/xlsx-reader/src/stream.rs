@@ -574,7 +574,8 @@ impl Budgets {
         self.guard(inner, meter, part, true, false)
     }
 
-    // A look at a part before it is copied, whatever its size: only a ratio no file has stops it.
+    // A look at a part before it is copied, whatever its size: only a ratio no file has stops it
+    // here, and the caller bounds the total (`MAX_SCANNED_BYTES`).
     pub(crate) fn scan<R: Read>(
         &self,
         inner: R,
