@@ -260,6 +260,45 @@ impl Model<'_> {
         Some(affected)
     }
 
+    /// Evaluates again once the cells of the circles the last evaluation met hold the values of
+    /// `restored`, as `evaluate_indexed` does. What cannot have read a circle is left as it is.
+    pub(crate) fn evaluate_over_circles(&mut self, restored: &[CellKey], max_cells: usize) {
+        match self.evaluate_readers_of_circles(restored, max_cells) {
+            Some(changed) => self.reevaluate_conditional_formatting(&changed, &[]),
+            None => self.evaluate_indexed(),
+        }
+    }
+
+    // None when only a full evaluation gives the values: with a spill, which the index does not
+    // tell the readers of, a circle that was not restored, whose values depend on the order of the
+    // evaluation, or more than `max_cells` to evaluate.
+    fn evaluate_readers_of_circles(
+        &mut self,
+        restored: &[CellKey],
+        max_cells: usize,
+    ) -> Option<CellSet> {
+        let mut dependencies = self.dependencies.take()?;
+        let is_left = |cell: &CellKey| !self.holds_circular_value(*cell);
+        if !dependencies.spills.is_empty() || dependencies.circular.iter().any(is_left) {
+            return None;
+        }
+        // Volatile formulas included, as those are the ones that read what the index cannot tell.
+        let affected = dependencies.index.affected_within(restored, max_cells)?;
+        let dirty = self.formulas_to_evaluate(&affected);
+        if self.computes_array(&dirty, affected.areas()) {
+            return None;
+        }
+        self.circular_hits = 0;
+        self.circular_cells.clear();
+        if !self.evaluate_only(&affected, &dirty) || self.result_text.is_spent() {
+            return None;
+        }
+        dependencies.circular.clear();
+        dependencies.holds_circular_values = true;
+        self.dependencies = Some(dependencies);
+        Some(affected)
+    }
+
     // In the order of a full evaluation, so recursion stays as shallow as there.
     fn formulas_to_evaluate(&self, affected: &CellSet) -> Vec<CellKey> {
         let mut dirty: Vec<CellKey> = affected.single_cells().iter().copied().collect();

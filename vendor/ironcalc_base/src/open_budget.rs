@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::circles::MAX_EVALUATED_AGAIN;
 use crate::types::{CachedValue, Cell, ErrorValue, FormulaValue, SpillValue, Workbook};
 use crate::Model;
 
@@ -345,13 +346,18 @@ impl Model<'_> {
     /// budget it was built within. A refused model is left half evaluated: drop it. A
     /// later call, or one on a model built otherwise, evaluates without the check.
     pub fn evaluate_opened(&mut self) -> Result<(), String> {
+        self.evaluate_opened_within(MAX_EVALUATED_AGAIN)
+    }
+
+    // Apart so tests can compare with evaluating everything again, which 0 does.
+    pub(crate) fn evaluate_opened_within(&mut self, max_again: usize) -> Result<(), String> {
         let Some(allowance) = self.open_allowance.take() else {
             self.evaluate_indexed();
             return Ok(());
         };
         self.result_text = ResultText::Left(allowance.result_text_bytes());
         self.evaluate_indexed();
-        self.restore_circles();
+        self.restore_circles(max_again);
         let spent = self.result_text.is_spent();
         self.result_text = ResultText::Unbounded;
         if spent {
