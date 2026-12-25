@@ -360,3 +360,15 @@ fn test_logest_basic() {
     assert!((m - 3.0).abs() < 0.01, "m should be ≈3, got {m}");
     assert!((b - 2.0).abs() < 0.01, "b should be ≈2, got {b}");
 }
+
+// The percentiles of one number are that number.
+#[test]
+fn a_name_is_read_once_for_every_position_asked_for() {
+    let mut model = new_empty_model();
+    model.new_defined_name("draw", None, "=RAND()").unwrap();
+    model._set("A1", "=PERCENTILE.INC(draw,{0,1})");
+    model._set("A2", "=COUNT(A1:B1)");
+    model.evaluate();
+    assert_eq!(model._get_text("A2"), "2");
+    assert_eq!(model._get_text("A1"), model._get_text("B1"));
+}
