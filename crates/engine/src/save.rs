@@ -10,12 +10,13 @@ use ironcalc::base::Model;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
-use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
+use ironcalc::export::{LoadCalculation, ValueMetadata, get_package_parts, write_worksheet_xml};
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
 };
 
 use crate::carried_moves::{Counts, Restored};
+use crate::circular_errors::{CircularErrors, load_calculation};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
 use crate::file::{Unsupported, create_temp, remove_temp};
@@ -54,9 +55,11 @@ pub(crate) struct SheetJob {
     pub(crate) part: String,
     pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
+    keep_value: HashSet<i32>,
     pub(crate) settings: Option<SheetSettings>,
     pub(crate) selected: bool,
     pub(crate) replaced_errors: ReplacedErrors,
+    circular_errors: CircularErrors,
 }
 
 impl SheetJob {
@@ -176,6 +179,7 @@ pub(crate) fn rejected(error: impl ToString) -> EngineError {
 pub(crate) struct ModelData<'m> {
     pub(crate) book: &'m ironcalc::base::types::Workbook,
     pub(crate) formulas: &'m [Arc<Vec<(Node, StaticResult)>>],
+    model: &'m Model<'m>,
 }
 
 impl<'m> ModelData<'m> {
@@ -183,7 +187,23 @@ impl<'m> ModelData<'m> {
         ModelData {
             book: &model.workbook,
             formulas: &model.parsed_formulas,
+            model,
         }
+    }
+
+    // Which of the `formulas` a save writes of the sheet keep the value of the file when it is
+    // opened; only looked for when some cell written shows the circular error.
+    pub(crate) fn keep_value(
+        self,
+        index: usize,
+        formulas: &[(Node, StaticResult)],
+        errors: CircularErrors,
+    ) -> Result<HashSet<i32>, EngineError> {
+        if errors == CircularErrors::Absent {
+            return Ok(HashSet::new());
+        }
+        let sheet = u32::try_from(index).map_err(rejected)?;
+        Ok(self.model.formulas_that_keep_file_values(sheet, formulas))
     }
 }
 
@@ -216,14 +236,18 @@ pub(crate) fn sheet_job(
         sheet,
         formulas,
         replaced_errors,
+        circular_errors,
     } = copied_sheet(sheet, formulas)?;
+    let keep_value = data.keep_value(index, &formulas, circular_errors)?;
     Ok(SheetJob {
         part,
         sheet,
         formulas,
+        keep_value,
         settings,
         selected,
         replaced_errors,
+        circular_errors,
     })
 }
 
@@ -306,6 +330,10 @@ fn full_links(
     Ok(links)
 }
 
+fn load_of(sheets: &[SheetJob]) -> LoadCalculation {
+    load_calculation(sheets.iter().map(|job| job.circular_errors))
+}
+
 // With what the file will hold of the model's strings.
 fn package_plan(
     model: &Model<'_>,
@@ -326,7 +354,8 @@ fn package_plan(
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let mut parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
+    let load = load_of(&sheets);
+    let mut parts = get_package_parts(model, load).map_err(|e| rejected(format!("{e:?}")))?;
     let texts = &model.workbook.shared_strings;
     let mut strings = Strings::Absent;
     let mut strings_packing = Packing::Compressed;
@@ -408,6 +437,7 @@ fn full_contents(
     links: usize,
 ) -> Result<Contents, EngineError> {
     let held = Held::written_whole(written_whole(data, carried));
+    let load = load_calculation(sheets.iter().map(SheetPrint::circular_errors));
     let stored_errors = sheets
         .iter()
         .map(|print| StoredErrors::Replaced(print.replaced_errors()))
@@ -441,6 +471,7 @@ fn full_contents(
         refused_by_excel: vec![false; data.book.worksheets.len()],
         stored_errors,
         links,
+        load,
     })
 }
 
@@ -629,6 +660,7 @@ pub(crate) fn write_sheet<W: Write + Seek>(
         &mut buffered,
         &job.sheet,
         &job.formulas,
+        &job.keep_value,
         &dimension,
         job.selected,
         value_metadata,

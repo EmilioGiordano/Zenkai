@@ -3,6 +3,7 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
 
+use crate::circular_errors::CircularErrors;
 use crate::error::EngineError;
 use crate::replaced_errors::ReplacedErrors;
 use crate::row_split::{Formulas, over_formulas, over_rows};
@@ -11,6 +12,7 @@ pub(crate) struct CopiedSheet {
     pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
     pub(crate) replaced_errors: ReplacedErrors,
+    pub(crate) circular_errors: CircularErrors,
 }
 
 // The copy is taken under the workbook's read lock, so a large sheet's rows and formulas
@@ -42,6 +44,7 @@ pub(crate) fn copied_sheet(
     } = sheet;
     let copy_rows = |sheet_data: &CellStore, rows: &[i32]| {
         let mut replaced_errors = ReplacedErrors::default();
+        let mut circular_errors = CircularErrors::default();
         let copied = rows
             .iter()
             .map(|&row| {
@@ -49,13 +52,14 @@ pub(crate) fn copied_sheet(
                     .row_cells(row)
                     .map(|(column, cell)| {
                         replaced_errors.add(row, column, cell);
+                        circular_errors.add(cell);
                         (column, cell.clone())
                     })
                     .collect();
                 (row, cells)
             })
             .collect::<Vec<_>>();
-        (copied, replaced_errors)
+        (copied, replaced_errors, circular_errors)
     };
     let (shares, formulas) = over_rows(sheet_data, copy_rows, || {
         let shares = over_formulas(formulas, |_, share| share.to_vec())?;
@@ -63,8 +67,10 @@ pub(crate) fn copied_sheet(
     })?;
     let mut copied_data = CellStore::new();
     let mut replaced_errors = ReplacedErrors::default();
-    for (rows, replaced) in shares {
+    let mut circular_errors = CircularErrors::default();
+    for (rows, replaced, circular) in shares {
         replaced_errors.join(replaced);
+        circular_errors.join(circular);
         for (row, cells) in rows {
             copied_data.insert_row(row, cells);
         }
@@ -94,6 +100,7 @@ pub(crate) fn copied_sheet(
         sheet: copied,
         formulas,
         replaced_errors,
+        circular_errors,
     })
 }
 

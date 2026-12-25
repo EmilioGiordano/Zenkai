@@ -8,16 +8,17 @@ use std::sync::Arc;
 
 use ironcalc::base::types::{DefinedName, SheetState, Workbook, Worksheet};
 use ironcalc::export::{
-    get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
+    LoadCalculation, get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet, RowFormulas,
     SHARED_STRINGS_PART, STYLES_PART, SheetStates, StyleAppendix, TabMark, ViewEdit, WORKBOOK_PART,
     Written, active_sheet, cannot_splice, is_cannot_splice, normalized_part_name,
-    relationships_part, shared_strings_part, with_sheets_in_order,
+    relationships_part, shared_strings_part, with_full_calculation, with_sheets_in_order,
 };
 
+use crate::circular_errors::{changed_load, load_calculation};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
@@ -100,6 +101,8 @@ pub(crate) struct PatchPlan {
     notes: Vec<Notes>,
     // The links to other workbooks the formulas name and the file does not list.
     links: Vec<ExternalLink>,
+    // What the file asks of Excel on opening, once it is not what it asked before.
+    load: Option<LoadCalculation>,
     // The sheets the file holds under another name.
     renamed: Vec<RenamedSheet>,
     // The sheets it holds and the workbook does not.
@@ -720,6 +723,12 @@ pub(crate) fn patch_plan(
         );
         return Ok(None);
     }
+    let load_now = load_calculation(prints.iter().map(SheetPrint::circular_errors));
+    let load = changed_load(saved, data.book, load_now);
+    if load.is_some() && base.sheet_list == SheetList::Refused {
+        tracing::info!("the options of the file cannot be edited; the save writes everything");
+        return Ok(None);
+    }
     let ids_now = sheet_ids(data.book);
     let order = moved.then(|| ids_now.clone());
     let added = (0..prints.len())
@@ -757,6 +766,7 @@ pub(crate) fn patch_plan(
         refused_by_excel: vec![false; prints.len()],
         stored_errors,
         links: saved.links.saturating_add(links.len()),
+        load: load_now,
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -770,6 +780,7 @@ pub(crate) fn patch_plan(
             kept_rels,
             notes,
             links,
+            load,
             renamed,
             removed,
             added,
@@ -1165,6 +1176,14 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map_err(|error| list_failed(saved, refused, &error))?;
         rewritten.extend(part_names.into_iter().zip(lists.into_parts()));
     }
+    if let Some(load) = plan.load {
+        let (name, workbook) = base
+            .text_of(WORKBOOK_PART, &rewritten)
+            .map_err(read_failed)?;
+        let workbook = with_full_calculation(&workbook, load == LoadCalculation::Full)
+            .map_err(|error| list_failed(saved, refused, &error))?;
+        rewritten.insert(name, workbook.into_bytes());
+    }
     if relists {
         match base.properties_without_sheet_titles() {
             Ok(properties) => rewritten.extend(properties),
@@ -1441,6 +1460,7 @@ mod tests {
                 refused_by_excel: vec![false],
                 stored_errors: Vec::new(),
                 links: 0,
+                load: ironcalc::export::LoadCalculation::AsSet,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,

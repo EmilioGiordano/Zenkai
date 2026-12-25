@@ -3,7 +3,7 @@
 // means what a whole rewrite would; a part the copy cannot vouch for fails the save with
 // `RowsNotCopied` and is written whole by the next save, which still copies the other parts.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufWriter, Seek, Write};
 use std::ops::RangeInclusive;
 
@@ -19,6 +19,7 @@ use zenkai_xlsx_reader::{
     AnchorKind, BasePackage, ReachingAnchor, RowSpan, ViewEdit, cannot_splice,
 };
 
+use crate::circular_errors::CircularErrors;
 use crate::error::EngineError;
 use crate::fingerprint::{MAX_ROW, ROWS_PER_BLOCK, SheetPrint, UsedBounds};
 use crate::replaced_errors::ReplacedErrors;
@@ -80,6 +81,7 @@ pub(crate) struct RowJob {
     // Only the rows in `spans`, with their formulas renumbered into `formulas`.
     pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
+    keep_value: HashSet<i32>,
     // Every row written in `spans`, in order.
     rows: Vec<i32>,
     spans: Vec<RowSpan>,
@@ -245,6 +247,7 @@ pub(crate) fn row_job(
         default_sizes: sheet.default_sizes,
     };
     let mut replaced_errors = ReplacedErrors::default();
+    let mut circular_errors = CircularErrors::default();
     for span in &spans {
         for row in span_rows(span) {
             if !sheet.sheet_data.has_row(row) {
@@ -255,6 +258,7 @@ pub(crate) fn row_job(
                 .row_cells(row)
                 .map(|(column, cell)| {
                     replaced_errors.add(row, column, cell);
+                    circular_errors.add(cell);
                     Ok((
                         column,
                         renumbered(cell, parsed, &mut formulas, &mut numbers)?,
@@ -265,12 +269,14 @@ pub(crate) fn row_job(
             rows.insert(row);
         }
     }
+    let keep_value = data.keep_value(index, &formulas, circular_errors)?;
     Ok(RowJob {
         part,
         views: ViewEdit::default(),
         dimension: bounds_reference(bounds),
         sheet: small,
         formulas,
+        keep_value,
         rows: rows.into_iter().collect(),
         spans,
         outline,
@@ -351,6 +357,7 @@ impl RowJob {
                 out,
                 &self.sheet,
                 &self.formulas,
+                &self.keep_value,
                 styles,
                 rows,
                 shared,
@@ -362,6 +369,7 @@ impl RowJob {
             &mut written,
             &self.sheet,
             &self.formulas,
+            &self.keep_value,
             styles,
             rows,
             shared,

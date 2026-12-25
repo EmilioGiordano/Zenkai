@@ -4738,10 +4738,18 @@ fn evaluated(
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Result<Workbook, EngineError> {
+    let asks = |model: &Model| {
+        let settings = &model.workbook.settings;
+        settings.calculation.full_calculation_on_load
+    };
+    let asked = asks(&model);
     let mut model = UserModel::from_model(model);
     tracing::info_span!("open_evaluate")
         .in_scope(|| model.evaluate_opened())
         .map_err(model_error)?;
+    if asked && !asks(model.get_model()) {
+        saved.asks_for_circles(&model.get_model().workbook);
+    }
     Ok(warmed(model, carried, saved, opened))
 }
 
