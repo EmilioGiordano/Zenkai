@@ -1089,7 +1089,9 @@ impl<'a> Model<'a> {
 
             match original_range {
                 Some((true, _)) => {
-                    if (array_width, array_height) != (1, 1) && !self.may_spill(sheet, cell) {
+                    if (array_width, array_height) != (1, 1)
+                        && !self.is_evaluated_first(sheet, cell)
+                    {
                         self.late_spills.push(cell_reference);
                     }
                     if row + array_height - 1 > LAST_ROW || column + array_width - 1 > LAST_COLUMN {
@@ -3579,6 +3581,20 @@ impl<'a> Model<'a> {
     /// value, such as `SUM(ABS(A1:A3))`, needs no ordering before the cells that read it: a
     /// column of them costs what a column of plain formulas does.
     pub fn may_spill(&self, sheet: u32, cell: &Cell) -> bool {
+        let is_blocked = || {
+            matches!(
+                cell,
+                Cell::ArrayFormula(array) if array.kind == ArrayKind::Dynamic
+                    && matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL)
+            )
+        };
+        is_blocked() || self.is_evaluated_first(sheet, cell)
+    }
+
+    // The order of an evaluation leaves out a `#SPILL!` in the cell: it may have been read from
+    // another one, and then a circle would depend on what the cell held before. A formula that
+    // spills after all is a late spill.
+    fn is_evaluated_first(&self, sheet: u32, cell: &Cell) -> bool {
         let Cell::ArrayFormula(array) = cell else {
             return false;
         };
@@ -3592,10 +3608,7 @@ impl<'a> Model<'a> {
                         || gives_one_value_by_names(node, &self.parsed_defined_names)
                 })
         };
-        let is_blocked =
-            || matches!(&array.v, FormulaValue::Error(error) if error.ei == Error::SPILL);
-        array.kind == ArrayKind::Dynamic
-            && (array.r != (1, 1) || is_blocked() || !gives_one_value())
+        array.kind == ArrayKind::Dynamic && (array.r != (1, 1) || !gives_one_value())
     }
 
     /// Collects all dynamic-formula anchor cells that may spill in natural (sheet, row, column)
@@ -3609,7 +3622,8 @@ impl<'a> Model<'a> {
             }
             for row in worksheet.sheet_data.rows_sorted() {
                 for (col, cell) in worksheet.sheet_data.row_cells(row) {
-                    if self.may_spill(sheet_index as u32, cell) && !cell.is_cached_value() {
+                    if self.is_evaluated_first(sheet_index as u32, cell) && !cell.is_cached_value()
+                    {
                         spill_cells.push(CellReferenceIndex {
                             sheet: sheet_index as u32,
                             row,

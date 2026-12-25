@@ -2088,6 +2088,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the patches above on incremental recalculation, lookup indexes and filling by sharing.
   Tests: `src/test/test_incremental.rs`, `src/test/test_typed_formula_kind.rs` and
   `src/test/user_model/test_fill_formula.rs`.
+- A `#SPILL!` that such a formula read from another cell no longer puts it before the plain ones
+  (`Model::is_evaluated_first` in `src/model.rs`), which gave a circle another error until the next
+  full evaluation. Needs the patch above. Tests: `src/test/test_incremental_cycles.rs`.
 - ROW and COLUMN give one number per row or column of a range, so `SUM(LARGE(A1:A9,ROW(1:3)))` adds
   three values; they gave only the first. A plain formula takes the first one unless an array
   argument reads it, as `SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))` does, and `@ROW(A:A)` never builds the
