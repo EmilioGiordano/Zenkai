@@ -72,6 +72,8 @@ mod disabled_paths;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+#[cfg(test)]
+mod edit_spilled_paths;
 mod error_convert;
 mod error_convert_orchestration;
 mod error_convert_render;
