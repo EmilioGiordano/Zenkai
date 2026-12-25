@@ -288,7 +288,7 @@ fn a_calculated_column_formatted_as_text_still_calculates_its_new_rows() {
         TableColumn::new().set_header("Jan"),
         TableColumn::new()
             .set_header("Twice")
-            .set_formula("Table1[@Jan]*2"),
+            .set_formula("Table1[@[Jan]]*2"),
     ];
     let table = Table::new().set_name("Table1").set_columns(&columns);
     sheet.add_table(0, 0, 3, 1, &table).unwrap();
