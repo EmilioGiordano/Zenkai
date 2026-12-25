@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::{SheetState, Workbook};
-use ironcalc::export::{ValueMetadata, names_a_sheet, shared_strings_in_use};
+use ironcalc::export::{ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
 
@@ -54,11 +54,22 @@ impl Stamp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Strings {
     Absent,
-    // The file's shared strings part holds the model's first `n` strings in order.
-    Aligned(usize, EndSpaces),
+    Aligned(FileStrings),
+}
+
+// A shared strings part that holds the model's first `count` strings in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStrings {
+    pub(crate) count: usize,
+    pub(crate) spaces: EndSpaces,
+    // Never less than the part takes: a copy may drop its counts.
+    pub(crate) bytes: u64,
+    // The numbers, in order, of the strings no cell held, which are empty in it. An undo can
+    // bring one back, and then only a save that writes everything writes it.
+    pub(crate) emptied: Arc<[usize]>,
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.
@@ -121,9 +132,6 @@ impl Remains {
 pub(crate) struct Contents {
     pub(crate) worksheets: Vec<String>,
     pub(crate) strings: Strings,
-    // Places in the shared strings part of the texts no cell used when it was written, which
-    // it holds empty.
-    pub(crate) emptied_strings: Vec<usize>,
     pub(crate) styles: StylesBase,
     pub(crate) book: u64,
     // The filter ranges the workbook part names, by sheet position.
@@ -170,16 +178,6 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
-    // Whether a cell uses a text the file holds empty: an undo or an edit brought it back.
-    pub(crate) fn lacks_a_text_of(&self, book: &Workbook) -> bool {
-        if self.emptied_strings.is_empty() {
-            return false;
-        }
-        let in_use = shared_strings_in_use(book);
-        let used = |place: &usize| in_use.get(*place) == Some(&true);
-        self.emptied_strings.iter().any(used)
-    }
-
     // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
     // a sheet the book does not, or one that was hidden or shown since.
     pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
@@ -563,7 +561,16 @@ pub(crate) fn opened(
 ) -> Option<SavedFile> {
     let strings = match layout.shared_strings {
         SharedStrings::Absent => Strings::Absent,
-        SharedStrings::Aligned(count, spaces) => Strings::Aligned(count, spaces),
+        SharedStrings::Aligned {
+            items,
+            bytes,
+            spaces,
+        } => Strings::Aligned(FileStrings {
+            count: items,
+            spaces,
+            bytes,
+            emptied: Arc::default(),
+        }),
         SharedStrings::Unaligned => {
             tracing::info!("the shared strings do not line up; the first save writes everything");
             return None;
@@ -598,7 +605,6 @@ pub(crate) fn opened(
                 table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,
                 strings,
-                emptied_strings: Vec::new(),
                 styles,
                 book,
                 filters: filter_areas(data.book),

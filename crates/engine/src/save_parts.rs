@@ -26,6 +26,22 @@ const GENERATED_COMPRESSION: CompressionMethod = CompressionMethod::Deflated;
 // original file's size), level 1 took 1.0 s (148 MB).
 const DEFLATE_LEVEL: i32 = 3;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Packing {
+    Compressed,
+    // Still a deflated part, in blocks that hold the bytes as they are.
+    Stored,
+}
+
+impl Packing {
+    fn level(self) -> i32 {
+        match self {
+            Packing::Compressed => DEFLATE_LEVEL,
+            Packing::Stored => 0,
+        }
+    }
+}
+
 pub(crate) struct PartWriter<W: Write + Seek> {
     zip: ZipWriter<Recorder<W>>,
     ledger: Rc<RefCell<Ledger>>,
@@ -53,9 +69,13 @@ impl<W: Write + Seek> PartWriter<W> {
     }
 
     pub(crate) fn start_generated(&mut self, name: &str) -> Result<(), EngineError> {
+        self.start_packed(name, Packing::Compressed)
+    }
+
+    pub(crate) fn start_packed(&mut self, name: &str, packing: Packing) -> Result<(), EngineError> {
         let options = FileOptions::default()
             .compression_method(GENERATED_COMPRESSION)
-            .compression_level(Some(DEFLATE_LEVEL));
+            .compression_level(Some(packing.level()));
         self.next_entry(|zip| zip.start_file(name, options).map_err(rejected))?;
         self.ledger.borrow_mut().record();
         self.open = Some(OpenPart::new(name)?);

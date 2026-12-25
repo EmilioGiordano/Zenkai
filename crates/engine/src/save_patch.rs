@@ -6,11 +6,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
 
-use ironcalc::base::types::{DefinedName, Workbook};
+use ironcalc::base::types::{DefinedName, Workbook, Worksheet};
 use ironcalc::export::{
     get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
-use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, RenamedSheet, RowFormulas, SHARED_STRINGS_PART,
@@ -24,23 +23,24 @@ use crate::file::Unsupported;
 use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::save::{
-    History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job, write_sheet,
+    Asked, History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job,
+    write_sheet,
 };
-use crate::save_parts::PartWriter;
+use crate::save_parts::{Packing, PartWriter};
 use crate::save_rows::{RowCopy, RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{
-    Contents, Metadata, Remains, SavedFile, SheetList, Strings, sheet_ids, sheet_names,
-    sheet_states,
+    Contents, FileStrings, Metadata, Remains, SavedFile, SheetList, Strings, sheet_ids,
+    sheet_names, sheet_states,
 };
 use crate::sheet_elements::Relationships;
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
-use crate::string_marks::{MARKS_LEFT_OUT, repair_within_limit, within_limit};
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::SheetTables;
+use crate::unused_texts::{fits, fitting, name_any, packing};
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -66,6 +66,15 @@ impl SheetPatch {
         }
     }
 
+    // The sheet with the cells written; none when only the zoom is.
+    fn cells(&self) -> Option<&Worksheet> {
+        match self {
+            SheetPatch::Whole(job) => Some(&job.sheet),
+            SheetPatch::Rows(job) => Some(&job.sheet),
+            SheetPatch::Zoom { .. } => None,
+        }
+    }
+
     fn writes_cells(&self) -> bool {
         !matches!(self, SheetPatch::Zoom { .. })
     }
@@ -74,14 +83,8 @@ impl SheetPatch {
 pub(crate) struct PatchPlan {
     pub(crate) base: Arc<SavedFile>,
     sheets: Vec<SheetPatch>,
-    // Whole <si> elements for the strings the model added since the file was written,
-    // which held `strings_in_file`.
-    strings: String,
-    strings_in_file: usize,
-    // `Unmarked` when the copy of the part must also mark the texts Excel would trim.
-    end_spaces: EndSpaces,
-    // What the part may take with its marks; past it they are left out.
-    pub(crate) strings_limit: u64,
+    // None when the part is copied as it is.
+    strings: Option<StringsPatch>,
     // The styles the edits created, which go at the end of the file's styles part.
     styles: Option<Box<StyleAppendix>>,
     filter_names: Option<FilterNames>,
@@ -102,6 +105,101 @@ pub(crate) struct PatchPlan {
     added: Vec<AddedSheet>,
     // The ids of all of them, once they are not the ones of the file with the new ones after.
     order: Option<Vec<u32>>,
+}
+
+// What the copy of the shared strings part takes.
+struct StringsPatch {
+    // How many strings the file's part holds.
+    in_file: usize,
+    // Whole <si> elements for the strings the model added since, which go after those.
+    added: String,
+    // `Unmarked` when the copy must also mark the texts Excel would trim.
+    spaces: EndSpaces,
+    packing: Packing,
+}
+
+struct StringsPlan {
+    patch: Option<StringsPatch>,
+    written: Strings,
+}
+
+// None when only a save that writes everything can write the texts. `sheets` are all those
+// written: only they can hold a text the file lacks.
+fn strings_plan(
+    in_file: &Strings,
+    texts: &[String],
+    sheets: &[SheetPatch],
+    asked: Asked<'_>,
+) -> Option<StringsPlan> {
+    let writes_cells = sheets.iter().any(SheetPatch::writes_cells);
+    let as_it_is = StringsPlan {
+        patch: None,
+        written: in_file.clone(),
+    };
+    let file = match in_file {
+        Strings::Aligned(file) => file,
+        Strings::Absent if writes_cells && !texts.is_empty() => {
+            tracing::info!("the file has no shared strings part; the save writes everything");
+            return None;
+        }
+        Strings::Absent => return Some(as_it_is),
+    };
+    let added = match writes_cells {
+        true => texts.get(file.count..),
+        false => Some(&[] as &[String]),
+    };
+    let Some(added) = added else {
+        tracing::info!("the shared strings shrank; the save writes everything");
+        return None;
+    };
+    let cells = || sheets.iter().filter_map(SheetPatch::cells);
+    if name_any(cells(), &file.emptied) {
+        tracing::info!("a cell holds a text the file lacks; the save writes everything");
+        return None;
+    }
+    // A save of the document with an edit repairs the part; one without edits, and a
+    // recovery copy, copy it as it is.
+    let edited =
+        asked.target == SaveTarget::Document && (asked.history == History::Edited || writes_cells);
+    let spaces = match edited {
+        true => file.spaces,
+        false => EndSpaces::Marked,
+    };
+    if added.is_empty() && spaces == EndSpaces::Marked {
+        return Some(as_it_is);
+    }
+    let items: String = added
+        .iter()
+        .map(|text| get_shared_string_item_xml(text))
+        .collect();
+    let copied = file.bytes + spaces.marking_bytes();
+    let (items, emptied) = fitting(items, file.count, copied, asked.text_limits.part, cells());
+    if !fits(&items, copied, asked.text_limits.part) {
+        tracing::info!("the texts do not fit after those of the file; the save writes everything");
+        return None;
+    }
+    let emptied: Arc<[usize]> = match emptied.is_empty() {
+        true => file.emptied.clone(),
+        false => file.emptied.iter().copied().chain(emptied).collect(),
+    };
+    let written = FileStrings {
+        count: file.count + added.len(),
+        spaces: match edited {
+            true => EndSpaces::Marked,
+            false => file.spaces,
+        },
+        bytes: copied + items.len() as u64,
+        emptied,
+    };
+    Some(StringsPlan {
+        patch: Some(StringsPatch {
+            in_file: file.count,
+            added: items,
+            spaces,
+            packing: packing(texts, &written.emptied, asked.text_limits.empty),
+        }),
+        written: Strings::Aligned(written),
+    })
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -180,8 +278,7 @@ pub(crate) fn patch_plan(
     book: u64,
     prints: &[SheetPrint],
     data: ModelData<'_>,
-    target: SaveTarget,
-    history: History,
+    asked: Asked<'_>,
     carried: &Carried,
 ) -> Result<Option<Patched>, EngineError> {
     let on_disk = &base.contents;
@@ -208,10 +305,6 @@ pub(crate) fn patch_plan(
         tracing::info!("the list of sheets cannot be edited in place; the save writes everything");
         return Ok(None);
     }
-    if saved.lacks_a_text_of(data.book) {
-        tracing::info!("a cell uses a text the file holds empty; the save writes everything");
-        return Ok(None);
-    }
     if !saved.styles.unchanged(&data.book.styles)? {
         tracing::info!("a style the file holds changed; the save writes everything");
         return Ok(None);
@@ -234,43 +327,6 @@ pub(crate) fn patch_plan(
         sheets = prints.len(),
         "the save copies the sheets that did not change"
     );
-    let all_strings = &data.book.shared_strings;
-    let strings_in_file = match saved.strings {
-        Strings::Aligned(count, _) => count,
-        Strings::Absent => 0,
-    };
-    // A save of the document with an edit repairs the part; one without edits, and a
-    // recovery copy, copy it as it is.
-    let edited =
-        target == SaveTarget::Document && (history == History::Edited || !changed.is_empty());
-    let end_spaces = match saved.strings {
-        Strings::Aligned(_, found) if edited => found,
-        _ => EndSpaces::Marked,
-    };
-    let (strings, written_strings) = match saved.strings {
-        Strings::Aligned(count, _) if changed.is_empty() && end_spaces != EndSpaces::Marked => {
-            (String::new(), Strings::Aligned(count, EndSpaces::Marked))
-        }
-        _ if changed.is_empty() => (String::new(), saved.strings),
-        Strings::Aligned(count, _) => match all_strings.get(count..) {
-            Some(added) => (
-                added
-                    .iter()
-                    .map(|text| get_shared_string_item_xml(text))
-                    .collect::<String>(),
-                Strings::Aligned(all_strings.len(), EndSpaces::Marked),
-            ),
-            None => {
-                tracing::info!("the shared strings shrank; the save writes everything");
-                return Ok(None);
-            }
-        },
-        Strings::Absent if all_strings.is_empty() => (String::new(), Strings::Absent),
-        Strings::Absent => {
-            tracing::info!("the file has no shared strings part; the save writes everything");
-            return Ok(None);
-        }
-    };
     let filters = filter_areas(data.book);
     let renamed_filter = saved
         .sheet_names
@@ -480,6 +536,10 @@ pub(crate) fn patch_plan(
             });
         }
     }
+    let Some(strings) = strings_plan(&saved.strings, &data.book.shared_strings, &sheets, asked)
+    else {
+        return Ok(None);
+    };
     let mut tables = Vec::new();
     for (index, sheet) in data.book.worksheets.iter().enumerate() {
         let in_file = remains.get(index).copied().unwrap_or(Remains::Nothing);
@@ -518,7 +578,7 @@ pub(crate) fn patch_plan(
         }
     }
     let links = named_links.missing_from(saved.links);
-    if target == SaveTarget::Document {
+    if asked.target == SaveTarget::Document {
         named_links.check_listed(saved.links.saturating_add(links.len()), || {
             let mut in_cells = NamedLinks::default();
             for sheet in &sheets {
@@ -553,8 +613,7 @@ pub(crate) fn patch_plan(
         .collect();
     let contents = Contents {
         worksheets: saved.worksheets.clone(),
-        strings: written_strings,
-        emptied_strings: saved.emptied_strings.clone(),
+        strings: strings.written,
         styles,
         book,
         filters,
@@ -582,10 +641,7 @@ pub(crate) fn patch_plan(
         plan: PatchPlan {
             base,
             sheets,
-            strings,
-            strings_in_file,
-            end_spaces,
-            strings_limit: MAX_WHOLE_PART_BYTES,
+            strings: strings.patch,
             styles: appendix.map(Box::new),
             filter_names,
             names,
@@ -692,10 +748,10 @@ fn check_strings(
 ) -> Result<(), EngineError> {
     let unusable = base_unusable(base);
     let present = names.iter().any(|name| name == strings_part);
-    let same = match base.contents.strings {
+    let same = match &base.contents.strings {
         Strings::Absent => !present,
-        Strings::Aligned(count, _) => {
-            present && package.shared_string_count().map_err(|e| unusable(&e))? == Some(count)
+        Strings::Aligned(file) => {
+            present && package.shared_string_count().map_err(|e| unusable(&e))? == Some(file.count)
         }
     };
     if !same {
@@ -706,7 +762,7 @@ fn check_strings(
     Ok(())
 }
 
-// The worksheet parts a save could not write in place.
+// What a save could not write, or not in place.
 #[derive(Debug, Default)]
 pub(crate) struct Refused {
     // Its rows: the save failed, and the next one writes the sheet whole.
@@ -758,7 +814,6 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let read_failed = |error: zenkai_xlsx_reader::ReadError| read_failed(&error);
     let copy_failed = base_unusable(saved);
     let copy_failed = |error: std::io::Error| copy_failed(&error);
-    let strings_in_file = plan.strings_in_file;
     let checks = tracing::info_span!("save_base_checks").entered();
     let mut base = BasePackage::open(&saved.path).map_err(read_failed)?;
     let names = base.part_names().map_err(read_failed)?;
@@ -784,24 +839,8 @@ pub(crate) fn write_patch<W: Write + Seek>(
         .map(String::as_str)
         .collect();
     let mut strings_left = plan.strings;
-    let mut end_spaces = plan.end_spaces;
-    if end_spaces != EndSpaces::Marked || !strings_left.is_empty() {
-        let size = base.part_size(&strings_part).map_err(read_failed)?;
-        let appended = strings_left.len() as u64;
-        let found = end_spaces;
-        end_spaces = repair_within_limit(found, size, appended, plan.strings_limit);
-        strings_left = within_limit(
-            strings_left,
-            size + end_spaces.marking_bytes(),
-            plan.strings_limit,
-        );
-        if end_spaces != found || (strings_left.len() as u64) < appended {
-            tracing::warn!("{MARKS_LEFT_OUT}");
-        }
-    }
     // Appending and repairing check the count as they copy.
-    let mut repair = end_spaces != EndSpaces::Marked;
-    if writes_cells && strings_left.is_empty() && !repair {
+    if writes_cells && strings_left.is_none() {
         check_strings(saved, &mut base, &names, &strings_part)?;
     }
     // A rewritten sheet written without the elements that point into its relationships
@@ -994,19 +1033,18 @@ pub(crate) fn write_patch<W: Write + Seek>(
             base.copy_styles(saved.contents.styles.counts, &appendix, &mut buffered)
                 .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
-        } else if name == strings_part && (repair || !strings_left.is_empty()) {
+        } else if let Some(strings) = strings_left.take_if(|_| name == strings_part) {
             let _span = tracing::debug_span!("save_part", kind = "strings", part = %name).entered();
-            parts.start_generated(&name)?;
+            parts.start_packed(&name, strings.packing)?;
             let mut buffered = BufWriter::new(&mut parts);
             base.copy_shared_strings(
-                strings_in_file,
-                std::mem::take(&mut strings_left).as_bytes(),
-                end_spaces,
+                strings.in_file,
+                strings.added.as_bytes(),
+                strings.spaces,
                 &mut buffered,
             )
             .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
-            repair = false;
         } else if renames {
             let _span = tracing::debug_span!("save_part", kind = "renamed", part = %name).entered();
             let named = base
@@ -1034,8 +1072,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
         write_sheet(&mut parts, *job, value_metadata)?;
     }
     if !sheets.is_empty()
-        || !strings_left.is_empty()
-        || repair
+        || strings_left.is_some()
         || styles_left.is_some()
         || !rewritten.is_empty()
         || !notes.is_empty()
@@ -1061,13 +1098,14 @@ mod tests {
     use crate::error::EngineError;
     use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
-    use crate::save::{History, ModelData, SaveTarget};
+    use crate::save::{Asked, History, ModelData, SaveTarget};
     use crate::saved::{
-        Contents, Metadata, Remains, SavedFile, SheetList, Stamp, Strings, sheet_ids, sheet_names,
-        sheet_prints, sheet_states,
+        Contents, FileStrings, Metadata, Remains, SavedFile, SheetList, Stamp, Strings, sheet_ids,
+        sheet_names, sheet_prints, sheet_states,
     };
     use crate::sheet_settings::Carried;
     use crate::style_growth::StylesBase;
+    use crate::unused_texts::TextLimits;
 
     #[test]
     fn a_changed_sheet_missing_from_the_saved_parts_fails_the_save() {
@@ -1086,8 +1124,12 @@ mod tests {
             stamp: Stamp::of(&path).unwrap(),
             contents: Contents {
                 worksheets: Vec::new(),
-                strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
-                emptied_strings: Vec::new(),
+                strings: Strings::Aligned(FileStrings {
+                    count: data.book.shared_strings.len(),
+                    spaces: EndSpaces::Marked,
+                    bytes: 0,
+                    emptied: Arc::default(),
+                }),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
                 book,
                 filters: filter_areas(data.book),
@@ -1120,8 +1162,12 @@ mod tests {
             book,
             &prints,
             data,
-            SaveTarget::Document,
-            History::Edited,
+            Asked {
+                path: &path,
+                target: SaveTarget::Document,
+                history: History::Edited,
+                text_limits: TextLimits::OF_AN_OPEN,
+            },
             &carried,
         ) else {
             panic!("a plan for a sheet the saved file lacks was not rejected");

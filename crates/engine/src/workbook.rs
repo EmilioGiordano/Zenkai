@@ -43,7 +43,7 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::save::{History, ModelData, SaveSnapshot, SaveTarget};
+use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::Relationships;
@@ -53,6 +53,7 @@ use crate::sort_header::sort_has_header;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
+use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
@@ -2203,16 +2204,28 @@ impl Workbook {
         path: &std::path::Path,
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
+        self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
+    }
+
+    pub(crate) fn save_snapshot_within(
+        &self,
+        path: &std::path::Path,
+        target: SaveTarget,
+        text_limits: TextLimits,
+    ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
         let history = match self.model.undo_depth() {
             0 => History::Untouched,
             _ => History::Edited,
         };
         crate::save::snapshot(
-            path,
-            target,
+            Asked {
+                path,
+                target,
+                history,
+                text_limits,
+            },
             model,
-            history,
             &self.carried,
             &self.saved,
             &self.opened,
