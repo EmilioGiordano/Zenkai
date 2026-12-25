@@ -29,7 +29,7 @@ use crate::error::XlsxError;
 use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
-    part_names::{relationship_part_name, relationships_part, PartEntries},
+    part_names::{is_external, relationship_part_name, relationships_part, PartEntries},
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, SharedStrings},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
@@ -618,6 +618,10 @@ fn load_sheet_rels<R: Read + std::io::Seek>(
     for rel in rels {
         let t = get_attribute(&rel, "Type")?.to_string();
         if !t.ends_with("comments") && !t.ends_with("table") {
+            continue;
+        }
+        // It names no part of the file: the sheet is read without its notes or that table.
+        if is_external(rel.attribute("TargetMode")) {
             continue;
         }
         let target = get_attribute(&rel, "Target")?;
@@ -1400,6 +1404,32 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[test]
+    fn an_external_comments_or_table_relationship_names_nothing_to_load() {
+        for kind in ["comments", "table"] {
+            for mode in ["External", "external"] {
+                let rels = format!(
+                    "<Relationships><Relationship Type=\"x/{kind}\" Target=\"../a.xml\" TargetMode=\"{mode}\"/></Relationships>"
+                );
+                let mut archive = archive_with(&[
+                    ("xl/worksheets/_rels/s1.xml.rels", &rels),
+                    ("xl/a.xml", COMMENTS),
+                ]);
+                let mut tables = HashMap::new();
+                let comments = load_sheet_rels(
+                    &mut archive,
+                    &mut PartEntries::default(),
+                    "xl/worksheets/s1.xml",
+                    &mut tables,
+                    "S",
+                )
+                .unwrap();
+                assert!(comments.is_empty(), "{kind} {mode}");
+                assert!(tables.is_empty(), "{kind} {mode}");
+            }
+        }
+    }
+
     const COMMENTS: &str = "<comments><commentList><comment ref=\"A1\"><text><t>hi</t></text></comment></commentList></comments>";
 
     fn comments_rels(target: &str) -> String {
@@ -1481,13 +1511,8 @@ mod tests {
     }
 
     #[test]
-    fn comments_above_the_package_root_or_external_are_an_error() {
-        let external = "<Relationships><Relationship Type=\"x/comments\" Target=\"../x\" TargetMode=\"External\"/></Relationships>";
-        for rels in [
-            comments_rels("../../../x"),
-            comments_rels("/../x"),
-            external.to_string(),
-        ] {
+    fn comments_above_the_package_root_are_an_error() {
+        for rels in [comments_rels("../../../x"), comments_rels("/../x")] {
             let mut archive = archive_with(&[
                 ("xl/worksheets/_rels/s1.xml.rels", &rels),
                 ("x", COMMENTS),

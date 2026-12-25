@@ -300,10 +300,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   overwriting the first two characters of a comments or table target with the sheet's
   base folder, which turned an absolute target into `xll/comments/...` and failed the
   file. An external, empty or overlong (`MAX_TARGET_BYTES`) target, or one climbing above
-  the package root, names no part and fails the import (`src/import/part_names.rs`,
+  the package root, names no part and fails the import, except the external comments or
+  table of a sheet, which is left out (`src/import/part_names.rs`,
   `src/import/mod.rs`, `src/import/worksheets.rs`). Stands on its own. Tests: in
-  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`
-  and `comments_above_the_package_root_or_external_are_an_error` in
+  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`,
+  `comments_above_the_package_root_are_an_error` and
+  `an_external_comments_or_table_relationship_names_nothing_to_load` in
   `src/import/worksheets.rs`.
 - Every resolved part is opened through `PartEntries`, which finds the entry the archive
   holds: its exact name first, else the only entry spelling it with other ASCII case or
