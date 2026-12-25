@@ -44,10 +44,16 @@ fn leaving_the_bar_with_nothing_typed_keeps_the_lines_of_the_cell(cx: &mut TestA
     let mut app = Harness::open(cx, lines_in_a1());
     let before = app.input("A1");
     assert_eq!(before.lines().count(), 3, "{before:?}");
-    let ways: [(&str, Leave); 3] = [
+    let ways: [(&str, Leave); 5] = [
         ("Enter", |app| app.press("enter")),
         ("F6", |app| app.press("f6")),
         ("Esc", |app| app.press("escape")),
+        ("a click on another cell", |app| app.click_center("grid")),
+        ("what a save does first", |app| {
+            app.update_in_window(|workspace, window, cx| {
+                workspace.enter_typed_text(window, cx);
+            });
+        }),
     ];
     for (way, leave) in ways {
         open_bar(&mut app);
@@ -96,5 +102,36 @@ fn a_cell_of_one_line_is_edited_in_the_bar(cx: &mut TestAppContext) {
     assert!(app.update(|workspace, _| workspace.formula_bar.is_some()));
     app.type_text("x");
     app.press("enter");
-    assert!(app.input("A1").contains('x'));
+    assert_eq!(app.input("A1"), "onex");
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_bar_edits_a_cell_with_lines_where_it_is_seen(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lines_in_a1());
+    app.select("A1");
+    let is_seen = |app: &mut Harness<'_>| {
+        app.update(|workspace, cx| workspace.grid.read(cx).is_on_screen(CellPos::default()))
+    };
+    app.wheel_down_over("grid", 100.0);
+    assert!(!is_seen(&mut app));
+    app.click_center("formula-content");
+    assert!(is_editing_in_the_cell(&mut app));
+    assert!(is_seen(&mut app));
+    app.type_text("x");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "one\ntwo\nthreex");
+}
+
+#[gpui_kit::test]
+fn the_bar_keeps_what_was_already_typed_in_the_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lines_in_a1());
+    open_bar(&mut app);
+    app.type_text("x");
+    app.update_in_window(|workspace, window, cx| {
+        let bar = workspace.panes.formula_input.clone();
+        window.focus(&bar, cx);
+    });
+    app.type_text("y");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "one\ntwo\nthreexy");
 }
