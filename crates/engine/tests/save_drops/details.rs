@@ -150,6 +150,8 @@ fn icons_in_reverse_order_stay_reversed() {
         ("3Arrows", 3),
         ("4RedToBlack", 4),
         ("5Arrows", 5),
+        ("4Rating", 4),
+        ("5Quarters", 5),
     ];
     for (set, count) in sets {
         for (written, reversed) in [

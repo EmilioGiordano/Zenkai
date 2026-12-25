@@ -360,8 +360,17 @@ impl<'a> Model<'a> {
                 color,
                 show_value,
                 thresholds,
+                reversed,
             } => {
-                self.apply_cf_icon_rating(sheet, icon, color, thresholds, *show_value, ranges);
+                self.apply_cf_icon_rating(
+                    sheet,
+                    icon,
+                    color,
+                    thresholds,
+                    *show_value,
+                    *reversed,
+                    ranges,
+                );
             }
             CfRule::Blanks {
                 dxf_id,
@@ -577,6 +586,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_cf_icon_rating(
         &mut self,
         sheet: u32,
@@ -584,6 +594,7 @@ impl<'a> Model<'a> {
         color: &Color,
         thresholds: &[(Cfvo, bool)],
         show_value: bool,
+        reversed: bool,
         ranges: &[(i32, i32, i32, i32)],
     ) {
         if thresholds.is_empty() {
@@ -617,6 +628,9 @@ impl<'a> Model<'a> {
                             if exceeds {
                                 count += 1;
                             }
+                        }
+                        if reversed {
+                            count = max + 1 - count.clamp(1, max);
                         }
                         self.record_cf_result(
                             row,
@@ -1436,6 +1450,7 @@ impl<'a> Model<'a> {
                 color,
                 thresholds,
                 show_value,
+                reversed: false,
             },
         }
     }

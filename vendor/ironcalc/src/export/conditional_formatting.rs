@@ -588,9 +588,11 @@ fn build_cf_rule_xml(
             icon,
             thresholds,
             show_value,
+            reversed,
             ..
         } => {
             let set_name = icon_rating_set_name(icon, thresholds.len())?;
+            let reverse = if *reversed { r#" reverse="1""# } else { "" };
             // Known rating set → standard conditionalFormatting element.
             let show_val = if !show_value { r#" showValue="0""# } else { "" };
             let cfvos: String = thresholds
@@ -598,7 +600,7 @@ fn build_cf_rule_xml(
                 .map(|(cfvo, is_strict)| cfvo_with_gte_xml(cfvo, *is_strict))
                 .collect();
             format!(
-                r#"<conditionalFormatting sqref="{range}"><cfRule type="iconSet" priority="{excel_priority}"><iconSet iconSet="{set_name}"{show_val}>{cfvos}</iconSet></cfRule></conditionalFormatting>"#
+                r#"<conditionalFormatting sqref="{range}"><cfRule type="iconSet" priority="{excel_priority}"><iconSet iconSet="{set_name}"{reverse}{show_val}>{cfvos}</iconSet></cfRule></conditionalFormatting>"#
             )
         }
     };

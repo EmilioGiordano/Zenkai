@@ -567,6 +567,7 @@ impl HeapBytes for CfRule {
                 color,
                 thresholds,
                 show_value: _,
+                reversed: _,
             } => color.heap_bytes() + thresholds.heap_bytes(),
         }
     }

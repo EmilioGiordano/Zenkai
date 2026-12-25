@@ -231,6 +231,8 @@ pub enum CfRule {
         // (threshold, is_strict)
         thresholds: Vec<(Cfvo, bool)>,
         show_value: bool,
+        // The lowest values get the most icons filled in.
+        reversed: bool,
     },
 }
 

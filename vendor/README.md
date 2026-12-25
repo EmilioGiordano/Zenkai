@@ -88,7 +88,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
   (`src/cf_types.rs`). Tests: `crates/engine/tests/save_drops/details.rs`.
 - An icon set read with `reverse` has its icons in that order, and is written with it (the same
-  two files). Stands on its own. Tests: the same file.
+  two files); a rating fills in the most icons for the lowest values (`src/cf_types.rs`,
+  `src/conditional_formatting.rs` of `ironcalc_base`). Tests: the same file.
 - A conditional formatting rule with no format reads as one with an empty format, instead of
   the first of the file (`src/import/conditional_formatting.rs`). Tests:
   `rules_with_no_format_share_an_empty_one` and `a_color_scale_adds_no_format` in that file.
