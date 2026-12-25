@@ -207,6 +207,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#785](https://github.com/EmilioGiordano/Zenkai/issues/785))
 - SUBTOTAL leaves out the rows the filter of a table hides also after inserting or deleting rows or columns moves the table, as in Excel. Before, it could count some of them, with no error, until the file was opened again. Goal Seek also reads a moved table where it is now.
   ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
+- `SUBTOTAL(110,...)` and `SUBTOTAL(111,...)`, the variances, leave out the rows hidden by hand, as 101 to 109 already did and as in Excel. Before, they counted them and gave another number.
+  ([#794](https://github.com/EmilioGiordano/Zenkai/issues/794))
 - SUBTOTAL over a filtered table is about 4.5 times faster: 10 formulas over 200,000 rows take 0.15 s instead of 0.7 s after an edit.
   ([#793](https://github.com/EmilioGiordano/Zenkai/issues/793))
 - A table name with empty brackets or alone, as in `=ROWS(Sales[])` or `=VLOOKUP("b",Sales,2,FALSE)`, reads the data of the table in every function, as in Excel, instead of giving `#NAME?`.

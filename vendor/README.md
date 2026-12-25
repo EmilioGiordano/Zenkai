@@ -532,6 +532,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
   rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
   `src/test/user_model/test_filtered_subtotal.rs`.
+- SUBTOTAL 110 and 111 leave out the rows hidden by hand, as 101 to 109 do
+  (`src/functions/subtotal.rs`). Tests in the same file.
 - Hiding or showing a sheet leaves nothing to recalculate: a sheet's visibility changes no
   value, so `Diff::SetSheetState` no longer makes the next evaluation a full one
   (`src/user_model/recalculation.rs`). Needs the incremental recalculation. Test:
