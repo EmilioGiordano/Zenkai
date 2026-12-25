@@ -26,7 +26,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
-use crate::fill_formats::SourceFormat;
+use crate::fill_formats::{SourceFormat, is_dollar_amount};
 use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
@@ -1463,9 +1463,9 @@ impl Workbook {
         Ok(content_cells_within(&ws.sheet_data, range))
     }
 
-    // What Excel's AutoFill continues along one source line: numbers (two or more, or one
-    // when `mode` asks for a series), dates or times (one or more) and text ending in a number
-    // ("Item 1"). Anything else repeats, and `Copy` repeats everything.
+    // What Excel's AutoFill continues along one source line: numbers (two or more, or one in
+    // dollars or when `mode` asks for a series), dates or times (one or more) and text ending
+    // in a number ("Item 1"). Anything else repeats, and `Copy` repeats everything.
     fn series(
         &self,
         sheet: SheetId,
@@ -1502,8 +1502,10 @@ impl Workbook {
             })
             .collect::<Option<Vec<_>>>()
         {
-            return (values.len() >= 2 || mode == FillMode::Series)
-                .then(|| Series::Numbers(Trend::fit_or_step(&values, 1.0)));
+            let continues = values.len() >= 2
+                || mode == FillMode::Series
+                || is_dollar_amount(&cells[0].1.style.num_fmt);
+            return continues.then(|| Series::Numbers(Trend::fit_or_step(&values, 1.0)));
         }
         let parts = cells
             .iter()

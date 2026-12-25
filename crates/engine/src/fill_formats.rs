@@ -94,3 +94,57 @@ impl Workbook {
             .map_err(rejected)
     }
 }
+
+// Excel continues a lone `$10` by one, though it repeats a lone 10 or 10%; deliberate. Only
+// amounts with a plain dollar sign are known to: other symbols and accounting formats repeat.
+pub(crate) fn is_dollar_amount(code: &str) -> bool {
+    let section = code.split(';').next().unwrap_or(code);
+    let shown: String = section
+        .trim_end_matches("_)")
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\\' | ' '))
+        .collect();
+    let Some(digits) = shown.strip_prefix('$') else {
+        return false;
+    };
+    let (whole, decimals) = digits.split_once('.').unwrap_or((digits, "0"));
+    matches!(whole, "0" | "#,##0") && !decimals.is_empty() && decimals.bytes().all(|b| b == b'0')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_dollar_amount_counts_up_from_one_cell() {
+        for code in [
+            "$#,##0",
+            "$#,##0.00",
+            "$0.0",
+            "$#,##0_);($#,##0)",
+            "$#,##0.00_);[Red]($#,##0.00)",
+            "\"$\"#,##0.00",
+            "\"$\"\\ #,##0.00;[Red]\\-\"$\"\\ #,##0.00",
+        ] {
+            assert!(is_dollar_amount(code), "{code}");
+        }
+        for code in [
+            "general",
+            "0",
+            "#,##0.00",
+            "0%",
+            "@",
+            "",
+            "$",
+            "$0.",
+            "€#,##0",
+            "#,##0€",
+            "[$€-407] #,##0.00",
+            "[$$-409]#,##0.00",
+            "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
+            "$#,##0\" k\"",
+        ] {
+            assert!(!is_dollar_amount(code), "{code}");
+        }
+    }
+}
