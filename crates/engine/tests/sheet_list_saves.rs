@@ -372,6 +372,138 @@ fn a_sheet_whose_every_row_reads_the_renamed_one_keeps_its_sparklines() {
     assert_same_model(&book, &path);
 }
 
+// Only a save that copies around the rows keeps it.
+const COPIED: &str = "<!-- as the file has it -->";
+
+// Every row of `Reader` reads `Data`, and the file holds `value` for each of them.
+fn all_rows_read_data(path: &Path, value: &str, add: impl Fn(&mut rust_xlsxwriter::Worksheet)) {
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    data.write_number(0, 0, 4.0).unwrap();
+    let reader = source.add_worksheet().set_name("Reader").unwrap();
+    for row in 0..40 {
+        let formula = Formula::new("=Data!$A$1*2").set_result(value);
+        reader.write_formula(row, 0, formula).unwrap();
+    }
+    let mut chart = Chart::new(ChartType::Line);
+    chart.add_series().set_values("Data!$A$1:$A$3");
+    reader.insert_chart(2, 4, &chart).unwrap();
+    reader.insert_note(4, 1, &Note::new("a note")).unwrap();
+    let list = DataValidation::new().allow_list_formula(Formula::new("=Data!$A$1:$A$3"));
+    reader.add_data_validation(5, 1, 5, 1, &list).unwrap();
+    reader.write_url(6, 1, "internal:Data!A1").unwrap();
+    add(reader);
+    source.save(path).unwrap();
+    edit_part(
+        path,
+        "xl/worksheets/sheet2.xml",
+        "</sheetData>",
+        &format!("</sheetData>{COPIED}"),
+    );
+}
+
+#[test]
+fn a_sheet_with_every_row_changed_is_written_whole_unless_it_loses_something() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("every-row.xlsx");
+    let line = Sparkline::new().set_range("Data!A1:A3");
+    let edits: [fn(&mut Workbook); 2] = [
+        |book| book.rename_sheet(DATA, "New data").unwrap(),
+        |book| book.move_sheet(DATA, 1).unwrap(),
+    ];
+    for edit in edits {
+        for has_sparkline in [false, true] {
+            all_rows_read_data(&path, "8", |reader| {
+                if has_sparkline {
+                    reader.add_sparkline(7, 1, &line).unwrap();
+                }
+            });
+            let mut book = open(&path);
+            edit(&mut book);
+            assert_eq!(save(&book, &path), []);
+            let sheet = &parts(&path)["xl/worksheets/sheet2.xml"];
+            assert_eq!(sheet.contains(COPIED), has_sparkline, "{sheet}");
+            assert_eq!(sheet.contains("sparkline>"), has_sparkline, "{sheet}");
+            assert_same_model(&book, &path);
+        }
+    }
+}
+
+// openpyxl writes no values, so the first save finds every row changed.
+#[test]
+fn a_renamed_sheet_is_written_whole_when_the_file_lacks_its_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("values.xlsx");
+    for (value, is_copied) in [("8", true), ("", false)] {
+        all_rows_read_data(&path, value, |_| {});
+        let mut book = open(&path);
+        book.rename_sheet(SheetId(1), "Totals").unwrap();
+        assert_eq!(save(&book, &path), []);
+        let sheet = &parts(&path)["xl/worksheets/sheet2.xml"];
+        assert_eq!(sheet.contains(COPIED), is_copied, "{sheet}");
+        assert_eq!(sheet.matches("<v>8</v>").count(), 40, "{sheet}");
+        assert_same_model(&book, &path);
+    }
+}
+
+#[test]
+fn an_ordinary_edit_of_every_row_writes_the_sheet_whole_and_says_what_it_loses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("edited.xlsx");
+    let line = Sparkline::new().set_range("Data!A1:A3");
+    all_rows_read_data(&path, "8", |reader| {
+        reader.add_sparkline(7, 1, &line).unwrap();
+    });
+    let mut book = open(&path);
+    book.set_input(DATA, pos("A1"), "9").unwrap();
+    assert_eq!(save(&book, &path), [Unsupported::Sparklines]);
+    let sheet = &parts(&path)["xl/worksheets/sheet2.xml"];
+    assert!(!sheet.contains(COPIED), "{sheet}");
+}
+
+#[test]
+fn a_sheet_written_whole_by_a_rename_keeps_what_hangs_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hangs.xlsx");
+    all_rows_read_data(&path, "8", |_| {});
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "New data").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let saved = parts(&path);
+    let sheet = unescaped(&saved["xl/worksheets/sheet2.xml"]);
+    assert!(!sheet.contains(COPIED), "{sheet}");
+    for written in [
+        "<f>'New data'!$A$1*2</f>",
+        "<formula1>'New data'!$A$1:$A$3</formula1>",
+        "location=\"'New data'!A1\"",
+        "<drawing ",
+        "<legacyDrawing ",
+    ] {
+        assert!(sheet.contains(written), "{written} in {sheet}");
+    }
+    let chart = unescaped(&saved["xl/charts/chart1.xml"]);
+    assert!(chart.contains("'New data'!$A$1:$A$3"), "{chart}");
+    for part in [
+        "xl/comments1.xml",
+        "xl/drawings/vmlDrawing1.vml",
+        "xl/drawings/drawing1.xml",
+        "xl/worksheets/_rels/sheet2.xml.rels",
+    ] {
+        assert_eq!(saved[part], held[part], "{part}");
+    }
+    assert_relationships_resolve(&saved);
+    assert_same_model(&book, &path);
+    // What it wrote is the file the next save copies from.
+    book.undo().unwrap();
+    assert_eq!(save(&book, &path), []);
+    let chart = parts(&path)["xl/charts/chart1.xml"].clone();
+    assert!(
+        chart.contains("Data!$A$1:$A$3") && !chart.contains("New data"),
+        "{chart}"
+    );
+}
+
 #[test]
 fn an_undone_rename_gives_the_names_back_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
