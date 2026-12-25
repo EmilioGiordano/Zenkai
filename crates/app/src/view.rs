@@ -31,10 +31,14 @@ use zenkai_types::{
 mod agent_access;
 mod agent_calls;
 mod agent_chip;
+#[cfg(test)]
+mod agent_copy_mode_paths;
 mod agent_files;
 mod agent_review;
 #[cfg(test)]
 mod agent_review_moves;
+#[cfg(test)]
+mod agent_review_written;
 #[cfg(test)]
 mod alignment_paths;
 #[cfg(test)]
@@ -42,6 +46,8 @@ mod announced_paths;
 mod areas;
 #[cfg(test)]
 mod autofit_paths;
+#[cfg(test)]
+mod busy_pill_paths;
 #[cfg(test)]
 mod calm_panels_paths;
 #[cfg(test)]
@@ -72,6 +78,8 @@ mod disabled_paths;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+#[cfg(test)]
+mod edit_spilled_paths;
 mod error_convert;
 mod error_convert_orchestration;
 mod error_convert_render;
@@ -331,6 +339,15 @@ struct FormulaBarEdit {
 enum StructureEdit {
     Lines(LineAxis, LineChange),
     FreezePanes,
+}
+
+// The window keeps the tooltip of a component `Button` until the pointer leaves it, so it stays
+// when the pill goes away first. This one goes with its element.
+fn pill_tip(name: &'static str, tip: String) -> Stateful<Div> {
+    div()
+        .id(name)
+        .debug_selector(move || name.into())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
 }
 
 // Excel asks with a dialog for a plain cell range; without one, only whole rows or columns act.
@@ -1421,11 +1438,14 @@ impl Workspace {
                 self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 // Unknown while a recalculation holds the workbook: editing an empty
                 // text would clear the cell on Enter.
-                let Some(text) = self
+                let Some((text, filled)) = self
                     .documents
                     .active()
                     .and_then(|document| Some((document.workbook()?, document.sheet)))
-                    .map(|(wb, sheet)| wb.edit_text(sheet, *pos, zenkai_i18n::active().language()))
+                    .map(|(wb, sheet)| {
+                        let text = wb.edit_text(sheet, *pos, zenkai_i18n::active().language());
+                        (text, wb.is_spilled_over(sheet, *pos))
+                    })
                 else {
                     self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
                     return;
@@ -1433,7 +1453,10 @@ impl Workspace {
                 let pos = *pos;
                 self.grid.update(cx, |grid, cx| {
                     let caret = text.len();
-                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx)
+                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
+                    if filled {
+                        grid.enter_only_if_changed();
+                    }
                 });
             }
             GridEvent::Commit { pos, text } => {
@@ -1453,10 +1476,11 @@ impl Workspace {
                     }
                 }
                 let dates = yearless_dates();
-                self.edit_over(sheet, ranges.clone(), window, cx, move |wb| {
+                self.edit_over(sheet, window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
                         wb.fill_typed(sheet, pos, &text, range, dates)
-                    })
+                    })?;
+                    wb.areas_around_skipped(sheet, &ranges)
                 });
             }
             GridEvent::ClearRequested(ranges) => {
@@ -1464,10 +1488,11 @@ impl Workspace {
                     return;
                 };
                 let ranges = ranges.clone();
-                self.edit_over(sheet, ranges.clone(), window, cx, move |wb| {
+                self.edit_over(sheet, window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Unlimited, |wb, range| {
                         wb.clear(sheet, range)
-                    })
+                    })?;
+                    wb.areas_around_skipped(sheet, &ranges)
                 });
             }
             GridEvent::Jump { direction, extend } => self.jump(*direction, *extend, cx),
@@ -1570,15 +1595,19 @@ impl Workspace {
             return false;
         }
         self.cancel_filter_for_edit(cx);
-        // Any edit ends copy mode, as in Excel, so a later paste never reads cells or
-        // sheets that changed since the copy.
-        if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
-        }
+        self.end_copy_mode(cx);
         let Some(id) = self.documents.active_id() else {
             return false;
         };
         self.edit_document(id, window, cx, edit)
+    }
+
+    // Any edit ends copy mode, as in Excel, so a later paste never reads cells or sheets that
+    // changed since the copy. `edit_document` does not: it may write to a workbook off screen.
+    fn end_copy_mode(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard_source.take().is_some() {
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
+        }
     }
 
     fn edit_document(
@@ -3012,16 +3041,15 @@ impl Workspace {
         let written = match (internal, external) {
             (Some(clip), _) => {
                 let kept = Arc::clone(&clip);
-                let written = self.edit_over(sheet, covered, window, cx, move |wb| {
-                    clip.paste(wb, sheet, origin)
-                });
+                let written =
+                    self.edit_over(sheet, window, cx, move |wb| clip.paste(wb, sheet, origin));
                 // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
                 // paste that was refused keeps a cut too.
                 self.clipboard_source = (!written || !kept.cut).then_some(kept);
                 written
             }
-            (None, Some(rows)) => self.edit_over(sheet, covered, window, cx, move |wb| {
-                wb.set_inputs(sheet, origin, &rows)
+            (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb| {
+                wb.set_inputs(sheet, origin, &rows).map(|()| covered)
             }),
             (None, None) => false,
         };
@@ -3063,17 +3091,22 @@ impl Workspace {
                     .collect()
             });
         let keep = internal.clone();
-        let covered = vec![selection];
-        let queued = self.edit_over(sheet, covered, window, cx, move |wb| {
+        let queued = self.edit_over(sheet, window, cx, move |wb| {
             match (internal, external) {
                 (Some(clip), _) => match targets {
-                    Some(targets) => wb.as_one_undo_step_or_nothing(|wb| {
-                        targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
-                    }),
+                    Some(targets) => {
+                        return wb.as_one_undo_step_or_nothing(|wb| {
+                            let mut written = Vec::new();
+                            for at in targets {
+                                written.extend(clip.paste(wb, sheet, at)?);
+                            }
+                            Ok(written)
+                        });
+                    }
                     None => {
                         let at = clip.shape.first_cell().unwrap_or(clip.range.start);
                         let input = wb.input(clip.sheet, at);
-                        wb.fill_with(sheet, at, &input, selection)
+                        wb.fill_with(sheet, at, &input, selection)?;
                     }
                 },
                 (None, Some(rows)) => {
@@ -3082,10 +3115,11 @@ impl Workspace {
                         .next()
                         .and_then(|row| row.into_iter().next())
                         .unwrap_or_default();
-                    wb.fill_with(sheet, origin, &value, selection)
+                    wb.fill_with(sheet, origin, &value, selection)?;
                 }
-                (None, None) => Ok(()),
+                (None, None) => return Ok(Vec::new()),
             }
+            wb.areas_around_skipped(sheet, &[selection])
         });
         self.clipboard_source = keep;
         if !queued {
@@ -3153,7 +3187,7 @@ impl Workspace {
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         if route == PasteRoute::FillSelection {
-            let written = self.edit_over(sheet, vec![selection], window, cx, move |wb| {
+            let written = self.edit_over(sheet, window, cx, move |wb| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => clipboard::values_only(&text),
@@ -3163,7 +3197,8 @@ impl Workspace {
                     .next()
                     .and_then(|row| row.into_iter().next())
                     .unwrap_or_default();
-                wb.fill_with(sheet, origin, &value, selection)
+                wb.fill_with(sheet, origin, &value, selection)?;
+                wb.areas_around_skipped(sheet, &[selection])
             });
             if !written {
                 return;
@@ -3173,12 +3208,12 @@ impl Workspace {
             return;
         }
         let covered = vec![Range::new(origin, end)];
-        let written = self.edit_over(sheet, covered, window, cx, move |wb| {
+        let written = self.edit_over(sheet, window, cx, move |wb| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => clipboard::values_only(&text),
             };
-            wb.set_inputs(sheet, origin, &rows)
+            wb.set_inputs(sheet, origin, &rows).map(|()| covered)
         });
         if !written {
             return;
@@ -3443,6 +3478,7 @@ impl Workspace {
             .child(
                 div()
                     .id("add-sheet")
+                    .debug_selector(|| "add-sheet".into())
                     .role(Role::Button)
                     .aria_label(t!("sheet.add"))
                     .key_context("PaneStop")
@@ -3458,7 +3494,11 @@ impl Workspace {
                             .shadow(calm.flush_focus())
                     })
                     .child("+")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_sheet(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.add_sheet(window, cx);
+                        // The press gave the button the focus, and Enter would press it again.
+                        this.leave_pane(window, cx);
+                    })),
             )
     }
 
@@ -3725,8 +3765,8 @@ impl Workspace {
             self.show_typed(Range::single(pos), &text, cx);
         }
         let dates = yearless_dates();
-        self.edit_over(sheet, vec![Range::single(pos)], window, cx, move |wb| {
-            enter_text(wb, sheet, pos, &text, dates)
+        self.edit_over(sheet, window, cx, move |wb| {
+            enter_text(wb, sheet, pos, &text, dates).map(|()| vec![Range::single(pos)])
         })
     }
 
@@ -3847,8 +3887,10 @@ impl Workspace {
             match found {
                 Ok(totals) if totals.is_empty() => {}
                 Ok(totals) => {
-                    self.edit(window, cx, move |wb| {
-                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)
+                    self.edit_over(sheet, window, cx, move |wb| {
+                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)?;
+                        let targets = totals.iter().map(|total| Range::single(total.target));
+                        Ok(targets.collect())
                     });
                 }
                 Err(auto_sum::TooLarge) => {
@@ -3877,8 +3919,8 @@ impl Workspace {
             // An ISO date is recognised and formatted by the engine in one undo step.
             let text = now.format("%Y-%m-%d").to_string();
             let dates = yearless_dates();
-            self.edit(window, cx, move |wb| {
-                enter_text(wb, sheet, active, &text, dates)
+            self.edit_over(sheet, window, cx, move |wb| {
+                enter_text(wb, sheet, active, &text, dates).map(|()| vec![Range::single(active)])
             });
             return;
         }
@@ -3886,15 +3928,13 @@ impl Workspace {
         // Excel stores a time of day as the fraction of a day.
         let fraction = (now - midnight).num_milliseconds() as f64 / 86_400_000.0;
         let text = fraction.to_string();
-        self.edit(window, cx, move |wb| {
+        self.edit_over(sheet, window, cx, move |wb| {
+            let cell = Range::single(active);
             wb.as_one_undo_step(|wb| {
                 wb.set_input(sheet, active, &text)?;
-                wb.apply_style(
-                    sheet,
-                    Range::single(active),
-                    StyleChange::NumberFormat(NumberFormat::Time),
-                )
-            })
+                wb.apply_style(sheet, cell, StyleChange::NumberFormat(NumberFormat::Time))
+            })?;
+            Ok(vec![cell])
         });
     }
 
@@ -4188,30 +4228,34 @@ impl Workspace {
                         .child(busy)
                         .when(self.open_loads.newest_cancellable(), |pill| {
                             pill.child(
-                                Button::new("cancel-open")
-                                    .small()
-                                    .label(t!("button.cancel"))
-                                    .tooltip(keymap::labeled(
-                                        cx,
-                                        t!("palette.cancel_open"),
-                                        &CancelOpen,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.cancel_open(window, cx);
-                                    })),
+                                pill_tip(
+                                    "cancel-open",
+                                    keymap::labeled(cx, t!("palette.cancel_open"), &CancelOpen),
+                                )
+                                .child(
+                                    Button::new("cancel-open")
+                                        .small()
+                                        .label(t!("button.cancel"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_open(window, cx);
+                                        })),
+                                ),
                             )
                         })
                         .when(filtering, |pill| {
                             pill.child(
-                                Button::new("cancel-filter")
-                                    .small()
-                                    .label(t!("button.cancel"))
-                                    .tooltip(keymap::labeled(
-                                        cx,
-                                        t!("palette.cancel_filter"),
-                                        &CancelFilter,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_filter(cx))),
+                                pill_tip(
+                                    "cancel-filter",
+                                    keymap::labeled(cx, t!("palette.cancel_filter"), &CancelFilter),
+                                )
+                                .child(
+                                    Button::new("cancel-filter")
+                                        .small()
+                                        .label(t!("button.cancel"))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.cancel_filter(cx)),
+                                        ),
+                                ),
                             )
                         }),
                 ),
@@ -5700,7 +5744,7 @@ fn widen_for_numbers(
     let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
         let view = wb.cell(sheet, pos);
-        if columns[&pos.col].own || view.number.is_none() || view.style.num_fmt == "general" {
+        if columns[&pos.col].own || view.number.is_none() || view.style.shows_numbers_as_general() {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
@@ -5968,6 +6012,16 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "5").unwrap();
         wb.set_number_format(SHEET, Range::single(a1()), "0.0")
+            .unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        assert!(!column_is_widened(&wb));
+    }
+
+    #[test]
+    fn a_number_under_text_does_not_widen_its_column() {
+        let mut wb = Workbook::new_empty().unwrap();
+        wb.set_input(SHEET, a1(), "123456.789123456").unwrap();
+        wb.set_number_format(SHEET, Range::single(a1()), "@")
             .unwrap();
         widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert!(!column_is_widened(&wb));

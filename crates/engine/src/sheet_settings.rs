@@ -6,7 +6,7 @@
 // only into the file they were read from are `sheet_elements`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
 
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
@@ -1190,6 +1190,22 @@ impl Carried {
             || self.dropped_deletions.get(&id) > Some(&deletion)
     }
 
+    // The ids of the sheets deleted after `deletion` was the last one. Nothing once that one was
+    // undone, or when the history does not tell.
+    pub(crate) fn deleted_after(&self, deletion: u64) -> Option<HashSet<u32>> {
+        let in_history = self
+            .deleted
+            .iter()
+            .filter_map(|sheet| Some((sheet.id, sheet.deletion?)));
+        let dropped = self.dropped_deletions.iter().map(|(id, at)| (*id, *at));
+        let known: Vec<(u32, u64)> = in_history.chain(dropped).collect();
+        if deletion != 0 && !known.iter().any(|(_, at)| *at == deletion) {
+            return None;
+        }
+        let after = known.into_iter().filter(|(_, at)| *at > deletion);
+        Some(after.map(|(id, _)| id).collect())
+    }
+
     // Tells apart the workbooks before and after a sheet is deleted, also once another one
     // took its name, its place and its identity. Undoing the deletion gives the number back.
     pub(crate) fn deletion(&self) -> u64 {
@@ -1367,12 +1383,12 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         Ok(document) => document,
         Err(error) => {
             tracing::debug!(%error, "sheet settings not readable; the engine reads cells only");
-            return SheetSettings::default();
+            return unread(part);
         }
     };
     let sheet = document.root_element();
     if sheet.tag_name().name() != "worksheet" {
-        return SheetSettings::default();
+        return unread(part);
     }
     let mut settings = SheetSettings {
         properties: properties(sheet),
@@ -1392,6 +1408,13 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         read_row_outline(data, &mut settings.rows);
     }
     settings
+}
+
+fn unread(part: &str) -> SheetSettings {
+    SheetSettings {
+        elements: Elements::unread(part),
+        ..SheetSettings::default()
+    }
 }
 
 // The view of the first workbook window, else the first view: the one IronCalc keeps.
@@ -1585,6 +1608,10 @@ fn read_row_outline(data: &str, rows: &mut Indexed) {
     let mut unnumbered: Option<Outline> = None;
     let mut rest = data;
     while let Some(at) = rest.find('<') {
+        if let Some(skipped) = skipped_markup(&rest[at..]) {
+            rest = &rest[at + skipped..];
+            continue;
+        }
         rest = &rest[at + 1..];
         let end = rest.find('>').unwrap_or(rest.len());
         let tag = &rest[..end];
@@ -1663,10 +1690,24 @@ pub(crate) fn split_at_cell_data(part: &str) -> (&str, &str, &str) {
     (&part[..start], &part[open_end..close], &part[close_end..])
 }
 
+// How much of `rest` is the comment, CDATA section or processing instruction it starts with, where
+// a `<` opens nothing. One that never closes takes all of it.
+fn skipped_markup(rest: &str) -> Option<usize> {
+    let (open, close) = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+        .into_iter()
+        .find(|(open, _)| rest.starts_with(open))?;
+    let end = rest[open.len()..].find(close);
+    Some(end.map_or(rest.len(), |end| open.len() + end + close.len()))
+}
+
 fn cell_data_start(part: &str) -> Option<(usize, usize)> {
     let mut offset = 0;
     while let Some(at) = part[offset..].find('<') {
         let start = offset + at;
+        if let Some(skipped) = skipped_markup(&part[start..]) {
+            offset = start + skipped;
+            continue;
+        }
         let end = start + part[start..].find('>')? + 1;
         let tag = &part[start + 1..end - 1];
         let name = tag
@@ -1716,14 +1757,8 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
     while let Some(at) = part[offset..].find('<') {
         let start = offset + at;
         let rest = &part[start..];
-        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
-            .into_iter()
-            .find(|(open, _)| rest.starts_with(open));
-        if let Some((open, close)) = skipped {
-            let Some(end) = rest[open.len()..].find(close) else {
-                return found;
-            };
-            offset = start + open.len() + end + close.len();
+        if let Some(skipped) = skipped_markup(rest) {
+            offset = start + skipped;
             continue;
         }
         offset = start + 1;
@@ -1843,6 +1878,9 @@ mod tests {
         assert!(!carried.deleted_since(3, 0));
         carried.sheet_deleted(3, 2);
         assert_eq!(carried.deletion(), 3);
+        assert_eq!(carried.deleted_after(0), Some(HashSet::from([1, 2, 3])));
+        assert_eq!(carried.deleted_after(2), Some(HashSet::from([3])));
+        assert_eq!(carried.deleted_after(4), None);
         carried.deletes_replayed(HistoryStep::Undo, 2, true);
         assert_eq!(carried.deletion(), 2);
     }
@@ -1859,6 +1897,18 @@ mod tests {
             kept.push(changed.from);
         }
         assert_eq!(kept, [2]);
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_read_tells_whether_it_named_validations() {
+        let lost = |part: &str| {
+            let settings = read(part, &mut ElementBudget::workbook());
+            settings.elements.validations_lost()
+        };
+        for (open, close) in [("<worksheet><unclosed>", "</worksheet>"), ("<a>", "</a>")] {
+            assert!(lost(&format!("{open}<dataValidations/>{close}")), "{open}");
+            assert!(!lost(&format!("{open}<sheetData/>{close}")), "{open}");
+        }
     }
 
     #[test]
@@ -2047,6 +2097,76 @@ mod tests {
         assert_eq!(after, "<!-- </x:sheetData> -->");
         let commented = format!("<sheetData>{data}<!-- </sheetData> -->");
         assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
+    }
+
+    // Each holds a whole tag before the lookalike, so the `>` of that tag does not end the markup.
+    const HIDDEN: [&str; 3] = [
+        "<!-- <a> LOOKALIKE -->",
+        "<?pi <a> LOOKALIKE ?>",
+        "<sheetPr><![CDATA[<a> LOOKALIKE]]></sheetPr>",
+    ];
+
+    #[test]
+    fn cell_data_starts_at_its_own_start_tag_and_never_at_one_inside_markup() {
+        let data = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
+        for lookalike in ["<sheetData>", "<sheetData/>", "<x:sheetData>"] {
+            for hidden in HIDDEN {
+                let hidden = hidden.replace("LOOKALIKE", lookalike);
+                let part = sheet(&format!("{hidden}<sheetData>{data}</sheetData><a/>"));
+                let (head, cells, tail) = split_at_cell_data(&part);
+                assert!(head.ends_with(&hidden), "{head}");
+                assert_eq!(cells, data, "{hidden}");
+                assert_eq!(tail, "<a/></worksheet>", "{hidden}");
+            }
+        }
+        for unclosed in [
+            "<!-- <a> <sheetData></sheetData>",
+            "<![CDATA[<a> <sheetData></sheetData>",
+            "<?pi <a> <sheetData></sheetData>",
+        ] {
+            assert_eq!(split_at_cell_data(unclosed), (unclosed, "", ""));
+        }
+    }
+
+    #[test]
+    fn a_sheet_without_its_cells_is_checked_before_it_is_parsed() {
+        let nested = |levels: usize| {
+            let inner = levels - 1;
+            let part = format!(
+                r#"<worksheet><sheetData><row r="1"/></sheetData>{}{}</worksheet>"#,
+                "<x>".repeat(inner),
+                "</x>".repeat(inner)
+            );
+            read_checked(&part, &mut ElementBudget::workbook())
+        };
+        assert!(nested(256).is_ok());
+        assert!(matches!(nested(257), Err(ReadError::Unsafe(_))));
+    }
+
+    #[test]
+    fn a_sheet_tag_inside_a_comment_loses_no_settings() {
+        let settings = r#"<sheetPr><tabColor rgb="FFFF0000"/></sheetPr><cols><col min="2" max="3" width="9" outlineLevel="1"/></cols>"#;
+        let rest =
+            r#"<sheetData><row r="2" outlineLevel="1"/></sheetData><printOptions gridLines="1"/>"#;
+        let plain = sheet(&format!("{settings}{rest}"));
+        let commented = sheet(&format!("<!-- <a> <sheetData> -->{settings}{rest}"));
+        let read = |part: &str| read(part, &mut ElementBudget::workbook());
+        assert!(!read(&plain).properties.is_empty() && !read(&plain).print.is_empty());
+        assert_eq!(read(&commented), read(&plain));
+    }
+
+    #[test]
+    fn a_row_inside_markup_groups_nothing() {
+        for hidden in HIDDEN {
+            let hidden = hidden.replace("LOOKALIKE", r#"<row r="5" outlineLevel="3"/>"#);
+            let mut rows = Indexed::default();
+            read_row_outline(
+                &format!(r#"{hidden}<row r="9" outlineLevel="1"/>"#),
+                &mut rows,
+            );
+            let levels: Vec<_> = rows.outline.iter().map(|(r, o)| (*r, o.level)).collect();
+            assert_eq!(levels, [(9, 1)], "{hidden}");
+        }
     }
 
     #[test]

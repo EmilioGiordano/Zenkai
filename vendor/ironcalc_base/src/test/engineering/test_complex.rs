@@ -194,6 +194,104 @@ fn fn_imsum() {
     assert_eq!(model._get_text("B3"), *"#VALUE!");
 }
 
+// The answers here are those of Excel 2021.
+fn check_many(cases: &[(&str, &str)]) {
+    let mut model = new_empty_model();
+    for (cell, value) in [
+        ("A1", "3+4i"),
+        ("A2", "1+i"),
+        ("A3", "2"),
+        ("B1", "7"),
+        ("B3", "2i"),
+        ("C1", "7"),
+        ("C2", "TRUE"),
+        ("D1", "7"),
+        ("D2", "=\"\""),
+        ("E1", "1+i"),
+        ("E2", "1+j"),
+        ("F1", "7"),
+        ("F2", "=NA()"),
+        ("G1", "x"),
+        ("G2", "=1/0"),
+        ("H1", "5"),
+        ("H2", "1+j"),
+    ] {
+        model._set(cell, value);
+    }
+    for (row, (formula, _)) in (1..).zip(cases) {
+        model._set(&format!("Z{row}"), &format!("={formula}"));
+    }
+    model.evaluate();
+    for (row, (formula, expected)) in (1..).zip(cases) {
+        assert_eq!(model._get_text(&format!("Z{row}")), *expected, "{formula}");
+    }
+}
+
+#[test]
+fn imsum_and_improduct_take_many_values_and_ranges() {
+    check_many(&[
+        ("IMSUM(A1:A3)", "6+5i"),
+        ("IMPRODUCT(A1:A3)", "-2+14i"),
+        ("IMSUM(A1)", "3+4i"),
+        ("IMPRODUCT(\"3+4i\")", "3+4i"),
+        ("IMSUM(\"1+i\",2,\"3i\")", "3+4i"),
+        ("IMSUM(A1:A2,A3,\"i\")", "6+6i"),
+        ("IMPRODUCT(A1:A2,A3,\"i\")", "-14-2i"),
+        ("IMSUM({\"1+i\",2;\"3i\",4})", "7+4i"),
+        ("IMPRODUCT({\"1+i\",2;\"3i\",4})", "-24+24i"),
+        ("IMSUM({\"1+i\",\"2+i\"},A1)", "6+6i"),
+        ("IMSUM(A1:A3&\"\")", "6+5i"),
+        ("IMSUM(IF(TRUE,A1:A3))", "6+5i"),
+        ("IMSUM(OFFSET(A1,0,0,3))", "6+5i"),
+        ("IMSUM(0.1,0.2)", "0.3"),
+    ]);
+}
+
+#[test]
+fn a_blank_cell_is_zero_and_a_missing_argument_is_not_there() {
+    check_many(&[
+        ("IMSUM(B1:B3)", "7+2i"),
+        ("IMPRODUCT(B1:B3)", "0"),
+        ("IMPRODUCT(B1,B2)", "0"),
+        ("IMPRODUCT(P1:P3)", "0"),
+        ("IMSUM(P1:P3)", "0"),
+        ("IMSUM(A:A)", "6+5i"),
+        ("IMPRODUCT(A:A)", "0"),
+        ("IMSUM(7,)", "7"),
+        ("IMPRODUCT(7,)", "7"),
+        ("IMSUM(,7)", "#N/A"),
+        ("IMPRODUCT(,)", "#N/A"),
+    ]);
+}
+
+#[test]
+fn a_real_number_goes_with_either_suffix() {
+    check_many(&[
+        ("IMSUM(H1:H2)", "6+j"),
+        ("IMSUM(H2,H1)", "6+j"),
+        ("IMPRODUCT(H1:H2)", "5+5j"),
+        ("IMPRODUCT(\"2j\",3)", "6j"),
+        ("IMSUM(H2,\"2i\")", "#VALUE!"),
+        ("IMSUM(\"0j\",\"2i\")", "#VALUE!"),
+        ("IMSUM(E1:E2)", "#VALUE!"),
+    ]);
+}
+
+#[test]
+fn the_first_value_that_is_no_complex_number_gives_the_error() {
+    check_many(&[
+        ("IMSUM(C1:C2)", "#VALUE!"),
+        ("IMSUM(7,TRUE)", "#VALUE!"),
+        ("IMSUM({1,TRUE})", "#VALUE!"),
+        ("IMSUM(D1:D2)", "#NUM!"),
+        ("IMPRODUCT(7,\"\")", "#NUM!"),
+        ("IMSUM(F1:F2)", "#N/A"),
+        ("IMSUM(G1:G2)", "#NUM!"),
+        ("IMSUM(G2,G1)", "#DIV/0!"),
+        ("IMSUM(E1:E2,G2)", "#VALUE!"),
+    ]);
+}
+
 #[test]
 fn fn_imsub() {
     let mut model = new_empty_model();

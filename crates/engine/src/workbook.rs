@@ -43,7 +43,7 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::save::{History, ModelData, SaveSnapshot, SaveTarget};
+use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::Relationships;
@@ -53,6 +53,7 @@ use crate::sort_header::sort_has_header;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
+use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
@@ -239,7 +240,7 @@ pub trait Engine: Send {
     // turned over when `orientation` says so. Formulas keep the target's own formats, and
     // formats keep the target's own content. A `target` that holds the block a whole number
     // of times is filled with it; any other takes it once from its first cell. Refuses a
-    // block past the sheet edge.
+    // block past the sheet edge. Returns the cells whose content it wrote.
     fn paste_special(
         &mut self,
         sheet: SheetId,
@@ -248,7 +249,7 @@ pub trait Engine: Send {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError>;
+    ) -> Result<Vec<Range>, EngineError>;
     // What a Paste Special with an operation would lose in `target`, before it writes.
     fn math_losses(
         &self,
@@ -1181,6 +1182,30 @@ impl Workbook {
         Ok(prepared)
     }
 
+    fn check_lines(&self, sheet: SheetId, lines: &[PreparedLine]) -> Result<(), EngineError> {
+        lines.iter().try_for_each(|prepared| match prepared {
+            PreparedLine::Texts { rows, .. } => {
+                rows.iter().flatten().try_for_each(|text| check_input(text))
+            }
+            // References only grow towards the end of the line, so its last cell has the
+            // longest copy.
+            PreparedLine::Shared { source, line } => {
+                let longest = self
+                    .model
+                    .get_model()
+                    .extend_to(
+                        sheet.0,
+                        row_i32(source.row),
+                        col_i32(source.col),
+                        row_i32(line.end.row),
+                        col_i32(line.end.col),
+                    )
+                    .map_err(rejected)?;
+                check_input(&longest)
+            }
+        })
+    }
+
     // Fills each line of `rest` with its source's contents and format, as one undo step. A line
     // whose source holds a plain formula is filled by sharing it, so no text is built or parsed
     // per cell; any other line gets the texts `prepare_lines` built.
@@ -1365,7 +1390,7 @@ impl Workbook {
             .collect();
         // Asked before any format is written, so a fill that is refused changes nothing.
         self.check_whole_arrays(sheet, &texts)?;
-        check_texts(&prepared)?;
+        self.check_lines(sheet, &prepared)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.in_fill_group(sheet, rest, |book| {
@@ -1579,10 +1604,7 @@ impl Workbook {
 
     pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
         if range.cell_count() > MAX_FILL_CELLS {
-            return Err(rejected(format!(
-                "sorting {} cells at once is not supported",
-                range.cell_count()
-            )));
+            return Err(EngineError::SortTooManyCells);
         }
         // Excel refuses too: merged areas would stay put while their contents move.
         if self
@@ -2221,16 +2243,28 @@ impl Workbook {
         path: &std::path::Path,
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
+        self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
+    }
+
+    pub(crate) fn save_snapshot_within(
+        &self,
+        path: &std::path::Path,
+        target: SaveTarget,
+        text_limits: TextLimits,
+    ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
         let history = match self.model.undo_depth() {
             0 => History::Untouched,
             _ => History::Edited,
         };
         crate::save::snapshot(
-            path,
-            target,
+            Asked {
+                path,
+                target,
+                history,
+                text_limits,
+            },
             model,
-            history,
             &self.carried,
             &self.saved,
             &self.opened,
@@ -2994,7 +3028,7 @@ impl Engine for Workbook {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         let pasted =
             paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks);
         self.settled(pasted)
@@ -3119,6 +3153,8 @@ impl Engine for Workbook {
         };
         let prepared =
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
+        // Asked before the undo step opens, so a fill that is refused changes nothing.
+        self.check_lines(sheet, &prepared)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.fill_lines(sheet, rest, prepared);
@@ -4468,15 +4504,6 @@ enum PreparedLine {
         line: Range,
         rows: Vec<Vec<String>>,
     },
-}
-
-fn check_texts(lines: &[PreparedLine]) -> Result<(), EngineError> {
-    lines.iter().try_for_each(|prepared| match prepared {
-        PreparedLine::Texts { rows, .. } => {
-            rows.iter().flatten().try_for_each(|text| check_input(text))
-        }
-        PreparedLine::Shared { .. } => Ok(()),
-    })
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs

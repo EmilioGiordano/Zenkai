@@ -240,6 +240,8 @@ pub struct Model<'a> {
     pub(crate) variable_stack: HashMap<usize, CalcResult>,
     /// The cell a variable stands for, where `variable_stack` has the value in it.
     pub(crate) variable_cells: HashMap<usize, CellReferenceIndex>,
+    /// The cell the value of the next variable was read from, until the variable is set.
+    pub(crate) noted_cell: Option<CellReferenceIndex>,
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
@@ -330,6 +332,12 @@ pub(crate) struct StoredFormula {
     pub(crate) is_dynamic: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    // The shared formulas read in this thread to find the one to store.
+    pub(crate) static FORMULAS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where a sheet has each of its shared formulas, for a caller storing many in it, which
 /// keeps one while nothing else changes the shared formulas. `last` is the one stored last
 /// and `by_text`, all of them by their text, is built when a formula is another one.
@@ -337,6 +345,15 @@ pub(crate) struct StoredFormula {
 pub(crate) struct KnownFormulas {
     last: Option<StoredFormula>,
     by_text: Option<HashMap<String, i32>>,
+}
+
+// Fewer inputs look their formulas up one by one: the index reads every formula of the sheet.
+const INPUTS_WORTH_AN_INDEX: usize = 16;
+
+impl KnownFormulas {
+    pub(crate) fn worth_for(inputs: usize) -> bool {
+        inputs > INPUTS_WORTH_AN_INDEX
+    }
 }
 
 impl<'a> Model<'a> {
@@ -348,6 +365,7 @@ impl<'a> Model<'a> {
     pub(crate) fn clear_variable_stack(&mut self) {
         self.remove_every_variable();
         self.variable_cells.clear();
+        self.noted_cell = None;
         self.last_variable_id = 0;
     }
     pub(crate) fn get_next_lambda_id(&mut self) -> usize {
@@ -457,7 +475,7 @@ impl<'a> Model<'a> {
             }
         } else if let Some(stripped) = value.strip_prefix(['+', '-']) {
             if stripped.is_empty()
-                || self.cast_number(stripped).is_some()
+                || self.cast_number_or_date(stripped).is_some()
                 || is_signed_time_or_rows(value)
             {
                 None
@@ -1117,15 +1135,16 @@ impl<'a> Model<'a> {
                             // and must never prevent the formula from re-spilling (this
                             // matters after undo restores a SpillCell while the anchor's
                             // stored `r` is still (1,1) from a prior #SPILL! evaluation).
-                            let blocking = sheet_data
-                                .get(r, c)
-                                .map(|cell| match cell {
-                                    Cell::EmptyCell { .. } => false,
-                                    Cell::SpillCell(spill) if spill.a == (row, column) => false,
-                                    _ => true,
-                                })
-                                .unwrap_or(false);
-                            if blocking {
+                            let blocking = sheet_data.get(r, c).filter(|cell| match cell {
+                                Cell::EmptyCell { .. } => false,
+                                Cell::SpillCell(spill) => spill.a != (row, column),
+                                _ => true,
+                            });
+                            if let Some(blocking) = blocking {
+                                if let Some((anchor_row, anchor_column)) = blocking.spill_anchor() {
+                                    self.spill_reads
+                                        .blocked_by((sheet, anchor_row, anchor_column));
+                                }
                                 return self.set_cells_with_result(
                                     cell_reference,
                                     cell,
@@ -1780,12 +1799,15 @@ impl<'a> Model<'a> {
                     self.keep_opened_value(key, &original_cell);
                 }
 
-                if original_cell.dynamic_range().is_some() {
+                if let Some(old) = original_cell.dynamic_range() {
                     let size = self
                         .fetch_cell(cell_reference)
                         .and_then(Cell::dynamic_range);
                     if size.is_some_and(|(width, height)| width > held.0 || height > held.1) {
                         self.spill_reads.grew(cell_reference);
+                    }
+                    if size.is_some_and(|(width, height)| width < old.0 || height < old.1) {
+                        self.spill_reads.shrank(cell_reference);
                     }
                 }
 
@@ -1992,6 +2014,7 @@ impl<'a> Model<'a> {
             view_id: 0,
             variable_stack: HashMap::new(),
             variable_cells: HashMap::new(),
+            noted_cell: None,
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
@@ -3072,7 +3095,11 @@ impl<'a> Model<'a> {
             .worksheet(sheet)?
             .shared_formulas
             .iter()
-            .position(|x| x == &s);
+            .position(|x| {
+                #[cfg(test)]
+                FORMULAS_READ.with(|read| read.set(read.get() + 1));
+                x == &s
+            });
         let formula_index = match found {
             Some(index) => index as i32,
             None => self.push_shared_formula(sheet, s, parsed_formula, static_result)?,
@@ -3119,6 +3146,8 @@ impl<'a> Model<'a> {
         }
         let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
         let known = known.get_or_insert_with(|| {
+            #[cfg(test)]
+            FORMULAS_READ.with(|read| read.set(read.get() + shared_formulas.len()));
             let mut known = HashMap::with_capacity(shared_formulas.len());
             for (index, text) in (0..).zip(shared_formulas) {
                 known.entry(text.clone()).or_insert(index);
@@ -3648,7 +3677,8 @@ impl<'a> Model<'a> {
     /// Phase 1 evaluates all spill-capable cells first (in dependency order), so their spill
     /// areas are populated before any other cell reads from them.  When a spill cell reaches
     /// a position that an earlier spill cell depends on, directly or through other formulas,
-    /// the two cells are reordered and the phase restarts.  A restart bound of N*N prevents
+    /// the two cells are reordered and the phase restarts.  It also restarts when a spill that
+    /// blocked another cell shrinks, once for each such spill.  A restart bound of N*N prevents
     /// infinite loops caused by circular dependencies between spill cells.
     ///
     /// Phase 2 evaluates every remaining cell in natural order.  Because all spill areas have
@@ -3701,10 +3731,13 @@ impl<'a> Model<'a> {
         self.circular_hits = 0;
         self.circular_cells.clear();
         let n = self.spill_cells.len();
-        // A restart keeps what each spill covers, so another one needs a spill that grew again.
+        // A restart for the order keeps what each spill covers, so another one needs a spill
+        // that grew again.
         let max_restarts = n * n + 1;
         let mut retry = true;
         let mut restart_count = 0;
+        // One restart for each spill that shrinks: with a random size it may shrink every time.
+        let mut freed_by = HashSet::new();
 
         while retry && restart_count < max_restarts {
             retry = false;
@@ -3724,6 +3757,12 @@ impl<'a> Model<'a> {
                     retry = true;
                     restart_count += 1;
                     break;
+                }
+            }
+            // The cells it left stay empty, so whatever it blocked fits in the next round.
+            if !retry {
+                for anchor in self.spill_reads.take_freed_by() {
+                    retry |= freed_by.insert(anchor);
                 }
             }
         }
@@ -4436,7 +4475,7 @@ impl<'a> Model<'a> {
         scope: Option<u32>,
         new_name: &str,
         new_scope: Option<u32>,
-        internal_formula: String,
+        mut internal_formula: String,
         renamed: Option<&RenamedTexts>,
     ) -> Result<RenamedTexts, String> {
         // A file can hold names this check refuses, and they have to follow their cells.
@@ -4488,7 +4527,9 @@ impl<'a> Model<'a> {
                     RenamedTexts::default()
                 }
                 None if is_renamed => {
-                    self.check_no_variable_hides(name, scope, new_name)?;
+                    self.check_reads_the_same(name, scope, new_name, &internal_formula)?;
+                    internal_formula =
+                        self.rename_in_its_formula(internal_formula, name, scope, new_name);
                     RenamedTexts {
                         names: self.rename_in_names(i, name, scope, new_name),
                         formulas: self.rename_in_cells(name, scope, new_name),

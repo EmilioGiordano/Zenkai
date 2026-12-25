@@ -87,6 +87,83 @@ fn a_choice_a_lookup_or_a_variable_gives_the_cell_it_stands_for() {
     ]);
 }
 
+// Excel gives 1 for the first and 48.16 for the last of these.
+#[test]
+fn a_variable_keeps_the_cell_that_a_function_picks() {
+    check(&[
+        ("LET(c,IF(TRUE,A1),COUNTIF(c,1))", "1"),
+        ("LET(c,(IF(FALSE,B1,A1)),COUNTIF(c,1)+c)", "2"),
+        ("LET(c,IFS(FALSE,B1,TRUE,A1),COUNTIF(c,1))", "1"),
+        ("LET(c,SWITCH(2,1,B1,2,A1),COUNTIF(c,1))", "1"),
+        ("LET(c,CHOOSE(2,B1,A1),COUNTIF(c,1))", "1"),
+        ("LET(c,XLOOKUP(20,B1:B5,A1:A5),COUNTIF(c,2))", "1"),
+        ("LET(c,XLOOKUP(9,A1:A5,B1:B5,A1),COUNTIF(c,1)+c)", "2"),
+        ("LET(c,XLOOKUP(9,A1:A5,B1:B5,One),COUNTIF(c,2))", "1"),
+        (
+            "LET(c,XLOOKUP(9,A1:A5,B1:B5,IF(TRUE,A1)),COUNTIF(c,1))",
+            "1",
+        ),
+        ("LET(c,INDEX(A1:A5,2),COUNTIF(c,2))", "1"),
+        ("LET(c,IF(TRUE,IF(TRUE,INDEX(A1:A5,2))),COUNTIF(c,2))", "1"),
+        ("LET(c,IF(TRUE,One),COUNTIF(c,2))", "1"),
+        ("LET(c,A1,d,IF(TRUE,c),COUNTIF(d,1))", "1"),
+        ("LAMBDA(c,COUNTIF(c,1))(IF(TRUE,A1))", "1"),
+        ("LET(s,IF(TRUE,B1),SUMIF(A1:A5,\">0\",s))", "150"),
+        ("ROUND(LET(c,IF(TRUE,C1),NPV(0.1,c,B1:B3)),2)", "48.16"),
+    ]);
+}
+
+#[test]
+fn a_variable_keeps_no_cell_where_a_function_gives_a_value() {
+    check(&[
+        ("LET(c,IF(TRUE,A1+0),COUNTIF(c,1))", "#VALUE!"),
+        (
+            "LET(c,IF(LET(d,IF(TRUE,A1),d=1),1),COUNTIF(c,1))",
+            "#VALUE!",
+        ),
+        ("LET(c,IFERROR(A1,0),COUNTIF(c,1))", "#VALUE!"),
+        ("LET(c,XLOOKUP(9,A1:A5,A1:A5,7),COUNTIF(c,7))", "#VALUE!"),
+        ("LET(c,IF(FALSE,A1),c)", "FALSE"),
+    ]);
+}
+
+#[test]
+fn a_variable_set_to_a_choice_has_the_value_it_had() {
+    check(&[
+        ("LET(x,IF(TRUE,INDEX(B1:B5,{1;2})),SUM(x))", "30"),
+        ("LET(x,INDEX(B1:B5,{1;2}),SUM(x))", "30"),
+        ("LET(x,IF(TRUE,B1:B3),SUM(x))", "60"),
+        ("LET(x,IF({TRUE;FALSE},B1,B2),SUM(x))", "30"),
+        ("LET(x,IF(TRUE,OFFSET(B1,1,0)),x+1)", "21"),
+        ("LET(x,INDEX(B1:B5,2),x&\"\")", "20"),
+        ("LET(x,IF(TRUE,C1),x)", "an urgent task"),
+        ("LET(x,XLOOKUP({1;9},A1:A5,B1:B5,A2),SUM(x))", "12"),
+        ("LET(x,XLOOKUP(9,A1:A5,B1:B5,B1:B3),SUM(x))", "60"),
+        (
+            "LET(x,XLOOKUP(9,A1:A5,B1:B5,INDEX(B1:B5,{1;2})),SUM(x))",
+            "30",
+        ),
+    ]);
+}
+
+#[test]
+fn a_variable_keeps_the_at_of_what_a_function_picks() {
+    let mut model = model();
+    for row in [2, 3, 9] {
+        model._set(
+            &format!("H{row}"),
+            "=LET(x,XLOOKUP(9,$A$1:$A$5,$B$1:$B$5,@$B$1:$B$3),SUM(x))",
+        );
+        model._set(&format!("J{row}"), "=LET(x,IF(TRUE,@$B$1:$B$3),SUM(x))");
+    }
+    model.evaluate();
+    for column in ["H", "J"] {
+        assert_eq!(model._get_text(&format!("{column}2")), "20");
+        assert_eq!(model._get_text(&format!("{column}3")), "30");
+        assert_eq!(model._get_text(&format!("{column}9")), "#VALUE!");
+    }
+}
+
 #[test]
 fn an_at_leaves_the_cell_in_the_row_of_the_formula() {
     let mut model = model();
@@ -170,6 +247,9 @@ fn an_edit_reaches_a_range_whose_size_the_formula_does_not_say() {
         "=5*AVERAGEIF(LET(r,A1:A5,r),\">0\",B1)",
         "=5*LET(r,A1:A5,AVERAGEIF(r,\">0\",B1))",
         "=LET(s,B1:B5,SUMIF(A1:A5,\">0\",INDEX(s,1)))",
+        "=LET(s,IF(TRUE,B1),SUMIF(A1:A5,\">0\",s))",
+        "=LET(s,INDEX(B1:B2,1),t,s,SUMIF(A1:A5,\">0\",t))",
+        "=LAMBDA(s,SUMIF(A1:A5,\">0\",s))(XLOOKUP(1,A1:A2,B1:B2))",
     ];
     let mut model = model();
     model._set("D1", "=SEQUENCE(5)");

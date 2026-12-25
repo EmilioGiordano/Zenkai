@@ -3,7 +3,6 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use proptest::prelude::*;
 use zenkai_engine::{Engine, HeaderRow, Workbook, open_xlsx};
@@ -102,12 +101,12 @@ proptest! {
 #[derive(Clone, Debug)]
 enum Edit {
     Ignore(i64, i64),
-    Write(i64, i64, u32),
+    Write(i64, i64),
     InsertRows(i64, u32),
     DeleteRows(i64, u32),
     InsertColumns(i64, u16),
     DeleteColumns(i64, u16),
-    PasteTwice(i64, i64, u32),
+    PasteTwice(i64, i64),
     FindNoDuplicates(i64),
     Refused(i64),
     DeleteSheet,
@@ -123,14 +122,12 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     let edit = prop_oneof![
         4 => (0i64..6, 0i64..5).prop_map(|(row, col)| Edit::Ignore(row, col)),
-        2 => (0i64..6, 0i64..5, 1000u32..1_000_000)
-            .prop_map(|(row, col, number)| Edit::Write(row, col, number)),
+        2 => (0i64..6, 0i64..5).prop_map(|(row, col)| Edit::Write(row, col)),
         1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::InsertRows(at, count)),
         1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::DeleteRows(at, count)),
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::InsertColumns(at, count)),
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::DeleteColumns(at, count)),
-        2 => (0i64..5, 0i64..5, 1000u32..1_000_000)
-            .prop_map(|(row, col, number)| Edit::PasteTwice(row, col, number)),
+        2 => (0i64..5, 0i64..5).prop_map(|(row, col)| Edit::PasteTwice(row, col)),
         3 => (0i64..6).prop_map(Edit::FindNoDuplicates),
         3 => (0i64..6).prop_map(Edit::Refused),
         3 => Just(Edit::DeleteSheet),
@@ -153,8 +150,8 @@ fn ignores(book: &Workbook) -> Vec<(CellPos, String, bool)> {
         .collect()
 }
 
-// Whether the edit made an undo step.
-fn apply(book: &mut Workbook, edit: &Edit) -> bool {
+// Whether the edit made an undo step. `number` and the one after it are in no cell yet.
+fn apply(book: &mut Workbook, edit: &Edit, number: usize) -> bool {
     match *edit {
         Edit::Ignore(row, col) => {
             return book
@@ -162,7 +159,7 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
                 .unwrap()
                 > 0;
         }
-        Edit::Write(row, col, number) => {
+        Edit::Write(row, col) => {
             // Cells inserted before the first line have no Text format, so a number there is not
             // text.
             if book.input(SHEET, pos(row, col)).is_empty() {
@@ -174,7 +171,7 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
         Edit::DeleteRows(at, count) => book.delete_rows(SHEET, RowIdx::clamped(at), count),
         Edit::InsertColumns(at, count) => book.insert_columns(SHEET, ColIdx::clamped(at), count),
         Edit::DeleteColumns(at, count) => book.delete_columns(SHEET, ColIdx::clamped(at), count),
-        Edit::PasteTwice(row, col, number) => {
+        Edit::PasteTwice(row, col) => {
             let cells = [(pos(row, col), number), (pos(row + 1, col), number + 1)];
             if cells
                 .iter()
@@ -210,102 +207,123 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
     true
 }
 
-// What only counts with an ignored cell there to lose.
-static DELETES_UNDONE: AtomicU32 = AtomicU32::new(0);
-static REFUSED: AtomicU32 = AtomicU32::new(0);
-static NO_STEP: AtomicU32 = AtomicU32::new(0);
+// What a random mix reaches too seldom to count on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RarePath {
+    DeleteUndone,
+    Refused,
+    NoStep,
+}
 
-// About a quarter of the mean a run reaches, so only a starved path falls below.
-const LEAST_REACHED: u32 = 5;
+impl RarePath {
+    const ALL: [RarePath; 3] = [RarePath::DeleteUndone, RarePath::Refused, RarePath::NoStep];
 
-#[test]
-fn ignores_follow_their_cells_through_moves_undo_and_redo() {
-    follow_ignores();
-    for (path, reached) in [
-        ("deleted sheets restored", &DELETES_UNDONE),
-        ("commands refused", &REFUSED),
-        ("commands without a step", &NO_STEP),
-    ] {
-        let reached = reached.load(Ordering::Relaxed);
-        eprintln!("{path} over ignored cells: {reached}");
-        assert!(reached >= LEAST_REACHED, "{path}: {reached}");
+    fn over(self, row: i64) -> Vec<Op> {
+        match self {
+            RarePath::DeleteUndone => vec![Op::Edit(Edit::DeleteSheet), Op::Undo],
+            RarePath::Refused => vec![Op::Edit(Edit::Refused(row))],
+            RarePath::NoStep => vec![Op::Edit(Edit::FindNoDuplicates(row))],
+        }
     }
 }
 
-fn count(path: &AtomicU32, step: &[(CellPos, String, bool)], rows: std::ops::Range<u32>) {
-    if step
-        .iter()
+fn has_ignored(step: &[(CellPos, String, bool)], rows: std::ops::Range<u32>) -> bool {
+    step.iter()
         .any(|(at, _, ignored)| *ignored && rows.contains(&at.row.get()))
-    {
-        path.fetch_add(1, Ordering::Relaxed);
-    }
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
-    fn follow_ignores(
+    #[test]
+    fn ignores_follow_their_cells_through_moves_undo_and_redo(
         ops in prop::collection::vec(op(), 1..20)
     ) {
-        let rows: Vec<Vec<String>> = (0..6)
-            .map(|row| (0..5).map(|col| (10 + row * 5 + col).to_string()).collect())
-            .collect();
-        let mut book = Workbook::from_inputs_with_text(&rows, |_| true).unwrap();
-        book.add_sheet().unwrap();
-        let mut steps = vec![ignores(&book)];
-        let mut current = 0;
-        for op in ops {
-            match op {
-                Op::Undo if current == 0 => continue,
-                Op::Redo if current + 1 == steps.len() => continue,
-                Op::Undo => {
-                    let sheets = book.sheets().len();
-                    book.undo().unwrap();
-                    current -= 1;
-                    if book.sheets().len() > sheets {
-                        count(&DELETES_UNDONE, &steps[current], 0..u32::MAX);
-                    }
-                }
-                Op::Redo => {
-                    book.redo().unwrap();
-                    current += 1;
-                }
-                Op::Edit(edit) => {
-                    let mut ignored: BTreeSet<String> = steps[current]
-                        .iter()
-                        .filter(|(_, _, ignored)| *ignored)
-                        .map(|(_, text, _)| text.clone())
-                        .collect();
-                    if let Edit::Ignore(row, col) = edit {
-                        ignored.insert(book.input(SHEET, pos(row, col)));
-                    }
-                    if !apply(&mut book, &edit) {
-                        prop_assert_eq!(&ignores(&book), &steps[current]);
-                        let path = match edit {
-                            Edit::Refused(row) => Some((&REFUSED, row)),
-                            Edit::FindNoDuplicates(row) => Some((&NO_STEP, row)),
-                            _ => None,
-                        };
-                        if let Some((path, row)) = path {
-                            let row = RowIdx::clamped(row).get();
-                            count(path, &steps[current], row..row + 1);
-                        }
-                        continue;
-                    }
-                    let now = ignores(&book);
-                    for (at, text, is_ignored) in &now {
-                        prop_assert_eq!(*is_ignored, ignored.contains(text), "{}", at);
-                    }
-                    steps.truncate(current + 1);
-                    steps.push(now);
-                    current += 1;
+        follow_ignores(ops)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn ignores_stay_through_a_deleted_sheet_put_back_and_commands_that_write_nothing(
+        (row, col) in (0i64..6, 0i64..5),
+        later in prop::collection::vec(op(), 0..8)
+    ) {
+        for path in RarePath::ALL {
+            let mut ops = vec![Op::Edit(Edit::Ignore(row, col))];
+            ops.extend(path.over(row));
+            ops.extend(later.iter().cloned());
+            let reached = follow_ignores(ops)?;
+            prop_assert!(reached.contains(&path), "{:?}", path);
+        }
+    }
+}
+
+// The rare paths `ops` took with an ignored cell there to lose.
+fn follow_ignores(ops: Vec<Op>) -> Result<BTreeSet<RarePath>, TestCaseError> {
+    let mut reached = BTreeSet::new();
+    let rows: Vec<Vec<String>> = (0..6)
+        .map(|row| (0..5).map(|col| (10 + row * 5 + col).to_string()).collect())
+        .collect();
+    let mut book = Workbook::from_inputs_with_text(&rows, |_| true).unwrap();
+    book.add_sheet().unwrap();
+    let mut steps = vec![ignores(&book)];
+    let mut current = 0;
+    for (index, op) in ops.into_iter().enumerate() {
+        match op {
+            Op::Undo if current == 0 => continue,
+            Op::Redo if current + 1 == steps.len() => continue,
+            Op::Undo => {
+                let sheets = book.sheets().len();
+                book.undo().unwrap();
+                current -= 1;
+                if book.sheets().len() > sheets && has_ignored(&steps[current], 0..u32::MAX) {
+                    reached.insert(RarePath::DeleteUndone);
                 }
             }
-            prop_assert_eq!(&ignores(&book), &steps[current]);
+            Op::Redo => {
+                book.redo().unwrap();
+                current += 1;
+            }
+            Op::Edit(edit) => {
+                let mut ignored: BTreeSet<String> = steps[current]
+                    .iter()
+                    .filter(|(_, _, ignored)| *ignored)
+                    .map(|(_, text, _)| text.clone())
+                    .collect();
+                if let Edit::Ignore(row, col) = edit {
+                    ignored.insert(book.input(SHEET, pos(row, col)));
+                }
+                if !apply(&mut book, &edit, 1000 + 2 * index) {
+                    prop_assert_eq!(&ignores(&book), &steps[current]);
+                    let path = match edit {
+                        Edit::Refused(row) => Some((RarePath::Refused, row)),
+                        Edit::FindNoDuplicates(row) => Some((RarePath::NoStep, row)),
+                        _ => None,
+                    };
+                    if let Some((path, row)) = path {
+                        let row = RowIdx::clamped(row).get();
+                        if has_ignored(&steps[current], row..row + 1) {
+                            reached.insert(path);
+                        }
+                    }
+                    continue;
+                }
+                let now = ignores(&book);
+                for (at, text, is_ignored) in &now {
+                    prop_assert_eq!(*is_ignored, ignored.contains(text), "{}", at);
+                }
+                steps.truncate(current + 1);
+                steps.push(now);
+                current += 1;
+            }
         }
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("book.xlsx");
-        std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
-        let reopened = open_xlsx(&path).unwrap().workbook;
-        prop_assert_eq!(ignores(&reopened), ignores(&book));
+        prop_assert_eq!(&ignores(&book), &steps[current]);
     }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    prop_assert_eq!(ignores(&reopened), ignores(&book));
+    Ok(reached)
 }

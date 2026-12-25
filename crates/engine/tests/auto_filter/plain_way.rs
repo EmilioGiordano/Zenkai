@@ -196,7 +196,7 @@ proptest! {
         ),
     ) {
         let (mut book, last) = filtered_sheet(&cells);
-        let hand: Vec<u32> = (2..=last)
+        let mut hand: Vec<u32> = (2..=last)
             .zip(&by_hand)
             .filter(|(_, hide)| **hide)
             .map(|(number, _)| number)
@@ -209,12 +209,16 @@ proptest! {
         for (second, picked) in &steps {
             let index = usize::from(*second);
             let letter = ['A', 'B'][index];
+            let applied = criteria.iter().any(Option::is_some);
             criteria[index] = picked
                 .as_ref()
                 .map(|(picks, blanks)| criteria_of(&book, last, letter, picks, *blanks));
             let shown = criteria[index].clone();
             book.set_column_filter(SHEET, col(letter), shown).unwrap();
 
+            if applied != criteria.iter().any(Option::is_some) {
+                hand.clear();
+            }
             let left_out = rows_left_out(&book, last, &criteria);
             let mut expected: Vec<u32> = left_out.iter().chain(&hand).copied().collect();
             expected.sort_unstable();
@@ -232,6 +236,9 @@ proptest! {
             prop_assert_eq!(&hidden_rows(&book), state);
         }
         book.clear_filters(SHEET).unwrap();
+        if criteria.iter().any(Option::is_some) {
+            hand.clear();
+        }
         prop_assert_eq!(hidden_rows(&book), hand);
     }
 }

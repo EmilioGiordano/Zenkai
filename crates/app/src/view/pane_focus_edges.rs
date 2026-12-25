@@ -289,4 +289,5 @@ fn a_modifier_on_enter_or_space_does_not_press_the_add_sheet_button(cx: &mut Tes
     assert_eq!(sheets(&mut app), before);
     app.press("enter");
     assert_eq!(sheets(&mut app), before.map(|count| count + 1));
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
 }

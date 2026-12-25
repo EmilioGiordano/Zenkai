@@ -68,6 +68,24 @@ pub(crate) struct Package {
 }
 
 impl Package {
+    // Without its theme part the importer takes the default theme, and without a sheet's
+    // relationships it drops the comments and tables, both with no error.
+    pub(crate) fn check_no_part_is_skipped(&self) -> Result<(), ReadError> {
+        let sheets = self.worksheets.iter().map(|sheet| &sheet.path);
+        match self
+            .importer_sheets
+            .themes
+            .iter()
+            .chain(sheets)
+            .find(|part| skipped_part(part))
+        {
+            Some(part) => Err(ReadError::Unsupported(format!(
+                "{part} is in a folder this reader skips"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn names_of(&self, position: usize) -> SheetNames<'_> {
         SheetNames {
             sheet: &self.worksheets[position].name,
@@ -175,7 +193,13 @@ pub(crate) fn read_package<R: Read + Seek>(
         defined_names.push((
             name.to_string(),
             scope,
-            node.text().unwrap_or("").to_string(),
+            // A comment inside the element splits its text in several nodes.
+            node.children()
+                .filter(|child| child.is_text())
+                .filter_map(|text| text.text())
+                .collect::<String>()
+                .trim_end()
+                .to_string(),
         ));
     }
 

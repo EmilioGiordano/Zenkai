@@ -111,19 +111,19 @@ impl Workspace {
         cx.notify();
     }
 
-    // An edit of what the user enters or pastes, which settles the changes of agents in `areas`:
-    // those of the cells that are there when it runs, which edits before it may have moved.
+    // An edit of what the user enters or pastes, which settles the changes of agents in the areas
+    // it returns, the ones it wrote: those of the cells that are there when it runs, which edits
+    // before it may have moved.
     pub(super) fn edit_over(
         &mut self,
         sheet: SheetId,
-        areas: Vec<Range>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
+        edit: impl FnOnce(&mut Workbook) -> Result<Vec<Range>, EngineError> + Send + 'static,
     ) -> bool {
         self.edit(window, cx, move |workbook| {
-            edit(workbook)?;
-            workbook.log_overwritten(sheet, areas);
+            let written = edit(workbook)?;
+            workbook.log_overwritten(sheet, written);
             Ok(())
         })
     }

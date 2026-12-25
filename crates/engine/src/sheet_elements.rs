@@ -290,6 +290,14 @@ impl Elements {
         read
     }
 
+    // Of a sheet part that cannot be parsed: any mention counts, so no loss goes untold.
+    pub(crate) fn unread(part: &str) -> Elements {
+        Elements {
+            validations_lost: part.contains(VALIDATIONS),
+            ..Elements::default()
+        }
+    }
+
     fn read_kept(sheet: Node, budget: &mut ElementBudget) -> Elements {
         if sheet.tag_name().namespace() != Some(MAIN) {
             return Elements::default();

@@ -195,6 +195,7 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::PrinterSettings => t!("unsupported.printer_settings"),
         Unsupported::DamagedFilter => t!("unsupported.damaged_filter"),
         Unsupported::ErrorValues => t!("unsupported.error_values"),
+        Unsupported::UnknownExtensions => t!("unsupported.unknown_extensions"),
     }
 }
 
@@ -850,17 +851,17 @@ impl Document {
         let workbook = self.workbook()?;
         let mut unread = None;
         let mut cells = read_cells_noting(&workbook, self.sheet, ranges, formulas, &mut unread);
-        add_rule_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
+        add_formatted_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
         note_unread_styles(self.sheet, unread);
         Some(cells)
     }
 }
 
-// The first rule style the engine could not read in one refresh, logged once per sheet and
+// The first style the engine could not read in one refresh, logged once per sheet and
 // refresh instead of once per cell.
 fn note_unread_styles(sheet: SheetId, unread: Option<EngineError>) {
     if let Some(error) = unread {
-        tracing::warn!(%error, sheet = sheet.0, "conditional styles unread; showing the cells' own styles");
+        tracing::warn!(%error, sheet = sheet.0, "styles unread; showing the cells without them");
     }
 }
 
@@ -901,10 +902,10 @@ fn read_cells_noting(
         .collect()
 }
 
-// A rule over a whole column formats the blank cells below the used range too, and
+// A column, a row or a rule over them formats the blank cells past the used range too, and
 // `read_cells` stops one row and column past it. Only the cells of the ranges asked for are
 // asked, so the work follows what is on screen.
-fn add_rule_blanks(
+fn add_formatted_blanks(
     workbook: &Workbook,
     sheet: SheetId,
     ranges: &[Range],
@@ -913,24 +914,34 @@ fn add_rule_blanks(
 ) {
     let end = workbook.used_end(sheet);
     let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
-    let beyond = ranges
+    let beyond: Vec<CellPos> = ranges
         .iter()
         .flat_map(Range::positions)
-        .filter(|pos| pos.row > limit.row || pos.col > limit.col);
+        .filter(|pos| pos.row > limit.row || pos.col > limit.col)
+        .collect();
+    let mut show = |pos, style| {
+        if draws_nothing(&style) {
+            cells.remove(&pos);
+        } else {
+            let blank = GridCell {
+                text: "".into(),
+                kind: zenkai_types::ValueKind::Empty,
+                style,
+                number_as_text: false,
+            };
+            cells.insert(pos, blank);
+        }
+    };
+    match workbook.line_styles(sheet, &beyond) {
+        Ok(styles) => styles.into_iter().for_each(|(pos, style)| show(pos, style)),
+        Err(error) => {
+            unread.get_or_insert(error);
+        }
+    }
     for pos in beyond {
         match workbook.rule_style(sheet, pos) {
-            Ok(Some(style)) if !draws_nothing(&style) => {
-                cells.insert(
-                    pos,
-                    GridCell {
-                        text: "".into(),
-                        kind: zenkai_types::ValueKind::Empty,
-                        style,
-                        number_as_text: false,
-                    },
-                );
-            }
-            Ok(_) => {}
+            Ok(Some(style)) => show(pos, style),
+            Ok(None) => {}
             Err(error) => {
                 unread.get_or_insert(error);
             }
@@ -1387,6 +1398,64 @@ mod tests {
         assert!(blank.text.is_empty());
         assert_eq!(blank.style.fill, RULE_FILL);
         assert_eq!(cells[&CellPos::parse_a1("A1").unwrap()].style.fill, None);
+    }
+
+    const LINE_FILL: zenkai_types::Rgb = zenkai_types::Rgb(0xFF_FF_00);
+
+    fn filled_lines(lines: &[&str]) -> Workbook {
+        let mut workbook = Workbook::new_empty().unwrap();
+        for a1 in ["A1", "A2"] {
+            workbook
+                .set_input(SheetId(0), CellPos::parse_a1(a1).unwrap(), "x")
+                .unwrap();
+        }
+        for line in lines {
+            let change = zenkai_types::StyleChange::Fill(Some(LINE_FILL));
+            workbook
+                .apply_style(SheetId(0), Range::parse_a1(line).unwrap(), change)
+                .unwrap();
+        }
+        workbook
+    }
+
+    fn fills(workbook: Workbook, viewport: &str) -> HashMap<String, zenkai_types::Rgb> {
+        let document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+        document
+            .cells(&[Range::parse_a1(viewport).unwrap()], false)
+            .unwrap()
+            .into_iter()
+            .filter_map(|(pos, cell)| Some((pos.to_string(), cell.style.fill?)))
+            .collect()
+    }
+
+    #[test]
+    fn a_filled_column_or_row_shows_its_fill_past_the_used_cells() {
+        let filled = fills(filled_lines(&["E1:E1048576"]), "A1:G30");
+        assert_eq!(filled.len(), 30, "{filled:?}");
+        assert!((1..=30).all(|row| filled.get(&format!("E{row}")) == Some(&LINE_FILL)));
+
+        let filled = fills(filled_lines(&["A9:XFD9"]), "A1:G30");
+        assert_eq!(filled.len(), 7, "{filled:?}");
+        assert!(('A'..='G').all(|col| filled.get(&format!("{col}9")) == Some(&LINE_FILL)));
+    }
+
+    #[test]
+    fn a_rule_wins_over_the_fill_of_its_column_past_the_used_cells() {
+        use zenkai_engine::Preset;
+        let mut workbook = filled_lines(&["E1:E1048576"]);
+        workbook
+            .add_highlight_rule(
+                SheetId(0),
+                &[Range::parse_a1("E20:E1048576").unwrap()],
+                &HighlightRule::LessThan("10".into()),
+                Preset::LightRedFillDarkRedText,
+                || false,
+            )
+            .unwrap();
+        let filled = fills(workbook, "D18:F22");
+        assert_eq!(filled.len(), 5, "{filled:?}");
+        assert_eq!(filled["E19"], LINE_FILL);
+        assert_eq!(Some(filled["E20"]), RULE_FILL);
     }
 
     #[test]
@@ -2706,7 +2775,6 @@ mod tests {
     fn sparklines_beside_a_row_without_its_number(path: &Path) {
         let mut source = rust_xlsxwriter::Workbook::new();
         let sheet = source.add_worksheet();
-        // Without a text the file has no shared strings, and every save writes it all.
         sheet.write_string(0, 1, "text").unwrap();
         for row in 0..200 {
             sheet.write_number(row, 0, f64::from(row)).unwrap();

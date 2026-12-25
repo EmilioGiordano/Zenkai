@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::dependency_index::CellKey;
 use crate::expressions::types::CellReferenceIndex;
@@ -14,6 +14,10 @@ pub(crate) struct SpillReads {
     cells: HashMap<CellKey, usize>,
     ranges: HashMap<(CellKey, (i32, i32)), usize>,
     grown: Vec<CellReferenceIndex>,
+    // The anchors whose cells kept another formula from spilling.
+    blockers: HashSet<CellKey>,
+    // Those of them that shrank after it.
+    freed_by: Vec<CellKey>,
 }
 
 impl SpillReads {
@@ -56,6 +60,27 @@ impl SpillReads {
 
     pub(crate) fn take_grown(&mut self) -> Vec<CellReferenceIndex> {
         std::mem::take(&mut self.grown)
+    }
+
+    /// Notes that a cell of the array of `anchor` kept another formula from spilling.
+    pub(crate) fn blocked_by(&mut self, anchor: CellKey) {
+        if self.reader.is_some() {
+            self.blockers.insert(anchor);
+        }
+    }
+
+    /// Notes that the spill of `anchor` covers less than it did, so that a formula it blocked
+    /// before may have room now.
+    pub(crate) fn shrank(&mut self, anchor: CellReferenceIndex) {
+        let key = (anchor.sheet, anchor.row, anchor.column);
+        if self.blockers.contains(&key) {
+            self.freed_by.push(key);
+        }
+    }
+
+    /// The anchors whose spills shrank after they blocked a formula.
+    pub(crate) fn take_freed_by(&mut self) -> Vec<CellKey> {
+        std::mem::take(&mut self.freed_by)
     }
 
     /// The place of the first formula that read a cell of the area, itself or through others.
@@ -112,6 +137,24 @@ mod tests {
         assert_eq!(reads.first_reader(at(3, 1), (1, 18)), Some(2));
         assert_eq!(reads.first_reader(at(3, 1), (4, 1)), None);
         assert_eq!(reads.first_reader(at(10, 2), (2, 2)), None);
+    }
+
+    #[test]
+    fn only_a_spill_that_blocked_a_formula_frees_cells() {
+        let mut reads = SpillReads::default();
+        reads.start();
+        reads.set_reader(0);
+        reads.shrank(at(8, 3));
+        reads.blocked_by((0, 8, 3));
+        reads.shrank(at(9, 3));
+        assert!(reads.take_freed_by().is_empty());
+        reads.shrank(at(8, 3));
+        reads.start();
+        assert!(reads.take_freed_by().is_empty());
+        reads.set_reader(0);
+        reads.blocked_by((0, 8, 3));
+        reads.shrank(at(8, 3));
+        assert_eq!(reads.take_freed_by(), vec![(0, 8, 3)]);
     }
 
     #[test]

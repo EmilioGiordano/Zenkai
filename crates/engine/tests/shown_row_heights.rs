@@ -278,7 +278,7 @@ fn rows_with_a_height_in_the_file_keep_it_through_a_filter() {
             "{xml}"
         );
         assert!(row_tag(&xml, 38).contains(r#" ht="16""#), "{xml}");
-        for row in [4, 6, 8, 39] {
+        for row in [4, 5, 6, 8, 39] {
             let tag = row_tag(&xml, row);
             assert!(
                 !tag.contains(" ht=\"") && !tag.contains("customHeight"),
@@ -286,7 +286,7 @@ fn rows_with_a_height_in_the_file_keep_it_through_a_filter() {
             );
         }
         for row in [5, 38] {
-            assert!(row_tag(&xml, row).contains(r#"hidden="1""#), "{xml}");
+            assert!(!row_tag(&xml, row).contains("hidden"), "{xml}");
         }
     }
 }

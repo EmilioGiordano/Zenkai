@@ -16,9 +16,6 @@ use crate::{
 use crate::user_model::common::selected_sheet_after_move;
 use crate::user_model::history::{Diff, DiffList, RemovedFormulas, RowChange};
 
-// A shorter list looks its formulas up one by one: the index reads every formula of the sheet.
-const DIFFS_WORTH_AN_INDEX: usize = 16;
-
 // How many inputs `diff_list` may enter, a diff of any other kind counting as one.
 fn inputs_in(diff_list: &DiffList) -> usize {
     diff_list
@@ -940,7 +937,7 @@ impl<'a> UserModel<'a> {
         let mut needs_evaluation = false;
         self.model.keeps_circles |= self.model.history_keeps_circles;
         let mut known: Option<HashMap<u32, KnownFormulas>> =
-            (inputs_in(diff_list) > DIFFS_WORTH_AN_INDEX).then(HashMap::new);
+            KnownFormulas::worth_for(inputs_in(diff_list)).then(HashMap::new);
         for diff in diff_list {
             self.pending_recalculation.add(std::slice::from_ref(diff));
             if !keeps_shared_formulas(diff) {
