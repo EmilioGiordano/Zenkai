@@ -255,6 +255,16 @@ fn a_rule_calling_a_newer_function_is_saved_as_excel_reads_it() {
     save(&book, &path);
     let part = sheet_part(&path);
     assert!(part.contains(written), "{part}");
-    let reopened = open_xlsx(&path).unwrap().workbook;
+    let mut reopened = open_xlsx(&path).unwrap().workbook;
     assert_eq!(sheet_state(&reopened).1, edited);
+
+    let rule = HighlightRule::LessThan("=GAUSS(1)".to_string());
+    reopened
+        .add_highlight_rule(SHEET, &areas("A1:A8"), &rule, Preset::RedText, || false)
+        .unwrap();
+    save(&reopened, &path);
+    let part = sheet_part(&path);
+    for written in [written, "<formula>_xlfn.GAUSS(1)</formula>"] {
+        assert!(part.contains(written), "{written} is not in {part}");
+    }
 }

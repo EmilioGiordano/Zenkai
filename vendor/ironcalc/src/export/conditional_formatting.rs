@@ -594,12 +594,20 @@ fn formulas_mut(rule: &mut CfRule) -> Vec<&mut String> {
     }
 }
 
+// The longest formula Excel takes. A file may hold a longer threshold, slow to write again.
+const MAX_FORMULA_CHARS: usize = 8192;
+
 // Excel adds no implicit intersection to the formula of a rule, so each `@` in it is written.
 // A formula the prefixes do not change, or that does not parse, gives nothing.
 fn with_prefixes(formula: &str, parser: &mut Parser, context: &CellReferenceRC) -> Option<String> {
+    if formula.chars().nth(MAX_FORMULA_CHARS).is_some() {
+        return None;
+    }
     let node = parser.parse(formula_body(formula), context);
     let prefixed = to_excel_array_string(&node, context);
-    (prefixed != to_english_string(&node, context)).then_some(prefixed)
+    // Excel's form spells a whole table another way too, which is no reason to write it again.
+    let has_prefix = prefixed.contains("_xl");
+    (has_prefix && prefixed != to_english_string(&node, context)).then_some(prefixed)
 }
 
 /// The rules of `worksheet` as [`write_worksheet_xml`](super::write_worksheet_xml) takes them:

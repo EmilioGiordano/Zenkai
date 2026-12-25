@@ -1248,11 +1248,13 @@ fn a_moved_rule_keeps_the_prefix_its_file_had() {
 
 #[test]
 fn a_rule_formula_that_needs_no_prefix_is_saved_as_the_file_wrote_it() {
+    let too_long = format!("DAYS(1,2){}", "+1".repeat(4096));
     let texts = [
         "SUM( A1 , 2 )>1",
         "_xlfn.NOTAFUNCTION(A1)",
         "DAYS(A1,",
         "Missing!A1>1",
+        &too_long,
     ];
     let mut model = new_empty_model();
     for text in texts {
