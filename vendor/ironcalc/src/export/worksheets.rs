@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 
 use ironcalc_base::{
+    cf_types::ConditionalFormatting,
     expressions::{
         parser::{
             static_analysis::StaticResult,
@@ -315,11 +316,13 @@ fn shared_formula_of(
 }
 
 /// Writes the worksheet part row by row, so a large sheet is never held whole in memory
-/// as text.
+/// as text. `rules` are those of the sheet, from
+/// [`get_rules_for_excel`](super::get_rules_for_excel).
 pub fn write_worksheet_xml<W: Write>(
     writer: &mut W,
     worksheet: &Worksheet,
     parsed_formulas: &[(Node, StaticResult)],
+    rules: &[ConditionalFormatting],
     dimension: &str,
     is_sheet_selected: bool,
     value_metadata: ValueMetadata,
@@ -462,8 +465,7 @@ pub fn write_worksheet_xml<W: Write>(
         format!(r#"<selection activeCell="{active_cell}" sqref="{sqref}"/>"#)
     };
 
-    let (cf_sections, cf_ext_lst) =
-        get_conditional_formatting_xml(&worksheet.conditional_formatting);
+    let (cf_sections, cf_ext_lst) = get_conditional_formatting_xml(rules);
     let auto_filter = get_auto_filter_xml(worksheet.auto_filter.as_ref());
 
     write!(

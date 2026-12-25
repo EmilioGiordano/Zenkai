@@ -2291,6 +2291,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `only_the_functions_excel_writes_bare_lack_the_prefix` in that file and
   `functions_are_saved_with_the_prefix_excel_expects` in `ironcalc`'s
   `src/export/test/test_export.rs`.
+- The xlsx export writes the formulas of conditional formats with those prefixes too, and an `@` as
+  `_xlfn.SINGLE` (`get_rules_for_excel` in `ironcalc`'s `src/export/conditional_formatting.rs`,
+  which `write_worksheet_xml` now takes the rules from). They were written as stored. A formula the
+  prefixes do not change keeps its text. Needs the patch above. Tests: the last four in
+  `src/export/test/test_cf.rs`.
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.

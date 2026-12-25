@@ -640,6 +640,7 @@ fn written_worksheet_matches_the_saved_part() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:B3",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -743,6 +744,7 @@ fn a_run_of_the_same_formula_is_written_as_a_shared_formula() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:C6",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -929,6 +931,7 @@ fn columns_moved_past_the_last_column_are_written_inside_the_sheet() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -961,6 +964,7 @@ fn column_ranges_starting_before_the_first_column_are_written_from_column_one() 
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1067,6 +1071,7 @@ fn cached_unknown_function_values_export_with_their_formula_and_type() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1138,6 +1143,7 @@ fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
             &mut written,
             &model.workbook.worksheets[0],
             &model.parsed_formulas[0],
+            &model.workbook.worksheets[0].conditional_formatting,
             "A1:E1",
             true,
             value_metadata,
@@ -1222,8 +1228,16 @@ fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
     ];
     for (index, vertical) in verticals.iter().enumerate() {
         let column = index as i32 + 1;
-        let area = Area { sheet: 0, row: 1, column, width: 1, height: 1 };
-        model.update_range_style(&area, "alignment.vertical", &vertical.to_string()).unwrap();
+        let area = Area {
+            sheet: 0,
+            row: 1,
+            column,
+            width: 1,
+            height: 1,
+        };
+        model
+            .update_range_style(&area, "alignment.vertical", &vertical.to_string())
+            .unwrap();
     }
     let shrink = Area {
         sheet: 0,
@@ -1249,12 +1263,10 @@ fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
         .update_range_style(&both, "alignment.shrink_to_fit", "true")
         .unwrap();
 
-    let bytes = crate::export::save_xlsx_to_writer(
-        model.get_model(),
-        std::io::Cursor::new(Vec::new()),
-    )
-    .unwrap()
-    .into_inner();
+    let bytes =
+        crate::export::save_xlsx_to_writer(model.get_model(), std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
     let mut part = String::new();
     use std::io::Read as _;
@@ -1314,10 +1326,7 @@ fn text_rotation_round_trip() {
 
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     // 45 as-is, -45 as 135, up 90, down -90 as 180, stacked 255, kept 200.
-    for (index, raw) in ["45", "135", "90", "180", "255", "200"]
-        .iter()
-        .enumerate()
-    {
+    for (index, raw) in ["45", "135", "90", "180", "255", "200"].iter().enumerate() {
         let area = Area {
             sheet: 0,
             row: 1,
@@ -1344,12 +1353,10 @@ fn text_rotation_round_trip() {
         Err("Invalid value for text rotation: 'sideways'.".to_string())
     );
 
-    let bytes = crate::export::save_xlsx_to_writer(
-        model.get_model(),
-        std::io::Cursor::new(Vec::new()),
-    )
-    .unwrap()
-    .into_inner();
+    let bytes =
+        crate::export::save_xlsx_to_writer(model.get_model(), std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
     let mut part = String::new();
     use std::io::Read as _;
@@ -1428,6 +1435,7 @@ fn typed_formulas_that_give_one_value_are_written_as_plain_formulas() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:K9",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1596,6 +1604,7 @@ fn a_formula_that_names_a_table_is_written_whole() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &model.workbook.worksheets[0].conditional_formatting,
         "A1:E4",
         true,
         crate::export::ValueMetadata::Dropped,

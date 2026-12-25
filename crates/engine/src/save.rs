@@ -7,10 +7,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ironcalc::base::Model;
+use ironcalc::base::cf_types::ConditionalFormatting;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
-use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
+use ironcalc::export::{
+    ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
+};
 use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
@@ -55,6 +58,7 @@ pub(crate) struct SheetJob {
     pub(crate) part: String,
     pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
+    pub(crate) rules: Vec<ConditionalFormatting>,
     pub(crate) settings: Option<SheetSettings>,
     pub(crate) selected: bool,
     pub(crate) replaced_errors: ReplacedErrors,
@@ -222,6 +226,7 @@ pub(crate) fn sheet_job(
         &sheet.color,
     );
     let settings = zoomed(settings, carried.zoom(sheet.sheet_id));
+    let rules = get_rules_for_excel(data.book, sheet);
     let CopiedSheet {
         sheet,
         formulas,
@@ -231,6 +236,7 @@ pub(crate) fn sheet_job(
         part,
         sheet,
         formulas,
+        rules,
         settings,
         selected,
         replaced_errors,
@@ -617,6 +623,7 @@ pub(crate) fn write_sheet<W: Write + Seek>(
         &mut buffered,
         &job.sheet,
         &job.formulas,
+        &job.rules,
         &dimension,
         job.selected,
         value_metadata,
