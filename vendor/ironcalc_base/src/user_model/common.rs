@@ -930,13 +930,6 @@ impl<'a> UserModel<'a> {
         });
     }
 
-    /// Sets whether the calculation settings ask for a full calculation on load. It is not an
-    /// edit: no cell shows it and undo does not see it.
-    pub fn set_full_calculation_on_load(&mut self, asked: bool) {
-        let settings = &mut self.model.workbook.settings;
-        settings.calculation.full_calculation_on_load = asked;
-    }
-
     /// Evaluates the whole workbook, refusing it as [Model::evaluate_opened] does.
     pub fn evaluate_opened(&mut self) -> Result<(), String> {
         self.pending_recalculation = PendingRecalculation::nothing();

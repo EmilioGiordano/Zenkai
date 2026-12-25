@@ -19,7 +19,6 @@ use ironcalc::base::{
 use ironcalc::import::{load_from_xlsx_bytes, load_from_xlsx_bytes_with_strings};
 
 use crate::cell_moves::CellMove;
-use crate::circular_errors::AskingFile;
 use crate::column_units;
 use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
@@ -4672,13 +4671,16 @@ fn evaluated(
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Result<Workbook, EngineError> {
-    let asking = AskingFile::read(&model.workbook);
+    let asks = |model: &Model| {
+        let settings = &model.workbook.settings;
+        settings.calculation.full_calculation_on_load
+    };
+    let asked = asks(&model);
     let mut model = UserModel::from_model(model);
     tracing::info_span!("open_evaluate")
         .in_scope(|| model.evaluate_opened())
         .map_err(model_error)?;
-    if asking.asks_for_a_circle(&model.get_model().workbook) {
-        model.set_full_calculation_on_load(false);
+    if asked && !asks(model.get_model()) {
         saved.asks_for_circles(&model.get_model().workbook);
     }
     Ok(warmed(model, carried, saved, opened))

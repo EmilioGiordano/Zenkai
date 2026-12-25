@@ -1274,9 +1274,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
-- `UserModel::set_full_calculation_on_load` changes that calculation setting of an opened file
-  outside the undo history (`src/user_model/common.rs`). Needs the calculation settings patch.
-  Tests: `a_file_read_again_asks_only_while_it_has_the_circle` and the ones after it in
+- In an opened file that asks for `fullCalcOnLoad`, a circle whose cells hold only zeros, or no
+  value, shows `#CIRC!`: that is how the export writes it, and Excel a circle it does not
+  iterate. The request then leaves the settings, so a later export asks again only for a circle
+  that is still there, unless another formula has no value. A circle with any other number keeps
+  its values, and the cells of a file that does not ask are not looked at
+  (`Model::without_value_if_asked` and `Model::restore_circles` in `src/circles.rs`,
+  `src/open_budget.rs`). Needs the calculation settings patch and the values of circles below.
+  Tests: `src/test/user_model/test_circular_values.rs` and
   `crates/engine/tests/circular_saves.rs`.
 - `reads_a_name_that_may_call` tells whether a formula reads a name that may call a function
   (`src/unknown_functions.rs`, `src/lib.rs`). Needs the unknown function cached values patch.
