@@ -1367,12 +1367,12 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         Ok(document) => document,
         Err(error) => {
             tracing::debug!(%error, "sheet settings not readable; the engine reads cells only");
-            return SheetSettings::default();
+            return unread(part);
         }
     };
     let sheet = document.root_element();
     if sheet.tag_name().name() != "worksheet" {
-        return SheetSettings::default();
+        return unread(part);
     }
     let mut settings = SheetSettings {
         properties: properties(sheet),
@@ -1392,6 +1392,13 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         read_row_outline(data, &mut settings.rows);
     }
     settings
+}
+
+fn unread(part: &str) -> SheetSettings {
+    SheetSettings {
+        elements: Elements::unread(part),
+        ..SheetSettings::default()
+    }
 }
 
 // The view of the first workbook window, else the first view: the one IronCalc keeps.
