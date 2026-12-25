@@ -244,6 +244,7 @@ fn a_split_that_is_not_frozen_is_kept() {
             let saved = saved_after(&path, edit);
             let sheet = held_sheet(&saved.bytes);
             assert_eq!(pane(&sheet), Some(before.clone()), "{edit:?}");
+            assert!(sheet.find("<pane ") < sheet.find("<selection"), "{sheet}");
             // The selection the sheet is written with belongs to the pane that has the focus.
             assert_eq!(
                 selected_panes(&sheet),
