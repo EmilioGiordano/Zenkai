@@ -138,6 +138,16 @@ mod tests {
     }
 
     #[test]
+    fn test_noncharacters_xml_forbids_are_encoded() {
+        assert_eq!(
+            escape_xml("a\u{FFFE}b\u{FFFF}").as_ref(),
+            "a_xFFFE_b_xFFFF_"
+        );
+        assert_eq!(roundtrip("\u{FFFE}\u{FFFF}"), "\u{FFFE}\u{FFFF}");
+        assert_eq!(escape_xml("\u{FFFD}\u{E000}").as_ref(), "\u{FFFD}\u{E000}");
+    }
+
+    #[test]
     fn test_literal_escape_sequence_encoded() {
         // A literal _xHHHH_ in the source has its underscore escaped to _x005F_
         assert_eq!(escape_xml("_x0001_").as_ref(), "_x005F_x0001_");
