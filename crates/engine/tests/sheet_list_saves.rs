@@ -83,10 +83,6 @@ fn source(dir: &Path) -> PathBuf {
     .unwrap();
     let plots = book.add_worksheet().set_name(NAMES[1]).unwrap();
     plots.write_number(0, 0, 7.0).unwrap();
-    // An edit of the rows above leaves most of the sheet as it was, so a save copies around them.
-    for row in [500, 1000, 1500] {
-        plots.write_number(row, 0, 1.0).unwrap();
-    }
     plots
         .write_formula(1, 0, Formula::new("=Data!A2+'Q&A''s'!A1").set_result("6"))
         .unwrap();
@@ -117,6 +113,10 @@ fn source(dir: &Path) -> PathBuf {
     for (index, name) in NAMES.into_iter().enumerate() {
         let sheet = book.worksheet_from_index(index).unwrap();
         sheet.write_number(0, 25, index as f64).unwrap();
+        // An edit of the first rows leaves most of the sheet, so a save copies around them.
+        for row in [500, 1000, 1500] {
+            sheet.write_number(row, 25, 1.0).unwrap();
+        }
         sheet
             .write_formula(
                 0,
@@ -198,7 +198,12 @@ fn quoted(name: &str) -> String {
 fn expected(part: &str, names: [&str; 3]) -> String {
     let mut text = unescaped(&around_rows(part))
         .replace("display=\"Data!", "display=\"\u{1}")
-        .replace(".com/#Data!", ".com/#\u{1}");
+        .replace(".com/#Data!", ".com/#\u{1}")
+        // The end of the web address of its relationship, which names no sheet of the workbook.
+        .replace(
+            "r:id=\"rId1\" location=\"Data!",
+            "r:id=\"rId1\" location=\"\u{1}",
+        );
     for (index, old) in NAMES.iter().enumerate() {
         text = text
             .replace(&format!("#{old}!"), &format!("#\u{2}{index}"))
@@ -228,6 +233,9 @@ const PARTS_OF_THE_MODEL: [&str; 6] = [
     "docProps/app.xml",
     "docProps/core.xml",
 ];
+
+// A new sheet adds to them.
+const LISTS_OF_PARTS: [&str; 2] = ["[Content_Types].xml", "xl/_rels/workbook.xml.rels"];
 
 fn assert_relationships_resolve(parts: &Parts) {
     for (name, part) in parts.iter().filter(|(name, _)| name.ends_with(".rels")) {
@@ -265,6 +273,11 @@ fn assert_follows(source: &Parts, saved: &Path, names: [&str; 3]) {
             continue;
         }
         let written = unescaped(&around_rows(&saved[name]));
+        if LISTS_OF_PARTS.contains(&name.as_str()) {
+            let lost = part.split('<').find(|piece| !written.contains(*piece));
+            assert_eq!(lost, None, "{name}: {written}");
+            continue;
+        }
         assert_eq!(written, expected(part, names), "{name}");
     }
     assert!(!saved["docProps/app.xml"].contains("TitlesOfParts"));
@@ -320,10 +333,9 @@ fn every_part_that_names_a_renamed_sheet_follows_it() {
     }
 }
 
-#[test]
-fn a_sheet_whose_every_row_reads_the_renamed_one_keeps_its_sparklines() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("small.xlsx");
+// `Reader`, whose only row reads `Data`, with a sparkline.
+fn small_reader(dir: &Path) -> PathBuf {
+    let path = dir.join("small.xlsx");
     let mut source = Source::new();
     let data = source.add_worksheet().set_name("Data").unwrap();
     data.write_number(0, 0, 4.0).unwrap();
@@ -333,6 +345,13 @@ fn a_sheet_whose_every_row_reads_the_renamed_one_keeps_its_sparklines() {
     let line = Sparkline::new().set_range("Data!A1:A3");
     reader.add_sparkline(0, 1, &line).unwrap();
     source.save(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_sheet_whose_every_row_reads_the_renamed_one_keeps_its_sparklines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = small_reader(dir.path());
     let mut book = open(&path);
     book.rename_sheet(DATA, "New data").unwrap();
     assert_eq!(save(&book, &path), []);
@@ -649,6 +668,19 @@ fn a_moved_sheet_takes_what_the_file_tells_by_its_place() {
     book.rename_sheet(DATA, "Sales").unwrap();
     assert_eq!(save(&book, &path), []);
     assert_follows(&held, &path, ["Sales", "Plots", "Q&A's"]);
+    assert_same_model(&book, &path);
+}
+
+#[test]
+fn a_sheet_that_reads_a_moved_one_keeps_its_sparklines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = small_reader(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.move_sheet(DATA, 1).unwrap();
+    assert_eq!(save(&book, &path), []);
+    let name = "xl/worksheets/sheet2.xml";
+    assert_eq!(around_rows(&parts(&path)[name]), around_rows(&held[name]));
     assert_same_model(&book, &path);
 }
 
