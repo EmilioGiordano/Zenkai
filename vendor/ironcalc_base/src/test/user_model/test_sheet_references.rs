@@ -305,3 +305,50 @@ fn the_tables_of_a_deleted_sheet_do_not_follow_another_that_takes_its_name() {
     model.redo().unwrap();
     assert_eq!(sheet_of(&model), "");
 }
+
+#[test]
+fn a_deletion_redone_twice_takes_the_same_from_tables_and_formulas() {
+    let mut model = reading(&["=SUM(Sheet2!A1:A3)", "=Sheet3!A1"]);
+    for (name, sheet) in [("Sales", "Sheet2"), ("Costs", "Sheet3")] {
+        let table = Table {
+            name: name.to_string(),
+            display_name: name.to_string(),
+            sheet_name: sheet.to_string(),
+            reference: "A1:A3".to_string(),
+            totals_row_count: 0,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns: Vec::new(),
+            style_info: TableStyleInfo {
+                name: None,
+                show_first_column: false,
+                show_last_column: false,
+                show_row_stripes: false,
+                show_column_stripes: false,
+            },
+            has_filters: false,
+        };
+        model.model.workbook.tables.insert(name.to_string(), table);
+    }
+    let state = |model: &UserModel| {
+        let tables = &model.model.workbook.tables;
+        (
+            tables["Sales"].sheet_name.clone(),
+            tables["Costs"].sheet_name.clone(),
+            contents(model),
+        )
+    };
+    let before = state(&model);
+    model.delete_sheet(1).unwrap();
+    let deleted = state(&model);
+    assert_eq!((deleted.0.as_str(), deleted.1.as_str()), ("", "Sheet3"));
+    assert_ne!(deleted.2, before.2);
+    for _ in 0..2 {
+        model.undo().unwrap();
+        assert_eq!(state(&model), before);
+        model.redo().unwrap();
+        assert_eq!(state(&model), deleted);
+    }
+}
