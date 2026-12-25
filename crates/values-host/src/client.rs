@@ -47,15 +47,18 @@ pub enum ReadError {
 #[derive(Clone, Debug)]
 pub struct ValuesClient {
     host: Option<PathBuf>,
+    memory_ceiling: usize,
     environment: Vec<(String, String)>,
     deadline: Duration,
     payload_budget: usize,
 }
 
 impl ValuesClient {
-    pub fn new(host: Option<PathBuf>) -> ValuesClient {
+    // A host that needs more than `memory_ceiling` bytes for a file is gone without a result.
+    pub fn new(host: Option<PathBuf>, memory_ceiling: usize) -> ValuesClient {
         ValuesClient {
             host,
+            memory_ceiling,
             environment: Vec::new(),
             deadline: READ_DEADLINE,
             payload_budget: MAX_PAYLOAD_BYTES,
@@ -79,7 +82,10 @@ impl ValuesClient {
 
     pub fn read(&self, path: &Path, cancel: &AtomicBool) -> Result<Vec<SheetValues>, ReadError> {
         let host = self.host.as_deref().ok_or(ReadError::HostMissing)?;
-        let arguments = [path.as_os_str().to_os_string()];
+        let arguments = [
+            path.as_os_str().to_os_string(),
+            self.memory_ceiling.to_string().into(),
+        ];
         let (child, stdin, stdout) =
             spawn_piped(host, &arguments, &self.environment).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::NotFound {
