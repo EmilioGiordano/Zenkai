@@ -727,5 +727,14 @@ mod tests {
         parts.push(dropped());
         let error = check_written(&lost, Some(&base), &parts).unwrap_err();
         assert!(error.to_string().contains("a.bin is missing"), "{error}");
+        entries.push(("xl/worksheets/_rels/sheet2.xml.rels", sheet_rels));
+        write_zip(&base, &entries);
+        let mut parts = recorded(&rewritten, &[]);
+        parts.push(dropped());
+        let error = check_written(&rewritten, Some(&base), &parts).unwrap_err();
+        assert!(
+            error.to_string().contains("sheet2.xml.rels is missing"),
+            "{error}"
+        );
     }
 }
