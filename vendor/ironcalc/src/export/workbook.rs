@@ -44,6 +44,7 @@ use super::auto_filter::{get_filter_database_xml, is_filter_database};
 use super::escape::escape_xml;
 use super::number_text::NumberText;
 use super::xml_constants::XML_DECLARATION;
+use super::LoadCalculation;
 
 /// The text of the `<definedName>` element of each of `names`, escaped. Formulas are stored in
 /// IronCalc's internal English form (`LAMBDA(x,x+1)`); Excel expects future-function and
@@ -97,7 +98,7 @@ fn defined_name_formulas(
 
 // Only what differs from the defaults of the schema is written, as Excel does, in the order
 // of its attributes.
-fn get_calculation_xml(settings: &CalculationSettings) -> String {
+fn get_calculation_xml(settings: &CalculationSettings, load: LoadCalculation) -> String {
     let defaults = CalculationSettings::default();
     let flag = |name: &'static str, value: bool, default: bool| {
         (value != default).then(|| (name, u8::from(value).to_string()))
@@ -117,7 +118,7 @@ fn get_calculation_xml(settings: &CalculationSettings) -> String {
         mode.map(|mode| ("calcMode", mode.to_string())),
         flag(
             "fullCalcOnLoad",
-            settings.full_calculation_on_load,
+            settings.full_calculation_on_load || load == LoadCalculation::Full,
             defaults.full_calculation_on_load,
         ),
         reference_style.map(|style| ("refMode", style.to_string())),
@@ -155,6 +156,7 @@ pub(crate) fn get_workbook_xml(
     workbook: &Workbook,
     tables: &HashMap<String, Table>,
     selected_sheet: u32,
+    load: LoadCalculation,
 ) -> String {
     // sheets
     // <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
@@ -227,7 +229,7 @@ pub(crate) fn get_workbook_xml(
         DateSystem::Date1900 => "",
         DateSystem::Date1904 => "<workbookPr date1904=\"1\"/>",
     };
-    let calculation = get_calculation_xml(&workbook.settings.calculation);
+    let calculation = get_calculation_xml(&workbook.settings.calculation, load);
     format!("{XML_DECLARATION}\n\
     <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
     {workbook_pr}<bookViews>

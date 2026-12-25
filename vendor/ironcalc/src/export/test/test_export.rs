@@ -646,7 +646,7 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
     model.set_cell_style(0, 1, 1, &style).unwrap();
 
     let items = get_style_items_xml(&model.workbook.styles, before);
-    let styles = crate::export::get_package_parts(&model)
+    let styles = crate::export::get_package_parts(&model, crate::export::LoadCalculation::AsSet)
         .unwrap()
         .into_iter()
         .find(|(name, _)| name == "xl/styles.xml")
@@ -1655,4 +1655,33 @@ fn the_first_calculation_settings_of_the_workbook_itself_are_the_ones_read() {
         calculation_settings_written(r#"<calcPr iterateDelta="-0"/>"#),
         r#"<calcPr iterateDelta="0"/>"#
     );
+}
+
+#[test]
+fn a_circular_error_is_written_without_a_value_and_asks_for_a_calculation() {
+    let written = |cells: &[(i32, &str)]| {
+        let mut model = new_empty_model();
+        for (row, text) in cells {
+            model.set_user_input(0, *row, 1, text.to_string()).unwrap();
+        }
+        model.evaluate();
+        let zip = crate::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()));
+        let mut archive = zip::ZipArchive::new(zip.unwrap()).unwrap();
+        let mut part = |name: &str| {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut archive.by_name(name).unwrap(), &mut text).unwrap();
+            text
+        };
+        (part("xl/worksheets/sheet1.xml"), part("xl/workbook.xml"))
+    };
+    let (sheet, workbook) = written(&[(1, "=A2"), (2, "=A1"), (3, "=IFERROR(A1,7)")]);
+    assert!(sheet.contains(r#"<c r="A1"><f>A2</f></c>"#), "{sheet}");
+    assert!(
+        sheet.contains(r#"<c r="A3"><f>IFERROR(A1,7)</f><v>7</v></c>"#),
+        "{sheet}"
+    );
+    assert!(workbook.contains(r#"<calcPr fullCalcOnLoad="1"/>"#));
+    let (sheet, workbook) = written(&[(1, "=1+\"a\"")]);
+    assert!(sheet.contains("<v>#VALUE!</v>"), "{sheet}");
+    assert!(workbook.contains("<calcPr/>"));
 }

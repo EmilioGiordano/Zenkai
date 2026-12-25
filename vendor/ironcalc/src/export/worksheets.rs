@@ -119,9 +119,13 @@ fn write_plain_number<W: Write>(
 // An error Excel has no code for goes as another one, which opening the file replaces with what
 // the formula gives. For a formula whose stored value may be kept instead, no value is written:
 // the other code would be shown as if Excel had computed it. What a name holds is not known here,
-// so one counts as if it called a function whose value is kept.
+// so one counts as if it called a function whose value is kept. A circular error has no value
+// either: Excel would keep the other code, and only calculates the circle again when asked to.
 fn exported_error<'a>(error: &Error, formula: &Node) -> ExportedFormulaValue<'a> {
     let reads_a_name = || any_node(formula, &|node| matches!(node, Node::DefinedNameKind(_)));
+    if *error == Error::CIRC {
+        return ExportedFormulaValue::Missing;
+    }
     if excel_code(error).is_none() && (may_keep_stored_value(formula) || reads_a_name()) {
         return ExportedFormulaValue::Missing;
     }
@@ -776,6 +780,7 @@ fn write_cell<W: Write>(
                     write!(writer, "<c r=\"{cell_name}\" t=\"b\"{style}><v>{b}</v></c>")
                 }
                 SpillValue::Number(v) => write_plain_number(writer, &cell_name, &style, *v),
+                SpillValue::Error(Error::CIRC) => write!(writer, "<c r=\"{cell_name}\"{style}/>"),
                 SpillValue::Error(ei) => write!(
                     writer,
                     "<c r=\"{cell_name}\" t=\"e\"{style}><v>{}</v></c>",

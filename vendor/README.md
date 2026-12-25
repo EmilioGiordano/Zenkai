@@ -43,8 +43,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/export/shared_formulas.rs`, `src/export/worksheets.rs`). Needs the shared formula runs
   above and `any_node`, `may_keep_stored_value` and `Function` from the `ironcalc_base` patches.
   Tests: `crates/engine/tests/excel_refusals.rs`.
-- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
-  `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
+- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#N/IMPL!`, `#ERROR!`,
+  `#SPILL!`, `#CALC!`, and a `#CIRC!` that is not the result of a formula), as Excel does for the last two, and no value for a formula
   whose stored value the import may keep, which any formula with a name counts as, so it is
   evaluated when the file is opened
   (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
@@ -207,6 +207,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   settings patch in `ironcalc_base`. Tests:
   `the_calculation_settings_round_trip_without_the_state_of_the_last_calculation` in
   `src/export/test/test_export.rs` and `crates/engine/tests/calc_settings.rs`.
+- The xlsx export writes no value for a formula, or a cell an array fills, that shows `#CIRC!`,
+  and `get_package_parts` takes whether the package then asks for `fullCalcOnLoad`
+  (`LoadCalculation`, a new argument): Excel calculates a circle again only when the file asks.
+  `save_xlsx_to_writer` finds it by looking at the cells (`src/export/mod.rs`,
+  `src/export/workbook.rs`, `src/export/worksheets.rs`). Needs `Cell::shows_circular_error` from
+  the `ironcalc_base` patches and the export of the calculation settings above. Tests:
+  `a_circular_error_is_written_without_a_value_and_asks_for_a_calculation` in
+  `src/export/test/test_export.rs` and `crates/engine/tests/circular_saves.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
   byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
@@ -1261,6 +1269,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
+  own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
+  `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
 - The cells of a circular reference of an opened file keep its values (`FormulaValue::Circular`)
   instead of evaluating to `#CIRC!`, and what reads them is evaluated from those. `evaluate_opened`
   holds the values of the file from the first circle it meets, up to `MAX_OPENED_BYTES`, finds the
