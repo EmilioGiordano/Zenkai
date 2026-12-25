@@ -131,7 +131,7 @@ fn push_as_own(xml: &mut String, rule: Node, limit: usize) -> Result<(), Unbuild
     }
 }
 
-fn text_of(node: Node) -> String {
+pub(crate) fn text_of(node: Node) -> String {
     node.children()
         .filter(Node::is_text)
         .filter_map(|text| text.text())

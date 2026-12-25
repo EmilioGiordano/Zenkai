@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 
 use zenkai_xlsx_reader::start_tag_names;
 
+use crate::data_validations::text_of;
 use crate::error::EngineError;
 use crate::extended_rules;
 use crate::file::Unsupported;
@@ -176,7 +177,7 @@ pub(crate) fn element_kind(name: &str) -> Option<Unsupported> {
 
 fn check_formula(node: &roxmltree::Node<'_, '_>) -> Result<(), EngineError> {
     zenkai_xlsx_reader::limits::check_formula(
-        node.text().unwrap_or_default(),
+        &text_of(*node),
         node.attribute("ref"),
         node.attribute("t") == Some("shared"),
     )
