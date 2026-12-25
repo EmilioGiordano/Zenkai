@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use bitcode::{Decode, Encode};
 
 use crate::types::Cell;
@@ -265,6 +267,18 @@ impl CellStore {
                 None
             }
         }
+    }
+
+    /// Writes empty cells of one style in `columns` of a row, none of which it has.
+    pub(crate) fn insert_empty_run(&mut self, row: i32, columns: RangeInclusive<i32>, s: i32) {
+        let row = self.row_or_insert(row);
+        let at = row.columns.partition_point(|c| c < columns.start());
+        let cells = columns.clone().map(|_| Cell::EmptyCell { s });
+        let count = cells.clone().count();
+        row.columns.reserve_exact(count);
+        row.cells.reserve_exact(count);
+        row.cells.splice(at..at, cells);
+        row.columns.splice(at..at, columns);
     }
 
     /// Removes the cell. A row left without cells is removed too.

@@ -10,7 +10,8 @@ use rust_xlsxwriter::{
     Chart, ChartType, ConditionalFormatFormula, DataValidation, Format, Formula, Workbook as Source,
 };
 use zenkai_engine::{
-    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, EngineError, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with,
+    save_xlsx,
 };
 use zenkai_types::{CellPos, DefinedName, RowIdx, SheetId};
 
@@ -436,6 +437,13 @@ fn a_chart_of_a_replaced_sheet_is_left_out_also_once_the_history_dropped_the_del
             book.limit_undo_history(1);
         }
         assert_eq!(book.dropped_undo_steps(), dropped_steps);
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        let refused = save_xlsx(snapshot).unwrap_err();
+        assert!(
+            matches!(refused, EngineError::SheetListNotCopied { .. }),
+            "{refused}"
+        );
+        assert!(part(&path, "xl/charts/chart1.xml").contains("Sales!"));
         let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
         assert!(
             snapshot.dropped().contains(&Unsupported::Charts),

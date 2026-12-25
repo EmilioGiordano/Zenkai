@@ -10,16 +10,17 @@ use ironcalc::base::Model;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
-use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
+use ironcalc::export::{LoadCalculation, ValueMetadata, get_package_parts, write_worksheet_xml};
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
 };
 
 use crate::carried_moves::{Counts, Restored};
+use crate::circular_errors::{CircularErrors, load_calculation};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
 use crate::file::{Unsupported, create_temp, remove_temp};
-use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
+use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
@@ -54,9 +55,11 @@ pub(crate) struct SheetJob {
     pub(crate) part: String,
     pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
+    keep_value: HashSet<i32>,
     pub(crate) settings: Option<SheetSettings>,
     pub(crate) selected: bool,
     pub(crate) replaced_errors: ReplacedErrors,
+    circular_errors: CircularErrors,
 }
 
 impl SheetJob {
@@ -176,6 +179,7 @@ pub(crate) fn rejected(error: impl ToString) -> EngineError {
 pub(crate) struct ModelData<'m> {
     pub(crate) book: &'m ironcalc::base::types::Workbook,
     pub(crate) formulas: &'m [Arc<Vec<(Node, StaticResult)>>],
+    model: &'m Model<'m>,
 }
 
 impl<'m> ModelData<'m> {
@@ -183,7 +187,23 @@ impl<'m> ModelData<'m> {
         ModelData {
             book: &model.workbook,
             formulas: &model.parsed_formulas,
+            model,
         }
+    }
+
+    // Which of the `formulas` a save writes of the sheet keep the value of the file when it is
+    // opened; only looked for when some cell written shows the circular error.
+    pub(crate) fn keep_value(
+        self,
+        index: usize,
+        formulas: &[(Node, StaticResult)],
+        errors: CircularErrors,
+    ) -> Result<HashSet<i32>, EngineError> {
+        if errors == CircularErrors::Absent {
+            return Ok(HashSet::new());
+        }
+        let sheet = u32::try_from(index).map_err(rejected)?;
+        Ok(self.model.formulas_that_keep_file_values(sheet, formulas))
     }
 }
 
@@ -216,14 +236,18 @@ pub(crate) fn sheet_job(
         sheet,
         formulas,
         replaced_errors,
+        circular_errors,
     } = copied_sheet(sheet, formulas)?;
+    let keep_value = data.keep_value(index, &formulas, circular_errors)?;
     Ok(SheetJob {
         part,
         sheet,
         formulas,
+        keep_value,
         settings,
         selected,
         replaced_errors,
+        circular_errors,
     })
 }
 
@@ -295,14 +319,19 @@ fn full_links(
     let links = carried.links().with_missing(&named);
     if target == SaveTarget::Document {
         named.check_listed(links.len(), || {
-            let mut in_cells = NamedLinks::default();
+            let mut written = NamedLinks::default();
+            written.add_names(book);
             for job in sheets {
-                job.add_links_in_cells(&mut in_cells);
+                job.add_links_in_cells(&mut written);
             }
-            in_cells
+            written
         })?;
     }
     Ok(links)
+}
+
+fn load_of(sheets: &[SheetJob]) -> LoadCalculation {
+    load_calculation(sheets.iter().map(|job| job.circular_errors))
 }
 
 // With what the file will hold of the model's strings.
@@ -325,7 +354,8 @@ fn package_plan(
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let mut parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
+    let load = load_of(&sheets);
+    let mut parts = get_package_parts(model, load).map_err(|e| rejected(format!("{e:?}")))?;
     let texts = &model.workbook.shared_strings;
     let mut strings = Strings::Absent;
     let mut strings_packing = Packing::Compressed;
@@ -402,11 +432,12 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
 fn full_contents(
     data: ModelData<'_>,
     carried: &Carried,
-    book: u64,
+    book: BookPrint,
     sheets: Vec<SheetPrint>,
     links: usize,
 ) -> Result<Contents, EngineError> {
     let held = Held::written_whole(written_whole(data, carried));
+    let load = load_calculation(sheets.iter().map(SheetPrint::circular_errors));
     let stored_errors = sheets
         .iter()
         .map(|print| StoredErrors::Replaced(print.replaced_errors()))
@@ -440,6 +471,7 @@ fn full_contents(
         refused_by_excel: vec![false; data.book.worksheets.len()],
         stored_errors,
         links,
+        load,
     })
 }
 
@@ -521,7 +553,7 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, book, &prints, data, asked, carried))?
+            .in_scope(|| patch_plan(base, &book, &prints, data, asked, carried))?
             .filter(|patched| {
                 // A patch copies the names whose text is the same, and Excel repairs a file
                 // with a name that reads a table it lacks.
@@ -628,6 +660,7 @@ pub(crate) fn write_sheet<W: Write + Seek>(
         &mut buffered,
         &job.sheet,
         &job.formulas,
+        &job.keep_value,
         &dimension,
         job.selected,
         value_metadata,
@@ -864,9 +897,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
                 | EngineError::BaseUnusable { .. }
                 | EngineError::VerifyFailed(_)
         );
-        if let (Some(held), Some(part)) = (&held, refused.rows) {
-            tracing::warn!(%error, %part, "a sheet cannot be spliced; the next save writes it whole");
-            slot.refuse_splice(held, part);
+        if let (Some(held), false) = (&held, refused.rows.is_empty()) {
+            tracing::warn!(%error, parts = ?refused.rows, "sheets that cannot be spliced; the next save writes them whole");
+            slot.refuse_splice(held, refused.rows);
         } else if let (Some(held), SheetList::Refused) = (&held, refused.sheet_list) {
             tracing::warn!(%error, "the sheets cannot be changed in place; the next save writes everything");
             slot.refuse_sheet_list(held);
@@ -1075,14 +1108,14 @@ mod tests {
         (path, reopened)
     }
 
-    // Only a save that writes every part writes which sheets are hidden.
+    // The book forgets which file its parts are in.
     fn full_snapshot(
-        book: &mut Workbook,
+        book: &Workbook,
         path: &std::path::Path,
         target: super::SaveTarget,
     ) -> super::SaveSnapshot {
-        let added = book.add_sheet().unwrap();
-        book.hide_sheet(added).unwrap();
+        let probe = book.save_snapshot(path, super::SaveTarget::Copy).unwrap();
+        probe.slot.set(None);
         let snapshot = book.save_snapshot(path, target).unwrap();
         assert!(matches!(snapshot.plan, super::Plan::Full(_)));
         snapshot
@@ -1101,8 +1134,9 @@ mod tests {
     fn a_full_save_over_a_changed_file_is_refused_every_time_until_replace_is_chosen() {
         let dir = tempfile::tempdir().unwrap();
         let (path, mut book) = saved_and_reopened(dir.path());
+        book.add_sheet().unwrap();
         let theirs = changed_by_another_program(&path);
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
         assert_eq!(std::fs::read(&path).unwrap(), theirs);
         let again = book
@@ -1132,37 +1166,37 @@ mod tests {
     #[test]
     fn a_full_save_over_an_unchanged_file_is_written_and_stamps_it_again() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let (path, book) = saved_and_reopened(dir.path());
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
         changed_by_another_program(&path);
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
     }
 
     #[test]
     fn a_save_as_to_a_new_path_is_not_guarded_by_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
+        let (path, book) = saved_and_reopened(dir.path());
         changed_by_another_program(&path);
         let target = dir.path().join("copy.xlsx");
-        let snapshot = full_snapshot(&mut book, &target, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &target, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
         assert!(crate::file::open_xlsx(&target).is_ok());
         changed_by_another_program(&target);
-        let snapshot = full_snapshot(&mut book, &target, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &target, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
     }
 
     #[test]
     fn another_spelling_of_the_path_is_the_same_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
+        let (path, book) = saved_and_reopened(dir.path());
         let theirs = changed_by_another_program(&path);
         let spelled = dir.path().join(".").join("book.xlsx");
-        let snapshot = full_snapshot(&mut book, &spelled, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &spelled, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
         assert_eq!(std::fs::read(&path).unwrap(), theirs);
     }
@@ -1188,9 +1222,9 @@ mod tests {
     #[test]
     fn a_full_save_over_a_deleted_file_is_written() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
+        let (path, book) = saved_and_reopened(dir.path());
         std::fs::remove_file(&path).unwrap();
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
         assert!(crate::file::open_xlsx(&path).is_ok());
     }

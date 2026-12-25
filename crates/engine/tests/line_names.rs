@@ -263,7 +263,8 @@ fn only_the_lines_of_absolute_references_change_in_the_text_of_a_name() {
     let cases = [
         ("Sheet1!$A$3", "Sheet1!$A$5"),
         ("Sheet1!$A$2", "Sheet1!$A$2"),
-        ("sheet1!$A$2:$B$4", "sheet1!$A$2:$B$6"),
+        // Opening the file spells the sheet as its tab does.
+        ("sheet1!$A$2:$B$4", "Sheet1!$A$2:$B$6"),
         // Opening the file writes the corners in order, before any edit.
         ("Sheet1!$A$4:$B$2", "Sheet1!$A$2:$B$6"),
         ("Sheet1!$A3", "Sheet1!$A3"),

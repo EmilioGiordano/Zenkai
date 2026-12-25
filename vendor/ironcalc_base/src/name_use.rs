@@ -112,9 +112,7 @@ impl Model<'_> {
         }
         let is_repeated = match self.name_use.evaluated.get(&key).cloned() {
             Some(Some(value)) => {
-                if self.name_use.is_repeating {
-                    self.count_work_of(&value);
-                }
+                self.count_work_of(&value);
                 return value;
             }
             Some(None) => {
@@ -172,8 +170,10 @@ impl Model<'_> {
         }
     }
 
-    fn count_work_of(&mut self, value: &CalcResult) {
-        self.count_work(1 + value_bytes(value) / size_of::<ArrayNode>());
+    pub(crate) fn count_work_of(&mut self, value: &CalcResult) {
+        if self.name_use.is_repeating {
+            self.count_work(1 + value_bytes(value) / size_of::<ArrayNode>());
+        }
     }
 
     pub(crate) fn evaluate_node_in_context(
@@ -182,9 +182,7 @@ impl Model<'_> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         let value = self.evaluate_node_uncounted(node, cell);
-        if self.name_use.is_repeating {
-            self.count_work_of(&value);
-        }
+        self.count_work_of(&value);
         value
     }
 

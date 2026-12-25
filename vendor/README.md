@@ -43,8 +43,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/export/shared_formulas.rs`, `src/export/worksheets.rs`). Needs the shared formula runs
   above and `any_node`, `may_keep_stored_value` and `Function` from the `ironcalc_base` patches.
   Tests: `crates/engine/tests/excel_refusals.rs`.
-- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#CIRC!`, `#N/IMPL!`,
-  `#ERROR!`, `#SPILL!`, `#CALC!`), as Excel does for the last two, and no value for a formula
+- The xlsx export writes `#VALUE!` for the errors Excel has no code for (`#N/IMPL!`, `#ERROR!`,
+  `#SPILL!`, `#CALC!`, and a `#CIRC!` that is not the result of a formula), as Excel does for the last two, and no value for a formula
   whose stored value the import may keep, which any formula with a name counts as, so it is
   evaluated when the file is opened
   (`src/export/error_codes.rs`, `src/export/worksheets.rs`). Needs `may_keep_stored_value` from
@@ -79,7 +79,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `get_shared_string_item_xml` writes one `<si>` element of the shared
   strings part, so a caller can append strings to an existing part
   (`src/export/shared_strings.rs`). Tests: `src/export/test/test_export.rs`.
-- `get_style_items_xml` writes the font, fill, border, number format and cell format
+- The xlsx export writes the parts of a `<dxf>` in the order of the schema (number format,
+  fill, alignment, border); Excel refuses a file with them in another
+  (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
+  in that file.
+- A conditional formatting rule with no format reads as one with an empty format, instead of
+  the first of the file (`src/import/conditional_formatting.rs`). Tests:
+  `rules_with_no_format_share_an_empty_one` and `a_color_scale_adds_no_format` in that file.
+- `get_style_items_xml` writes the font, fill, border, number format, cell format and dxf
   elements a styles part lacks past the first N of each list, so a caller can append
   styles to an existing part and keep every existing style index and byte
   (`src/export/styles.rs`; the whole-list writers now share the per-item writers). Tests:
@@ -150,9 +157,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/export/auto_filter.rs`, `src/export/worksheets.rs`). Needs the AutoFilter model of
   the `ironcalc_base` patch. Tests: the module tests of `src/import/auto_filter.rs` and
   `an_auto_filter_round_trips_with_the_rows_it_hides` in `src/export/test/test_export.rs`.
+- A comment inside a `<definedName>` does not cut its formula: the import joins all the text
+  of the element (`src/import/workbook.rs`). Stands on its own. Test:
+  `a_comment_inside_a_defined_name_does_not_cut_its_formula` in Zenkai's
+  `crates/engine/tests/comments_in_names.rs`.
 - The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
   reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
   its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
+- The export writes U+FFFE and U+FFFF, which XML forbids, as `_xFFFE_` and `_xFFFF_`, as it
+  does control characters (`src/export/escape.rs`). Stands on its own. Test:
+  `test_noncharacters_xml_forbids_are_encoded` there.
+- An empty `<t/>` in a comment reads as no text instead of a panic
+  (`src/import/worksheets.rs`). Stands on its own. Test:
+  `a_workbook_with_an_empty_comment_opens_with_its_formulas` in Zenkai's
+  `crates/engine/tests/odd_texts.rs`.
 - The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
   sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
   drops the file's own one for a filtered sheet so it is never written twice
@@ -207,6 +225,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   settings patch in `ironcalc_base`. Tests:
   `the_calculation_settings_round_trip_without_the_state_of_the_last_calculation` in
   `src/export/test/test_export.rs` and `crates/engine/tests/calc_settings.rs`.
+- The xlsx export writes a 0 for a formula, or a cell an array fills, that shows `#CIRC!`, and
+  `get_package_parts` takes whether the package then asks for `fullCalcOnLoad`
+  (`LoadCalculation`, a new argument). Excel saves the 0 for a circle it does not iterate, and
+  asked to calculate it iterates from it; from no value or an error it gives `#VALUE!` for good.
+  A formula that leads to a function not known here has no value instead, as the import would
+  keep the 0: `write_worksheet_xml` and `write_rows_xml` take which ones do.
+  `save_xlsx_to_writer` finds the cells by looking at all (`src/export/mod.rs`,
+  `src/export/workbook.rs`, `src/export/worksheets.rs`). Needs `Cell::shows_circular_error` and
+  `Model::formulas_that_keep_file_values` from the `ironcalc_base` patches and the export of the
+  calculation settings above. Tests: `a_circular_error_is_written_as_0_and_asks_for_a_calculation` in
+  `src/export/test/test_export.rs` and `crates/engine/tests/circular_saves.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
   byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
@@ -276,6 +305,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   through the API may hold, as it already did for a formula rule, since a `<formula>` with
   one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
+- The first evaluation of an opened workbook gives each Ctrl+Shift+Enter formula it
+  evaluates the cells of its range that the file leaves out or holds blank, charged to the
+  open budget. Without them the evaluation stopped at the first one missing, so only the
+  first value was shown and summed
+  (`src/array_cells.rs`, `Model::evaluate_opened` in `src/open_budget.rs`). Needs the open
+  budget. Tests: `src/array_cells.rs` and `crates/engine/tests/array_missing_cells.rs`.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
   cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
@@ -300,10 +335,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   overwriting the first two characters of a comments or table target with the sheet's
   base folder, which turned an absolute target into `xll/comments/...` and failed the
   file. An external, empty or overlong (`MAX_TARGET_BYTES`) target, or one climbing above
-  the package root, names no part and fails the import (`src/import/part_names.rs`,
+  the package root, names no part and fails the import, except the external comments or
+  table of a sheet, which is left out (`src/import/part_names.rs`,
   `src/import/mod.rs`, `src/import/worksheets.rs`). Stands on its own. Tests: in
-  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`
-  and `comments_above_the_package_root_or_external_are_an_error` in
+  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`,
+  `comments_above_the_package_root_are_an_error` and
+  `an_external_comments_or_table_relationship_names_nothing_to_load` in
   `src/import/worksheets.rs`.
 - Every resolved part is opened through `PartEntries`, which finds the entry the archive
   holds: its exact name first, else the only entry spelling it with other ASCII case or
@@ -518,6 +555,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:
   `redoing_many_formulas_around_sheet_edits_gives_each_cell_its_own` in
   `src/test/user_model/test_set_user_inputs.rs`.
+- A long paste, of text or of copied cells, finds its formulas in that index too, instead of
+  comparing each with all the shared formulas of the sheet, which made pasting n distinct
+  formulas quadratic (`src/user_model/clipboard.rs`, `KnownFormulas::worth_for` in
+  `src/model.rs`). Needs the patch before this one. Tests:
+  `pasting_many_formulas_does_not_compare_each_with_all_the_others`,
+  `pasting_many_copied_formulas_does_not_compare_each_with_all_the_others`,
+  `a_long_paste_stores_what_typing_each_cell_does` and
+  `a_long_paste_of_copied_cells_stores_what_short_ones_do` in
+  `src/test/user_model/test_paste_csv.rs`.
 - `Model::entered_number` gives the number and format an input would be stored as
   (`src/model.rs`). Stands on its own.
 - A workbook with circular references keeps its dependency index, and an edit is
@@ -549,6 +595,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
   `order_grown_spills`). Upstream has the fault. Tests:
   `src/test/dynamic_evaluation/test_evaluation_order.rs`.
+- A formula that a spill blocked is evaluated again when that spill shrinks later in the same
+  evaluation, instead of keeping `#SPILL!` over empty cells until the next one; each spill
+  that shrinks repeats the evaluation of the spills once at most
+  (`src/spill_reads.rs`, `evaluate_cells` and `set_cells_with_result` in `src/model.rs`).
+  Needs the patch before this one. Tests:
+  `src/test/dynamic_evaluation/test_spill_after_shrink.rs` and
+  `only_a_spill_that_blocked_a_formula_frees_cells` in `src/spill_reads.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is
@@ -635,6 +688,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   above, whose keys it replaces. Tests: `src/test/test_exact_number_lookups.rs`,
   `src/test/test_lookup_indexes.rs`,
   `src/functions/util.rs`, `src/lookup_indexes.rs`.
+- XLOOKUP and XMATCH for the next smaller or larger item take a blank as larger than anything else, as
+  Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
+  The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the
+  exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
@@ -890,7 +947,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `scattered_cells_take_styles_and_only_those_that_change_are_written` and
   `a_style_the_workbook_lacks_or_a_cell_outside_the_sheet_changes_nothing` in
   `src/test/user_model/test_fill_style.rs`.
-- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
+- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths`,
+  `set_column_widths_by_default` (which does not mark them as set by hand) and
   `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
   entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
   and after, and `Diff::SetColumnEntries`, the column entries before and after), where the
@@ -1261,6 +1319,28 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
+  own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
+  `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
+- In an opened file that asks for `fullCalcOnLoad`, a circle whose cells hold only zeros, or no
+  value, shows `#CIRC!`: that is how the export writes it, and Excel a circle it does not
+  iterate. The request then leaves the settings, so a later export asks again only for a circle
+  that is still there, unless another formula has no value or keeps a 0 that cannot be
+  calculated here. A circle with any other number keeps its values, and the cells of a file that
+  does not ask are not looked at
+  (`Model::without_value_if_asked` and `Model::restore_circles` in `src/circles.rs`,
+  `src/open_budget.rs`). Needs the calculation settings patch and the values of circles below.
+  Tests: `src/test/user_model/test_circular_values.rs` and
+  `crates/engine/tests/circular_saves.rs`.
+- `Model::formulas_that_keep_file_values` tells which formulas of a sheet lead to a function not
+  known here or to another workbook, themselves or through names, as opening a file decides it
+  (`src/unknown_functions.rs`). Needs the unknown function cached values patch. Test:
+  `a_circle_through_a_name_is_saved_as_0_unless_it_leads_to_a_function_not_known` in
+  `crates/engine/tests/circular_saves.rs`.
+- A formula reads a cell that holds `#CIRC!` as a constant as `#VALUE!`, which is what the export
+  writes for it, so only the formulas of a circle, and what reads them, show `#CIRC!`
+  (`Model::get_cell_value` in `src/model.rs`). Stands on its own. Test:
+  `a_circular_error_pasted_as_a_value_is_no_circle` in `crates/engine/tests/circular_saves.rs`.
 - The cells of a circular reference of an opened file keep its values (`FormulaValue::Circular`)
   instead of evaluating to `#CIRC!`, and what reads them is evaluated from those. `evaluate_opened`
   holds the values of the file from the first circle it meets, up to `MAX_OPENED_BYTES`, finds the
@@ -1362,6 +1442,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   row or column when an insert leaves them as they were, which the opposite edit would shrink.
   Needs the patch above that moves cells as they are stored. Test:
   `crates/engine/tests/line_edits.rs`.
+- `UserModel::insert_rows` and `insert_columns` give the new lines the format of the row above
+  or of the column on the left, as Excel does (#778), where IronCalc left them without one:
+  the style of the row or column, and an empty cell where a cell has another one
+  (`src/line_edit/formats.rs`, `CellStore::insert_empty_run` in `src/cell_store.rs`). The
+  quote prefix is left out, as it belongs to the text. `Diff::InsertRows` and
+  `Diff::InsertColumns` keep no format: redo reads the same line again, and undo deletes the
+  new ones with what they hold. `UserModel::insert_rows_with_formats` takes the columns whose
+  new cells look like the row below instead (`RowInsert::from_below`), the ones of a table
+  whose header is above; `Diff::InsertRows` keeps them for redo, so the bitcode encoding of an
+  undo step changed. An insert that would make more than 16 columns of such cells is refused
+  before it changes anything, and `UserModel::check_row_inserts` and `check_column_inserts` tell
+  it for several inserts together. The new lines also take the height set by hand of the row
+  above, or the width of the column on the left when it is not the default one, and are shown
+  even when that line is hidden. A new column with a style and no such width gets the width the
+  caller says a column without an entry has (`UserModel::insert_columns_of_width`), not marked
+  as set by hand. The column entries go in a `Diff::SetColumnEntries` of the same step.
+  `Model::insert_rows` and `insert_columns`, and undoing a deletion, give neither. Needs the patch above that moves cells as they are stored. Tests:
+  in the module, `crates/engine/tests/line_formats.rs` and `crates/engine/tests/line_edits.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
@@ -1413,11 +1511,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as they are, with formulas rewritten for where they land; a cut that would split a cached
   array or drop it onto its own cells is refused. A copy stays a new formula that is
   evaluated. `Diff::SetCell` records a cell written as it is, and
-  `UserModel::set_kept_cells` lets a caller such as a sort write such cells as one undo
-  step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
+  `UserModel::set_kept_cells` lets a caller write such cells, the spill cells of a cached
+  array among them, as one undo step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
+  it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
+  of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a
+  conditional format too long is refused too, and taken back (`check_formula_length` in
+  `src/cut_paste.rs`, `src/user_model/clipboard.rs`). Needs the cut and cached array patches
+  above. Tests: `crates/engine/tests/paste_formula_limit.rs`,
+  `src/test/user_model/test_cut_n_paste.rs` and `src/test/user_model/test_cached_arrays.rs`.
 - A formula value a file wrote that the model reads as an error keeps what the file wrote
   (`ErrorValue::stored`: its `t` of `e`, `s` or `d`, the text of its `<v>` and its `vm`)
   whenever the error would not write it back: an error with no name in the model, such as
@@ -1699,7 +1804,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `sheet_functions_take_a_reference` in `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
   Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
   (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
-  as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
+  as in `SHEETS(CHOOSE(1,INDEX(...)))`, still gives a value.
+- `SHEET` reads every defined name as a reference argument, so a lost one gives `#REF!`, and an array
+  gives `#N/A`; `ISFORMULA` of a value gives `#VALUE!` and of an error that error. Upstream gives
+  `#ERROR!` (`src/functions/information/mod.rs`). Both take the reference IF, IFS, SWITCH,
+  CHOOSE and XLOOKUP give.
+  Depends on the two entries above. Tests:
+  `src/test/test_sheet_and_isformula_of_no_reference.rs`.
 - A typed formula that gives one value through `INDIRECT`, `INDEX`, `CELL` or `INFO` is
   stored, and saved to xlsx, as a plain formula, as Excel saves it, instead of a one-cell
   dynamic array (`cm="1"`, `t="array"`). `INDIRECT` of a bare A1 address such as `"B2"`
@@ -2137,10 +2248,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
   `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
   formula patches above. Test: `src/test/test_names_redefined.rs`.
+- In a plain formula the values and the result of LET keep a range whole, and what computes on it, or
+  on a variable that may hold one, takes the cell of the row through an `@`, as Excel reads it; upstream
+  took the first cell (`intersect_let` and `may_give_several` in
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches. Tests:
+  `a_let_keeps_a_range_whole_and_takes_one_cell_of_it_to_compute` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
   choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
   its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
-  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`). SUMIF and
+  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`, also the one
+  that IF, IFS, SWITCH, INDEX or XLOOKUP picks: `evaluate_noting_cell`). SUMIF and
   AVERAGEIF add as many cells as the criteria range has, whatever the size of the range to add, and
   keep that total. `src/dependency_index.rs` knows those cells, also where a variable of LET or
   LAMBDA is written as a range, and takes the formula as volatile where only the evaluation tells
@@ -2243,6 +2361,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the two patches above. Tests: those about a rename and
   `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
   `src/test/user_model/test_name_formulas.rs`.
+- Renaming a name that holds a LAMBDA renames its calls too, which gave `#NAME?` after it: in the
+  cells, in other names and in its own formula. A call to a variable called like the name stays,
+  and so does one that reaches the name of its sheet. A rename to the name of a function is refused
+  when a formula calls the name, as the call would be one to the function, and so is one when a
+  LAMBDA of the workbook calls the name and another scope has one called like it, as that LAMBDA
+  takes the names of the sheet that uses it (`src/name_rename.rs`, `src/name_formulas.rs`,
+  `src/model.rs`). `rename_defined_name_in_node` is replaced by `Renamed`,
+  and `push_children_mut` holds the walk of `change_leaves_and_calls`
+  (`src/expressions/parser/structured_reference.rs`). Needs the patch above. Tests: those about a
+  LAMBDA that is renamed in `src/test/user_model/test_name_formulas.rs`.
 - A formula that uses a name is no longer volatile. The dependency index keeps what a name reads
   once, as a node of its own that the cells using it read, joined in areas of a column: 20 bytes
   for each stretch of rows, and one entry for a filled area. A constant name adds nothing, and
@@ -2316,9 +2444,40 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
   `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
   times. Tests: `src/test/test_signed_times.rs`.
+- The xlsx export writes `_xlfn.` before `DAYS`, `FORECAST.LINEAR`, `GAMMA.DIST`, `GAUSS`,
+  `IMSECH` and `PERCENTOF`, which lacked it, and no longer before `CEILING`, `GAMMALN` and
+  `ISO.CEILING`, which the format writes bare (`to_xlsx_string` in `src/functions/mod.rs`).
+  Tests: `only_the_functions_excel_writes_bare_lack_the_prefix` in that file and
+  `functions_are_saved_with_the_prefix_excel_expects` in `ironcalc`'s
+  `src/export/test/test_export.rs`.
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
+- The parser finds the sheet a reference names whatever its case, as `Model` already did, and gives
+  the reference the name as the sheet spells it, so `=sales!A1` reads `Sales` and is shown as
+  `=Sales!A1` (`sheet_of_reference` in `src/expressions/parser/mod.rs`). Stands on its own. Tests:
+  `src/test/test_sheet_names.rs` and `crates/engine/tests/sheet_name_case.rs`.
+- A number read as a text has at most 15 digits, as in Excel, so `LEN(0.1+0.2)` is 3 and
+  `(0.1+0.2)&""` is `0.3` (`number_text` in `src/cast.rs`; used in `src/functions/text`,
+  `src/functions/database.rs` and `src/conditional_formatting.rs`), and `TYPE` of a range of one
+  cell is the type of the cell (`src/functions/information/mod.rs`). Stands on its own. Tests:
+  `src/test/test_one_value_functions_over_arrays.rs`, `src/test/test_fn_type.rs`,
+  `src/test/test_database.rs` and `src/test/conditional_formatting/text.rs`.
+- A number under Text (`@`) is written as under General instead of rounded; `[$ARS]` and other
+  currencies of several letters are read, and a currency is written where the format has it, not
+  always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
+  (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
+  own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
+- A time held as text, or a date with a time, is a number where one is needed, as in Excel:
+  `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
+  criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:
+  `src/test/test_time_text.rs`.
+- IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
+  two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
+  `src/expressions/parser/static_analysis.rs`). A blank cell is zero and a real number goes with
+  both suffixes. In a plain formula they read one cell of a range they compute on, as SUM does,
+  which needs the reference arguments (`is_reference_argument`) of the plain formulas above. Tests:
+  `src/test/engineering/test_complex.rs`, `src/test/test_arrays_in_one_value_arguments.rs`.
 
 Zenkai-only, not for upstream:
 

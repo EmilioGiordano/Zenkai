@@ -5,6 +5,7 @@ mod auto_filter;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;
+mod circular_errors;
 mod column_units;
 mod conditional_format;
 #[cfg(test)]
@@ -40,6 +41,7 @@ mod inputs_plan;
 #[cfg(test)]
 mod inserted_table_columns_tests;
 mod kept_beside;
+mod line_styles;
 mod model;
 #[cfg(test)]
 mod name_fill_tests;

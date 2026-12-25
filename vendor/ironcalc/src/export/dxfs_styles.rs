@@ -44,7 +44,8 @@ fn get_dxf_num_fmt_xml(num_fmt: &NumFmt) -> String {
     )
 }
 
-fn get_dxf_xml(dxf: &Dxf) -> String {
+// Excel refuses a file whose dxf has these in another order (CT_Dxf is a sequence).
+pub(crate) fn get_dxf_xml(dxf: &Dxf) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(font) = &dxf.font {
         let inner = get_dxf_font_xml(font);
@@ -52,17 +53,17 @@ fn get_dxf_xml(dxf: &Dxf) -> String {
             parts.push(format!("<font>{inner}</font>"));
         }
     }
-    if let Some(fill) = &dxf.fill {
-        parts.push(get_dxf_fill_xml(fill));
-    }
-    if let Some(border) = &dxf.border {
-        parts.push(get_border_xml(border));
-    }
     if let Some(num_fmt) = &dxf.num_fmt {
         parts.push(get_dxf_num_fmt_xml(num_fmt));
     }
+    if let Some(fill) = &dxf.fill {
+        parts.push(get_dxf_fill_xml(fill));
+    }
     if let Some(alignment) = &dxf.alignment {
         parts.push(get_alignment(alignment));
+    }
+    if let Some(border) = &dxf.border {
+        parts.push(get_border_xml(border));
     }
     format!("<dxf>{}</dxf>", parts.join(""))
 }
@@ -75,4 +76,38 @@ pub(crate) fn get_dxfs_xml(styles: &Styles) -> String {
     }
     let inner: String = dxfs.iter().map(get_dxf_xml).collect();
     format!("<dxfs count=\"{count}\">{inner}</dxfs>")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use ironcalc_base::types::{Alignment, Border, Fill};
+
+    use super::*;
+
+    #[test]
+    fn a_rule_format_is_written_in_the_order_excel_asks_for() {
+        let dxf = Dxf {
+            font: Some(DxfFont {
+                b: Some(true),
+                ..Default::default()
+            }),
+            fill: Some(Fill {
+                color: Color::Rgb("#FF0000".to_string()),
+            }),
+            border: Some(Border::default()),
+            num_fmt: Some(NumFmt {
+                num_fmt_id: 164,
+                format_code: "0.0".to_string(),
+            }),
+            alignment: Some(Alignment {
+                wrap_text: true,
+                ..Default::default()
+            }),
+        };
+        let xml = get_dxf_xml(&dxf);
+        let places = ["<font>", "<numFmt ", "<fill>", "<alignment ", "<border"]
+            .map(|part| xml.find(part).unwrap());
+        assert!(places.is_sorted(), "{xml}");
+    }
 }

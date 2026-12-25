@@ -202,6 +202,13 @@ impl Workspace {
         let reached = Arc::clone(&depth);
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
         let queued = self.edit(window, cx, move |wb| {
+            if change == LineChange::Insert {
+                let inserts: Vec<_> = edit_runs
+                    .iter()
+                    .map(|run| (run.first, run.count()))
+                    .collect();
+                wb.check_inserts(sheet, axis, &inserts)?;
+            }
             in_areas_step(wb, &edit_areas, Budget::Unlimited, |wb| {
                 apply_runs(wb, sheet, axis, &edit_runs, change)
             })?;

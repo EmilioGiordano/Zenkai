@@ -505,6 +505,19 @@ fn a_plain_formula_keeps_the_arrays_excel_reads_whole() {
             "COUNTA(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))",
             "COUNTA(IF(TRUE,OFFSET(B1,@ROW(B1:B3),0)))",
         ),
+        ("IMSUM(A1:A3)", "IMSUM(A1:A3)"),
+        ("IMPRODUCT(A1:A3,B1:B3)", "IMPRODUCT(A1:A3,B1:B3)"),
+        ("IMSUM(A1:A3&\"\")", "IMSUM(@A1:A3&\"\")"),
+        ("IMSUM(ROW(A1:A3))", "IMSUM(@ROW(A1:A3))"),
+        ("IMSUM(OFFSET(B1,{0,1},0))", "IMSUM(OFFSET(B1,@{0,1},0))"),
+        (
+            "SUMPRODUCT(LEN(IMSUM(A1:A3*1)))",
+            "SUMPRODUCT(LEN(IMSUM(A1:A3*1)))",
+        ),
+        (
+            "IMPRODUCT(IF(A1:A3=\"x\",1,2))",
+            "IMPRODUCT(IF(@A1:A3=\"x\",1,2))",
+        ),
         ("SQRTPI(A1:A3)", "SQRTPI(A1:A3)"),
         // The functions of the old Analysis ToolPak refuse the range, and read one of its cells
         // only where something is computed on it.

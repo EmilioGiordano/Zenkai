@@ -165,6 +165,7 @@ fn formulas_a_plain_one_would_not_read_back_are_dynamic_arrays() {
         ("A6", "=SUM(IFERROR(D1:D3,0))", "60"),
         ("A7", "=1+SUM(ABS(C1:C3))", "7"),
         ("A8", "=SUM(ABS(@C1:C3))+SUM(ABS(C1:C3))", "#VALUE!"),
+        ("A9", "=IMSUM(D1:D3*1)", "60"),
     ];
     for (cell, formula, _) in cases {
         model._set(cell, formula);
@@ -187,6 +188,8 @@ fn formulas_read_back_as_they_are_stay_plain() {
     let formulas = [
         "=SUM(C1:C3)",
         "=SUM(C1:C3)*2",
+        "=IMSUM(C1:C3,D1)",
+        "=IMPRODUCT(C1:C3)",
         "=VLOOKUP(C1,C:D,2,0)",
         "=INDEX(C1:C3,2)",
         "=INDEX(D1:D3,MATCH(C1,C1:C3,0))",

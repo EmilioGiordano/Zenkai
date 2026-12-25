@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::{SheetState, Workbook};
-use ironcalc::export::{ValueMetadata, names_a_sheet};
+use ironcalc::export::{LoadCalculation, ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
 
@@ -13,8 +13,8 @@ use crate::error::EngineError;
 use crate::external_links::names_unlisted;
 use crate::file::Unsupported;
 use crate::fingerprint::{
-    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, name_formulas,
-    sheet_print,
+    BookPrint, FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas,
+    name_formulas, sheet_print,
 };
 use crate::held::Held;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
@@ -133,7 +133,7 @@ pub(crate) struct Contents {
     pub(crate) worksheets: Vec<String>,
     pub(crate) strings: Strings,
     pub(crate) styles: StylesBase,
-    pub(crate) book: u64,
+    pub(crate) book: BookPrint,
     // The filter ranges the workbook part names, by sheet position.
     pub(crate) filters: Vec<Option<FilterArea>>,
     // The formulas of the defined names it holds, as `name_formulas` tells them.
@@ -175,38 +175,43 @@ pub(crate) struct Contents {
     pub(crate) stored_errors: Vec<StoredErrors>,
     // How many links to other workbooks its workbook part lists.
     pub(crate) links: usize,
+    // `AsSet` for a file just read, whose settings hold what it asks for, unless it asks because
+    // of its circles (`SavedSlot::asks_for_circles`).
+    pub(crate) load: LoadCalculation,
 }
 
 impl Contents {
-    // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
-    // a sheet the book does not, or one that was hidden or shown since.
-    pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
+    // Where each sheet of `book` is in the file, None for a new one, which may have the id of one
+    // of `deleted`. Nothing when the file holds another sheet the book does not.
+    pub(crate) fn origins(
+        &self,
+        book: &Workbook,
+        deleted: &HashSet<u32>,
+    ) -> Option<Vec<Option<usize>>> {
         let places: HashMap<u32, usize> = self
             .sheet_ids
             .iter()
             .enumerate()
             .map(|(place, id)| (*id, place))
+            .filter(|(id, _)| !deleted.contains(id))
             .collect();
         let mut origins = Vec::with_capacity(book.worksheets.len());
         for sheet in &book.worksheets {
-            let origin = places.get(&sheet.sheet_id).copied();
-            let in_file = origin.and_then(|place| self.sheet_states.get(place));
-            if *in_file.unwrap_or(&SheetState::Visible) != sheet.state {
-                return None;
-            }
-            origins.push(origin);
+            origins.push(places.get(&sheet.sheet_id).copied());
         }
         let found = origins.iter().flatten().collect::<HashSet<_>>().len();
-        (found == self.sheet_ids.len()).then_some(origins)
+        (found == places.len()).then_some(origins)
     }
 
-    // As if the file held the sheets of `data` where they are now, the new ones empty and in the
-    // parts a save writes them to. `prints` are those of the sheets of `data`.
+    // As if the file held the sheets of `data` where they are now, the new ones visible, empty and
+    // in the parts a save writes them to, and none of `deleted`. `prints` are those of the sheets
+    // of `data`.
     pub(crate) fn arranged(
         &self,
         origins: &[Option<usize>],
         data: ModelData<'_>,
         prints: &[SheetPrint],
+        deleted: &HashSet<u32>,
     ) -> Contents {
         let last_number = self
             .worksheets
@@ -240,10 +245,12 @@ impl Contents {
             sheets: sheets.collect(),
             sheet_ids: sheet_ids(data.book),
             sheet_names: sheet_names.collect(),
-            sheet_states: sheet_states(data.book),
+            sheet_states: arranged(&self.sheet_states, origins, SheetState::Visible),
             filters: arranged(&self.filters, origins, None),
             zooms: arranged(&self.zooms, origins, SheetZoom::default()),
             selected: selected.unwrap_or(self.selected),
+            book: self.book.without_sheets(deleted),
+            names: self.book.left_of(&self.names, deleted),
             held: self.held.arranged(origins),
             remains: arranged(&self.remains, origins, Remains::Nothing),
             kept_table_rels: arranged(&self.kept_table_rels, origins, None),
@@ -372,7 +379,8 @@ pub(crate) fn sheet_states(book: &Workbook) -> Vec<SheetState> {
 pub(crate) enum SheetList {
     #[default]
     Editable,
-    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs.
+    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs,
+    // or the workbook part does not say where its calculation options are.
     Refused,
 }
 
@@ -445,6 +453,25 @@ impl SavedSlot {
         self.lock().file = file.map(Arc::new);
     }
 
+    // The file just read asks for a calculation because of its circles, and the settings of
+    // `book` no longer do. Nothing else holds the file yet.
+    pub(crate) fn asks_for_circles(&self, book: &Workbook) {
+        let print = book_print(book);
+        let mut held = self.lock();
+        match print {
+            Ok(print) => {
+                if let Some(file) = held.file.as_mut().and_then(Arc::get_mut) {
+                    file.contents.book = print;
+                    file.contents.load = LoadCalculation::Full;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the first save writes the whole file");
+                held.file = None;
+            }
+        }
+    }
+
     pub(crate) fn known(&self) -> Option<Arc<KnownFile>> {
         self.lock().known.clone()
     }
@@ -455,9 +482,9 @@ impl SavedSlot {
 
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
     // another file by now is left alone.
-    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, part: String) {
+    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, parts: Vec<String>) {
         let mut unspliceable = base.unspliceable.clone();
-        unspliceable.push(part);
+        unspliceable.extend(parts);
         self.refuse(base, unspliceable, base.sheet_list);
     }
 
@@ -623,6 +650,7 @@ pub(crate) fn opened(
                 deletion: carried.deletion(),
                 refused_by_excel,
                 links: carried.links().listed(),
+                load: LoadCalculation::AsSet,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,
