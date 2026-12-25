@@ -287,7 +287,7 @@ pub fn open_values(path: &Path, cancel: &AtomicBool) -> Result<Workbook, String>
     let sheets = ValuesClient::new(host_next_to_exe(HOST_FILE), ceiling)
         .read(path, cancel)
         .map_err(|error| {
-            tracing::warn!(%error, "values host read failed");
+            tracing::warn!(%error, ceiling, "values host read failed");
             values_error_text(&error)
         })?;
     run_with_engine_stack(move || {
