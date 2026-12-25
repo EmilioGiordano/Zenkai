@@ -65,7 +65,11 @@ pub enum SharedStrings {
     Absent,
     // The part holds exactly the strings the model starts with, in the same order,
     // under an unprefixed <sst> that new <si> elements can be appended to.
-    Aligned(usize, EndSpaces),
+    Aligned {
+        items: usize,
+        bytes: u64,
+        spaces: EndSpaces,
+    },
     Unaligned,
 }
 
@@ -92,11 +96,13 @@ pub(crate) fn shared_strings_layout<R: Read + Seek>(
     let mut scan = StringScan::default();
     let mut marker = SpaceMarker::default();
     let unreadable = |e: io::Error| ReadError::Unreadable(e.to_string());
+    let mut bytes = 0;
     let mut chunk = [0u8; CHUNK_BYTES];
     loop {
         match guard.read_chunk(&mut chunk)? {
             0 => break,
             read => {
+                bytes += read as u64;
                 scan.push(&chunk[..read]);
                 marker
                     .push(&chunk[..read], &mut io::sink())
@@ -106,7 +112,11 @@ pub(crate) fn shared_strings_layout<R: Read + Seek>(
     }
     let spaces = marker.finish(&mut io::sink()).map_err(unreadable)?;
     Ok(match scan.appendable_items() {
-        Some(items) if items == imported => SharedStrings::Aligned(items, spaces),
+        Some(items) if items == imported => SharedStrings::Aligned {
+            items,
+            bytes,
+            spaces,
+        },
         _ => SharedStrings::Unaligned,
     })
 }
@@ -339,14 +349,21 @@ mod read_tests {
         model.set_user_input(0, 2, 1, "two".to_string()).unwrap();
         model.new_sheet();
         model.evaluate();
-        let opened = crate::read_xlsx(&saved(&model), "b", "en", "UTC", &|_, _| Ok(())).unwrap();
+        let file = saved(&model);
+        let mut archive = zip::ZipArchive::new(Cursor::new(&file)).unwrap();
+        let bytes = archive.by_name("xl/sharedStrings.xml").unwrap().size();
+        let opened = crate::read_xlsx(&file, "b", "en", "UTC", &|_, _| Ok(())).unwrap();
         assert_eq!(
             opened.layout.worksheets,
             ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"]
         );
         assert_eq!(
             opened.layout.shared_strings,
-            SharedStrings::Aligned(2, EndSpaces::Marked)
+            SharedStrings::Aligned {
+                items: 2,
+                bytes,
+                spaces: EndSpaces::Marked,
+            }
         );
         let nothing = crate::SheetLinks::Known(Default::default());
         assert_eq!(opened.layout.sheet_links, [nothing.clone(), nothing]);

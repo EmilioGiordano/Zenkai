@@ -4,6 +4,10 @@ pub(crate) fn line_start(text: &str, caret: usize) -> usize {
     text[..caret].rfind('\n').map_or(0, |at| at + 1)
 }
 
+pub(crate) fn line_end(text: &str, caret: usize) -> usize {
+    text[caret..].find('\n').map_or(text.len(), |at| caret + at)
+}
+
 pub(crate) fn line_index(text: &str, caret: usize) -> usize {
     text[..caret].matches('\n').count()
 }
@@ -20,9 +24,7 @@ pub(crate) fn move_vertically(text: &str, caret: usize, direction: Direction) ->
             None => return caret,
         },
     };
-    let target_end = text[target_start..]
-        .find('\n')
-        .map_or(text.len(), |at| target_start + at);
+    let target_end = line_end(text, target_start);
     text[target_start..target_end]
         .char_indices()
         .nth(column)

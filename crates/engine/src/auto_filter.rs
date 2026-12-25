@@ -1,5 +1,5 @@
 // A sheet's AutoFilter lives in the model (`ironcalc::base::types::AutoFilter`), with the
-// rows it hides listed apart from rows hidden by hand, which no filter command shows.
+// rows it hides listed apart from rows hidden by hand, which show once it applies or ends.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -327,8 +327,8 @@ impl Workbook {
             .inspect(|()| self.model.count_style_edit())
     }
 
-    // Hides the data rows `filter`'s criteria reject and shows the others the filter hid,
-    // leaving rows hidden by hand hidden, and lists the rows it hides in the filter.
+    // As in Excel, a filter that starts to apply or ends shows the rows hidden by hand that it
+    // does not reject; from one set of criteria to another they stay hidden.
     fn refilter(
         &mut self,
         sheet: SheetId,
@@ -389,6 +389,11 @@ impl Workbook {
             filter.kept_rows.clear();
         }
         let ws = worksheet(self.model.get_model(), sheet)?;
+        let applied = ws
+            .auto_filter
+            .as_ref()
+            .is_some_and(AutoFilter::has_criteria);
+        let keeps_by_hand = applied == filter.has_criteria();
         let hidden = ws.hidden_rows();
         let failing = self.failing_rows(ws, &filter, cancel)?;
         let data_rows = filter.data_rows();
@@ -402,7 +407,7 @@ impl Workbook {
         for row in data_rows {
             let hidden_now = hidden.next_if_eq(&&row).is_some();
             let by_filter = filtered.next_if_eq(&&row).is_some();
-            let by_hand = hidden_now && !by_filter;
+            let by_hand = keeps_by_hand && hidden_now && !by_filter;
             let fails = failing_next.next_if_eq(&&row).is_some();
             if fails && !by_hand {
                 filtered_rows.push(row);
@@ -476,6 +481,21 @@ impl Workbook {
                 .filter_map(|row| u32::try_from(*row - 1).ok())
                 .collect()
         })
+    }
+
+    // The parts of `areas` an edit over them writes, around the rows it skips.
+    pub fn areas_around_skipped(
+        &self,
+        sheet: SheetId,
+        areas: &[Range],
+    ) -> Result<Vec<Range>, EngineError> {
+        let mut written = Vec::new();
+        for area in areas {
+            let skipped = self.skipped_rows(sheet, *area)?;
+            let parts = lines_around(vec![(None, *area)], &skipped);
+            written.extend(parts.into_iter().map(|(_, part)| part));
+        }
+        Ok(written)
     }
 
     // Excel refuses to paste over rows a filter hides: they would land in the hidden rows.

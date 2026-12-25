@@ -13,7 +13,7 @@ use std::sync::Arc;
 use ironcalc::base::UserModel;
 
 use crate::error::EngineError;
-use crate::file::{Unsupported, remove_temp, temp_path};
+use crate::file::{Unsupported, create_temp, remove_temp};
 use crate::ignored_errors::IgnoredNumbers;
 use crate::preflight::run_with_engine_stack;
 use crate::saved::SavedSlot;
@@ -26,7 +26,7 @@ use crate::workbook::{DroppedTables, LANGUAGE, Workbook, evaluated_user_model};
 // `find/replace.rs`). A dump past this is refused and the workbook stays in memory.
 pub const MAX_DUMP_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x06";
+const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x07";
 const LENGTH_BYTES: usize = 8;
 const CHECKSUM_BYTES: usize = 4;
 const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;
@@ -175,22 +175,7 @@ fn write_dump(
     cap: u64,
     fill: impl FnOnce(&mut Sink) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    let temp = temp_path(path);
-    // The temp name carries our process id, so one left by an earlier hibernation of this
-    // process is ours to replace.
-    match fs::remove_file(&temp) {
-        Ok(()) => {}
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => return Err(EngineError::Write { path: temp, source }),
-    }
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|source| EngineError::Write {
-            path: temp.clone(),
-            source,
-        })?;
+    let (file, temp) = create_temp(path)?;
     let mut sink = Sink {
         file,
         hasher: crc32fast::Hasher::new(),
@@ -281,6 +266,7 @@ fn verify_file(path: &Path, cap: u64) -> Result<(), EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file::Leftovers;
     use crate::workbook::Engine;
     use zenkai_types::{CellPos, SheetId};
 
@@ -323,12 +309,12 @@ mod tests {
     }
 
     #[test]
-    fn a_dump_of_the_layout_before_deletions_kept_their_tables_is_refused() {
+    fn a_dump_of_the_layout_before_insertions_kept_their_formats_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dump_in(dir.path(), b"some cells");
         let mut bytes = fs::read(&path).unwrap();
-        assert_eq!(bytes[MAGIC.len() - 1], 6);
-        bytes[MAGIC.len() - 1] = 5;
+        assert_eq!(bytes[MAGIC.len() - 1], 7);
+        bytes[MAGIC.len() - 1] = 6;
         fs::write(&path, &bytes).unwrap();
         assert!(matches!(
             read_dump(&path, MAX_DUMP_BYTES),
@@ -384,13 +370,21 @@ mod tests {
     }
 
     #[test]
-    fn a_temp_file_left_by_this_process_does_not_block_the_next_dump() {
+    fn a_dump_skips_the_temp_files_it_did_not_create_and_leaves_them() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.zkh");
-        fs::write(temp_path(&path), b"left behind").unwrap();
+        let of_this_process = dir
+            .path()
+            .join(format!("~$book.zkh.{}.tmp", std::process::id()));
+        fs::write(&of_this_process, b"theirs").unwrap();
+        let leftovers = Leftovers::plant(dir.path(), "book.zkh");
+        let before = fs::read_dir(dir.path()).unwrap().count();
         write_bytes(&path, b"cells", MAX_DUMP_BYTES).unwrap();
         assert_eq!(read_dump(&path, MAX_DUMP_BYTES).unwrap(), b"cells");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(&of_this_process).unwrap(), b"theirs");
+        assert!(leftovers.skipped_all());
+        leftovers.assert_untouched();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before + 1);
     }
 
     #[test]

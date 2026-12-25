@@ -10,6 +10,7 @@ mod formulas;
 mod layout;
 pub mod limits;
 mod links;
+mod load_calculation;
 mod nesting;
 mod notes;
 mod package;
@@ -18,10 +19,12 @@ mod shapes;
 mod shared_strings;
 mod sheet_data;
 mod sheet_list;
+mod sheet_removal;
 mod sheet_stream;
 mod splice;
 mod stream;
 mod string_items;
+mod strings_listing;
 mod styles_part;
 #[cfg(test)]
 mod test_sheets;
@@ -53,14 +56,17 @@ pub use external_links::{
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
 pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
+pub use load_calculation::with_full_calculation;
 pub use nesting::check_joined_nesting;
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
-pub use sheet_list::{AddedSheet, RenamedSheet, with_sheets_in_order};
+pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheet, with_sheets_in_order};
+pub use sheet_removal::{Removal, RemovedSheet};
 pub use splice::{
-    AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, ViewZoom, cannot_splice,
-    is_cannot_splice, with_sheets_renamed_in_xml,
+    AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,
+    cannot_splice, is_cannot_splice, with_sheets_renamed_in_xml,
 };
+pub use strings_listing::shared_strings_part;
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use verify::{PartDigest, Written, check_written, check_xml};
 
@@ -267,6 +273,7 @@ fn read_phases<R: Read + Seek>(
     let budgets = Budgets::with_whole_cap(plan.cells, plan.whole_cap).with_stop(cancel.clone());
     let package = tracing::info_span!("open_read_package")
         .in_scope(|| read_package(&mut archive, meter, &budgets))?;
+    package.check_no_part_is_skipped()?;
 
     let positions: std::collections::HashMap<&str, usize> = package
         .worksheets

@@ -340,6 +340,7 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::PaintTooManyCells => Some(t!("notice.format_painter_too_many_cells")),
         EngineError::FillTooManyCells => Some(t!("notice.fill_too_many_cells")),
         EngineError::StyleTooManyCells => Some(t!("notice.style_too_many_cells")),
+        EngineError::SortTooManyCells => Some(t!("notice.sort_too_many_cells")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
         EngineError::PartOfArray => Some(t!("notice.part_of_array")),
         EngineError::TooManyIgnoredErrors => Some(t!("error_checking.too_many_ignored")),
@@ -588,6 +589,10 @@ mod tests {
             (
                 EngineError::StyleTooManyCells,
                 t!("notice.style_too_many_cells"),
+            ),
+            (
+                EngineError::SortTooManyCells,
+                t!("notice.sort_too_many_cells"),
             ),
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
             (EngineError::PartOfArray, t!("notice.part_of_array")),

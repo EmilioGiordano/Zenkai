@@ -43,7 +43,7 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::save::{History, ModelData, SaveSnapshot, SaveTarget};
+use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::Relationships;
@@ -53,6 +53,7 @@ use crate::sort_header::sort_has_header;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
+use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
@@ -239,7 +240,7 @@ pub trait Engine: Send {
     // turned over when `orientation` says so. Formulas keep the target's own formats, and
     // formats keep the target's own content. A `target` that holds the block a whole number
     // of times is filled with it; any other takes it once from its first cell. Refuses a
-    // block past the sheet edge.
+    // block past the sheet edge. Returns the cells whose content it wrote.
     fn paste_special(
         &mut self,
         sheet: SheetId,
@@ -248,7 +249,7 @@ pub trait Engine: Send {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError>;
+    ) -> Result<Vec<Range>, EngineError>;
     // What a Paste Special with an operation would lose in `target`, before it writes.
     fn math_losses(
         &self,
@@ -612,13 +613,17 @@ fn height_of(pixels: f32) -> f64 {
 
 const MAX_COL_NUMBER: i32 = zenkai_types::MAX_COLS as i32;
 
-// IronCalc's own entries (a whole-column style) carry its default width without customWidth
-// and draw at the sheet's width; any other stored width is the file's. `None` is no size
-// of its own.
-fn own_width(col: &ironcalc::base::types::Col) -> Option<f32> {
+// An entry kept for its style alone carries IronCalc's default width or `by_default`, the
+// stored default of the sheet, without customWidth, and draws at the sheet's width.
+fn follows_default(col: &ironcalc::base::types::Col, by_default: f64) -> bool {
+    col.has_default_width() || !col.custom_width && col.width == by_default
+}
+
+// Any other stored width is the file's or the user's. `None` is no size of its own.
+fn own_width(col: &ironcalc::base::types::Col, by_default: f64) -> Option<f32> {
     if col.hidden {
         Some(0.0)
-    } else if col.has_default_width() {
+    } else if follows_default(col, by_default) {
         None
     } else {
         Some(column_units::pixels_of(col.width))
@@ -724,6 +729,20 @@ impl Workbook {
             .map(row_pixels)
             .filter(|pixels| *pixels > 0.0);
         (column, row)
+    }
+
+    // The width, as a file stores it, of a column with no entry of its own.
+    fn stored_default_width(&self, ws: &ironcalc::base::types::Worksheet) -> f64 {
+        ws.default_sizes
+            .column_width
+            .or_else(|| {
+                self.carried
+                    .get(ws.sheet_id)
+                    .and_then(SheetSettings::file_column_width)
+            })
+            .unwrap_or_else(|| {
+                column_units::default_stored_width(column_units::DEFAULT_BASE_CHARACTERS)
+            })
     }
 
     fn change_default_sizes(
@@ -1163,6 +1182,30 @@ impl Workbook {
         Ok(prepared)
     }
 
+    fn check_lines(&self, sheet: SheetId, lines: &[PreparedLine]) -> Result<(), EngineError> {
+        lines.iter().try_for_each(|prepared| match prepared {
+            PreparedLine::Texts { rows, .. } => {
+                rows.iter().flatten().try_for_each(|text| check_input(text))
+            }
+            // References only grow towards the end of the line, so its last cell has the
+            // longest copy.
+            PreparedLine::Shared { source, line } => {
+                let longest = self
+                    .model
+                    .get_model()
+                    .extend_to(
+                        sheet.0,
+                        row_i32(source.row),
+                        col_i32(source.col),
+                        row_i32(line.end.row),
+                        col_i32(line.end.col),
+                    )
+                    .map_err(rejected)?;
+                check_input(&longest)
+            }
+        })
+    }
+
     // Fills each line of `rest` with its source's contents and format, as one undo step. A line
     // whose source holds a plain formula is filled by sharing it, so no text is built or parsed
     // per cell; any other line gets the texts `prepare_lines` built.
@@ -1347,7 +1390,7 @@ impl Workbook {
             .collect();
         // Asked before any format is written, so a fill that is refused changes nothing.
         self.check_whole_arrays(sheet, &written)?;
-        check_texts(&prepared)?;
+        self.check_lines(sheet, &prepared)?;
         let styles = self.fill_styles(sheet, &written, format_at)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
@@ -1562,10 +1605,7 @@ impl Workbook {
 
     pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
         if range.cell_count() > MAX_FILL_CELLS {
-            return Err(rejected(format!(
-                "sorting {} cells at once is not supported",
-                range.cell_count()
-            )));
+            return Err(EngineError::SortTooManyCells);
         }
         // Excel refuses too: merged areas would stay put while their contents move.
         if self
@@ -2204,16 +2244,28 @@ impl Workbook {
         path: &std::path::Path,
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
+        self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
+    }
+
+    pub(crate) fn save_snapshot_within(
+        &self,
+        path: &std::path::Path,
+        target: SaveTarget,
+        text_limits: TextLimits,
+    ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
         let history = match self.model.undo_depth() {
             0 => History::Untouched,
             _ => History::Edited,
         };
         crate::save::snapshot(
-            path,
-            target,
+            Asked {
+                path,
+                target,
+                history,
+                text_limits,
+            },
             model,
-            history,
             &self.carried,
             &self.saved,
             &self.opened,
@@ -2977,7 +3029,7 @@ impl Engine for Workbook {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         let pasted =
             paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks);
         self.settled(pasted)
@@ -3102,6 +3154,8 @@ impl Engine for Workbook {
         };
         let prepared =
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
+        // Asked before the undo step opens, so a fill that is refused changes nothing.
+        self.check_lines(sheet, &prepared)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.fill_lines(sheet, rest, prepared);
@@ -3446,12 +3500,19 @@ impl Engine for Workbook {
         let Ok(ws) = self.model.get_model().workbook.worksheet(sheet.0) else {
             return SheetSizes::default();
         };
+        let width_by_default = self.stored_default_width(ws);
         // Inserting columns keeps the ranges it pushes past the sheet, so undo restores them.
         let entries = ws
             .cols
             .iter()
             .filter(|c| c.min <= i32::from(zenkai_types::MAX_COLS))
-            .map(|c| (c.min.max(1), c.max.min(MAX_COL_NUMBER), own_width(c)));
+            .map(|c| {
+                (
+                    c.min.max(1),
+                    c.max.min(MAX_COL_NUMBER),
+                    own_width(c, width_by_default),
+                )
+            });
         let mut columns: Vec<ColumnSpan> = column_units::first_wins(entries)
             .into_iter()
             .filter_map(|(first, last, width)| {
@@ -3527,6 +3588,7 @@ impl Engine for Workbook {
             .workbook
             .worksheet(sheet.0)
             .map_err(rejected)?;
+        let by_default = self.stored_default_width(ws);
         // Where entries overlap the first decides, and one pushed past the sheet by an
         // insert names no column of it.
         let entries = ws
@@ -3537,23 +3599,23 @@ impl Engine for Workbook {
                 (
                     col.min.max(1),
                     col.max.min(MAX_COL_NUMBER),
-                    !col.hidden && col.has_default_width(),
+                    !col.hidden && follows_default(col, by_default),
                 )
             });
-        let styled: Vec<(ColIdx, ColIdx, f32)> = column_units::first_wins(entries)
+        let styled: Vec<(i32, i32, f64)> = column_units::first_wins(entries)
             .into_iter()
-            .filter(|(_, _, reset)| *reset)
-            .map(|(first, last, _)| {
-                (
-                    ColIdx::clamped(i64::from(first) - 1),
-                    ColIdx::clamped(i64::from(last) - 1),
-                    pixels as f32,
-                )
-            })
+            .filter(|(_, _, follows)| *follows)
+            .map(|(first, last, _)| (first, last, width * COLUMN_WIDTH_FACTOR))
             .collect();
         self.as_one_undo_step(|book| {
             book.change_default_sizes(sheet, |sizes| sizes.column_width = Some(width))?;
-            book.set_column_widths(sheet, &styled)
+            if styled.is_empty() {
+                return Ok(());
+            }
+            book.model
+                .edit_keeping_cells(|model| model.set_column_widths_by_default(sheet.0, &styled))
+                .map_err(rejected)
+                .inspect(|()| book.model.count_style_edit())
         })
     }
 
@@ -3660,11 +3722,18 @@ impl Engine for Workbook {
                 .unwrap_or(zenkai_types::DEFAULT_COL_WIDTH),
             own: false,
         };
+        let width_by_default = self.stored_default_width(ws);
         let entries = ws
             .cols
             .iter()
             .filter(|col| col.min <= MAX_COL_NUMBER)
-            .map(|col| (col.min.max(1), col.max.min(MAX_COL_NUMBER), own_width(col)));
+            .map(|col| {
+                (
+                    col.min.max(1),
+                    col.max.min(MAX_COL_NUMBER),
+                    own_width(col, width_by_default),
+                )
+            });
         let mut pieces = column_units::first_wins(entries);
         pieces.sort_by_key(|(first, _, _)| *first);
         cols.iter()
@@ -3772,7 +3841,7 @@ impl Engine for Workbook {
     }
 
     fn insert_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
+        let insert = self.row_insert(sheet, at.get(), count)?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Insert,
@@ -3781,7 +3850,7 @@ impl Engine for Workbook {
         };
         self.insert_rows_filling_tables(sheet, op, |book| {
             book.model
-                .insert_rows(sheet.0, row_i32(at), rows)
+                .insert_rows_with_formats(sheet.0, insert)
                 .map_err(rejected)
         })
     }
@@ -3813,9 +3882,16 @@ impl Engine for Workbook {
             at: u32::from(at.get()),
             count: u32::from(count),
         };
+        let ws = self
+            .model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(rejected)?;
+        let width = self.stored_default_width(ws);
         self.insert_columns_into_tables(sheet, op, |book| {
             book.model
-                .insert_columns(sheet.0, col_i32(at), i32::from(count))
+                .insert_columns_of_width(sheet.0, col_i32(at), i32::from(count), width)
                 .map_err(rejected)
         })
     }
@@ -4431,15 +4507,6 @@ enum PreparedLine {
     },
 }
 
-fn check_texts(lines: &[PreparedLine]) -> Result<(), EngineError> {
-    lines.iter().try_for_each(|prepared| match prepared {
-        PreparedLine::Texts { rows, .. } => {
-            rows.iter().flatten().try_for_each(|text| check_input(text))
-        }
-        PreparedLine::Shared { .. } => Ok(()),
-    })
-}
-
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs
 // once per cell and can stop the building.
 fn line_rows(
@@ -4672,10 +4739,18 @@ fn evaluated(
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Result<Workbook, EngineError> {
+    let asks = |model: &Model| {
+        let settings = &model.workbook.settings;
+        settings.calculation.full_calculation_on_load
+    };
+    let asked = asks(&model);
     let mut model = UserModel::from_model(model);
     tracing::info_span!("open_evaluate")
         .in_scope(|| model.evaluate_opened())
         .map_err(model_error)?;
+    if asked && !asks(model.get_model()) {
+        saved.asks_for_circles(&model.get_model().workbook);
+    }
     Ok(warmed(model, carried, saved, opened))
 }
 

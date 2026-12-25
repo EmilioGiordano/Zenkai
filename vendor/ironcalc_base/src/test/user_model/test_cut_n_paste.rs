@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use crate::cell::CellValue;
-use crate::types::{Cell, Color};
+use crate::cf_types::CfRuleInput;
+use crate::types::{Cell, Color, Dxf};
 
 use crate::expressions::types::Area;
 use crate::test::user_model::util::new_empty_user_model;
@@ -993,4 +994,55 @@ fn copy_within_stops_at_the_given_last_row_and_column() {
     let copied = model.copy_to_clipboard_within(2, 2).unwrap();
     assert_eq!(copied.range, (1, 1, 2, 2));
     assert_eq!(copied.csv, "a");
+}
+
+// Each reads A9 in a formula as long as Excel allows, so moving A9 to A10 makes it too long.
+fn cut_a9_to_a10(model: &mut UserModel) -> Result<(), String> {
+    model.set_user_input(0, 9, 1, "7").unwrap();
+    model.set_selected_cell(9, 1).unwrap();
+    let cut = model.copy_to_clipboard().unwrap();
+    model.set_selected_cell(10, 1).unwrap();
+    model.paste_from_clipboard(0, (9, 1, 9, 1), &cut.data, true)
+}
+
+fn assert_only_a9_is_set(model: &UserModel) {
+    assert_eq!(model.get_cell_content(0, 9, 1).unwrap(), "7");
+    assert_eq!(model.get_cell_content(0, 10, 1).unwrap(), "");
+}
+
+#[test]
+fn a_cut_that_lengthens_a_name_past_the_formula_limit_is_refused() {
+    let mut model = new_empty_user_model();
+    let frame = "=\"\"&Sheet1!$A$9".len();
+    let formula = format!("=\"{}\"&Sheet1!$A$9", "x".repeat(8_192 - frame));
+    model.new_defined_name("Reader", None, &formula).unwrap();
+    let names = model.get_defined_name_list();
+    assert!(cut_a9_to_a10(&mut model)
+        .unwrap_err()
+        .contains("more than the 8192"));
+    assert_eq!(model.get_defined_name_list(), names);
+    assert_only_a9_is_set(&model);
+}
+
+#[test]
+fn a_cut_that_lengthens_a_conditional_format_past_the_formula_limit_is_refused() {
+    let mut model = new_empty_user_model();
+    let formula = format!("=\"{}\"=$A$9", "x".repeat(8_192 - "=\"\"=$A$9".len()));
+    let rule = CfRuleInput::Formula {
+        formula,
+        format: Dxf::default(),
+        stop_if_true: false,
+    };
+    model.add_conditional_formatting(0, "C1:C3", rule).unwrap();
+    let rule_of = |model: &UserModel| {
+        model.get_conditional_formatting_list(0).unwrap()[0]
+            .cf_rule
+            .clone()
+    };
+    let before = rule_of(&model);
+    assert!(cut_a9_to_a10(&mut model)
+        .unwrap_err()
+        .contains("more than the 8192"));
+    assert!(rule_of(&model) == before);
+    assert_only_a9_is_set(&model);
 }

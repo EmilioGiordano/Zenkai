@@ -343,15 +343,18 @@ impl Model<'_> {
     /// Evaluates a model built by [Model::from_workbook] for the first time, and refuses it
     /// with the open budget's message when the text of its results does not fit the
     /// budget it was built within. A refused model is left half evaluated: drop it. A
-    /// later call, or one on a model built otherwise, evaluates without the check.
+    /// later call, or one on a model built otherwise, evaluates without the check. A request
+    /// for a full calculation that a save made only for its circles leaves the settings.
     pub fn evaluate_opened(&mut self) -> Result<(), String> {
         let Some(allowance) = self.open_allowance.take() else {
             self.evaluate_indexed();
             return Ok(());
         };
         self.result_text = ResultText::Left(allowance.result_text_bytes());
+        let without_value = self.without_value_if_asked();
+        self.add_missing_array_cells();
         self.evaluate_indexed();
-        self.restore_circles();
+        self.restore_circles(without_value);
         let spent = self.result_text.is_spent();
         self.result_text = ResultText::Unbounded;
         if spent {

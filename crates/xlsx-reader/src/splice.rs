@@ -16,8 +16,8 @@ mod views;
 
 pub(crate) use sheet_names::{Renamed, attributes, escaped, is_utf8_after, names_renamed_sheet};
 pub use sheet_names::{RowFormulas, SheetRenames, with_sheets_renamed_in_xml};
-pub use views::ViewZoom;
-pub(crate) use views::{check_zoom, copy_with_zoom};
+pub use views::{TabMark, ViewEdit, ViewZoom};
+pub(crate) use views::{check_views, copy_with_views, tab_is_selected};
 
 const MAIN_NAMESPACE: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 // A tag is held whole to read its name and attributes. Excel's longest are a few
@@ -679,16 +679,16 @@ fn root_prefix(root: &[u8]) -> Option<Vec<u8>> {
 }
 
 // Copies everything before <sheetData>, whose tag is left in `scan`, with the dimension and
-// the zoom replaced by the ones given. A dimension comes with rows to write in place, which are
+// the views replaced by the ones given. A dimension comes with rows to write in place, which are
 // unprefixed, so then the root must make the main namespace the default one.
 fn head<R: Read>(
     scan: &mut Scanner<R>,
     out: &mut dyn Write,
     dimension: Option<&str>,
-    zoom: Option<&ViewZoom>,
+    views: Option<&ViewEdit>,
 ) -> io::Result<SheetData> {
     let mut depth = 0usize;
-    let mut unwritten = zoom;
+    let mut unwritten = views;
     let mut prefix = Vec::new();
     loop {
         if !scan.text(Some(&mut *out))? {
@@ -731,8 +731,8 @@ fn head<R: Read>(
                         "the sheet data is not where a worksheet keeps it",
                     ));
                 }
-                if let Some(zoom) = unwritten.take() {
-                    out.write_all(&zoom.new_views(&prefix))?;
+                if let Some(views) = unwritten.take() {
+                    out.write_all(&views.new_views(&prefix))?;
                 }
                 return Ok(match kind {
                     Markup::Start => SheetData::Open,
@@ -744,19 +744,19 @@ fn head<R: Read>(
                     "sheet data of another prefix than the sheet's",
                 ));
             }
-            Markup::Start | Markup::Empty if foreign_views && depth == 1 && zoom.is_some() => {
-                let zoom = unwritten
+            Markup::Start | Markup::Empty if foreign_views && depth == 1 && views.is_some() => {
+                let views = unwritten
                     .take()
                     .filter(|_| is_views)
                     .ok_or_else(|| cannot_splice("the sheet's views are not where Excel's are"))?;
-                out.write_all(&zoom.on_views(scan, kind, &prefix)?)?;
+                out.write_all(&views.on_views(scan, kind, &prefix)?)?;
             }
             Markup::Start | Markup::Empty => {
                 if depth == 1
                     && !before_views
-                    && let Some(zoom) = unwritten.take()
+                    && let Some(views) = unwritten.take()
                 {
-                    out.write_all(&zoom.new_views(&prefix))?;
+                    out.write_all(&views.new_views(&prefix))?;
                 }
                 let reference = attribute_span(&scan.tag, b"ref")
                     .filter(|_| is_dimension && depth == 1)
@@ -795,7 +795,7 @@ pub(crate) fn splice_rows<R: Read, W: Write>(
     part: R,
     out: &mut W,
     dimension: &str,
-    zoom: Option<&ViewZoom>,
+    views: Option<&ViewEdit>,
     spans: &[RowSpan],
     write_span: impl FnMut(&RowSpan, &[ReachingAnchor], &mut W) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -805,7 +805,7 @@ pub(crate) fn splice_rows<R: Read, W: Write>(
         return Err(io::Error::other("row spans out of order"));
     }
     let mut scan = scanner(part);
-    let form = head(&mut scan, &mut *out, Some(dimension), zoom)?;
+    let form = head(&mut scan, &mut *out, Some(dimension), views)?;
     let mut splice = Splice {
         spans,
         next: 0,

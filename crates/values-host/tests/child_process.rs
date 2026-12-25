@@ -9,8 +9,11 @@ use std::time::{Duration, Instant};
 
 use zenkai_values_host::client::{ReadError, ValuesClient};
 
+const MEMORY_CEILING: usize = 1024 * 1024 * 1024;
+
 fn fake(mode: &str) -> ValuesClient {
-    ValuesClient::new(Some(PathBuf::from(env!("CARGO_BIN_EXE_fake-values-host"))))
+    let host = PathBuf::from(env!("CARGO_BIN_EXE_fake-values-host"));
+    ValuesClient::new(Some(host), MEMORY_CEILING)
         .with_environment("ZENKAI_FAKE_VALUES_HOST", mode)
         .with_deadline(Duration::from_secs(2))
 }
@@ -56,7 +59,7 @@ fn a_host_that_aborts_fails_only_its_own_read() {
 #[test]
 fn a_host_that_cannot_be_located_is_a_missing_host() {
     assert!(matches!(
-        read(&ValuesClient::new(None)),
+        read(&ValuesClient::new(None, MEMORY_CEILING)),
         Err(ReadError::HostMissing)
     ));
 }
@@ -70,7 +73,8 @@ fn a_child_that_sends_more_bytes_than_the_budget_is_refused() {
 
 #[test]
 fn a_missing_host_is_its_own_error() {
-    let client = ValuesClient::new(Some(PathBuf::from("no-such-values-host.exe")));
+    let host = PathBuf::from("no-such-values-host.exe");
+    let client = ValuesClient::new(Some(host), MEMORY_CEILING);
     assert!(matches!(read(&client), Err(ReadError::HostMissing)));
 }
 

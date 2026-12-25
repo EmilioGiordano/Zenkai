@@ -12,6 +12,7 @@ use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 const STRINGS_PART: &str = "xl/sharedStrings.xml";
+const PICTURE: &str = "xl/media/image1.png";
 const WHOLE_PART_BYTES: usize = 64 * 1024 * 1024;
 // Below the characters Excel allows in a cell.
 const TEXT_BYTES: usize = 31_000;
@@ -169,6 +170,17 @@ fn a_save_that_would_not_open_again_leaves_the_file_as_it_was() {
     let mut book = Workbook::new_empty().unwrap();
     book.set_input(SHEET, cell(0), "kept").unwrap();
     save(&book, &path).unwrap();
+    // Only a save that copies the parts it does not change keeps a picture.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path);
+    let mut writer = zip::ZipWriter::new_append(file.unwrap()).unwrap();
+    writer
+        .start_file(PICTURE, zip::write::FileOptions::default())
+        .unwrap();
+    writer.finish().unwrap();
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     let before = std::fs::read(&path).unwrap();
 
     book.set_input(SHEET, cell(1), &text(1, WHOLE_PART_BYTES + 1))
@@ -184,4 +196,13 @@ fn a_save_that_would_not_open_again_leaves_the_file_as_it_was() {
     );
     assert!(std::fs::read(&path).unwrap() == before, "the file changed");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    // The history still holds the long text.
+    book.set_input(SHEET, cell(1), "shorter").unwrap();
+    save(&book, &path).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    assert!(archive.by_name(PICTURE).is_ok());
+    let reopened = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    assert_eq!(reopened.input(SHEET, cell(0)), "kept");
+    assert_eq!(reopened.input(SHEET, cell(1)), "shorter");
 }
