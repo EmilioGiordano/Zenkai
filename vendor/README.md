@@ -1689,6 +1689,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Stands on its own. Tests: `arguments`, `sheet`, `sheets_reference`,
   `sheets_defined_name_and_table` and `hidden_sheets_are_counted` in
   `src/test/test_cell_info_n_sheets.rs`.
+- `SHEET` reads every defined name as a reference argument, so a lost one gives `#REF!`, and an array
+  gives `#N/A`; `ISFORMULA` of a value gives `#VALUE!` and of an error that error. Upstream gives
+  `#ERROR!` (`src/functions/information/mod.rs`). Depends on the entry above. Tests:
+  `src/test/test_sheet_and_isformula_of_no_reference.rs`.
 - `SHEET` and `SHEETS` take their argument as a reference (Vector signature, scalar
   result), so an xlsx import no longer adds `@` to it, both read through a typed
   `@`, and both take the reference an `INDEX` argument gives instead of its
