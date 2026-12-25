@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
+use ironcalc::base::types::SheetState;
 use ironcalc::base::with_sheets_renamed;
 
 use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART, main_child, spliced, tag_prefix};
@@ -30,6 +31,14 @@ pub struct AddedSheet {
     pub sheet_id: u32,
     pub name: String,
     pub part: String,
+}
+
+// The sheets that were hidden or shown, by their `sheetId`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SheetStates {
+    pub changed: Vec<(u32, SheetState)>,
+    // The sheet that is active instead of a hidden one.
+    pub active: Option<u32>,
 }
 
 const WORKSHEET_CONTENT_TYPE: &str =
@@ -331,6 +340,96 @@ fn with_sheets_added(text: &str, added: &[AddedSheet], ids: &[String]) -> io::Re
     edited(text, vec![(at..at, written)])
 }
 
+// Where an attribute goes that the element whose start tag is at `start` does not have.
+fn after_the_name(text: &str, start: usize) -> io::Result<usize> {
+    text[start..]
+        .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+        .map(|end| start + end)
+        .ok_or_else(|| cannot_splice("an element without an end"))
+}
+
+fn attribute_edit(
+    text: &str,
+    start: usize,
+    name: &str,
+    value: &str,
+) -> io::Result<(Range<usize>, String)> {
+    if let Some(held) = attribute_value(text, start, name)? {
+        return Ok((held, value.to_string()));
+    }
+    let at = after_the_name(text, start)?;
+    Ok((at..at, format!(r#" {name}="{value}""#)))
+}
+
+impl SheetStates {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.active.is_none()
+    }
+
+    // `text`, the workbook part, with them. Excel cannot show a hidden sheet, so every window
+    // that has one active gets the one of `active`.
+    pub fn written_in(&self, text: &str) -> io::Result<String> {
+        let document = parsed(text)?;
+        let sheets = main_child(&document, "sheets")
+            .map_err(cannot_splice)?
+            .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
+        let listed: Vec<_> = sheets
+            .children()
+            .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")))
+            .collect();
+        let place_of = |id: u32| {
+            let id = id.to_string();
+            let mut with_id = (0..listed.len()).filter(|&at| {
+                let held = listed[at].attribute("sheetId");
+                held.is_some_and(|held| held.trim() == id)
+            });
+            match (with_id.next(), with_id.next()) {
+                (Some(at), None) => Ok(at),
+                _ => Err(cannot_splice("a hidden or shown sheet is not listed once")),
+            }
+        };
+        let mut edits = Vec::with_capacity(self.changed.len());
+        let mut visible: Vec<bool> = listed
+            .iter()
+            .map(|sheet| matches!(sheet.attribute("state"), None | Some("visible")))
+            .collect();
+        for (id, state) in &self.changed {
+            let at = place_of(*id)?;
+            visible[at] = *state == SheetState::Visible;
+            let start = listed[at].range().start;
+            edits.push(attribute_edit(text, start, "state", &state.to_string())?);
+        }
+        let mut windows = main_child(&document, "bookViews")
+            .map_err(cannot_splice)?
+            .into_iter()
+            .flat_map(|list| list.children())
+            .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "workbookView")))
+            .peekable();
+        let active = self.active.map(place_of).transpose()?;
+        if active.is_some() && windows.peek().is_none() {
+            return Err(cannot_splice("the workbook part names no active sheet"));
+        }
+        for window in windows {
+            let shown = window.attribute("activeTab").unwrap_or("0");
+            let shown = shown.trim().parse::<usize>().ok();
+            if shown.and_then(|at| visible.get(at)) == Some(&true) {
+                continue;
+            }
+            let Some(active) = active.filter(|&at| visible[at]) else {
+                return Err(cannot_splice("which sheet is active is not certain"));
+            };
+            let start = window.range().start;
+            edits.push(attribute_edit(
+                text,
+                start,
+                "activeTab",
+                &active.to_string(),
+            )?);
+        }
+        edited(text, edits)
+    }
+}
+
 // `text`, the workbook part, listing its sheets by the ids of `order`, with what tells a sheet by
 // its place in the list following it.
 pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
@@ -401,10 +500,7 @@ pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
             }
             // The first sheet is active when the view names none.
             (None, "activeTab") => {
-                let name_end = text[start..]
-                    .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
-                    .ok_or_else(uncertain)?;
-                let at = start + name_end;
+                let at = after_the_name(text, start)?;
                 edits.push((at..at, format!(r#" activeTab="{}""#, place_after("0")?)));
             }
             (None, _) => {}
@@ -445,6 +541,13 @@ mod tests {
         }
     }
 
+    fn states(changed: &[(u32, SheetState)], active: Option<u32>) -> SheetStates {
+        SheetStates {
+            changed: changed.to_vec(),
+            active,
+        }
+    }
+
     const TWO: &str =
         r#"<x:sheet  sheetId="1" name = 'One' state="hidden"/><x:sheet name="Two" sheetId="7"/>"#;
 
@@ -472,6 +575,57 @@ mod tests {
             (&same_name, rename(1, "One", "New")),
         ] {
             let error = with_sheet_names(&workbook(sheets), &[renamed]).unwrap_err();
+            assert!(is_cannot_splice(&error), "{error}");
+        }
+    }
+
+    fn with_views(views: &str, sheets: &str) -> String {
+        format!(
+            r#"<workbook xmlns="{MAIN_NAMESPACE}"><bookViews>{views}</bookViews><sheets>{sheets}</sheets></workbook>"#
+        )
+    }
+
+    #[test]
+    fn a_sheet_is_hidden_and_shown_in_the_list() {
+        let before = r#"<sheet name="One" sheetId="1" state="hidden"/><sheet name="Two" sheetId="7"/><sheet name="Three" sheetId="3"/>"#;
+        let after = r#"<sheet name="One" sheetId="1" state="visible"/><sheet state="veryHidden" name="Two" sheetId="7"/><sheet name="Three" sheetId="3"/>"#;
+        let view = r#"<workbookView activeTab="2"/>"#;
+        let changed = [(1, SheetState::Visible), (7, SheetState::VeryHidden)];
+        let written = states(&changed, None).written_in(&with_views(view, before));
+        assert_eq!(written.unwrap(), with_views(view, after));
+    }
+
+    #[test]
+    fn a_window_whose_sheet_is_hidden_gets_the_active_one() {
+        let sheets = r#"<sheet name="One" sheetId="1"/><sheet name="Two" sheetId="7"/>"#;
+        let hidden =
+            r#"<sheet state="hidden" name="One" sheetId="1"/><sheet name="Two" sheetId="7"/>"#;
+        let hide = states(&[(1, SheetState::Hidden)], Some(7));
+        for (before, after) in [
+            ("<workbookView/>", r#"<workbookView activeTab="1"/>"#),
+            (
+                r#"<workbookView activeTab="0"/><workbookView activeTab="1"/>"#,
+                r#"<workbookView activeTab="1"/><workbookView activeTab="1"/>"#,
+            ),
+        ] {
+            let written = hide.written_in(&with_views(before, sheets)).unwrap();
+            assert_eq!(written, with_views(after, hidden));
+        }
+    }
+
+    #[test]
+    fn a_hidden_sheet_whose_place_is_not_certain_is_refused() {
+        let sheets = r#"<sheet name="One" sheetId="1"/><sheet name="Two" sheetId="7"/>"#;
+        let twice = sheets.replace('7', "1");
+        let first = "<workbookView/>";
+        for (view, sheets, states) in [
+            (first, sheets, states(&[(1, SheetState::Hidden)], None)),
+            (first, sheets, states(&[(1, SheetState::Hidden)], Some(1))),
+            (first, sheets, states(&[(3, SheetState::Hidden)], None)),
+            ("", sheets, states(&[(1, SheetState::Hidden)], Some(7))),
+            (first, &twice, states(&[(1, SheetState::Hidden)], Some(1))),
+        ] {
+            let error = states.written_in(&with_views(view, sheets)).unwrap_err();
             assert!(is_cannot_splice(&error), "{error}");
         }
     }
