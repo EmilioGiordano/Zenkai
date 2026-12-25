@@ -4157,6 +4157,7 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
+        let asked = document.id;
         let name = document
             .sheets
             .get(sheet.0 as usize)
@@ -4176,17 +4177,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Some(1)
                 && let Err(error) = this.update_in(cx, |this, window, cx| {
-                    // Excel shows the sheet that takes the deleted one's place.
-                    let Some(document) = this.documents.active() else {
-                        return;
-                    };
-                    let last_after =
-                        u32::try_from(document.sheets.len().saturating_sub(2)).unwrap_or(0);
-                    if this.edit(window, cx, move |wb| wb.delete_sheet(sheet))
-                        && let Some(document) = this.documents.active_mut()
-                    {
-                        document.show_sheet_after_edit(SheetId(sheet.0.min(last_after)));
-                    }
+                    this.delete_confirmed_sheet(asked, sheet, name, window, cx)
                 })
             {
                 tracing::debug!(%error, "workspace closed during delete prompt");

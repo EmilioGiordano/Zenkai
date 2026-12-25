@@ -1,6 +1,7 @@
 use gpui_kit::*;
-use zenkai_engine::Engine;
+use zenkai_engine::{Engine, EngineError};
 use zenkai_i18n::t;
+use zenkai_types::{SheetId, WorkbookId};
 
 use super::{Severity, Workspace};
 use crate::sheet_tabs;
@@ -19,6 +20,34 @@ impl Workspace {
         }
         if self.enter_typed_text(window, cx) {
             self.edit(window, cx, move |wb| wb.hide_sheet(sheet));
+        }
+    }
+
+    // While the question was open another workbook can have come to the front, and an edit
+    // queued before it can have moved the sheets, so the sheet is looked up by its name.
+    pub(super) fn delete_confirmed_sheet(
+        &mut self,
+        asked: WorkbookId,
+        sheet: SheetId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_to(asked, window, cx);
+        let Some(document) = self.documents.active().filter(|open| open.id == asked) else {
+            return;
+        };
+        let last_after = u32::try_from(document.sheets.len().saturating_sub(2)).unwrap_or(0);
+        let queued = self.edit(window, cx, move |wb| {
+            let named = wb.sheets().iter().position(|info| info.name == name);
+            let found = named
+                .and_then(|index| u32::try_from(index).ok())
+                .ok_or(EngineError::UnknownSheet(sheet))?;
+            wb.delete_sheet(SheetId(found))
+        });
+        // Excel shows the sheet that takes the deleted one's place.
+        if queued && let Some(document) = self.documents.active_mut() {
+            document.show_sheet_after_edit(SheetId(sheet.0.min(last_after)));
         }
     }
 
@@ -43,7 +72,7 @@ impl Workspace {
     // without unhiding it, and the caller must not go on to select cells on another sheet.
     pub(super) fn show_sheet(
         &mut self,
-        sheet: zenkai_types::SheetId,
+        sheet: SheetId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {

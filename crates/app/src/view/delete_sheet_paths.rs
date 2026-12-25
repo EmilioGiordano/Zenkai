@@ -65,7 +65,7 @@ fn nothing_is_deleted_when_the_workbook_of_the_question_is_closed(cx: &mut TestA
 
 // An edit queued before the question can end while it is open and move the sheets.
 #[gpui_kit::test]
-fn nothing_is_deleted_when_the_sheets_moved_during_the_question(cx: &mut TestAppContext) {
+fn the_named_sheet_is_deleted_when_the_sheets_moved_during_the_question(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, two_sheets());
     let asked = active_id(&mut app);
     app.dispatch(actions::DeleteSheet);
@@ -73,5 +73,5 @@ fn nothing_is_deleted_when_the_sheets_moved_during_the_question(cx: &mut TestApp
         workspace.edit_document(asked, window, cx, |book| book.move_sheet(SheetId(0), 1))
     });
     app.answer_prompt(t!("button.delete"));
-    assert_eq!(sheet_names(&mut app, asked), ["Sheet2", "Sheet1"]);
+    assert_eq!(sheet_names(&mut app, asked), ["Sheet2"]);
 }
