@@ -474,6 +474,8 @@ fn full_contents(
         metadata: Metadata::Written,
         losses_through: carried.losses(),
         deletion: carried.deletion(),
+        // `choose` sets them, as it knows the file before this one.
+        taken_out: Vec::new(),
         refused_by_excel: vec![false; data.book.worksheets.len()],
         stored_errors,
         links,
@@ -529,6 +531,9 @@ fn choose(
             }
         };
         let mut lost = &lost | &unwritable_restored(data, carried);
+        if let Some(file) = &source {
+            lost.extend(file.contents.lost_with_deletions(data, carried, &written));
+        }
         if loses_error_values(sheets, source.as_deref()) {
             lost.insert(Unsupported::ErrorValues);
         }
@@ -577,7 +582,7 @@ fn choose(
             None
         }
     };
-    let (chosen, contents, fate) = match patched {
+    let (chosen, mut contents, fate) = match patched {
         Some(Patched {
             plan,
             contents,
@@ -597,6 +602,9 @@ fn choose(
             (Chosen::Full(sheets, links), contents, fate)
         }
     };
+    if let Some(file) = &source {
+        contents.taken_out = file.contents.taken_out_by(data, carried);
+    }
     Ok(Choice {
         chosen,
         adoption: (target == SaveTarget::Document).then_some(contents),

@@ -45,6 +45,32 @@ fn dropped_when_its_sheet_is_written(source: &Path, kind: Unsupported, marker: &
     assert_eq!(full.dropped, found);
     assert!(full.kept.is_empty(), "{:?}", full.kept);
     assert!(scan(&full.bytes).is_empty(), "{:?}", scan(&full.bytes));
+
+    told_when_its_deletion_is_undone(source, kind);
+}
+
+// The save after the deletion takes the content out of the file, so the undo brings the sheet
+// back without it. Undone before any save, the file still holds it.
+fn told_when_its_deletion_is_undone(source: &Path, kind: Unsupported) {
+    for extension in ["xlsx", "xlsm"] {
+        let path = source.with_file_name(format!("undone.{extension}"));
+        let mut book = open_xlsx(source).unwrap().workbook;
+        book.delete_sheet(SheetId(0)).unwrap();
+        save(&book, &path);
+        book.undo().unwrap();
+        let told = save(&book, &path).dropped;
+        assert!(told.contains(&kind), "{extension}: {told:?}");
+        let again = save(&book, &path).dropped;
+        assert!(again.is_empty(), "{extension} told twice: {again:?}");
+    }
+
+    let mut book = open_xlsx(source).unwrap().workbook;
+    book.delete_sheet(SheetId(0)).unwrap();
+    book.undo().unwrap();
+    book.set_input(SheetId(1), pos("D10"), "5").unwrap();
+    let unsaved = save(&book, &source.with_file_name("unsaved.xlsx"));
+    assert!(!unsaved.dropped.contains(&kind), "{:?}", unsaved.dropped);
+    assert!(unsaved.kept.contains(&kind), "{:?}", unsaved.kept);
 }
 
 fn after_cells(dir: &Path, element: &str) -> PathBuf {
@@ -69,6 +95,36 @@ fn sparklines_are_reported_when_their_sheet_is_written() {
         held.add_sparkline(0, 4, &sparkline).unwrap();
     });
     dropped_when_its_sheet_is_written(&path, Unsupported::Sparklines, "sparklineGroups");
+}
+
+// The new sheet takes the id of the deleted one, the last of the file.
+#[test]
+fn a_new_sheet_does_not_lose_what_a_deleted_one_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |held| {
+        let sparkline = Sparkline::new().set_range("Held!$A$1:$C$1");
+        held.add_sparkline(0, 4, &sparkline).unwrap();
+    });
+    with_part_replaced(
+        &path,
+        WORKBOOK_PART,
+        &[(r#"sheetId="1""#, r#"sheetId="3""#)],
+    );
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(SheetId(0)).unwrap();
+    save(&book, &path);
+    book.add_sheet().unwrap();
+    let saved = save(&book, &path.with_extension("xlsm"));
+    assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+
+    book.undo().unwrap();
+    book.undo().unwrap();
+    let saved = save(&book, &path.with_extension("xlsm"));
+    assert!(
+        saved.dropped.contains(&Unsupported::Sparklines),
+        "{:?}",
+        saved.dropped
+    );
 }
 
 #[test]
