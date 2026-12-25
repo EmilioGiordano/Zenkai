@@ -136,6 +136,8 @@ pub struct Editor {
     stored: Option<String>,
     // Leaving the cell with this text enters nothing.
     left_as: Option<String>,
+    // The text of the cell, when the edit opened on it and not by typing over it.
+    opened_as: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -882,6 +884,7 @@ impl Grid {
             point: None,
             stored,
             left_as: None,
+            opened_as: None,
         });
         cx.emit(GridEvent::EditChanged);
         cx.notify();
@@ -895,6 +898,12 @@ impl Grid {
         }
     }
 
+    pub fn opened_on_the_cell_text(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.opened_as = Some(editor.text.clone());
+        }
+    }
+
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editor.take().is_some() {
             self.suggestion.reset();
@@ -903,11 +912,14 @@ impl Grid {
         }
     }
 
+    // For an edit another command ends: a cell only opened is no edit then. Typing the same text
+    // over a cell is one, as it can turn a number stored as text into a number.
     pub fn take_edit(&mut self, cx: &mut Context<Self>) -> Option<(CellPos, String)> {
         let editor = self.editor.take()?;
         self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
-        (!editor.is_unchanged()).then_some((editor.pos, editor.into_text()))
+        let untouched = editor.is_unchanged() || editor.opened_as.as_ref() == Some(&editor.text);
+        (!untouched).then_some((editor.pos, editor.into_text()))
     }
 
     fn commit_edit(&mut self, cx: &mut Context<Self>) {
@@ -1780,6 +1792,7 @@ impl Grid {
                     point: None,
                     stored: None,
                     left_as: None,
+                    opened_as: None,
                 });
             }
         }
@@ -2444,6 +2457,7 @@ impl Render for Grid {
                             point: None,
                             stored: None,
                             left_as: None,
+                            opened_as: None,
                         });
                     }
                 }

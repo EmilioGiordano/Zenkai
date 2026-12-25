@@ -163,3 +163,41 @@ fn random_edits_with_cycles_and_spills_match_a_full_evaluation() {
         }
     }
 }
+
+// C6 and E4 read each other, and E4 reads the broken reference of B4 before it reads C6.
+#[test]
+fn a_spill_error_a_cell_held_does_not_change_the_result_of_a_cycle() {
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    model.set_user_input(0, 1, 3, "=B7").unwrap();
+    model.set_user_input(0, 7, 3, "0").unwrap();
+    model.set_user_input(0, 7, 2, "=SEQUENCE(1,3)").unwrap();
+    model.set_user_input(0, 4, 2, "=#REF!").unwrap();
+    model.set_user_input(0, 6, 3, "=SUM(ABS(C1:E4))").unwrap();
+    model.set_user_input(0, 4, 5, "=SUM(ABS(A4:C6))").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 6, 3).unwrap(), "#SPILL!");
+
+    model.set_user_input(0, 7, 2, "0").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 4, 5).unwrap(), "#REF!");
+    assert_eq!(model.get_formatted_cell_value(0, 6, 3).unwrap(), "#CIRC!");
+    assert_matches_full_evaluation(&model);
+}
+
+// A1 comes before F2 and reads its spill, so F2 has to be evaluated first once it is free.
+#[test]
+fn a_choice_that_was_blocked_spills_before_the_cells_that_read_it() {
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    model.set_user_input(0, 1, 1, "=F3").unwrap();
+    model.set_user_input(0, 1, 3, "7").unwrap();
+    model.set_user_input(0, 2, 3, "8").unwrap();
+    model.set_user_input(0, 3, 6, "x").unwrap();
+    model
+        .set_user_input(0, 2, 6, "=SWITCH(1,1,C1:C2,5)")
+        .unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 2, 6).unwrap(), "#SPILL!");
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "x");
+
+    model.set_user_input(0, 3, 6, "").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 2, 6).unwrap(), "7");
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "8");
+    assert_matches_full_evaluation(&model);
+}

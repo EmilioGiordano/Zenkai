@@ -429,6 +429,64 @@ fn the_read_only_notice_wins_over_the_shape_refusals(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_insert_and_delete_keys_say_only_that_a_workbook_is_read_only(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.update(|workspace, _| workspace.documents.active_mut().unwrap().read_only = true);
+    let depth = undo_depth(&mut app);
+    let selections = [
+        vec!["B2:C3".to_string()],
+        vec!["B2:B3".to_string(), "D2:D3".to_string()],
+        vec![columns("B", "B"), rows(3, 3)],
+        vec![columns("B", "B")],
+    ];
+    let mut presses = 0;
+    for areas in &selections {
+        let areas: Vec<&str> = areas.iter().map(String::as_str).collect();
+        app.select_areas(&areas);
+        for keys in ["ctrl--", "ctrl-shift-="] {
+            app.press(keys);
+            presses += 1;
+            assert_eq!(
+                app.notice_texts(),
+                vec![t!("notice.read_only_refused"); presses],
+                "{keys} {areas:?}"
+            );
+        }
+    }
+    assert_eq!(undo_depth(&mut app), depth);
+}
+
+#[gpui_kit::test]
+fn a_refused_paste_special_keeps_the_cut_and_its_frame(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.select("B2:B3");
+    app.press("ctrl-x");
+    app.select("H2:H2");
+    let depth = undo_depth(&mut app);
+    let set_read_only = |app: &mut Harness<'_>, read_only: bool| {
+        app.update(|workspace, _| {
+            workspace.documents.active_mut().unwrap().read_only = read_only;
+        });
+    };
+
+    app.dispatch(actions::PasteSpecial);
+    set_read_only(&mut app, true);
+    app.dispatch(actions::ApplyPasteSpecial);
+    assert_eq!(app.notice_texts(), [t!("notice.read_only_refused")]);
+    assert_eq!(undo_depth(&mut app), depth);
+    assert_eq!(frames(&mut app), [range("B2:B3")]);
+    assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
+
+    set_read_only(&mut app, false);
+    app.press("ctrl-v");
+    assert_eq!(
+        ["H2", "H3", "B2", "B3"].map(|a1| app.input(a1)),
+        ["b2", "b3", "", ""]
+    );
+    assert!(frames(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
 fn paste_of_whole_columns_away_from_row_one_is_refused_and_keeps_the_copy(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, lettered());
     copy_columns_b_c_and_e(&mut app);

@@ -70,13 +70,18 @@ pub(crate) fn parse_table(xml: &str) -> Option<ParsedTable> {
     })
 }
 
-// Whether the table's filter holds anything, read as IronCalc's import reads it.
+// Whether the table's filter has criteria, read as IronCalc's import reads it.
 pub(crate) fn has_filters(xml: &str) -> bool {
     roxmltree::Document::parse(xml).is_ok_and(|doc| {
         doc.root_element()
             .children()
             .find(|n| is_main(*n, "autoFilter"))
-            .is_some_and(|filter| filter.has_children())
+            .is_some_and(|filter| {
+                filter
+                    .children()
+                    .filter(|n| is_main(*n, "filterColumn"))
+                    .any(|column| column.children().any(|n| n.is_element()))
+            })
     })
 }
 

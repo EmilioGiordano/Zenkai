@@ -133,6 +133,16 @@ impl Workspace {
         }
     }
 
+    // For what would drop the text being typed: false when it cannot be entered now, and then
+    // the caller does nothing.
+    pub(super) fn enter_typed_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let entered = self.commit_open_edit(window, cx);
+        if !entered {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+        }
+        entered
+    }
+
     // A refused cell commit keeps the edit open, and then the tab menu stays closed.
     pub(super) fn tab_menu_suppressed(&self, cx: &App) -> bool {
         self.formula_bar.is_some() || self.grid.read(cx).editor().is_some()
@@ -184,7 +194,7 @@ impl Workspace {
                 })
             }) && let Some(document) = self.documents.active_mut()
             {
-                document.pending_sheet = Some(SheetId(to));
+                document.show_sheet_after_edit(SheetId(to));
             }
         } else {
             let Some(to) = sheet_tabs::move_slot(&listed, from, sheets, row) else {
@@ -193,7 +203,7 @@ impl Workspace {
             if self.edit(window, cx, move |wb| wb.move_sheet(from, to))
                 && let Some(document) = self.documents.active_mut()
             {
-                document.pending_sheet = Some(SheetId(to));
+                document.show_sheet_after_edit(SheetId(to));
             }
         }
     }

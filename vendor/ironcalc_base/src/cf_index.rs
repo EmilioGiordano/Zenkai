@@ -137,6 +137,7 @@ fn split(areas: &mut [(Rect, u32)], node: usize, axis: usize, boxes: &mut Vec<Re
 }
 
 // How many boxes, areas and rules the lookups of this thread have looked at.
+// Finding the readers of changed cells counts each it lists too.
 #[cfg(test)]
 pub(crate) mod checks {
     use std::cell::Cell;

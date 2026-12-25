@@ -16,7 +16,7 @@ use ironcalc::base::types::{
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
 };
-use ironcalc::import::{load_from_xlsx_bytes, load_from_xlsx_bytes_with_strings};
+use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
 use crate::cell_moves::CellMove;
 use crate::column_units;
@@ -482,17 +482,10 @@ pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-pub(crate) fn read_book(
-    bytes: &[u8],
-    name: &str,
-) -> Result<ironcalc::base::types::Workbook, EngineError> {
-    match zenkai_xlsx_reader::importer_strings(bytes).map_err(crate::xlsx_read::engine_error)? {
-        Some(strings) => {
-            load_from_xlsx_bytes_with_strings(bytes, strings, name, LOCALE, timezone())
-        }
-        None => load_from_xlsx_bytes(bytes, name, LOCALE, timezone()),
-    }
-    .map_err(read_error)
+pub(crate) fn read_book(bytes: &[u8], name: &str) -> Result<LoadedWorkbook, EngineError> {
+    let strings =
+        zenkai_xlsx_reader::importer_strings(bytes).map_err(crate::xlsx_read::engine_error)?;
+    load_from_xlsx_bytes_reporting(bytes, strings, name, LOCALE, timezone()).map_err(read_error)
 }
 
 fn read_error(error: ironcalc::error::XlsxError) -> EngineError {
@@ -515,9 +508,8 @@ pub(crate) fn read_book_fast(
     bytes: &[u8],
     name: &str,
     inspect: &zenkai_xlsx_reader::Inspect<'_>,
-) -> Result<ironcalc::base::types::Workbook, zenkai_xlsx_reader::ReadError> {
+) -> Result<zenkai_xlsx_reader::OpenedBook, zenkai_xlsx_reader::ReadError> {
     zenkai_xlsx_reader::read_xlsx(bytes, name, LOCALE, timezone(), inspect)
-        .map(|opened| opened.book)
 }
 
 pub(crate) fn read_book_streaming(
@@ -1846,7 +1838,7 @@ impl Workbook {
     }
 
     pub fn from_xlsx_bytes(bytes: &[u8], name: &str) -> Result<Workbook, EngineError> {
-        Workbook::from_book(read_book(bytes, name)?)
+        Workbook::from_book(read_book(bytes, name)?.workbook)
     }
 
     pub(crate) fn from_book(

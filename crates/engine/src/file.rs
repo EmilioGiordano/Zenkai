@@ -40,6 +40,7 @@ pub enum Unsupported {
     DamagedFilter,
     ErrorValues,
     UnknownExtensions,
+    ExcessConditionalFormats,
 }
 
 impl Unsupported {
@@ -73,6 +74,7 @@ impl Unsupported {
             Unsupported::DamagedFilter => "a damaged filter",
             Unsupported::ErrorValues => "error values a file cannot hold",
             Unsupported::UnknownExtensions => "extension data Zenkai does not know",
+            Unsupported::ExcessConditionalFormats => "conditional formatting rules past the limit",
         }
     }
 }
