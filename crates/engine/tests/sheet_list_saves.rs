@@ -1470,8 +1470,15 @@ fn assert_reads_only(saved: &Path, names: &[String], linked: &[String]) {
                     .replace("%3E", ">")
             };
             let read = [formula, node.attribute("textlink").map(str::to_string)];
-            for sheet in read.into_iter().flatten().flat_map(|text| sheets_in(&text)) {
-                assert!(names.contains(&sheet), "{part}: {sheet:?} in {names:?}");
+            for text in read.into_iter().flatten() {
+                // The model keeps the text of a formula it does not read, deleted sheets included.
+                let names = match text.contains("#This Row") {
+                    true => linked,
+                    false => names,
+                };
+                for sheet in sheets_in(&text) {
+                    assert!(names.contains(&sheet), "{part}: {sheet:?} in {names:?}");
+                }
             }
             let location = node.attribute("location").filter(|_| !has_target);
             let links = [location.map(str::to_string), link.map(decoded)];
@@ -1634,6 +1641,78 @@ fn a_chart_that_reads_a_deleted_sheet_leaves_the_deletion_to_a_whole_save() {
     book.delete_sheet(SheetId(2)).unwrap();
     let dropped = assert_left_to_a_whole_save(&book, &path);
     assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
+}
+
+#[test]
+fn a_deleted_sheet_takes_a_table_nothing_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    let mut source = Source::new();
+    let charted = source.add_worksheet().set_name("Charted").unwrap();
+    charted.write_number(0, 0, 1.0).unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values(("Charted", 0, 0, 2, 0));
+    charted.insert_chart(4, 1, &chart).unwrap();
+    let listed = source.add_worksheet().set_name("Listed").unwrap();
+    let columns = [TableColumn::new().set_header("Item")];
+    let table = Table::new().set_name("Items").set_columns(&columns);
+    listed.add_table(0, 0, 2, 0, &table).unwrap();
+    source.save(&path).unwrap();
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.delete_sheet(SheetId(1)).unwrap();
+    assert_eq!(save(&book, &path), []);
+    let gone = [
+        "xl/tables/table1.xml",
+        "xl/worksheets/_rels/sheet2.xml.rels",
+        "xl/worksheets/sheet2.xml",
+    ];
+    assert_only_lost(&held, &path, &gone);
+    book.set_input(SheetId(0), pos("A1"), "8").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let written = parts(&path);
+    assert_relationships_resolve(&written);
+    for part in ["xl/charts/chart1.xml", "xl/drawings/drawing1.xml"] {
+        assert_eq!(written[part], held[part]);
+    }
+    assert_eq!(names_of(&open(&path)), ["Charted"]);
+}
+
+// The model does not hold sparklines, so the sheet that has one of the deleted sheet loses it.
+#[test]
+fn only_the_sheet_that_reads_a_deleted_one_outside_its_cells_is_written_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sparkline.xlsx");
+    let mut source = Source::new();
+    let reader = source.add_worksheet().set_name("Reader").unwrap();
+    reader.write_number(0, 0, 1.0).unwrap();
+    let line = Sparkline::new().set_range("Data!A1:A3");
+    reader.add_sparkline(0, 1, &line).unwrap();
+    let charted = source.add_worksheet().set_name("Charted").unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values(("Charted", 0, 0, 2, 0));
+    charted.insert_chart(4, 1, &chart).unwrap();
+    source.add_worksheet().set_name("Data").unwrap();
+    source.save(&path).unwrap();
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.delete_sheet(SheetId(2)).unwrap();
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    let refused = save_xlsx(snapshot).unwrap_err();
+    assert!(
+        matches!(refused, EngineError::RowsNotCopied { .. }),
+        "{refused}"
+    );
+    assert_eq!(parts(&path), held);
+    assert_eq!(save(&book, &path), [Unsupported::Sparklines]);
+    let written = parts(&path);
+    assert_eq!(
+        written["xl/charts/chart1.xml"],
+        held["xl/charts/chart1.xml"]
+    );
+    assert!(!written["xl/worksheets/sheet1.xml"].contains("Data!"));
+    assert_names_only_its_sheets(&path, &names_of(&book));
+    assert_one_tab_is_active(&path);
 }
 
 #[test]
