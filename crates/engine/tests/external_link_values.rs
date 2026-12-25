@@ -16,19 +16,22 @@ const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 // The links, with the values Excel cached: without quotes, with them beside a cell of this
-// workbook, through names, and two that are errors in the other workbook.
-const LINKS: [&str; 6] = [
+// workbook, through names, two that are errors in the other workbook, and through a name over
+// another name and one local to the sheet.
+const LINKS: [&str; 8] = [
     r#"<c r="A1"><f>[1]Sheet1!A1</f><v>1.5</v></c>"#,
     r#"<c r="A3"><f>&apos;[1]My Sheet&apos;!A1*2+C1</f><v>7</v></c>"#,
     r#"<c r="A4"><f>SUM(Prices)</f><v>3</v></c>"#,
     r#"<c r="A5"><f>Rate</f><v>0.5</v></c>"#,
     r#"<c r="A6" t="e"><f>&apos;[1]My Sheet&apos;!B9</f><v>#N/A</v></c>"#,
     r#"<c r="A7" t="e"><f>[1]Sheet1!C9</f><v>#REF!</v></c>"#,
+    r#"<c r="A8"><f>Twice</f><v>1</v></c>"#,
+    r#"<c r="A9"><f>Local</f><v>6</v></c>"#,
 ];
 const READS_LINK: &str = r#"<c r="A2"><f>A1*1260</f><v>1890</v></c>"#;
 const SUM_OF_LINKS: &str = r#"<c r="B1"><f>SUM(A1:A5)</f><v>1902</v></c>"#;
 
-const SHOWN: [(&str, &str); 8] = [
+const SHOWN: [(&str, &str); 10] = [
     ("A1", "1.5"),
     ("A2", "1890"),
     ("A3", "7"),
@@ -36,13 +39,15 @@ const SHOWN: [(&str, &str); 8] = [
     ("A5", "0.5"),
     ("A6", "#N/A"),
     ("A7", "#REF!"),
+    ("A8", "1"),
+    ("A9", "6"),
     ("B1", "1902"),
 ];
 
 fn sheet_xml() -> String {
-    let [a1, a3, a4, a5, a6, a7] = LINKS;
+    let [a1, a3, a4, a5, a6, a7, a8, a9] = LINKS;
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN}"><dimension ref="A1:C80"/><sheetData><row r="1">{a1}{SUM_OF_LINKS}<c r="C1"><v>4</v></c></row><row r="2">{READS_LINK}<c r="C2"><f>C1*10</f><v>40</v></c></row><row r="3">{a3}</row><row r="4">{a4}</row><row r="5">{a5}</row><row r="6">{a6}</row><row r="7">{a7}</row><row r="40"><c r="A40"><v>40</v></c></row><row r="80"><c r="A80"><v>80</v></c></row></sheetData></worksheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN}"><dimension ref="A1:C80"/><sheetData><row r="1">{a1}{SUM_OF_LINKS}<c r="C1"><v>4</v></c></row><row r="2">{READS_LINK}<c r="C2"><f>C1*10</f><v>40</v></c></row><row r="3">{a3}</row><row r="4">{a4}</row><row r="5">{a5}</row><row r="6">{a6}</row><row r="7">{a7}</row><row r="8">{a8}</row><row r="9">{a9}</row><row r="40"><c r="A40"><v>40</v></c></row><row r="80"><c r="A80"><v>80</v></c></row></sheetData></worksheet>"#
     )
 }
 
@@ -73,7 +78,7 @@ fn write_linked_file(path: &Path) {
         (
             "xl/workbook.xml",
             format!(
-                r#"<workbook xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><externalReferences><externalReference r:id="rId2"/></externalReferences><definedNames><definedName name="Prices">'[1]My Sheet'!$A$1:$A$3</definedName><definedName name="Rate">[1]Sheet1!$B$1</definedName></definedNames></workbook>"#
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><externalReferences><externalReference r:id="rId2"/></externalReferences><definedNames><definedName name="Prices">'[1]My Sheet'!$A$1:$A$3</definedName><definedName name="Rate">[1]Sheet1!$B$1</definedName><definedName name="Twice">Rate*2</definedName><definedName name="Local" localSheetId="0">'[1]My Sheet'!$C$1</definedName></definedNames></workbook>"#
             ),
         ),
         (
@@ -311,34 +316,42 @@ fn a_workbook_that_hibernates_keeps_the_values_of_its_links() {
     }
 }
 
-// An error saved for a typed link would be kept on the next open as if Excel had computed it.
+// A value saved for a typed link would be kept on the next open as if Excel had computed it.
 #[test]
 fn a_typed_link_is_saved_without_a_value() {
     let typed = [
-        ("D1", "=[1]Sheet1!B2"),
-        ("D2", "='[1]My Sheet'!B2+C1"),
-        ("D3", "=Rate*2"),
+        ("D1", "=[1]Sheet1!B2", "#REF!"),
+        ("D2", "='[1]My Sheet'!B2+C1", "#REF!"),
+        ("D3", "=Rate*2", "#REF!"),
+        ("D4", "=Twice+1", "#REF!"),
+        ("D5", "=Local", "#REF!"),
+        ("D6", "=IFERROR([1]Sheet1!B2,0)", "0"),
     ];
+    let shown = typed.map(|(cell, _, text)| (cell, text));
+    // A typed formula whose name is not seen to be one cell is stored as a dynamic array.
     let without_value = [
         r#"<c r="D1"><f>[1]Sheet1!B2</f></c>"#,
         r#"<c r="D2"><f>&apos;[1]My Sheet&apos;!B2+C1</f></c>"#,
-        r#"<c r="D3"><f>Rate*2</f></c>"#,
+        r#"<c r="D3" cm="1"><f t="array" ref="D3:D3">Rate*2</f></c>"#,
+        r#"<c r="D4" cm="1"><f t="array" ref="D4:D4">Twice+1</f></c>"#,
+        r#"<c r="D5"><f>Local</f></c>"#,
+        r#"<c r="D6"><f>IFERROR([1]Sheet1!B2,0)</f></c>"#,
     ];
     for reader in READERS {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("linked.xlsx");
         write_linked_file(&path);
         let mut book = open(&path, reader);
-        for (cell, formula) in typed {
+        for (cell, formula, _) in typed {
             book.set_input(SHEET, at(cell), formula).unwrap();
-            assert_shown(&book, &[(cell, "#REF!")]);
         }
+        assert_shown(&book, &shown);
         save(&book, &path, SaveTarget::Document);
         assert_saved(&path, &without_value);
         assert_all_kept(&path, reader);
 
         let mut book = open(&path, reader);
-        assert_shown(&book, &[("D1", "#REF!"), ("D2", "#REF!"), ("D3", "#REF!")]);
+        assert_shown(&book, &shown);
         edit_every_block(&mut book);
         save(&book, &path, SaveTarget::Document);
         assert_saved(&path, &without_value);
