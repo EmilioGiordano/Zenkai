@@ -1436,7 +1436,7 @@ mod tests {
     use std::sync::Arc;
 
     use ironcalc::base::Model;
-    use zenkai_xlsx_reader::EndSpaces;
+    use zenkai_xlsx_reader::{EndSpaces, TextUsers};
 
     use super::patch_plan;
     use crate::error::EngineError;

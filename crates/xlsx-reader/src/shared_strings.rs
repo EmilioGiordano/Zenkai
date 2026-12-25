@@ -342,6 +342,12 @@ mod tests {
 
     #[test]
     fn items_are_replaced_by_number_whatever_the_chunks() {
+        fn changes(replaced: &[(usize, Cow<'static, str>)]) -> StringChanges<'_> {
+            StringChanges {
+                replaced,
+                appended: APPENDED.as_bytes(),
+            }
+        }
         let part = "<sst>\n<si><t>a</t></si>\n<si><r><t>b</t></r></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n<x/></sst>\n";
         let empty = |number: usize| (number, Cow::from("<si><t/></si>"));
         let cases = [
@@ -354,10 +360,6 @@ mod tests {
                 "<sst>\n<si><t>a</t></si>\n<si><t/></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n<x/><si><t>new</t></si></sst>\n",
             ),
         ];
-        let changes = |replaced| StringChanges {
-            replaced,
-            appended: APPENDED.as_bytes(),
-        };
         for chunk in 1..=part.len() {
             for (replaced, expected) in &cases {
                 let written = changed(part, changes(replaced), 4, chunk).unwrap();
