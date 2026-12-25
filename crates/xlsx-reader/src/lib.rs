@@ -1253,10 +1253,16 @@ mod tests {
         let workbook = workbook_of(&[("A", "rId1"), ("B", "rId2")]);
         let rels = rels_of(&[("rId1", "/data/s1.xml"), ("rId2", "/data/s1.xml")]);
         assert!(archive_with_package(&workbook, &rels, "data/s1.xml"));
-        // A '!' in a sheet name is refused by read_package too.
-        let workbook = workbook_of(&[("A!B", "rId1")]);
-        let rels = rels_of(&[("rId1", "/data/s1.xml")]);
-        assert!(archive_with_package(&workbook, &rels, "data/s1.xml"));
+    }
+
+    #[test]
+    fn a_sheet_name_with_an_exclamation_mark_is_read() {
+        let names = ["hey!", "!", "a!B2", "a'!b"];
+        let sheets = listed(&listing_archive(&names.map(|name| (name, "")), &[])).unwrap();
+        assert_eq!(
+            names.to_vec(),
+            sheets.iter().map(|sheet| &sheet.name).collect::<Vec<_>>()
+        );
     }
 
     #[test]

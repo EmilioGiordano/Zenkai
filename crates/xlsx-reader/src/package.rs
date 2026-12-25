@@ -208,10 +208,6 @@ pub(crate) fn read_package<R: Read + Seek>(
             path,
         });
     }
-    // IronCalc reads a formula's own cell as "<sheet>!<cell>" and splits at the first '!'.
-    if sheets.iter().any(|s| s.name.contains('!')) {
-        return Err(ReadError::Unsupported("a sheet name contains '!'".into()));
-    }
     let shared_strings = targets
         .values()
         .find(|(kind, _)| kind.ends_with("/sharedStrings"))
@@ -229,8 +225,8 @@ pub(crate) fn read_package<R: Read + Seek>(
 
 // The parts IronCalc's importer loads as worksheets, with how many sheets load each,
 // found the way it finds them but tolerating what `read_package` refuses (two sheets on
-// one part, a '!' in a name, a missing attribute on a sheet the importer would reject
-// anyway), except a sheet name past Excel's limit.
+// one part, a missing attribute on a sheet the importer would reject anyway), except a
+// sheet name past Excel's limit.
 // Counting a part too many is safe; missing one lets its cells in uncharged. The two
 // files are only peeked at: the walk reads and charges them afterwards. A file past the
 // cap is refused, since the sheets it names, and how often, could not be known; a file

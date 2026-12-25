@@ -321,36 +321,16 @@ enum ParseReferenceError {
 // There is a similar named function in ironcalc_base. We probably should fix both at the same time.
 // NB: Maybe use regexes for this?
 fn parse_reference(s: &str) -> Result<CellReferenceRC, ParseReferenceError> {
-    let mut sheet_name = "".to_string();
-    let mut column = "".to_string();
-    let mut row = "".to_string();
-    let mut state = "sheet"; // "sheet", "col", "row"
-    for ch in s.chars() {
-        match state {
-            "sheet" => {
-                if ch == '!' {
-                    state = "col"
-                } else {
-                    sheet_name.push(ch);
-                }
-            }
-            "col" => {
-                if ch.is_ascii_alphabetic() {
-                    column.push(ch);
-                } else {
-                    state = "row";
-                    row.push(ch);
-                }
-            }
-            _ => {
-                row.push(ch);
-            }
-        }
-    }
+    // A sheet name can hold a '!', a cell cannot.
+    let (sheet_name, cell) = s.rsplit_once('!').unwrap_or((s, ""));
+    let row_start = cell
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(cell.len());
+    let (column, row) = cell.split_at(row_start);
     Ok(CellReferenceRC {
-        sheet: sheet_name,
+        sheet: sheet_name.to_string(),
         row: row.parse::<i32>().map_err(ParseReferenceError::RowError)?,
-        column: column_to_number(&column).map_err(ParseReferenceError::ColumnError)?,
+        column: column_to_number(column).map_err(ParseReferenceError::ColumnError)?,
     })
 }
 
@@ -1531,5 +1511,17 @@ mod tests {
         assert!(cell_reference.is_ok());
         let cell_reference = cell_reference.unwrap();
         assert_eq!(cell_reference.sheet, "📈 Overview");
+    }
+
+    #[test]
+    fn parse_reference_splits_at_the_last_exclamation_mark() {
+        for sheet in ["hey!", "!", "a!B2", "a'!b"] {
+            let reference = parse_reference(&format!("{sheet}!AB12")).unwrap();
+            assert_eq!(reference.sheet, sheet);
+            assert_eq!((reference.row, reference.column), (12, 28));
+        }
+        for wrong in ["", "!", "A1", "hey!", "hey!!", "hey!A", "hey!A1!"] {
+            assert!(parse_reference(wrong).is_err(), "{wrong}");
+        }
     }
 }
