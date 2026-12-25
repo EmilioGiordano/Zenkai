@@ -141,7 +141,8 @@ fn load_calculation(doc: &roxmltree::Document) -> CalculationSettings {
         iterate_delta: node
             .attribute("iterateDelta")
             .and_then(|delta| delta.trim().parse::<f64>().ok())
-            .filter(|delta| delta.is_finite() && delta.is_sign_positive())
+            .filter(|delta| delta.is_finite() && *delta >= 0.0)
+            .map(f64::abs)
             .unwrap_or(defaults.iterate_delta),
         full_precision: flag("fullPrecision", defaults.full_precision),
         calculate_on_save: flag("calcOnSave", defaults.calculate_on_save),
