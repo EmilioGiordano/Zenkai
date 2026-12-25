@@ -240,6 +240,8 @@ pub struct Model<'a> {
     pub(crate) variable_stack: HashMap<usize, CalcResult>,
     /// The cell a variable stands for, where `variable_stack` has the value in it.
     pub(crate) variable_cells: HashMap<usize, CellReferenceIndex>,
+    /// The cell the value of the next variable was read from, until the variable is set.
+    pub(crate) noted_cell: Option<CellReferenceIndex>,
     /// Last variable id used. It is incremented every time a new variable is created (for example, when evaluating a LET function).
     pub(crate) last_variable_id: usize,
     /// Lambdas
@@ -348,6 +350,7 @@ impl<'a> Model<'a> {
     pub(crate) fn clear_variable_stack(&mut self) {
         self.remove_every_variable();
         self.variable_cells.clear();
+        self.noted_cell = None;
         self.last_variable_id = 0;
     }
     pub(crate) fn get_next_lambda_id(&mut self) -> usize {
@@ -1992,6 +1995,7 @@ impl<'a> Model<'a> {
             view_id: 0,
             variable_stack: HashMap::new(),
             variable_cells: HashMap::new(),
+            noted_cell: None,
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,
