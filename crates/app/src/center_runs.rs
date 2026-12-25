@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::Workbook;
 use zenkai_grid::{GridCell, RunCell, RunsWindow, StartedRun, window_runs};
 use zenkai_types::{CellPos, HAlign, Range, SheetId};
 
