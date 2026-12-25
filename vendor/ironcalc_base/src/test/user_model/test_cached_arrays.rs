@@ -479,6 +479,7 @@ fn a_cached_cell_whose_formula_passes_the_length_limit_when_cut_is_refused() {
     assert_eq!(model.get_cell_content(0, 1, 8).unwrap().len(), 8_192);
     let before = cells(&model);
 
+    model.set_selected_sheet(0).unwrap();
     model.set_selected_cell(1, 8).unwrap();
     let cut = model.copy_to_clipboard().unwrap();
     model.set_selected_sheet(1).unwrap();
