@@ -3,7 +3,7 @@
 use crate::test::util::new_empty_model;
 
 // The argument, then ISFORMULA and SHEET of it in Excel 2021. A text or a number names a sheet.
-const MEASURED: [(&str, &str, &str); 12] = [
+const MEASURED: [(&str, &str, &str); 17] = [
     ("number", "#VALUE!", "#N/A"),
     ("text", "#VALUE!", "1"),
     ("no_sheet", "#VALUE!", "#N/A"),
@@ -16,6 +16,11 @@ const MEASURED: [(&str, &str, &str); 12] = [
     ("unknown", "#NAME?", "#NAME?"),
     ("INDIRECT(\"zz\")", "#REF!", "#REF!"),
     ("IF(TRUE,Sheet1!A1)", "TRUE", "1"),
+    ("IF(FALSE,Sheet1!A1)", "#VALUE!", "#N/A"),
+    ("IFS(TRUE,Sheet1!A1)", "TRUE", "1"),
+    ("SWITCH(1,1,Sheet1!A1)", "TRUE", "1"),
+    ("CHOOSE(1,INDEX(Sheet1!A1:A2,1))", "TRUE", "1"),
+    ("XLOOKUP(2,Sheet1!A1:A2,Sheet1!A1:A2)", "TRUE", "1"),
 ];
 
 #[test]
