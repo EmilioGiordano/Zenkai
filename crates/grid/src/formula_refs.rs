@@ -160,6 +160,15 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_sheet_name_holds_no_references() {
+        assert_eq!(texts("='x A1'!B2+C3"), ["C3"]);
+        assert_eq!(texts("='it''s A1'!B2+C3"), ["C3"]);
+        assert_eq!(texts("='a\"b A1'!B2+C3"), ["C3"]);
+        assert_eq!(texts("=\"it's \"&C3"), ["C3"]);
+        assert_eq!(texts("=C3+'x A1"), ["C3"]);
+    }
+
+    #[test]
     fn point_mode_only_after_an_operator_at_the_end() {
         assert!(accepts_reference("=", 1));
         assert!(accepts_reference("=SUM(", 5));
@@ -204,6 +213,26 @@ mod cycle_tests {
         assert_eq!(cycle_reference("=a1", 3).unwrap().0, "=$a$1");
         assert_eq!(cycle_reference("=$A$1:B2", 8).unwrap().0, "=A$1:B$2");
         assert_eq!(cycle_reference("=A1", 1).unwrap().0, "=$A$1");
+    }
+
+    #[test]
+    fn f4_leaves_a_quoted_sheet_name_alone() {
+        for text in ["='x A1'!B2", "='it''s A1'!B2", "='a\"b A1'!B2", "='x A1"] {
+            let name_end = text.rfind('\'').filter(|at| *at > 1).unwrap_or(text.len());
+            for caret in 2..=name_end {
+                assert_eq!(cycle_reference(text, caret), None, "{text} at {caret}");
+            }
+        }
+    }
+
+    #[test]
+    fn f4_cycles_the_reference_after_a_quoted_text() {
+        assert_eq!(cycle_reference("='x A1'!B2", 10).unwrap().0, "='x A1'!$B$2");
+        assert_eq!(cycle_reference("='a\"b'!B2", 9).unwrap().0, "='a\"b'!$B$2");
+        assert_eq!(
+            cycle_reference("=\"it's \"&B2", 11).unwrap().0,
+            "=\"it's \"&$B$2"
+        );
     }
 }
 
