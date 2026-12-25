@@ -346,6 +346,22 @@ fn every_stop_draws_its_ring_for_the_keyboard_only(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn after_a_click_on_the_plus_the_keys_go_to_the_new_sheet(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    app.click_center("add-sheet");
+    assert_eq!(active_sheet(&mut app), Some(SheetId(1)));
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
+    app.type_text("7");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "7");
+    assert_eq!(
+        app.with_workbook(|workbook, _| workbook.sheets().len()),
+        2,
+        "Enter pressed the button again"
+    );
+}
+
 fn start_cell_edit(app: &mut Harness<'_>, text: &str) {
     let text = text.to_string();
     app.update_in_window(move |workspace, _, cx| {

@@ -283,6 +283,8 @@ pub(crate) enum Diff {
         sheet: u32,
         row: i32,
         count: i32,
+        // The columns whose new cells take the format of the row below, for redo.
+        from_below: Vec<(i32, i32)>,
     },
     DeleteRows {
         sheet: u32,
@@ -654,7 +656,9 @@ pub(crate) fn moved_lines(list: &DiffList) -> Option<Vec<MovedLines>> {
     let mut sheets_change = false;
     for diff in list {
         let (sheet, rows, inserted, first, count) = match diff {
-            Diff::InsertRows { sheet, row, count } => (*sheet, true, true, *row, *count),
+            Diff::InsertRows {
+                sheet, row, count, ..
+            } => (*sheet, true, true, *row, *count),
             Diff::DeleteRows {
                 sheet, row, count, ..
             } => (*sheet, true, false, *row, *count),

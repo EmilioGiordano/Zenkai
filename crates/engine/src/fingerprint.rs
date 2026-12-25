@@ -12,6 +12,7 @@ use ironcalc::base::types::{
     CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Table, Workbook, Worksheet,
 };
 
+use crate::circular_errors::CircularErrors;
 use crate::error::EngineError;
 use crate::replaced_errors::ReplacedErrors;
 use crate::row_split::{Formulas, over_formulas, over_rows};
@@ -35,6 +36,7 @@ pub(crate) struct SheetPrint {
     bounds: UsedBounds,
     dynamic_arrays: DynamicArrays,
     replaced_errors: ReplacedErrors,
+    circular_errors: CircularErrors,
     // Kept out of the hash: an insert undone before a save leaves the part as it was.
     moves: u64,
     // Where the sheet's notes stand (`Notes::print`), so a save writes their parts again
@@ -126,6 +128,10 @@ impl SheetPrint {
 
     pub(crate) fn replaced_errors(&self) -> ReplacedErrors {
         self.replaced_errors
+    }
+
+    pub(crate) fn circular_errors(&self) -> CircularErrors {
+        self.circular_errors
     }
 
     pub(crate) fn notes_moved_since(&self, saved: &SheetPrint) -> bool {
@@ -291,6 +297,7 @@ struct RowsShare {
     column_reach: Reach,
     dynamic_arrays: DynamicArrays,
     replaced_errors: ReplacedErrors,
+    circular_errors: CircularErrors,
 }
 
 fn rows_print(
@@ -301,6 +308,7 @@ fn rows_print(
     let mut hashed = Vec::with_capacity(rows.len());
     let mut dynamic_arrays = DynamicArrays::Absent;
     let mut replaced_errors = ReplacedErrors::default();
+    let mut circular_errors = CircularErrors::default();
     let (mut row_reach, mut column_reach) = (None, None);
     for &row in rows {
         widen(&mut row_reach, row);
@@ -310,6 +318,7 @@ fn rows_print(
             sum = sum.wrapping_add(cell_hash(row, column, cell, formulas)?);
             widen(&mut column_reach, column);
             replaced_errors.add(row, column, cell);
+            circular_errors.add(cell);
             if cell.dynamic_range().is_some() {
                 dynamic_arrays = DynamicArrays::Present;
             }
@@ -322,6 +331,7 @@ fn rows_print(
         column_reach,
         dynamic_arrays,
         replaced_errors,
+        circular_errors,
     })
 }
 
@@ -414,6 +424,7 @@ pub(crate) fn sheet_print(
     let mut hashed = Vec::with_capacity(sheet_data.row_count() + rows.len());
     let mut dynamic_arrays = DynamicArrays::Absent;
     let mut replaced_errors = ReplacedErrors::default();
+    let mut circular_errors = CircularErrors::default();
     let (mut row_reach, mut column_reach) = (None, None);
     for share in shares {
         let share = share?;
@@ -421,6 +432,7 @@ pub(crate) fn sheet_print(
         join(&mut column_reach, share.column_reach);
         hashed.extend(share.rows);
         replaced_errors.join(share.replaced_errors);
+        circular_errors.join(share.circular_errors);
         if share.dynamic_arrays == DynamicArrays::Present {
             dynamic_arrays = DynamicArrays::Present;
         }
@@ -451,6 +463,7 @@ pub(crate) fn sheet_print(
         bounds: used_bounds(row_reach, column_reach),
         dynamic_arrays,
         replaced_errors,
+        circular_errors,
         moves,
         notes: settings
             .and_then(|settings| settings.elements.notes())
