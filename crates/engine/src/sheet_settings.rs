@@ -9,11 +9,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
 
+use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
 use zenkai_types::{Language, LineAxis, LineOp, SheetZoom};
-use zenkai_xlsx_reader::ReadError;
+use zenkai_xlsx_reader::{ReadError, SheetRenames};
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
@@ -1004,19 +1005,35 @@ impl Carried {
                 held: Some(held),
             }));
         }
-        let tables = match change.renames() {
-            Some(renames) => self
-                .tables
-                .iter_mut()
-                .filter_map(|(id, tables)| Some((*id, tables.rename_sheets(&renames)?)))
-                .collect(),
-            None => Vec::new(),
+        let tables = match change {
+            SheetEdit::Renamed { old, new } => {
+                let renames = SheetRenames::new([(old, new)]);
+                self.change_tables(|tables| tables.rename_sheets(&renames))
+            }
+            SheetEdit::Deleted { name, tables } => {
+                let mut lost = LostColumns::default();
+                for table in tables {
+                    lost.insert_table(table);
+                }
+                self.change_tables(|tables| tables.lose_sheet(name, &lost))
+            }
         };
         self.changes.push(SheetChange {
             from: model_depth,
             elements,
             tables,
         });
+    }
+
+    // The tables `change` changes, by their sheet, as it returns them.
+    fn change_tables(
+        &mut self,
+        change: impl Fn(&mut SheetTables) -> Option<SheetTables>,
+    ) -> Vec<(u32, SheetTables)> {
+        self.tables
+            .iter_mut()
+            .filter_map(|(id, tables)| Some((*id, change(tables)?)))
+            .collect()
     }
 
     // After `deletes_replayed`, which gives a deleted sheet its settings back.

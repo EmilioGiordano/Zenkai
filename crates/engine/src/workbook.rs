@@ -50,6 +50,7 @@ use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
+use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
@@ -1980,6 +1981,16 @@ impl Workbook {
     fn sheet_name(&self, sheet: SheetId) -> Option<String> {
         let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
         Some(worksheet.name.clone())
+    }
+
+    fn table_names(&self, sheet: SheetId) -> Vec<String> {
+        let book = &self.model.get_model().workbook;
+        let worksheet = book.worksheets.get(sheet.0 as usize);
+        worksheet
+            .into_iter()
+            .flat_map(|worksheet| tables_on(book, worksheet))
+            .map(|table| table.name.clone())
+            .collect()
     }
 
     // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
@@ -4229,6 +4240,7 @@ impl Engine for Workbook {
         }
         let id = self.sheet_key(sheet);
         let name = self.sheet_name(sheet);
+        let tables = self.table_names(sheet);
         let before = self.sheet_states();
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
@@ -4241,7 +4253,10 @@ impl Engine for Workbook {
             self.carried.sheet_deleted(id, depth);
         }
         if let Some(name) = name {
-            let change = SheetEdit::Deleted { name: &name };
+            let change = SheetEdit::Deleted {
+                name: &name,
+                tables: &tables,
+            };
             self.carried.sheet_changed(change, depth);
         }
         // A sheet added next may take the identity of this one, so what is logged for it

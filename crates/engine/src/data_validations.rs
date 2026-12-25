@@ -144,7 +144,8 @@ pub(crate) fn text_of(node: Node) -> String {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SheetEdit<'a> {
     Renamed { old: &'a str, new: &'a str },
-    Deleted { name: &'a str },
+    // `tables` are the names of the ones it held.
+    Deleted { name: &'a str, tables: &'a [String] },
 }
 
 impl SheetEdit<'_> {
@@ -164,7 +165,7 @@ impl SheetEdit<'_> {
         }
         let changed = match self {
             SheetEdit::Renamed { old, new } => with_sheet_renamed(formula, old, new),
-            SheetEdit::Deleted { name } => with_sheet_lost(formula, name),
+            SheetEdit::Deleted { name, .. } => with_sheet_lost(formula, name),
         };
         match changed.as_deref().is_none_or(fits) {
             true => Ok(changed),
@@ -352,7 +353,10 @@ mod tests {
         ] {
             assert_eq!(followed(before, renamed), Some(list(after)));
         }
-        let deleted = SheetEdit::Deleted { name: "Data" };
+        let deleted = SheetEdit::Deleted {
+            name: "Data",
+            tables: &[],
+        };
         assert_eq!(followed("Data!$A$1:$A$3", deleted), Some(list("#REF!")));
         for kept in ["'My Data'!A1", "\"Data!A1\"", "[1]Data!A1", "$A$1", ""] {
             assert_eq!(followed(kept, renamed), None, "{kept}");
