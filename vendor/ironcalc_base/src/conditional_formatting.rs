@@ -4,6 +4,7 @@ use crate::expressions::utils::parse_reference_a1;
 use crate::formatter::dates::{convert_to_serial_number, from_excel_date};
 use crate::{
     calc_result::CalcResult,
+    cast::number_text,
     cell::CellValue,
     cf_runs::cell_with_value,
     cf_types::{
@@ -189,7 +190,7 @@ fn text_rule_matches(operator: &TextOperator, value: &CalcResult, search: &str) 
         (_, CalcResult::String(text)) => text.to_lowercase(),
         (_, CalcResult::EmptyCell) => String::new(),
         (TextOperator::Equals, _) => return false,
-        (_, CalcResult::Number(number)) => format!("{number}"),
+        (_, CalcResult::Number(number)) => number_text(*number),
         (_, CalcResult::Boolean(boolean)) => boolean.to_string(),
         _ => return false,
     };
