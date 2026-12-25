@@ -408,6 +408,51 @@ fn one_value_of_another_program_over_merged_cells_pastes_once(cx: &mut TestAppCo
     assert_eq!(inputs(&mut app, &["C3", "D3", "F3"]), ["8", "merged", ""]);
 }
 
+// Excel's own paste of a formula in a text over several cells was not measured.
+#[gpui_kit::test]
+fn a_formula_of_another_program_pastes_once(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, five_rows_in_column_a());
+    paste_from_another_program(&mut app, "=A1", "D2:D3");
+    assert_eq!(inputs(&mut app, &["D2", "D3"]), ["=A1", ""]);
+}
+
+#[gpui_kit::test]
+fn an_empty_cell_of_another_program_empties_the_selection(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, five_rows_in_column_a());
+    paste_from_another_program(&mut app, "\r\n", "A2:A3");
+    assert_eq!(
+        inputs(&mut app, &["A1", "A2", "A3", "A4"]),
+        ["1", "", "", "4"]
+    );
+    app.undo();
+    assert_eq!(inputs(&mut app, &["A2", "A3"]), ["2", "3"]);
+}
+
+#[gpui_kit::test]
+fn one_value_beside_a_filtered_list_fills_the_visible_rows(cx: &mut TestAppContext) {
+    let cells = ["G1", "G2", "G21", "G40", "G41", "G42"];
+    for target in ["G1:G41", "G1:G1048576"] {
+        let mut app = Harness::open(cx, filtered_book_with_block());
+        copy_and_paste(&mut app, "D1", target);
+        assert_eq!(
+            inputs(&mut app, &cells),
+            ["a", "", "a", "", "a", ""],
+            "copied here, {target}"
+        );
+        app.undo();
+        assert_eq!(inputs(&mut app, &cells), [""; 6], "undone, {target}");
+    }
+    for target in ["G1:G41", "G1:G1048576"] {
+        let mut app = Harness::open(cx, filtered_book_with_block());
+        paste_from_another_program(&mut app, "7", target);
+        assert_eq!(
+            inputs(&mut app, &cells),
+            ["7", "", "7", "", "7", ""],
+            "another program, {target}"
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn several_values_of_another_program_still_paste_once(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, five_rows_in_column_a());

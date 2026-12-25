@@ -146,6 +146,12 @@ mod tests {
     }
 
     #[test]
+    fn one_value_over_hidden_rows_beside_the_filter_fills_the_visible_ones() {
+        assert_eq!(route("D2:D8", (1, 1), "D2:D8"), PasteRoute::FillSelection);
+        assert_eq!(route("D6:D8", (1, 1), "D6:D8"), PasteRoute::Plain);
+    }
+
+    #[test]
     fn one_value_over_one_cell_is_a_plain_paste() {
         assert_eq!(route("A2", (1, 1), "A2"), PasteRoute::Plain);
     }
