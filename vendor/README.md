@@ -634,10 +634,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
   is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
   whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
-  above: both diffs recalculate the formulas calling SUBTOTAL
-  (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
-- SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
-  rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
+  above: rows shown or hidden, and a filter that starts or ends, recalculate the formulas
+  calling SUBTOTAL (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
+- SUBTOTAL 1 to 11 leave out every hidden row of a sheet while a filter with criteria, the
+  AutoFilter or that of a table, is on it, and count the rows hidden by hand otherwise, as
+  Excel does (`is_filtering` in `src/functions/subtotal.rs`) (#884). A step that starts or ends
+  a filter evaluates the SUBTOTAL over the sheet even when it hides or shows no row
+  (`FilterFrames::start_or_end_filtering` in `src/auto_filter.rs`,
+  `src/user_model/recalculation.rs`). The importer only says that a table has filters when a
+  column of its filter holds a rule (`ironcalc/src/import/tables.rs`). Needs the AutoFilter
+  model above. Tests: `crates/engine/src/subtotal_tables_tests.rs` in Zenkai and
   `src/test/user_model/test_filtered_subtotal.rs`.
 - SUBTOTAL 110 and 111 leave out the rows hidden by hand, as 101 to 109 do
   (`src/functions/subtotal.rs`). Tests in the same file.
@@ -1069,7 +1075,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - SUBTOTAL works out once per range which rows it counts, as runs, instead of asking for
   every cell whether its row is hidden and by what (`src/functions/subtotal.rs`), and jumps
   over the repeated entries of a row (`EntriesInForce` in `src/worksheet.rs`). Needs
-  `AutoFilter::filtered_rows` of the AutoFilter patch and the sorted row entries. Tests:
+  the sorted row entries. Tests:
   `subtotal_counts_the_rows_each_looked_up_on_its_own_would_give` and
   `subtotal_jumps_over_the_repeated_entries_of_a_row`.
 - `Model::get_formatted_value_of` gives the text of a cell the caller already has, and
@@ -1922,17 +1928,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
   `src/test/test_structured_references.rs`, and Zenkai's
   `crates/engine/src/deleted_table_columns_tests.rs`.
-- SUBTOTAL looks for the rows the filter of a table hides in the tables of the parser instead
+- SUBTOTAL looks for the filters of tables in the tables of the parser instead
   of in `workbook.tables`, so it follows a table a row or column edit moved
   (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
   dropped reads evaluate the SUBTOTAL over a sheet whose filtered tables changed, as if rows
   had been hidden or shown on it (`sheets_filtered_otherwise` in `src/user_model/common.rs`)
-  (#793). The tables over the column are looked for once per range, not once per hidden row,
-  and where a file gives two that overlap the first by name decides (`tables_over_column`).
+  (#793). The tables are looked through once per range, not once per hidden row.
   Needs the parser tables patch above. Tests:
-  `subtotal_follows_the_filtered_tables_of_the_parser`,
-  `subtotal_reads_the_tables_once_for_all_the_rows_they_hide` and
-  `the_first_table_by_name_decides_for_a_row_in_several` in
+  `subtotal_follows_the_filtered_tables_of_the_parser` in
   `src/test/user_model/test_scattered_rows.rs`, and Zenkai's
   `crates/engine/src/subtotal_tables_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
