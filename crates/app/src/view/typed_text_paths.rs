@@ -196,3 +196,26 @@ fn a_text_that_cannot_be_entered_yet_stays_in_its_cell(cx: &mut TestAppContext) 
     assert_eq!(shown(&mut app), SECOND);
     assert_entered(&mut app, "kept");
 }
+
+// The same characters make a number of a number stored as text, so they are an edit.
+#[gpui_kit::test]
+fn the_same_text_typed_over_a_cell_is_entered(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("stored-as-text.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_string(0, 0, "123").unwrap();
+    source.add_worksheet();
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(FIRST, at("C1"), "=SUM(A1)").unwrap();
+    assert_eq!(book.cell(FIRST, at("C1")).text, "0");
+
+    let mut app = Harness::open(cx, book);
+    app.select("A1");
+    app.type_text("123");
+    app.dispatch(actions::NextSheet);
+    assert_eq!(shown(&mut app), SECOND);
+    let sum = app.with_workbook(|book, _| book.cell(FIRST, at("C1")).text);
+    assert_eq!(sum, "123");
+}

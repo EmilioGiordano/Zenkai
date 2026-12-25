@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::Engine;
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::SheetId;
 
 use super::dialog_button::{ButtonLook, dialog_button};
 use super::dialog_controls::dialog_panel;
@@ -128,20 +128,9 @@ impl Workspace {
         self.close_formula_bar(true, window, cx);
         if let Some(sheet) = self.active_sheet()
             && let Some((pos, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx))
-            && !self.holds_text(sheet, pos, &text)
         {
             self.commit_text(sheet, pos, text, window, cx);
         }
-    }
-
-    // A cell opened and left as it was is no edit, as in the formula bar. A workbook that is
-    // calculating cannot tell, and then the text is entered.
-    fn holds_text(&self, sheet: SheetId, pos: CellPos, text: &str) -> bool {
-        let language = zenkai_i18n::active().language();
-        self.documents
-            .active()
-            .and_then(|document| document.workbook())
-            .is_some_and(|workbook| workbook.edit_text(sheet, pos, language) == text)
     }
 
     // For what would drop the text being typed: false when it cannot be entered now, and then

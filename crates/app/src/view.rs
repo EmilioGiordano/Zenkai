@@ -1445,6 +1445,7 @@ impl Workspace {
                 self.grid.update(cx, |grid, cx| {
                     let caret = text.len();
                     grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
+                    grid.opened_on_the_cell_text();
                     if filled {
                         grid.enter_only_if_changed();
                     }
@@ -3392,7 +3393,7 @@ impl Workspace {
                 .aria_label(shown.description.clone())
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     if let Err(error) = entity.update(cx, |this, cx| {
-                        if this.commit_open_edit(window, cx) {
+                        if this.enter_typed_text(window, cx) {
                             this.switch_sheet(id, window, cx);
                         }
                     }) {
