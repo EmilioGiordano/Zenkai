@@ -2,7 +2,7 @@
 // the row above, as in Excel: the format alone, in the same undo step, and a saved file keeps it.
 #![allow(clippy::unwrap_used)]
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use rust_xlsxwriter::{Format, Table, TableColumn, Workbook as Source};
@@ -789,4 +789,151 @@ fn lines_inserted_beside_hidden_ones_are_shown_at_their_size() {
         .map(|size| size.pixels)
         .collect();
     assert_eq!(heights, [0.0, 40.0, 0.0, by_default]);
+}
+
+fn edit_part(path: &Path, part: &str, from: &str, to: &str) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if entry.name() == part {
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.contains(from), "{text}");
+            bytes = text.replace(from, to).into_bytes();
+        }
+        entries.push((entry.name().to_string(), bytes));
+    }
+    drop(archive);
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, bytes) in entries {
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+const TABLE_PART: &str = "xl/tables/table1.xml";
+
+#[test]
+fn a_table_with_only_a_header_and_totals_has_no_data_row_to_take_a_format_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.xlsx");
+    let mut source = Source::new();
+    let table = Table::new().set_total_row(true);
+    source
+        .add_worksheet()
+        .add_table(0, 0, 2, 1, &table)
+        .unwrap();
+    source.save(&path).unwrap();
+    // The library writes no table without a data row: its totals become row 2.
+    edit_part(&path, TABLE_PART, "A1:B2", "A1:B1");
+    edit_part(&path, TABLE_PART, "A1:B3", "A1:B2");
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    bold(&mut book, "A1:B1");
+    format(&mut book, "A2:B2", "0%");
+    let start = shown(&book);
+    book.insert_rows(SHEET, row(2), 1).unwrap();
+    let (header, totals) = ((plain(), true), ("0%".to_string(), false));
+    assert_eq!(
+        looks(&book, ["A2", "B2", "A3", "B3"]),
+        [header.clone(), header, totals.clone(), totals]
+    );
+    book.undo().unwrap();
+    assert_eq!(shown(&book), start);
+}
+
+#[test]
+fn a_hidden_first_data_row_gives_its_format_to_a_row_that_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    for filtered in [false, true] {
+        let path = dir.path().join("hidden.xlsx");
+        let mut source = Source::new();
+        let sheet = source.add_worksheet();
+        for (line, value) in [(1, 10), (2, 20), (3, 30)] {
+            sheet.write_number(line, 0, value).unwrap();
+        }
+        sheet.add_table(0, 0, 3, 1, &Table::new()).unwrap();
+        sheet.set_row_hidden(1).unwrap();
+        source.save(&path).unwrap();
+        if filtered {
+            edit_part(
+                &path,
+                TABLE_PART,
+                r#"<autoFilter ref="A1:B4"/>"#,
+                r#"<autoFilter ref="A1:B4"><filterColumn colId="0"><filters><filter val="20"/><filter val="30"/></filters></filterColumn></autoFilter>"#,
+            );
+        }
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        bold(&mut book, "A1:B1");
+        format(&mut book, "A2:B2", "0.00");
+        let heights = |book: &Workbook| {
+            let sizes = book.row_sizes(SHEET, &[2, 3, 4].map(row));
+            [0, 1, 2].map(|index| sizes[index].pixels > 0.0)
+        };
+        assert_eq!(heights(&book), [false, true, true]);
+        let start = shown(&book);
+        book.insert_rows(SHEET, row(2), 1).unwrap();
+        let data = ("0.00".to_string(), false);
+        assert_eq!(looks(&book, ["A2", "B2"]), [data.clone(), data]);
+        assert_eq!(text(&book, "A3"), "10.00");
+        assert_eq!(heights(&book), [true, false, true], "filtered: {filtered}");
+        let inserted = shown(&book);
+        book.undo().unwrap();
+        assert_eq!((shown(&book), heights(&book)), (start, [false, true, true]));
+        book.redo().unwrap();
+        assert_eq!(
+            (shown(&book), heights(&book)),
+            (inserted, [true, false, true])
+        );
+    }
+}
+
+#[test]
+fn a_size_changed_after_the_insertion_undoes_and_redoes_with_it() {
+    let steps: [[fn(&mut Workbook); 2]; 2] = [
+        [
+            |book| book.insert_columns(SHEET, column("C"), 2).unwrap(),
+            |book| book.set_column_width(SHEET, column("C"), 90.0).unwrap(),
+        ],
+        [
+            |book| book.insert_rows(SHEET, row(3), 2).unwrap(),
+            |book| book.set_row_height(SHEET, row(3), 90.0).unwrap(),
+        ],
+    ];
+    for [insert, resize] in steps {
+        let mut book = Workbook::new_empty().unwrap();
+        format(&mut book, "B1:B1048576", "@");
+        book.set_column_width(SHEET, column("B"), 180.0).unwrap();
+        book.set_row_height(SHEET, row(2), 40.0).unwrap();
+        // By line: undoing a width leaves a run of equal columns in two entries.
+        let state = |book: &Workbook| {
+            let columns = ["A", "B", "C", "D", "E", "F"].map(column);
+            let rows = [1, 2, 3, 4, 5, 6].map(row);
+            (
+                shown(book),
+                book.column_sizes(SHEET, &columns),
+                book.row_sizes(SHEET, &rows),
+            )
+        };
+        let start = state(&book);
+        insert(&mut book);
+        let inserted = state(&book);
+        resize(&mut book);
+        let resized = state(&book);
+        assert_ne!(resized, inserted);
+        for _ in 0..2 {
+            book.undo().unwrap();
+            assert_eq!(state(&book), inserted);
+            book.undo().unwrap();
+            assert_eq!(state(&book), start);
+            book.redo().unwrap();
+            assert_eq!(state(&book), inserted);
+            book.redo().unwrap();
+            assert_eq!(state(&book), resized);
+        }
+    }
 }
