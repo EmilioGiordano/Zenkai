@@ -27,7 +27,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
-use crate::fill_formats::{SourceFormat, is_dollar_amount};
+use crate::fill_formats::{SourceFormat, WrittenLine, is_dollar_amount};
 use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
@@ -1365,30 +1365,35 @@ impl Workbook {
                 .map_err(rejected)
         };
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
-        let texts: Vec<Range> = prepared
+        let written: Vec<WrittenLine> = prepared
             .iter()
             .filter_map(|prepared| match prepared {
-                PreparedLine::Texts { line, .. } => Some(*line),
+                PreparedLine::Texts { line, rows, .. } => {
+                    let index = line_and_step(line.start).0 as usize;
+                    let formats = &formats[index];
+                    Some(WrittenLine {
+                        line: *line,
+                        rows,
+                        is_series: matches!(lines.get(index), Some(Some(_))),
+                        given_back: formats.iter().any(|format| format.given_back),
+                        entered_as_default: formats.iter().all(|format| format.entered_under == 0),
+                    })
+                }
                 PreparedLine::Shared { .. } => None,
             })
             .collect();
-        let formatted_after: Vec<Range> = texts
-            .iter()
-            .filter(|line| {
-                let index = line_and_step(line.start).0 as usize;
-                formats[index].iter().any(|format| format.given_back)
-            })
-            .copied()
-            .collect();
         // Asked before any format is written, so a fill that is refused changes nothing.
-        self.check_whole_arrays(sheet, &texts)?;
+        self.check_whole_arrays(sheet, &written)?;
         self.check_lines(sheet, &prepared)?;
+        let styles = self.fill_styles(sheet, &written, format_at)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.in_fill_group(sheet, rest, |book| {
-            book.give_styles(sheet, rest, &texts, |pos| format_at(pos).entered_under)?;
+            book.give_styles(sheet, rest, &styles.before, |pos| {
+                format_at(pos).entered_under
+            })?;
             book.write_lines(sheet, prepared)?;
-            book.give_styles(sheet, rest, &formatted_after, |pos| format_at(pos).style)
+            book.give_styles(sheet, rest, &styles.after, |pos| format_at(pos).style)
         });
         self.settled(filled).inspect(|()| {
             if styled {

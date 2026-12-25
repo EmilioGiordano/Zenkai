@@ -103,6 +103,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
 - The fill handle, and a double click on it, copy the whole format of the cells they fill from, as in Excel: percents, currencies, fonts, fills and borders. `10%` and `20%` continue as `30%` and `40%`, and `$10` alone continues as `$11` and `$12`. Before, only dates, times and text kept theirs, so `10%` was filled as `0.1`.
   ([#797](https://github.com/EmilioGiordano/Zenkai/issues/797))
+- Filling a percent, a currency or a text with an apostrophe over many empty cells, and undoing and redoing it, is faster.
+  ([#835](https://github.com/EmilioGiordano/Zenkai/issues/835))
 - A time after a sign, such as `-10:30` or `+10:30`, stays text when it is pasted, written by an agent or typed. Before, it could become a formula over the rows 10 to 30. Write `=-10:30` for that formula.
   ([#786](https://github.com/EmilioGiordano/Zenkai/issues/786))
 - Rejecting a change of an agent gives a cell back its exact value, type and number format, and a formula that fills several cells fills them again. A format you gave the cell after the change stays. Before, a time came back as text, and a date could come back with its day and month swapped.
