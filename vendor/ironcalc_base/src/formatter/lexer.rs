@@ -10,7 +10,7 @@ pub struct Lexer {
 pub enum Token {
     Color(i32),              // [Red] or [Color 23]
     Condition(Compare, f64), // [<=100] (Comparator, number)
-    Currency(char),          // [$€] ($ currency symbol)
+    Currency(String),        // [$€] or [$ARS] ($ currency symbol)
     Literal(char), // €, $, (, ), /, :, +, -, ^, ', {, }, <, =, !, ~, > and space or escaped \X
     Spacer(char),  // *X
     Ghost(char),   // _X
@@ -369,19 +369,13 @@ impl Lexer {
                                     }
                                 }
                             }
-                            if let Some(currency) = self.read_next_char() {
-                                // ignore the locale part for now, just check if it ends with ']'
-                                if Some('-') == self.peek_char() {
-                                    self.read_next_char();
-
-                                    while let Some(c) = self.peek_char() {
-                                        if c == ']' {
-                                            break;
-                                        }
-                                        self.read_next_char();
-                                    }
-                                }
-                                if self.read_next_char() == Some(']') {
+                            let rest = &self.chars[self.position..];
+                            if let Some(end) = rest.iter().position(|&c| c == ']') {
+                                // ignore the locale part for now
+                                let currency: String =
+                                    rest[..end].iter().take_while(|&&c| c != '-').collect();
+                                self.position += end + 1;
+                                if !currency.is_empty() {
                                     return Token::Currency(currency);
                                 }
                             }
@@ -490,6 +484,13 @@ impl Lexer {
                     } else {
                         Token::Year
                     }
+                }
+                // The year of an era, which is the whole year outside the Japanese calendar.
+                'e' => {
+                    while let Some('e') = self.peek_char() {
+                        self.read_next_char();
+                    }
+                    Token::Year
                 }
                 'h' | 'H' => {
                     let mut h = 1;
