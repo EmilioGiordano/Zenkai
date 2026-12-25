@@ -40,6 +40,7 @@ pub struct StyleAppendix {
     pub fills: String,
     pub borders: String,
     pub cell_xfs: String,
+    pub dxfs: String,
 }
 
 // `name` is the entry holding `STYLES_PART`, under whatever spelling the archive keeps it.
@@ -96,8 +97,9 @@ fn counts_of(text: &str) -> Result<StyleCounts, ReadError> {
         && ["fonts", "fills", "borders", "cellXfs"]
             .iter()
             .all(|&name| once(name) && lists(root, name).all(|node| unprefixed(node, name)))
-        && lists(root, "numFmts").count() <= 1
-        && lists(root, "numFmts").all(|node| unprefixed(node, "numFmts"));
+        && ["numFmts", "dxfs"].iter().all(|&name| {
+            lists(root, name).count() <= 1 && lists(root, name).all(|node| unprefixed(node, name))
+        });
     let [
         num_fmts,
         fonts,
@@ -184,6 +186,17 @@ struct Edit {
     replacement: String,
 }
 
+// Where a list the part lacks goes: Excel refuses the lists in another order.
+fn place_of_missing(root: roxmltree::Node<'_, '_>, name: &str) -> Option<usize> {
+    if name == "numFmts" {
+        return lists(root, "fonts").next().map(|fonts| fonts.range().start);
+    }
+    ["cellStyles", "cellXfs"]
+        .into_iter()
+        .find_map(|before| lists(root, before).last())
+        .map(|before| before.range().end)
+}
+
 fn unusable(reason: &str) -> io::Error {
     io::Error::other(format!("the styles part cannot take new styles: {reason}"))
 }
@@ -208,6 +221,7 @@ pub(crate) fn appended(
         ("fills", &appendix.fills, after.fills),
         ("borders", &appendix.borders, after.borders),
         ("cellXfs", &appendix.cell_xfs, after.cell_xfs),
+        ("dxfs", &appendix.dxfs, after.dxfs),
     ];
     let mut edits = Vec::new();
     for (name, items, total) in additions {
@@ -215,12 +229,11 @@ pub(crate) fn appended(
             continue;
         }
         let Some(list) = lists(root, name).next() else {
-            let fonts = lists(root, "fonts")
-                .next()
-                .ok_or_else(|| unusable("it has no fonts"))?;
+            let place = place_of_missing(root, name)
+                .ok_or_else(|| unusable("it lacks the list beside a new one"))?;
             edits.push(Edit {
-                start: fonts.range().start,
-                end: fonts.range().start,
+                start: place,
+                end: place,
                 replacement: format!("<{name} count=\"{total}\">{items}</{name}>"),
             });
             continue;
@@ -275,6 +288,7 @@ mod tests {
                 fills: counts.fills + 1,
                 borders: counts.borders + 1,
                 cell_xfs: counts.cell_xfs + 2,
+                dxfs: counts.dxfs + 1,
                 ..counts
             },
             num_fmts: "<numFmt numFmtId=\"165\" formatCode=\"0\"/>".to_string(),
@@ -282,6 +296,7 @@ mod tests {
             fills: "<fill>x</fill>".to_string(),
             borders: "<border>y</border>".to_string(),
             cell_xfs: "<xf b=\"1\"/><xf b=\"2\"/>".to_string(),
+            dxfs: "<dxf>z</dxf>".to_string(),
         }
     }
 
@@ -300,7 +315,7 @@ mod tests {
         assert!(
             grown.contains(r#"<cellXfs count="3"><xf a=">"/><xf b="1"/><xf b="2"/></cellXfs>"#)
         );
-        assert!(grown.contains(r#"<dxfs count="0"/></styleSheet>"#));
+        assert!(grown.contains(r#"<dxfs count="1"><dxf>z</dxf></dxfs></styleSheet>"#));
         let after = counts_of(&grown).unwrap();
         assert_eq!(after, appendix(counts).after);
     }
@@ -315,7 +330,17 @@ mod tests {
         ));
         assert!(grown.contains(r#"<fills><fill>x</fill></fills>"#));
         assert!(grown.contains(r#"<borders count='1'><border>y</border></borders>"#));
-        assert!(grown.contains(r#"<cellXfs count="2"><xf b="1"/><xf b="2"/></cellXfs>"#));
+        assert!(grown.ends_with(
+            r#"<cellXfs count="2"><xf b="1"/><xf b="2"/></cellXfs><dxfs count="1"><dxf>z</dxf></dxfs></styleSheet>"#
+        ));
+        let part = part.replace(
+            "</styleSheet>",
+            r#"<cellStyles count="0"/><tableStyles count="0"/></styleSheet>"#,
+        );
+        let grown = appended(&part, counts_of(&part).unwrap(), &appendix(counts)).unwrap();
+        assert!(grown.ends_with(
+            r#"<cellStyles count="0"/><dxfs count="1"><dxf>z</dxf></dxfs><tableStyles count="0"/></styleSheet>"#
+        ));
     }
 
     #[test]
@@ -327,6 +352,8 @@ mod tests {
             .replace("</styleSheet>", "</x:styleSheet>");
         assert_eq!(counts_of(&prefixed).unwrap().shape, StylesShape::Opaque);
         let twice = PART.replace("<dxfs count=\"0\"/>", "<fonts count=\"0\"/>");
+        assert_eq!(counts_of(&twice).unwrap().shape, StylesShape::Opaque);
+        let twice = PART.replace("<dxfs count=\"0\"/>", "<dxfs/><dxfs/>");
         assert_eq!(counts_of(&twice).unwrap().shape, StylesShape::Opaque);
         let no_cell_xfs = PART.replace("cellXfs", "cellXfz");
         assert_eq!(counts_of(&no_cell_xfs).unwrap().shape, StylesShape::Opaque);
