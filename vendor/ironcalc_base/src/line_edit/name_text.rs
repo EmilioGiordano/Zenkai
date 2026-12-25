@@ -1,6 +1,8 @@
 //! The references in the text of a defined name, read without parsing it: a name can hold
 //! what the parser does not take, as a list of areas or `$A$1:INDEX($A:$A,3)`.
 
+use std::borrow::Cow;
+
 use crate::expressions::utils::quote_name;
 
 /// A reference as the name writes it, by its place in the text.
@@ -199,22 +201,36 @@ fn names_sheet(reference: &Written, sheet: &str) -> bool {
 /// The formula of a rule or a validation, or of a name that does not parse, once a sheet is
 /// called `new`, `None` when it stays as it is.
 pub fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
+    let old = old.to_uppercase();
+    let new_name = |sheet: &str| (sheet.to_uppercase() == old).then_some(new);
+    match with_sheets_renamed(formula, new_name)? {
+        Cow::Owned(renamed) => Some(renamed),
+        Cow::Borrowed(_) => None,
+    }
+}
+
+/// The formula once every sheet `new_name` gives a name for has it, all at once, so two sheets
+/// can swap theirs. Borrowed when it stays as it is, `None` when it cannot be read for sure.
+pub fn with_sheets_renamed<'f, 'n>(
+    formula: &'f str,
+    new_name: impl Fn(&str) -> Option<&'n str>,
+) -> Option<Cow<'f, str>> {
     let mut renamed = String::new();
     let mut copied = 0;
     for reference in NameText::read(formula)?.references {
-        if !names_sheet(&reference, old) {
+        let Some(new) = reference.sheet.as_deref().and_then(&new_name) else {
             continue;
-        }
+        };
         renamed.push_str(&formula[copied..reference.start]);
         renamed.push_str(&quote_name(new));
         renamed.push('!');
         copied = reference.cells;
     }
     if copied == 0 {
-        return None;
+        return Some(Cow::Borrowed(formula));
     }
     renamed.push_str(&formula[copied..]);
-    Some(renamed)
+    Some(Cow::Owned(renamed))
 }
 
 /// The formula of a name, a rule or a validation once `sheet` is deleted, `None` when it does
@@ -249,6 +265,22 @@ pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_sheets_swap_their_names_at_once() {
+        let swapped = |sheet: &str| match sheet {
+            "Data" => Some("My sheet"),
+            "My sheet" => Some("Data"),
+            _ => None,
+        };
+        let renamed = with_sheets_renamed("Data!A1+'My sheet'!B2+Other!C3", swapped);
+        assert_eq!(renamed.as_deref(), Some("'My sheet'!A1+Data!B2+Other!C3"));
+        assert!(matches!(
+            with_sheets_renamed("Other!A1", swapped),
+            Some(Cow::Borrowed("Other!A1"))
+        ));
+        assert_eq!(with_sheets_renamed("Data:Other!A1", swapped), None);
+    }
 
     #[test]
     fn references_to_a_deleted_sheet_become_errors() {

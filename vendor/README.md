@@ -1783,6 +1783,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   does not hold, as Zenkai keeps data validations, rewrites them in the same way
   (`src/line_edit.rs`, `src/lib.rs`). Needs the two sheet patches above. Test:
   `crates/engine/src/data_validations.rs` in Zenkai.
+- `with_sheets_renamed` renames several sheets in a formula at once, so two can swap their names, and
+  tells a formula that cannot be read from one that does not change (`src/line_edit/name_text.rs`).
+  Needs the patch above. Test: `two_sheets_swap_their_names_at_once` in the same file.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
