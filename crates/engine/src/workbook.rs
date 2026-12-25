@@ -1297,7 +1297,13 @@ impl Workbook {
                 .and_then(|line| lines.get(line))
                 .and_then(Option::as_ref);
             if let Some(series) = series {
-                return Ok(series.at(step as f64));
+                let text = series.at(step as f64);
+                // The style given back later brings the apostrophe; under the Text format one that
+                // is written stays in the text.
+                return Ok(match text.strip_prefix('\'') {
+                    Some(bare) if format_at(pos).loses_apostrophe => bare.to_string(),
+                    _ => text,
+                });
             }
             let offset = step.rem_euclid(line_length);
             let (from_row, from_col) = if columns {

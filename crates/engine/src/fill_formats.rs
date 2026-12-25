@@ -17,6 +17,8 @@ pub(crate) struct SourceFormat {
     // later would be entered as text, so it goes in as General and gets `style` once written.
     pub entered_under: i32,
     pub is_formula: bool,
+    // Text entered under the Text format loses the apostrophe it was typed with.
+    pub loses_apostrophe: bool,
     // Whether the cell may show another style than `style` once its contents are entered.
     pub given_back: bool,
 }
@@ -50,12 +52,12 @@ impl Workbook {
                 let is_text_format =
                     xf.is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@");
                 let as_general = is_formula || (is_value && is_text_format);
-                // Text entered under the Text format loses the apostrophe it was typed with.
                 let loses_apostrophe = is_text_format && xf.is_some_and(|xf| xf.quote_prefix);
                 SourceFormat {
                     style,
                     entered_under: if as_general { 0 } else { style },
                     is_formula,
+                    loses_apostrophe,
                     // A formula takes the number format of the cells it reads.
                     given_back: as_general || loses_apostrophe,
                 }
