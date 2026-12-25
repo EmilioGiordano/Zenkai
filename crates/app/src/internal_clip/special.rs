@@ -36,11 +36,15 @@ pub enum Refusal {
     Shape { rows: u32, cols: u16 },
 }
 
-// What a write did: the cells of text it left alone, or the losses that no longer are the
-// ones the user was warned about.
+// What a write did: the cells of text it left alone and the areas whose content it decided, or
+// the losses that no longer are the ones the user was warned about.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Written {
-    Done { text_left: u64, wrote: bool },
+    Done {
+        text_left: u64,
+        wrote: bool,
+        settled: Vec<Range>,
+    },
     Changed(Vec<Loss>),
 }
 
@@ -320,7 +324,7 @@ impl InternalClip {
             return Ok(Written::Changed(found));
         }
         workbook.as_one_undo_step_or_nothing(|workbook| {
-            let (mut text_left, mut wrote) = (0, false);
+            let (mut text_left, mut wrote, mut settled) = (0, false, Vec::new());
             for (index, target) in targets.iter().enumerate() {
                 let own = losses(workbook, &[*target])?;
                 let run = Run {
@@ -332,14 +336,20 @@ impl InternalClip {
                 if let Written::Done {
                     text_left: left,
                     wrote: written,
+                    settled: areas,
                 } = self.write_area(workbook, sheet, run, cancel)?
                 {
                     text_left += left;
                     wrote |= written;
+                    settled.extend(areas);
                 }
                 after_run(index + 1);
             }
-            Ok(Written::Done { text_left, wrote })
+            Ok(Written::Done {
+                text_left,
+                wrote,
+                settled,
+            })
         })
     }
 
@@ -357,10 +367,11 @@ impl InternalClip {
             approved,
         } = run;
         let Some(math) = math else {
-            self.paste_special(workbook, sheet, target, choice)?;
+            let settled = self.paste_special(workbook, sheet, target, choice)?;
             return Ok(Written::Done {
                 text_left: 0,
                 wrote: true,
+                settled,
             });
         };
         let formats = choice.content == Content::All;
@@ -383,27 +394,34 @@ impl InternalClip {
             write(workbook)?
         };
         Ok(match pasted {
-            MathPasted::Written { text_left, cells } => Written::Done {
+            MathPasted::Written {
+                text_left,
+                cells,
+                settled,
+            } => Written::Done {
                 text_left,
                 wrote: formats || cells > 0,
+                settled,
             },
             MathPasted::Changed(found) => Written::Changed(found),
         })
     }
 
+    // Returns the areas whose content it wrote.
     pub fn paste_special(
         &self,
         workbook: &mut Workbook,
         sheet: SheetId,
         target: Range,
         choice: Choice,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         if self.cut {
             return self.paste(workbook, sheet, target.start);
         }
         let content = match choice.content {
             Content::Values => {
-                return self.paste_values(workbook, sheet, target.start, choice.orientation);
+                self.paste_values(workbook, sheet, target.start, choice.orientation)?;
+                return Ok(vec![target]);
             }
             Content::All => PasteContent::All,
             Content::Formulas => PasteContent::Formulas,
@@ -419,7 +437,7 @@ impl InternalClip {
         target: Range,
         content: PasteContent,
         choice: Choice,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         let orientation = choice.orientation;
         let paste_block = |workbook: &mut Workbook, block: &ClipBlock, at: CellPos, area: Range| {
             let (row_offset, col_offset) = match orientation {
@@ -447,13 +465,13 @@ impl InternalClip {
         match self.blocks.as_slice() {
             [only] => paste_block(workbook, only, target.start, target),
             blocks => workbook.as_one_undo_step_or_nothing(|workbook| {
-                tile_origins(target, self.pasted_size(orientation))
-                    .into_iter()
-                    .try_for_each(|at| {
-                        blocks
-                            .iter()
-                            .try_for_each(|block| paste_block(workbook, block, at, target))
-                    })
+                let mut written = Vec::new();
+                for at in tile_origins(target, self.pasted_size(orientation)) {
+                    for block in blocks {
+                        written.extend(paste_block(workbook, block, at, target)?);
+                    }
+                }
+                Ok(written)
             }),
         }
     }

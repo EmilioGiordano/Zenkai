@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{
-    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Workbook, Worksheet,
+    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Table, Workbook, Worksheet,
 };
 
 use crate::error::EngineError;
@@ -383,13 +383,14 @@ pub(crate) fn sheet_print(
         dimension: _,
         cols,
         rows,
-        name,
+        // In the workbook part, and compared apart (`Contents::sheet_names` and `sheet_states`).
+        name: _,
+        state: _,
         sheet_data,
         // Which formulas share a text, which the parsed formulas tell too; it grows with
         // every formula entered, so it would make every edit change the frame.
         shared_formulas: _,
         sheet_id,
-        state,
         color,
         merge_cells,
         comments,
@@ -430,7 +431,7 @@ pub(crate) fn sheet_print(
         .fold(0u64, |sum, (_, hash)| sum.wrapping_add(*hash));
     let mut frame = DefaultHasher::new();
     hash_frame(&mut frame, cols, comments);
-    (name, sheet_id, merge_cells).hash(&mut frame);
+    (sheet_id, merge_cells).hash(&mut frame);
     (
         frozen_rows,
         frozen_columns,
@@ -439,10 +440,7 @@ pub(crate) fn sheet_print(
     )
         .hash(&mut frame);
     settings.hash(&mut frame);
-    hash_debug(
-        &mut frame,
-        &(state, color, conditional_formatting, auto_filter),
-    )?;
+    hash_debug(&mut frame, &(color, conditional_formatting, auto_filter))?;
     let frame = frame.finish();
     let mut hasher = DefaultHasher::new();
     (frame, cells).hash(&mut hasher);
@@ -496,10 +494,10 @@ pub(crate) fn name_formulas(book: &Workbook) -> Vec<u64> {
         .collect()
 }
 
-// What the parts shared by every sheet depend on: the sheet list, the names and the rest
-// of the workbook a save writes outside the sheets. The styles are compared apart
-// (`style_growth`): a patch save appends to them. The shared strings are
-// left out; they only grow, and a save appends them.
+// What the parts shared by every sheet depend on: the names and the rest of the workbook a save
+// writes outside the sheets. The list of sheets is compared apart (`Contents::sheet_ids`), and
+// so are the styles (`style_growth`): a patch save appends to them. The shared strings are left
+// out; they only grow, and a save appends them.
 pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
     let Workbook {
         shared_strings: _,
@@ -517,17 +515,27 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
     let mut hasher = DefaultHasher::new();
     // The filter ranges workbook.xml names are compared apart (`filter_areas`): a patch
     // save writes those names into the part it copies. So are the formulas of the names
-    // (`name_formulas`), which follow the rows and columns.
-    let sheets: Vec<_> = worksheets
-        .iter()
-        .map(|sheet| (&sheet.name, sheet.sheet_id, &sheet.state))
-        .collect();
+    // (`name_formulas`), which follow the rows and columns. A table counts by the id of its
+    // sheet, whose name is compared apart too.
+    let id_of = |name: &str| {
+        let sheet = worksheets.iter().find(|sheet| sheet.name == name);
+        sheet.map(|sheet| sheet.sheet_id)
+    };
     let names: Vec<_> = defined_names
         .iter()
         .map(|defined| (&defined.name, defined.sheet_id))
         .collect();
-    let tables: BTreeMap<_, _> = tables.iter().collect();
-    hash_debug(&mut hasher, &(&sheets, &names, &tables, name))?;
+    let tables: BTreeMap<_, _> = tables
+        .iter()
+        .map(|(key, table)| {
+            let unplaced = Table {
+                sheet_name: String::new(),
+                ..table.clone()
+            };
+            (key, (id_of(&table.sheet_name), unplaced))
+        })
+        .collect();
+    hash_debug(&mut hasher, &(&names, &tables, name))?;
     hash_debug(&mut hasher, &(settings, metadata, theme))?;
     Ok(hasher.finish())
 }
@@ -730,6 +738,22 @@ mod tests {
         let (before, after) = (print(&base, 1), print(&moved, 1));
         assert!(changed(&before, &after));
         assert_eq!(dirty_blocks(&before, &after), [block(1)]);
+    }
+
+    #[test]
+    fn a_renamed_sheet_changes_only_the_rows_that_read_it() {
+        let base = model();
+        let mut renamed = model();
+        renamed.rename_sheet_by_index(0, "Data").unwrap();
+        renamed.evaluate();
+        assert!(!changed(&print(&base, 0), &print(&renamed, 0)));
+        let (before, after) = (print(&base, 1), print(&renamed, 1));
+        assert!(after.same_frame(&before));
+        assert_eq!(dirty_blocks(&before, &after), [block(1)]);
+        assert_eq!(
+            book_print(&base.workbook).unwrap(),
+            book_print(&renamed.workbook).unwrap()
+        );
     }
 
     #[test]

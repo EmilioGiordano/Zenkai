@@ -239,7 +239,7 @@ pub trait Engine: Send {
     // turned over when `orientation` says so. Formulas keep the target's own formats, and
     // formats keep the target's own content. A `target` that holds the block a whole number
     // of times is filled with it; any other takes it once from its first cell. Refuses a
-    // block past the sheet edge.
+    // block past the sheet edge. Returns the cells whose content it wrote.
     fn paste_special(
         &mut self,
         sheet: SheetId,
@@ -248,7 +248,7 @@ pub trait Engine: Send {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError>;
+    ) -> Result<Vec<Range>, EngineError>;
     // What a Paste Special with an operation would lose in `target`, before it writes.
     fn math_losses(
         &self,
@@ -1163,6 +1163,30 @@ impl Workbook {
         Ok(prepared)
     }
 
+    fn check_lines(&self, sheet: SheetId, lines: &[PreparedLine]) -> Result<(), EngineError> {
+        lines.iter().try_for_each(|prepared| match prepared {
+            PreparedLine::Texts { rows, .. } => {
+                rows.iter().flatten().try_for_each(|text| check_input(text))
+            }
+            // References only grow towards the end of the line, so its last cell has the
+            // longest copy.
+            PreparedLine::Shared { source, line } => {
+                let longest = self
+                    .model
+                    .get_model()
+                    .extend_to(
+                        sheet.0,
+                        row_i32(source.row),
+                        col_i32(source.col),
+                        row_i32(line.end.row),
+                        col_i32(line.end.col),
+                    )
+                    .map_err(rejected)?;
+                check_input(&longest)
+            }
+        })
+    }
+
     // Fills each line of `rest` with its source's contents and format, as one undo step. A line
     // whose source holds a plain formula is filled by sharing it, so no text is built or parsed
     // per cell; any other line gets the texts `prepare_lines` built.
@@ -1347,7 +1371,7 @@ impl Workbook {
             .collect();
         // Asked before any format is written, so a fill that is refused changes nothing.
         self.check_whole_arrays(sheet, &texts)?;
-        check_texts(&prepared)?;
+        self.check_lines(sheet, &prepared)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.in_fill_group(sheet, rest, |book| {
@@ -2121,17 +2145,25 @@ impl Workbook {
     }
 
     // The ids of the sheets a replayed step moves rows or columns on, read before the
-    // replay while the step's sheet indices still hold; every sheet when the step also
-    // changes the sheets themselves.
+    // replay while the step's sheet indices still hold; every sheet when the step both moves
+    // some and changes the sheets themselves.
     fn replay_moves(&mut self, step: HistoryStep) -> Option<Vec<u32>> {
         if !self.model.can_redo() {
             self.carried.redo_emptied();
         }
-        let moved = match step {
-            HistoryStep::Undo => self.model.sheets_moved_by_undo(),
-            HistoryStep::Redo => self.model.sheets_moved_by_redo(),
+        let (moved, lines) = match step {
+            HistoryStep::Undo => (
+                self.model.sheets_moved_by_undo(),
+                self.model.lines_moved_by_undo(),
+            ),
+            HistoryStep::Redo => (
+                self.model.sheets_moved_by_redo(),
+                self.model.lines_moved_by_redo(),
+            ),
         };
-        moved?
+        let none = lines.filter(Vec::is_empty).map(|_| Vec::new());
+        moved
+            .or(none)?
             .into_iter()
             .map(|index| self.model.sheet_key(index))
             .collect()
@@ -2968,7 +3000,7 @@ impl Engine for Workbook {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         let pasted =
             paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks);
         self.settled(pasted)
@@ -3093,6 +3125,8 @@ impl Engine for Workbook {
         };
         let prepared =
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
+        // Asked before the undo step opens, so a fill that is refused changes nothing.
+        self.check_lines(sheet, &prepared)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.fill_lines(sheet, rest, prepared);
@@ -4420,15 +4454,6 @@ enum PreparedLine {
         line: Range,
         rows: Vec<Vec<String>>,
     },
-}
-
-fn check_texts(lines: &[PreparedLine]) -> Result<(), EngineError> {
-    lines.iter().try_for_each(|prepared| match prepared {
-        PreparedLine::Texts { rows, .. } => {
-            rows.iter().flatten().try_for_each(|text| check_input(text))
-        }
-        PreparedLine::Shared { .. } => Ok(()),
-    })
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs

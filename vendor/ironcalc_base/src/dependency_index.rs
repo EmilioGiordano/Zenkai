@@ -46,6 +46,97 @@ impl Reference {
     }
 }
 
+// What a reference reads from `cell`, `None` for any other node.
+fn written_reference(node: &Node, (_, row, column): CellKey) -> Option<Reference> {
+    let resolve = |absolute: bool, value: i32, origin: i32| {
+        if absolute {
+            value
+        } else {
+            value.saturating_add(origin)
+        }
+    };
+    match node {
+        Node::ReferenceKind {
+            sheet_index,
+            absolute_row,
+            absolute_column,
+            row: target_row,
+            column: target_column,
+            ..
+        } => Some(Reference::Cell((
+            *sheet_index,
+            resolve(*absolute_row, *target_row, row),
+            resolve(*absolute_column, *target_column, column),
+        ))),
+        Node::RangeKind {
+            sheet_index,
+            absolute_row1,
+            absolute_column1,
+            row1,
+            column1,
+            absolute_row2,
+            absolute_column2,
+            row2,
+            column2,
+            ..
+        } => {
+            let row1 = resolve(*absolute_row1, *row1, row);
+            let row2 = resolve(*absolute_row2, *row2, row);
+            let column1 = resolve(*absolute_column1, *column1, column);
+            let column2 = resolve(*absolute_column2, *column2, column);
+            Some(Reference::Range {
+                sheet: *sheet_index,
+                first_row: row1.min(row2),
+                first_column: column1.min(column2),
+                last_row: row1.max(row2),
+                last_column: column1.max(column2),
+            })
+        }
+        _ => None,
+    }
+}
+
+// The reference an end of `left:right` lies in and the arguments that choose where, for one
+// written there or in INDEX, which gives a part of its first argument or an error.
+fn bounded_end(node: &Node) -> Option<(&Node, &[Node])> {
+    let (written, chosen_by) = match node.without_parentheses() {
+        Node::FunctionKind {
+            kind: Function::Index,
+            args,
+        } => {
+            let (first, others) = args.split_first()?;
+            (first.without_parentheses(), others)
+        }
+        node => (node, &[] as &[Node]),
+    };
+    matches!(written, Node::ReferenceKind { .. } | Node::RangeKind { .. })
+        .then_some((written, chosen_by))
+}
+
+// Whether every row given moves with the cell or none does, and the same for the columns.
+fn move_in_step(references: [&Node; 2]) -> bool {
+    let mut corners = references.into_iter().flat_map(|node| match node {
+        Node::ReferenceKind {
+            absolute_row,
+            absolute_column,
+            ..
+        } => [(*absolute_row, *absolute_column); 2],
+        Node::RangeKind {
+            absolute_row1,
+            absolute_column1,
+            absolute_row2,
+            absolute_column2,
+            ..
+        } => [
+            (*absolute_row1, *absolute_column1),
+            (*absolute_row2, *absolute_column2),
+        ],
+        _ => [(false, false), (true, true)],
+    });
+    let first = corners.next();
+    corners.all(|corner| Some(corner) == first)
+}
+
 struct References<'a> {
     names: Names<'a>,
     found: Vec<Reference>,
@@ -58,8 +149,11 @@ struct References<'a> {
     reads_at_run_time: bool,
     // Leaves hidden rows out, so hiding or showing a row changes its result.
     reads_hidden_rows: bool,
-    // A range was given the shape of a larger one, which another cell can have otherwise.
+    // A range was given the shape of a larger one or holds others that do not move in step,
+    // which another cell can have otherwise.
     widened: bool,
+    // `A1:INDEX(...)` was given as the range that holds it.
+    has_bounded_ranges: bool,
     // The names read that may give a range, whose shape is not known here.
     shapeless_names: usize,
     has_variables: bool,
@@ -75,6 +169,7 @@ impl<'a> References<'a> {
             reads_at_run_time: false,
             reads_hidden_rows: false,
             widened: false,
+            has_bounded_ranges: false,
             shapeless_names: 0,
             has_variables: false,
         }
@@ -84,7 +179,9 @@ impl<'a> References<'a> {
         let mut references = References::none(names);
         references.visit(node, cell);
         // A variable can take such a range to a function that reads it in the shape of another.
-        if references.has_variables && references.shapeless_names > 0 {
+        if references.has_variables
+            && (references.shapeless_names > 0 || references.has_bounded_ranges)
+        {
             references.reads_anything();
         }
         references
@@ -150,7 +247,9 @@ impl<'a> References<'a> {
                 self.volatile |= read.volatile;
                 self.reads_at_run_time |= read.reads_at_run_time;
                 self.reads_hidden_rows |= read.reads_hidden_rows;
-                self.widened |= read.widened;
+                // Its references are those of this cell, so they no longer tell if they move.
+                self.widened |= read.widened || read.has_bounded_ranges;
+                self.has_bounded_ranges |= read.has_bounded_ranges;
                 self.shapeless_names += usize::from(!formula.gives_one_value());
             }
             NameRead::Unknown => self.reads_anything(),
@@ -311,59 +410,35 @@ impl<'a> References<'a> {
         }
     }
 
+    // The extent of `A1:INDEX(...)` is only known once evaluated, but not the range that holds
+    // both ends wherever INDEX points. Anything else could give any cell.
+    fn visit_range_between(&mut self, left: &'a Node, right: &'a Node, cell: CellKey) {
+        if let (Some((one, one_chosen_by)), Some((other, other_chosen_by))) =
+            (bounded_end(left), bounded_end(right))
+        {
+            let ends = [one, other].map(|node| written_reference(node, cell));
+            if let [Some(first), Some(last)] = ends {
+                if first.sheet() == last.sheet() {
+                    self.found.push(range_holding(&first, &last));
+                    self.widened |= !move_in_step([one, other]);
+                    self.has_bounded_ranges = true;
+                    self.visit_all(one_chosen_by, cell);
+                    self.visit_all(other_chosen_by, cell);
+                    return;
+                }
+            }
+        }
+        self.visit(left, cell);
+        self.visit(right, cell);
+        self.reads_anything();
+    }
+
     fn visit(&mut self, node: &'a Node, cell: CellKey) {
-        let (_, row, column) = cell;
-        let resolve = |absolute: bool, value: i32, origin: i32| {
-            if absolute {
-                value
-            } else {
-                value.saturating_add(origin)
-            }
-        };
         match node {
-            Node::ReferenceKind {
-                sheet_index,
-                absolute_row,
-                absolute_column,
-                row: target_row,
-                column: target_column,
-                ..
-            } => self.found.push(Reference::Cell((
-                *sheet_index,
-                resolve(*absolute_row, *target_row, row),
-                resolve(*absolute_column, *target_column, column),
-            ))),
-            Node::RangeKind {
-                sheet_index,
-                absolute_row1,
-                absolute_column1,
-                row1,
-                column1,
-                absolute_row2,
-                absolute_column2,
-                row2,
-                column2,
-                ..
-            } => {
-                let row1 = resolve(*absolute_row1, *row1, row);
-                let row2 = resolve(*absolute_row2, *row2, row);
-                let column1 = resolve(*absolute_column1, *column1, column);
-                let column2 = resolve(*absolute_column2, *column2, column);
-                self.found.push(Reference::Range {
-                    sheet: *sheet_index,
-                    first_row: row1.min(row2),
-                    first_column: column1.min(column2),
-                    last_row: row1.max(row2),
-                    last_column: column1.max(column2),
-                });
+            Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
+                self.found.extend(written_reference(node, cell));
             }
-            // The extent of `A1:INDEX(...)` is only known once evaluated.
-            Node::OpRangeKind { left, right } => {
-                self.visit(left, cell);
-                self.visit(right, cell);
-                self.volatile = true;
-                self.reads_at_run_time = true;
-            }
+            Node::OpRangeKind { left, right } => self.visit_range_between(left, right, cell),
             Node::OpConcatenateKind { left, right }
             | Node::OpSumKind { left, right, .. }
             | Node::OpProductKind { left, right, .. }
@@ -582,6 +657,19 @@ fn bounds(reference: &Reference) -> PrecedentRect {
     }
 }
 
+// Both on one sheet.
+fn range_holding(one: &Reference, other: &Reference) -> Reference {
+    let (sheet, row1, column1, row2, column2) = bounds(one);
+    let (_, other_row1, other_column1, other_row2, other_column2) = bounds(other);
+    Reference::Range {
+        sheet,
+        first_row: row1.min(other_row1),
+        first_column: column1.min(other_column1),
+        last_row: row2.max(other_row2),
+        last_column: column2.max(other_column2),
+    }
+}
+
 // What a formula that is evaluated at every cell between `first` and `second` can read:
 // each reference as the box covering where it lands for any of those cells, or None when
 // the formula is volatile and so reads what it cannot tell beforehand. References move
@@ -734,7 +822,8 @@ fn readers_on_axis(
 // The references of a formula parsed for `anchor`, each marked with whether it shifts with
 // the cell the formula is evaluated at. None when the formula is volatile or a reference
 // does something else, such as swapping its ends: the probes at other cells tell. A range
-// widened to the shape of another tells nothing of other cells, as either can grow with them.
+// widened to the shape of another tells nothing of other cells, as either can grow with them,
+// and neither does one that holds two that part.
 // When neither of two cells in a row widens any, every reference is as it is written, and the
 // ends of one both move or both stay: all keep their shape, so no cell widens any.
 pub(crate) fn precedents_by_offset(

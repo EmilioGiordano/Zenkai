@@ -26,10 +26,10 @@ use crate::actions::{
 };
 use crate::agent_review::Review;
 
-const SHEET: SheetId = SheetId(0);
+pub(super) const SHEET: SheetId = SheetId(0);
 const STILL_CALCULATING: &str = "Still calculating, try again in a moment.";
 
-fn at(a1: &str) -> CellPos {
+pub(super) fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
 }
 
@@ -45,7 +45,11 @@ fn one_two_three() -> Workbook {
 }
 
 // The app with `book` open and the calls of `writes` agent writes still to come.
-fn opened(cx: &mut TestAppContext, book: Workbook, writes: usize) -> (Harness<'_>, Vec<ToolCall>) {
+pub(super) fn opened(
+    cx: &mut TestAppContext,
+    book: Workbook,
+    writes: usize,
+) -> (Harness<'_>, Vec<ToolCall>) {
     // The engine runs its edits on a thread of its own and wakes the waiting task from there.
     cx.executor().allow_parking();
     let (endpoint, calls) = tools::channel();
@@ -62,7 +66,13 @@ fn opened(cx: &mut TestAppContext, book: Workbook, writes: usize) -> (Harness<'_
     (Harness::open(cx, book), received)
 }
 
-fn agent_writes(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, cells: &[&str]) {
+pub(super) fn agent_writes(
+    app: &mut Harness<'_>,
+    call: ToolCall,
+    sheet: &str,
+    start: &str,
+    cells: &[&str],
+) {
     agent_asks(app, call, sheet, start, cells);
     app.click_center("agent-allow");
 }
@@ -104,7 +114,7 @@ fn select_unsettled(app: &mut Harness<'_>, start: &str, end: &str) {
     });
 }
 
-fn marked(app: &mut Harness<'_>) -> Vec<String> {
+pub(super) fn marked(app: &mut Harness<'_>) -> Vec<String> {
     let marks = app.update(|workspace, _| {
         let document = workspace.documents.active().unwrap();
         document.review.marks(document.sheet)
@@ -154,11 +164,11 @@ fn says_kept(app: &mut Harness<'_>, count: usize) -> bool {
     app.notice_severity(&text) == Some(Severity::Info)
 }
 
-fn reject_all(app: &mut Harness<'_>) {
+pub(super) fn reject_all(app: &mut Harness<'_>) {
     app.update_in_window(|workspace, window, cx| workspace.reject_all_review(window, cx));
 }
 
-fn inputs<const N: usize>(app: &mut Harness<'_>, cells: [&str; N]) -> [String; N] {
+pub(super) fn inputs<const N: usize>(app: &mut Harness<'_>, cells: [&str; N]) -> [String; N] {
     cells.map(|a1| app.input(a1))
 }
 
@@ -505,6 +515,32 @@ fn a_reject_while_a_cell_is_edited_keeps_the_review_and_says_why(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn an_array_formula_an_agent_wrote_over_twice_is_rejected_whole(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut file = rust_xlsxwriter::Workbook::new();
+    let sheet = file.add_worksheet();
+    sheet.write_array_formula(0, 0, 1, 0, "{=D1:D2*2}").unwrap();
+    sheet.write_number(0, 3, 1).unwrap();
+    sheet.write_number(1, 3, 2).unwrap();
+    file.save(&path).unwrap();
+    let book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+    let (mut app, mut calls) = opened(cx, book, 2);
+    let array = inputs(&mut app, ["A1", "A2"]);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["x", "x"]);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A2", &["y"]);
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), ["x", "y"]);
+    assert_eq!(marked(&mut app), ["A1", "A2"]);
+    app.dispatch(RejectAllAgentChanges);
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), array);
+    let shown = ["A1", "A2"].map(|a1| app.with_workbook(|book, _| book.cell(SHEET, at(a1)).text));
+    assert_eq!(shown, ["2", "4"]);
+    assert!(marked(&mut app).is_empty());
+    app.undo();
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), ["x", "y"]);
+}
+
+#[gpui_kit::test]
 fn a_review_shortcut_with_nothing_to_review_says_nothing_while_typing(cx: &mut TestAppContext) {
     let (mut app, _) = opened(cx, one_two_three(), 0);
     app.select("C1");
@@ -667,7 +703,7 @@ fn counted(rows: usize) -> Workbook {
 }
 
 // `counted`, with a filter on column B that hides the rows `hidden` picks.
-fn filtered(rows: usize, hidden: impl Fn(usize) -> bool) -> Workbook {
+pub(super) fn filtered(rows: usize, hidden: impl Fn(usize) -> bool) -> Workbook {
     let mut book = counted(rows);
     let picks: Vec<Vec<String>> = (1..=rows)
         .map(|row| vec![if hidden(row) { "no" } else { "yes" }.to_string()])

@@ -77,6 +77,7 @@ fn try_paste(book: &mut Workbook, paste: &Paste) -> Result<(), EngineError> {
         paste.orientation,
         paste.blanks,
     )
+    .map(|_| ())
 }
 
 fn paste(book: &mut Workbook, wanted: &Paste) {

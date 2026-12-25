@@ -279,16 +279,13 @@ type Edit = fn(&mut Workbook);
 
 #[test]
 fn every_edit_that_has_a_sheet_written_whole_keeps_the_zooms() {
-    let edits: [(&str, Edit); 4] = [
+    let edits: [(&str, Edit); 3] = [
         ("a column width", |book| {
             book.set_column_width(DETAIL, ColIdx::clamped(1), 120.0)
                 .unwrap();
         }),
         ("rows inserted", |book| {
             book.insert_rows(DETAIL, RowIdx::clamped(4), 2).unwrap();
-        }),
-        ("a sheet renamed", |book| {
-            book.rename_sheet(PLAIN, "Renamed").unwrap();
         }),
         ("a conditional format, which adds to the styles", |book| {
             let rule = HighlightRule::GreaterThan("5".to_string());
@@ -314,6 +311,19 @@ fn every_edit_that_has_a_sheet_written_whole_keeps_the_zooms() {
             let again = open_xlsx(&path).unwrap().workbook;
             assert_eq!(again.zoom(DETAIL), zoom(95), "{how}, saved again");
         }
+    }
+}
+
+#[test]
+fn a_renamed_sheet_keeps_the_zooms() {
+    for zooms_of in [Zooms::Untouched, Zooms::Changed] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path, zooms_of);
+        book.rename_sheet(PLAIN, "Renamed").unwrap();
+        save(&book, &path);
+        assert!(part(&path, DETAIL_PART).contains("sparkline"));
+        assert_zooms_in(&path, zooms_of, "a sheet renamed");
     }
 }
 

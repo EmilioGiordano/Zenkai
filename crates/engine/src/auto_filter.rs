@@ -478,6 +478,21 @@ impl Workbook {
         })
     }
 
+    // The parts of `areas` an edit over them writes, around the rows it skips.
+    pub fn areas_around_skipped(
+        &self,
+        sheet: SheetId,
+        areas: &[Range],
+    ) -> Result<Vec<Range>, EngineError> {
+        let mut written = Vec::new();
+        for area in areas {
+            let skipped = self.skipped_rows(sheet, *area)?;
+            let parts = lines_around(vec![(None, *area)], &skipped);
+            written.extend(parts.into_iter().map(|(_, part)| part));
+        }
+        Ok(written)
+    }
+
     // Excel refuses to paste over rows a filter hides: they would land in the hidden rows.
     pub(crate) fn check_paste_rows(
         &self,

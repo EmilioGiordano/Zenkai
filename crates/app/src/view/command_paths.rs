@@ -560,6 +560,27 @@ fn cycle_reference_from_the_palette_cycles_the_reference_being_edited(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn f4_inside_a_quoted_sheet_name_leaves_the_formula_alone(cx: &mut TestAppContext) {
+    let formula = "='x A1'!B2";
+    let mut app = Harness::open(cx, column(&["a"]));
+    for (caret, expected) in [(5, formula), (formula.len(), "='x A1'!$B$2")] {
+        app.update_in(|workspace, _, cx| {
+            workspace.grid.update(cx, |grid, cx| {
+                grid.begin_edit(
+                    CellPos::default(),
+                    formula.to_string(),
+                    caret,
+                    zenkai_grid::EditMode::Edit,
+                    cx,
+                )
+            })
+        });
+        app.press("f4");
+        assert_eq!(editor_text(&mut app).as_deref(), Some(expected));
+    }
+}
+
+#[gpui_kit::test]
 fn edit_cell_confirmed_in_the_palette_closes_it_and_types_into_the_cell(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, column(&["first"]));
     open_palette(&mut app);

@@ -66,6 +66,7 @@ fn paste(
         orientation,
         Blanks::Paste,
     )
+    .map(|_| ())
 }
 
 fn inputs(book: &Workbook, cells: &[&str]) -> Vec<String> {
