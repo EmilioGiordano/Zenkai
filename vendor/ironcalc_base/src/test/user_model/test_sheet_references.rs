@@ -381,3 +381,38 @@ fn a_formula_that_does_not_parse_follows_a_renamed_sheet() {
         assert_eq!(contents(&model), renamed);
     }
 }
+
+#[test]
+fn a_formula_that_does_not_parse_loses_a_deleted_sheet() {
+    let mut model = reading(&[
+        "=[[#This Row],Item]*Sheet2!$A$1",
+        "=[[#This Row],Item]*Sheet3!$A$1",
+        "=[[#This Row],Item]*SUM(sheet2!$A$1:$B$2)",
+    ]);
+    let before = contents(&model);
+    model.delete_sheet(1).unwrap();
+    let lost = contents(&model);
+    let texts: Vec<&str> = lost[..3].iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "=[[#This Row],Item]*#REF!",
+            "=[[#This Row],Item]*Sheet3!$A$1",
+            "=[[#This Row],Item]*SUM(#REF!)",
+        ]
+    );
+    // The new sheet takes the free name Sheet2.
+    model.new_sheet().unwrap();
+    model.rename_sheet(2, "Other").unwrap();
+    assert_eq!(contents(&model), lost);
+    for _ in 0..2 {
+        for _ in 0..3 {
+            model.undo().unwrap();
+        }
+        assert_eq!(contents(&model), before);
+        for _ in 0..3 {
+            model.redo().unwrap();
+        }
+        assert_eq!(contents(&model), lost);
+    }
+}
