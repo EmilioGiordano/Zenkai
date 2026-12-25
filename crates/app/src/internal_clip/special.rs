@@ -416,8 +416,7 @@ impl InternalClip {
         choice: Choice,
     ) -> Result<Vec<Range>, EngineError> {
         if self.cut {
-            self.paste(workbook, sheet, target.start)?;
-            return Ok(vec![target]);
+            return self.paste(workbook, sheet, target.start);
         }
         let content = match choice.content {
             Content::Values => {

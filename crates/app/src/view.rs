@@ -3016,9 +3016,8 @@ impl Workspace {
         let written = match (internal, external) {
             (Some(clip), _) => {
                 let kept = Arc::clone(&clip);
-                let written = self.edit_over(sheet, window, cx, move |wb| {
-                    clip.paste(wb, sheet, origin).map(|()| covered)
-                });
+                let written =
+                    self.edit_over(sheet, window, cx, move |wb| clip.paste(wb, sheet, origin));
                 // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
                 // paste that was refused keeps a cut too.
                 self.clipboard_source = (!written || !kept.cut).then_some(kept);
@@ -3071,10 +3070,13 @@ impl Workspace {
             match (internal, external) {
                 (Some(clip), _) => match targets {
                     Some(targets) => {
-                        wb.as_one_undo_step_or_nothing(|wb| {
-                            targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
-                        })?;
-                        return Ok(targets.into_iter().map(Range::single).collect());
+                        return wb.as_one_undo_step_or_nothing(|wb| {
+                            let mut written = Vec::new();
+                            for at in targets {
+                                written.extend(clip.paste(wb, sheet, at)?);
+                            }
+                            Ok(written)
+                        });
                     }
                     None => {
                         let at = clip.shape.first_cell().unwrap_or(clip.range.start);

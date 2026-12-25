@@ -1,7 +1,8 @@
 // Issue 804: only the cells that an edit of the user writes leave the review, and they do even when
 // they are left as the agent wrote them.
-use gpui_kit::{ClipboardItem, TestAppContext};
+use gpui_kit::{Action, ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Operation, Workbook};
+use zenkai_types::SheetId;
 
 use super::agent_review_moves::{
     SHEET, agent_writes, at, filtered, inputs, marked, opened, reject_all,
@@ -9,7 +10,7 @@ use super::agent_review_moves::{
 use super::calm_panels_paths::focus_grid;
 use super::harness::Harness;
 use crate::actions::{
-    ApplyPasteSpecial, AutoSum, Copy, InsertDate, Paste, PasteSpecial, PasteValues,
+    ApplyPasteSpecial, AutoSum, Copy, Cut, InsertDate, Paste, PasteSpecial, PasteValues,
 };
 use crate::internal_clip::special::Content;
 
@@ -176,6 +177,53 @@ fn a_tiled_paste_of_what_the_agent_wrote_settles_it(cx: &mut TestAppContext) {
     app.select("A1:A3");
     app.dispatch(Paste);
     assert!(marked(&mut app).is_empty());
+}
+
+// C1 is the only cell with contents of the second sheet, copied from there down to C3.
+fn copied_past_the_used_area<'a>(cx: &'a mut TestAppContext, copy: impl Action) -> Harness<'a> {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_inputs(
+        SHEET,
+        at("A1"),
+        &["1", "2", "3"].map(|text| vec![text.to_string()]),
+    )
+    .unwrap();
+    book.add_sheet().unwrap();
+    book.set_input(SheetId(1), at("C1"), "x").unwrap();
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["x", "x", "x"]);
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.show_sheet(SheetId(1), window, cx));
+    });
+    app.select("C1:C3");
+    app.dispatch(copy);
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.show_sheet(SHEET, window, cx));
+    });
+    app.select("A1");
+    app
+}
+
+fn assert_only_the_first_is_settled(app: &mut Harness<'_>) {
+    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "x", "x"]);
+    assert_eq!(marked(app), ["A2", "A3"]);
+    reject_all(app);
+    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn a_paste_settles_nothing_past_the_used_area_of_the_copy(cx: &mut TestAppContext) {
+    let mut app = copied_past_the_used_area(cx, Copy);
+    app.dispatch(Paste);
+    assert_only_the_first_is_settled(&mut app);
+}
+
+#[gpui_kit::test]
+fn a_cut_settles_nothing_past_the_used_area_of_its_source(cx: &mut TestAppContext) {
+    let mut app = copied_past_the_used_area(cx, Cut);
+    app.dispatch(PasteSpecial);
+    app.dispatch(ApplyPasteSpecial);
+    assert_only_the_first_is_settled(&mut app);
 }
 
 fn an_agent_write_in_a4<'a>(cx: &'a mut TestAppContext, written: &str) -> Harness<'a> {
