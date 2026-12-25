@@ -1,7 +1,10 @@
 //! The references in the text of a defined name, read without parsing it: a name can hold
 //! what the parser does not take, as a list of areas or `$A$1:INDEX($A:$A,3)`.
 
+use std::borrow::Cow;
+
 use crate::expressions::utils::quote_name;
+use crate::language::{errors_of_every_language, Errors};
 
 /// A reference as the name writes it, by its place in the text.
 pub(super) struct Written {
@@ -34,8 +37,25 @@ enum Before {
 
 pub(super) const LOST: &str = "#REF!";
 
+// Excel quotes a sheet name with a symbol such as an emoji, other writers do not, and no
+// operator is outside ASCII.
 pub(super) fn is_in_word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?' | '$')
+    match c.is_ascii() {
+        true => c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?' | '$'),
+        false => !hides_an_edge(c),
+    }
+}
+
+// Beside a sheet name without quotes, these leave in doubt where the name starts or ends.
+fn hides_an_edge(c: char) -> bool {
+    matches!(c, '~' | '`' | '|')
+        || !c.is_ascii()
+            && (c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '\u{AD}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{FEFF}'
+                ))
 }
 
 pub(super) fn word(text: &str) -> &str {
@@ -77,6 +97,30 @@ pub(super) fn bracketed(text: &str) -> Option<usize> {
     None
 }
 
+// The length of the error at the start of `text`, 0 if there is none. No sheet follows a `#`, so a
+// word there with a `!` is an error too, as the `#FIELD!` no language here has.
+fn error_literal(text: &str) -> usize {
+    let known = errors_of_every_language()
+        .flat_map(Errors::texts)
+        .filter(|error| text.starts_with(error))
+        .map(str::len)
+        .max();
+    known.unwrap_or_else(|| {
+        let Some(after) = text.strip_prefix('#') else {
+            return 0;
+        };
+        let name = word(after).len();
+        match name > 0 && after[name..].starts_with('!') {
+            true => 1 + name + 1,
+            false => 0,
+        }
+    })
+}
+
+fn is_lost(error: &str) -> bool {
+    errors_of_every_language().any(|errors| errors.r#ref == error)
+}
+
 // Whether a word reads as `$A$1`, or as the `$A` or `$1` a range of whole lines ends with.
 fn is_end(word: &str) -> bool {
     let word = word.strip_prefix('$').unwrap_or(word);
@@ -107,8 +151,9 @@ fn cells(text: &str) -> usize {
 }
 
 impl NameText {
-    /// `None` for a text that cannot be read for sure: one that leaves something open, or
-    /// that names several sheets as `Sheet1:Sheet3!$A$1` does.
+    /// `None` for a text that cannot be read for sure: one that leaves something open, that
+    /// names several sheets as `Sheet1:Sheet3!$A$1` does, or where a sheet name has no clear
+    /// start or end.
     pub(super) fn read(text: &str) -> Option<NameText> {
         let mut read = NameText::default();
         let mut before = Before::Other;
@@ -120,16 +165,24 @@ impl NameText {
                     '"' => (at + quoted(rest, c)?, Before::Other),
                     '[' => (at + bracketed(rest)?, Before::Bracket),
                     ':' if before == Before::Word => (at + 1, Before::WordAndColon),
-                    '#' if rest.starts_with(LOST) => {
-                        read.lost = true;
+                    '#' => {
+                        let error = error_literal(rest);
+                        let after = at + error.max(1);
                         // `#REF!$A$1` names cells of a deleted sheet, so none that move.
-                        let after = at + LOST.len();
-                        (after + cells(&text[after..]), Before::Other)
+                        let gone = match is_lost(&rest[..error]) {
+                            true => {
+                                read.lost = true;
+                                cells(&text[after..])
+                            }
+                            false => 0,
+                        };
+                        (after + gone, Before::Other)
                     }
                     '(' => {
                         read.calls |= text[..at].ends_with(is_in_word);
                         (at + 1, Before::Other)
                     }
+                    '!' if before != Before::Bracket => return None,
                     _ => (at + c.len_utf8(), Before::Other),
                 };
                 continue;
@@ -140,6 +193,9 @@ impl NameText {
                 false => word(rest),
             };
             if rest[name.len()..].starts_with('!') {
+                if !is_quoted && text[..at].ends_with(hides_an_edge) {
+                    return None;
+                }
                 let sheet = match is_quoted {
                     true => name[1..name.len() - 1].replace("''", "'"),
                     false => name.to_string(),
@@ -245,10 +301,12 @@ pub(crate) fn may_read_a_name(formula: &str) -> bool {
         let read = &rest[..length];
         let is_cell = read.contains('$') || is_end(read) && read.contains(char::is_numeric);
         let is_line = formula[..at].ends_with(':') || rest[length..].starts_with(':');
-        let is_name = (c.is_alphabetic() || matches!(c, '_' | '\\'))
-            && !is_cell
-            && !is_line
-            && !rest[length..].starts_with(['(', '!', '[']);
+        let starts_a_name = match c.is_ascii() {
+            true => c.is_ascii_alphabetic() || matches!(c, '_' | '\\'),
+            false => is_in_word(c),
+        };
+        let is_name =
+            starts_a_name && !is_cell && !is_line && !rest[length..].starts_with(['(', '!', '[']);
         if is_name {
             return true;
         }
@@ -265,22 +323,36 @@ fn names_sheet(reference: &Written, sheet: &str) -> bool {
 /// The formula of a rule or a validation, or of a name that does not parse, once a sheet is
 /// called `new`, `None` when it stays as it is.
 pub fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
+    let old = old.to_uppercase();
+    let new_name = |sheet: &str| (sheet.to_uppercase() == old).then_some(new);
+    match with_sheets_renamed(formula, new_name)? {
+        Cow::Owned(renamed) => Some(renamed),
+        Cow::Borrowed(_) => None,
+    }
+}
+
+/// The formula once every sheet `new_name` gives a name for has it, all at once, so two sheets
+/// can swap theirs. Borrowed when it stays as it is, `None` when it cannot be read for sure.
+pub fn with_sheets_renamed<'f, 'n>(
+    formula: &'f str,
+    new_name: impl Fn(&str) -> Option<&'n str>,
+) -> Option<Cow<'f, str>> {
     let mut renamed = String::new();
     let mut copied = 0;
     for reference in NameText::read(formula)?.references {
-        if !names_sheet(&reference, old) {
+        let Some(new) = reference.sheet.as_deref().and_then(&new_name) else {
             continue;
-        }
+        };
         renamed.push_str(&formula[copied..reference.start]);
         renamed.push_str(&quote_name(new));
         renamed.push('!');
         copied = reference.cells;
     }
     if copied == 0 {
-        return None;
+        return Some(Cow::Borrowed(formula));
     }
     renamed.push_str(&formula[copied..]);
-    Some(renamed)
+    Some(Cow::Owned(renamed))
 }
 
 /// The formula of a name, a rule or a validation once `sheet` is deleted, `None` when it does
@@ -317,6 +389,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_sheets_swap_their_names_at_once() {
+        let swapped = |sheet: &str| match sheet {
+            "Data" => Some("My sheet"),
+            "My sheet" => Some("Data"),
+            _ => None,
+        };
+        let renamed = with_sheets_renamed("Data!A1+'My sheet'!B2+Other!C3", swapped);
+        assert_eq!(renamed.as_deref(), Some("'My sheet'!A1+Data!B2+Other!C3"));
+        assert!(matches!(
+            with_sheets_renamed("Other!A1", swapped),
+            Some(Cow::Borrowed("Other!A1"))
+        ));
+        assert_eq!(with_sheets_renamed("Data:Other!A1", swapped), None);
+    }
+
+    #[test]
+    fn a_name_without_quotes_takes_the_symbols_beside_it() {
+        for name in ["Data😀", "Cafe\u{301}", "Año👩\u{200D}💻2", "a€b"] {
+            let renamed = with_sheet_renamed(&format!("SUM({name}!$A$1)*2"), name, "New");
+            assert_eq!(renamed.as_deref(), Some("SUM(New!$A$1)*2"), "{name}");
+        }
+        let to_new = |sheet: &str| (sheet == "Data").then_some("New");
+        for other in [
+            "Data😀!$A$1",
+            "Sales📈Data!A1",
+            "Data\u{301}!A1",
+            "€Data!A1",
+        ] {
+            let read = with_sheets_renamed(other, to_new);
+            assert!(matches!(read, Some(Cow::Borrowed(_))), "{other}");
+            assert_eq!(with_sheet_lost(other, "Data"), None, "{other}");
+        }
+        let quoted = with_sheets_renamed("1+\u{A0}'Data'!A1", to_new);
+        assert_eq!(quoted.as_deref(), Some("1+\u{A0}New!A1"));
+    }
+
+    #[test]
+    fn no_error_is_read_as_a_sheet() {
+        let to_new = |_: &str| Some("New");
+        let of_languages = errors_of_every_language().flat_map(Errors::texts);
+        for error in of_languages.chain(["#FIELD!", "#BLOCKED!"]) {
+            let text = format!("IF(Data!$A$1,{error},{error}/Data!B2)");
+            let expected = format!("IF(New!$A$1,{error},{error}/New!B2)");
+            let renamed = with_sheets_renamed(&text, to_new);
+            assert_eq!(renamed.as_deref(), Some(expected.as_str()), "{error}");
+        }
+        for (text, expected) in [
+            ("#REF!A1+Data!A1", "#REF!A1+New!A1"),
+            ("#REF!$A$1:$B$2+Data!A1", "#REF!$A$1:$B$2+New!A1"),
+            ("Data!A1#/Data!B1", "New!A1#/New!B1"),
+        ] {
+            let renamed = with_sheets_renamed(text, to_new);
+            assert_eq!(renamed.as_deref(), Some(expected));
+        }
+        assert_eq!(with_sheet_lost("#VALUE!+1", "Value"), None);
+        assert!(NameText::read("#REF!A1").unwrap().references.is_empty());
+        assert!(reads_lost_cells("#REF!A1"));
+        assert!(!reads_lost_cells("#VALUE!"));
+    }
+
+    #[test]
+    fn a_name_without_a_clear_edge_is_not_read() {
+        for text in [
+            "My\u{A0}Data!A1",
+            "\u{200B}Data!A1",
+            "Data\u{FEFF}!$A$1",
+            "Data !$A$1",
+            "A~Data!A1",
+            "Excel|Data!A1",
+        ] {
+            assert_eq!(with_sheets_renamed(text, |_| None), None, "{text}");
+        }
+        let external = with_sheets_renamed("[1]!Total+Data!A1", |_| Some("New"));
+        assert_eq!(external.as_deref(), Some("[1]!Total+New!A1"));
+    }
+
+    #[test]
     fn a_name_reads_another_workbook_only_through_a_link() {
         for link in [
             "[1]Sheet1!$A$1",
@@ -325,6 +474,7 @@ mod tests {
             "[1]!Rate",
             "SUM(Sales[Qty],[1]Jan:Mar!$A$1)",
             "\"a\"&[1]Sheet1!$A$1",
+            "[1]😀Data!$A$1",
         ] {
             assert!(reads_another_workbook(link), "{link}");
         }
@@ -345,7 +495,14 @@ mod tests {
 
     #[test]
     fn a_name_that_may_read_another_is_told_from_one_that_reads_cells() {
-        for reads in ["Rate", "Rate*2", "SUM(Sheet1!$A$1,Tax)", "'My Sheet'!Rate"] {
+        for reads in [
+            "Rate",
+            "Rate*2",
+            "SUM(Sheet1!$A$1,Tax)",
+            "'My Sheet'!Rate",
+            "😀Rate",
+            "Data😀!Rate",
+        ] {
             assert!(may_read_a_name(reads), "{reads}");
         }
         for own in [
@@ -353,6 +510,7 @@ mod tests {
             "Sheet1!A1*2",
             "'My Sheet'!$A:$B",
             "Sheet1!A:B",
+            "Data😀!$A$1",
             "Sheet1!#REF!",
             "#REF!",
             "#NAME?",

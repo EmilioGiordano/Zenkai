@@ -41,7 +41,7 @@ fn dropped_when_its_sheet_is_written(source: &Path, kind: Unsupported, marker: &
     assert!(!sheet.contains(marker), "{sheet}");
     assert_sound(&same, &original);
 
-    let full = saved_after(source, Edit::RenameSheet);
+    let full = saved_after(source, Edit::HideSheet);
     assert_eq!(full.dropped, found);
     assert!(full.kept.is_empty(), "{:?}", full.kept);
     assert!(scan(&full.bytes).is_empty(), "{:?}", scan(&full.bytes));
@@ -105,7 +105,7 @@ fn a_data_bar_with_its_extension_is_not_reported() {
     let original = std::fs::read(&path).unwrap();
     assert!(held_sheet(&original).contains("conditionalFormattings"));
     assert!(warned_on_open(&path).is_empty());
-    let full = saved_after(&path, Edit::RenameSheet);
+    let full = saved_after(&path, Edit::HideSheet);
     assert!(full.dropped.is_empty(), "{:?}", full.dropped);
 }
 
@@ -460,7 +460,7 @@ fn workbook_protection_is_a_loss_only_when_it_locks_something() {
             locks,
             "{protection}"
         );
-        let whole = saved_after(&path, Edit::RenameSheet);
+        let whole = saved_after(&path, Edit::HideSheet);
         let lost: Vec<&str> = whole.dropped.iter().map(|kind| kind.label()).collect();
         assert_eq!(lost.contains(&"workbook protection"), locks, "{protection}");
         assert_eq!(whole.dropped, found);
@@ -477,13 +477,13 @@ fn a_workbook_with_an_empty_protection_saves_in_place_keeping_every_cell() {
     let patched = save(&book, &path);
     assert!(patched.dropped.is_empty(), "{:?}", patched.dropped);
     assert!(scan(&patched.bytes).is_empty());
-    book.rename_sheet(SheetId(1), "Renamed").unwrap();
+    book.hide_sheet(SheetId(1)).unwrap();
     let whole = save(&book, &path);
     assert!(whole.dropped.is_empty(), "{:?}", whole.dropped);
 
     let reopened = open_xlsx(&path).unwrap().workbook;
     let names: Vec<String> = reopened.sheets().into_iter().map(|s| s.name).collect();
-    assert_eq!(names, ["Held", "Renamed"]);
+    assert_eq!(names, ["Held", "Other"]);
     assert_eq!(reopened.input(SheetId(0), pos("C3")), "8");
     assert_eq!(reopened.input(SheetId(0), pos("D10")), "5");
     for sheet in [SheetId(0), SheetId(1)] {

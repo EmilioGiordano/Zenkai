@@ -34,12 +34,15 @@ fn part_of(bytes: &[u8], name: &str) -> String {
     part
 }
 
-// A workbook of one sheet whose workbook part holds `calc_pr`.
+// A workbook of three sheets whose workbook part holds `calc_pr`.
 fn package(calc_pr: &str) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plain.xlsx");
     let mut book = Workbook::new_empty().unwrap();
     book.set_input(SHEET, cell(0), "1").unwrap();
+    for _ in 0..2 {
+        book.add_sheet().unwrap();
+    }
     save(&book, &path, SaveTarget::Document);
     let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(&path).unwrap())).unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -98,18 +101,23 @@ fn written_whole(path: &Path) -> String {
     calc_pr_of(&part).to_string()
 }
 
-// What a save that writes everything makes of `calc_pr`: a new sheet is one that needs it.
+// A save after it writes everything.
+fn delete_a_sheet(book: &mut Workbook) {
+    book.delete_sheet(SheetId(1)).unwrap();
+}
+
+// What a save that writes everything makes of `calc_pr`.
 fn saved_whole(calc_pr: &str, reader: XlsxReader) -> String {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), calc_pr);
     let mut book = open(&path, reader);
-    book.add_sheet().unwrap();
+    delete_a_sheet(&mut book);
     save(&book, &path, SaveTarget::Document);
     written_whole(&path)
 }
 
 #[test]
-fn a_new_sheet_does_not_turn_iterative_calculation_off() {
+fn a_whole_save_does_not_turn_iterative_calculation_off() {
     for reader in READERS {
         let written = saved_whole(ITERATIVE, reader);
         assert_eq!(written, ITERATIVE_WRITTEN, "{reader:?}");
@@ -191,17 +199,45 @@ fn a_save_that_copies_the_part_keeps_it_as_it_was() {
 }
 
 #[test]
+fn a_sheet_renamed_added_or_moved_keeps_the_settings_as_they_were() {
+    let edits: [fn(&mut Workbook); 3] = [
+        |book| book.rename_sheet(SHEET, "Rates").unwrap(),
+        |book| {
+            book.add_sheet().unwrap();
+        },
+        |book| book.move_sheet(SHEET, 2).unwrap(),
+    ];
+    // The other reader leaves no file to copy from, so the first save writes everything.
+    for (reader, kept) in [
+        (XlsxReader::Fast, ITERATIVE),
+        (XlsxReader::IronCalc, ITERATIVE_WRITTEN),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), ITERATIVE);
+        let mut book = open(&path, reader);
+        for edit in edits {
+            edit(&mut book);
+            save(&book, &path, SaveTarget::Document);
+            let part = part_of(&std::fs::read(&path).unwrap(), WORKBOOK_PART);
+            let is_copied = part.contains(COPIED);
+            assert_eq!(is_copied, reader == XlsxReader::Fast, "{part}");
+            assert_eq!(calc_pr_of(&part), kept, "{reader:?}");
+        }
+    }
+}
+
+#[test]
 fn undo_a_recovery_copy_and_another_kind_of_file_keep_the_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), ITERATIVE);
     let mut book = open(&path, XlsxReader::Fast);
-    book.add_sheet().unwrap();
+    delete_a_sheet(&mut book);
     let recovery = dir.path().join("recovery.xlsx");
     save(&book, &recovery, SaveTarget::Copy);
     assert_eq!(written_whole(&recovery), ITERATIVE_WRITTEN);
 
     let mut recovered = open(&recovery, XlsxReader::Fast);
-    recovered.add_sheet().unwrap();
+    delete_a_sheet(&mut recovered);
     let again = dir.path().join("recovered.xlsx");
     save(&recovered, &again, SaveTarget::Document);
     assert_eq!(written_whole(&again), ITERATIVE_WRITTEN);
@@ -218,7 +254,7 @@ fn a_workbook_that_left_memory_wakes_with_its_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), ITERATIVE);
     let mut book = open(&path, XlsxReader::Fast);
-    book.add_sheet().unwrap();
+    delete_a_sheet(&mut book);
     let dump = dir.path().join("dump.bin");
     let kept = book.hibernate(&dump).unwrap();
     drop(book);

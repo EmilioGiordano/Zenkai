@@ -2121,17 +2121,25 @@ impl Workbook {
     }
 
     // The ids of the sheets a replayed step moves rows or columns on, read before the
-    // replay while the step's sheet indices still hold; every sheet when the step also
-    // changes the sheets themselves.
+    // replay while the step's sheet indices still hold; every sheet when the step both moves
+    // some and changes the sheets themselves.
     fn replay_moves(&mut self, step: HistoryStep) -> Option<Vec<u32>> {
         if !self.model.can_redo() {
             self.carried.redo_emptied();
         }
-        let moved = match step {
-            HistoryStep::Undo => self.model.sheets_moved_by_undo(),
-            HistoryStep::Redo => self.model.sheets_moved_by_redo(),
+        let (moved, lines) = match step {
+            HistoryStep::Undo => (
+                self.model.sheets_moved_by_undo(),
+                self.model.lines_moved_by_undo(),
+            ),
+            HistoryStep::Redo => (
+                self.model.sheets_moved_by_redo(),
+                self.model.lines_moved_by_redo(),
+            ),
         };
-        moved?
+        let none = lines.filter(Vec::is_empty).map(|_| Vec::new());
+        moved
+            .or(none)?
             .into_iter()
             .map(|index| self.model.sheet_key(index))
             .collect()

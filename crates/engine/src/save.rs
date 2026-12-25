@@ -28,8 +28,8 @@ use crate::save_parts::PartWriter;
 use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
-    Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, Stamp, Strings, same_file,
-    selected_sheet, sheet_ids, sheet_prints,
+    Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, SheetList, Stamp, Strings,
+    same_file, selected_sheet, sheet_ids, sheet_names, sheet_prints, sheet_states,
 };
 use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::Relationships;
@@ -401,6 +401,9 @@ fn full_contents(
         worksheets: (0..sheets.len()).map(full_part).collect(),
         remains: vec![Remains::Nothing; sheets.len()],
         sheet_ids: sheet_ids(data.book),
+        copy_sources: carried.copy_sources().clone(),
+        sheet_names: sheet_names(data.book),
+        sheet_states: sheet_states(data.book),
         table_digests: HashMap::new(),
         kept_table_rels: vec![None; sheets.len()],
         held: match carried.links().kept() {
@@ -788,6 +791,7 @@ fn adopt(slot: &SavedSlot, path: &Path, contents: Contents) {
                 stamp,
                 contents,
                 unspliceable: Vec::new(),
+                sheet_list: SheetList::Editable,
             }));
         }
         Err(error) => {
@@ -859,6 +863,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
         if let (Some(held), Some(part)) = (&held, refused.rows) {
             tracing::warn!(%error, %part, "a sheet cannot be spliced; the next save writes it whole");
             slot.refuse_splice(held, part);
+        } else if let (Some(held), SheetList::Refused) = (&held, refused.sheet_list) {
+            tracing::warn!(%error, "the sheets cannot be changed in place; the next save writes everything");
+            slot.refuse_sheet_list(held);
         } else if (base.is_some() && base_failed) || matches!(error, EngineError::ChangedOnDisk(_))
         {
             if base.is_some() {
@@ -1119,13 +1126,14 @@ mod tests {
         (path, reopened)
     }
 
-    // Adding a sheet leaves the file with nothing to copy from, so the save writes it whole.
+    // Only a save that writes every part writes which sheets are hidden.
     fn full_snapshot(
         book: &mut Workbook,
         path: &std::path::Path,
         target: super::SaveTarget,
     ) -> super::SaveSnapshot {
-        book.add_sheet().unwrap();
+        let added = book.add_sheet().unwrap();
+        book.hide_sheet(added).unwrap();
         let snapshot = book.save_snapshot(path, target).unwrap();
         assert!(matches!(snapshot.plan, super::Plan::Full(_)));
         snapshot

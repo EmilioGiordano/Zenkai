@@ -632,8 +632,9 @@ impl HeapBytes for SheetLosses {
             formulas,
             names,
             rules,
+            tables,
         } = self;
-        formulas.heap_bytes() + names.heap_bytes() + rules.heap_bytes()
+        formulas.heap_bytes() + names.heap_bytes() + rules.heap_bytes() + tables.heap_bytes()
     }
 }
 

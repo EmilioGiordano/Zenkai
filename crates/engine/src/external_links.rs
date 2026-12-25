@@ -181,13 +181,25 @@ fn link_of(sheet: &str) -> Option<(usize, String)> {
 // it holds anything else. Without it `[1]` is a column of a table, as in `[1]*2`.
 fn sheet_after(rest: &str, quoted: bool) -> Option<String> {
     if quoted {
-        let (sheet, _) = rest.split_once("'!")?;
-        return Some(sheet.replace("''", "'"));
+        return quoted_sheet(rest);
     }
     let (sheet, _) = rest.split_once('!')?;
     let whole =
         !sheet.contains(|c: char| c.is_whitespace() || "+-*/^&=<>(),;{}[]\"'%@#".contains(c));
     whole.then(|| sheet.to_string())
+}
+
+// A doubled apostrophe is one of the name, even before a `!`, as in `'[1]a''!b'!A1`.
+fn quoted_sheet(rest: &str) -> Option<String> {
+    let mut sheet = String::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' && chars.next_if_eq(&'\'').is_none() {
+            return (chars.next() == Some('!')).then_some(sheet);
+        }
+        sheet.push(c);
+    }
+    None
 }
 
 // For a formula kept as it was written. A bracket after a name is of a table.
@@ -294,6 +306,15 @@ mod tests {
             found("SUM([4]Ene:Mar!A1,'[5]A!B'!A1)"),
             [(4, "Ene:Mar".to_string()), (5, "A!B".to_string())]
         );
+        assert_eq!(
+            found("'[6]a''!b'!A1+'[7]it''s!'!A1+[8]C!A1"),
+            [
+                (6, "a'!b".to_string()),
+                (7, "it's!".to_string()),
+                (8, "C".to_string())
+            ]
+        );
+        assert_eq!(found("'[1]a''!b"), []);
     }
 
     #[test]

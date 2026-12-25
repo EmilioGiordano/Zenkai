@@ -4,7 +4,10 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::lexer::LexerError;
 use crate::expressions::{
     lexer::{Lexer, LexerMode},
-    token::{Error::REF, TokenType::*},
+    token::{
+        Error::REF,
+        TokenType::{self, *},
+    },
     types::ParsedReference,
 };
 use crate::language::get_language;
@@ -558,4 +561,99 @@ fn what_follows_an_error_and_is_no_cell_is_read_on_its_own() {
         Product(crate::expressions::token::OpProduct::Times)
     );
     assert!(matches!(lx.next_token(), Reference { .. }));
+}
+
+fn tokens(formula: &str, mode: LexerMode) -> Vec<TokenType> {
+    let mut lx = new_lexer(formula);
+    lx.set_lexer_mode(mode);
+    let mut tokens = Vec::new();
+    loop {
+        match lx.next_token() {
+            EOF => return tokens,
+            token => tokens.push(token),
+        }
+    }
+}
+
+fn assert_joined(first: &str, last: &str, mode: LexerMode) {
+    let mut expected = tokens(first, mode.clone());
+    assert!(matches!(expected[..], [Reference { .. }]), "{first}");
+    expected.push(Colon);
+    expected.extend(tokens(last, mode.clone()));
+    let formula = format!("{first}:{last}");
+    assert_eq!(tokens(&formula, mode), expected, "{formula}");
+}
+
+#[test]
+fn a_function_or_a_name_ends_a_range_that_starts_with_any_cell() {
+    for first in [
+        "B1",
+        "$B1",
+        "B$1",
+        "$B$1",
+        "Sheet1!B1",
+        "Sheet1!$B1",
+        "Sheet1!B$1",
+        "Sheet1!$B$1",
+        "'It''s here'!$B$1",
+    ] {
+        for last in [
+            "INDEX(B:B,3)",
+            "OFFSET($B$1,2,0)",
+            "LOG10(1)",
+            "Total",
+            "B2_x",
+            "B2.x",
+            "Tbl1[Qty]",
+            "#REF!",
+            "Sheet1!$B$3",
+            "(B3)",
+            "",
+        ] {
+            assert_joined(first, last, LexerMode::A1);
+        }
+    }
+    for first in ["R1C2", "R[1]C[-2]", "Sheet1!R1C2", "'It''s here'!R[1]C2"] {
+        for last in [
+            "INDEX(R1C2:R9C2,3)",
+            "Total",
+            "R2C2_x",
+            "#REF!",
+            "Sheet1!R3C2",
+            "",
+        ] {
+            assert_joined(first, last, LexerMode::R1C1);
+        }
+    }
+}
+
+#[test]
+fn a_cell_or_a_whole_line_still_ends_a_plain_range() {
+    for formula in [
+        "Sheet1!A1:B2",
+        "Sheet1!$A1:B$2",
+        "$A$1:B2",
+        "Sheet1!A:A",
+        "Sheet1!1:3",
+        "'It''s here'!$A:$B",
+    ] {
+        let read = tokens(formula, LexerMode::A1);
+        assert!(matches!(read[..], [Range { .. }]), "{formula}");
+    }
+    for formula in ["Sheet1!R1C1:R[2]C2", "R1C1:R2C2"] {
+        let read = tokens(formula, LexerMode::R1C1);
+        assert!(matches!(read[..], [Range { .. }]), "{formula}");
+    }
+    for formula in ["Sheet1!A:", "$A:INDEX(B:B,1)", "Sheet1!3:INDEX(B:B,1)"] {
+        let read = tokens(formula, LexerMode::A1);
+        assert!(matches!(read[0], Illegal(_)), "{formula}");
+    }
+}
+
+#[test]
+fn a_long_chain_of_ranges_is_read_once() {
+    const LINKS: usize = 20_000;
+    for (link, read) in [("A1:", LINKS), ("Sheet1!$A$1:", 2 * LINKS)] {
+        assert_eq!(tokens(&link.repeat(LINKS), LexerMode::A1).len(), read);
+    }
 }

@@ -9,6 +9,7 @@ use zenkai_xlsx_reader::{PackageLayout, SheetLink, SheetLinks};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::save::rejected;
+use crate::saved::arranged;
 use crate::sheet_elements::Relationships;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +32,29 @@ struct Owned {
 impl Owned {
     fn all(&self) -> BTreeSet<Unsupported> {
         self.elements.union(&self.linked).copied().collect()
+    }
+
+    fn rewritten(&self, written: BTreeSet<Unsupported>, relationships: Relationships) -> Owned {
+        Owned {
+            elements: written,
+            linked: match relationships {
+                // The page setup is written without the id of its printer settings part
+                // (`sheet_settings`), so that link goes even while the part stays.
+                Relationships::Kept => self
+                    .linked
+                    .iter()
+                    .copied()
+                    .filter(|kind| *kind != Unsupported::PrinterSettings)
+                    .collect(),
+                Relationships::TablesOnly => self
+                    .linked
+                    .iter()
+                    .copied()
+                    .filter(|kind| *kind == Unsupported::Tables)
+                    .collect(),
+                Relationships::Dropped => BTreeSet::new(),
+            },
+        }
     }
 
     // Compared source by source: an element written without, such as a slicer list, is lost
@@ -124,6 +148,10 @@ impl Held {
             .collect()
     }
 
+    pub(crate) fn of_sheet(&self, index: usize) -> BTreeSet<Unsupported> {
+        self.sheets.get(index).map(Owned::all).unwrap_or_default()
+    }
+
     // A file a full save wrote holds only the elements it wrote, by sheet.
     pub(crate) fn written_whole(elements: Vec<BTreeSet<Unsupported>>) -> Held {
         Held {
@@ -135,6 +163,14 @@ impl Held {
                     linked: BTreeSet::new(),
                 })
                 .collect(),
+        }
+    }
+
+    // With each sheet where `origins` puts the one it was. A new one holds nothing yet.
+    pub(crate) fn arranged(&self, origins: &[Option<usize>]) -> Held {
+        Held {
+            book: self.book.clone(),
+            sheets: arranged(&self.sheets, origins, Owned::default()),
         }
     }
 
@@ -171,29 +207,23 @@ impl Held {
             .sheets
             .get_mut(index)
             .ok_or_else(|| rejected("a rewritten sheet is not in the file it is written into"))?;
-        let after = Owned {
-            elements: written,
-            linked: match relationships {
-                // The page setup is written without the id of its printer settings part
-                // (`sheet_settings`), so that link goes even while the part stays.
-                Relationships::Kept => owned
-                    .linked
-                    .iter()
-                    .copied()
-                    .filter(|kind| *kind != Unsupported::PrinterSettings)
-                    .collect(),
-                Relationships::TablesOnly => owned
-                    .linked
-                    .iter()
-                    .copied()
-                    .filter(|kind| *kind == Unsupported::Tables)
-                    .collect(),
-                Relationships::Dropped => BTreeSet::new(),
-            },
-        };
+        let after = owned.rewritten(written, relationships);
         let lost = owned.lost_in(&after);
         *owned = after;
         Ok(lost)
+    }
+
+    // What `rewrite` would return.
+    pub(crate) fn lost_if_rewritten(
+        &self,
+        index: usize,
+        written: BTreeSet<Unsupported>,
+        relationships: Relationships,
+    ) -> BTreeSet<Unsupported> {
+        self.sheets
+            .get(index)
+            .map(|owned| owned.lost_in(&owned.rewritten(written, relationships)))
+            .unwrap_or_default()
     }
 }
 
