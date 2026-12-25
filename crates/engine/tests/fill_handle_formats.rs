@@ -494,6 +494,26 @@ fn a_fill_over_merged_cells_writes_each_one_and_keeps_the_merge() {
 }
 
 #[test]
+fn a_text_with_an_apostrophe_under_the_text_format_is_copied_whole() {
+    for (cells, source, target) in [(1, "A1", "A1:A2"), (2, "A1:A2", "A1:A4")] {
+        let mut book = Workbook::new_empty().unwrap();
+        for pos in range("A1:A2").positions().take(cells) {
+            book.set_input(SHEET, pos, "'007").unwrap();
+            book.set_number_format(SHEET, Range::single(pos), "@")
+                .unwrap();
+        }
+        let before = everything(&book, "A1:A4");
+        extend(&mut book, source, target, FillMode::Copy);
+        let filled = everything(&book, target);
+        assert!(filled.iter().all(|cell| *cell == before[0]), "{filled:?}");
+        book.undo().unwrap();
+        assert_eq!(everything(&book, "A1:A4"), before);
+        book.redo().unwrap();
+        assert_eq!(everything(&book, target), filled);
+    }
+}
+
+#[test]
 fn a_long_column_takes_its_formats_and_gives_them_back() {
     const LAST: i64 = 100_000;
     let mut book = typed(&[("A1", "10%"), ("A2", "20%"), ("B1", "$1"), ("C1", "7")]);
