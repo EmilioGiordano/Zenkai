@@ -35,9 +35,8 @@ fn evaluated_arrays(worksheet: &Worksheet) -> Vec<ArrayArea> {
 }
 
 impl Model<'_> {
-    /// Gives each array formula of an opened file the cells of its range that the file leaves
-    /// out or holds blank. They exist before the evaluation, so a formula that reads one of
-    /// them evaluates the array first.
+    // Must run before the evaluation: a formula that reads one of these cells then evaluates
+    // the array first. The 0 is what a missing cell counts as in a circular reference.
     pub(crate) fn add_missing_array_cells(&mut self) {
         for worksheet in &mut self.workbook.worksheets {
             for area in evaluated_arrays(worksheet) {
@@ -50,7 +49,7 @@ impl Model<'_> {
                         let cell = Cell::new_spill_cell(
                             worksheet.get_style(row, column),
                             area.anchor,
-                            SpillValue::Text(String::new()),
+                            SpillValue::Number(0.0),
                         );
                         if !worksheet.sheet_data.has_row(row) {
                             self.result_text.add_row();
@@ -59,7 +58,10 @@ impl Model<'_> {
                         if self.result_text.is_spent() {
                             return;
                         }
-                        worksheet.sheet_data.insert(row, column, cell);
+                        let room = (area.last_column - column + 1) as usize;
+                        worksheet
+                            .sheet_data
+                            .insert_with_room(row, column, cell, room);
                     }
                 }
             }
@@ -80,7 +82,7 @@ mod tests {
     fn lone_anchor(value: FormulaValue) -> Workbook {
         let mut model = Model::new_empty("array", "en", "UTC", "en").unwrap();
         model
-            .set_user_array_formula(0, 1, 1, 1, ROWS, "=5")
+            .set_user_array_formula(0, 1, 1, 1, ROWS, "=ROW(A1:A1000)")
             .unwrap();
         let mut book = model.workbook;
         let sheet_data = &mut book.worksheets[0].sheet_data;
@@ -110,7 +112,7 @@ mod tests {
         let mut model = Model::from_workbook_within(book, "en", budget + 1024 * 1024).unwrap();
         model.evaluate_opened().unwrap();
         assert_eq!(cells(&model), ROWS as usize);
-        assert_eq!(model.get_formatted_cell_value(0, ROWS, 1).unwrap(), "5");
+        assert_eq!(model.get_formatted_cell_value(0, ROWS, 1).unwrap(), "1000");
     }
 
     #[test]
