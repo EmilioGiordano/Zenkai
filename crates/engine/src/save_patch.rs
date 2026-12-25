@@ -357,10 +357,6 @@ pub(crate) fn patch_plan(
             .collect(),
         xml: get_filter_database_xml(&data.book.worksheets),
     });
-    let (styles, appendix) = match changed.is_empty() {
-        true => (saved.styles, None),
-        false => saved.styles.grown(&data.book.styles)?,
-    };
     let mut held = saved.held.clone();
     let mut remains = saved.remains.clone();
     let mut kept_table_rels = saved.kept_table_rels.clone();
@@ -392,6 +388,7 @@ pub(crate) fn patch_plan(
     let edits_other_sheets = moved || !renamed.is_empty() || !removed.is_empty();
     let mut written_whole = BTreeSet::new();
     let mut written_errors = Vec::new();
+    let any_changed = !changed.is_empty();
     let mut pending = changed;
     // A sheet that names a table this save unlinks is written whole, also when it did not
     // change: a copy of its rows would name a table the file no longer holds.
@@ -525,6 +522,15 @@ pub(crate) fn patch_plan(
             })
         });
         whole.extend(pending.iter().copied());
+    };
+    let (styles, appendix) = match any_changed {
+        true => {
+            let written = written_whole
+                .iter()
+                .filter_map(|&index| data.book.worksheets.get(index));
+            saved.styles.grown(&data.book.styles, written)?
+        }
+        false => (saved.styles, None),
     };
     let mut stored_errors = saved.stored_errors.clone();
     // A sheet written by rows and then whole is there twice, the last time as it is written.

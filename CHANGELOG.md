@@ -230,6 +230,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- Saving after adding a highlight rule keeps the charts, images, comments, tables and pivot tables of the workbook, which were dropped with a warning. The same for any save of a workbook that has a conditional format reading another sheet.
+  ([#907](https://github.com/EmilioGiordano/Zenkai/issues/907))
 - A workbook with an exclamation mark in a sheet name, such as `hey!`, opens and saves as in Excel, with the formulas and names that read that sheet. Before, Zenkai could not open such a file as a workbook, and saving failed after giving a sheet that name.
   ([#711](https://github.com/EmilioGiordano/Zenkai/issues/711))
 - A save that cannot write the new file, for example because the disk is full, gives that reason. Before, it could say that the file had changed on disk and offer to replace it.
