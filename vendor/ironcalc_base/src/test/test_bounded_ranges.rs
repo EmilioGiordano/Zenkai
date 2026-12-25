@@ -5,8 +5,10 @@
 // cell is still there after an edit that does not reach it.
 
 use super::test_name_dependencies::{
-    assert_as_evaluated_in_full, assert_incremental, fill, plant, runs, set, shown, with_names,
+    assert_as_evaluated_in_full, assert_incremental, plant, set, shown, with_names,
 };
+use crate::expressions::types::Area;
+use crate::UserModel;
 
 const FILLED: (&str, &str) = ("filled", "=Sheet1!$A$1:INDEX(Sheet1!$A:$A,3)");
 const LAST: (&str, &str) = ("last", "=Sheet1!$A$3");
@@ -75,11 +77,23 @@ fn a_range_whose_ends_cannot_be_bounded_is_evaluated_after_every_edit() {
     }
 }
 
+// Column C from the first row.
+fn fill(model: &mut UserModel, formula: &str, last: i32) {
+    set(model, 1, 3, formula);
+    let source = Area {
+        sheet: 0,
+        row: 1,
+        column: 3,
+        width: 1,
+        height: 1,
+    };
+    model.auto_fill_rows(&source, last).unwrap();
+}
+
 #[test]
-fn a_range_to_index_filled_down_a_column_is_followed_as_one() {
+fn a_range_to_index_filled_down_a_column_is_followed_from_each_cell() {
     let mut model = with_names(&[]);
-    fill(&mut model, "=SUM(A$1:INDEX(A:A,ROW()))", 1, 20);
-    assert_eq!(runs(&model), 1);
+    fill(&mut model, "=SUM(A$1:INDEX(A:A,ROW()))", 20);
     assert_eq!(shown(&model, 20, 3), "10");
     plant(&mut model, 9, 3);
     set(&mut model, 30, 9, "7");
@@ -112,7 +126,7 @@ fn a_range_to_index_filled_down_a_column_is_followed_as_one() {
 #[test]
 fn ends_that_part_down_a_column_are_followed_from_each_cell() {
     let mut model = with_names(&[]);
-    fill(&mut model, "=SUM(B1:INDEX(B$1:B$30,30))", 1, 40);
+    fill(&mut model, "=SUM(B1:INDEX(B$1:B$30,30))", 40);
     assert_eq!(shown(&model, 1, 3), "300");
     assert_eq!(shown(&model, 40, 3), "110");
     set(&mut model, 38, 2, "20");
@@ -190,7 +204,7 @@ fn a_rule_over_a_range_whose_ends_part_reads_what_each_cell_does() {
     };
     model.add_conditional_formatting(0, "E1:E40", rule).unwrap();
     set(&mut model, 38, 2, "50");
-    let styles = |model: &crate::UserModel| -> Vec<String> {
+    let styles = |model: &UserModel| -> Vec<String> {
         (1..=40)
             .map(|row| {
                 let style = model.get_model().get_extended_style_for_cell(0, row, 5);
@@ -198,7 +212,7 @@ fn a_rule_over_a_range_whose_ends_part_reads_what_each_cell_does() {
             })
             .collect()
     };
-    let mut fresh = crate::UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+    let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
     fresh.evaluate();
     assert_eq!(styles(&model), styles(&fresh));
 }

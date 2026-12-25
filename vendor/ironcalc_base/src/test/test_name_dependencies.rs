@@ -94,7 +94,7 @@ fn an_edit_evaluates_only_the_cells_whose_names_read_it() {
     }
 }
 
-pub(super) fn fill(model: &mut UserModel, formula: &str, first: i32, last: i32) {
+fn fill(model: &mut UserModel, formula: &str, first: i32, last: i32) {
     set(model, first, 3, formula);
     let below = Area {
         sheet: 0,
@@ -106,7 +106,7 @@ pub(super) fn fill(model: &mut UserModel, formula: &str, first: i32, last: i32) 
     assert!(model.fill_formula((first, 3), &below).unwrap());
 }
 
-pub(super) fn runs(model: &UserModel) -> usize {
+fn runs(model: &UserModel) -> usize {
     let dependencies = model.get_model().dependencies.as_ref().unwrap();
     dependencies.index.run_areas().len()
 }

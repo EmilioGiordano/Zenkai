@@ -169,9 +169,15 @@ fn apply(model: &mut UserModel, op: &Op) -> Result<(), String> {
         Op::Clear(row, column, height, width) => {
             model.range_clear_contents(&area(*row, *column, *height, *width))
         }
-        Op::Fill(row, column, rows) => model
-            .fill_formula((*row, *column), &area(row + 1, *column, *rows, 1))
-            .map(|_| ()),
+        Op::Fill(row, column, rows) => {
+            // As the fill handle does with a formula the cells cannot share.
+            let shared = model.fill_formula((*row, *column), &area(row + 1, *column, *rows, 1));
+            if shared? {
+                Ok(())
+            } else {
+                model.auto_fill_rows(&area(*row, *column, 1, 1), row + rows)
+            }
+        }
         Op::InsertRows(sheet, row, count) => model.insert_rows(*sheet, *row, *count),
         Op::DeleteRows(sheet, row, count) => model.delete_rows(*sheet, *row, *count),
         Op::InsertColumn(sheet, column) => model.insert_columns(*sheet, *column, 1),
