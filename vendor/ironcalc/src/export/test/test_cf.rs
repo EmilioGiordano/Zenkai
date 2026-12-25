@@ -1134,6 +1134,19 @@ fn formula_rule(formula: &str) -> CfRuleInput {
     }
 }
 
+// Stored as a file brings it: adding a rule reads its formula and turns tables into ranges.
+fn add_stored_rule(model: &mut Model, text: &str) {
+    model
+        .add_conditional_formatting(0, "A1:A3", formula_rule("=1"))
+        .unwrap();
+    let rules = &mut model.workbook.worksheets[0].conditional_formatting;
+    let Some(CfRule::Formula { formula, .. }) = rules.last_mut().map(|entry| &mut entry.cf_rule)
+    else {
+        panic!("not a formula rule");
+    };
+    *formula = text.to_string();
+}
+
 #[test]
 fn rule_formulas_are_saved_with_the_prefixes_excel_expects() {
     let expressions = [
@@ -1247,8 +1260,17 @@ fn a_moved_rule_keeps_the_prefix_its_file_had() {
 }
 
 #[test]
+fn a_rule_formula_naming_a_whole_table_keeps_its_text() {
+    let mut model = super::test_export::sales_model();
+    add_stored_rule(&mut model, "=COUNTA(Sales)>1");
+    let (_, sheet) = saved_sheet(&model);
+    let written = "<formula>COUNTA(Sales)&gt;1</formula>";
+    assert!(sheet.contains(written), "{sheet}");
+}
+
+#[test]
 fn a_rule_formula_that_needs_no_prefix_is_saved_as_the_file_wrote_it() {
-    let too_long = format!("DAYS(1,2){}", "+1".repeat(4096));
+    let too_long = format!("DAYS(1,{}2)", " ".repeat(8192));
     let texts = [
         "SUM( A1 , 2 )>1",
         "_xlfn.NOTAFUNCTION(A1)",
@@ -1258,16 +1280,7 @@ fn a_rule_formula_that_needs_no_prefix_is_saved_as_the_file_wrote_it() {
     ];
     let mut model = new_empty_model();
     for text in texts {
-        model
-            .add_conditional_formatting(0, "A1:A3", formula_rule("=1"))
-            .unwrap();
-        let rules = &mut model.workbook.worksheets[0].conditional_formatting;
-        let Some(CfRule::Formula { formula, .. }) =
-            rules.last_mut().map(|entry| &mut entry.cf_rule)
-        else {
-            panic!("not a formula rule");
-        };
-        *formula = format!("={text}");
+        add_stored_rule(&mut model, &format!("={text}"));
     }
     model.evaluate();
     let (_, sheet) = saved_sheet(&model);

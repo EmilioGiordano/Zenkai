@@ -2382,7 +2382,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The xlsx export writes the formulas of conditional formats with those prefixes too, and an `@` as
   `_xlfn.SINGLE` (`get_rules_for_excel` in `ironcalc`'s `src/export/conditional_formatting.rs`,
   which `write_worksheet_xml` now takes the rules from). They were written as stored. A formula the
-  prefixes do not change keeps its text. Needs the patch above. Tests: the last four in
+  prefixes do not change keeps its text. Needs the patch above. Tests: the last five in
   `src/export/test/test_cf.rs`.
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found

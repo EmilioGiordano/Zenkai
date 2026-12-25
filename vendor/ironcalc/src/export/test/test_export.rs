@@ -1541,7 +1541,7 @@ fn structured_references_are_kept_and_exported_as_their_ranges() {
 }
 
 // A table Sales over A1:B4 with Qty 10, 12 and 14, and Sales[Qty] summed in D1 to D3.
-fn sales_model() -> Model<'static> {
+pub(super) fn sales_model() -> Model<'static> {
     let mut model = new_empty_model();
     for (row, (item, qty)) in (1..).zip([("Item", "Qty"), ("a", "10"), ("b", "12"), ("c", "14")]) {
         model.set_user_input(0, row, 1, item.to_string()).unwrap();
