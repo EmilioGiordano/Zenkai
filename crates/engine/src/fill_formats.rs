@@ -58,8 +58,9 @@ impl Workbook {
                     entered_under: if as_general { 0 } else { style },
                     is_formula,
                     loses_apostrophe,
-                    // A formula takes the number format of the cells it reads.
-                    given_back: as_general || loses_apostrophe,
+                    // A formula takes the number format of the cells it reads, and a number written
+                    // as 1E-06 takes a scientific one.
+                    given_back: is_formula || is_value || loses_apostrophe,
                 }
             })
             .collect())
