@@ -3855,8 +3855,10 @@ impl Workspace {
             match found {
                 Ok(totals) if totals.is_empty() => {}
                 Ok(totals) => {
-                    self.edit(window, cx, move |wb| {
-                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)
+                    self.edit_over(sheet, window, cx, move |wb| {
+                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)?;
+                        let targets = totals.iter().map(|total| Range::single(total.target));
+                        Ok(targets.collect())
                     });
                 }
                 Err(auto_sum::TooLarge) => {
@@ -3885,8 +3887,8 @@ impl Workspace {
             // An ISO date is recognised and formatted by the engine in one undo step.
             let text = now.format("%Y-%m-%d").to_string();
             let dates = yearless_dates();
-            self.edit(window, cx, move |wb| {
-                enter_text(wb, sheet, active, &text, dates)
+            self.edit_over(sheet, window, cx, move |wb| {
+                enter_text(wb, sheet, active, &text, dates).map(|()| vec![Range::single(active)])
             });
             return;
         }
@@ -3894,15 +3896,13 @@ impl Workspace {
         // Excel stores a time of day as the fraction of a day.
         let fraction = (now - midnight).num_milliseconds() as f64 / 86_400_000.0;
         let text = fraction.to_string();
-        self.edit(window, cx, move |wb| {
+        self.edit_over(sheet, window, cx, move |wb| {
+            let cell = Range::single(active);
             wb.as_one_undo_step(|wb| {
                 wb.set_input(sheet, active, &text)?;
-                wb.apply_style(
-                    sheet,
-                    Range::single(active),
-                    StyleChange::NumberFormat(NumberFormat::Time),
-                )
-            })
+                wb.apply_style(sheet, cell, StyleChange::NumberFormat(NumberFormat::Time))
+            })?;
+            Ok(vec![cell])
         });
     }
 
