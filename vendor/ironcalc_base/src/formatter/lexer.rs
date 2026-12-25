@@ -312,6 +312,15 @@ impl Lexer {
         None
     }
 
+    // After an `e`: 0.00e+00 and `eur` are not a year, but e-mm-dd is.
+    fn continues_an_exponent_or_a_word(&self) -> bool {
+        match self.chars[self.position..] {
+            ['+' | '-', digit, ..] => matches!(digit, '0' | '#' | '?'),
+            [next, ..] => next.is_alphabetic(),
+            [] => false,
+        }
+    }
+
     pub fn peek_token(&mut self) -> Token {
         let position = self.position;
         let token = self.next_token();
@@ -490,7 +499,12 @@ impl Lexer {
                     while let Some('e') = self.peek_char() {
                         self.read_next_char();
                     }
-                    Token::Year
+                    if self.continues_an_exponent_or_a_word() {
+                        self.set_error("Unexpected character after 'e'");
+                        Token::ILLEGAL
+                    } else {
+                        Token::Year
+                    }
                 }
                 'h' | 'H' => {
                     let mut h = 1;

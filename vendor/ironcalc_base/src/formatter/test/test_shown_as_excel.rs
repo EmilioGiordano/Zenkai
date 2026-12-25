@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::{formatter::format::format_number, locale::get_locale};
+use crate::{
+    formatter::{format::format_number, lexer::is_likely_date_number_format},
+    locale::get_locale,
+};
 
 fn check(locale: &str, cases: &[(f64, &str, &str)]) {
     let locale = get_locale(locale).unwrap();
@@ -61,6 +64,15 @@ fn the_year_of_an_era_is_the_whole_year() {
             (44_731.0, "e", "2022"),
             (44_731.0, "ee", "2022"),
             (44_731.0, "e/m/d", "2022/6/19"),
+            (44_731.0, "e-mm-dd", "2022-06-19"),
         ],
     );
+}
+
+#[test]
+fn an_e_in_an_exponent_or_a_word_is_no_date() {
+    for format in ["0.00e+00", "0e-0", "#,##0 eur"] {
+        assert!(!is_likely_date_number_format(format), "{format}");
+    }
+    assert!(is_likely_date_number_format("e"));
 }
