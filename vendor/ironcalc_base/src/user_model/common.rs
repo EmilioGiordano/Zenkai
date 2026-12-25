@@ -2098,9 +2098,10 @@ impl<'a> UserModel<'a> {
             column,
             count: column_count,
         });
-        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
-        if let Some(new) = worksheet.plan_inserted_width(column, width) {
-            let old = std::mem::replace(&mut worksheet.cols, new.clone());
+        let changed = self
+            .model
+            .inherit_column_entry(sheet, column, column_count, width)?;
+        if let Some((old, new)) = changed {
             diff_list.push(Diff::SetColumnEntries { sheet, old, new });
         }
         self.move_auto_filter(

@@ -231,7 +231,7 @@ fn an_apostrophe_is_not_inherited() {
 }
 
 #[test]
-fn sizes_hidden_rows_and_merges_are_not_inherited() {
+fn sizes_are_inherited_and_hidden_lines_and_merges_are_not() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("merged.xlsx");
     let mut source = Source::new();
@@ -242,14 +242,12 @@ fn sizes_hidden_rows_and_merges_are_not_inherited() {
     source.save(&path).unwrap();
     let mut book = open_xlsx(&path).unwrap().workbook;
     let merged = book.merged(SHEET);
-    let default_row = book.row_sizes(SHEET, &[row(9)]);
-    let default_column = book.column_sizes(SHEET, &[column("H")]);
-
     book.set_column_width(SHEET, column("B"), 200.0).unwrap();
     book.insert_columns(SHEET, column("C"), 1).unwrap();
     assert!(is_bold(&book, "C1"));
     assert_eq!(book.merged(SHEET), merged);
-    assert_eq!(book.column_sizes(SHEET, &[column("C")]), default_column);
+    let width = book.column_sizes(SHEET, &[column("C")])[0];
+    assert_eq!((width.pixels, width.own), (200.0, true));
 
     book.set_row_height(SHEET, row(1), 60.0).unwrap();
     book.set_rows_hidden(SHEET, Range::single(at("A1")), true)
@@ -257,7 +255,8 @@ fn sizes_hidden_rows_and_merges_are_not_inherited() {
     book.insert_rows(SHEET, row(2), 1).unwrap();
     assert!(is_bold(&book, "A2") && is_bold(&book, "B2"));
     assert_eq!(book.merged(SHEET), merged);
-    assert_eq!(book.row_sizes(SHEET, &[row(2)]), default_row);
+    let height = book.row_sizes(SHEET, &[row(2)])[0];
+    assert_eq!((height.pixels, height.own), (60.0, true));
 }
 
 #[test]
@@ -649,7 +648,7 @@ fn the_first_row_of_a_table_without_a_header_is_like_any_other() {
 #[test]
 fn the_cells_a_table_row_gives_count_for_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let mut book = beside_tables(dir.path(), 0);
+    let book = beside_tables(dir.path(), 0);
     let (start, depth) = (shown(&book), book.undo_depth());
     // Two cells of the data row have a format; the four bold ones of the header do not count,
     // or five of these runs would pass the limit of 16 full columns.
@@ -657,4 +656,137 @@ fn the_cells_a_table_row_gives_count_for_the_limit() {
     assert!(book.check_inserts(SHEET, LineAxis::Row, &runs(7)).is_ok());
     assert!(book.check_inserts(SHEET, LineAxis::Row, &runs(9)).is_err());
     assert_eq!((shown(&book), book.undo_depth()), (start, depth));
+}
+
+// As Excel saves it: B 25 characters wide and Text, C 5, and a column inserted at C.
+#[test]
+fn inserted_columns_take_the_width_of_the_one_on_their_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sized.xlsx");
+    for styled in [true, false] {
+        let mut book = Workbook::new_empty().unwrap();
+        enter(&mut book, "A1", "1");
+        book.set_column_width(SHEET, column("B"), 180.0).unwrap();
+        book.set_column_width(SHEET, column("C"), 40.0).unwrap();
+        if styled {
+            format(&mut book, "B1:B1048576", "@");
+        }
+        let start = book.sizes(SHEET);
+        book.insert_columns(SHEET, column("C"), 2).unwrap();
+        let widths = |book: &Workbook| ["B", "C", "D", "E"].map(|letter| pixels(book, letter));
+        assert_eq!(widths(&book), [180.0, 180.0, 180.0, 40.0]);
+        assert_eq!(code(&book, "D9") == "@", styled);
+        let inserted = book.sizes(SHEET);
+        for _ in 0..2 {
+            book.undo().unwrap();
+            assert_eq!(book.sizes(SHEET), start);
+            book.redo().unwrap();
+            assert_eq!(book.sizes(SHEET), inserted);
+        }
+        saved(&book, &path);
+        let columns = column_elements(&path);
+        let of_the_left = r#" width="25.7109375" customWidth="1""#;
+        assert!(
+            columns
+                .iter()
+                .any(|col| col.contains(r#" max="4""#) && col.contains(of_the_left)),
+            "{columns:?}"
+        );
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+            assert_eq!(widths(&reopened), widths(&book));
+        }
+    }
+}
+
+#[test]
+fn inserted_rows_take_the_height_set_by_hand_above_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sized.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "A3", "1");
+    book.set_row_height(SHEET, row(3), 40.0).unwrap();
+    book.set_row_height(SHEET, row(4), 25.0).unwrap();
+    let start = book.sizes(SHEET);
+    book.insert_rows(SHEET, row(4), 2).unwrap();
+    let heights = |book: &Workbook| {
+        let rows = [3, 4, 5, 6].map(row);
+        book.row_sizes(SHEET, &rows)
+            .iter()
+            .map(|size| (size.pixels, size.own))
+            .collect::<Vec<_>>()
+    };
+    let expected = [(40.0, true), (40.0, true), (40.0, true), (25.0, true)];
+    assert_eq!(heights(&book), expected);
+    let inserted = book.sizes(SHEET);
+    book.undo().unwrap();
+    assert_eq!(book.sizes(SHEET), start);
+    book.redo().unwrap();
+    assert_eq!(book.sizes(SHEET), inserted);
+    saved(&book, &path);
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(heights(&reopened), expected);
+    }
+}
+
+// A row that wraps its text is as high as the text needs, which a new row does not.
+#[test]
+fn a_height_that_comes_from_the_content_is_not_inherited() {
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "A1", "one\ntwo\nthree");
+    let area = Range::parse_a1("A1").unwrap();
+    book.apply_style(SHEET, area, StyleChange::Wrap(true))
+        .unwrap();
+    let by_default = book.row_sizes(SHEET, &[row(9)]);
+    assert!(book.row_sizes(SHEET, &[row(1)])[0].pixels > by_default[0].pixels);
+    book.insert_rows(SHEET, row(2), 1).unwrap();
+    assert_eq!(book.row_sizes(SHEET, &[row(2)]), by_default);
+}
+
+#[test]
+fn lines_inserted_beside_hidden_ones_are_shown_at_their_size() {
+    let hide_columns = |book: &mut Workbook, area: &str| {
+        let area = Range::parse_a1(area).unwrap();
+        book.set_columns_hidden(SHEET, area, true).unwrap();
+    };
+    // Inside the hidden columns B to D and after them, with a width of their own and without.
+    for (width, at_column) in [
+        (None, "C"),
+        (None, "E"),
+        (Some(180.0), "C"),
+        (Some(180.0), "E"),
+    ] {
+        let mut book = Workbook::new_empty().unwrap();
+        let by_default = pixels(&book, "H");
+        if let Some(width) = width {
+            for letter in ["B", "C", "D"] {
+                book.set_column_width(SHEET, column(letter), width).unwrap();
+            }
+        }
+        hide_columns(&mut book, "B1:D1");
+        let start = book.sizes(SHEET);
+        book.insert_columns(SHEET, column(at_column), 1).unwrap();
+        assert_eq!(pixels(&book, at_column), width.unwrap_or(by_default));
+        assert_eq!(pixels(&book, "B"), 0.0);
+        let inserted = book.sizes(SHEET);
+        book.undo().unwrap();
+        assert_eq!(book.sizes(SHEET), start);
+        book.redo().unwrap();
+        assert_eq!(book.sizes(SHEET), inserted);
+    }
+
+    let mut book = Workbook::new_empty().unwrap();
+    let by_default = book.row_sizes(SHEET, &[row(9)])[0].pixels;
+    book.set_row_height(SHEET, row(2), 40.0).unwrap();
+    book.set_rows_hidden(SHEET, Range::parse_a1("A2:A3").unwrap(), true)
+        .unwrap();
+    book.insert_rows(SHEET, row(4), 1).unwrap();
+    book.insert_rows(SHEET, row(3), 1).unwrap();
+    let heights: Vec<f32> = book
+        .row_sizes(SHEET, &[2, 3, 4, 5].map(row))
+        .iter()
+        .map(|size| size.pixels)
+        .collect();
+    assert_eq!(heights, [0.0, 40.0, 0.0, by_default]);
 }

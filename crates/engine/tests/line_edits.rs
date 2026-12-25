@@ -899,6 +899,29 @@ fn check_inherited(
     }
 }
 
+// The width or the height, set by hand, of a line.
+fn custom_size(worksheet: &Worksheet, edit: Edit, line: i32) -> Option<f64> {
+    if edit.on_rows() {
+        let entry = worksheet.rows.iter().find(|entry| entry.r == line)?;
+        entry.custom_height.then_some(entry.height)
+    } else {
+        let mut entries = worksheet.cols.iter();
+        let entry = entries.find(|col| (col.min..=col.max).contains(&line))?;
+        entry.custom_width.then_some(entry.width)
+    }
+}
+
+fn check_inherited_size(edit: Edit, model: &UserModel) {
+    let (Edit::InsertRows(at, count) | Edit::InsertColumns(at, count)) = edit else {
+        return;
+    };
+    let worksheet = &model.get_model().workbook.worksheets[0];
+    for line in at..at + count {
+        let expected = custom_size(worksheet, edit, at - 1);
+        assert_eq!(custom_size(worksheet, edit, line), expected, "{edit:?}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 512,
@@ -937,6 +960,7 @@ proptest! {
         let edited = cells(&model);
         let moved = check_moved(&sheet, edit, &start.cells, &edited);
         check_inherited(edit, &formatted, &model, &edited);
+        check_inherited_size(edit, &model);
         let total = MOVED.fetch_add(u32::try_from(moved).unwrap(), Ordering::Relaxed);
         if total / 1000 != (total + u32::try_from(moved).unwrap()) / 1000 {
             writeln!(std::io::stderr(), "{total} cells moved").unwrap();

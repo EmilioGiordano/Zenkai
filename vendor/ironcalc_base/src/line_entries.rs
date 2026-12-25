@@ -8,6 +8,7 @@
 //! exactly.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use crate::auto_filter::ListedRows;
 use crate::constants::{self, LAST_COLUMN, LAST_ROW};
@@ -252,6 +253,41 @@ impl Worksheet {
             }
         }
         slots
+    }
+
+    pub(crate) fn column_entry(&self, column: i32) -> Option<Col> {
+        self.column_slots(column, column).pop().flatten()
+    }
+
+    /// The entries of the sheet's columns once the inserted `columns` have `entry`, at the
+    /// width `by_default` when it is one of the default width. `None` when nothing changes, as
+    /// for columns inserted inside a run that already gives them the same.
+    pub(crate) fn plan_inserted_columns(
+        &self,
+        columns: RangeInclusive<i32>,
+        entry: Option<Col>,
+        by_default: f64,
+    ) -> Option<Vec<Col>> {
+        let (first, last) = columns.into_inner();
+        let slots = self.column_slots(first, last);
+        let is_given = |slot: &Option<Col>| match (slot, &entry) {
+            (Some(slot), Some(entry)) => same_column_properties(slot, entry),
+            (Some(slot), None) => {
+                !slot.hidden && slot.style.unwrap_or(0) == 0 && slot.has_default_width()
+            }
+            (None, None) => true,
+            (None, Some(_)) => false,
+        };
+        if slots.iter().all(is_given) {
+            return None;
+        }
+        let entry = entry.map(|mut entry| {
+            if entry.has_default_width() {
+                entry.width = by_default;
+            }
+            entry
+        });
+        self.cols_with_slots(first, last, &vec![entry; slots.len()])
     }
 
     // `self.cols` with the columns `first` to `last` given as `slots`. An entry that

@@ -1372,13 +1372,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   new ones with what they hold. `UserModel::insert_rows_with_formats` takes the columns whose
   new cells look like the row below instead (`RowInsert::from_below`), the ones of a table
   whose header is above; `Diff::InsertRows` keeps them for redo, so the bitcode encoding of an
-  undo step changed. An insert that would make more than 16 columns of such cells
-  is refused before it changes anything, and `UserModel::check_row_inserts` and
-  `check_column_inserts` tell it for several inserts together. A new column with the style of
-  the one on its left gets the width the caller says a column without an entry has
-  (`UserModel::insert_columns_of_width`), not marked as set by hand, in a
-  `Diff::SetColumnEntries` of the same step. `Model::insert_rows` and `insert_columns`, and undoing
-  a deletion, give no format. Needs the patch above that moves cells as they are stored. Tests:
+  undo step changed. An insert that would make more than 16 columns of such cells is refused
+  before it changes anything, and `UserModel::check_row_inserts` and `check_column_inserts` tell
+  it for several inserts together. The new lines also take the height set by hand of the row
+  above, or the width of the column on the left when it is not the default one, and are shown
+  even when that line is hidden. A new column with a style and no such width gets the width the
+  caller says a column without an entry has (`UserModel::insert_columns_of_width`), not marked
+  as set by hand. The column entries go in a `Diff::SetColumnEntries` of the same step.
+  `Model::insert_rows` and `insert_columns`, and undoing a deletion, give neither. Needs the patch above that moves cells as they are stored. Tests:
   in the module, `crates/engine/tests/line_formats.rs` and `crates/engine/tests/line_edits.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the

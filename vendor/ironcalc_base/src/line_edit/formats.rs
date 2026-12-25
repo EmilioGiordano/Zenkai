@@ -1,6 +1,7 @@
 //! Inserted rows take the format of the row above and inserted columns that of the column on
-//! their left, as in Excel. No content or hidden state. In the columns the caller names, the
-//! ones of a table whose header is above, new rows take the format of the row below.
+//! their left, as in Excel, and its size when it has one of its own. No content or hidden
+//! state. In the columns the caller names, the ones of a table whose header is above, new rows
+//! take the format of the row below.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -40,7 +41,7 @@ pub struct RowInsert {
 #[derive(Default)]
 pub(crate) struct InheritedFormats {
     cells: Vec<StyledCell>,
-    row_style: Option<i32>,
+    row_entry: Option<Row>,
 }
 
 impl LineEdit {
@@ -92,6 +93,26 @@ impl Worksheet {
                 }
             })
             .filter(|cell| cell.style != cell.line_style)
+    }
+
+    // The entry of the rows inserted under `above`: its style and a height set by hand. One
+    // that only comes from the content above is not theirs.
+    fn entry_of_new_rows(&self, above: i32) -> Option<Row> {
+        let entry = self.row_entry(above)?;
+        let custom_height = entry.custom_height && entry.height > 0.0;
+        (entry.custom_format || custom_height).then(|| Row {
+            r: above,
+            height: if custom_height {
+                entry.height
+            } else {
+                DEFAULT_ROW_HEIGHT / ROW_HEIGHT_FACTOR
+            },
+            has_height: custom_height,
+            custom_format: entry.custom_format,
+            custom_height,
+            s: if entry.custom_format { entry.s } else { 0 },
+            hidden: false,
+        })
     }
 
     fn row_style_in_force(&self, row: i32) -> Option<i32> {
@@ -150,7 +171,7 @@ impl Worksheet {
         &mut self,
         rows: RangeInclusive<i32>,
         cells: &[StyledCell],
-        row_style: Option<i32>,
+        entry: Option<Row>,
     ) {
         if !cells.is_empty() {
             for row in rows.clone() {
@@ -158,62 +179,9 @@ impl Worksheet {
                     .insert_row(row, cells.iter().map(|cell| (cell.at, cell.empty())));
             }
         }
-        if let Some(s) = row_style {
-            self.insert_row_entries(
-                rows.map(|r| Row {
-                    r,
-                    height: DEFAULT_ROW_HEIGHT / ROW_HEIGHT_FACTOR,
-                    has_height: false,
-                    custom_format: true,
-                    custom_height: false,
-                    s,
-                    hidden: false,
-                })
-                .collect(),
-            );
+        if let Some(entry) = entry {
+            self.insert_row_entries(rows.map(|r| Row { r, ..entry.clone() }).collect());
         }
-    }
-
-    /// The column entries once the one an insert at `column` made has `width`, in the unit of
-    /// [Col::width] and still not set by hand. `None` when it made no entry.
-    pub(crate) fn plan_inserted_width(&self, column: i32, width: f64) -> Option<Vec<Col>> {
-        let made = self
-            .cols
-            .iter()
-            .position(|col| col.min == column && col.has_default_width())?;
-        let mut cols = self.cols.clone();
-        cols[made].width = width;
-        Some(cols)
-    }
-
-    fn give_column_style(
-        &mut self,
-        left: i32,
-        columns: RangeInclusive<i32>,
-        styles: &mut Styles,
-    ) -> Result<(), String> {
-        let style = self.column_style_in_force(left);
-        let (min, max) = columns.into_inner();
-        // Columns inserted inside a run of columns with one entry are already in it.
-        if self.column_style_in_force(min) != style {
-            let style = without_quote_prefix(style, styles)?;
-            if style == 0 {
-                return Ok(());
-            }
-            let place = self.cols.iter().position(|col| col.max >= min);
-            self.cols.insert(
-                place.unwrap_or(self.cols.len()),
-                Col {
-                    min,
-                    max,
-                    width: DEFAULT_COLUMN_WIDTH / COLUMN_WIDTH_FACTOR,
-                    custom_width: false,
-                    hidden: false,
-                    style: Some(style),
-                },
-            );
-        }
-        Ok(())
     }
 }
 
@@ -340,16 +308,26 @@ impl Model<'_> {
             return Ok(InheritedFormats::default());
         };
         let worksheet = self.workbook.worksheet(edit.sheet)?;
-        let (cells, row_style) = match edit.axis {
+        let styles = &self.workbook.styles;
+        let line_style = match edit.axis {
+            Axis::Row => worksheet.row_style_in_force(neighbour).unwrap_or(0),
+            Axis::Column => worksheet.column_style_in_force(neighbour),
+        };
+        if styles.style_is_quote_prefix(line_style) {
+            // Taking the prefix off fails for a style that cannot be read, and by then the
+            // lines have moved.
+            styles.get_style(line_style)?;
+        }
+        let (cells, row_entry) = match edit.axis {
             Axis::Row => (
                 worksheet.styled_cells_of_new_row(*lines.start(), from_below)?,
-                worksheet.row_style_in_force(neighbour),
+                worksheet.entry_of_new_rows(neighbour),
             ),
             Axis::Column => (worksheet.styled_cells_of_column(neighbour).collect(), None),
         };
         Ok(InheritedFormats {
-            cells: differing_cells(cells, &self.workbook.styles)?,
-            row_style,
+            cells: differing_cells(cells, styles)?,
+            row_entry,
         })
     }
 
@@ -372,11 +350,10 @@ impl Model<'_> {
         take_quote_prefixes(&mut formats.cells, styles)?;
         match edit.axis {
             Axis::Row => {
-                let row_style = formats
-                    .row_style
-                    .map(|style| without_quote_prefix(style, styles))
-                    .transpose()?;
-                worksheet.give_row_format(lines, &formats.cells, row_style);
+                if let Some(entry) = &mut formats.row_entry {
+                    entry.s = without_quote_prefix(entry.s, styles)?;
+                }
+                worksheet.give_row_format(lines, &formats.cells, formats.row_entry);
             }
             Axis::Column => {
                 for cell in &formats.cells {
@@ -384,10 +361,59 @@ impl Model<'_> {
                         .sheet_data
                         .insert_empty_run(cell.at, lines.clone(), cell.style);
                 }
-                worksheet.give_column_style(*lines.start() - 1, lines, styles)?;
             }
         }
         Ok(())
+    }
+
+    /// Gives `count` columns just inserted at `column` the style and the width of the one on
+    /// their left, shown even when it is hidden. One with no width of its own gives them
+    /// `by_default`, not marked as set by hand. Returns the column entries before and after
+    /// when they change.
+    pub(crate) fn inherit_column_entry(
+        &mut self,
+        sheet: u32,
+        column: i32,
+        count: i32,
+        by_default: f64,
+    ) -> Result<Option<(Vec<Col>, Vec<Col>)>, String> {
+        let edit = LineEdit::insert(sheet, Axis::Column, column, count);
+        let Some((left, columns)) = edit.inheriting() else {
+            return Ok(None);
+        };
+        let Workbook {
+            styles, worksheets, ..
+        } = &mut self.workbook;
+        let worksheet = worksheets
+            .get_mut(sheet as usize)
+            .ok_or("Invalid sheet index")?;
+        let entry = match worksheet.column_entry(left) {
+            Some(entry) => {
+                let style = entry
+                    .style
+                    .map(|style| without_quote_prefix(style, styles))
+                    .transpose()?;
+                // A file may hide a column by giving it no width.
+                let is_sized = entry.width > 0.0 && !entry.has_default_width();
+                (style.unwrap_or(0) != 0 || is_sized).then(|| Col {
+                    width: if is_sized {
+                        entry.width
+                    } else {
+                        DEFAULT_COLUMN_WIDTH / COLUMN_WIDTH_FACTOR
+                    },
+                    custom_width: is_sized && entry.custom_width,
+                    hidden: false,
+                    style,
+                    ..entry
+                })
+            }
+            None => None,
+        };
+        let Some(new) = worksheet.plan_inserted_columns(columns, entry, by_default) else {
+            return Ok(None);
+        };
+        let old = std::mem::replace(&mut worksheet.cols, new.clone());
+        Ok(Some((old, new)))
     }
 }
 
@@ -398,7 +424,7 @@ impl InheritedFormats {
             return 0;
         };
         let count = i64::from(lines.end() - lines.start()) + 1;
-        let each = self.cells.len() + usize::from(self.row_style.is_some());
+        let each = self.cells.len() + usize::from(self.row_entry.is_some());
         count.saturating_mul(each as i64)
     }
 }
