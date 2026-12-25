@@ -1580,7 +1580,7 @@ impl Workspace {
     }
 
     // Any edit ends copy mode, as in Excel, so a later paste never reads cells or sheets that
-    // changed since the copy. `edit` does it; a caller of `edit_document` does it itself.
+    // changed since the copy. `edit_document` does not: it may write to a workbook off screen.
     fn end_copy_mode(&mut self, cx: &mut Context<Self>) {
         if self.clipboard_source.take().is_some() {
             self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
