@@ -207,7 +207,11 @@ fn a_sheet_renamed_added_or_moved_keeps_the_settings_as_they_were() {
         },
         |book| book.move_sheet(SHEET, 2).unwrap(),
     ];
-    for reader in READERS {
+    // The other reader leaves no file to copy from, so the first save writes everything.
+    for (reader, kept) in [
+        (XlsxReader::Fast, ITERATIVE),
+        (XlsxReader::IronCalc, ITERATIVE_WRITTEN),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = file_with(dir.path(), ITERATIVE);
         let mut book = open(&path, reader);
@@ -215,8 +219,9 @@ fn a_sheet_renamed_added_or_moved_keeps_the_settings_as_they_were() {
             edit(&mut book);
             save(&book, &path, SaveTarget::Document);
             let part = part_of(&std::fs::read(&path).unwrap(), WORKBOOK_PART);
-            assert!(part.contains(COPIED), "{reader:?} {part}");
-            assert_eq!(calc_pr_of(&part), ITERATIVE, "{reader:?}");
+            let is_copied = part.contains(COPIED);
+            assert_eq!(is_copied, reader == XlsxReader::Fast, "{part}");
+            assert_eq!(calc_pr_of(&part), kept, "{reader:?}");
         }
     }
 }
