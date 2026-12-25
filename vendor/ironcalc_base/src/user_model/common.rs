@@ -1121,13 +1121,15 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [Model::new_sheet]
     pub fn new_sheet(&mut self) -> Result<(), String> {
+        let mut diff_list = self.release_circles_sheets_reach(None);
         let (name, index) = self.model.new_sheet();
-        self.set_selected_sheet(index)?;
-        self.push_diff_list(vec![Diff::NewSheet {
+        diff_list.push(Diff::NewSheet {
             index,
             name,
             formulas: Vec::new(),
-        }]);
+        });
+        self.set_selected_sheet(index)?;
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1137,13 +1139,17 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [Model::duplicate_sheet]
     pub fn duplicate_sheet(&mut self, sheet: u32) -> Result<(), String> {
-        let (_name, new_index) = self.model.duplicate_sheet(sheet)?;
+        let released = self.release_circles_sheets_reach(None);
+        let (_name, new_index) =
+            self.or_keep(&released, |book| book.model.duplicate_sheet(sheet))?;
         self.set_selected_sheet(new_index)?;
-        self.push_diff_list(vec![Diff::DuplicateSheet {
+        let mut diff_list = released;
+        diff_list.push(Diff::DuplicateSheet {
             source_index: sheet,
             new_index,
             formulas: Vec::new(),
-        }]);
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1174,8 +1180,11 @@ impl<'a> UserModel<'a> {
             };
         }
 
-        let (deleted, losses) = self.model.delete_sheet_and_references(sheet)?;
-        let mut diff_list: DiffList = restored.into_iter().collect();
+        let mut diff_list = self.release_circles_sheets_reach(Some(sheet));
+        let (deleted, losses) = self.or_keep(&diff_list, |book| {
+            book.model.delete_sheet_and_references(sheet)
+        })?;
+        diff_list.extend(restored);
         diff_list.push(Diff::DeleteSheet {
             sheet,
             old_data: Box::new(deleted),
@@ -1195,13 +1204,17 @@ impl<'a> UserModel<'a> {
         if old_value == new_name {
             return Ok(());
         }
-        let losses = self.model.rename_sheet_and_references(sheet, new_name)?;
-        self.push_diff_list(vec![Diff::RenameSheet {
+        let mut diff_list = self.release_circles_sheets_reach(None);
+        let losses = self.or_keep(&diff_list, |book| {
+            book.model.rename_sheet_and_references(sheet, new_name)
+        })?;
+        diff_list.push(Diff::RenameSheet {
             index: sheet,
             old_value,
             new_value: new_name.to_string(),
             losses: Box::new(losses),
-        }]);
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1231,12 +1244,16 @@ impl<'a> UserModel<'a> {
             return Ok(());
         }
         let selected = self.get_selected_sheet();
-        self.model.move_sheet(sheet_index, new_index)?;
+        let mut diff_list = self.release_circles_sheets_reach(None);
+        self.or_keep(&diff_list, |book| {
+            book.model.move_sheet(sheet_index, new_index)
+        })?;
         self.set_selected_sheet(selected_sheet_after_move(selected, sheet_index, new_index))?;
-        self.push_diff_list(vec![Diff::MoveSheet {
+        diff_list.push(Diff::MoveSheet {
             sheet_index,
             new_index,
-        }]);
+        });
+        self.push_diff_list(diff_list);
         Ok(())
     }
 
@@ -1412,6 +1429,23 @@ impl<'a> UserModel<'a> {
             .collect();
         self.pending_recalculation.add(&released);
         released
+    }
+
+    fn release_circles_sheets_reach(&mut self, deleted: Option<u32>) -> DiffList {
+        self.release_circles(self.model.circular_values_sheets_reach(deleted))
+    }
+
+    // Does an edit that comes after `released`, which is taken back when it is refused.
+    fn or_keep<T>(
+        &mut self,
+        released: &DiffList,
+        edit: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let done = edit(self);
+        if done.is_err() && !released.is_empty() {
+            self.apply_undo_diff_list(released)?;
+        }
+        done
     }
 
     // The values of circles that an edit already done changes. Undo gives them back with it.

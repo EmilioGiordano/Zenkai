@@ -7,11 +7,13 @@ use std::collections::HashSet;
 use crate::{
     cell_areas::CellArea,
     cell_hash::CellHashMap,
+    constants::{LAST_COLUMN, LAST_ROW},
     dependency_index::{CellKey, DependencyIndex, Reader, MAX_DEPENDENT_VISITS},
     expressions::{
         parser::{structured_reference::any_node, Node},
         token::Error,
     },
+    functions::Function,
     line_edit::may_read_a_name,
     model::Model,
     name_dependencies::NAMES_SHEET,
@@ -100,6 +102,21 @@ impl OpenedValues {
 
 fn fills_other_cells(cell: &Cell) -> bool {
     matches!(cell, Cell::ArrayFormula(array) if array.r != (1, 1))
+}
+
+// Whether adding or renaming a sheet may change what the formula gives.
+fn depends_on_the_sheets(node: &Node) -> bool {
+    any_node(node, &|node| {
+        matches!(
+            node,
+            Node::WrongReferenceKind { .. }
+                | Node::WrongRangeKind { .. }
+                | Node::FunctionKind {
+                    kind: Function::Sheet | Function::Sheets,
+                    ..
+                }
+        )
+    })
 }
 
 // Stands for what formulas such as OFFSET read, which can be any cell. No name has this row.
@@ -379,6 +396,24 @@ impl Model<'_> {
         cells.retain(|cell| self.holds_circular_value(*cell));
         cells.sort_unstable();
         cells
+    }
+
+    /// The cells that keep their value as part of a circle and may give another once a sheet is
+    /// added, renamed, moved or, when it is `deleted`, gone.
+    pub(crate) fn circular_values_sheets_reach(&self, deleted: Option<u32>) -> Vec<CellKey> {
+        if !self.keeps_circles {
+            return Vec::new();
+        }
+        let areas = deleted.map(|sheet| CellArea {
+            sheet,
+            first: (1, 1),
+            last: (LAST_ROW, LAST_COLUMN),
+        });
+        self.circular_values_reached(&Edits {
+            cells: self.cells_whose_formula(&depends_on_the_sheets),
+            areas: areas.into_iter().collect(),
+            ..Edits::default()
+        })
     }
 
     /// The cells whose formula reads any of the names, given in lower case, or a name that may
