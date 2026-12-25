@@ -266,3 +266,157 @@ fn rows_frozen_over_a_split_take_its_place() {
     assert_eq!(sheet.matches("<pane ").count(), 1, "{sheet}");
     assert_eq!(pane(&sheet).unwrap()["state"], "frozen");
 }
+
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+
+// Names only the extension has: Excel refuses them in the main schema.
+const EXTENDED_SETS: [(&str, usize); 3] = [("3Stars", 3), ("3Triangles", 3), ("5Boxes", 5)];
+
+#[derive(Debug, PartialEq)]
+struct IconRule {
+    namespace: String,
+    set: String,
+    range: String,
+    priority: String,
+    attributes: [Option<String>; 2],
+    thresholds: Vec<(String, String, Option<String>)>,
+}
+
+fn owned(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
+    node.attribute(name).map(str::to_string)
+}
+
+fn icon_rules(sheet: &str) -> Vec<IconRule> {
+    let document = roxmltree::Document::parse(sheet).unwrap();
+    document
+        .descendants()
+        .filter(|node| node.tag_name().name() == "iconSet")
+        .map(|icons| {
+            let rule = icons.parent().unwrap();
+            let formatting = rule.parent().unwrap();
+            let range = formatting
+                .children()
+                .find(|node| node.tag_name().name() == "sqref")
+                .and_then(|node| node.text())
+                .or(formatting.attribute("sqref"));
+            let thresholds = icons
+                .children()
+                .filter(|node| node.tag_name().name() == "cfvo")
+                .map(|cfvo| {
+                    let formula = cfvo.children().find(|node| node.is_element());
+                    let value = formula
+                        .and_then(|node| node.text())
+                        .or(cfvo.attribute("val"));
+                    let kind = cfvo.attribute("type").unwrap_or_default();
+                    (
+                        kind.to_string(),
+                        value.unwrap_or_default().to_string(),
+                        owned(cfvo, "gte"),
+                    )
+                })
+                .collect();
+            IconRule {
+                namespace: icons.tag_name().namespace().unwrap_or_default().to_string(),
+                set: owned(icons, "iconSet").unwrap_or_default(),
+                range: range.unwrap_or_default().to_string(),
+                priority: owned(rule, "priority").unwrap_or_default(),
+                attributes: [owned(icons, "reverse"), owned(icons, "showValue")],
+                thresholds,
+            }
+        })
+        .collect()
+}
+
+fn extended_icons(set: &str, count: usize, attributes: &str) -> String {
+    let thresholds: String = (0..count)
+        .map(|at| {
+            let gte = if at == 1 { r#" gte="0""# } else { "" };
+            let value = at * 100 / count;
+            format!(r#"<x14:cfvo type="percent"{gte}><xm:f>{value}</xm:f></x14:cfvo>"#)
+        })
+        .collect();
+    format!(
+        concat!(
+            r#"<extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}" xmlns:x14="{}">"#,
+            r#"<x14:conditionalFormattings><x14:conditionalFormatting "#,
+            r#"xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">"#,
+            r#"<x14:cfRule type="iconSet" priority="1" id="{{00000000-0000-0000-0000-0000000000AA}}">"#,
+            r#"<x14:iconSet iconSet="{}"{}>{}</x14:iconSet></x14:cfRule><xm:sqref>A1:A3</xm:sqref>"#,
+            r#"</x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#
+        ),
+        X14, set, attributes, thresholds
+    )
+}
+
+// Issue 954: they were written as rules of the main schema, and the boxes as 5Rating.
+#[test]
+fn icon_sets_of_the_extension_stay_in_it() {
+    for (set, count) in EXTENDED_SETS {
+        for attributes in ["", r#" reverse="1""#, r#" showValue="0""#] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = source(dir.path(), |_| {});
+            let extension = extended_icons(set, count, attributes);
+            with_held_sheet_replaced(&path, &[("</worksheet>", extension.as_str())]);
+            let before = icon_rules(&held_sheet(&std::fs::read(&path).unwrap()));
+            assert_eq!(before.len(), 1);
+            assert_eq!(before[0].namespace, X14);
+            for edit in [Edit::SameSheet, Edit::OtherKind] {
+                let saved = saved_after(&path, edit);
+                let after = icon_rules(&held_sheet(&saved.bytes));
+                assert_eq!(after, before, "{set}{attributes} {edit:?}");
+            }
+        }
+    }
+}
+
+// What a save before issue 954 wrote.
+#[test]
+fn an_icon_set_written_in_the_wrong_place_goes_to_the_extension() {
+    for (set, count) in EXTENDED_SETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), |_| {});
+        let thresholds = r#"<cfvo type="percent" val="0"/>"#.repeat(count);
+        let rule = format!(
+            concat!(
+                r#"</sheetData><conditionalFormatting sqref="A1:A3"><cfRule type="iconSet" "#,
+                r#"priority="1"><iconSet iconSet="{}">{}</iconSet></cfRule></conditionalFormatting>"#
+            ),
+            set, thresholds
+        );
+        with_held_sheet_replaced(&path, &[("</sheetData>", rule.as_str())]);
+        let saved = saved_after(&path, Edit::SameSheet);
+        let after = icon_rules(&held_sheet(&saved.bytes));
+        let written: Vec<(&str, &str)> = after
+            .iter()
+            .map(|rule| (rule.namespace.as_str(), rule.set.as_str()))
+            .collect();
+        assert_eq!(written, [(X14, set)]);
+    }
+}
+
+#[test]
+fn icon_sets_of_the_main_schema_stay_in_it() {
+    for (set, count) in [
+        ("3Arrows", 3),
+        ("5Quarters", 5),
+        ("4Rating", 4),
+        ("5Rating", 5),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), |_| {});
+        let thresholds = r#"<cfvo type="percent" val="0"/>"#.repeat(count);
+        let rule = format!(
+            concat!(
+                r#"</sheetData><conditionalFormatting sqref="A1:A3"><cfRule type="iconSet" "#,
+                r#"priority="1"><iconSet iconSet="{}">{}</iconSet></cfRule></conditionalFormatting>"#
+            ),
+            set, thresholds
+        );
+        with_held_sheet_replaced(&path, &[("</sheetData>", rule.as_str())]);
+        let before = icon_rules(&held_sheet(&std::fs::read(&path).unwrap()));
+        assert_eq!(before[0].namespace, MAIN);
+        let saved = saved_after(&path, Edit::SameSheet);
+        assert_eq!(icon_rules(&held_sheet(&saved.bytes)), before);
+    }
+}

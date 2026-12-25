@@ -218,6 +218,8 @@ fn data_bar_look(bar: Node, theme: &Theme) -> DataBarLook {
     }
 }
 
+const BOXES: &str = "5Boxes";
+
 fn is_reversed(icon_set: Node) -> bool {
     flag(icon_set, "reverse") == Some(true)
 }
@@ -493,6 +495,7 @@ fn parse_x14_icon_set_rule(rule: Node) -> Option<CfRule> {
             thresholds: cfvo_with_strict,
             show_value,
             reversed: is_reversed(is_node),
+            is_boxes: icon_set_attr == BOXES,
         })
     } else {
         let icon_colors = icons_of(is_node, icon_set_attr)?;
@@ -836,6 +839,7 @@ pub(super) fn load_conditional_formatting(
                             thresholds,
                             show_value,
                             reversed: is_reversed(is_node),
+                            is_boxes: icon_set_attr == BOXES,
                         }
                     } else {
                         let icon_colors = match icons_of(is_node, icon_set_attr) {
