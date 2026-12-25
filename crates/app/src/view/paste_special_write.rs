@@ -185,7 +185,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use zenkai_engine::{Engine, Workbook};
-    use zenkai_types::{CellPos, SheetId};
+    use zenkai_types::{CellPos, Range, SheetId};
 
     use super::{Finished, Written, finished};
     use crate::whole_history;
@@ -200,10 +200,14 @@ mod tests {
         let done = Written::Done {
             text_left: 0,
             wrote: true,
-            settled: Vec::new(),
+            settled: vec![Range::single(CellPos::default())],
         };
+        let seen = book.moves_seen();
         let ended = finished(&mut book, SheetId(0), depth, Ok(done), true);
         assert!(matches!(ended, Ok(Finished::Cancelled)));
+        let key = book.sheet_key(SheetId(0)).unwrap();
+        let follower = book.follower(seen).unwrap();
+        assert!(follower.place(key, CellPos::default()).is_ok());
         whole_history::assert_whole(&mut book);
     }
 }

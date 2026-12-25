@@ -148,6 +148,16 @@ fn a_blank_pasted_over_a_cell_the_agent_emptied_settles_it(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn pasting_the_values_that_the_agent_wrote_settles_them(cx: &mut TestAppContext) {
+    let mut app = copied_beside_a_write(cx, ["x", "", "x"], ["x", "", "x"]);
+    app.update_in_window(|workspace, window, cx| {
+        workspace.pick_paste_special(Content::Values, window, cx);
+    });
+    app.dispatch(ApplyPasteSpecial);
+    assert!(marked(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
 fn a_text_that_an_operation_leaves_alone_stays_in_the_review(cx: &mut TestAppContext) {
     let mut app = copied_beside_a_write(cx, ["5", "5", "5"], ["10", "x", "20"]);
     app.update_in_window(|workspace, window, cx| {
