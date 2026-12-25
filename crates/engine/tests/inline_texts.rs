@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{Chart, ChartType, Image, Note, Table, Workbook as Source, Worksheet};
 use zenkai_engine::{
-    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, EngineError, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with,
+    save_xlsx,
 };
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
@@ -21,13 +22,13 @@ const EDITED_PART: &str = "xl/worksheets/sheet1.xml";
 const EDITED: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
 
-type Parts = Vec<(String, Vec<u8>)>;
+type Part = (String, Vec<u8>);
 
 fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
 }
 
-fn parts(path: &Path) -> Parts {
+fn parts(path: &Path) -> Vec<Part> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     (0..archive.len())
         .map(|index| {
@@ -39,7 +40,7 @@ fn parts(path: &Path) -> Parts {
         .collect()
 }
 
-fn text(parts: &Parts, name: &str) -> String {
+fn text(parts: &[Part], name: &str) -> String {
     let (_, content) = parts.iter().find(|(part, _)| part == name).unwrap();
     String::from_utf8(content.clone()).unwrap()
 }
@@ -60,6 +61,17 @@ fn with_texts_in_the_cells(sheet: &str, strings: &[String]) -> String {
         written.push_str(&format!(r#" t="inlineStr"><is><t>{string}</t></is>{rest}"#));
     }
     written
+}
+
+fn write_parts(path: &Path, parts: &[Part]) {
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, content) in parts {
+        writer
+            .start_file(name.as_str(), zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(content).unwrap();
+    }
+    writer.finish().unwrap();
 }
 
 fn source(dir: &Path, add: impl FnOnce(&mut Worksheet)) -> PathBuf {
@@ -101,14 +113,7 @@ fn source(dir: &Path, add: impl FnOnce(&mut Worksheet)) -> PathBuf {
         };
         *content = edited(std::str::from_utf8(content).unwrap(), &strings).into_bytes();
     }
-    let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-    for (name, content) in &parts {
-        writer
-            .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(content).unwrap();
-    }
-    writer.finish().unwrap();
+    write_parts(&path, &parts);
     path
 }
 
@@ -123,7 +128,7 @@ fn shown(book: &Workbook) -> Vec<String> {
     [EDITED, OTHER]
         .into_iter()
         .flat_map(|sheet| {
-            (1..=8).flat_map(move |row| ['A', 'B', 'C', 'D'].map(|column| (sheet, column, row)))
+            (1..=200).flat_map(move |row| ['A', 'B', 'C', 'D'].map(|column| (sheet, column, row)))
         })
         .map(|(sheet, column, row)| book.input(sheet, at(&format!("{column}{row}"))))
         .collect()
@@ -204,5 +209,60 @@ fn a_table_moves_with_its_rows() {
     assert_eq!(dropped_by_saving(&book, &path), []);
     let table = text(&parts(&path), "xl/tables/table1.xml");
     assert!(table.contains(r#"ref="A2:B5""#), "{table}");
+    assert_reads_the_same(&book, &path);
+}
+
+#[test]
+fn rows_copied_with_their_texts_stand_beside_the_ones_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |sheet| {
+        for row in 4..200 {
+            sheet.write_string(row, 0, format!("name {row}")).unwrap();
+        }
+        sheet.insert_note(1, 1, &Note::new("checked")).unwrap();
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D2"), "first").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let sheet = text(&parts(&path), EDITED_PART);
+    assert!(
+        sheet.contains(r#"t="inlineStr""#),
+        "the rows were not copied"
+    );
+    assert!(sheet.contains(r#"t="s""#), "the edited row is not shared");
+    assert_reads_the_same(&book, &path);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D190"), "second").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    assert_reads_the_same(&book, &path);
+}
+
+// The file is as it was, and the next save, which the app makes at once, says what it drops.
+#[test]
+fn a_file_the_part_does_not_fit_in_is_written_whole_by_the_next_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |sheet| {
+        sheet.insert_note(1, 1, &Note::new("checked")).unwrap();
+    });
+    let mut before = parts(&path);
+    let types = before.iter_mut().find(|(name, _)| name == TYPES_PART);
+    let (_, types) = types.unwrap();
+    let as_another_part =
+        r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/xml"/></Types>"#;
+    *types = String::from_utf8(types.clone())
+        .unwrap()
+        .replace("</Types>", as_another_part)
+        .into_bytes();
+    write_parts(&path, &before);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D2"), "first").unwrap();
+    let refused = save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap());
+    assert!(
+        matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(parts(&path), before);
+    assert!(dropped_by_saving(&book, &path).contains(&Unsupported::Comments));
     assert_reads_the_same(&book, &path);
 }
