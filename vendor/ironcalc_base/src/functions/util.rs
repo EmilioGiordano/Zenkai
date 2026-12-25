@@ -169,6 +169,17 @@ pub(crate) fn compare_lookup_values(left: &CalcResult, right: &CalcResult) -> i3
     }
 }
 
+/// Orders values as the searches of XLOOKUP and XMATCH for the next smaller or larger item do:
+/// as `compare_lookup_values`, with a blank larger than anything else.
+pub(crate) fn compare_neighbours(left: &CalcResult, right: &CalcResult) -> i32 {
+    match (left, right) {
+        (CalcResult::EmptyCell, CalcResult::EmptyCell) => 0,
+        (CalcResult::EmptyCell, _) => 1,
+        (_, CalcResult::EmptyCell) => -1,
+        _ => compare_lookup_values(left, right),
+    }
+}
+
 /// We convert an Excel wildcard into a Rust (Perl family) regex
 pub(crate) fn from_wildcard_to_regex(
     wildcard: &str,
