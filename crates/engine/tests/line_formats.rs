@@ -423,3 +423,74 @@ fn an_inserted_column_with_a_style_follows_the_default_width() {
         assert_eq!([pixels(&book, "C"), pixels(&book, "H")], [plain, plain]);
     }
 }
+
+#[test]
+fn cells_edited_in_inserted_lines_undo_and_redo_with_them() {
+    for insert in [
+        |book: &mut Workbook| book.insert_columns(SHEET, column("C"), 1),
+        |book: &mut Workbook| book.insert_rows(SHEET, row(3), 1),
+    ] {
+        let mut book = Workbook::new_empty().unwrap();
+        format(&mut book, "A2:D2", "@");
+        format(&mut book, "B1:B4", "@");
+        bold(&mut book, "B2");
+        let start = shown(&book);
+        insert(&mut book).unwrap();
+        let inserted = shown(&book);
+        enter(&mut book, "C3", "007");
+        enter(&mut book, "C2", "008");
+        format(&mut book, "C2:C3", DATE);
+        let edited = shown(&book);
+        for expected in [&start, &edited] {
+            for _ in 0..4 {
+                if *expected == start {
+                    book.undo().unwrap();
+                } else {
+                    book.redo().unwrap();
+                }
+            }
+            assert_eq!(&shown(&book), expected);
+        }
+        for _ in 0..3 {
+            book.undo().unwrap();
+        }
+        assert_eq!(shown(&book), inserted);
+    }
+}
+
+// Redo of the insert reads the neighbour again, which the undo of its deletion gave back.
+#[test]
+fn deleting_the_line_the_format_came_from_undoes_and_redoes_with_the_insert() {
+    let steps: [[fn(&mut Workbook); 2]; 2] = [
+        [
+            |book| book.insert_columns(SHEET, column("C"), 2).unwrap(),
+            |book| book.delete_columns(SHEET, column("B"), 1).unwrap(),
+        ],
+        [
+            |book| book.insert_rows(SHEET, row(3), 2).unwrap(),
+            |book| book.delete_rows(SHEET, row(2), 1).unwrap(),
+        ],
+    ];
+    for [insert, delete_neighbour] in steps {
+        let mut book = Workbook::new_empty().unwrap();
+        format(&mut book, "B1:B1048576", "@");
+        format(&mut book, "A2:XFD2", "0%");
+        bold(&mut book, "B2:C2");
+        enter(&mut book, "B2", "1");
+        let start = shown(&book);
+        insert(&mut book);
+        let inserted = shown(&book);
+        delete_neighbour(&mut book);
+        let deleted = shown(&book);
+        for _ in 0..2 {
+            book.undo().unwrap();
+            assert_eq!(shown(&book), inserted);
+            book.undo().unwrap();
+            assert_eq!(shown(&book), start);
+            book.redo().unwrap();
+            assert_eq!(shown(&book), inserted);
+            book.redo().unwrap();
+            assert_eq!(shown(&book), deleted);
+        }
+    }
+}

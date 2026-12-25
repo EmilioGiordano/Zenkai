@@ -206,3 +206,35 @@ fn areas_that_together_make_too_many_formatted_cells_change_nothing(cx: &mut Tes
     app.dispatch(actions::Redo);
     assert_eq!(app.input("A3"), "undone");
 }
+
+#[gpui_kit::test]
+fn each_area_takes_the_format_beside_it_and_undoes_and_redoes_in_one_step(cx: &mut TestAppContext) {
+    let mut book = lettered();
+    book.set_number_format(SHEET, range("B1:B3"), "@").unwrap();
+    bold(&mut book, "E1:E1048576");
+    let mut app = Harness::open(cx, book);
+    let depth = undo_depth(&mut app);
+    let look = |app: &mut Harness<'_>| {
+        app.with_workbook(|workbook, sheet| {
+            ["B2", "C2", "D2", "E2", "F2", "G2", "H2", "I2", "J2"].map(|cell| {
+                let style = workbook.cell(sheet, at(cell)).style;
+                (style.num_fmt == "@", style.bold)
+            })
+        })
+    };
+    let start = look(&mut app);
+    app.select_areas(&[&columns("C", "D"), &columns("F", "F")]);
+    app.dispatch(actions::InsertColumns);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    let inserted = look(&mut app);
+    let (none, text, bolded) = ((false, false), (true, false), (false, true));
+    assert_eq!(
+        inserted,
+        [text, text, text, none, none, bolded, bolded, none, none]
+    );
+    app.undo();
+    assert_eq!(look(&mut app), start);
+    app.dispatch(actions::Redo);
+    assert_eq!(look(&mut app), inserted);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+}
