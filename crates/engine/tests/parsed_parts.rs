@@ -252,6 +252,22 @@ fn a_parsed_part_opens_whatever_its_name() {
     }
 }
 
+#[test]
+fn the_fast_reader_itself_refuses_a_parsed_part_in_a_skipped_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.xlsx");
+    for (entry, parts) in skipped_cases() {
+        write(&path, &deepened(parts, &entry, MAX_LEVELS + 1));
+        let error = open_xlsx_with(&path, XlsxReader::Fast).err().unwrap();
+        let reason = error.to_string();
+        assert!(
+            reason.contains("nests elements deeper"),
+            "{entry}: {reason}"
+        );
+        assert!(!reason.contains("fall back"), "{entry}: {reason}");
+    }
+}
+
 // The streaming reader leaves these files to the fallback, which has to open them.
 #[test]
 fn a_parsed_part_in_a_skipped_folder_opens_at_the_cap() {
