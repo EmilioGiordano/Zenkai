@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{Language, LineAxis, LineOp, SheetZoom};
+use zenkai_types::{CellPos, Language, LineAxis, LineOp, SheetZoom};
 use zenkai_xlsx_reader::ReadError;
 
 use crate::carried_moves::{
@@ -46,6 +46,7 @@ enum Value {
     Choice(&'static [&'static str]),
     Hex,
     Measure,
+    Cell,
 }
 
 const TAB_COLOR: &[(&str, Value)] = &[
@@ -81,6 +82,18 @@ const SHEET_VIEW: &[(&str, Value)] = &[
     ("zoomScaleSheetLayoutView", Value::Int(10, 400)),
     ("zoomScalePageLayoutView", Value::Int(10, 400)),
 ];
+// A split may be anywhere in the window; its place is in twentieths of a point.
+const PANE: &[(&str, Value)] = &[
+    ("xSplit", Value::Real(0.0, MAX_SPLIT)),
+    ("ySplit", Value::Real(0.0, MAX_SPLIT)),
+    ("topLeftCell", Value::Cell),
+    (
+        "activePane",
+        Value::Choice(&["bottomRight", "topRight", "bottomLeft", "topLeft"]),
+    ),
+    ("state", Value::Choice(&["split", "frozenSplit"])),
+];
+const MAX_SPLIT: f64 = 1_000_000.0;
 const SHEET_FORMAT: &[(&str, Value)] = &[
     ("baseColWidth", Value::Int(0, 255)),
     (
@@ -251,6 +264,8 @@ pub struct SheetSettings {
     // save keeps the file's own tabColor element for as long as the model still says that.
     pub tab_color_read: String,
     pub view: String,
+    // The attributes of a <pane> the model does not hold: any that is not "frozen".
+    pub split: String,
     pub format: Option<String>,
     pub print: String,
     pub rows: Indexed,
@@ -264,6 +279,7 @@ impl SheetSettings {
             &self.properties,
             &self.tab_color_read,
             &self.view,
+            &self.split,
             &self.print,
         ];
         for text in texts.into_iter().chain(&self.format) {
@@ -404,6 +420,7 @@ impl SheetSettings {
             properties: self.properties.clone(),
             tab_color_read: self.tab_color_read.clone(),
             view: self.view.clone(),
+            split: self.split.clone(),
             format: self.format.clone(),
             print: self.print.clone(),
             rows: self.rows.clone(),
@@ -1320,6 +1337,7 @@ fn valid(kind: Value, raw: &str) -> Option<String> {
         Value::Hex => (matches!(raw.len(), 6 | 8) && raw.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| raw.to_string()),
         Value::Measure => is_measure(raw).then(|| raw.to_string()),
+        Value::Cell => CellPos::parse_a1(raw).map(|cell| cell.to_string()),
     }
 }
 
@@ -1398,11 +1416,16 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
     if sheet.tag_name().name() != "worksheet" {
         return unread(part);
     }
+    let view = child(sheet, "sheetViews").and_then(main_view);
     let mut settings = SheetSettings {
         properties: properties(sheet),
-        view: child(sheet, "sheetViews")
-            .and_then(main_view)
+        view: view
             .map(|view| attributes(view, SHEET_VIEW))
+            .unwrap_or_default(),
+        split: view
+            .and_then(|view| child(view, "pane"))
+            .filter(|pane| pane.attribute("state") != Some("frozen"))
+            .map(|pane| attributes(pane, PANE))
             .unwrap_or_default(),
         format: child(sheet, "sheetFormatPr").map(|format| attributes(format, SHEET_FORMAT)),
         print: print(sheet),

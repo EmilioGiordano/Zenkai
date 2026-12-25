@@ -764,8 +764,10 @@ fn test_cf_round_trip() {
         color,
         thresholds,
         show_value,
+        reversed,
     } = r9
     {
+        assert!(!reversed);
         assert_eq!(*icon, Icon::Star);
         assert_eq!(color, &Color::Rgb("#FFD700".to_string()));
         assert_eq!(thresholds.len(), 3);

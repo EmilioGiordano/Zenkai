@@ -281,6 +281,9 @@ fn with_head_settings(head: String, settings: &SheetSettings) -> io::Result<Stri
         .ok_or_else(|| other("the written sheet has no view"))?
         + view.len();
     head.insert_str(at, &settings.view);
+    if !settings.split.is_empty() && !head.contains("<pane ") {
+        insert_split(&mut head, at, &settings.split)?;
+    }
     let views_end = "</sheetViews>";
     let at = head
         .find(views_end)
@@ -296,6 +299,23 @@ fn with_head_settings(head: String, settings: &SheetSettings) -> io::Result<Stri
         &settings.default_column_width(),
     )
     .map_err(other)
+}
+
+// IronCalc writes one selection, which without a pane of its own is of the top left one.
+fn insert_split(head: &mut String, view: usize, split: &str) -> io::Result<()> {
+    let start = head[view..]
+        .find('>')
+        .ok_or_else(|| other("the written view is not closed"))?
+        + view
+        + 1;
+    let selection = "<selection";
+    if let Some(active) = attribute(split, "activePane")
+        && let Some(at) = head[start..].find(selection)
+    {
+        head.insert_str(start + at + selection.len(), &format!(" pane=\"{active}\""));
+    }
+    head.insert_str(start, &format!("<pane{split}/>"));
+    Ok(())
 }
 
 // IronCalc writes the sheet's <autoFilter> before its other elements. Its texts are
