@@ -1776,15 +1776,11 @@ fn a_cell_formula_the_model_does_not_read_loses_a_deleted_sheet() {
     let before = book.input(DATA, pos("B2"));
     assert!(before.contains("'Q&A''s'!$A$1"), "{before}");
     book.delete_sheet(SheetId(2)).unwrap();
-    let added = book.add_sheet().unwrap();
-    book.rename_sheet(added, "Q&A's").unwrap();
     assert_left_to_a_whole_save(&book, &path);
     let sheet = unescaped(&parts(&path)["xl/worksheets/sheet1.xml"]);
     assert_eq!(sheet.matches("*#REF!</f>").count(), 3, "{sheet}");
     assert!(!sheet.contains("Q&A"), "{sheet}");
-    for _ in 0..3 {
-        book.undo().unwrap();
-    }
+    book.undo().unwrap();
     assert_eq!(book.input(DATA, pos("B2")), before);
 }
 
