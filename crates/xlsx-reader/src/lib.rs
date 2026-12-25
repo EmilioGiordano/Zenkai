@@ -52,6 +52,7 @@ pub use external_links::{
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
 pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
+pub use nesting::check_joined_nesting;
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
 pub use splice::{AnchorKind, ReachingAnchor, RowSpan, ViewZoom, cannot_splice, is_cannot_splice};

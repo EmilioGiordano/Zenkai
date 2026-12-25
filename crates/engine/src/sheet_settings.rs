@@ -13,6 +13,7 @@ use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
 use zenkai_types::{Language, LineAxis, LineOp, SheetZoom};
+use zenkai_xlsx_reader::ReadError;
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
@@ -1302,7 +1303,22 @@ fn escape_text(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-// `budget` is what the workbook has left for the elements `sheet_elements` keeps.
+// Without its cells a sheet is not the text the reader checked, so it is checked again.
+pub(crate) fn check_without_cells(head: &str, tail: &str) -> Result<(), ReadError> {
+    zenkai_xlsx_reader::check_joined_nesting("with a worksheet's settings", &[head, tail])
+}
+
+pub(crate) fn read_checked(
+    part: &str,
+    budget: &mut ElementBudget,
+) -> Result<SheetSettings, ReadError> {
+    let (head, _, tail) = split_at_cell_data(part);
+    check_without_cells(head, tail)?;
+    Ok(read(part, budget))
+}
+
+// `budget` is what the workbook has left for the elements `sheet_elements` keeps. A part
+// that comes from a file goes through `read_checked`.
 pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
     let part = part.strip_prefix('\u{feff}').unwrap_or(part);
     let (head, data, tail) = split_at_cell_data(part);

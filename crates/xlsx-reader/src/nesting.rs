@@ -165,6 +165,14 @@ pub(crate) fn check_nesting(part: &str, bytes: &[u8]) -> Result<(), ReadError> {
     NestingCheck::new(part).push(bytes)
 }
 
+// For text that is parsed as one and held in pieces.
+pub fn check_joined_nesting(part: &str, pieces: &[&str]) -> Result<(), ReadError> {
+    let mut nesting = NestingCheck::new(part);
+    pieces
+        .iter()
+        .try_for_each(|piece| nesting.push(piece.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

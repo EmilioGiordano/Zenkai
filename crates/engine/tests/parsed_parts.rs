@@ -322,8 +322,7 @@ fn a_part_is_read_again_from_the_entry_that_was_checked() {
     }
 }
 
-// The settings of a sheet are parsed without its cells, so what a comment hides in the whole
-// sheet may not be hidden in what is left.
+// The settings of a sheet are parsed without its cells, which is not the text of the part.
 #[test]
 fn what_is_left_of_a_sheet_without_its_cells_is_checked() {
     let dir = tempfile::tempdir().unwrap();
