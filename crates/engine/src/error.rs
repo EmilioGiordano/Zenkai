@@ -32,7 +32,7 @@ pub enum EngineError {
     #[error("the unchanged rows of a sheet could not be copied from {} ({reason}); save again to write that sheet whole", .path.display())]
     RowsNotCopied { path: PathBuf, reason: String },
     #[error(
-        "a formula names link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct the formula"
+        "a formula or a defined name uses link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct it"
     )]
     UnlistedLink(usize),
     #[error("sheet {} does not exist", .0.0)]
