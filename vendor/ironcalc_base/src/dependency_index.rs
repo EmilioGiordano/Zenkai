@@ -1510,6 +1510,12 @@ impl DependencyIndex {
         self.reach(start, edited_areas.to_vec(), usize::MAX)
     }
 
+    // As `affected_by`, and `None` too when more than `max_cells` are reached.
+    pub(crate) fn affected_within(&self, edited: &[CellKey], max_cells: usize) -> Option<CellSet> {
+        let start = edited.iter().chain(&self.volatile).copied().collect();
+        self.reach(start, Vec::new(), max_cells)
+    }
+
     // The cells and everything that reads them, directly or not; volatile formulas only
     // when they read one. `None` when more than `max_cells` are reached or the walk is too long.
     pub(crate) fn dependents_of(&self, cells: &[CellKey], max_cells: usize) -> Option<CellSet> {
