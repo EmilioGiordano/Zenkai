@@ -8,9 +8,9 @@ use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
 use super::remove_duplicates::{Duplicates, Origin};
-use super::{Severity, Workspace};
+use super::{SAVE_AGAIN_POLL, Severity, Workspace};
 use crate::actions::{ApplyGoalSeek, CloseGoalSeek, GoalSeek, KeepGoalSeek};
-use crate::document::{self, EditMark, SharedWorkbook};
+use crate::document::{self, EditMark, FileJob, SharedWorkbook};
 use crate::goal_seek::{Checked, Field, Fields, Place, Refusal, check};
 use crate::job_pill::SHOW_AFTER;
 use crate::line_size::Separator;
@@ -262,6 +262,10 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move { document::read_shared(&shared).goal_seek(asked, &stop) })
                 .await;
+            // A save that is running could still read the preview into its file.
+            while let Ok(true) = this.update(cx, |this, _| this.goal_seek_waits_for_save(request)) {
+                cx.background_executor().timer(SAVE_AGAIN_POLL).await;
+            }
             let update = this.update_in(cx, |this, window, cx| {
                 this.finish_goal_seek(request, label, result, window, cx)
             });
@@ -294,6 +298,17 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    fn goal_seek_waits_for_save(&self, request: u64) -> bool {
+        let Session::Solving(solving) = &self.goal_seek else {
+            return false;
+        };
+        solving.request == request
+            && self
+                .documents
+                .get(solving.origin.document)
+                .is_some_and(|document| document.file_job() == FileJob::Saving)
     }
 
     fn finish_goal_seek(
