@@ -1,9 +1,9 @@
-// The model's list of texts only grows, as the undo history may still name any of them. Past
-// what an open reads, those no cell holds are written empty, and the others keep their numbers.
+// The model's list of texts only grows, as the undo history may still name any of them. Those
+// no cell holds are written empty, and the others keep their numbers: always in a save that
+// writes everything, and past what an open reads in one that copies the file, as bringing one
+// back then takes a save that writes everything, which can lose what the copy keeps.
 
-use std::collections::HashSet;
-
-use ironcalc::base::types::{Cell, Worksheet};
+use ironcalc::base::types::{CachedValue, Cell, FormulaValue, StoredKind, Worksheet};
 use zenkai_xlsx_reader::limits::{MAX_ENTRY_BYTES, MAX_WHOLE_PART_BYTES, RATIO_GATE_BYTES};
 
 use crate::save_parts::Packing;
@@ -31,8 +31,8 @@ impl TextLimits {
 }
 
 // `items` are whole <si> elements, the first of them number `first`, that go into a part
-// holding `other_bytes` more, which may take `limit`. `sheets` hold every cell that names
-// one of them. Also returns the numbers of those left empty, in order.
+// holding `other_bytes` more. Those no cell of `sheets` holds are left empty when the part
+// would pass `limit`.
 pub(crate) fn fitting<'s>(
     items: String,
     first: usize,
@@ -40,18 +40,34 @@ pub(crate) fn fitting<'s>(
     limit: u64,
     sheets: impl Iterator<Item = &'s Worksheet>,
 ) -> (String, Vec<usize>) {
-    let mut emptied = Vec::new();
     if fits(&items, other_bytes, limit) {
-        return (items, emptied);
+        return (items, Vec::new());
     }
-    let used: HashSet<usize> = named_in(sheets).collect();
+    without_unused(&items, first, sheets)
+}
+
+// `sheets` hold every cell that names one of `items`. Also returns the numbers of those left
+// empty, in order.
+pub(crate) fn without_unused<'s>(
+    items: &str,
+    first: usize,
+    sheets: impl Iterator<Item = &'s Worksheet>,
+) -> (String, Vec<usize>) {
+    let mut used = vec![false; items.matches(ITEM_END).count()];
+    for number in named_in(sheets) {
+        let place = number.checked_sub(first);
+        if let Some(used) = place.and_then(|place| used.get_mut(place)) {
+            *used = true;
+        }
+    }
+    let mut emptied = Vec::new();
     let mut kept = String::with_capacity(items.len());
-    for (number, piece) in (first..).zip(items.split_inclusive(ITEM_END)) {
+    for (place, piece) in items.split_inclusive(ITEM_END).enumerate() {
         match piece.find(ITEM) {
-            Some(start) if !used.contains(&number) && &piece[start..] != EMPTY_ITEM => {
+            Some(start) if used.get(place) == Some(&false) && &piece[start..] != EMPTY_ITEM => {
                 kept.push_str(&piece[..start]);
                 kept.push_str(EMPTY_ITEM);
-                emptied.push(number);
+                emptied.push(first + place);
             }
             _ => kept.push_str(piece),
         }
@@ -59,7 +75,7 @@ pub(crate) fn fitting<'s>(
     if !emptied.is_empty() {
         tracing::info!(
             texts = emptied.len(),
-            "the texts no cell holds are left out so that the file still opens"
+            "the texts no cell holds are left out"
         );
     }
     (kept, emptied)
@@ -89,10 +105,30 @@ pub(crate) fn packing(texts: &[String], emptied: &[usize], most_empty_bytes: u64
 fn named_in<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> impl Iterator<Item = usize> {
     sheets
         .flat_map(|sheet| sheet.sheet_data.iter())
-        .filter_map(|(_, _, cell)| match cell {
-            Cell::SharedString { si, .. } => usize::try_from(*si).ok(),
-            _ => None,
-        })
+        .filter_map(|(_, _, cell)| text_named_by(cell))
+}
+
+// A formula names one too when the value its file stored is kept, which is written back.
+fn text_named_by(cell: &Cell) -> Option<usize> {
+    let value = match cell {
+        Cell::SharedString { si, .. } => return usize::try_from(*si).ok(),
+        Cell::CellFormula { v, .. } => v,
+        Cell::ArrayFormula(formula) => &formula.v,
+        _ => return None,
+    };
+    let error = match value {
+        FormulaValue::Error(error) => error.as_ref(),
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match cached.as_ref() {
+            CachedValue::Error(error) => error,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let stored = error.stored.as_ref()?;
+    match stored.kind {
+        StoredKind::SharedString => stored.text.trim().parse().ok(),
+        StoredKind::Error | StoredKind::Date => None,
+    }
 }
 
 #[cfg(test)]

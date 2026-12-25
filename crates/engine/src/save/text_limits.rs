@@ -1,5 +1,5 @@
-// Spec: a save keeps the spaces of every text, and writes no list of texts past what an open
-// reads while the texts the cells hold fit.
+// Spec: a save keeps the spaces of every text, and leaves out those no cell holds: always when
+// it writes everything, and when it copies the file only past what an open reads.
 use std::io::Read;
 use std::path::Path;
 
@@ -104,25 +104,17 @@ fn assert_undone_and_saved_again(book: &mut Workbook, path: &Path, limit: u64) {
 }
 
 #[test]
-fn a_full_save_past_the_limit_leaves_out_the_texts_no_cell_holds() {
+fn a_full_save_leaves_out_the_texts_no_cell_holds() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    let typed = || {
-        let mut book = Workbook::new_empty().unwrap();
-        type_in(&mut book, "A1", "first");
-        type_and_replace(&mut book);
-        book
-    };
-    let whole = save_within(&typed(), &path, u64::MAX);
-    assert!(whole.contains(REPLACED), "{whole}");
-    let limit = whole.len() as u64;
-    assert_eq!(save_within(&typed(), &path, limit), whole);
-
-    let mut book = typed();
-    let used = save_within(&book, &path, limit - 1);
-    assert_eq!(used, whole.replace(REPLACED, EMPTY));
+    let mut book = Workbook::new_empty().unwrap();
+    type_in(&mut book, "A1", "first");
+    type_and_replace(&mut book);
+    let written = save_within(&book, &path, u64::MAX);
+    assert!(!written.contains(REPLACED), "{written}");
+    assert_eq!(written.matches(EMPTY).count(), 1, "{written}");
     assert_reads(&path, ["first", "last", "a < b"]);
-    assert_undone_and_saved_again(&mut book, &path, limit - 1);
+    assert_undone_and_saved_again(&mut book, &path, u64::MAX);
 }
 
 #[test]

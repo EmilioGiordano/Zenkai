@@ -36,7 +36,7 @@ use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
-use crate::unused_texts::{TextLimits, fitting, packing};
+use crate::unused_texts::{TextLimits, packing, without_unused};
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -334,7 +334,7 @@ fn package_plan(
         .find(|(name, _)| name == SHARED_STRINGS_PART)
     {
         let cells = sheets.iter().map(|job| &job.sheet);
-        let (written, emptied) = fitting(std::mem::take(xml), 0, 0, limits.part, cells);
+        let (written, emptied) = without_unused(xml, 0, cells);
         strings_packing = packing(texts, &emptied, limits.empty);
         strings = Strings::Aligned(FileStrings {
             count: texts.len(),
