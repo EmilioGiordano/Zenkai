@@ -325,8 +325,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`read_shared_strings_from_string` in `src/import/shared_strings.rs`). Stands on its own.
   Test: `test_an_item_inside_an_item_is_an_error` in the same file.
 - A text a cell holds itself (`inlineStr` or `str`) finds its shared string in an index
-  instead of comparing it with every string, which took hours for a sheet with a million of
-  them (`SharedStrings` in `src/import/shared_strings.rs`, `src/import/worksheets.rs`,
+  instead of being compared with every string, which grew with the square of their number
+  (`SharedStrings` in `src/import/shared_strings.rs`, `src/import/worksheets.rs`,
   `src/import/mod.rs`). The strings and their numbers are the same. Stands on its own; its
   test loads with `load_from_xlsx_bytes_with_strings`. Test:
   `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
