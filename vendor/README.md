@@ -2288,6 +2288,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
+- A number under Text (`@`) is written as under General instead of rounded; `[$ARS]` and other
+  currencies of several letters are read, and a currency is written where the format has it, not
+  always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
+  (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
+  own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
 
 Zenkai-only, not for upstream:
 
