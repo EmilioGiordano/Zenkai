@@ -1370,15 +1370,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   kept. The whole workbook is evaluated again, as before, when it holds a formula that spills or
   one of the cells to evaluate is an array, when a circle was left without its values or another
   comes to light, and past `MAX_EVALUATED_AGAIN` (1,000,000 cells) or `MAX_DEPENDENT_VISITS`
-  readers looked at. After an edit, as when those cells are evaluated again on opening, the
-  conditional formats are applied whole when finding the ones the changed cells reach would look
-  at cells more than `MAX_FORMATS_CHECKS` (50,000,000) times (`update_formats` in
-  `src/incremental.rs`). Below that, the cells of a formula rule that read the changed ones are
+  readers looked at. After an edit, as when those cells are evaluated again on opening, a
+  rule looks only at the changed cells of the sheets it covers or reads, and at none away from the
+  box around them. The conditional formats are applied whole when those looks pass
+  `MAX_FORMATS_CHECKS` (50,000,000) and also `CHECKS_PER_CELL` (125) for each cell of the ranges
+  of every rule, or `CHECKS_PER_FORMULA_CELL` (250) for those of a formula rule
+  (`update_conditional_formatting` in `src/cf_runs.rs`). Otherwise, the cells of a formula rule that read the changed ones are
   listed once for all the changed cells they read through an absolute reference, and the rule is
   evaluated over its whole range past `MAX_LISTED_READERS` (16,777,216) readers listed, which
   only several long references that move with the cell reach
   (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
-  `src/dependency_index.rs`, `formats_checks` and `cells_reading` in `src/cf_runs.rs`). Needs
+  `src/dependency_index.rs`, `is_whole_pass_cheaper` and `cells_reading` in `src/cf_runs.rs`). Needs
   the patch above and the conditional formatting one of the incremental recalculation.
   Tests: `src/test/test_circle_evaluation.rs`, `src/cf_runs.rs`,
   `src/test/conditional_formatting/incremental.rs`.
