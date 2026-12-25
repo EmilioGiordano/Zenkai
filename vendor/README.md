@@ -523,8 +523,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formulas quadratic (`src/user_model/clipboard.rs`, `KnownFormulas::worth_for` in
   `src/model.rs`). Needs the patch before this one. Tests:
   `pasting_many_formulas_does_not_compare_each_with_all_the_others`,
-  `pasting_many_copied_formulas_does_not_compare_each_with_all_the_others` and
-  `a_long_paste_stores_what_typing_each_cell_does` in
+  `pasting_many_copied_formulas_does_not_compare_each_with_all_the_others`,
+  `a_long_paste_stores_what_typing_each_cell_does` and
+  `a_long_paste_of_copied_cells_stores_what_short_ones_do` in
   `src/test/user_model/test_paste_csv.rs`.
 - `Model::entered_number` gives the number and format an input would be stored as
   (`src/model.rs`). Stands on its own.

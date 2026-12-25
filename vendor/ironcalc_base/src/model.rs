@@ -332,8 +332,8 @@ pub(crate) struct StoredFormula {
 
 #[cfg(test)]
 thread_local! {
-    // The shared formulas `store_formula` compared with the one to store, in this thread.
-    pub(crate) static FORMULAS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The shared formulas read in this thread to find the one to store.
+    pub(crate) static FORMULAS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Where a sheet has each of its shared formulas, for a caller storing many in it, which
@@ -3089,7 +3089,7 @@ impl<'a> Model<'a> {
             .iter()
             .position(|x| {
                 #[cfg(test)]
-                FORMULAS_COMPARED.with(|compared| compared.set(compared.get() + 1));
+                FORMULAS_READ.with(|read| read.set(read.get() + 1));
                 x == &s
             });
         let formula_index = match found {
@@ -3138,6 +3138,8 @@ impl<'a> Model<'a> {
         }
         let is_dynamic = is_dynamic_when_typed(&parsed_formula, &static_result);
         let known = known.get_or_insert_with(|| {
+            #[cfg(test)]
+            FORMULAS_READ.with(|read| read.set(read.get() + shared_formulas.len()));
             let mut known = HashMap::with_capacity(shared_formulas.len());
             for (index, text) in (0..).zip(shared_formulas) {
                 known.entry(text.clone()).or_insert(index);
