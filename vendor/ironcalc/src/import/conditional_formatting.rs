@@ -119,6 +119,15 @@ fn data_bar_look(bar: Node, theme: &Theme) -> DataBarLook {
     }
 }
 
+// From the lowest value to the highest, as the rule shows them.
+fn icons_of(icon_set: Node, name: &str) -> Option<Vec<(Icon, Color)>> {
+    let mut icons = icon_set_icons(name)?;
+    if flag(icon_set, "reverse") == Some(true) {
+        icons.reverse();
+    }
+    Some(icons)
+}
+
 /// Pre-parses the worksheet-level `<extLst>` for x14 extended data bar rules.
 /// Returns a map keyed by the x14:id GUID (e.g. "{7896903A-...}").
 fn parse_x14_data_bars(ws: Node, theme: &Theme) -> HashMap<String, DataBarExt> {
@@ -372,7 +381,7 @@ fn parse_x14_icon_set_rule(rule: Node) -> Option<CfRule> {
             show_value,
         })
     } else {
-        let icon_colors = icon_set_icons(icon_set_attr)?;
+        let icon_colors = icons_of(is_node, icon_set_attr)?;
         let thresholds: Vec<IconThreshold> = icon_colors
             .into_iter()
             .zip(cfvo_with_strict)
@@ -712,7 +721,7 @@ pub(super) fn load_conditional_formatting(
                             show_value,
                         }
                     } else {
-                        let icon_colors = match icon_set_icons(icon_set_attr) {
+                        let icon_colors = match icons_of(is_node, icon_set_attr) {
                             Some(v) => v,
                             None => continue,
                         };
