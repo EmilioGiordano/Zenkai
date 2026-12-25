@@ -443,6 +443,8 @@ impl Model<'_> {
 
     fn evaluate_every_rule(&mut self) {
         self.conditional_formatting_evaluations += 1;
+        // No rule reads what another gave, and keeping it would hold every result twice.
+        self.cf_runs = Vec::new();
         // Working out a rule changes no cell, so the ranges its formulas read are shared too.
         self.range_totals.start();
         let today = self.cf_today();
