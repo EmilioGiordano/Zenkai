@@ -1155,7 +1155,9 @@ mod tests {
         assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["title", "2", "4"]);
         let changes = write_over(&mut workbook, "A1", &[&["x", "x"][..]; 3]);
         assert_eq!(changes.len(), 6);
-        (workbook, review_of(changes))
+        let mut review = Review::default();
+        record_now(&mut review, &workbook, changes);
+        (workbook, review)
     }
 
     fn assert_array_is_back(workbook: &mut Workbook) {
@@ -1197,6 +1199,126 @@ mod tests {
             ["title", "x", "by hand"]
         );
         assert_eq!(shown(&workbook, ["B1", "B2", "B3"]), ["", "", ""]);
+    }
+
+    fn reject_every_batch(review: &mut Review, workbook: &mut Workbook) {
+        while !review.is_empty() {
+            reject_all(review, workbook).unwrap();
+            catch_up(review, workbook);
+        }
+    }
+
+    #[test]
+    fn an_array_formula_an_agent_wrote_over_twice_comes_back() {
+        let again: [(&str, &[&[&str]]); 4] = [
+            ("A2", &[&["y"], &["y"]]),
+            ("A2", &[&["y"]]),
+            ("A3", &[&["y"]]),
+            ("A2", &[&["x"], &["y"]]),
+        ];
+        for (start, rows) in again {
+            for the_user_wrote_between in [false, true] {
+                let (mut workbook, mut review) = array_written_over();
+                if the_user_wrote_between {
+                    let elsewhere = cell("F9").pos;
+                    workbook.set_input(SHEET, elsewhere, "1").unwrap();
+                    workbook.log_overwritten(SHEET, [Range::single(elsewhere)]);
+                }
+                let changes = write_over(&mut workbook, start, rows);
+                record_now(&mut review, &workbook, changes);
+                catch_up(&mut review, &workbook);
+                assert_eq!(review.marks(SHEET).len(), 6);
+                reject_every_batch(&mut review, &mut workbook);
+                assert_array_is_back(&mut workbook);
+                assert_eq!(shown(&workbook, ["A1", "B1", "B3"]), ["title", "", ""]);
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_user_wrote_between_two_writes_over_an_array_comes_back() {
+        for follows_at_once in [true, false] {
+            let (mut workbook, mut review) = array_written_over();
+            let by_hand = cell("A3").pos;
+            workbook.set_input(SHEET, by_hand, "by hand").unwrap();
+            workbook.log_overwritten(SHEET, [Range::single(by_hand)]);
+            if follows_at_once {
+                catch_up(&mut review, &workbook);
+            }
+            let changes = write_over(&mut workbook, "A2", &[&["y"], &["y"]]);
+            record_now(&mut review, &workbook, changes);
+            catch_up(&mut review, &workbook);
+            reject_every_batch(&mut review, &mut workbook);
+            assert_eq!(
+                shown(&workbook, ["A1", "A2", "A3"]),
+                ["title", "x", "by hand"]
+            );
+        }
+    }
+
+    // Formulas of an add-in that Zenkai does not have, with the values the file stored for them:
+    // one that spills over A1:A3, one in C1 and one entered with Ctrl+Shift+Enter in E1:E2. G1
+    // adds up the first.
+    fn values_of_an_add_in(path: &std::path::Path) -> Workbook {
+        use rust_xlsxwriter::Formula;
+        let mut file = rust_xlsxwriter::Workbook::new();
+        let sheet = file.add_worksheet();
+        let spilled = Formula::new("=_xll.BDH(\"x\")").set_result("7");
+        sheet
+            .write_dynamic_array_formula(0, 0, 2, 0, spilled)
+            .unwrap();
+        sheet.write_number(1, 0, 8).unwrap();
+        sheet.write_number(2, 0, 9).unwrap();
+        let single = Formula::new("=_xll.BDP(\"x\")").set_result("5");
+        sheet.write_formula(0, 2, single).unwrap();
+        let entered = Formula::new("=_xll.BDS(\"x\")").set_result("3");
+        sheet.write_array_formula(0, 4, 1, 4, entered).unwrap();
+        sheet.write_number(1, 4, 4).unwrap();
+        let total = Formula::new("=SUM(A1:A3)").set_result("24");
+        sheet.write_formula(0, 6, total).unwrap();
+        file.save(path).unwrap();
+        let workbook = zenkai_engine::open_xlsx(path).unwrap().workbook;
+        assert_eq!(values_shown(&workbook), VALUES_OF_THE_ADD_IN);
+        workbook
+    }
+
+    const VALUES_OF_THE_ADD_IN: [&str; 7] = ["7", "8", "9", "5", "3", "4", "24"];
+
+    fn values_shown(workbook: &Workbook) -> [String; 7] {
+        ["A1", "A2", "A3", "C1", "E1", "E2", "G1"].map(|a1| workbook.cell(SHEET, cell(a1).pos).text)
+    }
+
+    #[test]
+    fn rejecting_a_write_gives_back_the_values_a_file_stored() {
+        let writes: [(&str, &[&[&str]]); 4] = [
+            ("A1", &[&["x"], &["x"], &["x"]]),
+            ("A1", &[&["7"], &["8"], &["9"]]),
+            ("C1", &[&["=1+1"]]),
+            ("E1", &[&["x"], &[""]]),
+        ];
+        for (start, rows) in writes {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("stored.xlsx");
+            let mut workbook = values_of_an_add_in(&path);
+            let formula = workbook.input(SHEET, cell(start).pos);
+            let changes = write_over(&mut workbook, start, rows);
+            assert_eq!(changes.len(), rows.len(), "{start}");
+            let written = values_shown(&workbook);
+            reject_unchanged(&mut workbook, &changes).unwrap();
+            assert_eq!(values_shown(&workbook), VALUES_OF_THE_ADD_IN, "{start}");
+            assert_eq!(workbook.input(SHEET, cell(start).pos), formula);
+            workbook.undo().unwrap();
+            assert_eq!(values_shown(&workbook), written, "{start}");
+            workbook.redo().unwrap();
+            assert_eq!(values_shown(&workbook), VALUES_OF_THE_ADD_IN, "{start}");
+
+            let target = zenkai_engine::SaveTarget::Document;
+            let snapshot = workbook.save_snapshot(&path, target).unwrap();
+            zenkai_engine::save_xlsx(snapshot).unwrap();
+            let reopened = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+            assert_eq!(values_shown(&reopened), VALUES_OF_THE_ADD_IN, "{start}");
+            assert_eq!(reopened.input(SHEET, cell(start).pos), formula);
+        }
     }
 
     #[test]
