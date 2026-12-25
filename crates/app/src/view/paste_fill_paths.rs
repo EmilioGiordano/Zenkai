@@ -325,3 +325,29 @@ fn a_fill_right_that_would_pass_the_formula_limit_writes_nothing_and_says_so(
     app.undo();
     assert_eq!(inputs(&mut app, &["A1", "B1"]), [longest.as_str(), ""]);
 }
+
+#[gpui_kit::test]
+fn a_paste_that_would_pass_the_formula_limit_writes_nothing_and_says_so(cx: &mut TestAppContext) {
+    // As long as Excel allows: the copy in C1 reads AA1, one character more.
+    let longest = format!("=\"{}\"&Y1", "x".repeat(8_192 - 6));
+    let mut app = Harness::open(cx, book_with(&[("A1", longest.as_str())]));
+    for target in ["C1", "B1:C1"] {
+        let notices = app.notice_texts().len();
+        app.select("A1");
+        app.dispatch(actions::Copy);
+        app.select(target);
+        app.dispatch(actions::Paste);
+        assert_eq!(
+            inputs(&mut app, &["A1", "B1", "C1"]),
+            [longest.as_str(), "", ""],
+            "{target}"
+        );
+        assert!(app.notice_texts().len() > notices, "{target}");
+    }
+
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.select("B1");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("B1").len(), 8_192);
+}

@@ -648,3 +648,198 @@ fn a_name_refused_inside_a_recursion_is_read_again_outside_it() {
     assert_eq!(model._get_text("A1"), "#NUM!");
     assert_eq!(model._get_text("A2"), "1");
 }
+
+// C1:C3 call `dbl`, itself, through another name and inside of a call.
+fn with_a_lambda() -> UserModel<'static> {
+    let mut model = new_empty_user_model();
+    for (name, formula) in [
+        ("dbl", "=LAMBDA(x,x*2)"),
+        ("quad", "=LAMBDA(x,dbl(dbl(x)))"),
+    ] {
+        model.new_defined_name(name, None, formula).unwrap();
+    }
+    for (row, formula) in (1..).zip(["=dbl(1)+1", "=quad(1)", "=SUM(DBL(dbl(3)),1)"]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["3", "4", "13"]);
+    model
+}
+
+fn written(model: &UserModel) -> Vec<String> {
+    (1..=3)
+        .map(|row| model.get_cell_content(0, row, 3).unwrap())
+        .collect()
+}
+
+#[test]
+fn renaming_a_lambda_renames_it_where_it_is_called() {
+    let mut model = with_a_lambda();
+    model.new_sheet().unwrap();
+    model.set_user_input(1, 1, 1, "=dbl(4)").unwrap();
+    let before = written(&model);
+    model
+        .update_defined_name("dbl", None, "twice", None, "=LAMBDA(x,x*2)")
+        .unwrap();
+    let assert_renamed = |model: &UserModel| {
+        assert_eq!(shown(model), ["3", "4", "13"]);
+        assert_eq!(
+            written(model),
+            ["=twice(1)+1", "=quad(1)", "=SUM(twice(twice(3)),1)"]
+        );
+        assert_eq!(formula_of(model, "quad"), "=LAMBDA(x,twice(twice(x)))");
+        assert_eq!(model.get_cell_content(1, 1, 1).unwrap(), "=twice(4)");
+        assert_eq!(model.get_formatted_cell_value(1, 1, 1).unwrap(), "8");
+    };
+    assert_renamed(&model);
+    model.undo().unwrap();
+    assert_eq!(shown(&model), ["3", "4", "13"]);
+    assert_eq!(written(&model), before);
+    assert_eq!(formula_of(&model, "quad"), "=LAMBDA(x,dbl(dbl(x)))");
+    model.redo().unwrap();
+    assert_renamed(&model);
+}
+
+#[test]
+fn renaming_a_lambda_that_calls_itself_renames_that_call() {
+    let mut model = new_empty_user_model();
+    let formula = "=LAMBDA(n,IF(n<2,1,n*factorial(n-1)))";
+    model.new_defined_name("factorial", None, formula).unwrap();
+    model.set_user_input(0, 1, 3, "=factorial(5)").unwrap();
+    model
+        .update_defined_name("factorial", None, "descending", None, formula)
+        .unwrap();
+    let renamed = "=LAMBDA(n,IF(n<2,1,n*descending(n-1)))";
+    assert_eq!(formula_of(&model, "descending"), renamed);
+    assert_eq!(shown(&model)[0], "120");
+    model.undo().unwrap();
+    assert_eq!(formula_of(&model, "factorial"), formula);
+    assert_eq!(shown(&model)[0], "120");
+    model.redo().unwrap();
+    assert_eq!(formula_of(&model, "descending"), renamed);
+    assert_eq!(shown(&model)[0], "120");
+}
+
+#[test]
+fn renaming_a_lambda_leaves_the_calls_to_a_variable_called_like_it() {
+    let mut model = with_a_lambda();
+    for (row, formula) in (1..).zip([
+        "=LET(dbl,LAMBDA(x,dbl(x)+1),dbl(5))",
+        "=LAMBDA(dbl,dbl(1))(LAMBDA(x,x*5))",
+        "=LET(dbl,LAMBDA(x,x*3),dbl(1))+dbl(1)",
+    ]) {
+        model.set_user_input(0, row, 3, formula).unwrap();
+    }
+    assert_eq!(shown(&model), ["11", "5", "5"]);
+    model
+        .update_defined_name("dbl", None, "twice", None, "=LAMBDA(x,x*2)")
+        .unwrap();
+    assert_eq!(shown(&model), ["11", "5", "5"]);
+    assert_eq!(
+        written(&model),
+        [
+            "=LET(dbl,LAMBDA(x,twice(x)+1),dbl(5))",
+            "=LAMBDA(dbl,dbl(1))(LAMBDA(x,x*5))",
+            "=LET(dbl,LAMBDA(x,x*3),dbl(1))+twice(1)",
+        ]
+    );
+}
+
+// A sheet calls its own name before the one of the workbook.
+#[test]
+fn renaming_a_lambda_renames_only_the_calls_that_reach_it() {
+    for (scope, new_sheets) in [
+        (None, ["=dbl(1)", "=twice(1)"]),
+        (Some(0), ["=twice(1)", "=dbl(1)"]),
+    ] {
+        let mut model = with_a_lambda();
+        model.delete_defined_name("quad", None).unwrap();
+        model.new_sheet().unwrap();
+        let of_sheet = "=LAMBDA(x,x*3)";
+        model.new_defined_name("dbl", Some(0), of_sheet).unwrap();
+        for sheet in [0, 1] {
+            model.set_user_input(sheet, 1, 1, "=dbl(1)").unwrap();
+        }
+        let formula = if scope.is_none() {
+            "=LAMBDA(x,x*2)"
+        } else {
+            of_sheet
+        };
+        model
+            .update_defined_name("dbl", scope, "twice", scope, formula)
+            .unwrap();
+        let cell = |sheet| {
+            (
+                model.get_cell_content(sheet, 1, 1).unwrap(),
+                model.get_formatted_cell_value(sheet, 1, 1).unwrap(),
+            )
+        };
+        assert_eq!([cell(0).0, cell(1).0], new_sheets, "{scope:?}");
+        assert_eq!([cell(0).1, cell(1).1], ["3", "2"], "{scope:?}");
+    }
+}
+
+#[test]
+fn a_rename_that_would_make_a_call_reach_something_else_is_refused() {
+    for (formula, new_name) in [
+        ("=LET(twice,LAMBDA(x,x),twice(1)+dbl(1))", "twice"),
+        ("=LAMBDA(twice,dbl(twice))(1)", "twice"),
+        ("=dbl(1)", "sum"),
+    ] {
+        let mut model = with_a_lambda();
+        model.set_user_input(0, 1, 3, formula).unwrap();
+        let before = (shown(&model), written(&model), model.undo_depth());
+        let renamed = model.update_defined_name("dbl", None, new_name, None, "=LAMBDA(x,x*2)");
+        assert!(renamed.is_err(), "{formula}");
+        let after = (shown(&model), written(&model), model.undo_depth());
+        assert_eq!(after, before, "{formula}");
+    }
+}
+
+// The LAMBDA of the workbook calls the name of the sheet of the cell that uses it.
+#[test]
+fn a_rename_is_refused_when_a_lambda_calls_another_name_called_like_it() {
+    let of_sheet = "=LAMBDA(x,x*3)";
+    for (scope, formula) in [(None, "=LAMBDA(x,x*2)"), (Some(0), of_sheet)] {
+        let mut model = with_a_lambda();
+        model.new_defined_name("dbl", Some(0), of_sheet).unwrap();
+        let state = |model: &UserModel| {
+            let names = model.get_model().workbook.defined_names.clone();
+            (shown(model), written(model), names, model.undo_depth())
+        };
+        let before = state(&model);
+        assert_eq!(before.0, ["4", "9", "28"]);
+        let renamed = model.update_defined_name("dbl", scope, "twice", scope, formula);
+        assert!(renamed.is_err(), "{scope:?}");
+        assert!(state(&model) == before, "{scope:?}");
+    }
+}
+
+#[test]
+fn renaming_a_lambda_of_a_sheet_renames_it_in_the_one_of_the_workbook_that_calls_it() {
+    let mut model = new_empty_user_model();
+    for (name, scope, formula) in [
+        ("dbl", Some(0), "=LAMBDA(x,x*2)"),
+        ("quad", None, "=LAMBDA(x,dbl(dbl(x)))"),
+    ] {
+        model.new_defined_name(name, scope, formula).unwrap();
+    }
+    model.set_user_input(0, 1, 3, "=quad(1)").unwrap();
+    assert_eq!(shown(&model)[0], "4");
+    model
+        .update_defined_name("dbl", Some(0), "twice", Some(0), "=LAMBDA(x,x*2)")
+        .unwrap();
+    assert_eq!(formula_of(&model, "quad"), "=LAMBDA(x,twice(twice(x)))");
+    assert_eq!(shown(&model)[0], "4");
+}
+
+#[test]
+fn a_rename_looks_at_the_formula_the_name_gets_and_not_at_the_one_it_loses() {
+    let mut model = with_a_lambda();
+    model
+        .new_defined_name("own", None, "=LAMBDA(x,LET(mine,1,own(x)))")
+        .unwrap();
+    model
+        .update_defined_name("own", None, "mine", None, "=LAMBDA(x,x+1)")
+        .unwrap();
+    assert_eq!(formula_of(&model, "mine"), "=LAMBDA(x,x+1)");
+}

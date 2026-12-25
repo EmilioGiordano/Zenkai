@@ -1,7 +1,7 @@
 use ironcalc_base::types::{CellXfs, Color, Fill, Font, FontUnderline, NumFmt, Styles, Workbook};
 
 use crate::export::{
-    dxfs_styles::get_dxfs_xml,
+    dxfs_styles::{get_dxf_xml, get_dxfs_xml},
     styles_util::{get_alignment, get_border_xml, get_fill_xml},
 };
 
@@ -288,6 +288,7 @@ pub struct StyleItemCounts {
     pub fills: usize,
     pub borders: usize,
     pub cell_xfs: usize,
+    pub dxfs: usize,
 }
 
 /// The items of each list that come after the first `StyleItemCounts`, as the elements
@@ -299,6 +300,7 @@ pub struct StyleItems {
     pub fills: String,
     pub borders: String,
     pub cell_xfs: String,
+    pub dxfs: String,
 }
 
 pub fn get_style_items_xml(styles: &Styles, existing: StyleItemCounts) -> StyleItems {
@@ -333,6 +335,12 @@ pub fn get_style_items_xml(styles: &Styles, existing: StyleItemCounts) -> StyleI
             .iter()
             .skip(existing.cell_xfs)
             .map(get_cell_xf_xml)
+            .collect(),
+        dxfs: styles
+            .dxfs
+            .iter()
+            .skip(existing.dxfs)
+            .map(get_dxf_xml)
             .collect(),
     }
 }

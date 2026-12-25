@@ -2174,6 +2174,7 @@ impl Function {
             Function::Imcsc => "_xlfn.IMCSC".to_string(),
             Function::Imcsch => "_xlfn.IMCSCH".to_string(),
             Function::Imsec => "_xlfn.IMSEC".to_string(),
+            Function::Imsech => "_xlfn.IMSECH".to_string(),
             Function::ErfcPrecise => "_xlfn.ERFC.PRECISE".to_string(),
             Function::ErfPrecise => "_xlfn.ERF.PRECISE".to_string(),
             Function::Valuetotext => "_xlfn.VALUETOTEXT".to_string(),
@@ -2185,12 +2186,11 @@ impl Function {
             Function::Sheet => "_xlfn.SHEET".to_string(),
             Function::Formulatext => "_xlfn.FORMULATEXT".to_string(),
             Function::Isoweeknum => "_xlfn.ISOWEEKNUM".to_string(),
-            Function::Ceiling => "_xlfn.CEILING".to_string(),
+            Function::Days => "_xlfn.DAYS".to_string(),
             Function::CeilingMath => "_xlfn.CEILING.MATH".to_string(),
             Function::CeilingPrecise => "_xlfn.CEILING.PRECISE".to_string(),
             Function::FloorMath => "_xlfn.FLOOR.MATH".to_string(),
             Function::FloorPrecise => "_xlfn.FLOOR.PRECISE".to_string(),
-            Function::IsoCeiling => "_xlfn.ISO.CEILING".to_string(),
             Function::Base => "_xlfn.BASE".to_string(),
             Function::Decimal => "_xlfn.DECIMAL".to_string(),
             Function::Arabic => "_xlfn.ARABIC".to_string(),
@@ -2206,8 +2206,8 @@ impl Function {
             Function::Acot => "_xlfn.ACOT".to_string(),
             Function::GammaLnPrecise => "_xlfn.GAMMALN.PRECISE".to_string(),
             Function::Gamma => "_xlfn.GAMMA".to_string(),
+            Function::GammaDist => "_xlfn.GAMMA.DIST".to_string(),
             Function::GammaInv => "_xlfn.GAMMA.INV".to_string(),
-            Function::GammaLn => "_xlfn.GAMMALN".to_string(),
             Function::BetaDist => "_xlfn.BETA.DIST".to_string(),
             Function::BetaInv => "_xlfn.BETA.INV".to_string(),
 
@@ -2247,6 +2247,7 @@ impl Function {
             Function::NormSInv => "_xlfn.NORM.S.INV".to_string(),
 
             Function::Phi => "_xlfn.PHI".to_string(),
+            Function::Gauss => "_xlfn.GAUSS".to_string(),
 
             Function::PoissonDist => "_xlfn.POISSON.DIST".to_string(),
 
@@ -2276,6 +2277,7 @@ impl Function {
             Function::PercentileInc => "_xlfn.PERCENTILE.INC".to_string(),
             Function::PercentrankExc => "_xlfn.PERCENTRANK.EXC".to_string(),
             Function::PercentrankInc => "_xlfn.PERCENTRANK.INC".to_string(),
+            Function::Percentof => "_xlfn.PERCENTOF".to_string(),
             Function::Permutationa => "_xlfn.PERMUTATIONA".to_string(),
             Function::QuartileExc => "_xlfn.QUARTILE.EXC".to_string(),
             Function::QuartileInc => "_xlfn.QUARTILE.INC".to_string(),
@@ -2284,6 +2286,7 @@ impl Function {
             Function::ForecastEtsConfint => "_xlfn.FORECAST.ETS.CONFINT".to_string(),
             Function::ForecastEtsSeasonality => "_xlfn.FORECAST.ETS.SEASONALITY".to_string(),
             Function::ForecastEtsStat => "_xlfn.FORECAST.ETS.STAT".to_string(),
+            Function::ForecastLinear => "_xlfn.FORECAST.LINEAR".to_string(),
 
             _ => {
                 let language = get_default_language();
@@ -2874,6 +2877,68 @@ mod tests {
             .filter(|name| !implemented.contains(name))
             .collect();
         assert_eq!(stubs, left_out);
+    }
+
+    // The functions [MS-XLSX] 2.2.2 writes without a prefix. Excel adds none to this list: any
+    // function newer than Excel 2007 takes `_xlfn.`, and shows `#NAME?` when the file lacks it.
+    const WITHOUT_PREFIX: &str = "
+        ABS ACCRINT ACCRINTM ACOS ACOSH ADDRESS AMORDEGRC AMORLINC AND AREAS ASC ASIN ASINH ATAN
+        ATAN2 ATANH AVEDEV AVERAGE AVERAGEA AVERAGEIF AVERAGEIFS BESSELI BESSELJ BESSELK BESSELY
+        BETADIST BETAINV BIN2DEC BIN2HEX BIN2OCT BINOMDIST CEILING CELL CHAR CHIDIST CHIINV
+        CHITEST CHOOSE CLEAN CODE COLUMN COLUMNS COMBIN COMPLEX CONCATENATE CONFIDENCE CONVERT
+        CORREL COS COSH COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS COUPDAYBS COUPDAYS COUPDAYSNC
+        COUPNCD COUPNUM COUPPCD COVAR CRITBINOM CUMIPMT CUMPRINC DATE DATEDIF DATEVALUE DAVERAGE
+        DAY DAYS360 DB DCOUNT DCOUNTA DDB DEC2BIN DEC2HEX DEC2OCT DEGREES DELTA DEVSQ DGET DISC
+        DMAX DMIN DOLLAR DOLLARDE DOLLARFR DPRODUCT DSTDEV DSTDEVP DSUM DURATION DVAR DVARP
+        EDATE EFFECT EOMONTH ERF ERFC ERROR.TYPE EVEN EXACT EXP EXPONDIST FACT FACTDOUBLE FALSE
+        FDIST FIND FINDB FINV FISHER FISHERINV FIXED FLOOR FORECAST FREQUENCY FTEST FV
+        FVSCHEDULE GAMMADIST GAMMAINV GAMMALN GCD GEOMEAN GESTEP GROWTH HARMEAN HEX2BIN HEX2DEC
+        HEX2OCT HLOOKUP HOUR HYPGEOMDIST IF IFERROR IMABS IMAGINARY IMARGUMENT IMCONJUGATE IMCOS
+        IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER IMPRODUCT IMREAL IMSIN IMSQRT IMSUB IMSUM INDEX
+        INDIRECT INFO INT INTERCEPT INTRATE IPMT IRR ISBLANK ISERR ISERROR ISEVEN ISLOGICAL ISNA
+        ISNONTEXT ISNUMBER ISO.CEILING ISODD ISPMT ISREF ISTEXT KURT LARGE LCM LEFT LEFTB LEN
+        LENB LINEST LN LOG LOG10 LOGEST LOGINV LOGNORMDIST LOOKUP LOWER MATCH MAX MAXA MDETERM
+        MDURATION MEDIAN MID MIDB MIN MINA MINUTE MINVERSE MIRR MMULT MOD MODE MONTH MROUND
+        MULTINOMIAL N NA NEGBINOMDIST NETWORKDAYS NETWORKDAYS.INTL NOMINAL NORMDIST NORMINV
+        NORMSDIST NORMSINV NOT NOW NPER NPV OCT2BIN OCT2DEC OCT2HEX ODD ODDFPRICE ODDFYIELD
+        ODDLPRICE ODDLYIELD OFFSET OR PEARSON PERCENTILE PERCENTRANK PERMUT PI PMT POISSON POWER
+        PPMT PRICE PRICEDISC PRICEMAT PROB PRODUCT PROPER PV QUARTILE QUOTIENT RADIANS RAND
+        RANDBETWEEN RANK RATE RECEIVED REPLACE REPLACEB REPT RIGHT RIGHTB ROMAN ROUND ROUNDDOWN
+        ROUNDUP ROW ROWS RSQ SEARCH SEARCHB SECOND SERIESSUM SIGN SIN SINH SKEW SLN SLOPE SMALL
+        SQRT SQRTPI STANDARDIZE STDEV STDEVA STDEVP STDEVPA STEYX SUBSTITUTE SUBTOTAL SUM SUMIF
+        SUMIFS SUMPRODUCT SUMSQ SUMX2MY2 SUMX2PY2 SUMXMY2 SYD T TAN TANH TBILLEQ TBILLPRICE
+        TBILLYIELD TDIST TEXT TIME TIMEVALUE TINV TODAY TRANSPOSE TREND TRIM TRIMMEAN TRUE TRUNC
+        TTEST TYPE UPPER VALUE VAR VARA VARP VARPA VDB VLOOKUP WEEKDAY WEEKNUM WEIBULL WORKDAY
+        WORKDAY.INTL XIRR XNPV YEAR YEARFRAC YIELD YIELDDISC YIELDMAT ZTEST
+    ";
+
+    #[test]
+    fn only_the_functions_excel_writes_bare_lack_the_prefix() {
+        let language = get_default_language();
+        let expected: BTreeSet<String> = WITHOUT_PREFIX
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let mut bare = BTreeSet::new();
+        for function in Function::into_iter() {
+            let name = function.to_localized_name(language);
+            let written = function.to_xlsx_string();
+            if written == name {
+                bare.insert(name);
+            } else {
+                let prefix = match function {
+                    Function::Filter | Function::Sort => "_xlfn._xlws.",
+                    _ => "_xlfn.",
+                };
+                assert_eq!(written, format!("{prefix}{name}"));
+            }
+        }
+        let missing_prefix: Vec<_> = bare.difference(&expected).collect();
+        let wrong_prefix: Vec<_> = expected.difference(&bare).collect();
+        assert!(
+            missing_prefix.is_empty() && wrong_prefix.is_empty(),
+            "missing prefix: {missing_prefix:?}, wrong prefix: {wrong_prefix:?}"
+        );
     }
 
     #[test]

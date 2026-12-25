@@ -1,11 +1,11 @@
 use gpui_kit::Action;
 use zenkai_grid::{
     Cancel, ConfirmDown, ConfirmInSelection, ConfirmLeft, ConfirmRight, ConfirmUp, CycleReference,
-    DeleteBackward, DeleteForward, EditCell, InsertLineBreak, JumpDown, JumpLeft, JumpRight,
-    JumpSelectDown, JumpSelectLeft, JumpSelectRight, JumpSelectUp, JumpUp, MoveDown, MoveLeft,
-    MoveRight, MoveUp, PageDown, PageUp, RowStart, ScrollToActive, SelectAll, SelectColumn,
-    SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart,
-    SelectSheetEnd, SelectSheetStart, SelectUp, SheetEnd, SheetStart,
+    DeleteBackward, DeleteForward, EditCell, EditorLineEnd, InsertLineBreak, JumpDown, JumpLeft,
+    JumpRight, JumpSelectDown, JumpSelectLeft, JumpSelectRight, JumpSelectUp, JumpUp, MoveDown,
+    MoveLeft, MoveRight, MoveUp, PageDown, PageUp, RowStart, ScrollToActive, SelectAll,
+    SelectColumn, SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectRow,
+    SelectRowStart, SelectSheetEnd, SelectSheetStart, SelectUp, SheetEnd, SheetStart,
 };
 
 use super::chord::Chord;
@@ -53,6 +53,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-shift-left", JumpSelectLeft, GRID),
         bind("ctrl-shift-right", JumpSelectRight, GRID),
         bind("home", RowStart, GRID),
+        bind("end", EditorLineEnd, GRID),
         bind("ctrl-home", SheetStart, GRID),
         bind("ctrl-end", SheetEnd, GRID),
         bind("pageup", PageUp, GRID),

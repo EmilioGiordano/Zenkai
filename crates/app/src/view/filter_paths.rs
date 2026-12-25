@@ -144,7 +144,7 @@ fn changing_and_clearing_a_filter_draws_the_right_rows_and_comes_back(cx: &mut T
         &[vec!["=SUBTOTAL(103,A2:A61)".to_string()]],
     )
     .unwrap();
-    // A row the filter shows, so it stays hidden by hand.
+    // A row the filter shows, hidden by hand until the filter is cleared.
     book.set_rows_hidden(SHEET, Range::parse_a1("A41").unwrap(), true)
         .unwrap();
     let mut app = Harness::open(cx, book);
@@ -166,8 +166,8 @@ fn changing_and_clearing_a_filter_draws_the_right_rows_and_comes_back(cx: &mut T
 
     app.select("B1");
     app.dispatch(actions::ClearAllFilters);
-    assert_eq!(hidden_rows_drawn(&mut app, ROWS), [40]);
-    assert_eq!(number_at(&mut app, "D1"), Some(59.0));
+    assert!(hidden_rows_drawn(&mut app, ROWS).is_empty());
+    assert_eq!(number_at(&mut app, "D1"), Some(60.0));
     app.undo();
     assert_eq!(hidden_rows_drawn(&mut app, ROWS), changed);
     assert_eq!(number_at(&mut app, "D1"), Some(3.0));
@@ -176,8 +176,30 @@ fn changing_and_clearing_a_filter_draws_the_right_rows_and_comes_back(cx: &mut T
     assert_eq!(number_at(&mut app, "D1"), Some(2.0));
     app.dispatch(actions::Redo);
     app.dispatch(actions::Redo);
-    assert_eq!(hidden_rows_drawn(&mut app, ROWS), [40]);
-    assert_eq!(number_at(&mut app, "D1"), Some(59.0));
+    assert!(hidden_rows_drawn(&mut app, ROWS).is_empty());
+    assert_eq!(number_at(&mut app, "D1"), Some(60.0));
+}
+
+#[gpui_kit::test]
+fn a_filter_applied_from_its_list_shows_a_matching_row_hidden_by_hand(cx: &mut TestAppContext) {
+    const ROWS: u32 = 40;
+    let mut book = filtered_cities(ROWS);
+    book.clear_filters(SHEET).unwrap();
+    book.set_rows_hidden(SHEET, Range::parse_a1("A26").unwrap(), true)
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    assert_eq!(hidden_rows_drawn(&mut app, ROWS), [25]);
+    app.select("B1");
+    app.dispatch(actions::OpenFilterList);
+    app.type_text("city05");
+    app.advance(std::time::Duration::from_millis(500));
+    app.press("enter");
+    let shown: Vec<u32> = (1..=ROWS)
+        .filter(|row| !row_hidden(&mut app, *row))
+        .collect();
+    assert_eq!(shown, [5, 25]);
+    app.undo();
+    assert_eq!(hidden_rows_drawn(&mut app, ROWS), [25]);
 }
 
 fn filtered_amounts() -> Workbook {

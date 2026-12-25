@@ -357,37 +357,87 @@ fn a_part_is_read_again_from_the_entry_that_was_checked() {
     }
 }
 
-// The settings of a sheet are parsed without its cells, which is not the text of the part.
+fn with_sheet(edit: impl FnOnce(&str) -> String) -> Parts {
+    let mut parts = workbook();
+    let (_, body) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *body = edit(std::str::from_utf8(body).unwrap()).into_bytes();
+    parts
+}
+
+// The settings of a sheet are parsed without its cells: a sheet tag that is only text must not
+// move the place they are cut from.
 #[test]
-fn what_is_left_of_a_sheet_without_its_cells_is_checked() {
+fn a_sheet_tag_that_is_only_text_neither_refuses_the_file_nor_loses_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.xlsx");
-    for (levels, refused) in [(MAX_LEVELS, false), (MAX_LEVELS + 1, true)] {
-        let inner = levels - 1;
-        let mut parts = workbook();
-        let (_, body) = parts
-            .iter_mut()
-            .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
-            .unwrap();
-        *body = String::from_utf8(std::mem::take(body))
-            .unwrap()
-            .replace("<sheetData>", "<![CDATA[ > <sheetData> ]]><sheetData>")
+    let copy = dir.path().join("copy.xlsx");
+    let deep = format!(
+        "<!-- ]]>{}{} --></worksheet>",
+        "<x>".repeat(MAX_LEVELS),
+        "</x>".repeat(MAX_LEVELS)
+    );
+    let view = r#"<sheetViews><sheetView zoomScale="130" workbookViewId="0"/></sheetViews>"#;
+    let commented = with_sheet(|sheet| {
+        sheet.replace(
+            "<sheetData>",
+            &format!("<!-- > <sheetData> -->{view}<sheetData>"),
+        )
+    });
+    let nested = with_sheet(|sheet| {
+        sheet
             .replace(
-                "</worksheet>",
-                &format!(
-                    "<!-- ]]>{}{} --></worksheet>",
-                    "<x>".repeat(inner),
-                    "</x>".repeat(inner)
-                ),
+                "<sheetData>",
+                &format!("{view}<![CDATA[ > <sheetData> ]]><sheetData>"),
             )
-            .into_bytes();
+            .replace("</worksheet>", &deep)
+    });
+    for parts in [commented, nested] {
         write(&path, &parts);
         for reader in READERS {
-            let error = open_xlsx_with(&path, reader).err();
-            let nested = matches!(&error, Some(EngineError::Unsafe(reason)) if reason.contains("nests elements deeper"));
-            assert_eq!(nested, refused, "{levels} {reader:?}: {error:?}");
-            assert_eq!(error.is_some(), refused, "{levels} {reader:?}: {error:?}");
+            let mut opened =
+                open_xlsx_with(&path, reader).unwrap_or_else(|error| panic!("{reader:?}: {error}"));
+            opened
+                .workbook
+                .set_input(SheetId(0), CellPos::parse_a1("B1").unwrap(), "edited")
+                .unwrap();
+            let snapshot = opened.workbook.save_snapshot(&copy, SaveTarget::Copy);
+            save_xlsx(snapshot.unwrap()).unwrap();
+            let saved = saved_sheet(&copy);
+            assert!(saved.contains(r#"zoomScale="130""#), "{reader:?}: {saved}");
         }
+    }
+}
+
+// Cut from the first start tag to the last end tag, the elements around the first cells hold
+// those after the second ones, deeper than any in the part.
+#[test]
+fn a_sheet_that_nests_too_deep_only_without_its_cells_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("twice.xlsx");
+    let opened_and_closed = |levels: usize| ("<x>".repeat(levels), "</x>".repeat(levels));
+    let (open, close) = opened_and_closed(200);
+    let (open_after, close_after) = opened_and_closed(100);
+    let parts = with_sheet(|sheet| {
+        sheet
+            .replace(
+                "<sheetData>",
+                &format!("{open}<sheetData></sheetData>{close}<sheetData>"),
+            )
+            .replace(
+                "</worksheet>",
+                &format!("{open_after}{close_after}</worksheet>"),
+            )
+    });
+    write(&path, &parts);
+    for reader in READERS {
+        let error = open_xlsx_with(&path, reader).err();
+        assert!(
+            matches!(&error, Some(EngineError::Unsafe(reason)) if reason.contains("nests elements deeper")),
+            "{reader:?}: {error:?}"
+        );
     }
 }
 

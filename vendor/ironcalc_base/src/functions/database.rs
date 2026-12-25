@@ -1,5 +1,6 @@
 use crate::{
     calc_result::CalcResult,
+    cast::number_text,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     formatter::format::parse_formatted_number,
     Model,
@@ -577,7 +578,7 @@ impl<'a> Model<'a> {
                     }
                 }
                 CalcResult::Number(n) => {
-                    if field_column_name == n.to_string() {
+                    if field_column_name == number_text(*n) {
                         return Ok(column);
                     }
                 }

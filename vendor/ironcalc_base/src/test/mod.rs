@@ -109,6 +109,7 @@ mod test_criteria_semantics;
 mod test_criteria_totals;
 mod test_signed_times;
 mod test_time_criteria;
+mod test_time_text;
 mod test_cycle_reference;
 mod test_datetime_format;
 mod test_empty_formula_result;

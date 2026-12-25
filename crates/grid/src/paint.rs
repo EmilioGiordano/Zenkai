@@ -869,7 +869,8 @@ fn single_line(
 ) -> Option<(ShapedLine, Pixels)> {
     let fits = |width: Pixels| width + metrics.padding * 2.0 <= avail;
     let mut line = shaped_line(frame, cell, shown_text(cell), metrics, window);
-    if cell.kind == ValueKind::Number && !fits(line.width) && cell.style.num_fmt == "general" {
+    if cell.kind == ValueKind::Number && !fits(line.width) && cell.style.shows_numbers_as_general()
+    {
         for spelling in crate::general::shorter_spellings(&cell.text) {
             let shorter = shaped_line(frame, cell, spelling.into(), metrics, window);
             if fits(shorter.width) {
