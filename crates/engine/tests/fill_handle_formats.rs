@@ -8,8 +8,8 @@ use zenkai_engine::{
     save_xlsx,
 };
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, ColIdx, FontSize, HAlign, Range, Rgb, RowIdx, SheetId,
-    ShownValues, StyleChange, ValueKind,
+    BorderPreset, CellPos, CellStyle, CellView, ColIdx, FontSize, HAlign, Range, Rgb, RowIdx,
+    SheetId, ShownValues, StyleChange, ValueKind,
 };
 
 const SHEET: SheetId = SheetId(0);
@@ -350,6 +350,149 @@ fn a_fill_over_part_of_an_array_changes_no_format() {
     assert_eq!(book.undo_depth(), depth);
 }
 
+fn along(across: bool, line: &str) -> Range {
+    let area = range(line);
+    if !across {
+        return area;
+    }
+    let turned = |pos: CellPos| {
+        CellPos::new(
+            RowIdx::clamped(i64::from(pos.col.get())),
+            ColIdx::clamped(i64::from(pos.row.get())),
+        )
+    };
+    Range::new(turned(area.start), turned(area.end))
+}
+
+// The formula takes the format of the cells it reads when it is typed. Set to General later, its
+// copies are General too, in every direction and whether or not they share the formula.
+#[test]
+fn a_general_formula_over_formatted_cells_stays_general() {
+    for (late, early) in [("1/10/2026", "1/2/2026"), ("20%", "10%"), ("$20", "$10")] {
+        for (across, source, target) in [
+            (false, "C3:C4", "C3:C7"),
+            (false, "C3:C4", "C1:C4"),
+            (false, "C3", "C3:C7"),
+            (false, "C3", "C1:C3"),
+            (true, "C3:C4", "C3:C7"),
+            (true, "C3:C4", "C1:C4"),
+            (true, "C3", "C3:C7"),
+            (true, "C3", "C1:C3"),
+        ] {
+            for added in ["", "+SUM({0})"] {
+                let mut book = Workbook::new_empty().unwrap();
+                for (cells, text) in [("A1:A7", early), ("B1:B7", late)] {
+                    for pos in along(across, cells).positions() {
+                        book.set_input(SHEET, pos, text).unwrap();
+                    }
+                }
+                for cell in ["3", "4"] {
+                    let [read_early, read_late, held] = ["A", "B", "C"]
+                        .map(|column| along(across, &format!("{column}{cell}")).start);
+                    let formula = format!("={read_late}-{read_early}{added}");
+                    book.set_input(SHEET, held, &formula).unwrap();
+                }
+                let (source, target) = (along(across, source), along(across, target));
+                assert_ne!(book.cell(SHEET, source.start).style.num_fmt, "general");
+                book.set_number_format(SHEET, along(across, "C3:C4"), "general")
+                    .unwrap();
+                let held = book.cell(SHEET, source.start);
+                book.extend(SHEET, source, target, FillMode::Auto).unwrap();
+                for pos in target.positions() {
+                    let filled = book.cell(SHEET, pos);
+                    assert_eq!(filled, held, "{pos} from {source}, {late} {added}");
+                }
+            }
+        }
+    }
+}
+
+fn everything(book: &Workbook, cells: &str) -> Vec<(String, CellView)> {
+    range(cells)
+        .positions()
+        .map(|pos| (book.input(SHEET, pos), book.cell(SHEET, pos)))
+        .collect()
+}
+
+#[test]
+fn a_refused_fill_changes_neither_the_cells_nor_the_undo_list() {
+    // As long as Excel allows: the copy in row 10 reads C10, one character more.
+    let longest = format!("=\"{}\"&C9", "x".repeat(8_192 - 6));
+    let mut book = typed(&[("A8", "10%"), ("A9", "20%"), ("B8", "x"), ("B11", "old")]);
+    book.set_input(SHEET, at("B9"), &longest).unwrap();
+    paint(&mut book, "A10:B11", vec![StyleChange::Italic(true)]);
+    book.set_input(SHEET, at("E1"), "undone").unwrap();
+    book.undo().unwrap();
+    let before = everything(&book, "A8:B12");
+    let depth = book.undo_depth();
+    let refused = book.extend(SHEET, range("A8:B9"), range("A8:B11"), FillMode::Auto);
+    assert!(refused.is_err());
+    assert_eq!(everything(&book, "A8:B12"), before);
+    assert_eq!(book.undo_depth(), depth);
+    book.redo().unwrap();
+    assert_eq!(book.input(SHEET, at("E1")), "undone");
+
+    let fits = book.extend(SHEET, range("B8:B9"), range("B6:B9"), FillMode::Auto);
+    assert!(fits.is_ok(), "the source itself is within the limit");
+}
+
+#[test]
+fn formats_of_rows_and_columns_are_passed_on_and_covered() {
+    let mut book = typed(&[("A1", "0.1"), ("C1", "x"), ("E1", "0.5")]);
+    let whole = |first: &str, last: &str| Range::new(at(first), at(last));
+    for column in [whole("A1", "A1048576"), whole("E1", "E1048576")] {
+        book.set_number_format(SHEET, column, "0%").unwrap();
+    }
+    book.apply_style(SHEET, whole("A5", "XFD5"), StyleChange::Bold(true))
+        .unwrap();
+    let before = everything(&book, "A1:H7");
+
+    extend(&mut book, "A1", "A1:B1", FillMode::Auto);
+    assert_eq!(shown(&book, "A1:B1"), ["10%", "10%"]);
+    // E2 is not in the file: it shows the format of its column.
+    extend(&mut book, "E1:E2", "E1:F2", FillMode::Auto);
+    assert_eq!(style(&book, "F2").num_fmt, "0%");
+    // C2 is General, so the cells it fills under a bold row are not bold.
+    extend(&mut book, "C1:C2", "C1:C6", FillMode::Auto);
+    assert_eq!(shown(&book, "C1:C6"), ["x", "", "x", "", "x", ""]);
+    assert_eq!(style(&book, "C5"), style(&book, "C1"));
+    assert!(style(&book, "D5").bold);
+    // A5 is bold and has no value, and the cells below pass its row's format on.
+    extend(&mut book, "A5", "A5:A7", FillMode::Auto);
+    assert!(style(&book, "A7").bold);
+
+    for _ in 0..4 {
+        book.undo().unwrap();
+    }
+    assert_eq!(everything(&book, "A1:H7"), before);
+    for _ in 0..4 {
+        book.redo().unwrap();
+    }
+    assert_eq!(style(&book, "C5"), style(&book, "C1"));
+    assert!(style(&book, "A7").bold);
+}
+
+#[test]
+fn a_fill_over_merged_cells_writes_each_one_and_keeps_the_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("merged.xlsx");
+    let mut file = rust_xlsxwriter::Workbook::new();
+    let plain = rust_xlsxwriter::Format::new();
+    file.add_worksheet()
+        .merge_range(2, 0, 3, 0, "old", &plain)
+        .unwrap();
+    file.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(SHEET, at("A1"), "10%").unwrap();
+    book.set_input(SHEET, at("A2"), "20%").unwrap();
+    extend(&mut book, "A1:A2", "A1:A5", FillMode::Auto);
+    assert_eq!(shown(&book, "A1:A5"), ["10%", "20%", "30%", "40%", "50%"]);
+    assert_eq!(book.merged(SHEET), [range("A3:A4")]);
+    book.undo().unwrap();
+    assert_eq!(shown(&book, "A1:A5"), ["10%", "20%", "old", "", ""]);
+    assert_eq!(book.merged(SHEET), [range("A3:A4")]);
+}
+
 #[test]
 fn a_long_column_takes_its_formats_and_gives_them_back() {
     const LAST: i64 = 100_000;
@@ -389,6 +532,9 @@ fn content() -> impl Strategy<Value = &'static str> {
         "10:30",
         "TRUE",
         "=$H$1+1",
+        "=$H$2",
+        "=$H$2-$H$3",
+        "=$H$4*2",
         "=1/0",
     ])
 }
@@ -405,7 +551,7 @@ fn format() -> impl Strategy<Value = Option<&'static str>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 192, ..ProptestConfig::default() })]
 
     #[test]
     fn every_filled_cell_has_the_format_of_the_cell_it_repeats(
@@ -423,7 +569,7 @@ proptest! {
             CellPos::new(RowIdx::clamped(9), ColIdx::clamped(offset + 10))
         };
         let length = cells.len() as i64;
-        let mut book = Workbook::new_empty().unwrap();
+        let mut book = typed(&[("H1", "3"), ("H2", "3/15/2024"), ("H3", "10%"), ("H4", "$7")]);
         for (offset, (text, code)) in (0..).zip(&targets) {
             let offset = if side % 2 == 0 { 6 + length + offset } else { offset };
             book.set_input(SHEET, place(offset), text).unwrap();
