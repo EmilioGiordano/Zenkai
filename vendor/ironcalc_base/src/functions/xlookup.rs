@@ -15,7 +15,7 @@ use super::{
         binary_search_or_greater, binary_search_or_smaller,
     },
     lookup_and_reference::LookupTable,
-    util::{compare_neighbours, exact_matcher, wildcard_matcher},
+    util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
 };
 
 #[derive(PartialEq, Clone, Copy)]
@@ -123,6 +123,8 @@ fn linear_search(
 struct Searched {
     table: LookupTable,
     is_row_vector: bool,
+    // Its cells before a whole column or row was cut to the used area.
+    whole: usize,
     // Its values, from the first search that reads them.
     values: Option<Vec<CalcResult>>,
 }
@@ -221,21 +223,28 @@ impl<'a> Model<'a> {
             }
         });
         let array = values.as_slice();
+        if let Some(from) = from {
+            let found = linear_search(lookup_value, array, search_mode, match_mode);
+            let found = match match_mode {
+                MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
+                    let is_larger = match_mode == MatchMode::ExactMatchLarger;
+                    neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger)
+                }
+                MatchMode::ExactMatch | MatchMode::WildcardMatch => found,
+            };
+            return Ok(found.map(|index| index as i32));
+        }
         let found = match (search_mode, match_mode) {
-            (SearchMode::StartAtFirstItem | SearchMode::StartAtLastItem, _) => {
-                let found = linear_search(lookup_value, array, search_mode, match_mode);
-                return Ok(found.map(|index| index as i32));
-            }
             (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
                 binary_search_or_greater(lookup_value, array)
             }
             (SearchMode::BinarySearchDescending, MatchMode::ExactMatchLarger) => {
                 binary_search_descending_or_greater(lookup_value, array)
             }
-            (SearchMode::BinarySearchAscending, _) => binary_search_or_smaller(lookup_value, array),
             (SearchMode::BinarySearchDescending, _) => {
                 binary_search_descending_or_smaller(lookup_value, array)
             }
+            _ => binary_search_or_smaller(lookup_value, array),
         };
         match (found, match_mode) {
             (Some(_), MatchMode::WildcardMatch) => Err(CalcResult::new_error(
@@ -435,6 +444,7 @@ impl<'a> Model<'a> {
                 "Arrays must be of the same size".to_string(),
             ));
         }
+        let whole = table.rows().max(table.columns()) as usize;
         let table = match table {
             LookupTable::Range { left, mut right } => {
                 let is_whole_column = left.row == 1 && right.row == LAST_ROW;
@@ -460,6 +470,7 @@ impl<'a> Model<'a> {
         let searched = Searched {
             table,
             is_row_vector,
+            whole,
             values: None,
         };
         Ok((searched, returned))

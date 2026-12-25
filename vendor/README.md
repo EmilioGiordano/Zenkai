@@ -637,7 +637,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/functions/util.rs`, `src/lookup_indexes.rs`.
 - XLOOKUP and XMATCH for the next smaller or larger item take a blank as larger than anything else, as
   Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
-  Needs the exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
+  The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds

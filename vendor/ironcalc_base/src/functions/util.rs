@@ -12,6 +12,7 @@ use crate::{
         format::{parse_date, ParsedDate},
     },
     locale::Locale,
+    lookup_indexes::SearchFrom,
     number_format::to_excel_precision,
     types::DateSystem,
 };
@@ -177,6 +178,33 @@ pub(crate) fn compare_neighbours(left: &CalcResult, right: &CalcResult) -> i32 {
         (CalcResult::EmptyCell, _) => 1,
         (_, CalcResult::EmptyCell) => -1,
         _ => compare_lookup_values(left, right),
+    }
+}
+
+/// What a search for the next smaller or larger item finds in `whole` cells when only those up to
+/// the last used one, `read`, were searched and gave `found`: the cells after them are blank.
+pub(crate) fn neighbour_in_whole(
+    lookup_value: &CalcResult,
+    read: &[CalcResult],
+    found: Option<usize>,
+    whole: usize,
+    from: SearchFrom,
+    is_larger: bool,
+) -> Option<usize> {
+    let is_blank = |value: &CalcResult| matches!(value, CalcResult::EmptyCell);
+    let seeks_blank = is_blank(lookup_value);
+    if whole <= read.len() || !(is_larger || seeks_blank) {
+        return found;
+    }
+    let first_after = match from {
+        SearchFrom::First => read.len(),
+        SearchFrom::Last => whole - 1,
+    };
+    match (found, from) {
+        (None, _) => Some(first_after),
+        (Some(index), SearchFrom::Last) if is_blank(&read[index]) => Some(first_after),
+        (Some(index), _) if seeks_blank && !is_blank(&read[index]) => Some(first_after),
+        _ => found,
     }
 }
 
