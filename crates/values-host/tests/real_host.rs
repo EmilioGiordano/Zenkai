@@ -23,11 +23,15 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+const MEMORY_CEILING: usize = 2 * 1024 * 1024 * 1024;
+
 fn client() -> ValuesClient {
-    ValuesClient::new(Some(PathBuf::from(env!(
-        "CARGO_BIN_EXE_zenkai-values-host"
-    ))))
-    .with_deadline(DEADLINE)
+    client_with_ceiling(MEMORY_CEILING).with_deadline(DEADLINE)
+}
+
+fn client_with_ceiling(bytes: usize) -> ValuesClient {
+    let host = PathBuf::from(env!("CARGO_BIN_EXE_zenkai-values-host"));
+    ValuesClient::new(Some(host), bytes)
 }
 
 fn write_temp(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
@@ -58,7 +62,23 @@ fn read_bytes_through_the_child(name: &str, bytes: &[u8]) -> Result<usize, ReadE
 }
 
 fn valid_ods() -> Vec<u8> {
-    let content = r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Data"><table:table-row><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>text</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#;
+    ods_with_rows(
+        r#"<table:table-row><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>text</text:p></table:table-cell></table:table-row>"#,
+    )
+}
+
+// Two values in opposite corners of an area of ten million cells, which calamine builds whole.
+fn small_ods_of_a_large_area() -> Vec<u8> {
+    let value = r#"<table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell>"#;
+    ods_with_rows(&format!(
+        r#"<table:table-row>{value}</table:table-row><table:table-row table:number-rows-repeated="9998"><table:table-cell/></table:table-row><table:table-row><table:table-cell table:number-columns-repeated="999"/>{value}</table:table-row>"#
+    ))
+}
+
+fn ods_with_rows(rows: &str) -> Vec<u8> {
+    let content = format!(
+        r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Data">{rows}</table:table></office:spreadsheet></office:body></office:document-content>"#
+    );
     let manifest = r#"<?xml version="1.0"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#;
     zip_of(&[
         (
@@ -156,6 +176,34 @@ fn the_host_returns_what_the_in_process_reader_returns() {
         assert!(!cells(&expected).is_empty(), "{name}");
         assert_eq!(cells(&received), cells(&expected), "{name}");
     }
+}
+
+#[test]
+fn a_file_that_needs_more_memory_than_the_ceiling_is_refused() {
+    let (_folder, path) = write_temp("wide.ods", &small_ods_of_a_large_area());
+    let read = |ceiling| {
+        client_with_ceiling(ceiling)
+            .with_deadline(Duration::from_secs(120))
+            .read(&path, &AtomicBool::new(false))
+    };
+
+    let refused = read(64 * 1024 * 1024);
+    assert!(
+        matches!(refused, Err(ReadError::HostBroken(_))),
+        "{refused:?}"
+    );
+
+    let sheets = read(MEMORY_CEILING).unwrap();
+    assert_eq!(
+        cells(&sheets),
+        [("Data", 0, 0, "1"), ("Data", 9_999, 999, "1")]
+    );
+}
+
+#[test]
+fn a_host_that_cannot_keep_its_ceiling_does_not_read() {
+    let outcome = client_with_ceiling(1).read(&fixture("date.xls"), &AtomicBool::new(false));
+    assert!(matches!(outcome, Err(ReadError::HostBroken(_))));
 }
 
 #[test]

@@ -17,6 +17,7 @@ use zenkai_values_host::client::{HOST_FILE, ReadError, ValuesClient};
 use zenkai_values_host::wire::FailureKind;
 
 use crate::entry::CsvLoad;
+use crate::memory::budget_mb;
 use crate::text_document::DocumentKind;
 
 pub const SPREADSHEET_EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv"];
@@ -282,10 +283,11 @@ pub fn open_values(path: &Path, cancel: &AtomicBool) -> Result<Workbook, String>
     if size > MAX_VALUES_FILE_BYTES {
         return Err(t!("file.too_large", path = path.display()));
     }
-    let sheets = ValuesClient::new(host_next_to_exe(HOST_FILE))
+    let ceiling = usize::try_from(budget_mb().saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
+    let sheets = ValuesClient::new(host_next_to_exe(HOST_FILE), ceiling)
         .read(path, cancel)
         .map_err(|error| {
-            tracing::warn!(%error, "values host read failed");
+            tracing::warn!(%error, ceiling, "values host read failed");
             values_error_text(&error)
         })?;
     run_with_engine_stack(move || {
