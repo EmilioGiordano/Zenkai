@@ -3565,20 +3565,20 @@ impl Engine for Workbook {
                     !col.hidden && follows_default(col, by_default),
                 )
             });
-        let styled: Vec<(ColIdx, ColIdx, f32)> = column_units::first_wins(entries)
+        let styled: Vec<(i32, i32, f64)> = column_units::first_wins(entries)
             .into_iter()
-            .filter(|(_, _, reset)| *reset)
-            .map(|(first, last, _)| {
-                (
-                    ColIdx::clamped(i64::from(first) - 1),
-                    ColIdx::clamped(i64::from(last) - 1),
-                    pixels as f32,
-                )
-            })
+            .filter(|(_, _, follows)| *follows)
+            .map(|(first, last, _)| (first, last, width * COLUMN_WIDTH_FACTOR))
             .collect();
         self.as_one_undo_step(|book| {
             book.change_default_sizes(sheet, |sizes| sizes.column_width = Some(width))?;
-            book.set_column_widths(sheet, &styled)
+            if styled.is_empty() {
+                return Ok(());
+            }
+            book.model
+                .edit_keeping_cells(|model| model.set_column_widths_by_default(sheet.0, &styled))
+                .map_err(rejected)
+                .inspect(|()| book.model.count_style_edit())
         })
     }
 

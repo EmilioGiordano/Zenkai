@@ -890,7 +890,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `scattered_cells_take_styles_and_only_those_that_change_are_written` and
   `a_style_the_workbook_lacks_or_a_cell_outside_the_sheet_changes_nothing` in
   `src/test/user_model/test_fill_style.rs`.
-- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
+- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths`,
+  `set_column_widths_by_default` (which does not mark them as set by hand) and
   `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
   entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
   and after, and `Diff::SetColumnEntries`, the column entries before and after), where the

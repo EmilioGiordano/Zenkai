@@ -3064,6 +3064,25 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         runs: &[(i32, i32, f64)],
     ) -> Result<(), String> {
+        self.change_column_widths(sheet, runs, true)
+    }
+
+    /// As [UserModel::set_column_widths], for columns that take the default width of the
+    /// sheet: theirs is not marked as set by hand.
+    pub fn set_column_widths_by_default(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+    ) -> Result<(), String> {
+        self.change_column_widths(sheet, runs, false)
+    }
+
+    fn change_column_widths(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+        custom: bool,
+    ) -> Result<(), String> {
         if runs
             .iter()
             .any(|(_, _, width)| !width.is_finite() || *width < 0.0)
@@ -3074,7 +3093,7 @@ impl<'a> UserModel<'a> {
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_column_widths(runs);
+            .plan_column_widths(runs, custom);
         self.apply_column_entries(sheet, planned)
     }
 

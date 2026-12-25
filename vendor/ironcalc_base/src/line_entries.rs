@@ -296,8 +296,12 @@ impl Worksheet {
     /// The entries of the sheet's columns after each column of the runs
     /// `(first, last, width)` takes its width (in the unit of
     /// [crate::Model::set_column_width]), keeping its style and whether it is hidden.
-    /// `None` when nothing changes.
-    pub(crate) fn plan_column_widths(&self, runs: &[(i32, i32, f64)]) -> Option<Vec<Col>> {
+    /// `custom` marks the widths as set by hand. `None` when nothing changes.
+    pub(crate) fn plan_column_widths(
+        &self,
+        runs: &[(i32, i32, f64)],
+        custom: bool,
+    ) -> Option<Vec<Col>> {
         let runs: Vec<(i32, i32, f64)> = runs
             .iter()
             .map(|(first, last, width)| ((*first).max(1), (*last).min(LAST_COLUMN), *width))
@@ -312,14 +316,14 @@ impl Worksheet {
                 match &mut slots[(at - first) as usize] {
                     Some(col) => {
                         col.width = width;
-                        col.custom_width = true;
+                        col.custom_width = custom;
                     }
                     slot => {
                         *slot = Some(Col {
                             min: at,
                             max: at,
                             width,
-                            custom_width: true,
+                            custom_width: custom,
                             hidden: false,
                             style: None,
                         })

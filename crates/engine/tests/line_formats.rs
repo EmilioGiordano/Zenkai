@@ -422,6 +422,20 @@ fn an_inserted_column_with_a_style_follows_the_default_width() {
         book.undo().unwrap();
         assert_eq!([pixels(&book, "C"), pixels(&book, "H")], [plain, plain]);
     }
+    let widths = |book: &Workbook| ["B", "C", "H"].map(|letter| pixels(book, letter));
+    book.set_default_column_width(SHEET, 145.0).unwrap();
+    let first = book.sizes(SHEET);
+    book.set_default_column_width(SHEET, 201.0).unwrap();
+    assert_eq!(widths(&book), [201.0; 3]);
+    assert!(!book.column_sizes(SHEET, &[column("C")])[0].own);
+    book.undo().unwrap();
+    assert_eq!(widths(&book), [145.0; 3]);
+    assert_eq!(book.sizes(SHEET), first);
+    book.undo().unwrap();
+    assert_eq!(widths(&book), [plain; 3]);
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_eq!(widths(&book), [201.0; 3]);
 }
 
 #[test]
