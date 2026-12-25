@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::{TableMoves, columns_named};
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
-use ironcalc::base::formatter::clock::{ClockForm, read_clock};
+use ironcalc::base::formatter::clock::{Clock, ClockForm, read_clock};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
     SpillValue, Style, VerticalAlignment,
@@ -522,6 +522,15 @@ pub(crate) fn read_book_streaming(
 }
 
 // TODAY() and NOW() must follow the user clock, as in Excel.
+fn default_style_with_format(model: &mut Model<'_>, format: &str) -> Result<i32, EngineError> {
+    let mut style = model.get_style_for_cell(0, 1, 1).map_err(rejected)?;
+    style.num_fmt = format.to_string();
+    let styles = &mut model.workbook.styles;
+    Ok(styles
+        .get_style_index(&style)
+        .unwrap_or_else(|| styles.create_new_style(&style)))
+}
+
 fn timezone() -> &'static str {
     static TIMEZONE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TIMEZONE.get_or_init(|| {
@@ -1731,18 +1740,12 @@ impl Workbook {
         let mut model =
             Model::new_empty("Book1", LOCALE, timezone(), LANGUAGE).map_err(rejected)?;
         let text_style = if text_cols.iter().any(|&col| col) {
-            let mut style = model.get_style_for_cell(0, 1, 1).map_err(rejected)?;
-            style.num_fmt = "@".to_string();
-            Some(
-                model
-                    .workbook
-                    .styles
-                    .get_style_index(&style)
-                    .unwrap_or_else(|| model.workbook.styles.create_new_style(&style)),
-            )
+            Some(default_style_with_format(&mut model, "@")?)
         } else {
             None
         };
+        let mut time_styles: std::collections::HashMap<&'static str, i32> =
+            std::collections::HashMap::new();
         // Cells are populated before `ws.cols` so General columns pay no column-list scan
         // inside `set_user_input`.
         for (row_index, row) in rows.iter().enumerate() {
@@ -1758,25 +1761,26 @@ impl Workbook {
                     model
                         .set_cell_with_string(0, row_num, col_num, field, style)
                         .map_err(rejected)?;
-                } else if let Some(clock) = read_clock(field, '.')
-                    .filter(|clock| matches!(clock.form, ClockForm::TimeOfDay { .. }))
+                } else if let Some(Clock {
+                    days,
+                    form: ClockForm::TimeOfDay { format },
+                }) = read_clock(field, '.')
                 {
-                    let mut style = model
-                        .get_style_for_cell(0, row_num, col_num)
-                        .map_err(rejected)?;
-                    if let Some(code) = clock.format() {
-                        style.num_fmt = code.to_string();
-                    }
-                    let style_index = model
-                        .workbook
-                        .styles
-                        .get_style_index(&style)
-                        .unwrap_or_else(|| model.workbook.styles.create_new_style(&style));
+                    // The other forms, such as 25:30, stay text until Excel's reading of them in
+                    // a csv is measured.
+                    let style_index = match time_styles.get(format) {
+                        Some(&index) => index,
+                        None => {
+                            let index = default_style_with_format(&mut model, format)?;
+                            time_styles.insert(format, index);
+                            index
+                        }
+                    };
                     model
                         .workbook
                         .worksheet_mut(0)
                         .map_err(rejected)?
-                        .set_cell_with_number(row_num, col_num, clock.days, style_index)
+                        .set_cell_with_number(row_num, col_num, days, style_index)
                         .map_err(rejected)?;
                 } else {
                     model
