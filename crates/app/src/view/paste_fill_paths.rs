@@ -571,3 +571,19 @@ fn a_paste_that_would_pass_the_formula_limit_writes_nothing_and_says_so(cx: &mut
     app.dispatch(actions::Paste);
     assert_eq!(app.input("B1").len(), 8_192);
 }
+
+#[gpui_kit::test]
+fn paste_special_of_one_cell_beside_a_filtered_list_fills_the_visible_rows(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, filtered_book_with_block());
+    app.select("D1");
+    app.dispatch(actions::Copy);
+    app.select("G1:G41");
+    app.dispatch(actions::PasteSpecial);
+    app.dispatch(actions::ApplyPasteSpecial);
+    let cells = ["G1", "G2", "G21", "G40", "G41"];
+    assert_eq!(inputs(&mut app, &cells), ["a", "", "a", "", "a"]);
+    app.undo();
+    assert_eq!(inputs(&mut app, &cells), [""; 5]);
+}
