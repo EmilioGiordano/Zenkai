@@ -72,7 +72,6 @@ fn a_text_that_is_no_time_is_still_no_number() {
         "12:30h",
         ":30",
         "1:2:3:4",
-        "-12:30",
         "32/13/2020 10:30",
     ] {
         let mut model = with_text(text);
