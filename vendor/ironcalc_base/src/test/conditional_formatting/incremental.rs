@@ -2,6 +2,8 @@ use crate::cf_types::{
     CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold, PeriodType, TextOperator,
     ValueOperator,
 };
+use crate::incremental::MAX_FORMATS_CHECKS;
+use crate::test::util::{edits_of, new_empty_model};
 use crate::types::{Color, Dxf, Fill};
 use crate::{Recalculation, UserModel};
 
@@ -346,6 +348,36 @@ fn incremental_conditional_formatting_matches_a_full_evaluation() {
         incremental_steps * 4 > steps,
         "only {incremental_steps} of {steps} steps were incremental"
     );
+}
+
+#[test]
+fn an_edit_of_many_cells_applies_many_rules_whole() {
+    const EDITED: i32 = 5000;
+    let most = MAX_FORMATS_CHECKS / EDITED as usize;
+    for (ranges, whole) in [(most, false), (most + 1, true)] {
+        let mut model = new_empty_model();
+        let mut cells = vec![format!("A1:A{EDITED}")];
+        cells.extend((1..ranges).map(|row| format!("C{row}")));
+        for cells in cells.chunks(64) {
+            let rule = cell_is(ValueOperator::GreaterThan, "2500", None);
+            let range = cells.join(" ");
+            model.add_conditional_formatting(0, &range, rule).unwrap();
+        }
+        model.evaluate_indexed();
+        let before = model.conditional_formatting_evaluations();
+        let mut edited = Vec::new();
+        for row in 1..=EDITED {
+            model._set(&format!("A{row}"), &row.to_string());
+            edited.push((0, row, 1));
+        }
+        model.evaluate_incremental(&edits_of(&edited));
+        assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+        let passes = model.conditional_formatting_evaluations() - before;
+        assert_eq!(passes, u64::from(whole), "{ranges} ranges");
+        for (row, results) in [(1, 0), (2500, 0), (2501, 1), (EDITED, 1)] {
+            assert_eq!(model.cf_results(0, row, 1).len(), results, "A{row}");
+        }
+    }
 }
 
 #[test]
