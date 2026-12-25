@@ -57,6 +57,8 @@ pub(crate) struct Notes {
     threaded: Option<Part>,
     drawing: Arc<str>,
     idmap: Arc<str>,
+    // Of the sheet's relationships to the three parts.
+    rel_ids: Vec<String>,
     // In the order of the comments part.
     notes: Vec<Note>,
     // Of the parts' text, taken once when read.
@@ -82,6 +84,12 @@ impl Notes {
     // Beside its texts.
     pub(crate) fn weigh(&self, weight: &mut Weight) {
         weight.list(&self.notes);
+        weight.list(&self.rel_ids);
+        self.rel_ids.iter().for_each(|id| weight.string(id));
+    }
+
+    pub(crate) fn rel_ids(&self) -> &[String] {
+        &self.rel_ids
     }
 
     // None when the parts hold anything a rewrite could get wrong: a comment whose cell is
@@ -143,6 +151,7 @@ impl Notes {
             threaded: parts.threaded.as_ref().map(Part::of),
             drawing: parts.drawing.name.as_str().into(),
             idmap: idmap.into(),
+            rel_ids: parts.note_ids.clone(),
             notes,
             digest: hasher.finish(),
         })

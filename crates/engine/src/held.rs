@@ -52,6 +52,18 @@ impl Owned {
                     .copied()
                     .filter(|kind| *kind == Unsupported::Tables)
                     .collect(),
+                Relationships::NotesOnly => self
+                    .linked
+                    .iter()
+                    .copied()
+                    .filter(|kind| OF_NOTES.contains(kind))
+                    .collect(),
+                Relationships::NotesAndTables => self
+                    .linked
+                    .iter()
+                    .copied()
+                    .filter(|kind| *kind == Unsupported::Tables || OF_NOTES.contains(kind))
+                    .collect(),
                 Relationships::Dropped => BTreeSet::new(),
             },
         }
@@ -81,6 +93,10 @@ const LINKABLE: [Unsupported; 9] = [
     Unsupported::QueryTables,
     Unsupported::PrinterSettings,
 ];
+
+// The drawing that shows the notes counts as an image, and beside the notes kept on their own
+// there is no other.
+const OF_NOTES: [Unsupported; 2] = [Unsupported::Comments, Unsupported::Images];
 
 // A cell reference rides on a drawing or a hyperlink, whose kind reports its loss.
 fn kind_of(link: SheetLink) -> Option<Unsupported> {
@@ -391,6 +407,25 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(held.all(), set(&[Unsupported::PrinterSettings]));
+    }
+
+    #[test]
+    fn a_sheet_that_loses_its_tables_still_links_its_notes() {
+        let links = set_of_links(&[SheetLink::Comments, SheetLink::Drawing, SheetLink::Table]);
+        let mut held = Held::of(&[], &layout(vec![SheetLinks::Known(links)]));
+        let mut rewrite = |relationships| {
+            held.rewrite(0, BTreeSet::new(), relationships)
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rewrite(Relationships::NotesAndTables), []);
+        assert_eq!(rewrite(Relationships::NotesOnly), [Unsupported::Tables]);
+        assert_eq!(rewrite(Relationships::NotesOnly), []);
+        assert_eq!(
+            held.linked(0),
+            set(&[Unsupported::Comments, Unsupported::Images])
+        );
     }
 
     #[test]
