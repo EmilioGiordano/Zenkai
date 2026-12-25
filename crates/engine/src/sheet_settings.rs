@@ -1869,6 +1869,18 @@ mod tests {
     }
 
     #[test]
+    fn a_part_that_cannot_be_read_tells_whether_it_named_validations() {
+        let lost = |part: &str| {
+            let settings = read(part, &mut ElementBudget::workbook());
+            settings.elements.validations_lost()
+        };
+        for (open, close) in [("<worksheet><unclosed>", "</worksheet>"), ("<a>", "</a>")] {
+            assert!(lost(&format!("{open}<dataValidations/>{close}")), "{open}");
+            assert!(!lost(&format!("{open}<sheetData/>{close}")), "{open}");
+        }
+    }
+
+    #[test]
     fn page_setup_drops_the_printer_settings_link_and_bad_values() {
         let part = sheet(
             r#"<sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" scale="5000" r:id="rId1"/>"#,
