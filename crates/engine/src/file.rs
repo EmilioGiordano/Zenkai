@@ -39,6 +39,7 @@ pub enum Unsupported {
     PrinterSettings,
     DamagedFilter,
     ErrorValues,
+    UnknownExtensions,
 }
 
 impl Unsupported {
@@ -71,6 +72,7 @@ impl Unsupported {
             Unsupported::PrinterSettings => "printer settings",
             Unsupported::DamagedFilter => "a damaged filter",
             Unsupported::ErrorValues => "error values a file cannot hold",
+            Unsupported::UnknownExtensions => "extension data Zenkai does not know",
         }
     }
 }

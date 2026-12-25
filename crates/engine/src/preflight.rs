@@ -6,6 +6,7 @@ use zenkai_xlsx_reader::start_tag_names;
 use crate::error::EngineError;
 use crate::extended_rules;
 use crate::file::Unsupported;
+use crate::sheet_elements::XML;
 use crate::sheet_settings::{check_without_cells, split_at_cell_data};
 use crate::xlsx_read::engine_error;
 
@@ -28,6 +29,16 @@ const PARSED_ELEMENTS: [&str; 6] = [
     "conditionalFormattings",
 ];
 
+// What a sheet's extension lists can hold that is read, or reported by its own name.
+const KNOWN_EXTENSIONS: [&str; 6] = [
+    "conditionalFormattings",
+    "dataValidations",
+    "id",
+    "slicerList",
+    "sparklineGroups",
+    "timelineRefs",
+];
+
 // Every XML part is checked, wherever it lives: the engine follows relationship
 // targets to any path and also parses formulas outside worksheets (defined names,
 // conditional-format rules, validations). Parts that are not XML are left to the engine.
@@ -45,6 +56,8 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     let damaged_filter = names.contains("autoFilter")
         && root_start_tag(text) == Some("worksheet")
         && is_filter_damaged(text)?;
+    let unknown = root_start_tag(text) == Some("worksheet")
+        && holds_unknown_extensions(text, names.contains("ext"))?;
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
@@ -54,11 +67,15 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             .filter_map(element_kind)
             .chain(damaged_filter.then_some(Unsupported::DamagedFilter))
             .chain(protected.then_some(Unsupported::WorkbookProtection))
+            .chain(unknown.then_some(Unsupported::UnknownExtensions))
             .collect();
         return Ok(kinds.into_iter().collect());
     }
     if damaged_filter {
         found.push(Unsupported::DamagedFilter);
+    }
+    if unknown {
+        found.push(Unsupported::UnknownExtensions);
     }
     // The engine reads parts with this same roxmltree, so a part it cannot parse can
     // never feed it a formula; rejecting here would only refuse valid files (VML).
@@ -120,17 +137,71 @@ fn root_start_tag(mut rest: &str) -> Option<&str> {
 // Whether the part is a sheet whose <autoFilter> holds something the reader drops, judged as
 // the reader judges it, on the sheet without its cells, which may be most of the part.
 fn is_filter_damaged(text: &str) -> Result<bool, EngineError> {
-    let (head, data, tail) = split_at_cell_data(text);
-    let outside = if data.is_empty() {
-        Cow::Borrowed(text)
-    } else {
-        check_without_cells(head, tail).map_err(engine_error)?;
-        Cow::Owned(format!("{head}{tail}"))
-    };
+    let outside = without_cells(text)?;
     Ok(roxmltree::Document::parse(&outside).is_ok_and(|document| {
         let sheet = document.root_element();
         sheet.tag_name().name() == "worksheet" && ironcalc::import::is_auto_filter_damaged(sheet)
     }))
+}
+
+fn without_cells(sheet: &str) -> Result<Cow<'_, str>, EngineError> {
+    let (head, data, tail) = split_at_cell_data(sheet);
+    if data.is_empty() {
+        return Ok(Cow::Borrowed(sheet));
+    }
+    check_without_cells(head, tail).map_err(engine_error)?;
+    Ok(Cow::Owned(format!("{head}{tail}")))
+}
+
+// Whether a sheet holds, outside its cells, extensions or attributes of other namespaces that
+// a save writing the sheet again leaves out and no other kind reports.
+fn holds_unknown_extensions(sheet: &str, has_extensions: bool) -> Result<bool, EngineError> {
+    let (head, _, tail) = split_at_cell_data(sheet);
+    if !has_extensions && !declares_other_namespace(head) && !declares_other_namespace(tail) {
+        return Ok(false);
+    }
+    let outside = without_cells(sheet)?;
+    Ok(roxmltree::Document::parse(&outside).is_ok_and(|document| {
+        document
+            .descendants()
+            .filter(roxmltree::Node::is_element)
+            .any(|node| is_unknown_extension(node) || has_unknown_attribute(node))
+    }))
+}
+
+// By text alone, so that a sheet as Excel writes most of them is not parsed for this.
+fn declares_other_namespace(text: &str) -> bool {
+    text.split("xmlns:").skip(1).any(|declaration| {
+        declaration
+            .split(['"', '\''])
+            .nth(1)
+            .is_none_or(|namespace| !loses_nothing(namespace))
+    })
+}
+
+fn is_unknown_extension(node: roxmltree::Node<'_, '_>) -> bool {
+    node.tag_name().name() == "ext"
+        && node
+            .children()
+            .any(|n| n.is_element() && !KNOWN_EXTENSIONS.contains(&n.tag_name().name()))
+}
+
+fn has_unknown_attribute(node: roxmltree::Node<'_, '_>) -> bool {
+    node.attributes()
+        .filter_map(|attribute| attribute.namespace())
+        .any(|namespace| !loses_nothing(namespace))
+}
+
+// Excel writes attributes of these in nearly every sheet: revision ids, text metrics and the
+// list of prefixes an older reader may skip. Relationships are reported by what they point at.
+fn loses_nothing(namespace: &str) -> bool {
+    const EXCEL: &str = "http://schemas.microsoft.com/office/spreadsheetml/";
+    let of_excel = namespace.strip_prefix(EXCEL).unwrap_or_default();
+    namespace == XML
+        || namespace == "http://schemas.openxmlformats.org/markup-compatibility/2006"
+        || namespace.ends_with("/relationships")
+        || of_excel == "2009/9/ac"
+        || of_excel.contains("/revision")
 }
 
 // Only a workbook part is built into a tree for its protection; any other part naming one,
@@ -411,6 +482,54 @@ mod tests {
                 Unsupported::CellWatches
             ]
         );
+    }
+
+    #[test]
+    fn unknown_extensions_and_attributes_of_a_sheet_are_reported_with_formulas_or_without() {
+        let sheet = |root: &str, cell: &str, after: &str| {
+            kinds(&format!(
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" {root}><sheetData><row r="1">{cell}</row></sheetData>{after}</worksheet>"#
+            ))
+        };
+        let web = r#"<extLst><ext uri="{F7C9EE02-42E1-4005-9D12-6889AFFD525C}"><w:webExtensions xmlns:w="urn:w"/></ext></extLst>"#;
+        let ignored = concat!(
+            r#"<ignoredErrors><ignoredError xmlns:n="urn:n" sqref="A1" n:misleadingFormat="1"/>"#,
+            "</ignoredErrors>"
+        );
+        let unknown = [
+            ("", web),
+            ("", ignored),
+            (r#"xmlns:n="urn:n" n:note="1""#, ""),
+            ("xmlns:n='urn:n' n:note='1'", ""),
+        ];
+        let excel = concat!(
+            r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" "#,
+            r#"mc:Ignorable="x14ac xr" "#,
+            r#"xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac" "#,
+            r#"xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision" "#,
+            r#"xmlns:xr3="http://schemas.microsoft.com/office/spreadsheetml/2016/revision3" "#,
+            r#"xr:uid="{00000000-0001-0000-0000-000000000000}""#
+        );
+        let known = [
+            (excel, r#"<sheetFormatPr x14ac:dyDescent="0.25"/>"#),
+            (r#"xmlns:n="urn:n""#, ""),
+            ("", r#"<extLst><ext uri="{0}"/></extLst>"#),
+            (
+                "",
+                r#"<conditionalFormatting><cfRule><extLst><ext uri="{0}"><n:id xmlns:n="urn:n">1</n:id></ext></extLst></cfRule></conditionalFormatting>"#,
+            ),
+        ];
+        for cell in ["", r#"<c r="A1"><f>1+1</f></c>"#] {
+            for (root, after) in unknown {
+                let found = sheet(root, cell, after);
+                assert_eq!(found, [Unsupported::UnknownExtensions], "{root}{after}");
+            }
+            for (root, after) in known {
+                assert!(sheet(root, cell, after).is_empty(), "{root}{after}");
+            }
+        }
+        let styles = format!(r#"<styleSheet>{web}</styleSheet>"#);
+        assert!(kinds(&styles).is_empty());
     }
 
     #[test]
