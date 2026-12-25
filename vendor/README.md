@@ -1937,7 +1937,6 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   gives the names back (`lose_sheet_in_names` in `src/sheet_references.rs`). Needs the patch above.
   Test: Zenkai's `names_lose_the_tables_of_a_deleted_sheet` in
   `crates/engine/tests/deleted_sheet_names.rs`.
-- SUBTOTAL looks for the rows the filter of a table hides in the tables of the parser instead
 - SUBTOTAL looks for the filters of tables in the tables of the parser instead
   of in `workbook.tables`, so it follows a table a row or column edit moved
   (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
