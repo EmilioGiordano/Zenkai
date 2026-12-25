@@ -39,14 +39,13 @@ const MAX_CHECKED_RANGES: usize = 64;
 // comparing them with applying the formats whole. In a release build a check took 0.4 to 0.9 ns,
 // so this is under 0.05 s, which is not worth a comparison of estimates.
 pub(crate) const MAX_FORMATS_CHECKS: usize = 50_000_000;
-// The checks taken to be worth half of applying a rule to a cell of its range. In release builds a
-// cell took 0.3 to 0.7 us, so half of one is some 170 to 800 checks. A low number applies long
-// rules whole when no changed cell reaches them, and a high one looks for a few long rules that
-// are all reached, which takes longer than applying them.
-pub(crate) const CHECKS_PER_CELL: usize = 250;
+// The checks taken to be worth half of applying a rule to a cell of its range: the low end of the
+// 170 to 800 measured, for opening a file with 200 long rules to apply them whole, which is faster.
+// It costs up to some 5 times the checks when no changed cell reaches the rules.
+pub(crate) const CHECKS_PER_CELL: usize = 175;
 // As above for a formula rule, whose cells took up to 0.8 us with cheaper checks. One that reads
 // long ranges takes longer, which is not counted.
-pub(crate) const CHECKS_PER_FORMULA_CELL: usize = 450;
+pub(crate) const CHECKS_PER_FORMULA_CELL: usize = 325;
 // As above for a rule that formats only the first or last values, at 0.1 us a cell. Most of the
 // time of the others goes into keeping what they give to each cell.
 pub(crate) const CHECKS_PER_RANKED_CELL: usize = 50;
@@ -1227,6 +1226,9 @@ mod tests {
     fn many_rules_over_or_beside_very_many_changed_cells_are_applied_whole() {
         const ROWS: i32 = 900_000;
         let changed = [(1, 2, ROWS, 2), (1, 8, 1, 8)];
+        // Opening evaluates only column B again: 180 million checks for 200 rules over it, and none
+        // for those beside it.
+        let opened = [(1, 2, ROWS, 2)];
         let mut model = new_empty_model();
         for rules in [200, 2000, 20_000] {
             for over in [true, false] {
@@ -1247,6 +1249,7 @@ mod tests {
                     ..CfSheet::default()
                 }];
                 assert!(is_whole_after(&model, &changed), "{rules}, over {over}");
+                assert_eq!(is_whole_after(&model, &opened), over, "{rules} on opening");
                 assert!(!is_whole_after(&model, &[(1, 8, 1, 8)]));
             }
         }
