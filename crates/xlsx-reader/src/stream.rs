@@ -574,6 +574,16 @@ impl Budgets {
         self.guard(inner, meter, part, true, false)
     }
 
+    // A look at a part before it is copied, whatever its size: only a ratio no file has stops it.
+    pub(crate) fn scan<R: Read>(
+        &self,
+        inner: R,
+        meter: &CompressedMeter,
+        part: &str,
+    ) -> Guard<'_, R> {
+        self.guard(inner, meter, part, false, false)
+    }
+
     fn guard<R: Read>(
         &self,
         inner: R,

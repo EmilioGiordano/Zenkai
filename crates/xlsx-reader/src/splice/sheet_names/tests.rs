@@ -1,0 +1,226 @@
+use std::io::{self, Read};
+
+use proptest::prelude::*;
+
+use super::{
+    MAX_FORMULA_BYTES, Renamed, RowFormulas, SheetRenames, names_renamed_sheet,
+    with_sheets_renamed_in_xml,
+};
+use crate::is_cannot_splice;
+
+fn renamed(xml: &str, renames: &[(&str, &str)]) -> io::Result<Option<String>> {
+    with_sheets_renamed_in_xml(xml, &SheetRenames::new(renames.iter().copied()))
+}
+
+fn assert_renamed(before: &str, after: &str) {
+    let renames = [("Data", "R&D's \"plan\"")];
+    assert_eq!(renamed(before, &renames).unwrap().as_deref(), Some(after));
+}
+
+fn assert_kept(xml: &str) {
+    assert_eq!(renamed(xml, &[("Data", "New")]).unwrap(), None, "{xml}");
+}
+
+fn assert_refused(xml: &str) {
+    let error = renamed(xml, &[("Data", "New")]).unwrap_err();
+    assert!(is_cannot_splice(&error), "{xml}: {error}");
+}
+
+#[test]
+fn every_place_that_names_a_sheet_gets_the_new_name_escaped() {
+    const NEW: &str = "&apos;R&amp;D&apos;&apos;s &quot;plan&quot;&apos;";
+    for (before, after) in [
+        ("<c:s><c:f>Data!$A$1:$A$3</c:f></c:s>", format!("<c:s><c:f>{NEW}!$A$1:$A$3</c:f></c:s>")),
+        ("<a><xm:f>'data'!A1</xm:f></a>", format!("<a><xm:f>{NEW}!A1</xm:f></a>")),
+        ("<a><formula1>Data&#33;$A$1</formula1></a>", format!("<a><formula1>{NEW}!$A$1</formula1></a>")),
+        (
+            "<a><hyperlink ref=\"A1\" location='Data!B2' display=\"Data!B2\"/></a>",
+            format!("<a><hyperlink ref=\"A1\" location='{NEW}!B2' display=\"Data!B2\"/></a>"),
+        ),
+        ("<x><x:FmlaLink>Data!$C$1</x:FmlaLink></x>", format!("<x><x:FmlaLink>{NEW}!$C$1</x:FmlaLink></x>")),
+        ("<xdr:sp textlink=\"Data!$A$1\"/>", format!("<xdr:sp textlink=\"{NEW}!$A$1\"/>")),
+        (
+            "<a><worksheetSource ref=\"A1:B3\" sheet=\"Data\"/></a>",
+            "<a><worksheetSource ref=\"A1:B3\" sheet=\"R&amp;D&apos;s &quot;plan&quot;\"/></a>".to_string(),
+        ),
+        (
+            "<R><Relationship Id=\"rId1\" Target=\"#Data!A1\"/></R>",
+            "<R><Relationship Id=\"rId1\" Target=\"#&apos;R&amp;D&apos;&apos;s%20%22plan%22&apos;!A1\"/></R>".to_string(),
+        ),
+    ] {
+        assert_renamed(before, &after);
+    }
+}
+
+#[test]
+fn a_reference_elsewhere_and_prose_stay() {
+    for xml in [
+        "<c:s><c:f>Other!$A$1</c:f><c:f>[1]Data!$A$1</c:f><c:f>Data2!A1</c:f></c:s>",
+        "<a><t>See Data!A1</t></a>",
+        "<a descr=\"Data!A1\" name=\"Data\"/>",
+        "<a><hyperlink r:id=\"rId1\" location=\"Data!B2\"/></a>",
+        "<a><worksheetSource r:id=\"rId1\" sheet=\"Data\"/></a>",
+        "<R><Relationship Target=\"other.xlsx#Data!A1\" TargetMode=\"External\"/></R>",
+        "<sst><si><f>Data!A1</f></si></sst>",
+        "not <xml",
+        "",
+    ] {
+        assert_kept(xml);
+    }
+    let picture = [0x89, b'P', b'N', b'G', b'<', 0xFF, b'!'];
+    let renames = SheetRenames::new([("Data", "New")]);
+    let mut copied = Vec::new();
+    Renamed::new(&picture[..], &renames, RowFormulas::OfThePart)
+        .read_to_end(&mut copied)
+        .unwrap();
+    assert_eq!(copied, picture);
+}
+
+#[test]
+fn a_reference_that_is_not_certain_is_refused() {
+    for xml in [
+        "<c:s><c:f>Data:Other!$A$1</c:f></c:s>",
+        "<c:s><c:f>'Data!$A$1</c:f></c:s>",
+        "<c:s><c:f>Da<!-- -->ta!$A$1</c:f></c:s>",
+        "<c:s><c:f><![CDATA[Data!$A$1]]></c:f></c:s>",
+        "<!DOCTYPE a [<!ENTITY d \"Data\">]><a><f>&d;!A1</f></a>",
+        "<a><f>&d;!A1</f></a>",
+        "<a unknown=\"Data!A1\"/>",
+        "<a><unknown>Data!A1</unknown></a>",
+        "<a><unknown sheet=\"Data\"/></a>",
+        "<a x=\"Data!A1\" y></a>",
+        "<a><f>Data!A1",
+        "\u{feff}<a><unknown>Data!A1</unknown></a>",
+    ] {
+        assert_refused(xml);
+    }
+    let renames = SheetRenames::new([("Data", "New")]);
+    let utf16: Vec<u8> = "\u{feff}<a><f>Data!A1</f></a>"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for bytes in [&utf16[..], &utf16[2..]] {
+        let mut out = Vec::new();
+        let error = Renamed::new(bytes, &renames, RowFormulas::OfThePart)
+            .read_to_end(&mut out)
+            .unwrap_err();
+        assert!(is_cannot_splice(&error), "{error}");
+    }
+}
+
+#[test]
+fn a_formula_the_new_name_makes_too_long_is_refused() {
+    let formula = |rows: usize| {
+        let list = vec!["Data!A1"; rows].join(",");
+        format!("<a><f>{list}</f></a>")
+    };
+    // 1,024 references of 8 characters, commas included, less the last comma: 8,191.
+    let same_length = renamed(&formula(1_024), &[("Data", "Date")]).unwrap();
+    assert!(same_length.is_some());
+    let error = renamed(&formula(1_024), &[("Data", "Dates")]).unwrap_err();
+    assert!(is_cannot_splice(&error));
+}
+
+#[test]
+fn a_long_text_is_copied_unless_it_may_name_a_sheet() {
+    let long = "x".repeat(MAX_FORMULA_BYTES * 3);
+    assert_kept(&format!("<a><unknown>{long}</unknown></a>"));
+    assert_refused(&format!("<a><unknown>{long}!</unknown></a>"));
+}
+
+#[test]
+fn the_rows_of_a_worksheet_of_the_model_are_left_alone() {
+    let xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><f>Data!A1</f></c></row></sheetData>\
+               <extLst><xm:f>Data!A1</xm:f></extLst></worksheet>";
+    let renames = SheetRenames::new([("Data", "New")]);
+    let mut copy = String::new();
+    Renamed::new(xml.as_bytes(), &renames, RowFormulas::OfTheModel)
+        .read_to_string(&mut copy)
+        .unwrap();
+    assert_eq!(copy, xml.replace("<xm:f>Data", "<xm:f>New"));
+    let rows_only = xml.replace("<xm:f>Data!A1</xm:f>", "");
+    for (rows, named) in [
+        (RowFormulas::OfTheModel, false),
+        (RowFormulas::OfThePart, true),
+    ] {
+        assert_eq!(
+            names_renamed_sheet(rows_only.as_bytes(), &renames, rows).unwrap(),
+            named
+        );
+    }
+}
+
+#[test]
+fn a_pivot_chart_keeps_the_way_its_source_is_quoted() {
+    let source =
+        |name: &str| format!("<c><c:pivotSource><c:name>{name}</c:name></c:pivotSource></c>");
+    for (old, new, before, after) in [
+        ("Data", "New", "[Book.xlsx]Data!P1", "[Book.xlsx]New!P1"),
+        (
+            "My data",
+            "My new",
+            "[a'!.xlsx]My data!P1",
+            "[a'!.xlsx]My new!P1",
+        ),
+        (
+            "My data",
+            "My new",
+            "[B.xlsx]'My data'!P1",
+            "[B.xlsx]&apos;My new&apos;!P1",
+        ),
+    ] {
+        assert_eq!(
+            renamed(&source(before), &[(old, new)]).unwrap(),
+            Some(source(after))
+        );
+    }
+    let error = renamed(&source("[B.xlsx]Data!P1"), &[("Data", "My new")]).unwrap_err();
+    assert!(is_cannot_splice(&error));
+    // The name of anything but the source is prose.
+    assert_kept("<c><c:pivotSource/><c:name>[B.xlsx]Other!P1</c:name></c>");
+}
+
+#[test]
+fn two_sheets_swap_their_names() {
+    let xml = "<a><f>One!A1+Two!B1</f><dataRef sheet=\"Two\"/></a>";
+    assert_eq!(
+        renamed(xml, &[("One", "Two"), ("Two", "One")]).unwrap(),
+        Some("<a><f>Two!A1+One!B1</f><dataRef sheet=\"One\"/></a>".to_string())
+    );
+}
+
+proptest! {
+    #[test]
+    fn any_bytes_are_copied_or_refused(bytes in proptest::collection::vec(any::<u8>(), 0..400)) {
+        let renames = SheetRenames::new([("Data", "New")]);
+        let mut copy = Vec::new();
+        let mut part = Renamed::new(&bytes[..], &renames, RowFormulas::OfThePart);
+        if part.read_to_end(&mut copy).is_ok() && !part.changed {
+            prop_assert_eq!(copy, bytes);
+        }
+    }
+
+    #[test]
+    fn any_markup_is_copied_or_refused(xml in "(<a>|</a>|<f>|</f>|<f x=\"|\"/>|Data!A1|'|&#33;|<!--|-->|<\\?|\\?>|é|sheet=|\"){0,24}") {
+        let renames = [("Data", "New")];
+        let plain = |xml: &str| {
+            let quotes = xml.replace("&apos;", "'").replace("&quot;", "\"");
+            quotes.replace("&#33;", "!")
+        };
+        if let Ok(Some(copy)) = renamed(&xml, &renames) {
+            prop_assert_eq!(plain(&copy.replace("New", "Data")), plain(&xml));
+        }
+    }
+
+    #[test]
+    fn any_name_reads_back_as_the_sheet_it_names(new in "[^\\\\/*?:\\[\\]!\\p{C}]{1,31}") {
+        let xml = "<a><f>Data!A1</f><dataRef sheet=\"Data\"/></a>";
+        let Some(copy) = renamed(xml, &[("Data", &new)]).unwrap() else {
+            return Err(TestCaseError::fail("the sheet is named"));
+        };
+        let document = roxmltree::Document::parse(&copy).unwrap();
+        let sheet = document.descendants().find_map(|node| node.attribute("sheet"));
+        prop_assert_eq!(sheet, Some(new.as_str()));
+        prop_assert_eq!(renamed(&copy, &[(&new, "Data")]).unwrap(), Some(xml.to_string()));
+    }
+}

@@ -13,8 +13,10 @@ use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
+use crate::sheet_list::{RenamedSheet, with_sheet_names, without_sheet_titles};
 use crate::splice::{
-    ReachingAnchor, RowSpan, ViewZoom, check_zoom, copy_with_zoom, is_cannot_splice, splice_rows,
+    ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewZoom, check_zoom,
+    copy_with_zoom, is_cannot_splice, names_renamed_sheet, splice_rows, with_sheets_renamed_in_xml,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
@@ -33,6 +35,8 @@ pub struct BasePackage {
     meter: CompressedMeter,
     budgets: Budgets,
     entries: PartEntries,
+    renamed: Vec<RenamedSheet>,
+    renames: SheetRenames,
 }
 
 pub struct BaseFacts {
@@ -428,6 +432,28 @@ fn precedes_other_names(node: &roxmltree::Node) -> bool {
         })
 }
 
+// What the user keeps in the package for other programs, and pages and drawings of the web, whose
+// markup the scan does not read.
+fn holds_no_references(part: &str) -> bool {
+    let part = part.trim_start_matches('/').to_ascii_lowercase();
+    part.starts_with("customxml/")
+        || [".svg", ".htm", ".html", ".mht"]
+            .iter()
+            .any(|extension| part.ends_with(extension))
+}
+
+// Hands `write` the worksheet `part` naming the sheets as `renames` says.
+fn with_renames<T>(
+    mut part: impl Read,
+    renames: &SheetRenames,
+    write: impl FnOnce(&mut dyn Read) -> io::Result<T>,
+) -> io::Result<T> {
+    match renames.is_empty() {
+        true => write(&mut part),
+        false => write(&mut Renamed::new(part, renames, RowFormulas::OfTheModel)),
+    }
+}
+
 impl BasePackage {
     pub fn open(path: &Path) -> Result<BasePackage, ReadError> {
         let meter = CompressedMeter::new();
@@ -443,7 +469,71 @@ impl BasePackage {
             meter,
             budgets: Budgets::production(),
             entries: PartEntries::default(),
+            renamed: Vec::new(),
+            renames: SheetRenames::default(),
         })
+    }
+
+    // The worksheets, the workbook part and `copy_renamed` are written with these names from
+    // now on.
+    pub fn rename_sheets(&mut self, renamed: Vec<RenamedSheet>) {
+        let names = renamed.iter().map(|sheet| (&*sheet.old, &*sheet.new));
+        self.renames = SheetRenames::new(names);
+        self.renamed = renamed;
+    }
+
+    // Whether `copy_renamed` writes the part otherwise than it is. An error `is_cannot_splice`
+    // tells means the part may name a renamed sheet where no save can follow it.
+    pub fn names_renamed_sheet(&mut self, part: &str, rows: RowFormulas) -> io::Result<bool> {
+        if self.renames.is_empty() || holds_no_references(part) {
+            return Ok(false);
+        }
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.scan(entry, &self.meter, part);
+        names_renamed_sheet(GuardRead(&mut guard), &self.renames, rows)
+    }
+
+    pub fn copy_renamed(
+        &mut self,
+        part: &str,
+        rows: RowFormulas,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.scan(entry, &self.meter, part);
+        let mut renamed = Renamed::new(GuardRead(&mut guard), &self.renames, rows);
+        io::copy(&mut renamed, out)?;
+        Ok(())
+    }
+
+    // The workbook part of `rewritten`, or the one of the file, listing the sheets under their
+    // new names. The formulas of the defined names are the caller's; here they only have to be
+    // ones a save can follow.
+    pub fn workbook_with_renamed_sheets(
+        &mut self,
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> io::Result<(String, Vec<u8>)> {
+        let (_, in_file) = self
+            .text_of(WORKBOOK_PART, &HashMap::new())
+            .map_err(io::Error::other)?;
+        with_sheets_renamed_in_xml(&in_file, &self.renames)?;
+        let (name, text) = self
+            .text_of(WORKBOOK_PART, rewritten)
+            .map_err(io::Error::other)?;
+        Ok((name, with_sheet_names(&text, &self.renamed)?.into_bytes()))
+    }
+
+    // The extended properties without the names of the sheets. None when they hold none.
+    pub fn properties_without_sheet_titles(
+        &mut self,
+    ) -> Result<Option<(String, Vec<u8>)>, ReadError> {
+        let name = self.entry_name(DOCUMENT_PROPERTIES_PARTS[1])?;
+        if !self.part_names()?.contains(&name) {
+            return Ok(None);
+        }
+        let text = self.read_text(&name)?;
+        let text = without_sheet_titles(text.strip_prefix('\u{feff}').unwrap_or(&text));
+        Ok(text.map_err(unreadable)?.map(|text| (name, text)))
     }
 
     // The entry holding `part`, under whatever spelling the package keeps it.
@@ -748,14 +838,18 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        copy_with_zoom(GuardRead(&mut guard), zoom, out)
+        with_renames(GuardRead(&mut guard), &self.renames, |part| {
+            copy_with_zoom(part, zoom, out)
+        })
     }
 
     // An error means `copy_with_zoom` cannot write the part.
     pub fn check_zoom(&mut self, part: &str, zoom: &ViewZoom) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        check_zoom(GuardRead(&mut guard), zoom)
+        with_renames(GuardRead(&mut guard), &self.renames, |part| {
+            check_zoom(part, zoom)
+        })
     }
 
     // The worksheet `part` with its zoom, when one is given, and the rows of `spans` replaced
@@ -772,14 +866,9 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        let spliced = splice_rows(
-            GuardRead(&mut guard),
-            out,
-            dimension,
-            zoom,
-            spans,
-            write_span,
-        );
+        let spliced = with_renames(GuardRead(&mut guard), &self.renames, |part| {
+            splice_rows(part, out, dimension, zoom, spans, write_span)
+        });
         // The checksum is compared at the end of the part, so what a damaged one holds is no
         // reason to refuse the copy until the rest was read.
         if spliced.as_ref().is_err_and(is_cannot_splice) {
