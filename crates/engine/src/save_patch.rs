@@ -310,9 +310,12 @@ pub(crate) fn patch_plan(
     let mut whole: BTreeSet<usize> = (0..prints.len())
         .filter(|&index| is_new(index) || refused(index))
         .collect();
-    let copy = match renamed.is_empty() {
-        true => RowCopy::WhenCheaper,
-        false => RowCopy::WhenPossible,
+    let moved = !origins.iter().flatten().is_sorted()
+        || !origins.iter().is_sorted_by_key(|origin| origin.is_none());
+    // A parsed formula holds the place of the sheet it reads, so a move changes it too.
+    let copy = match moved || !renamed.is_empty() {
+        true => RowCopy::WhenPossible,
+        false => RowCopy::WhenCheaper,
     };
     let mut written_whole = BTreeSet::new();
     let mut written_errors = Vec::new();
@@ -527,8 +530,6 @@ pub(crate) fn patch_plan(
         return Ok(None);
     }
     let ids_now = sheet_ids(data.book);
-    let moved = !origins.iter().flatten().is_sorted()
-        || !origins.iter().is_sorted_by_key(|origin| origin.is_none());
     let order = moved.then(|| ids_now.clone());
     let added = (0..prints.len())
         .filter(|&index| is_new(index))

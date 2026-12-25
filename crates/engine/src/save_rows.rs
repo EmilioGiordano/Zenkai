@@ -30,8 +30,8 @@ use crate::sheet_settings::{Carried, Outline};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowCopy {
     WhenCheaper,
-    // However many rows changed: a new name of another sheet must not take anything from the
-    // sheets that read it.
+    // However many rows changed: a new name or place of another sheet must not take anything
+    // from the sheets that read it.
     WhenPossible,
 }
 
