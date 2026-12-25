@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
 use quick_xml::events::BytesStart;
 
 use crate::end_spaces::{EndSpaces, SpaceMarker};
-use crate::layout::{StringScan, skipped_markup};
+use crate::layout::{ItemMark, StringScan, skipped_markup};
 use crate::stream::{CHUNK_BYTES, Guard};
 
 // IronCalc's importer reads the shared strings from this path whatever the
@@ -13,6 +14,8 @@ pub const SHARED_STRINGS_PART: &str = "xl/sharedStrings.xml";
 // The <sst> start tag must lie within this many bytes of the part's start, both when
 // the part is checked on open and when a save rewrites it.
 pub(crate) const SST_HEAD_BYTES: usize = 4096;
+
+const ITEM_END: &str = "</si>";
 
 // Where the <sst ...> start tag of an open root lies, quotes honored.
 pub(crate) fn sst_root(head: &[u8]) -> Option<(usize, usize)> {
@@ -68,9 +71,8 @@ fn without_counts(tag: &[u8]) -> io::Result<Vec<u8>> {
 // What a copy of the part changes. Both hold whole <si> elements.
 #[derive(Clone, Copy, Default)]
 pub struct StringChanges<'a> {
-    // By number, in order: what goes in the place of an item, and of what follows it up to
-    // the next one.
-    pub replaced: &'a [(usize, String)],
+    // By number, in order: what goes in the place of an item. One written as <si/> takes none.
+    pub replaced: &'a [(usize, Cow<'static, str>)],
     pub appended: &'a [u8],
 }
 
@@ -93,7 +95,7 @@ impl<'a> Closing<'a> {
     fn new(root: &[u8], changes: StringChanges<'a>) -> Self {
         let mut scan = StringScan::default();
         if !changes.replaced.is_empty() {
-            scan.keep_item_starts();
+            scan.keep_item_marks();
         }
         scan.push(root);
         Closing {
@@ -114,13 +116,24 @@ impl<'a> Closing<'a> {
     }
 
     fn release(&mut self, out: &mut impl Write) -> io::Result<()> {
-        for start in self.scan.take_item_starts() {
+        for mark in self.scan.take_item_marks() {
+            let start = match mark {
+                ItemMark::Start(at) => at,
+                ItemMark::End(at) => {
+                    self.write_until(at, out)?;
+                    self.leaving_out = false;
+                    continue;
+                }
+            };
+            self.check_none_left_out()?;
             self.write_until(start, out)?;
-            self.leaving_out = false;
             if let Some(((number, item), rest)) = self.changes.replaced.split_first()
                 && *number == self.items
             {
-                out.write_all(item.as_bytes())?;
+                let content = item
+                    .strip_suffix(ITEM_END)
+                    .ok_or_else(|| invalid("no item"))?;
+                out.write_all(content.as_bytes())?;
                 self.changes.replaced = rest;
                 self.leaving_out = true;
             }
@@ -129,12 +142,19 @@ impl<'a> Closing<'a> {
         if !self.inserted
             && let Some(at) = self.scan.closing_at()
         {
+            self.check_none_left_out()?;
             self.write_until(at, out)?;
-            self.leaving_out = false;
             out.write_all(self.changes.appended)?;
             self.inserted = true;
         }
         self.write_until(self.scan.scanned_bytes(), out)
+    }
+
+    fn check_none_left_out(&self) -> io::Result<()> {
+        match self.leaving_out {
+            true => Err(invalid("a shared string to replace has no end tag")),
+            false => Ok(()),
+        }
     }
 
     fn write_until(&mut self, position: u64, out: &mut impl Write) -> io::Result<()> {
@@ -322,37 +342,32 @@ mod tests {
 
     #[test]
     fn items_are_replaced_by_number_whatever_the_chunks() {
-        let part = "<sst>\n<si><t>a</t></si>\n<si><r><t>b</t></r></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n</sst>\n";
-        let empty = |number: usize| (number, "<si><t/></si>".to_string());
+        let part = "<sst>\n<si><t>a</t></si>\n<si><r><t>b</t></r></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n<x/></sst>\n";
+        let empty = |number: usize| (number, Cow::from("<si><t/></si>"));
         let cases = [
             (
-                vec![empty(0), (2, "<si><t>c</t></si>".to_string())],
-                "<sst>\n<si><t/></si><si><r><t>b</t></r></si><!-- <si> --><si><t>c</t></si><si a=\"x\"><t>d</t></si>\n<si><t>new</t></si></sst>\n",
+                vec![empty(0), (3, Cow::from("<si><t>c</t></si>"))],
+                "<sst>\n<si><t/></si>\n<si><r><t>b</t></r></si><!-- <si> --><si/><si><t>c</t></si>\n<x/><si><t>new</t></si></sst>\n",
             ),
             (
-                vec![empty(1), empty(3)],
-                "<sst>\n<si><t>a</t></si>\n<si><t/></si><si/><si><t/></si><si><t>new</t></si></sst>\n",
+                vec![empty(1)],
+                "<sst>\n<si><t>a</t></si>\n<si><t/></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n<x/><si><t>new</t></si></sst>\n",
             ),
         ];
-        for (replaced, expected) in cases {
-            let changes = StringChanges {
-                replaced: &replaced,
-                appended: APPENDED.as_bytes(),
-            };
-            for chunk in 1..=part.len() {
-                assert_eq!(
-                    changed(part, changes, 4, chunk).unwrap(),
-                    expected,
-                    "by {chunk}"
-                );
+        let changes = |replaced| StringChanges {
+            replaced,
+            appended: APPENDED.as_bytes(),
+        };
+        for chunk in 1..=part.len() {
+            for (replaced, expected) in &cases {
+                let written = changed(part, changes(replaced), 4, chunk).unwrap();
+                assert_eq!(written, *expected, "by {chunk}");
+            }
+            // One that has no end tag, and one past the last.
+            for refused in [empty(2), empty(4)] {
+                assert!(changed(part, changes(&[refused]), 4, chunk).is_err());
             }
         }
-        let past = [empty(4)];
-        let changes = StringChanges {
-            replaced: &past,
-            appended: b"",
-        };
-        assert!(changed(part, changes, 4, 7).is_err());
     }
 
     #[test]

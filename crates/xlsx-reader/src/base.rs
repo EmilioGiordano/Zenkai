@@ -866,7 +866,8 @@ impl BasePackage {
     }
 
     // The shared strings part with its `changes`. The open checked the part can take them
-    // (`SharedStrings::Aligned`). Nothing appended keeps the counts; `EndSpaces::Unmarked` marks the texts Excel would trim.
+    // (`SharedStrings::Aligned`). Nothing appended keeps the counts; `EndSpaces::Unmarked`
+    // marks the texts Excel would trim.
     pub fn copy_shared_strings(
         &mut self,
         expected: usize,
