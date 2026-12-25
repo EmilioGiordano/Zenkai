@@ -1,9 +1,11 @@
 // The sheets the workbook part lists, and the summary of them in the document properties.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
+use ironcalc::base::with_sheets_renamed;
 use ironcalc::import::relationship_part_name;
 
 use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART, main_child, spliced, tag_prefix};
@@ -11,7 +13,9 @@ use crate::external_links::{
     CONTENT_TYPES, OFFICE_RELATIONSHIPS, PACKAGE_RELATIONSHIPS, PackageLists, before_the_end,
 };
 use crate::links::{normalized_part_name, relationships_part};
-use crate::splice::{attributes, cannot_splice, escaped, is_utf8_after};
+use crate::splice::{
+    SheetRenames, attributes, cannot_splice, escaped, is_utf8_after, with_sheets_renamed_in_xml,
+};
 
 // A sheet of the file, by its `sheetId`, that a save writes under another name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +119,102 @@ pub(crate) fn with_sheet_names(text: &str, renamed: &[RenamedSheet]) -> io::Resu
         return Err(cannot_splice("two sheets would have one name"));
     }
     edited(text, edits)
+}
+
+// The model writes the defined names, so a renamed sheet may be named in them, where a save can
+// read it, and nowhere else.
+pub(crate) fn check_workbook_follows(text: &str, renames: &SheetRenames) -> io::Result<()> {
+    with_sheets_renamed_in_xml(text, renames)?;
+    let document = parsed(text)?;
+    let names = main_child(&document, "definedNames").map_err(cannot_splice)?;
+    let without_names = names.map(|names| (names.range(), String::new()));
+    let rest = edited(text, without_names.into_iter().collect())?;
+    match with_sheets_renamed_in_xml(&rest, renames)? {
+        Some(_) => Err(cannot_splice(
+            "the workbook part names a renamed sheet outside its defined names",
+        )),
+        None => Ok(()),
+    }
+}
+
+// The sheets each defined name reads, in order, by the name and the sheet it belongs to.
+fn sheets_read_by_names(
+    document: &roxmltree::Document<'_>,
+    renames: &SheetRenames,
+) -> io::Result<HashMap<(String, Option<String>), Vec<String>>> {
+    let children = |list: &str, element: &'static str| {
+        let list = main_child(document, list).map_err(cannot_splice)?;
+        let nodes = list.into_iter().flat_map(|list| list.children());
+        Ok::<Vec<_>, io::Error>(
+            nodes
+                .filter(|node| node.has_tag_name((MAIN_NAMESPACE, element)))
+                .collect(),
+        )
+    };
+    let sheets = children("sheets", "sheet")?;
+    let mut read = HashMap::new();
+    for name in children("definedNames", "definedName")? {
+        let text: String = name
+            .descendants()
+            .filter(roxmltree::Node::is_text)
+            .filter_map(|node| node.text())
+            .collect();
+        let named = RefCell::new(Vec::new());
+        let certain = with_sheets_renamed(&text, |sheet| {
+            named.borrow_mut().push(sheet.to_string());
+            None
+        });
+        if certain.is_none() && renames.mentioned_in(&text) {
+            return Err(cannot_splice(
+                "a defined name that reads a renamed sheet and cannot be read",
+            ));
+        }
+        let owner = name
+            .attribute("localSheetId")
+            .and_then(|place| sheets.get(place.trim().parse::<usize>().ok()?))
+            .and_then(|sheet| sheet.attribute("sheetId"))
+            .map(str::to_string);
+        let key = name.attribute("name").unwrap_or_default().to_lowercase();
+        read.insert((key, owner), named.into_inner());
+    }
+    Ok(read)
+}
+
+// Refuses `written`, a workbook part with its names as the model has them, when one still reads a
+// sheet by the name it had `in_file`.
+pub(crate) fn check_names_follow(
+    in_file: &str,
+    written: &str,
+    renames: &SheetRenames,
+) -> io::Result<()> {
+    let (in_file, written) = (parsed(in_file)?, parsed(written)?);
+    let before = sheets_read_by_names(&in_file, renames)?;
+    let listed: HashSet<String> = main_child(&written, "sheets")
+        .map_err(cannot_splice)?
+        .into_iter()
+        .flat_map(|sheets| sheets.children())
+        .filter_map(|sheet| Some(sheet.attribute("name")?.to_uppercase()))
+        .collect();
+    for (name, sheets) in sheets_read_by_names(&written, renames)? {
+        let before = before
+            .get(&name)
+            .filter(|before| before.len() == sheets.len());
+        for (at, sheet) in sheets.iter().enumerate() {
+            let sheet = sheet.to_uppercase();
+            let Some(new) = renames.new_name(&sheet) else {
+                continue;
+            };
+            // Another sheet may have the old name now, so only the place tells that one apart.
+            let stayed = before.is_some_and(|before| before[at].to_uppercase() == sheet)
+                && new.to_uppercase() != sheet;
+            if stayed || !listed.contains(&sheet) {
+                return Err(cannot_splice(
+                    "a defined name did not follow a renamed sheet",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl PackageLists {
@@ -532,6 +632,67 @@ mod tests {
             let error = with_sheets_in_order(&text, &[7, 1, 3]).unwrap_err();
             assert!(is_cannot_splice(&error), "{error}");
         }
+    }
+
+    // `names` with the sheets One and Two listed as `sheets`.
+    fn named(sheets: [&str; 2], names: &str) -> String {
+        let [first, second] = sheets;
+        format!(
+            r#"<workbook xmlns="{MAIN_NAMESPACE}"><sheets><sheet name="{first}" sheetId="1"/><sheet name="{second}" sheetId="2"/></sheets><definedNames>{names}</definedNames></workbook>"#
+        )
+    }
+
+    fn name(formula: &str) -> String {
+        format!(r#"<definedName name="N">{formula}</definedName>"#)
+    }
+
+    #[test]
+    fn a_name_that_keeps_the_old_name_of_a_sheet_is_refused() {
+        let renames = SheetRenames::new([("One", "New")]);
+        let before = named(["One", "Two"], &name("one!$A$1,Two!$A$1"));
+        let check = |formula: &str| {
+            let written = named(["New", "Two"], &name(formula));
+            check_names_follow(&before, &written, &renames)
+        };
+        check("New!$A$1,Two!$A$1").unwrap();
+        check("Two!$A$1").unwrap();
+        for stale in ["one!$A$1,Two!$A$1", "New!$A$1+One!$B$2", "One:Two!$A$1"] {
+            assert!(is_cannot_splice(&check(stale).unwrap_err()), "{stale}");
+        }
+    }
+
+    #[test]
+    fn a_name_of_sheets_that_swap_is_told_by_what_it_read() {
+        let renames = SheetRenames::new([("One", "Two"), ("Two", "One")]);
+        let local = |formulas: [&str; 2]| {
+            let [first, second] = formulas;
+            format!(
+                r#"<definedName name="M" localSheetId="0">{first}</definedName><definedName name="M" localSheetId="1">{second}</definedName>"#
+            )
+        };
+        let before = named(["One", "Two"], &local(["One!$A$1", "two!$A$1"]));
+        let check = |formulas| {
+            let written = named(["Two", "One"], &local(formulas));
+            check_names_follow(&before, &written, &renames)
+        };
+        check(["Two!$A$1", "One!$A$1"]).unwrap();
+        let error = check(["Two!$A$1", "two!$A$1"]).unwrap_err();
+        assert!(is_cannot_splice(&error));
+
+        let case_only = SheetRenames::new([("One", "ONE")]);
+        let before = named(["One", "Two"], &name("One!$A$1"));
+        let written = named(["ONE", "Two"], &name("ONE!$A$1"));
+        check_names_follow(&before, &written, &case_only).unwrap();
+    }
+
+    #[test]
+    fn a_renamed_sheet_named_outside_the_defined_names_is_refused() {
+        let renames = SheetRenames::new([("One", "New")]);
+        let text = named(["One", "Two"], &name("One!$A$1"));
+        check_workbook_follows(&text, &renames).unwrap();
+        let elsewhere = text.replace("</workbook>", "<x><f>One!$A$1</f></x></workbook>");
+        let error = check_workbook_follows(&elsewhere, &renames).unwrap_err();
+        assert!(is_cannot_splice(&error), "{error}");
     }
 
     #[test]

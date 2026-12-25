@@ -13,11 +13,13 @@ use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
-use crate::sheet_list::{RenamedSheet, with_sheet_names, without_sheet_titles};
+use crate::sheet_list::{
+    RenamedSheet, check_names_follow, check_workbook_follows, with_sheet_names,
+    without_sheet_titles,
+};
 use crate::splice::{
     ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewZoom, cannot_splice,
     check_zoom, copy_with_zoom, is_cannot_splice, names_renamed_sheet, splice_rows,
-    with_sheets_renamed_in_xml,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
@@ -540,6 +542,30 @@ impl BasePackage {
         Ok(())
     }
 
+    // For a part a save writes otherwise: what cannot follow a renamed sheet in the file cannot in
+    // what the save writes of it either.
+    pub fn check_renamed(&mut self, part: &str, rows: RowFormulas) -> io::Result<()> {
+        if self.renames.is_empty() || holds_no_references(part) {
+            return Ok(());
+        }
+        self.copy_renamed(part, rows, &mut io::sink())
+    }
+
+    // Once `rewritten` holds the names as the model has them, which it leaves as they were when it
+    // does not find their sheet.
+    pub fn check_renamed_names(&mut self, rewritten: &HashMap<String, Vec<u8>>) -> io::Result<()> {
+        if self.renames.is_empty() {
+            return Ok(());
+        }
+        let (_, in_file) = self
+            .text_of(WORKBOOK_PART, &HashMap::new())
+            .map_err(io::Error::other)?;
+        let (_, written) = self
+            .text_of(WORKBOOK_PART, rewritten)
+            .map_err(io::Error::other)?;
+        check_names_follow(&in_file, &written, &self.renames)
+    }
+
     // The workbook part of `rewritten`, or the one of the file, listing the sheets under their
     // new names. The formulas of the defined names are the caller's; here they only have to be
     // ones a save can follow.
@@ -550,7 +576,7 @@ impl BasePackage {
         let (_, in_file) = self
             .text_of(WORKBOOK_PART, &HashMap::new())
             .map_err(io::Error::other)?;
-        with_sheets_renamed_in_xml(&in_file, &self.renames)?;
+        check_workbook_follows(&in_file, &self.renames)?;
         let (name, text) = self
             .text_of(WORKBOOK_PART, rewritten)
             .map_err(io::Error::other)?;
