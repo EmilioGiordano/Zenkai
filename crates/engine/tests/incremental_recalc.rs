@@ -11,7 +11,8 @@ use ironcalc::base::cf_types::{
 };
 use ironcalc::base::expressions::types::Area;
 use ironcalc::base::types::{
-    AutoFilter, Color, DateSystem, Dxf, Fill, FilterColumn, FilterCriteria,
+    AutoFilter, Color, DateSystem, DefinedName, Dxf, Fill, FilterColumn, FilterCriteria,
+    FormulaValue,
 };
 use ironcalc::base::{ClipboardData, Model, Recalculation, UserModel};
 use proptest::prelude::*;
@@ -1038,6 +1039,51 @@ fn two_sheets(date_system: DateSystem) -> UserModel<'static> {
     UserModel::from_model(model)
 }
 
+// Two sheets as a file gives them, with cells that read other workbooks and keep its values.
+fn two_sheets_with_links(date_system: DateSystem) -> UserModel<'static> {
+    let mut seed = Model::new_empty("book", "en", "UTC", "en").unwrap();
+    seed.workbook.settings.date_system = date_system;
+    seed.new_sheet();
+    seed.workbook.defined_names.push(DefinedName {
+        name: "linked".to_string(),
+        formula: "'[2]My Sheet'!$A$1:$A$3".to_string(),
+        sheet_id: None,
+    });
+    for (sheet, row, column, formula, value) in [
+        (0, 1, 1, "=[1]Sheet1!A1", 1.5),
+        (0, 2, 1, "='[2]My Sheet'!$A$1*2+B1", 7.0),
+        (0, 3, 2, "=SUM(linked)+A1", 4.0),
+        (1, 2, 2, "=[1]Sheet1!B2+Sheet1!A1", 0.1),
+        (1, 1, 1, "=SUM(Sheet1!A1:B3)*2", 0.0),
+    ] {
+        seed.set_user_input(sheet, row, column, formula.to_string())
+            .unwrap();
+        let cells = &mut seed.workbook.worksheets[sheet as usize].sheet_data;
+        let cell = cells.get_mut(row, column).unwrap();
+        *cell.formula_value_mut().unwrap() = FormulaValue::Number(value);
+    }
+    let mut model = Model::from_workbook(seed.workbook, "en").unwrap();
+    model.evaluate_opened().unwrap();
+    UserModel::from_model(model)
+}
+
+fn keeps_a_value(model: &UserModel) -> bool {
+    let sheets = &model.get_model().workbook.worksheets;
+    sheets.iter().any(|sheet| {
+        sheet
+            .sheet_data
+            .iter()
+            .any(|(_, _, cell)| cell.is_cached_value())
+    })
+}
+
+fn assert_as_from_scratch(model: &UserModel, op: &Op) -> Result<(), TestCaseError> {
+    let fresh = evaluated_from_scratch(model);
+    prop_assert_eq!(values(model), values(&fresh), "after {:?}", op);
+    prop_assert_eq!(styles(model), styles(&fresh), "styles after {:?}", op);
+    Ok(())
+}
+
 // The lookup is evaluated before the spill of the other sheet, and reads it only through A1.
 #[test]
 fn a_spill_reaches_the_formulas_a_lookup_read_before_it() {
@@ -1092,9 +1138,7 @@ fn incremental_recalculation_matches_a_full_evaluation() {
             if model.get_model().last_recalculation() == Recalculation::Incremental {
                 incremental.set(incremental.get() + 1);
             }
-            let fresh = evaluated_from_scratch(&model);
-            prop_assert_eq!(values(&model), values(&fresh), "after {:?}", op);
-            prop_assert_eq!(styles(&model), styles(&fresh), "styles after {:?}", op);
+            assert_as_from_scratch(&model, op)?;
         }
         Ok(())
     });
@@ -1124,6 +1168,41 @@ fn incremental_recalculation_matches_a_full_evaluation() {
         incremental.get() * 2 > steps.get(),
         "only {} of {} steps were incremental",
         incremental.get(),
+        steps.get()
+    );
+}
+
+#[test]
+fn the_cells_that_read_a_kept_link_match_a_full_evaluation() {
+    let config = Config {
+        cases: 300,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let steps = std::cell::Cell::new(0u32);
+    let kept = std::cell::Cell::new(0u32);
+    let date_system = prop::sample::select(vec![DateSystem::Date1900, DateSystem::Date1904]);
+    let cases = (prop::collection::vec(op(), 1..25), date_system);
+    let result = runner.run(&cases, |(ops, date_system)| {
+        let mut model = two_sheets_with_links(date_system);
+        for op in &ops {
+            apply(&mut model, op);
+            steps.set(steps.get() + 1);
+            kept.set(kept.get() + u32::from(keeps_a_value(&model)));
+            assert_as_from_scratch(&model, op)?;
+        }
+        Ok(())
+    });
+    if let Err(failure) = result {
+        panic!("{failure}");
+    }
+    // The operations overwrite the links in time, so this is what keeps them under test.
+    assert!(
+        kept.get() * 2 > steps.get(),
+        "only {} of {} steps had a kept value",
+        kept.get(),
         steps.get()
     );
 }
