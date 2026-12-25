@@ -56,23 +56,24 @@ fn a_blank_is_the_largest_item_of_a_search_for_a_neighbour() {
 
 // The same searches in a whole column or row, whose cells after the data are blank.
 const MEASURED_IN_WHOLE: [(&str, &str, [&str; 4]); 12] = [
-    ("A:A", "2.5", ["2", "2", "3", "3"]),
-    ("A:A", "10", ["3", "3", "4", "1048576"]),
-    ("A:A", "Sheet1!Z99", ["4", "1048576", "4", "1048576"]),
-    ("C:C", "2.5", ["#N/A", "#N/A", "1", "1"]),
-    ("C:C", "10", ["3", "3", "2", "1048576"]),
-    ("C:C", "Sheet1!Z99", ["2", "1048576", "2", "1048576"]),
-    ("B:B", "2.5", ["#N/A", "#N/A", "1", "1048576"]),
-    ("B:B", "10", ["#N/A", "#N/A", "1", "1048576"]),
-    ("B:B", "Sheet1!Z99", ["1", "1048576", "1", "1048576"]),
-    ("7:7", "2.5", ["#N/A", "#N/A", "5", "5"]),
-    ("7:7", "10", ["7", "7", "1", "16384"]),
-    ("7:7", "Sheet1!Z99", ["1", "16384", "1", "16384"]),
+    ("Sheet1!A:A", "2.5", ["2", "2", "3", "3"]),
+    ("Sheet1!A:A", "10", ["3", "3", "4", "1048576"]),
+    ("Sheet1!A:A", "Sheet1!Z99", ["4", "1048576", "4", "1048576"]),
+    ("Sheet1!C:C", "2.5", ["#N/A", "#N/A", "1", "1"]),
+    ("Sheet1!C:C", "10", ["3", "3", "2", "1048576"]),
+    ("Sheet1!C:C", "Sheet1!Z99", ["2", "1048576", "2", "1048576"]),
+    ("Sheet1!B:B", "2.5", ["#N/A", "#N/A", "1", "1048576"]),
+    ("Sheet1!B:B", "10", ["#N/A", "#N/A", "1", "1048576"]),
+    ("Sheet1!B:B", "Sheet1!Z99", ["1", "1048576", "1", "1048576"]),
+    ("Sheet2!7:7", "2.5", ["#N/A", "#N/A", "5", "5"]),
+    ("Sheet2!7:7", "10", ["7", "7", "1", "16384"]),
+    ("Sheet2!7:7", "Sheet1!Z99", ["1", "16384", "1", "16384"]),
 ];
 
 #[test]
 fn a_whole_column_or_row_ends_in_blanks_wherever_its_data_ends() {
     let mut model = new_empty_model();
+    model.new_sheet();
     model.new_sheet();
     for (cell, input) in [
         ("A1", "1"),
@@ -80,26 +81,32 @@ fn a_whole_column_or_row_ends_in_blanks_wherever_its_data_ends() {
         ("A3", "3"),
         ("C1", "5"),
         ("C3", "7"),
-        ("E7", "5"),
-        ("G7", "7"),
+        ("Sheet2!E7", "5"),
+        ("Sheet2!G7", "7"),
     ] {
         model._set(cell, input);
     }
     let searches = [("-1", "1"), ("-1", "-1"), ("1", "1"), ("1", "-1")];
-    // A cell elsewhere makes the used area larger, which changes no answer.
-    for elsewhere in ["", "1"] {
-        model._set("K20", elsewhere);
+    // The used area ends with the data, then further away, which changes no answer.
+    for is_larger in [false, true] {
+        if is_larger {
+            model._set("Sheet1!K20", "1");
+            model._set("Sheet2!K20", "1");
+        }
         for (range, value, expected) in MEASURED_IN_WHOLE {
-            let line = if range == "7:7" { "COLUMN" } else { "ROW" };
+            let line = if range == "Sheet2!7:7" {
+                "COLUMN"
+            } else {
+                "ROW"
+            };
             for ((mode, search), position) in searches.into_iter().zip(expected) {
-                let range = format!("Sheet1!{range}");
                 let xmatch = format!("=XMATCH({value},{range},{mode},{search})");
                 let xlookup = format!("={line}(XLOOKUP({value},{range},{range},,{mode},{search}))");
-                model._set("Sheet2!M1", &xmatch);
-                model._set("Sheet2!M2", &xlookup);
+                model._set("Sheet3!M1", &xmatch);
+                model._set("Sheet3!M2", &xlookup);
                 model.evaluate();
-                assert_eq!(model._get_text("Sheet2!M1"), position, "{xmatch}");
-                assert_eq!(model._get_text("Sheet2!M2"), position, "{xlookup}");
+                assert_eq!(model._get_text("Sheet3!M1"), position, "{xmatch}");
+                assert_eq!(model._get_text("Sheet3!M2"), position, "{xlookup}");
             }
         }
     }
