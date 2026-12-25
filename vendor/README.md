@@ -1217,6 +1217,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- `N` and `T` count as functions that give the same value wherever their formula is, so a row or
+  column edit does not evaluate them again (`src/line_plan.rs`). Needs the patch that works out
+  which formulas such an edit may change. Test: `src/test/test_line_recalculation.rs`.
 - `any_node`, `Function` and `may_keep_stored_value`, which tells whether opening a file may keep
   the value it stores for a formula, are public, so the export can judge a formula
   (`src/expressions/parser/structured_reference.rs`, `src/unknown_functions.rs`, `src/lib.rs`).

@@ -377,6 +377,7 @@ fn reads(kind: &Function) -> Option<Reads> {
         | Function::Minute
         | Function::Mod
         | Function::Month
+        | Function::N
         | Function::Not
         | Function::Pi
         | Function::Power
@@ -394,6 +395,7 @@ fn reads(kind: &Function) -> Option<Reads> {
         | Function::Sqrt
         | Function::Substitute
         | Function::Switch
+        | Function::T
         | Function::Text
         | Function::Time
         | Function::Trim
