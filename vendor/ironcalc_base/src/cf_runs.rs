@@ -24,13 +24,9 @@ pub(crate) type Rect = (i32, i32, i32, i32);
 const MAX_PARTIAL_CELLS: usize = 4096;
 // A cell is visited once per range of the rule holding it, and each visit is a rectangle of
 // 16 bytes, so this bounds the list to 256 KiB however many ranges a hostile file gives
-// the rule. Past it the rule is evaluated over its whole range.
+// the rule. Past it the rule is evaluated over its whole range. It bounds the readers of the
+// changed cells too, where the same cell counts once for each changed cell it reads.
 const MAX_PARTIAL_VISITS: usize = 16_384;
-// The changed cells may be read by the same cells of a rule, which are listed again for each.
-// Listing one takes about 20 ns and evaluating the rule at one about 1 us, so this many take
-// about as long as evaluating `MAX_PARTIAL_CELLS`. Past it the rule is evaluated over its whole
-// range.
-const MAX_LISTED_READERS: usize = 64 * MAX_PARTIAL_CELLS;
 // Checking a cell against every range of a rule is skipped past this many ranges, for the
 // box around them: a cell outside it is outside every range, one inside it only makes the
 // rule be evaluated over its whole range, which is always right.
@@ -272,7 +268,7 @@ impl CfRun {
                         return Refresh::Whole;
                     };
                     listed += size;
-                    if listed > MAX_LISTED_READERS {
+                    if listed > MAX_PARTIAL_VISITS {
                         return Refresh::Whole;
                     }
                     #[cfg(test)]
@@ -716,8 +712,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::{
-        cell_with_value, inside, CellSet, Refresh, MAX_CHECKED_RANGES, MAX_LISTED_READERS,
-        MAX_PARTIAL_CELLS,
+        cell_with_value, inside, CellSet, Refresh, MAX_CHECKED_RANGES, MAX_PARTIAL_CELLS,
+        MAX_PARTIAL_VISITS,
     };
     use crate::cf_index::checks;
     use crate::cf_types::{
@@ -936,7 +932,7 @@ mod tests {
     #[test]
     fn many_cells_read_by_the_same_cells_of_a_rule_evaluate_it_whole() {
         const READERS: usize = 2048;
-        let most = MAX_LISTED_READERS / READERS;
+        let most = MAX_PARTIAL_VISITS / READERS;
         for (edited, whole) in [(most, false), (most + 1, true), (20 * most, true)] {
             let mut model = new_empty_model();
             let last = i32::try_from(edited).unwrap();
@@ -956,7 +952,7 @@ mod tests {
             checks::take();
             let refresh = run.cells_reading(run.readers.as_ref().unwrap(), &changed);
             let listed = checks::take();
-            assert!(listed <= MAX_LISTED_READERS, "{listed} readers listed");
+            assert!(listed <= MAX_PARTIAL_VISITS, "{listed} readers listed");
             assert_eq!(matches!(refresh, Refresh::Whole), whole, "{edited} cells");
             model.reevaluate_conditional_formatting(&changed, &[]);
             for (row, results) in [(1, 1), (3, 1), (4, 0)] {
