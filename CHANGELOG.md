@@ -81,6 +81,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
 - Saving over a CSV or TSV writes an edited time as a time, and a date with its time as both, instead of a number.
   ([#747](https://github.com/EmilioGiordano/Zenkai/issues/747))
+- A time in a CSV or TSV column left as General, such as `9:00` or `9:00:30 PM`, opens as a time that can be added and sorted, instead of as text. A save writes the fields you did not edit exactly as the file had them.
+  ([#799](https://github.com/EmilioGiordano/Zenkai/issues/799))
 - The formula bar and F2 show the whole date and time of a cell, as in Excel and as Find reads it: the short date in the interface language and the time with its seconds, or only the time under one day, such as `6/18/2022  11:49:00 PM` in a cell that shows `23:49`. Editing one part of it no longer swaps the day and the month in a cell that shows them in the other order. Find reads the first day of a workbook with the 1904 date system as `1/1/1904` instead of a time.
   ([#748](https://github.com/EmilioGiordano/Zenkai/issues/748))
 - The fill handle, and a double click on it, continue a time by the hour, two or more times by what separates them, and a date with a time by the day, as in Excel, keeping the format. A date or a time repeated beside other cells keeps its format too. A time filled back past midnight goes on from `23:30`. Before, `10:30` gave the texts `10:31` and `10:32`, and a date lost its time.
@@ -216,6 +218,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- A save that cannot write the new file, for example because the disk is full, gives that reason. Before, it could say that the file had changed on disk and offer to replace it.
+  ([#809](https://github.com/EmilioGiordano/Zenkai/issues/809))
 - Saving after changing the first formula of a filled column no longer says that the file changed on disk when nothing else changed it. The same goes for files of other programs that hold rows Zenkai cannot copy as they are. The warning stays for a file that did change.
   ([#781](https://github.com/EmilioGiordano/Zenkai/issues/781))
 - Excel opens every workbook with a formula that reads another sheet filled down a column. Before, Zenkai saved those cells as one shared formula, which Excel refuses. A file saved that way by an earlier version is put in order the next time it is saved.
