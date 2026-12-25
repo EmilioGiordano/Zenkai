@@ -39,14 +39,14 @@ const MAX_CHECKED_RANGES: usize = 64;
 // comparing them with applying the formats whole. In a release build a check took 0.4 to 0.9 ns,
 // so this is under 0.05 s, which is not worth a comparison of estimates.
 pub(crate) const MAX_FORMATS_CHECKS: usize = 50_000_000;
-// The checks that take half as long as applying a rule to a cell of its range, measured in a
-// release build and rounded: 0.7 us a cell. When no changed cell reaches the rules, applying them
-// whole by mistake then takes about twice as long as the checks. The price is that a few long
-// rules that are all reached are still looked for when applying them whole is somewhat faster.
-pub(crate) const CHECKS_PER_CELL: usize = 500;
-// As above for a formula rule, at 0.8 us a cell and a cheaper check. One that reads long ranges
-// takes longer, which is not counted.
-pub(crate) const CHECKS_PER_FORMULA_CELL: usize = 900;
+// The checks taken to be worth half of applying a rule to a cell of its range. In release builds a
+// cell took 0.3 to 0.7 us, so half of one is some 170 to 800 checks. A low number applies long
+// rules whole when no changed cell reaches them, and a high one looks for a few long rules that
+// are all reached, which takes longer than applying them.
+pub(crate) const CHECKS_PER_CELL: usize = 250;
+// As above for a formula rule, whose cells took up to 0.8 us with cheaper checks. One that reads
+// long ranges takes longer, which is not counted.
+pub(crate) const CHECKS_PER_FORMULA_CELL: usize = 450;
 // As above for a rule that formats only the first or last values, at 0.1 us a cell. Most of the
 // time of the others goes into keeping what they give to each cell.
 pub(crate) const CHECKS_PER_RANKED_CELL: usize = 50;
@@ -1222,10 +1222,9 @@ mod tests {
         model.is_whole_pass_cheaper(&Changed::of(&cells.collect()))
     }
 
-    // The workbooks of the issue: H1, which 900,000 formulas of column B read, is edited. Whole
-    // would be faster for 200 rules over them too, but costs too much where it is a mistake.
+    // The workbooks of the issue: H1, which 900,000 formulas of column B read, is edited.
     #[test]
-    fn thousands_of_rules_over_or_beside_very_many_changed_cells_are_applied_whole() {
+    fn many_rules_over_or_beside_very_many_changed_cells_are_applied_whole() {
         const ROWS: i32 = 900_000;
         let changed = [(1, 2, ROWS, 2), (1, 8, 1, 8)];
         let mut model = new_empty_model();
@@ -1247,12 +1246,7 @@ mod tests {
                     runs,
                     ..CfSheet::default()
                 }];
-                let whole = !(over && rules == 200);
-                assert_eq!(
-                    is_whole_after(&model, &changed),
-                    whole,
-                    "{rules}, over {over}"
-                );
+                assert!(is_whole_after(&model, &changed), "{rules}, over {over}");
                 assert!(!is_whole_after(&model, &[(1, 8, 1, 8)]));
             }
         }
