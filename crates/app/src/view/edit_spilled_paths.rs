@@ -65,13 +65,29 @@ fn ctrl_enter_without_a_change_leaves_a_cell_an_array_fills(cx: &mut TestAppCont
     leaves_the_array(&mut open_filled(cx), &["ctrl-enter"]);
 }
 
+// The second F2 lets the arrows leave the cell.
+#[gpui_kit::test]
+fn an_arrow_without_a_change_leaves_a_cell_an_array_fills(cx: &mut TestAppContext) {
+    leaves_the_array(&mut open_filled(cx), &["f2", "down"]);
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_over_several_cells_still_fills_them(cx: &mut TestAppContext) {
+    let mut app = open_filled(cx);
+    app.select("A2:B2");
+    app.press("f2");
+    app.press("ctrl-enter");
+    assert_eq!([app.input("A2"), app.input("B2")], ["2", "2"]);
+    assert_eq!(shown(&mut app), ["#SPILL!", "2", ""]);
+}
+
 #[gpui_kit::test]
 fn a_text_put_back_as_it_was_leaves_a_cell_an_array_fills(cx: &mut TestAppContext) {
     leaves_the_array(&mut open_filled(cx), &["7", "backspace", "enter"]);
 }
 
 #[gpui_kit::test]
-fn leaving_the_cell_for_a_save_without_a_change_leaves_the_array(cx: &mut TestAppContext) {
+fn leaving_the_workbook_without_a_change_leaves_the_array(cx: &mut TestAppContext) {
     let mut app = open_filled(cx);
     app.select("A2");
     app.press("f2");
