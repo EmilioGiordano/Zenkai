@@ -156,6 +156,28 @@ fn ranges_that_end_in_a_function_or_a_name_are_written_as_they_are_read() {
 }
 
 #[test]
+fn a_cell_of_the_own_sheet_after_one_of_another_stays_on_its_sheet() {
+    let worksheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
+    let mut parser = new_parser(worksheets, vec![], HashMap::new());
+    let cell = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    for (typed, written) in [
+        ("SUM(Sheet2!A1: B2)", "SUM(Sheet2!A1:(B2))"),
+        ("SUM(Sheet2!A1 :B2:C3)", "SUM(Sheet2!A1:(B2:C3))"),
+        ("SUM(Sheet2!A1:(B2))", "SUM(Sheet2!A1:(B2))"),
+        ("SUM(A1: B2)", "SUM(A1:B2)"),
+    ] {
+        let node = parser.parse(typed, &cell);
+        assert_eq!(to_english_localized_string(&node, &cell), written);
+        let again = parser.parse(written, &cell);
+        assert_eq!(to_english_localized_string(&again, &cell), written);
+    }
+}
+
+#[test]
 fn a_range_without_an_end_and_one_over_several_sheets_are_not_read() {
     let worksheets = vec!["Sheet1".to_string()];
     let mut parser = new_parser(worksheets, vec![], HashMap::new());
