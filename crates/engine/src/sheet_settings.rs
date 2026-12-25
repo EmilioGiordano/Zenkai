@@ -25,7 +25,9 @@ use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML};
+use crate::sheet_elements::{
+    ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML, in_main,
+};
 use crate::sheet_zoom::zoom_of;
 use crate::table_columns::lost_columns;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
@@ -102,6 +104,14 @@ const PRINT_OPTIONS: &[(&str, Value)] = &[
     ("headings", Value::Bool),
     ("gridLines", Value::Bool),
     ("gridLinesSet", Value::Bool),
+];
+const PRINT_SETTINGS: [&str; 6] = [
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
 ];
 const PAGE_MARGINS: &[(&str, Value)] = &[
     ("left", Value::Real(0.0, 100.0)),
@@ -1390,6 +1400,7 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
     if sheet.tag_name().name() != "worksheet" {
         return unread(part);
     }
+    let print_settings = holder_of_print_settings(sheet);
     let mut settings = SheetSettings {
         properties: properties(sheet),
         view: child(sheet, "sheetViews")
@@ -1397,17 +1408,40 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
             .map(|view| attributes(view, SHEET_VIEW))
             .unwrap_or_default(),
         format: child(sheet, "sheetFormatPr").map(|format| attributes(format, SHEET_FORMAT)),
-        print: print(sheet),
+        print: print(print_settings),
         elements: Elements::read(sheet, budget),
         ..SheetSettings::default()
     };
     read_column_outline(sheet, &mut settings.columns);
-    read_breaks(sheet, "rowBreaks", MAX_ROW, &mut settings.rows);
-    read_breaks(sheet, "colBreaks", MAX_COLUMN, &mut settings.columns);
+    read_breaks(print_settings, "rowBreaks", MAX_ROW, &mut settings.rows);
+    read_breaks(
+        print_settings,
+        "colBreaks",
+        MAX_COLUMN,
+        &mut settings.columns,
+    );
     if data.contains("outlineLevel") || data.contains("collapsed") {
         read_row_outline(data, &mut settings.rows);
     }
     settings
+}
+
+// The sheet, except in a file of Zenkai 0.1.4 or older: a save there wrote them all inside the
+// rule of the first data bar.
+fn holder_of_print_settings<'a, 'input>(sheet: Node<'a, 'input>) -> Node<'a, 'input> {
+    let holds_some = |node: &Node| {
+        node.children()
+            .any(|n| n.is_element() && in_main(n) && PRINT_SETTINGS.contains(&n.tag_name().name()))
+    };
+    if holds_some(&sheet) {
+        return sheet;
+    }
+    sheet
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "conditionalFormatting")
+        .flat_map(|formatting| formatting.children())
+        .find(holds_some)
+        .unwrap_or(sheet)
 }
 
 fn unread(part: &str) -> SheetSettings {
