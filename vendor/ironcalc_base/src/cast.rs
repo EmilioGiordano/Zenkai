@@ -6,6 +6,7 @@ use crate::{
         types::CellReferenceIndex,
     },
     formatter::format::parse_formatted_number,
+    functions::util::criterion_number,
     model::Model,
 };
 
@@ -56,7 +57,13 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 }
 
 impl<'a> Model<'a> {
+    /// The number a text is worth where one is needed: also a time, or a date with a time.
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
+        self.cast_number_or_date(s)
+            .or_else(|| criterion_number(s, self.locale, self.workbook.settings.date_system))
+    }
+
+    pub(crate) fn cast_number_or_date(&self, s: &str) -> Option<f64> {
         // `inf` and `nan`, which Rust reads as numbers, are text.
         if !s.bytes().any(|byte| byte.is_ascii_digit()) {
             return None;

@@ -2319,6 +2319,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
+- A time held as text, or a date with a time, is a number where one is needed, as in Excel:
+  `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
+  criterion reads it. Needs the times of a criterion. Tests: `src/test/test_time_text.rs`.
 
 Zenkai-only, not for upstream:
 

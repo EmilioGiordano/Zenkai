@@ -457,7 +457,7 @@ impl<'a> Model<'a> {
             }
         } else if let Some(stripped) = value.strip_prefix(['+', '-']) {
             if stripped.is_empty()
-                || self.cast_number(stripped).is_some()
+                || self.cast_number_or_date(stripped).is_some()
                 || is_signed_time_or_rows(value)
             {
                 None
