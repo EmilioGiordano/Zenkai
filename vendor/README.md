@@ -171,9 +171,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The xlsx export writes no value for a formula that reads another workbook and has none kept
   from a file, instead of what it evaluates to here, which the import would then keep as if it
   came from the other workbook. The same goes for a `#REF!` or `#NAME?` of a formula with a name
-  that reads other names, as those may be links (`src/export/worksheets.rs`). Needs
-  `reads_a_link` and `reads_a_name_over_names` from the `ironcalc_base` patches. Test: `a_typed_link_is_saved_without_a_value` in
-  `crates/engine/tests/external_link_values.rs`.
+  that reads other names, as those may be links. Each formula is walked once per sheet, or per
+  call of `write_rows_xml`, and a cell under a shared formula is judged as any other
+  (`src/export/worksheets.rs`). Needs `reads_a_link` and `reads_a_name_over_names` from the
+  `ironcalc_base` patches. Tests: `a_typed_link_is_saved_without_a_value` in
+  `crates/engine/tests/external_link_values.rs` and
+  `a_typed_link_under_a_shared_formula_is_written_without_a_value` in
+  `src/export/test/test_export.rs`.
 - The xlsx import keeps what a formula cell of type `e`, `s` or `d` wrote, with its `vm`,
   through `FormulaValue::read_as_error`, and the export writes a cached value kept that way
   with its original `t`, text and, when the package written holds the file's metadata part
