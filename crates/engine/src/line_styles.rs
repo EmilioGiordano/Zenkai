@@ -114,6 +114,9 @@ mod tests {
         let blanks: Vec<CellPos> = Range::parse_a1("A3:D9").unwrap().positions().collect();
         let count = |book: &Workbook| book.line_styles(SHEET, &blanks).unwrap().len();
         let column = Range::parse_a1("B1:B1048576").unwrap();
+        let cell = Range::parse_a1("B2").unwrap();
+        book.apply_style(SHEET, cell, StyleChange::Bold(true))
+            .unwrap();
         assert_eq!(count(&book), 0);
         let fill = StyleChange::Fill(Some(Rgb(0xFF_FF_00)));
         book.apply_style(SHEET, column, fill).unwrap();
