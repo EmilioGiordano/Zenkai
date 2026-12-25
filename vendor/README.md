@@ -190,8 +190,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `<calcPr/>`: `calcMode`, `fullCalcOnLoad`, `refMode`, `iterate`, `iterateCount`,
   `iterateDelta`, `fullPrecision`, `calcOnSave`, `concurrentCalc`, `concurrentManualCount` and
   `forceFullCalc`. `calcId` and `calcCompleted` are left out: they say which Excel calculated the
-  values and whether it finished, and the values written are IronCalc's; without `calcId` Excel
-  calculates them again. A value outside the schema, a count of iterations outside 1 to 32,767,
+  values and whether it finished, and the values written are IronCalc's. A value outside the schema, a count of iterations outside 1 to 32,767,
   one of threads outside 1 to 1,024 and a negative or infinite change read as the default
   (`load_calculation` in `src/import/workbook.rs`, `src/import/worksheets.rs`,
   `src/import/mod.rs`, `get_calculation_xml` in `src/export/workbook.rs`). Needs the calculation

@@ -106,7 +106,7 @@ fn load_date_system(doc: &roxmltree::Document) -> Result<DateSystem, XlsxError> 
 
 // A value outside the schema, or past what Excel takes, reads as the default. `calcId` and
 // `calcCompleted` are not read: they are about the values Excel last calculated, and the ones
-// an export writes are IronCalc's. Without `calcId` Excel calculates them again.
+// an export writes are IronCalc's.
 fn load_calculation(doc: &roxmltree::Document) -> CalculationSettings {
     let defaults = CalculationSettings::default();
     let root = doc.root_element();
