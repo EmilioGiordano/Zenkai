@@ -119,13 +119,22 @@ impl<'a> Model<'a> {
                 self.value_noting_cell(picked)
             }
             Function::Xlookup => {
-                let picked = self.xlookup_reading(args, cell, Self::evaluate_node_with_reference);
+                let picked = self.xlookup_reading(args, cell, Self::evaluate_to_noted_cell);
                 self.value_noting_cell(picked)
             }
             _ => return self.evaluate_node_in_context(node, cell),
         };
         self.count_work_of(&value);
         value
+    }
+
+    // The cell instead of its value where there is one, and the same value anywhere else.
+    fn evaluate_to_noted_cell(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let value = self.evaluate_noting_cell(node, cell);
+        match self.noted_cell.take() {
+            Some(reference) => self.reference_range(reference, reference),
+            None => value,
+        }
     }
 
     fn value_noting_cell(&mut self, picked: CalcResult) -> CalcResult {

@@ -98,6 +98,11 @@ fn a_variable_keeps_the_cell_that_a_function_picks() {
         ("LET(c,CHOOSE(2,B1,A1),COUNTIF(c,1))", "1"),
         ("LET(c,XLOOKUP(20,B1:B5,A1:A5),COUNTIF(c,2))", "1"),
         ("LET(c,XLOOKUP(9,A1:A5,B1:B5,A1),COUNTIF(c,1)+c)", "2"),
+        ("LET(c,XLOOKUP(9,A1:A5,B1:B5,One),COUNTIF(c,2))", "1"),
+        (
+            "LET(c,XLOOKUP(9,A1:A5,B1:B5,IF(TRUE,A1)),COUNTIF(c,1))",
+            "1",
+        ),
         ("LET(c,INDEX(A1:A5,2),COUNTIF(c,2))", "1"),
         ("LET(c,IF(TRUE,IF(TRUE,INDEX(A1:A5,2))),COUNTIF(c,2))", "1"),
         ("LET(c,IF(TRUE,One),COUNTIF(c,2))", "1"),
@@ -134,7 +139,29 @@ fn a_variable_set_to_a_choice_has_the_value_it_had() {
         ("LET(x,IF(TRUE,C1),x)", "an urgent task"),
         ("LET(x,XLOOKUP({1;9},A1:A5,B1:B5,A2),SUM(x))", "12"),
         ("LET(x,XLOOKUP(9,A1:A5,B1:B5,B1:B3),SUM(x))", "60"),
+        (
+            "LET(x,XLOOKUP(9,A1:A5,B1:B5,INDEX(B1:B5,{1;2})),SUM(x))",
+            "30",
+        ),
     ]);
+}
+
+#[test]
+fn a_variable_keeps_the_at_of_what_a_function_picks() {
+    let mut model = model();
+    for row in [2, 3, 9] {
+        model._set(
+            &format!("H{row}"),
+            "=LET(x,XLOOKUP(9,$A$1:$A$5,$B$1:$B$5,@$B$1:$B$3),SUM(x))",
+        );
+        model._set(&format!("J{row}"), "=LET(x,IF(TRUE,@$B$1:$B$3),SUM(x))");
+    }
+    model.evaluate();
+    for column in ["H", "J"] {
+        assert_eq!(model._get_text(&format!("{column}2")), "20");
+        assert_eq!(model._get_text(&format!("{column}3")), "30");
+        assert_eq!(model._get_text(&format!("{column}9")), "#VALUE!");
+    }
 }
 
 #[test]
