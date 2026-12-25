@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use zenkai_engine::{Engine, EngineError, Operand, Workbook};
 use zenkai_types::{CellPos, Range, SheetId, ValueKind};
 
@@ -27,14 +29,37 @@ impl PastedValue {
     }
 }
 
-// What another program copied, as values: a formula is only its text.
-pub fn values_only(text: &str) -> Vec<Vec<PastedValue>> {
-    parse_tsv(text)
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|field| {
-                    if field.starts_with('=') {
+// The fields of a copy that hold a text, as rows and columns from its first cell, sorted.
+pub struct TextFields(Vec<(u32, u16)>);
+
+impl TextFields {
+    pub fn new(mut fields: Vec<(u32, u16)>) -> Self {
+        fields.sort_unstable();
+        Self(fields)
+    }
+
+    fn contains(&self, row: u32, col: u16) -> bool {
+        self.0.binary_search(&(row, col)).is_ok()
+    }
+}
+
+// What is left of a copy once its workbook is off screen: the clipboard has its text, which
+// does not say which fields were texts.
+pub struct LeftCopy {
+    pub text: String,
+    pub texts: Arc<TextFields>,
+}
+
+// The fields of the clipboard, `left` being the last copy of a workbook now off screen.
+pub fn fields(text: &str, left: Option<&LeftCopy>) -> Vec<Vec<PastedValue>> {
+    let left = left.filter(|copy| copy.text == text);
+    (0..)
+        .zip(parse_tsv(text))
+        .map(|(row, fields)| {
+            (0..)
+                .zip(fields)
+                .map(|(col, field)| {
+                    if left.is_some_and(|copy| copy.texts.contains(row, col)) {
                         PastedValue::Text(field)
                     } else {
                         PastedValue::Typed(field)
@@ -42,6 +67,18 @@ pub fn values_only(text: &str) -> Vec<Vec<PastedValue>> {
                 })
                 .collect()
         })
+        .collect()
+}
+
+// `fields` as values: a formula of another program is only its text.
+pub fn values_only(text: &str, left: Option<&LeftCopy>) -> Vec<Vec<PastedValue>> {
+    let as_value = |value| match value {
+        PastedValue::Typed(field) if field.starts_with('=') => PastedValue::Text(field),
+        value => value,
+    };
+    fields(text, left)
+        .into_iter()
+        .map(|row| row.into_iter().map(as_value).collect())
         .collect()
 }
 
@@ -280,6 +317,7 @@ mod tests {
             "=A1	5
 -3	$4.00
 ",
+            None,
         );
         assert_eq!(
             rows,
