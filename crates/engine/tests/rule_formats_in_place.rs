@@ -1,0 +1,286 @@
+// Spec: the formats of conditional rules never make a save write every part, which loses the
+// charts, as in Excel. Those the sheets add go at the end of the styles part, and the ones a
+// rule in the extension list holds stay there.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use proptest::prelude::*;
+use rust_xlsxwriter::{Chart, ChartType, ConditionalFormatFormula, Format, Workbook as Source};
+use zenkai_engine::{
+    Engine, HighlightRule, Preset, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx,
+};
+use zenkai_types::{CellPos, Range, Rgb, SheetId};
+
+const READER: SheetId = SheetId(0);
+const DATA: SheetId = SheetId(1);
+const READER_PART: &str = "xl/worksheets/sheet1.xml";
+const STYLES_PART: &str = "xl/styles.xml";
+const OWN: Rgb = Rgb(0x12_34_56);
+const EXTENDED: Rgb = Rgb(0xFE_DC_BA);
+const PRESET: Rgb = Rgb(0xFF_C7_CE);
+
+// As Excel writes a rule whose formula reads another sheet.
+const EXTENDED_RULE: &str = concat!(
+    r#"<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" "#,
+    r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
+    r#"<x14:conditionalFormattings><x14:conditionalFormatting "#,
+    r#"xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">"#,
+    r#"<x14:cfRule type="expression" priority="2" id="{B7D9DC0D-0000-4000-8000-000000000001}">"#,
+    r#"<xm:f>Data!$A$1&gt;0</xm:f><x14:dxf><fill><patternFill patternType="solid">"#,
+    r#"<bgColor rgb="FFFEDCBA"/></patternFill></fill></x14:dxf></x14:cfRule>"#,
+    r#"<xm:sqref>B1:B3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings>"#,
+    r#"</ext></extLst></worksheet>"#
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnRule {
+    Held,
+    None,
+}
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn parts(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    (0..archive.len())
+        .map(|index| {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            (entry.name().to_string(), bytes)
+        })
+        .collect()
+}
+
+fn text(path: &Path, name: &str) -> String {
+    String::from_utf8(parts(path)[name].clone()).unwrap()
+}
+
+fn formats(path: &Path) -> usize {
+    let styles = text(path, STYLES_PART);
+    let document = roxmltree::Document::parse(&styles).unwrap();
+    let list = document
+        .descendants()
+        .find(|node| node.has_tag_name("dxfs"))
+        .unwrap();
+    let held = list.children().filter(|node| node.is_element()).count();
+    assert_eq!(list.attribute("count"), Some(held.to_string().as_str()));
+    held
+}
+
+fn source(dir: &Path, own: OwnRule) -> PathBuf {
+    let path = dir.join("book.xlsx");
+    let mut book = Source::new();
+    for name in ["Reader", "Data"] {
+        let sheet = book.add_worksheet().set_name(name).unwrap();
+        for row in 0..3 {
+            for col in 0..4 {
+                sheet.write_number(row, col, 1).unwrap();
+            }
+        }
+        let mut chart = Chart::new(ChartType::Column);
+        chart.add_series().set_values((name, 0, 0, 2, 0));
+        sheet.insert_chart(5, 5, &chart).unwrap();
+        if name == "Reader" && own == OwnRule::Held {
+            let rule = ConditionalFormatFormula::new()
+                .set_rule("$A$1>0")
+                .set_format(Format::new().set_background_color(OWN.0));
+            sheet.add_conditional_format(0, 0, 2, 0, &rule).unwrap();
+        }
+    }
+    book.save(&path).unwrap();
+    let mut held = parts(&path);
+    let reader = String::from_utf8(held[READER_PART].clone()).unwrap();
+    let extended = reader.replace("</worksheet>", EXTENDED_RULE);
+    held.insert(READER_PART.to_string(), extended.into_bytes());
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, bytes) in held {
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    writer.finish().unwrap();
+    path
+}
+
+fn fill(book: &Workbook, sheet: SheetId, a1: &str) -> Option<Rgb> {
+    book.rule_style(sheet, at(a1)).unwrap()?.fill
+}
+
+fn add_rule(book: &mut Workbook, sheet: SheetId, a1: &str) {
+    let rule = HighlightRule::GreaterThan("0".to_string());
+    let cells = [Range::new(at(a1), at(a1))];
+    book.add_highlight_rule(sheet, &cells, &rule, Preset::LightRedFill, || false)
+        .unwrap();
+}
+
+fn save(book: &Workbook, path: &Path) -> Vec<Unsupported> {
+    let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
+    let dropped = snapshot.dropped().to_vec();
+    save_xlsx(snapshot).unwrap();
+    dropped
+}
+
+fn assert_charts(path: &Path) {
+    let held = parts(path);
+    let charts = held.keys().filter(|name| name.starts_with("xl/charts/"));
+    assert_eq!(charts.count(), 2);
+}
+
+#[test]
+fn a_rule_that_reads_another_sheet_does_not_make_a_save_drop_the_charts() {
+    for own in [OwnRule::Held, OwnRule::None] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), own);
+        let before = parts(&path);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        assert_eq!(fill(&book, READER, "B1"), Some(EXTENDED), "{own:?}");
+        assert_eq!(save(&book, &path), [], "{own:?}");
+        assert_eq!(parts(&path), before, "{own:?}");
+
+        for value in ["5", "6"] {
+            book.set_input(DATA, at("D3"), value).unwrap();
+            assert_eq!(save(&book, &path), [], "{own:?} {value}");
+        }
+        assert_charts(&path);
+        assert!(text(&path, READER_PART).contains(EXTENDED_RULE), "{own:?}");
+        assert_eq!(parts(&path)[STYLES_PART], before[STYLES_PART], "{own:?}");
+
+        // A sheet this small is written from the model, and its rule then needs a format there.
+        book.set_input(READER, at("D3"), "7").unwrap();
+        assert_eq!(save(&book, &path), [], "{own:?}");
+        assert_charts(&path);
+        assert!(!text(&path, READER_PART).contains(EXTENDED_RULE), "{own:?}");
+        let again = open_xlsx(&path).unwrap().workbook;
+        assert_eq!(fill(&again, READER, "B1"), Some(EXTENDED), "{own:?}");
+    }
+}
+
+#[test]
+fn a_new_rule_adds_its_format_and_keeps_the_charts() {
+    for own in [OwnRule::Held, OwnRule::None] {
+        for sheet in [READER, DATA] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = source(dir.path(), own);
+            let mut book = open_xlsx(&path).unwrap().workbook;
+            add_rule(&mut book, sheet, "C1");
+            assert_eq!(save(&book, &path), [], "{own:?} {sheet:?}");
+            assert_charts(&path);
+            for book in [&book, &open_xlsx(&path).unwrap().workbook] {
+                assert_eq!(fill(book, sheet, "C1"), Some(PRESET), "{own:?} {sheet:?}");
+                assert_eq!(fill(book, READER, "B1"), Some(EXTENDED), "{own:?}");
+                let first = (own == OwnRule::Held).then_some(OWN);
+                assert_eq!(fill(book, READER, "A1"), first, "{own:?} {sheet:?}");
+            }
+        }
+    }
+}
+
+// A copied sheet holds its own format, so the part must not take it on every save.
+#[test]
+fn the_formats_of_rules_do_not_pile_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), OwnRule::Held);
+    let held = formats(&path);
+    for round in 0..4 {
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.set_input(DATA, at("D1"), &round.to_string()).unwrap();
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(formats(&path), held, "{round}");
+    }
+}
+
+#[test]
+fn undoing_a_rule_saves_without_it_and_a_redo_brings_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), OwnRule::Held);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    add_rule(&mut book, DATA, "C1");
+    for (step, expected) in [
+        ("add", Some(PRESET)),
+        ("undo", None),
+        ("redo", Some(PRESET)),
+    ] {
+        match step {
+            "undo" => book.undo().unwrap(),
+            "redo" => book.redo().unwrap(),
+            _ => (),
+        }
+        assert_eq!(save(&book, &path), [], "{step}");
+        assert_charts(&path);
+        let again = open_xlsx(&path).unwrap().workbook;
+        assert_eq!(fill(&again, DATA, "C1"), expected, "{step}");
+        assert_eq!(fill(&again, READER, "A1"), Some(OWN), "{step}");
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Type(SheetId, u32, u8),
+    Rule(SheetId, u32),
+    Undo,
+    Redo,
+    Save,
+    Reopen,
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let sheet = || prop_oneof![Just(READER), Just(DATA)];
+    let step = prop_oneof![
+        3 => (sheet(), 1u32..4, any::<u8>()).prop_map(|(s, row, value)| Step::Type(s, row, value)),
+        3 => (sheet(), 1u32..4).prop_map(|(s, row)| Step::Rule(s, row)),
+        2 => Just(Step::Undo),
+        1 => Just(Step::Redo),
+        3 => Just(Step::Save),
+        1 => Just(Step::Reopen),
+    ];
+    prop::collection::vec(step, 1..14)
+}
+
+fn all_fills(book: &Workbook) -> Vec<Option<Rgb>> {
+    let mut fills = Vec::new();
+    for sheet in [READER, DATA] {
+        for row in 1..4 {
+            for col in ["A", "B", "C", "D"] {
+                fills.push(fill(book, sheet, &format!("{col}{row}")));
+            }
+        }
+    }
+    fills
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..Default::default() })]
+
+    #[test]
+    fn every_save_keeps_the_charts_and_the_format_each_rule_shows(steps in steps()) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), OwnRule::Held);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        for step in steps {
+            match step {
+                Step::Type(sheet, row, value) => book
+                    .set_input(sheet, at(&format!("D{row}")), &value.to_string())
+                    .unwrap(),
+                Step::Rule(sheet, row) => add_rule(&mut book, sheet, &format!("C{row}")),
+                Step::Undo => book.undo().unwrap(),
+                Step::Redo => book.redo().unwrap(),
+                Step::Save | Step::Reopen => {
+                    prop_assert_eq!(save(&book, &path), []);
+                    assert_charts(&path);
+                    let again = open_xlsx(&path).unwrap().workbook;
+                    prop_assert_eq!(all_fills(&again), all_fills(&book));
+                    if matches!(step, Step::Reopen) {
+                        book = again;
+                    }
+                }
+            }
+        }
+    }
+}
