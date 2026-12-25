@@ -33,6 +33,17 @@ impl Workbook {
         )
     }
 
+    // Whether the value of the cell is a text, typed or from a formula. An error is not one.
+    pub fn holds_text(&self, sheet: SheetId, pos: CellPos) -> bool {
+        self.model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .ok()
+            .and_then(|worksheet| worksheet.cell(row_i32(pos.row), col_i32(pos.col)))
+            .is_some_and(is_text)
+    }
+
     // The text a cell holds, when it has no formula of its own.
     pub fn constant_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));

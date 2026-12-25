@@ -1258,6 +1258,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of a file stays text (`src/user_model/clipboard.rs`). Needs `text_would_retype` above.
   Test: `pasting_an_unquoted_text_that_would_be_typed_as_something_else_stays_text` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- The text of a copy keeps the blank cells before its first value, which `trim` dropped, so
+  the rest moved to the left or up in the program that pasted it
+  (`src/user_model/clipboard.rs`). Stands on its own. Test:
+  `the_text_of_a_copy_keeps_the_blank_cells_before_the_first_value` in
+  `src/test/user_model/test_cut_n_paste.rs`.
 - `Model::input_for_text` gives what `set_user_input` needs for a cell to hold a text as it
   is, for callers that enter texts of other cells (`src/model.rs`). Needs
   `text_would_retype` above. Tested by the Paste Values tests of `crates/app`.

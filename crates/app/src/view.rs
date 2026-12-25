@@ -225,7 +225,7 @@ use crate::calm::{Calm, Rule, SHELL_RADIUS};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
-use crate::clipboard::{self, PastedValue};
+use crate::clipboard::{self, LeftCopy, PastedValue};
 use crate::close_prompt::{CloseGoal, Departure};
 use crate::csv_export_size::ExportSize;
 use crate::csv_io;
@@ -345,6 +345,11 @@ enum StructureEdit {
     FreezePanes,
 }
 
+fn first_value(rows: Vec<Vec<PastedValue>>) -> PastedValue {
+    let first = rows.into_iter().flatten().next();
+    first.unwrap_or_else(|| PastedValue::Typed(String::new()))
+}
+
 // The window keeps the tooltip of a component `Button` until the pointer leaves it, so it stays
 // when the pill goes away first. This one goes with its element.
 fn pill_tip(name: &'static str, tip: String) -> Stateful<Div> {
@@ -422,6 +427,7 @@ pub struct Workspace {
     last_recalc: Option<Duration>,
     diagnostics: bool,
     clipboard_source: Option<Arc<InternalClip>>,
+    left_copy: Option<LeftCopy>,
     format_painter: crate::format_painter::FormatPainter,
     pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
@@ -736,6 +742,7 @@ impl Workspace {
             last_recalc: None,
             diagnostics: false,
             clipboard_source: None,
+            left_copy: None,
             format_painter: crate::format_painter::FormatPainter::Off,
             pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
@@ -2962,6 +2969,7 @@ impl Workspace {
             Some(Ok(CopyOutcome::Copied(clip))) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
                 self.clipboard_source = Some(Arc::new(clip));
+                self.left_copy = None;
                 if self.active_sheet() == Some(sheet) {
                     self.grid
                         .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
@@ -3014,7 +3022,9 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.paste_past_sheet_edge"), cx);
             return;
         }
-        let external = internal.is_none().then(|| clipboard::parse_tsv(&text));
+        let external = internal
+            .is_none()
+            .then(|| clipboard::fields(&text, self.left_copy.as_ref()));
         let (height, width) = match (&internal, &external) {
             (Some(clip), _) => (clip.shape.row_count(), clip.shape.col_count()),
             (None, rows) => {
@@ -3071,7 +3081,7 @@ impl Workspace {
                 written
             }
             (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb| {
-                wb.set_inputs(sheet, origin, &rows).map(|()| covered)
+                clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
             }),
             (None, None) => false,
         };
@@ -3090,7 +3100,7 @@ impl Workspace {
     fn fill_filtered_selection(
         &mut self,
         internal: Option<Arc<InternalClip>>,
-        external: Option<Vec<Vec<String>>>,
+        external: Option<Vec<Vec<PastedValue>>>,
         selection: Range,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3135,12 +3145,7 @@ impl Workspace {
                     }
                 },
                 (None, Some(rows)) => {
-                    let value = rows
-                        .into_iter()
-                        .next()
-                        .and_then(|row| row.into_iter().next())
-                        .unwrap_or_default();
-                    wb.fill_with(sheet, origin, &value, selection)?;
+                    first_value(rows).fill(wb, sheet, origin, selection)?;
                 }
                 (None, None) => return Ok(Vec::new()),
             }
@@ -3176,13 +3181,17 @@ impl Workspace {
             .as_ref()
             .filter(|clip| clip.text == text)
             .cloned();
+        let external = match &source {
+            Some(_) => Vec::new(),
+            None => clipboard::values_only(&text, self.left_copy.as_ref()),
+        };
         let (height, width) = match &source {
             Some(clip) => (
                 i64::from(clip.cells.row_count()),
                 i64::from(clip.cells.col_count()),
             ),
             None => {
-                let rows = clipboard::values_only(&text);
+                let rows = &external;
                 (
                     i64::try_from(rows.len()).unwrap_or(i64::MAX),
                     i64::try_from(rows.iter().map(Vec::len).max().unwrap_or(0)).unwrap_or(i64::MAX),
@@ -3215,11 +3224,9 @@ impl Workspace {
             let written = self.edit_over(sheet, window, cx, move |wb| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
-                    None => clipboard::values_only(&text),
+                    None => external,
                 };
-                let value = rows.into_iter().flatten().next();
-                let value = value.unwrap_or_else(|| PastedValue::Typed(String::new()));
-                value.fill(wb, sheet, origin, selection)?;
+                first_value(rows).fill(wb, sheet, origin, selection)?;
                 wb.areas_around_skipped(sheet, &[selection])
             });
             if !written {
@@ -3233,7 +3240,7 @@ impl Workspace {
         let written = self.edit_over(sheet, window, cx, move |wb| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
-                None => clipboard::values_only(&text),
+                None => external,
             };
             clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
         });

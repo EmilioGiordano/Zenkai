@@ -447,3 +447,38 @@ fn a_text_pasted_in_another_workbook_stays_text(cx: &mut TestAppContext) {
         assert_text(&mut app, "D3", "007");
     }
 }
+
+#[gpui_kit::test]
+fn an_error_pasted_in_another_workbook_stays_an_error(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "=1/0")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.dispatch(actions::NewWorkbook);
+    app.dispatch(actions::Paste);
+    app.select("B1");
+    app.commit_to_selection("=ISERROR(A1)");
+    assert_eq!(
+        app.with_workbook(|book, sheet| book.cell(sheet, at("B1")).text),
+        "TRUE"
+    );
+}
+
+#[gpui_kit::test]
+fn a_paste_over_the_copied_cells_does_not_change_which_are_texts(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "'00123"), ("B1", "5")]));
+    app.select("A1:B1");
+    app.dispatch(actions::Copy);
+    app.select("B1");
+    app.dispatch(actions::Paste);
+    assert_text(&mut app, "B1", "00123");
+    app.dispatch(actions::NewWorkbook);
+    app.select("A3");
+    app.dispatch(actions::Paste);
+    assert_text(&mut app, "A3", "00123");
+    app.select("C3");
+    app.commit_to_selection("=ISNUMBER(B3)");
+    assert_eq!(
+        app.with_workbook(|book, sheet| book.cell(sheet, at("C3")).text),
+        "TRUE"
+    );
+}
