@@ -64,10 +64,12 @@ fn text(path: &Path, name: &str) -> String {
 fn formats(path: &Path) -> usize {
     let styles = text(path, STYLES_PART);
     let document = roxmltree::Document::parse(&styles).unwrap();
-    let list = document
+    let Some(list) = document
         .descendants()
         .find(|node| node.has_tag_name("dxfs"))
-        .unwrap();
+    else {
+        return 0;
+    };
     let held = list.children().filter(|node| node.is_element()).count();
     assert_eq!(list.attribute("count"), Some(held.to_string().as_str()));
     held
@@ -113,10 +115,10 @@ fn fill(book: &Workbook, sheet: SheetId, a1: &str) -> Option<Rgb> {
     book.rule_style(sheet, at(a1)).unwrap()?.fill
 }
 
-fn add_rule(book: &mut Workbook, sheet: SheetId, a1: &str) {
+fn add_rule(book: &mut Workbook, sheet: SheetId, a1: &str, preset: Preset) {
     let rule = HighlightRule::GreaterThan("0".to_string());
     let cells = [Range::new(at(a1), at(a1))];
-    book.add_highlight_rule(sheet, &cells, &rule, Preset::LightRedFill, || false)
+    book.add_highlight_rule(sheet, &cells, &rule, preset, || false)
         .unwrap();
 }
 
@@ -127,10 +129,19 @@ fn save(book: &Workbook, path: &Path) -> Vec<Unsupported> {
     dropped
 }
 
-fn assert_charts(path: &Path) {
+fn assert_charts_and_formats(path: &Path) {
     let held = parts(path);
     let charts = held.keys().filter(|name| name.starts_with("xl/charts/"));
     assert_eq!(charts.count(), 2);
+    let formats = formats(path);
+    for part in [READER_PART, "xl/worksheets/sheet2.xml"] {
+        let sheet = text(path, part);
+        assert!(sheet.contains("<drawing "), "{part}");
+        for rule in sheet.split("dxfId=\"").skip(1) {
+            let id: usize = rule.split('"').next().unwrap().parse().unwrap();
+            assert!(id < formats, "{part} points at {id} of {formats}");
+        }
+    }
 }
 
 #[test]
@@ -148,14 +159,14 @@ fn a_rule_that_reads_another_sheet_does_not_make_a_save_drop_the_charts() {
             book.set_input(DATA, at("D3"), value).unwrap();
             assert_eq!(save(&book, &path), [], "{own:?} {value}");
         }
-        assert_charts(&path);
+        assert_charts_and_formats(&path);
         assert!(text(&path, READER_PART).contains(EXTENDED_RULE), "{own:?}");
         assert_eq!(parts(&path)[STYLES_PART], before[STYLES_PART], "{own:?}");
 
         // A sheet this small is written from the model, and its rule then needs a format there.
         book.set_input(READER, at("D3"), "7").unwrap();
         assert_eq!(save(&book, &path), [], "{own:?}");
-        assert_charts(&path);
+        assert_charts_and_formats(&path);
         assert!(!text(&path, READER_PART).contains(EXTENDED_RULE), "{own:?}");
         let again = open_xlsx(&path).unwrap().workbook;
         assert_eq!(fill(&again, READER, "B1"), Some(EXTENDED), "{own:?}");
@@ -169,9 +180,9 @@ fn a_new_rule_adds_its_format_and_keeps_the_charts() {
             let dir = tempfile::tempdir().unwrap();
             let path = source(dir.path(), own);
             let mut book = open_xlsx(&path).unwrap().workbook;
-            add_rule(&mut book, sheet, "C1");
+            add_rule(&mut book, sheet, "C1", Preset::LightRedFill);
             assert_eq!(save(&book, &path), [], "{own:?} {sheet:?}");
-            assert_charts(&path);
+            assert_charts_and_formats(&path);
             for book in [&book, &open_xlsx(&path).unwrap().workbook] {
                 assert_eq!(fill(book, sheet, "C1"), Some(PRESET), "{own:?} {sheet:?}");
                 assert_eq!(fill(book, READER, "B1"), Some(EXTENDED), "{own:?}");
@@ -247,7 +258,7 @@ fn undoing_a_rule_saves_without_it_and_a_redo_brings_it_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), OwnRule::Held);
     let mut book = open_xlsx(&path).unwrap().workbook;
-    add_rule(&mut book, DATA, "C1");
+    add_rule(&mut book, DATA, "C1", Preset::LightRedFill);
     for (step, expected) in [
         ("add", Some(PRESET)),
         ("undo", None),
@@ -259,7 +270,7 @@ fn undoing_a_rule_saves_without_it_and_a_redo_brings_it_back() {
             _ => (),
         }
         assert_eq!(save(&book, &path), [], "{step}");
-        assert_charts(&path);
+        assert_charts_and_formats(&path);
         let again = open_xlsx(&path).unwrap().workbook;
         assert_eq!(fill(&again, DATA, "C1"), expected, "{step}");
         assert_eq!(fill(&again, READER, "A1"), Some(OWN), "{step}");
@@ -269,7 +280,7 @@ fn undoing_a_rule_saves_without_it_and_a_redo_brings_it_back() {
 #[derive(Clone, Debug)]
 enum Step {
     Type(SheetId, u32, u8),
-    Rule(SheetId, u32),
+    Rule(SheetId, u32, Preset),
     Undo,
     Redo,
     Save,
@@ -278,9 +289,14 @@ enum Step {
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
     let sheet = || prop_oneof![Just(READER), Just(DATA)];
+    let preset = prop_oneof![
+        Just(Preset::LightRedFill),
+        Just(Preset::YellowFillDarkYellowText),
+        Just(Preset::GreenFillDarkGreenText),
+    ];
     let step = prop_oneof![
         3 => (sheet(), 1u32..4, any::<u8>()).prop_map(|(s, row, value)| Step::Type(s, row, value)),
-        3 => (sheet(), 1u32..4).prop_map(|(s, row)| Step::Rule(s, row)),
+        3 => (sheet(), 1u32..4, preset).prop_map(|(s, row, preset)| Step::Rule(s, row, preset)),
         2 => Just(Step::Undo),
         1 => Just(Step::Redo),
         3 => Just(Step::Save),
@@ -314,12 +330,14 @@ proptest! {
                 Step::Type(sheet, row, value) => book
                     .set_input(sheet, at(&format!("D{row}")), &value.to_string())
                     .unwrap(),
-                Step::Rule(sheet, row) => add_rule(&mut book, sheet, &format!("C{row}")),
+                Step::Rule(sheet, row, preset) => {
+                    add_rule(&mut book, sheet, &format!("C{row}"), preset);
+                }
                 Step::Undo => book.undo().unwrap(),
                 Step::Redo => book.redo().unwrap(),
                 Step::Save | Step::Reopen => {
                     prop_assert_eq!(save(&book, &path), []);
-                    assert_charts(&path);
+                    assert_charts_and_formats(&path);
                     let again = open_xlsx(&path).unwrap().workbook;
                     prop_assert_eq!(all_fills(&again), all_fills(&book));
                     if matches!(step, Step::Reopen) {

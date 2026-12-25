@@ -81,7 +81,13 @@ fn counts_of(text: &str) -> Result<StyleCounts, ReadError> {
     let root = document.root_element();
     let count = |(list, item): (&'static str, &str)| {
         lists(root, list).next().map_or(0, |node| {
-            node.children().filter(|c| c.has_tag_name(item)).count()
+            node.children()
+                .filter(|child| match list {
+                    // The import takes every element here for a format.
+                    "dxfs" => child.is_element(),
+                    _ => child.has_tag_name(item),
+                })
+                .count()
         })
     };
     let unprefixed = |node: roxmltree::Node, name: &str| {
@@ -341,6 +347,12 @@ mod tests {
         assert!(grown.ends_with(
             r#"<cellStyles count="0"/><dxfs count="1"><dxf>z</dxf></dxfs><tableStyles count="0"/></styleSheet>"#
         ));
+    }
+
+    #[test]
+    fn every_element_among_the_rule_formats_counts() {
+        let part = PART.replace("<dxfs count=\"0\"/>", "<dxfs> <other/><dxf/></dxfs>");
+        assert_eq!(counts_of(&part).unwrap().dxfs, 2);
     }
 
     #[test]
