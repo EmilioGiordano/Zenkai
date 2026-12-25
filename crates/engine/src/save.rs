@@ -1126,14 +1126,14 @@ mod tests {
         (path, reopened)
     }
 
-    // Only a save that writes every part writes which sheets are hidden.
+    // The book forgets which file its parts are in.
     fn full_snapshot(
-        book: &mut Workbook,
+        book: &Workbook,
         path: &std::path::Path,
         target: super::SaveTarget,
     ) -> super::SaveSnapshot {
-        let added = book.add_sheet().unwrap();
-        book.hide_sheet(added).unwrap();
+        let probe = book.save_snapshot(path, super::SaveTarget::Copy).unwrap();
+        probe.slot.set(None);
         let snapshot = book.save_snapshot(path, target).unwrap();
         assert!(matches!(snapshot.plan, super::Plan::Full(_)));
         snapshot
@@ -1152,8 +1152,9 @@ mod tests {
     fn a_full_save_over_a_changed_file_is_refused_every_time_until_replace_is_chosen() {
         let dir = tempfile::tempdir().unwrap();
         let (path, mut book) = saved_and_reopened(dir.path());
+        book.add_sheet().unwrap();
         let theirs = changed_by_another_program(&path);
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
         assert_eq!(std::fs::read(&path).unwrap(), theirs);
         let again = book
@@ -1183,37 +1184,37 @@ mod tests {
     #[test]
     fn a_full_save_over_an_unchanged_file_is_written_and_stamps_it_again() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let (path, book) = saved_and_reopened(dir.path());
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
         changed_by_another_program(&path);
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
     }
 
     #[test]
     fn a_save_as_to_a_new_path_is_not_guarded_by_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
+        let (path, book) = saved_and_reopened(dir.path());
         changed_by_another_program(&path);
         let target = dir.path().join("copy.xlsx");
-        let snapshot = full_snapshot(&mut book, &target, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &target, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
         assert!(crate::file::open_xlsx(&target).is_ok());
         changed_by_another_program(&target);
-        let snapshot = full_snapshot(&mut book, &target, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &target, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
     }
 
     #[test]
     fn another_spelling_of_the_path_is_the_same_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
+        let (path, book) = saved_and_reopened(dir.path());
         let theirs = changed_by_another_program(&path);
         let spelled = dir.path().join(".").join("book.xlsx");
-        let snapshot = full_snapshot(&mut book, &spelled, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &spelled, super::SaveTarget::Document);
         assert!(is_changed_on_disk(super::save_xlsx(snapshot)));
         assert_eq!(std::fs::read(&path).unwrap(), theirs);
     }
@@ -1239,9 +1240,9 @@ mod tests {
     #[test]
     fn a_full_save_over_a_deleted_file_is_written() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut book) = saved_and_reopened(dir.path());
+        let (path, book) = saved_and_reopened(dir.path());
         std::fs::remove_file(&path).unwrap();
-        let snapshot = full_snapshot(&mut book, &path, super::SaveTarget::Document);
+        let snapshot = full_snapshot(&book, &path, super::SaveTarget::Document);
         super::save_xlsx(snapshot).unwrap();
         assert!(crate::file::open_xlsx(&path).is_ok());
     }
