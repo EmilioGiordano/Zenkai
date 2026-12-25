@@ -1689,7 +1689,7 @@ impl Workspace {
                 };
                 let sheets_before = document.sheets.len();
                 let sheet_before = document.sheet;
-                let pending_sheet = document.pending_sheet.take();
+                let sheet_after_batch = document.take_sheet_after_batch();
                 let lossy_state = |document: &Document| {
                     document
                         .csv
@@ -1715,7 +1715,7 @@ impl Workspace {
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();
                 let review = document.finish_review();
-                if let Some(target) = pending_sheet
+                if let Some(target) = sheet_after_batch
                     && errors.is_empty()
                 {
                     document.sheet = target;
@@ -2092,12 +2092,23 @@ impl Workspace {
         .detach();
     }
 
+    // Text typed in a cell or in the formula bar is entered before saving, as in Excel. What
+    // cannot be entered now would be missing from the file, so then nothing is saved.
+    fn refuse_save_while_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.commit_open_edit(window, cx) {
+            return false;
+        }
+        self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+        true
+    }
+
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         if self.refuse_during_goal_seek_preview(cx) {
             return;
         }
-        // Text typed in the formula bar is entered before saving, as in Excel.
-        self.close_formula_bar(true, window, cx);
+        if self.refuse_save_while_typing(window, cx) {
+            return;
+        }
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.save_text(id, window, cx);
             return;
@@ -2248,7 +2259,9 @@ impl Workspace {
         if self.refuse_during_goal_seek_preview(cx) {
             return;
         }
-        self.close_formula_bar(true, window, cx);
+        if self.refuse_save_while_typing(window, cx) {
+            return;
+        }
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.save_text_as(id, window, cx);
         } else if let Some(id) = self.documents.active_id() {
@@ -3220,12 +3233,18 @@ impl Workspace {
         if self.condfmt_sheet_locked() {
             return;
         }
-        let Some(document) = self.documents.active_mut() else {
+        let Some(document) = self.documents.active() else {
             return;
         };
         if sheet == document.sheet || !document.is_shown(sheet) {
             return;
         }
+        if !self.commit_open_edit(window, cx) {
+            return;
+        }
+        let Some(document) = self.documents.active_mut() else {
+            return;
+        };
         document.sheet = sheet;
         self.tab_color = None;
         self.unhide = None;
@@ -3925,17 +3944,23 @@ impl Workspace {
     }
 
     fn duplicate_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.commit_open_edit(window, cx) {
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
         if self.edit(window, cx, move |wb| wb.duplicate_sheet(sheet))
             && let Some(document) = self.documents.active_mut()
         {
-            document.pending_sheet = Some(SheetId(sheet.0 + 1));
+            document.show_sheet_after_edit(SheetId(sheet.0 + 1));
         }
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.commit_open_edit(window, cx) {
+            return;
+        }
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -3943,7 +3968,7 @@ impl Workspace {
         if self.edit(window, cx, |wb| wb.add_sheet().map(|_| ()))
             && let Some(document) = self.documents.active_mut()
         {
-            document.pending_sheet = Some(new_sheet);
+            document.show_sheet_after_edit(new_sheet);
         }
     }
 
@@ -3995,6 +4020,9 @@ impl Workspace {
         match go_to::resolve_areas(target, separator, current, &sheets, &names) {
             Ok((sheet, ranges)) => {
                 self.switch_sheet(sheet, window, cx);
+                if self.active_sheet() != Some(sheet) {
+                    return;
+                }
                 self.grid
                     .update(cx, |grid, cx| grid.select_ranges(&ranges, cx));
             }
@@ -4127,7 +4155,7 @@ impl Workspace {
                     if this.edit(window, cx, move |wb| wb.delete_sheet(sheet))
                         && let Some(document) = this.documents.active_mut()
                     {
-                        document.pending_sheet = Some(SheetId(sheet.0.min(last_after)));
+                        document.show_sheet_after_edit(SheetId(sheet.0.min(last_after)));
                     }
                 })
             {
@@ -4138,6 +4166,9 @@ impl Workspace {
     }
 
     fn move_sheet(&mut self, left: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.commit_open_edit(window, cx) {
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -4150,7 +4181,7 @@ impl Workspace {
         if self.edit(window, cx, move |wb| wb.move_sheet(sheet, target))
             && let Some(document) = self.documents.active_mut()
         {
-            document.pending_sheet = Some(SheetId(target));
+            document.show_sheet_after_edit(SheetId(target));
         }
     }
 

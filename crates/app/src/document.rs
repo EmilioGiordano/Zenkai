@@ -120,7 +120,10 @@ pub struct Document {
     autosaved_at: Option<u64>,
     // A zoom is no edit, so the count above does not tell that the copy misses one.
     recovery_misses_zoom: bool,
-    pub pending_sheet: Option<SheetId>,
+    // The sheet to show when the edit that makes or moves it has run, apart while that edit
+    // waits for a running batch, whose end would find no such sheet yet.
+    sheet_after_queued: Option<SheetId>,
+    sheet_after_batch: Option<SheetId>,
     pub view: ViewState,
     pub find: Option<FindBar>,
     pub review: Review,
@@ -267,7 +270,8 @@ impl Document {
             edit_count: 0,
             autosaved_at: None,
             recovery_misses_zoom: false,
-            pending_sheet: None,
+            sheet_after_queued: None,
+            sheet_after_batch: None,
             view: ViewState::default(),
             find: None,
             review: Review::default(),
@@ -315,6 +319,19 @@ impl Document {
             .unwrap_or_else(PoisonError::into_inner)
             .take()?;
         Some(self.review.take_followed(followed))
+    }
+
+    // For the edit just queued, which may have started already.
+    pub fn show_sheet_after_edit(&mut self, sheet: SheetId) {
+        if self.has_queued_edits() {
+            self.sheet_after_queued = Some(sheet);
+        } else {
+            self.sheet_after_batch = Some(sheet);
+        }
+    }
+
+    pub fn take_sheet_after_batch(&mut self) -> Option<SheetId> {
+        self.sheet_after_batch.take()
     }
 
     pub fn has_queued_edits(&self) -> bool {
@@ -493,6 +510,7 @@ impl Document {
             return None;
         }
         self.batch_running = true;
+        self.sheet_after_batch = self.sheet_after_queued.take();
         let mut edits = std::mem::take(&mut self.pending);
         if let Some(review) = self.review.follow_up() {
             let left = Arc::clone(&self.review_followed);

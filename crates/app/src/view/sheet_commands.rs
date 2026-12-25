@@ -17,7 +17,9 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.last_visible_sheet"), cx);
             return;
         }
-        self.edit(window, cx, move |wb| wb.hide_sheet(sheet));
+        if self.commit_open_edit(window, cx) {
+            self.edit(window, cx, move |wb| wb.hide_sheet(sheet));
+        }
     }
 
     // Ctrl+PageDown and Ctrl+PageUp step through the tab strip, past the hidden sheets.
@@ -58,7 +60,7 @@ impl Workspace {
             return false;
         }
         self.switch_sheet(sheet, window, cx);
-        true
+        self.active_sheet() == Some(sheet)
     }
 
     // What the Tab color card and the Unhide dialog chose from a sheet list that has changed

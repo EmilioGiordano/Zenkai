@@ -5,6 +5,7 @@ use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, SheetId};
 
 use super::harness::Harness;
+use super::move_copy_paths::{block_editing, unblock_editing};
 use crate::actions;
 
 const FIRST: SheetId = SheetId(0);
@@ -155,4 +156,32 @@ fn an_edit_opened_and_not_changed_marks_nothing(cx: &mut TestAppContext) {
     assert_eq!(shown(&mut app), SECOND);
     assert_eq!(edited(&mut app), None);
     assert!(!app.update(|workspace, _| workspace.documents.active().unwrap().dirty));
+}
+
+// A running conversion blocks every edit, so the text cannot be entered yet.
+#[gpui_kit::test]
+fn a_text_that_cannot_be_entered_yet_stays_in_its_cell(cx: &mut TestAppContext) {
+    let (mut app, _directory, path) = typing_in_a_file(cx);
+    block_editing(&mut app);
+    app.dispatch(actions::NextSheet);
+    app.dispatch(actions::NewSheet);
+    app.update_in(|workspace, window, cx| workspace.go_to_target("Sheet2!C3", window, cx));
+    app.dispatch(actions::Save);
+    app.advance(std::time::Duration::from_secs(1));
+    assert_eq!(shown(&mut app), FIRST);
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    assert_eq!(
+        app.with_workbook(|book, _| book.sheets().len()),
+        2,
+        "no sheet was added"
+    );
+    let stored = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(stored.input(FIRST, at("A1")), "");
+    let refused = zenkai_i18n::t!("notice.still_calculating").to_string();
+    assert!(app.notice_texts().contains(&refused));
+
+    unblock_editing(&mut app);
+    app.dispatch(actions::NextSheet);
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
 }

@@ -184,7 +184,7 @@ impl Workspace {
                 })
             }) && let Some(document) = self.documents.active_mut()
             {
-                document.pending_sheet = Some(SheetId(to));
+                document.show_sheet_after_edit(SheetId(to));
             }
         } else {
             let Some(to) = sheet_tabs::move_slot(&listed, from, sheets, row) else {
@@ -193,7 +193,7 @@ impl Workspace {
             if self.edit(window, cx, move |wb| wb.move_sheet(from, to))
                 && let Some(document) = self.documents.active_mut()
             {
-                document.pending_sheet = Some(SheetId(to));
+                document.show_sheet_after_edit(SheetId(to));
             }
         }
     }
