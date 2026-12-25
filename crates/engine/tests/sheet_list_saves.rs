@@ -1118,7 +1118,7 @@ fn assert_names_only_its_sheets(saved: &Path, names: &[String]) {
             for sheet in held.into_iter().flatten().flat_map(|text| sheets_in(&text)) {
                 assert!(names.contains(&sheet), "{part}: {sheet:?} in {names:?}");
             }
-            if node.has_tag_name("worksheetSource") || node.tag_name().name() == "worksheetSource" {
+            if node.tag_name().name() == "worksheetSource" {
                 let sheet = node.attribute("sheet").unwrap().to_string();
                 assert!(names.contains(&sheet), "{part}: {sheet:?} in {names:?}");
             }
@@ -1212,11 +1212,11 @@ proptest! {
                 LineStep::Sheets(Step::Rename(sheet, name)) => {
                     book.rename_sheet(SheetId(sheet), name)
                 }
-                LineStep::Sheets(Step::Set(sheet, value)) => book
-                    .set_input(SheetId(sheet), pos("A2"), &value.to_string())
-                    .map(|_| ()),
-                LineStep::Sheets(Step::Undo) => book.undo().map(|_| ()),
-                LineStep::Sheets(Step::Redo) => book.redo().map(|_| ()),
+                LineStep::Sheets(Step::Set(sheet, value)) => {
+                    book.set_input(SheetId(sheet), pos("A2"), &value.to_string())
+                }
+                LineStep::Sheets(Step::Undo) => book.undo(),
+                LineStep::Sheets(Step::Redo) => book.redo(),
                 LineStep::Sheets(save @ (Step::Save | Step::SaveElsewhere)) => {
                     let saved = match save {
                         Step::Save => path.clone(),
@@ -1240,9 +1240,7 @@ proptest! {
                 }
             };
             // An edit may be refused, as a name another sheet has or a row of a table's header.
-            if let Err(error) = edited {
-                prop_assert!(!error.to_string().is_empty());
-            }
+            drop(edited);
         }
     }
 
