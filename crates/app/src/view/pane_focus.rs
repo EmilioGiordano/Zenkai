@@ -405,6 +405,13 @@ impl Workspace {
         };
         self.open_formula_bar(window, cx);
         let Some(bar) = self.formula_bar.as_ref() else {
+            if self.grid.read(cx).editor().is_some() {
+                cx.stop_propagation();
+                if let Some(text) = typed {
+                    self.grid
+                        .update(cx, |grid, cx| grid.type_in_editor(&text, cx));
+                }
+            }
             return;
         };
         cx.stop_propagation();

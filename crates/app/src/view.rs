@@ -1454,15 +1454,10 @@ impl Workspace {
                     self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
                     return;
                 };
-                let pos = *pos;
-                self.grid.update(cx, |grid, cx| {
-                    let caret = text.len();
-                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
-                    grid.opened_on_the_cell_text();
-                    if filled {
-                        grid.enter_only_if_changed();
-                    }
-                });
+                self.edit_in_cell(*pos, text, cx);
+                if filled {
+                    self.grid.update(cx, |grid, _| grid.enter_only_if_changed());
+                }
             }
             GridEvent::Commit { pos, text } => {
                 if let Some(sheet) = self.active_sheet() {
@@ -3355,6 +3350,7 @@ impl Workspace {
                 row.child(
                     div()
                         .id("formula-content")
+                        .debug_selector(|| "formula-content".into())
                         .key_context("PaneStop")
                         .track_focus(&self.panes.formula_input)
                         .role(Role::TextInput)
@@ -3381,13 +3377,6 @@ impl Workspace {
                             this.formula_stop_key(event, window, cx)
                         }))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            // While the cell is being edited the bar shows that text; a click
-                            // then keeps editing in the cell.
-                            if this.grid.read(cx).editor().is_some() {
-                                let focus = this.grid.focus_handle(cx);
-                                window.focus(&focus, cx);
-                                return;
-                            }
                             this.open_formula_bar(window, cx);
                         }))
                         .child(content),
@@ -3798,9 +3787,24 @@ impl Workspace {
         })
     }
 
+    fn edit_in_cell(&mut self, pos: CellPos, text: String, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            let caret = text.len();
+            grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
+            grid.opened_on_the_cell_text();
+        });
+    }
+
     // Editing in the formula bar: Enter or leaving the bar enters the text in the
     // cell, Esc leaves it unchanged (Excel's behaviour without point mode).
     fn open_formula_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // While the cell is being edited the bar shows that text; using it then keeps
+        // editing in the cell.
+        if self.grid.read(cx).editor().is_some() {
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+            return;
+        }
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -3816,9 +3820,17 @@ impl Workspace {
         else {
             return;
         };
+        // The bar is an input of one line, which would join those of the cell.
+        if text.contains(['\n', '\r']) {
+            self.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
+            self.edit_in_cell(pos, text, cx);
+            self.grid.update(cx, |grid, _| grid.enter_only_if_changed());
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+            return;
+        }
         let (sheet, generation) = (document.sheet, document.generation());
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        // The input drops the line breaks of the cell: only another text than this one was typed.
         let original = input.read(cx).value();
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
