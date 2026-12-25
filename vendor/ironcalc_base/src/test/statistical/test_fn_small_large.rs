@@ -145,8 +145,8 @@ fn small_errors_and_wrong_arg_counts() {
 #[test]
 fn a_name_is_read_once_for_every_position_asked_for() {
     let mut model = new_empty_model();
-    model.new_defined_name("r", None, "=RAND()").unwrap();
-    model._set("A1", "=LARGE(r,{1,1})");
+    model.new_defined_name("draw", None, "=RAND()").unwrap();
+    model._set("A1", "=LARGE(draw,{1,1})");
     model._set("A2", "=COUNT(A1:B1)");
     model.evaluate();
     assert_eq!(model._get_text("A2"), "2");
