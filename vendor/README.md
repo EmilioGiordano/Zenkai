@@ -2319,6 +2319,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
+- IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
+  two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
+  `src/expressions/parser/static_analysis.rs`). A blank cell is zero and a real number goes with
+  both suffixes. Tests: `src/test/engineering/test_complex.rs`.
 
 Zenkai-only, not for upstream:
 

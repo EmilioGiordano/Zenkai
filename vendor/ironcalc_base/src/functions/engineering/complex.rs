@@ -1,13 +1,15 @@
 use std::fmt;
 
 use crate::{
-    calc_result::CalcResult,
+    calc_result::{CalcResult, Range},
+    constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
         lexer::util::get_tokens,
         parser::Node,
         token::{Error, OpSum, TokenType},
         types::CellReferenceIndex,
     },
+    functions::lookup_and_reference::array_node_to_calc_result,
     model::Model,
     number_format::to_precision,
 };
@@ -182,7 +184,138 @@ fn parse_complex_number(s: &str) -> Result<(f64, f64, Suffix), String> {
     }
 }
 
+type Parts = (f64, f64);
+
+// What IMSUM and IMPRODUCT have of the values read so far.
+struct Combined {
+    parts: Option<Parts>,
+    // The one written in a value. A real number has none and goes with both.
+    suffix: Option<Suffix>,
+    combine: fn(Parts, Parts) -> Parts,
+}
+
+impl Combined {
+    fn take(&mut self, value: CalcResult, cell: CellReferenceIndex) -> Result<(), CalcResult> {
+        let (parts, suffix) = match value {
+            CalcResult::Number(number) => ((number, 0.0), None),
+            CalcResult::EmptyCell => ((0.0, 0.0), None),
+            CalcResult::String(text) => {
+                let (x, y, suffix) = parse_complex_number(&text)
+                    .map_err(|message| CalcResult::new_error(Error::NUM, cell, message))?;
+                let is_written = text.trim_end().ends_with(['i', 'j']);
+                ((x, y), is_written.then_some(suffix))
+            }
+            error @ CalcResult::Error { .. } => return Err(error),
+            _ => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Not a complex number".to_string(),
+                ))
+            }
+        };
+        if self.suffix.is_none() {
+            self.suffix = suffix;
+        } else if suffix.is_some() && suffix != self.suffix {
+            return Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Different suffixes".to_string(),
+            ));
+        }
+        self.parts = Some(match self.parts {
+            Some(before) => (self.combine)(before, parts),
+            None => parts,
+        });
+        Ok(())
+    }
+}
+
 impl<'a> Model<'a> {
+    fn combine_complex(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        combine: fn(Parts, Parts) -> Parts,
+    ) -> CalcResult {
+        if args.is_empty() {
+            return CalcResult::new_args_number_error(cell);
+        }
+        let mut combined = Combined {
+            parts: None,
+            suffix: None,
+            combine,
+        };
+        for (index, arg) in args.iter().enumerate() {
+            let taken = match self.evaluate_node_in_context(arg, cell) {
+                // Deliberate Excel quirk: IMSUM(7,) is 7 and IMSUM(,7) is #N/A.
+                CalcResult::EmptyArg if index > 0 => Ok(()),
+                CalcResult::EmptyArg => Err(CalcResult::new_error(
+                    Error::NA,
+                    cell,
+                    "Empty argument".to_string(),
+                )),
+                CalcResult::Range { left, right } => {
+                    self.take_complex_range(&mut combined, Range { left, right }, cell)
+                }
+                CalcResult::Array(array) => array.iter().flatten().try_for_each(|node| {
+                    combined.take(array_node_to_calc_result(node, cell), cell)
+                }),
+                value => combined.take(value, cell),
+            };
+            if let Err(error) = taken {
+                return error;
+            }
+        }
+        let (x, y) = combined.parts.unwrap_or_default();
+        if !x.is_finite() || !y.is_finite() {
+            return CalcResult::new_error(Error::NUM, cell, "Result too large".to_string());
+        }
+        let suffix = combined.suffix.unwrap_or(Suffix::I);
+        CalcResult::String(Complex { x, y, suffix }.to_string())
+    }
+
+    fn take_complex_range(
+        &mut self,
+        combined: &mut Combined,
+        range: Range,
+        cell: CellReferenceIndex,
+    ) -> Result<(), CalcResult> {
+        let Range { left, right } = range;
+        if left.sheet != right.sheet {
+            return Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Ranges are in different sheets".to_string(),
+            ));
+        }
+        let invalid_sheet = |message| CalcResult::new_error(Error::ERROR, cell, message);
+        let mut last_row = right.row;
+        if last_row == LAST_ROW {
+            last_row = self.last_used_row(left.sheet).map_err(invalid_sheet)?;
+        }
+        let mut last_column = right.column;
+        if last_column == LAST_COLUMN {
+            let worksheet = self.workbook.worksheet(left.sheet);
+            last_column = worksheet.map_err(invalid_sheet)?.dimension().max_column;
+        }
+        for row in left.row..=last_row {
+            for column in left.column..=last_column {
+                let value = self.evaluate_cell(CellReferenceIndex {
+                    sheet: left.sheet,
+                    row,
+                    column,
+                });
+                combined.take(value, cell)?;
+            }
+        }
+        // The cells past the used ones are blank, and one blank makes a product zero.
+        if last_row < right.row || last_column < right.column {
+            combined.take(CalcResult::EmptyCell, cell)?;
+        }
+        Ok(())
+    }
+
     fn get_complex_number(
         &mut self,
         node: &Node,
@@ -569,29 +702,9 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_improduct(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() != 2 {
-            return CalcResult::new_args_number_error(cell);
-        }
-
-        let (x1, y1, suffix) = match self.get_complex_number(&args[0], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-
-        let (x2, y2, suffix2) = match self.get_complex_number(&args[1], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-
-        if suffix != suffix2 {
-            return CalcResult::new_error(Error::VALUE, cell, "Different suffixes".to_string());
-        }
-        let complex = Complex {
-            x: x1 * x2 - y1 * y2,
-            y: x1 * y2 + y1 * x2,
-            suffix,
-        };
-        CalcResult::String(complex.to_string())
+        self.combine_complex(args, cell, |(x1, y1), (x2, y2)| {
+            (x1 * x2 - y1 * y2, x1 * y2 + y1 * x2)
+        })
     }
     pub(crate) fn fn_imreal(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
@@ -724,26 +837,7 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_imsum(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() != 2 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        let (x1, y1, suffix) = match self.get_complex_number(&args[0], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        let (x2, y2, suffix2) = match self.get_complex_number(&args[1], cell) {
-            Ok(s) => s,
-            Err(error) => return error,
-        };
-        if suffix != suffix2 {
-            return CalcResult::new_error(Error::VALUE, cell, "Different suffixes".to_string());
-        }
-        let complex = Complex {
-            x: x1 + x2,
-            y: y1 + y2,
-            suffix,
-        };
-        CalcResult::String(complex.to_string())
+        self.combine_complex(args, cell, |(x1, y1), (x2, y2)| (x1 + x2, y1 + y2))
     }
 
     pub(crate) fn fn_imtan(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
