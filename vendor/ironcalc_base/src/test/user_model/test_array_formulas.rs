@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::test::user_model::util::new_empty_user_model;
+use crate::UserModel;
 
 #[test]
 fn basic() {
@@ -38,4 +39,20 @@ fn basic() {
     assert_eq!(cell_c2_after_redo, formula);
     let cell_d3_after_redo = model.get_cell_content(sheet, row + 1, column + 1).unwrap();
     assert_eq!(cell_d3_after_redo, "6");
+}
+
+// A1 comes before the array in the order of evaluation.
+#[test]
+fn a_formula_above_an_array_reads_its_other_cells_at_once() {
+    let mut model = new_empty_user_model();
+    let shown = |model: &UserModel| model.get_formatted_cell_value(0, 1, 1).unwrap();
+    model.set_user_input(0, 1, 1, "=B3*2").unwrap();
+    model
+        .set_user_array_formula(0, 2, 2, 1, 2, "=ROW(B2:B3)")
+        .unwrap();
+    assert_eq!(shown(&model), "6");
+    model.undo().unwrap();
+    assert_eq!(shown(&model), "0");
+    model.redo().unwrap();
+    assert_eq!(shown(&model), "6");
 }

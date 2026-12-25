@@ -601,6 +601,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::collections::HashSet;
+    use std::io::{Cursor, Read};
 
     use ironcalc::base::UserModel;
     use ironcalc::base::types::ArrayKind;
@@ -639,7 +640,7 @@ mod tests {
             .collect()
     }
 
-    fn column(book: &Workbook, cells: [&str; 3]) -> Vec<Vec<CellEntry>> {
+    fn column<const N: usize>(book: &Workbook, cells: [&str; N]) -> Vec<Vec<CellEntry>> {
         cells
             .map(|a1| vec![book.cell_entry(SHEET, at(a1))])
             .to_vec()
@@ -679,6 +680,41 @@ mod tests {
             assert_eq!(shown(&book, "A1:A3"), ["2", "4", "6"], "{over}");
             assert!(book.set_input(SHEET, at("A2"), "9").is_err());
         }
+    }
+
+    // The value the file holds, as opening it would calculate A1 again.
+    #[test]
+    fn a_formula_above_an_array_that_comes_back_is_right_and_saved_so() {
+        let saved_as = |book: &Workbook, value: &str| {
+            let package = Cursor::new(book.to_xlsx().unwrap());
+            let mut sheet = String::new();
+            zip::ZipArchive::new(package)
+                .unwrap()
+                .by_name("xl/worksheets/sheet1.xml")
+                .unwrap()
+                .read_to_string(&mut sheet)
+                .unwrap();
+            sheet.contains(&format!(r#"<c r="A1"><f>A3*2</f><v>{value}</v></c>"#))
+        };
+        let mut book = Workbook::new_empty().unwrap();
+        book.model
+            .set_user_array_formula(0, 2, 1, 1, 2, "={5;7}")
+            .unwrap();
+        book.set_input(SHEET, at("A1"), "=A3*2").unwrap();
+        let kept = column(&book, ["A2", "A3"]);
+        let over = vec![vec!["1".to_string()]; 2];
+        book.set_inputs(SHEET, at("A2"), &over).unwrap();
+        assert_eq!(shown(&book, "A1:A3"), ["2", "1", "1"]);
+
+        book.restore_entries(SHEET, at("A2"), &kept).unwrap();
+        assert_eq!(shown(&book, "A1:A3"), ["14", "5", "7"]);
+        assert!(saved_as(&book, "14"));
+        book.undo().unwrap();
+        assert_eq!(shown(&book, "A1:A3"), ["2", "1", "1"]);
+        assert!(saved_as(&book, "2"));
+        book.redo().unwrap();
+        assert_eq!(shown(&book, "A1:A3"), ["14", "5", "7"]);
+        assert!(saved_as(&book, "14"));
     }
 
     #[test]
