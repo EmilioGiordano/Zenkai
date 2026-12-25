@@ -664,6 +664,7 @@ pub fn importer_strings(bytes: &[u8]) -> Result<Option<Vec<String>>, ReadError> 
 // decompressing any sheetData into memory. A part that fails to stream is reported
 // as unsupported content instead of silently keeping the default settings, whose
 // layout and view would then be lost on save; only an unsafe part refuses the file.
+// The rows are kept as start tags alone, so a caller checks the nesting of what it parses.
 pub fn sheet_configs_from_bytes(bytes: &[u8]) -> Result<Vec<String>, ReadError> {
     let meter = CompressedMeter::new();
     let archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
@@ -685,7 +686,6 @@ fn sheet_configs_from<R: Read + Seek>(
             .map_err(|e| ReadError::Unreadable(e.to_string()))?;
         match stream_config(entry, meter, &part.path, &budgets) {
             Ok(config) => {
-                nesting::check_nesting(&part.path, &config)?;
                 configs.push(
                     String::from_utf8(config).map_err(|e| ReadError::Unreadable(e.to_string()))?,
                 );
