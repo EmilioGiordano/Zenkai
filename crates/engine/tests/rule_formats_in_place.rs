@@ -17,6 +17,7 @@ use zenkai_types::{CellPos, Range, Rgb, SheetId};
 const READER: SheetId = SheetId(0);
 const DATA: SheetId = SheetId(1);
 const READER_PART: &str = "xl/worksheets/sheet1.xml";
+const SHEET_PARTS: [&str; 2] = [READER_PART, "xl/worksheets/sheet2.xml"];
 const STYLES_PART: &str = "xl/styles.xml";
 const OWN: Rgb = Rgb(0x12_34_56);
 const EXTENDED: Rgb = Rgb(0xFE_DC_BA);
@@ -96,11 +97,17 @@ fn source(dir: &Path, own: OwnRule) -> PathBuf {
         }
     }
     book.save(&path).unwrap();
-    let mut held = parts(&path);
-    let reader = String::from_utf8(held[READER_PART].clone()).unwrap();
-    let extended = reader.replace("</worksheet>", EXTENDED_RULE);
-    held.insert(READER_PART.to_string(), extended.into_bytes());
-    let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    rewrite(&path, READER_PART, |reader| {
+        reader.replace("</worksheet>", EXTENDED_RULE)
+    });
+    path
+}
+
+fn rewrite(path: &Path, part: &str, change: impl Fn(&str) -> String) {
+    let mut held = parts(path);
+    let changed = change(&text(path, part));
+    held.insert(part.to_string(), changed.into_bytes());
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for (name, bytes) in held {
         writer
             .start_file(name, zip::write::FileOptions::default())
@@ -108,7 +115,6 @@ fn source(dir: &Path, own: OwnRule) -> PathBuf {
         writer.write_all(&bytes).unwrap();
     }
     writer.finish().unwrap();
-    path
 }
 
 fn fill(book: &Workbook, sheet: SheetId, a1: &str) -> Option<Rgb> {
@@ -133,11 +139,16 @@ fn assert_charts_and_formats(path: &Path) {
     let held = parts(path);
     let charts = held.keys().filter(|name| name.starts_with("xl/charts/"));
     assert_eq!(charts.count(), 2);
+    for part in SHEET_PARTS {
+        assert!(text(path, part).contains("<drawing "), "{part}");
+    }
+    assert_formats_are_held(path);
+}
+
+fn assert_formats_are_held(path: &Path) {
     let formats = formats(path);
-    for part in [READER_PART, "xl/worksheets/sheet2.xml"] {
-        let sheet = text(path, part);
-        assert!(sheet.contains("<drawing "), "{part}");
-        for rule in sheet.split("dxfId=\"").skip(1) {
+    for part in SHEET_PARTS {
+        for rule in text(path, part).split("dxfId=\"").skip(1) {
             let id: usize = rule.split('"').next().unwrap().parse().unwrap();
             assert!(id < formats, "{part} points at {id} of {formats}");
         }
@@ -236,6 +247,32 @@ fn a_rule_with_no_format_shows_none_and_is_saved_with_an_empty_one() {
             assert_eq!(fill(book, READER, "A1"), None, "{others:?}");
             assert_eq!(fill(book, READER, "B1"), shown, "{others:?}");
         }
+    }
+}
+
+// The extended rule holds a format the styles part lacks, and a part with a prefix takes none.
+#[test]
+fn a_styles_part_that_takes_no_formats_is_written_whole_when_a_written_rule_needs_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), OwnRule::Held);
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    rewrite(&path, STYLES_PART, |styles| {
+        styles
+            .replace("<dxfs ", &format!("<m:dxfs xmlns:m=\"{main}\" "))
+            .replace("</dxfs>", "</m:dxfs>")
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(DATA, at("D1"), "5").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_charts_and_formats(&path);
+    assert!(text(&path, STYLES_PART).contains("<m:dxfs "));
+
+    book.set_input(READER, at("D1"), "5").unwrap();
+    assert_eq!(save(&book, &path), [Unsupported::Charts]);
+    assert_formats_are_held(&path);
+    for book in [&book, &open_xlsx(&path).unwrap().workbook] {
+        assert_eq!(fill(book, READER, "A1"), Some(OWN));
+        assert_eq!(fill(book, READER, "B1"), Some(EXTENDED));
     }
 }
 
