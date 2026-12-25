@@ -138,25 +138,33 @@ impl InternalClip {
                 })
     }
 
+    // Returns the areas it wrote, which leave out the copied cells past the used area.
     pub fn paste(
         &self,
         workbook: &mut Workbook,
         sheet: SheetId,
         origin: CellPos,
-    ) -> Result<(), EngineError> {
-        let paste_block = |workbook: &mut Workbook, block: &ClipBlock| {
-            let at = CellPos::new(
-                origin.row.offset(i64::from(block.row_offset)),
-                origin.col.offset(i64::from(block.col_offset)),
-            );
-            workbook.paste(sheet, at, &block.copied, self.cut)
-        };
+    ) -> Result<Vec<Range>, EngineError> {
+        let paste_block =
+            |workbook: &mut Workbook, block: &ClipBlock| -> Result<Range, EngineError> {
+                let at = CellPos::new(
+                    origin.row.offset(i64::from(block.row_offset)),
+                    origin.col.offset(i64::from(block.col_offset)),
+                );
+                workbook.paste(sheet, at, &block.copied, self.cut)?;
+                let end = CellPos::new(
+                    at.row.offset(i64::from(block.source.rows()) - 1),
+                    at.col.offset(i64::from(block.source.cols()) - 1),
+                );
+                Ok(Range::new(at, end))
+            };
         match self.blocks.as_slice() {
-            [only] => paste_block(workbook, only),
+            [only] => paste_block(workbook, only).map(|area| vec![area]),
             blocks => workbook.as_one_undo_step_or_nothing(|workbook| {
                 blocks
                     .iter()
-                    .try_for_each(|block| paste_block(workbook, block))
+                    .map(|block| paste_block(workbook, block))
+                    .collect()
             }),
         }
     }

@@ -493,6 +493,7 @@ fn write(book: &mut Workbook, written: &Written, target: Range) -> Result<(), En
                 Orientation::AsCopied,
                 Blanks::Paste,
             )
+            .map(|_| ())
         }
     }
 }
