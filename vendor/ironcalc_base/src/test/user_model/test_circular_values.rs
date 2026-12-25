@@ -223,6 +223,33 @@ fn an_edit_of_what_the_circle_reads_ends_its_values() {
 }
 
 #[test]
+fn circles_are_looked_for_only_while_a_cell_keeps_a_value() {
+    let mut model = opened(seed_reading("C1", &[(1, 5, "1", None)]));
+    let before = cells(&model);
+    model.set_user_input(0, 1, 5, "2").unwrap();
+    assert!(model.model.keeps_circles);
+    model.set_user_input(0, 1, 3, "2").unwrap();
+    assert!(!model.model.keeps_circles);
+    model.set_user_input(0, 1, 5, "3").unwrap();
+    assert!(!model.model.keeps_circles);
+
+    // The values are only in the history, also in the one of a dump.
+    let bytes = model.to_bytes_with_history().unwrap();
+    let mut woken = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+    woken.evaluate();
+    assert!(!woken.model.keeps_circles);
+    for mut model in [model, woken] {
+        for _ in 0..3 {
+            model.undo().unwrap();
+        }
+        assert_eq!(cells(&model), before);
+        model.set_user_input(0, 1, 3, "4").unwrap();
+        assert_eq!(column_a(&model), CIRCULAR);
+        assert!(!model.model.keeps_circles);
+    }
+}
+
+#[test]
 fn a_name_the_circle_reads_ends_its_values() {
     let named = || {
         let mut seed = Model::new_empty("circles", "en", "UTC", "en").unwrap();
