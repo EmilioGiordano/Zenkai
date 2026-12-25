@@ -243,6 +243,25 @@ impl Model<'_> {
             self.evaluate_indexed();
             return None;
         };
+        let dirty = self.formulas_to_evaluate(&affected);
+        if self.computes_array(&dirty, affected.areas())
+            || Self::edits_reach_cycles(&mut dependencies, edited, &dirty, MAX_TAINTED_CELLS)
+        {
+            self.evaluate_indexed();
+            return None;
+        }
+
+        if !self.evaluate_only(&affected, &dirty) {
+            self.evaluate_indexed();
+            return None;
+        }
+        self.dependencies = Some(dependencies);
+        self.last_recalculation = Recalculation::Incremental;
+        Some(affected)
+    }
+
+    // In the order of a full evaluation, so recursion stays as shallow as there.
+    fn formulas_to_evaluate(&self, affected: &CellSet) -> Vec<CellKey> {
         let mut dirty: Vec<CellKey> = affected.single_cells().iter().copied().collect();
         // Looking a million cells up in the order of the set misses the processor's cache.
         dirty.sort_unstable();
@@ -251,16 +270,14 @@ impl Model<'_> {
             for area in affected.areas() {
                 dirty.extend(self.formulas_in(area));
             }
-            // The order of a full evaluation, so recursion stays as shallow as there.
             dirty.sort_unstable();
         }
-        if self.computes_array(&dirty, affected.areas())
-            || Self::edits_reach_cycles(&mut dependencies, edited, &dirty, MAX_TAINTED_CELLS)
-        {
-            self.evaluate_indexed();
-            return None;
-        }
+        dirty
+    }
 
+    // Evaluates `dirty`, the formulas of `affected`. False when a circle or an array turned up,
+    // and then only a full evaluation gives the values.
+    fn evaluate_only(&mut self, affected: &CellSet, dirty: &[CellKey]) -> bool {
         self.cells.reserve(dirty.len());
         self.cells
             .extend(dirty.iter().map(|cell| (*cell, CellState::Pending)));
@@ -269,27 +286,24 @@ impl Model<'_> {
         self.clear_lambdas();
         let circular_hits = self.circular_hits;
         self.criteria_ranges.start_incremental(
-            &affected,
+            affected,
             self.locale,
             self.workbook.settings.date_system,
         );
         self.lookup_indexes.start();
         self.range_totals.start();
-        for cell in &dirty {
+        for cell in dirty {
             self.evaluate_cell(reference(*cell));
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
         self.range_totals.finish();
         // A formula that now spills writes into cells nothing was watching.
-        if self.circular_hits != circular_hits || self.computes_array(&dirty, affected.areas()) {
-            self.evaluate_indexed();
-            return None;
+        if self.circular_hits != circular_hits || self.computes_array(dirty, affected.areas()) {
+            return false;
         }
         self.cells = CellHashMap::default();
-        self.dependencies = Some(dependencies);
-        self.last_recalculation = Recalculation::Incremental;
-        Some(affected)
+        true
     }
 
     // What an index built now would hold and the one kept lacks: a formula missing there would
