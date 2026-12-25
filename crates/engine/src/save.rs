@@ -24,7 +24,7 @@ use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
-use crate::save_parts::PartWriter;
+use crate::save_parts::{Packing, PartWriter};
 use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
@@ -37,7 +37,7 @@ use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
-use crate::unused_texts::fitting;
+use crate::unused_texts::{fitting, packing};
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -89,6 +89,7 @@ impl SheetJob {
 pub(crate) struct FullPlan {
     parts: Vec<(String, Vec<u8>)>,
     sheets: Vec<SheetJob>,
+    strings_packing: Packing,
 }
 
 enum Plan {
@@ -328,12 +329,14 @@ fn package_plan(
     let mut parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
     let texts = &model.workbook.shared_strings;
     let mut strings = Strings::Absent;
+    let mut strings_packing = Packing::Compressed;
     if let Some((_, xml)) = parts
         .iter_mut()
         .find(|(name, _)| name == SHARED_STRINGS_PART)
     {
         let cells = sheets.iter().map(|job| &job.sheet);
         let (written, emptied) = fitting(std::mem::take(xml), 0, 0, strings_limit, cells);
+        strings_packing = packing(texts, &emptied);
         strings = Strings::Aligned(FileStrings {
             count: texts.len(),
             spaces: EndSpaces::Marked,
@@ -349,7 +352,12 @@ fn package_plan(
             .collect(),
         false => with_links(parts, links)?,
     };
-    Ok((FullPlan { parts, sheets }, strings))
+    let plan = FullPlan {
+        parts,
+        sheets,
+        strings_packing,
+    };
+    Ok((plan, strings))
 }
 
 fn with_links(
@@ -641,7 +649,11 @@ pub(crate) fn write_full<W: Write + Seek>(
     let mut parts = PartWriter::new(writer)?;
     for (name, content) in plan.parts {
         let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
-        parts.start_generated(&name)?;
+        let packing = match name == SHARED_STRINGS_PART {
+            true => plan.strings_packing,
+            false => Packing::Compressed,
+        };
+        parts.start_packed(&name, packing)?;
         parts.write_all(&content).map_err(rejected)?;
     }
     for job in plan.sheets {

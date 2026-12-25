@@ -26,7 +26,7 @@ use crate::save::{
     Asked, History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job,
     write_sheet,
 };
-use crate::save_parts::PartWriter;
+use crate::save_parts::{Packing, PartWriter};
 use crate::save_rows::{RowCopy, RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{
     Contents, FileStrings, Metadata, Remains, SavedFile, SheetList, Strings, sheet_ids,
@@ -40,7 +40,7 @@ use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::SheetTables;
-use crate::unused_texts::{fits, fitting, name_any};
+use crate::unused_texts::{fits, fitting, name_any, packing};
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -115,6 +115,7 @@ struct StringsPatch {
     added: String,
     // `Unmarked` when the copy must also mark the texts Excel would trim.
     spaces: EndSpaces,
+    packing: Packing,
 }
 
 struct StringsPlan {
@@ -195,6 +196,7 @@ fn strings_plan(
             in_file: file.count,
             added: items,
             spaces,
+            packing: packing(texts, &written.emptied),
         }),
         written: Strings::Aligned(written),
     })
@@ -1033,7 +1035,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
             buffered.flush().map_err(rejected)?;
         } else if let Some(strings) = strings_left.take_if(|_| name == strings_part) {
             let _span = tracing::debug_span!("save_part", kind = "strings", part = %name).entered();
-            parts.start_generated(&name)?;
+            parts.start_packed(&name, strings.packing)?;
             let mut buffered = BufWriter::new(&mut parts);
             base.copy_shared_strings(
                 strings.in_file,
