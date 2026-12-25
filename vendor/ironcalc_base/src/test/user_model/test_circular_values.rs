@@ -169,6 +169,32 @@ fn an_offset_in_a_circle_the_references_close_is_kept() {
 }
 
 #[test]
+fn a_circle_that_reads_one_without_values_is_circular_too() {
+    let without_values = [
+        (1, 5, "=E2", None),
+        (2, 5, "=E1", None),
+        // It reads neither.
+        (1, 7, "=G2", Some(3.0)),
+        (2, 7, "=G1", Some(3.0)),
+    ];
+    let through_an_offset = [
+        (1, 5, "=OFFSET(E1,1,0)", Some(6.0)),
+        (2, 5, "=E1", Some(6.0)),
+        (1, 7, "=G2", Some(3.0)),
+        (2, 7, "=G1", Some(3.0)),
+    ];
+    for read in [without_values, through_an_offset] {
+        for from in ["E1", "E2", "IFERROR(E2,0)"] {
+            let model = opened(seed_reading(from, &read));
+            assert_eq!(column_a(&model), CIRCULAR);
+            assert_eq!(text(&model, 1, 7), "3");
+            assert_eq!(text(&model, 2, 7), "3");
+            assert_as_evaluated_whole(&model);
+        }
+    }
+}
+
+#[test]
 fn a_book_without_circles_keeps_no_track_of_them() {
     let mut model = opened(stored(&[(1, 1, "7", None), (2, 1, "=A1*2", Some(99.0))]));
     assert_eq!(text(&model, 2, 1), "14");
