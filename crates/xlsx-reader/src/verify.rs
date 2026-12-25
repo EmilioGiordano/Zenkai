@@ -690,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_calc_chain_or_a_rewritten_sheets_relationships_may_be_left_out() {
+    fn only_a_calc_chain_or_the_relationships_a_save_dropped_may_be_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("base.xlsx");
         let chain: &[u8] =
@@ -705,13 +705,14 @@ mod tests {
         let mut kept = SOUND.to_vec();
         kept.push(("xl/media/a.bin", b"kept"));
         write_zip(&rewritten, &kept);
-        check_written(&rewritten, Some(&base), &recorded(&rewritten, &[])).unwrap();
-        let copied = recorded(&rewritten, &["xl/worksheets/sheet1.xml"]);
-        let error = check_written(&rewritten, Some(&base), &copied).unwrap_err();
-        assert!(
-            error.to_string().contains("sheet1.xml.rels is missing"),
-            "{error}"
-        );
+        for copied in [&[] as &[&str], &["xl/worksheets/sheet1.xml"]] {
+            let parts = recorded(&rewritten, copied);
+            let error = check_written(&rewritten, Some(&base), &parts).unwrap_err();
+            assert!(
+                error.to_string().contains("sheet1.xml.rels is missing"),
+                "{error}"
+            );
+        }
         let lost = dir.path().join("lost.xlsx");
         write_zip(&lost, &SOUND);
         let error = check_written(&lost, Some(&base), &recorded(&lost, &[])).unwrap_err();
