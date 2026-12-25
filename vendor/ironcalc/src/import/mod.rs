@@ -348,6 +348,53 @@ mod tests {
     }
 
     #[test]
+    fn a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it() {
+        let model = Model::new_empty("b", "en", "UTC", "en").unwrap();
+        let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let sheet = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<sheetData><row r="1">"#,
+            r#"<c r="A1" t="inlineStr"><is><t>a</t></is></c>"#,
+            r#"<c r="B1" t="inlineStr"><is><t>new</t></is></c>"#,
+            r#"<c r="C1" t="str"><v>new</v></c>"#,
+            r#"<c r="D1" t="str"><v>b</v></c>"#,
+            r#"<c r="E1" t="str"><v>last</v></c>"#,
+            r#"<c r="F1" t="inlineStr"><is><t>last</t></is></c>"#,
+            r#"</row></sheetData></worksheet>"#
+        );
+        let mut archive = archived(&bytes);
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).unwrap();
+            if entry.name() == "xl/worksheets/sheet1.xml" {
+                body = sheet.as_bytes().to_vec();
+            }
+            entries.push((entry.name().to_string(), body));
+        }
+        let entries: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_slice()))
+            .collect();
+        let given = ["a", "b", "a"].map(str::to_string).to_vec();
+        let read =
+            load_from_xlsx_bytes_with_strings(&zipped(&entries), given, "b", "en", "UTC").unwrap();
+        assert_eq!(read.shared_strings, ["a", "b", "a", "new", "last"]);
+        let numbers: Vec<i32> = read.worksheets[0]
+            .sheet_data
+            .iter()
+            .map(|(_, _, cell)| match cell {
+                ironcalc_base::types::Cell::SharedString { si, .. } => *si,
+                other => panic!("{other:?} is not a shared string"),
+            })
+            .collect();
+        assert_eq!(numbers, [0, 3, 3, 1, 4, 4]);
+    }
+
+    #[test]
     fn a_part_sixteen_times_past_the_budget_is_refused() {
         let bytes = zipped(&[("xl/worksheets/sheet1.xml", &[0u8; 1000])]);
         let error = oversized_part(
