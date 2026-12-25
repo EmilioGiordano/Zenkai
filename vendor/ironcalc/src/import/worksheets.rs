@@ -368,7 +368,6 @@ enum CellArrayKind {
     ArrayFormula(i32, i32),
 }
 
-// FIXME
 fn inline_fonts(inline: Node) -> Option<String> {
     if !inline.descendants().any(|n| n.has_tag_name("rPr")) {
         return None;
@@ -378,6 +377,7 @@ fn inline_fonts(inline: Node) -> Option<String> {
     Some(inline.document().input_text().get(start..end)?.to_string())
 }
 
+// FIXME
 #[allow(clippy::too_many_arguments)]
 fn get_cell_from_excel(
     cell_value: Option<&str>,

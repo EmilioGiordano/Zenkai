@@ -34,7 +34,7 @@ pub(crate) fn fill(
     let base = index(workbook.shared_strings.len())?;
     let mut existing: HashMap<&str, i32> = HashMap::with_capacity(workbook.shared_strings.len());
     for (position, text) in workbook.shared_strings.iter().enumerate() {
-        existing.entry(text.as_str()).or_insert(index(position)?);
+        existing.insert(text.as_str(), index(position)?);
     }
     let mut fresh: HashMap<Arc<str>, i32> = HashMap::new();
     let mut fresh_order: Vec<Arc<str>> = Vec::new();
@@ -127,8 +127,8 @@ pub(crate) fn fill(
         worksheet.mark_filtered_rows();
         worksheet.shared_formulas = shared_formulas;
     }
-    // The model gives a typed text the number of the last string equal to it, which must not be
-    // one with fonts.
+    // A typed text, and a plain one of a cell once the file is saved and opened again, take the
+    // last string equal to them, which must not be one with fonts.
     let mut twinned = HashSet::new();
     plain_twins.retain(|text| twinned.insert(Arc::clone(text)));
     index(workbook.shared_strings.len() + fresh_order.len() + plain_twins.len())?;

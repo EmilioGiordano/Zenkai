@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it() {
+    fn a_text_in_a_cell_takes_the_number_of_the_last_string_equal_to_it() {
         let model = Model::new_empty("b", "en", "UTC", "en").unwrap();
         let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
             .unwrap()
@@ -430,7 +430,7 @@ mod tests {
                 other => panic!("{other:?} is not a shared string"),
             })
             .collect();
-        assert_eq!(numbers, [0, 3, 3, 1, 4, 4, 5, 1, 6, 7, 5, 8]);
+        assert_eq!(numbers, [2, 3, 3, 1, 4, 4, 5, 1, 6, 7, 5, 8]);
     }
 
     #[test]

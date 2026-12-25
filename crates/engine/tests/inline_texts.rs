@@ -412,6 +412,37 @@ fn a_text_typed_like_one_with_a_word_in_bold_is_plain() {
     }
 }
 
+// The first save copies the other sheet, whose plain text is then read beside the bold one.
+#[test]
+fn a_plain_text_copied_beside_one_with_a_word_in_bold_stays_plain() {
+    const OTHER_PART: &str = "xl/worksheets/sheet2.xml";
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_with_a_bold_word(dir.path());
+    let mut listed = parts(&path);
+    let (_, sheet) = listed
+        .iter_mut()
+        .find(|(name, _)| name == OTHER_PART)
+        .unwrap();
+    let xml = String::from_utf8(sheet.clone()).unwrap();
+    let same = xml.replace("<is><t>Other 2</t></is>", "<is><t>Edited 2</t></is>");
+    assert_ne!(same, xml);
+    *sheet = same.into_bytes();
+    write_parts(&path, &listed);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D1"), "first").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(OTHER, at("D1"), "second").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let saved = parts(&path);
+    let plain = "<si><t>Edited 2</t></si>";
+    assert_eq!(shared_item(&saved, OTHER_PART, "A3"), plain);
+    let bold = format!("<si>{BOLD_WORD}</si>");
+    assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
+    assert_reads_the_same(&book, &path);
+}
+
 #[test]
 fn a_word_in_bold_stays_in_a_file_written_whole() {
     let dir = tempfile::tempdir().unwrap();

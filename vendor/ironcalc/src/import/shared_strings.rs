@@ -18,9 +18,9 @@ pub(crate) struct InlineText {
 /// The shared strings while the sheets are read. A text that a cell holds itself becomes one.
 pub(crate) struct SharedStrings {
     strings: Vec<String>,
-    // The first string of each text, by the hash of the text. Most files have no such cell,
+    // The last string of each text, by the hash of the text. Most files have no such cell,
     // so it is built for the first one.
-    first: Option<HashMap<u64, Vec<usize>>>,
+    last: Option<HashMap<u64, Vec<usize>>>,
     hasher: RandomState,
     // The string of each text with fonts of its own, by the XML it is written with.
     with_fonts: HashMap<String, usize>,
@@ -32,7 +32,7 @@ impl SharedStrings {
     pub(crate) fn new(strings: Vec<String>) -> SharedStrings {
         SharedStrings {
             strings,
-            first: None,
+            last: None,
             hasher: RandomState::new(),
             with_fonts: HashMap::new(),
             twins: Vec::new(),
@@ -48,7 +48,7 @@ impl SharedStrings {
         if let Some(index) = self.with_fonts.get(fonts) {
             return *index;
         }
-        first_strings(&mut self.first, &self.strings, &self.hasher);
+        last_strings(&mut self.last, &self.strings, &self.hasher);
         let index = self.strings.len();
         self.strings.push(inline.text.clone());
         self.with_fonts.insert(fonts.clone(), index);
@@ -56,12 +56,12 @@ impl SharedStrings {
         index
     }
 
-    /// The index of the first string equal to `text`, which is added when there is none
+    /// The index of the last string equal to `text`, which is added when there is none
     pub(crate) fn index_of(&mut self, text: &str) -> usize {
-        let first = first_strings(&mut self.first, &self.strings, &self.hasher);
-        let indexes = first.entry(self.hasher.hash_one(text)).or_default();
-        if let Some(index) = find(&self.strings, indexes, text) {
-            return index;
+        let last = last_strings(&mut self.last, &self.strings, &self.hasher);
+        let indexes = last.entry(self.hasher.hash_one(text)).or_default();
+        if let Some(place) = place_of(&self.strings, indexes, text) {
+            return indexes[place];
         }
         let index = self.strings.len();
         indexes.push(index);
@@ -69,8 +69,8 @@ impl SharedStrings {
         index
     }
 
-    /// The model gives a typed text the last string equal to it, so a plain one follows those
-    /// with fonts
+    /// The last string equal to a text is the one a plain cell gets, here and in the model, so
+    /// a plain one follows those with fonts
     pub(crate) fn into_strings(self) -> Vec<String> {
         let mut strings = self.strings;
         let mut twinned = HashSet::new();
@@ -83,27 +83,27 @@ impl SharedStrings {
     }
 }
 
-fn find(strings: &[String], indexes: &[usize], text: &str) -> Option<usize> {
+fn place_of(strings: &[String], indexes: &[usize], text: &str) -> Option<usize> {
     indexes
         .iter()
-        .copied()
-        .find(|index| strings.get(*index).is_some_and(|string| string == text))
+        .position(|index| strings.get(*index).is_some_and(|string| string == text))
 }
 
-fn first_strings<'f>(
-    first: &'f mut Option<HashMap<u64, Vec<usize>>>,
+fn last_strings<'l>(
+    last: &'l mut Option<HashMap<u64, Vec<usize>>>,
     strings: &[String],
     hasher: &RandomState,
-) -> &'f mut HashMap<u64, Vec<usize>> {
-    first.get_or_insert_with(|| {
-        let mut first: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
+) -> &'l mut HashMap<u64, Vec<usize>> {
+    last.get_or_insert_with(|| {
+        let mut last: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
         for (index, string) in strings.iter().enumerate() {
-            let indexes = first.entry(hasher.hash_one(string.as_str())).or_default();
-            if find(strings, indexes, string).is_none() {
-                indexes.push(index);
+            let indexes = last.entry(hasher.hash_one(string.as_str())).or_default();
+            match place_of(strings, indexes, string) {
+                Some(place) => indexes[place] = index,
+                None => indexes.push(index),
             }
         }
-        first
+        last
     })
 }
 
