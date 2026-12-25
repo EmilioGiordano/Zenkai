@@ -175,18 +175,24 @@ fn deepened(mut parts: Parts, entry: &str, levels: usize) -> Parts {
     parts
 }
 
+fn skipped_cases() -> Vec<(String, Parts)> {
+    [
+        ("xl/comments1.xml", "xl/media/comments1.xml"),
+        ("xl/comments1.xml", "xl/drawings/comments1.xml"),
+        ("xl/tables/table1.xml", "xl/media/table1.xml"),
+        ("xl/tables/table1.xml", "xl/pivotTables/table1.xml"),
+    ]
+    .into_iter()
+    .map(|(part, entry)| (entry.to_string(), in_skipped_folder(part, entry)))
+    .collect()
+}
+
 fn cases() -> Vec<(String, Parts)> {
     let by_relationship = [
         ("theme1.xml", "xl/theme/theme1.dat"),
         ("sheet1.xml", "xl/worksheets/sheet1.dat"),
         ("comments1.xml", "xl/comments1.dat"),
         ("table1.xml", "xl/tables/table1.dat"),
-    ];
-    let skipped = [
-        ("xl/comments1.xml", "xl/media/comments1.xml"),
-        ("xl/comments1.xml", "xl/drawings/comments1.xml"),
-        ("xl/tables/table1.xml", "xl/media/table1.xml"),
-        ("xl/tables/table1.xml", "xl/pivotTables/table1.xml"),
     ];
     let by_name = [
         "xl/workbook.xml",
@@ -201,11 +207,6 @@ fn cases() -> Vec<(String, Parts)> {
         .into_iter()
         .map(|(file, entry)| (entry.to_string(), with_extension(file)))
         .chain(
-            skipped
-                .into_iter()
-                .map(|(part, entry)| (entry.to_string(), in_skipped_folder(part, entry))),
-        )
-        .chain(
             by_name
                 .into_iter()
                 .map(|part| (format!("{part}/."), with_spelling(part))),
@@ -218,7 +219,7 @@ fn a_parsed_part_nested_past_the_cap_is_refused_whatever_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deep.xlsx");
     let mut passed = Vec::new();
-    for (entry, parts) in cases() {
+    for (entry, parts) in cases().into_iter().chain(skipped_cases()) {
         write(&path, &deepened(parts, &entry, MAX_LEVELS + 1));
         for reader in READERS {
             let error = open_xlsx_with(&path, reader).err();
@@ -247,6 +248,24 @@ fn a_parsed_part_opens_whatever_its_name() {
                     .input(SheetId(0), CellPos::parse_a1("A1").unwrap());
                 assert_eq!(header, "header", "{entry} {reader:?}");
             }
+        }
+    }
+}
+
+// The streaming reader leaves these files to the fallback, which has to open them.
+#[test]
+fn a_parsed_part_in_a_skipped_folder_opens_at_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skipped.xlsx");
+    for (entry, parts) in skipped_cases() {
+        write(&path, &deepened(parts, &entry, MAX_LEVELS));
+        for reader in READERS {
+            let opened = open_xlsx_with(&path, reader)
+                .unwrap_or_else(|error| panic!("{entry} {reader:?}: {error}"));
+            let header = opened
+                .workbook
+                .input(SheetId(0), CellPos::parse_a1("A1").unwrap());
+            assert_eq!(header, "header", "{entry} {reader:?}");
         }
     }
 }
