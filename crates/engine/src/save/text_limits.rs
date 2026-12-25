@@ -283,6 +283,36 @@ fn saves_after_one_that_left_texts_out_copy_the_file_until_a_cell_holds_one() {
 }
 
 #[test]
+fn texts_left_out_by_two_saves_of_the_same_file_both_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let copy = dir.path().join("undone.xlsx");
+    let earlier = "earlier ".repeat(100);
+    let later = "later ".repeat(100);
+    let mut book = opened_with_picture(&path, ["first", "second", "third"]);
+    for (unused, text) in [(&earlier, "short"), (&later, "last")] {
+        type_in(&mut book, "A2", unused);
+        type_in(&mut book, "A2", text);
+        let written = save_within(&book, &path, 800);
+        assert!(!written.contains(unused.as_str()), "{written}");
+        assert!(has_picture(&path), "not a patch");
+        assert_reads(&path, ["first", text, "third"]);
+    }
+
+    // Copies leave what the workbook knows of its file as it was after the second save.
+    let a2 = CellPos::parse_a1("A2").unwrap();
+    for unused in [&later, &earlier] {
+        while book.input(SheetId(0), a2) != *unused {
+            book.undo().unwrap();
+        }
+        save_xlsx(snapshot_within(&book, &copy, SaveTarget::Copy, u64::MAX)).unwrap();
+        assert_reads(&copy, ["first", unused, "third"]);
+    }
+    save_within(&book, &path, u64::MAX);
+    assert_reads(&path, ["first", &earlier, "third"]);
+}
+
+#[test]
 fn the_texts_of_every_sheet_are_kept_also_of_a_hidden_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
