@@ -24,10 +24,7 @@ pub fn relationship_part_name(
     target: &str,
     target_mode: Option<&str>,
 ) -> Option<String> {
-    if target_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("External"))
-        || target.is_empty()
-        || target.len() > MAX_TARGET_BYTES
-    {
+    if is_external(target_mode) || target.is_empty() || target.len() > MAX_TARGET_BYTES {
         return None;
     }
     let (folder, path) = match target.strip_prefix('/') {
@@ -51,6 +48,11 @@ pub fn relationship_part_name(
         return None;
     }
     Some(segments.join("/"))
+}
+
+/// Whether a relationship points outside the package, by its `TargetMode`.
+pub(crate) fn is_external(target_mode: Option<&str>) -> bool {
+    target_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("External"))
 }
 
 /// The relationships part of `part`, beside it in a `_rels` folder.
