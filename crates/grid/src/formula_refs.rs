@@ -87,6 +87,12 @@ pub fn references(formula: &str) -> Vec<Range> {
         return Vec::new();
     }
     let bytes = formula.as_bytes();
+    let token_end = |start: usize| {
+        bytes[start..]
+            .iter()
+            .position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'$' | b':')))
+            .map_or(bytes.len(), |length| start + length)
+    };
     let mut found = Vec::new();
     let mut i = 1;
     while i < bytes.len() {
@@ -99,16 +105,18 @@ pub fn references(formula: &str) -> Vec<Range> {
             continue;
         }
         let previous = bytes[i - 1];
+        // Both ends of `Sheet2!B2:C3` are on the other sheet.
+        if previous == b'!' && (b == b'$' || b.is_ascii_alphanumeric()) {
+            i = token_end(i);
+            continue;
+        }
         let starts_token = !(previous.is_ascii_alphanumeric()
             || matches!(previous, b'_' | b'.' | b'!' | b'$' | b'\''));
         if !starts_token || !(b == b'$' || b.is_ascii_alphabetic()) {
             i += 1;
             continue;
         }
-        let end = bytes[i..]
-            .iter()
-            .position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'$' | b':')))
-            .map_or(bytes.len(), |p| i + p);
+        let end = token_end(i);
         let token = &formula[i..end];
         let followed_by_call = bytes.get(end) == Some(&b'(') || bytes.get(end) == Some(&b'!');
         if !followed_by_call && let Some(range) = Range::parse_a1(token) {
@@ -236,6 +244,23 @@ mod tests {
     }
 
     #[test]
+    fn a_range_on_another_sheet_is_skipped_whole() {
+        for formula in [
+            "=Sheet2!B2:C3+D4",
+            "=Sheet2!$B$2:$C$3+D4",
+            "='x A1'!B2:C3+D4",
+            "=[Book1.xlsx]Sheet2!B2:C3+D4",
+            "=Sheet2!B2:Sheet2!C3+D4",
+            "=SUM(Sheet1:Sheet3!B2:C3)+D4",
+            "=Sheet2!B2:INDEX(D4,1)",
+            "=#REF!+D4",
+        ] {
+            assert_eq!(texts(formula), ["D4"], "{formula}");
+        }
+        assert_eq!(texts("=B2:C3+Sheet2!B2:C3"), ["B2:C3"]);
+    }
+
+    #[test]
     fn point_mode_only_after_an_operator_at_the_end() {
         assert!(accepts_reference("=", 1));
         assert!(accepts_reference("=SUM(", 5));
@@ -289,6 +314,18 @@ mod cycle_tests {
             for caret in 2..=name_end {
                 assert_eq!(cycle_reference(text, caret), None, "{text} at {caret}");
             }
+        }
+    }
+
+    #[test]
+    fn f4_cycles_both_ends_of_a_range_on_another_sheet() {
+        let text = "=Sheet2!B2:C3";
+        for caret in 8..=text.len() {
+            assert_eq!(
+                cycle_reference(text, caret).unwrap().0,
+                "=Sheet2!$B$2:$C$3",
+                "caret at {caret}"
+            );
         }
     }
 

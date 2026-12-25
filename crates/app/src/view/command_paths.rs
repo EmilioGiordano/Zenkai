@@ -437,6 +437,66 @@ fn a_line_break_typed_into_the_editor_paints_and_commits_a_wrapped_cell(cx: &mut
     );
 }
 
+fn caret(app: &mut Harness<'_>) -> Option<usize> {
+    app.update(|workspace, cx| workspace.grid.read(cx).editor().map(|editor| editor.caret))
+}
+
+#[gpui_kit::test]
+fn home_and_end_stay_in_the_line_of_the_caret(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["one\ntwo\nthree"]));
+    app.select("A1");
+    app.press("f2");
+    app.press("up");
+    for (key, expected) in [
+        ("home", 4),
+        ("home", 4),
+        ("end", 7),
+        ("end", 7),
+        ("up", 3),
+        ("home", 0),
+        ("end", 3),
+    ] {
+        app.press(key);
+        assert_eq!(caret(&mut app), Some(expected), "after {key}");
+    }
+    app.type_text("!");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "one!\ntwo\nthree");
+}
+
+#[gpui_kit::test]
+fn end_outside_an_edit_leaves_the_selection(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.select("A2");
+    app.press("end");
+    assert_eq!(selected_range(&mut app), Range::parse_a1("A2").unwrap());
+    assert_eq!(caret(&mut app), None);
+}
+
+#[gpui_kit::test]
+fn a_cell_with_windows_line_ends_is_edited_with_plain_ones(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["one\r\ntwo"]));
+    app.select("A1");
+    app.press("f2");
+    assert_eq!(editor_text(&mut app).as_deref(), Some("one\ntwo"));
+    assert_eq!(caret(&mut app), Some(7));
+    app.type_text("!");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "one\ntwo!");
+}
+
+#[gpui_kit::test]
+fn an_edit_that_changes_nothing_keeps_the_windows_line_ends(cx: &mut TestAppContext) {
+    for confirm in ["enter", "ctrl-enter", "tab", "f6"] {
+        let mut app = Harness::open(cx, column(&["one\r\ntwo"]));
+        app.select("A1");
+        app.press("f2");
+        app.press(confirm);
+        assert_eq!(caret(&mut app), None, "{confirm} ends the edit");
+        assert_eq!(app.input("A1"), "one\r\ntwo", "after {confirm}");
+    }
+}
+
 fn open_palette(app: &mut Harness<'_>) {
     app.dispatch(actions::TogglePalette);
     assert!(app.update_in(|workspace, _, _| workspace.palette.is_some()));

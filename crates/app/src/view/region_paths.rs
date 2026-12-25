@@ -100,12 +100,8 @@ fn sort_from_one_cell_reaches_the_engine_with_the_whole_table(cx: &mut TestAppCo
     app.select("B2");
     app.dispatch(actions::SortAscending);
     assert_eq!(selected(&mut app), whole());
-    let refusal = "sorting 3000003 cells at once is not supported";
-    assert!(
-        notice_texts(&mut app)
-            .iter()
-            .any(|text| text.contains(refusal))
-    );
+    let refusal = t!("notice.sort_too_many_cells").to_string();
+    assert!(notice_texts(&mut app).contains(&refusal));
     assert_eq!(app.input("A2"), "1");
 }
 

@@ -9,7 +9,7 @@ use crate::{
             cut_range::{after_cut, AfterCut},
             move_formula::{moved_node, moved_whole_node, ref_is_in_area, MoveContext},
             static_analysis::run_static_analysis_on_node,
-            stringify::{to_english_string, to_rc_format},
+            stringify::{to_english_string, to_localized_string, to_rc_format},
             structured_reference::change_leaves,
             Node,
         },
@@ -21,6 +21,38 @@ use crate::{
     name_formulas::{is_relative, with_text_of},
     utils as common,
 };
+
+// The longest formula Excel takes, with its `=`.
+const MAX_FORMULA_CHARS: usize = 8_192;
+
+pub(crate) fn check_formula_length(text: &str) -> Result<(), String> {
+    let chars = text.chars().count();
+    if text.starts_with('=') && chars > MAX_FORMULA_CHARS {
+        return Err(format!(
+            "a formula has {chars} characters, more than the {MAX_FORMULA_CHARS} Excel allows"
+        ));
+    }
+    Ok(())
+}
+
+// Names and rules keep their formulas with or without the `=`.
+pub(crate) fn check_stored_length(formula: &str) -> Result<(), String> {
+    let body = formula.strip_prefix('=').unwrap_or(formula);
+    check_formula_length(&format!("={body}"))
+}
+
+pub(crate) fn check_rule_length(rule: &CfRule) -> Result<(), String> {
+    match rule {
+        CfRule::Formula { formula, .. } => check_stored_length(formula),
+        CfRule::CellIs {
+            formula, formula2, ..
+        } => {
+            check_stored_length(formula)?;
+            formula2.as_deref().map_or(Ok(()), check_stored_length)
+        }
+        _ => Ok(()),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // sqref helpers
@@ -202,9 +234,16 @@ impl<'a> Model<'a> {
         if *target == *area {
             return Ok(vec![]);
         }
+        // Every sheet is planned before the first is written, as a formula too long refuses the cut.
+        let plans = (0u32..)
+            .zip(0..self.workbook.worksheets.len())
+            .map(|(sheet, index)| {
+                let plan = self.plan_formulas_reading_cut(sheet, index, area, target)?;
+                Ok((sheet, plan))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut moved = Vec::new();
-        for (sheet, index) in (0u32..).zip(0..self.workbook.worksheets.len()) {
-            let plan = self.plan_formulas_reading_cut(sheet, index, area, target)?;
+        for (sheet, plan) in plans {
             for (text, node) in plan.added {
                 let static_result = run_static_analysis_on_node(&node);
                 self.push_shared_formula(sheet, text, node, static_result)?;
@@ -263,6 +302,16 @@ impl<'a> Model<'a> {
                 continue;
             };
             let text = to_rc_format(&node);
+            // The text shown is never four times as long as this one, so most need no second one.
+            if text.len() > MAX_FORMULA_CHARS / 4 {
+                let cell = CellReferenceRC {
+                    sheet: sheet_name.clone(),
+                    row,
+                    column,
+                };
+                let shown = to_localized_string(&node, &cell, self.locale, self.language);
+                check_formula_length(&format!("={shown}"))?;
+            }
             let known = known.get_or_insert_with(|| {
                 let mut known = HashMap::with_capacity(stored.len());
                 for (index, text) in (0..).zip(stored) {

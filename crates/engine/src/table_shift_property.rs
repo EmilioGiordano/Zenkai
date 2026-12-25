@@ -464,7 +464,8 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
     let filled = AtomicUsize::new(0);
 
     let config = ProptestConfig {
-        cases: 40,
+        // With 40, a run in CI undid 7 edits and the count below asks for 10.
+        cases: 100,
         failure_persistence: None,
         ..ProptestConfig::default()
     };
