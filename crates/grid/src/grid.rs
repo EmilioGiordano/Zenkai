@@ -132,6 +132,8 @@ pub struct Editor {
     pub caret: usize,
     pub mode: EditMode,
     pub point: Option<PointRef>,
+    // The text of the cell when its line ends are not the ones being edited.
+    stored: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +158,14 @@ impl Editor {
             corner,
             text_start,
         });
+    }
+
+    // An edit that changes nothing gives back the line ends the cell had.
+    fn into_text(self) -> String {
+        match self.stored {
+            Some(stored) if stored.replace("\r\n", "\n") == self.text => stored,
+            _ => self.text,
+        }
     }
 
     fn can_point(&self) -> bool {
@@ -852,12 +862,19 @@ impl Grid {
         cx: &mut Context<Self>,
     ) {
         self.suggestion.reset();
+        let (text, caret, stored) = if text.contains("\r\n") {
+            let before_caret = text[..caret].replace("\r\n", "\n").len();
+            (text.replace("\r\n", "\n"), before_caret, Some(text))
+        } else {
+            (text, caret, None)
+        };
         self.editor = Some(Editor {
             pos,
             text,
             caret,
             mode,
             point: None,
+            stored,
         });
         cx.emit(GridEvent::EditChanged);
         cx.notify();
@@ -875,7 +892,7 @@ impl Grid {
         let editor = self.editor.take()?;
         self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
-        Some((editor.pos, editor.text))
+        Some((editor.pos, editor.into_text()))
     }
 
     fn commit_edit(&mut self, cx: &mut Context<Self>) {
@@ -883,7 +900,7 @@ impl Grid {
             self.suggestion.reset();
             cx.emit(GridEvent::Commit {
                 pos: editor.pos,
-                text: editor.text,
+                text: editor.into_text(),
             });
             cx.emit(GridEvent::EditChanged);
         }
@@ -1744,6 +1761,7 @@ impl Grid {
                     caret: typed.len(),
                     mode: EditMode::Enter,
                     point: None,
+                    stored: None,
                 });
             }
         }
@@ -2310,6 +2328,7 @@ impl Render for Grid {
                 cx.listener(|g, _: &JumpSelectRight, _, cx| g.jump(Direction::Right, true, cx)),
             )
             .on_action(cx.listener(|g, _: &RowStart, _, cx| g.row_start(false, cx)))
+            .on_action(cx.listener(|g, _: &EditorLineEnd, _, cx| g.editor_line_end(cx)))
             .on_action(cx.listener(|g, _: &SelectRowStart, _, cx| g.row_start(true, cx)))
             .on_action(cx.listener(|g, _: &ScrollToActive, _, cx| g.scroll_to_active(cx)))
             .on_action(cx.listener(|g, _: &SheetStart, _, cx| g.sheet_start(false, cx)))
@@ -2333,7 +2352,7 @@ impl Render for Grid {
                 g.suggestion.reset();
                 cx.emit(GridEvent::CommitToSelection {
                     pos: editor.pos,
-                    text: editor.text,
+                    text: editor.into_text(),
                     ranges: g.selected_areas(),
                 });
                 cx.emit(GridEvent::EditChanged);
@@ -2402,6 +2421,7 @@ impl Render for Grid {
                             caret: 0,
                             mode: EditMode::Enter,
                             point: None,
+                            stored: None,
                         });
                     }
                 }
@@ -2520,7 +2540,7 @@ impl Grid {
 
     fn row_start(&mut self, extend: bool, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
-            editor.caret = 0;
+            editor.caret = editor_lines::line_start(&editor.text, editor.caret);
             cx.notify();
             return;
         }
@@ -2532,6 +2552,13 @@ impl Grid {
         let target = CellPos::new(moving.row, ColIdx::default());
         let selection = moved_selection(self.selection, extend, target);
         self.select(selection.active, selection.corner, cx);
+    }
+
+    fn editor_line_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            editor.caret = editor_lines::line_end(&editor.text, editor.caret);
+            cx.notify();
+        }
     }
 
     pub fn scroll_to_active(&mut self, cx: &mut Context<Self>) {
