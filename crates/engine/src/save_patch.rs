@@ -181,7 +181,7 @@ fn strings_plan(
     let back = named_among(cells(), &file.emptied);
     // Only the texts of the file: a new one that no cell holds never gets into it.
     let left_out: Vec<usize> = match file.users {
-        TextUsers::Worksheets if !removed.is_empty() => unused_in(texts, book.worksheets.iter())
+        TextUsers::Worksheets if !removed.is_empty() => unused_in(texts, 0, book.worksheets.iter())
             .into_iter()
             .filter(|number| *number < file.count && file.emptied.binary_search(number).is_err())
             .collect(),
@@ -211,7 +211,7 @@ fn strings_plan(
     }
     let items = items_of(added);
     let copied = file.bytes + spaces.marking_bytes() + back_bytes;
-    let (items, emptied) = without_unused(items, file.count, cells());
+    let (items, emptied) = without_unused(items, added, file.count, cells());
     if !fits(&items, copied, asked.text_limits.part) {
         tracing::info!("the texts do not fit after those of the file; the save writes everything");
         return None;
@@ -250,7 +250,7 @@ fn strings_plan(
 fn added_strings(book: &Workbook, limits: TextLimits) -> Option<StringsPlan> {
     let texts = &book.shared_strings;
     let part = shared_strings_part(&items_of(texts));
-    let (part, emptied) = without_unused(part, 0, book.worksheets.iter());
+    let (part, emptied) = without_unused(part, texts, 0, book.worksheets.iter());
     if !fits(&part, 0, limits.part) {
         tracing::info!("the texts do not fit in a new part; the save writes everything");
         return None;

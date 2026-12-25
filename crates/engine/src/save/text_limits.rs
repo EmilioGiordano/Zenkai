@@ -262,6 +262,32 @@ fn a_file_that_got_a_strings_part_is_still_copied_once_reopened() {
     assert_reads(&path, ["edited", "second", "third"]);
 }
 
+// The other cells of an array formula hold their text in the cell. An open adds it to the list.
+#[test]
+fn a_file_with_a_text_only_an_array_shows_is_still_copied_after_a_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with_picture(&path, ["first", "second", "third"]);
+    let gone = book.add_sheet().unwrap();
+    book.set_input(gone, CellPos::default(), "shown").unwrap();
+    save_within(&book, &path, u64::MAX);
+    edit_part(&path, "xl/worksheets/sheet1.xml", |part| {
+        let cells = r#"<row r="4"><c r="A4" t="str"><f t="array" ref="A4:B4">{"top","shown"}</f><v>top</v></c><c r="B4" t="str"><v>shown</v></c></row></sheetData>"#;
+        part.replace("</sheetData>", cells)
+    });
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(gone).unwrap();
+    save_within(&book, &path, u64::MAX);
+    assert!(has_picture(&path));
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    type_in(&mut book, "A1", "edited");
+    save_within(&book, &path, u64::MAX);
+    assert!(has_picture(&path));
+    assert_reads(&path, ["edited", "second", "third"]);
+}
+
 // The model has no macro sheets, so it cannot tell which texts are theirs.
 #[test]
 fn the_texts_of_the_file_stay_when_it_has_a_macro_sheet() {
