@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used)]
 
 use std::fs;
+use std::io::{Cursor, Read};
 
 use ironcalc_base::{
     cf_types::{
@@ -13,8 +14,8 @@ use ironcalc_base::{
     Model,
 };
 
-use crate::export::save_to_icalc;
-use crate::import::load_from_icalc;
+use crate::export::{save_to_icalc, save_xlsx_to_writer};
+use crate::import::{load_from_icalc, load_from_xlsx_bytes};
 use crate::{export::save_to_xlsx, import::load_from_xlsx};
 
 pub fn new_empty_model<'a>() -> Model<'a> {
@@ -1103,4 +1104,173 @@ fn test_cf_custom_icon_set_round_trip() {
         !has_thumbs,
         "thumbs up/down icon set found in imported model (and not expected)"
     );
+}
+
+fn saved_sheet(model: &Model) -> (Vec<u8>, String) {
+    let saved = save_xlsx_to_writer(model, Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&saved)).unwrap();
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet)
+        .unwrap();
+    drop(archive);
+    (saved, sheet)
+}
+
+fn reopened<'a>(saved: &[u8]) -> Model<'a> {
+    let workbook = load_from_xlsx_bytes(saved, "model", "en", "UTC").unwrap();
+    Model::from_workbook(workbook, "en").unwrap()
+}
+
+fn formula_rule(formula: &str) -> CfRuleInput {
+    CfRuleInput::Formula {
+        formula: formula.to_string(),
+        format: fill_dxf("#FF0000"),
+        stop_if_true: false,
+    }
+}
+
+#[test]
+fn rule_formulas_are_saved_with_the_prefixes_excel_expects() {
+    let expressions = [
+        ("=DAYS(B1,A1)>5", "_xlfn.DAYS(B1,A1)&gt;5"),
+        (
+            "=XLOOKUP(A1,B1:B3,C1:C3)=1",
+            "_xlfn.XLOOKUP(A1,B1:B3,C1:C3)=1",
+        ),
+        ("=LET(x,A1,x>1)", "_xlfn.LET(_xlpm.x,A1,_xlpm.x&gt;1)"),
+        ("=@B1:B3>1", "_xlfn.SINGLE(B1:B3)&gt;1"),
+        ("=CEILING(A1,2)=2", "CEILING(A1,2)=2"),
+    ];
+    let mut model = new_empty_model();
+    for (formula, _) in expressions {
+        model
+            .add_conditional_formatting(0, "A1:A3", formula_rule(formula))
+            .unwrap();
+    }
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:A3",
+            CfRuleInput::CellIs {
+                operator: ValueOperator::Between,
+                formula: "=GAUSS(1)".to_string(),
+                formula2: Some("DAYS(10,3)".to_string()),
+                format: fill_dxf("#FF0000"),
+                stop_if_true: false,
+            },
+        )
+        .unwrap();
+    model.evaluate();
+
+    let (saved, sheet) = saved_sheet(&model);
+    let written = expressions
+        .map(|(_, written)| written)
+        .into_iter()
+        .chain(["_xlfn.GAUSS(1)", "_xlfn.DAYS(10,3)"]);
+    let (_, saved_again) = saved_sheet(&reopened(&saved));
+    for formula in written {
+        let written = format!("<formula>{formula}</formula>");
+        assert!(sheet.contains(&written), "{written} is not in {sheet}");
+        assert!(
+            saved_again.contains(&written),
+            "{written} is not in {saved_again}"
+        );
+    }
+}
+
+#[test]
+fn threshold_formulas_are_saved_with_the_prefixes_excel_expects() {
+    let formula = |text: &str| Cfvo::Formula(text.to_string());
+    let scale = CfRuleInput::ColorScale {
+        thresholds: vec![
+            ColorScaleThreshold {
+                cfvo: formula("DAYS(10,3)"),
+                color: Color::Rgb("#FF0000".to_string()),
+            },
+            ColorScaleThreshold {
+                cfvo: Cfvo::Max,
+                color: Color::Rgb("#00FF00".to_string()),
+            },
+        ],
+    };
+    let bar = CfRuleInput::DataBar {
+        min: Some(formula("GAUSS(1)")),
+        max: Some(formula("GAUSS(2)")),
+        positive_color: Color::Rgb("#0000FF".to_string()),
+        negative_color: Color::Rgb("#FF0000".to_string()),
+        is_gradient: true,
+        show_value: true,
+    };
+    let mut model = new_empty_model();
+    for rule in [scale, bar] {
+        model.add_conditional_formatting(0, "A1:A3", rule).unwrap();
+    }
+    model.evaluate();
+    let (_, sheet) = saved_sheet(&model);
+    for written in [
+        r#"<cfvo type="formula" val="_xlfn.DAYS(10,3)"/>"#,
+        r#"<cfvo type="formula" val="_xlfn.GAUSS(1)"/>"#,
+        r#"<cfvo type="formula" val="_xlfn.GAUSS(2)"/>"#,
+        "<xm:f>_xlfn.GAUSS(1)</xm:f>",
+        "<xm:f>_xlfn.GAUSS(2)</xm:f>",
+    ] {
+        assert!(sheet.contains(written), "{written} is not in {sheet}");
+    }
+}
+
+#[test]
+fn a_moved_rule_keeps_the_prefix_its_file_had() {
+    let mut model = new_empty_model();
+    model
+        .add_conditional_formatting(0, "A1:A3", formula_rule("=1"))
+        .unwrap();
+    let CfRule::Formula { formula, .. } =
+        &mut model.workbook.worksheets[0].conditional_formatting[0].cf_rule
+    else {
+        panic!("not a formula rule");
+    };
+    *formula = "=_xlfn.DAYS(B1,A1)>5".to_string();
+    model
+        .set_conditional_formatting_range(0, 0, "A3:A5")
+        .unwrap();
+    model.evaluate();
+    let (_, sheet) = saved_sheet(&model);
+    assert!(
+        sheet.contains("<formula>_xlfn.DAYS(B3,A3)&gt;5</formula>"),
+        "{sheet}"
+    );
+}
+
+#[test]
+fn a_rule_formula_that_needs_no_prefix_is_saved_as_the_file_wrote_it() {
+    let texts = [
+        "SUM( A1 , 2 )>1",
+        "_xlfn.NOTAFUNCTION(A1)",
+        "DAYS(A1,",
+        "Missing!A1>1",
+    ];
+    let mut model = new_empty_model();
+    for text in texts {
+        model
+            .add_conditional_formatting(0, "A1:A3", formula_rule("=1"))
+            .unwrap();
+        let rules = &mut model.workbook.worksheets[0].conditional_formatting;
+        let Some(CfRule::Formula { formula, .. }) =
+            rules.last_mut().map(|entry| &mut entry.cf_rule)
+        else {
+            panic!("not a formula rule");
+        };
+        *formula = format!("={text}");
+    }
+    model.evaluate();
+    let (_, sheet) = saved_sheet(&model);
+    for text in texts {
+        let written = format!("<formula>{}</formula>", text.replace('>', "&gt;"));
+        assert!(sheet.contains(&written), "{written} is not in {sheet}");
+    }
 }

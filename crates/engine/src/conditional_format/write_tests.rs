@@ -219,3 +219,42 @@ fn undoing_a_sheet_deletion_saves_its_rules() {
     let reopened = open_xlsx(&path).unwrap().workbook;
     assert_eq!(sheet_state(&reopened), before);
 }
+
+fn sheet_part(path: &std::path::Path) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut part = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("xl/worksheets/sheet1.xml").unwrap(),
+        &mut part,
+    )
+    .unwrap();
+    part
+}
+
+#[test]
+fn a_rule_calling_a_newer_function_is_saved_as_excel_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefixes.xlsx");
+    let mut source = column_a(&["10", "50"]);
+    let rule = HighlightRule::GreaterThan("=DAYS(40,1)".to_string());
+    source
+        .add_highlight_rule(SHEET, &areas("A1:A8"), &rule, Preset::LightRedFill, || {
+            false
+        })
+        .unwrap();
+    let written = "<formula>_xlfn.DAYS(40,1)</formula>";
+    save(&source, &path);
+    let part = sheet_part(&path);
+    assert!(part.contains(written), "{part}");
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(sheet_state(&book).1, sheet_state(&source).1);
+    book.set_input(SHEET, CellPos::parse_a1("A3").unwrap(), "70")
+        .unwrap();
+    let edited = sheet_state(&book).1;
+    save(&book, &path);
+    let part = sheet_part(&path);
+    assert!(part.contains(written), "{part}");
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(sheet_state(&reopened).1, edited);
+}
