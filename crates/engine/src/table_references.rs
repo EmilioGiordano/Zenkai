@@ -95,3 +95,53 @@ pub(crate) fn names_any_table(
         .iter()
         .any(|(node, _)| names_table(node, &|table| tables.contains(table)))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use zenkai_types::Range;
+
+    use super::Linked;
+    use crate::table_shift::{CarriedTable, SheetTables};
+
+    fn table(name: &str, rel_id: &str) -> CarriedTable {
+        CarriedTable {
+            rel_id: rel_id.to_string(),
+            part: format!("xl/tables/{name}.xml"),
+            name: name.to_string(),
+            range: Range::parse_a1("A1:B4").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: Vec::new(),
+            xml: Arc::from(""),
+            digest: 0,
+        }
+    }
+
+    #[test]
+    fn a_file_holds_the_tables_whose_relationships_are_left() {
+        let tables = SheetTables::Tracked(vec![table("First", "rId1"), table("Second", "rId2")]);
+        let left = BTreeSet::from(["rId1".to_string()]);
+        let pruned = Linked::of(Some(&tables), Some(&left));
+        assert!(pruned.holds("First") && pruned.holds("FIRST"));
+        assert!(!pruned.holds("Second"));
+        let as_read = Linked::of(Some(&tables), None);
+        assert!(as_read.holds("First") && as_read.holds("Second"));
+        assert!(!as_read.holds("Dropped"));
+    }
+
+    #[test]
+    fn tables_known_only_as_a_group_are_all_held_while_the_sheet_links_some() {
+        let unmanaged = SheetTables::Unmanaged {
+            dropped_by_move: false,
+        };
+        let left = BTreeSet::new();
+        for tables in [Some(&unmanaged), None] {
+            for left in [Some(&left), None] {
+                assert!(Linked::of(tables, left).holds("Any"));
+            }
+        }
+    }
+}
