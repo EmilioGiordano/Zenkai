@@ -497,14 +497,19 @@ impl Budgets {
         self.cells.check_dom_part(part, bytes)
     }
 
-    // The strings alone, as the model build charges them: it charges them again beside the
-    // cells, so they are not added to what this read has used.
+    // Every string read so far, as the model build charges them, beside what the cells hold.
+    // The caller asks again with a larger total, so nothing is added to what is used.
     pub(crate) fn check_strings(&self, strings: u64, text_bytes: u64) -> Result<(), ReadError> {
         self.cells.check(Usage {
+            cells: self.used_cells.load(Ordering::Relaxed),
+            formulas: self.used_formulas.load(Ordering::Relaxed),
+            shapes: self.used_shapes.load(Ordering::Relaxed),
             bytes: strings
                 .saturating_mul(BYTES_PER_UNIQUE_STRING)
-                .saturating_add(text_bytes),
-            ..Usage::default()
+                .saturating_add(text_bytes)
+                .saturating_add(self.used_bytes.load(Ordering::Relaxed)),
+            rows: self.used_rows.load(Ordering::Relaxed),
+            result_text: self.used_result_text.load(Ordering::Relaxed),
         })
     }
 
