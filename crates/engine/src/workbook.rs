@@ -239,7 +239,7 @@ pub trait Engine: Send {
     // turned over when `orientation` says so. Formulas keep the target's own formats, and
     // formats keep the target's own content. A `target` that holds the block a whole number
     // of times is filled with it; any other takes it once from its first cell. Refuses a
-    // block past the sheet edge.
+    // block past the sheet edge. Returns the cells whose content it wrote.
     fn paste_special(
         &mut self,
         sheet: SheetId,
@@ -248,7 +248,7 @@ pub trait Engine: Send {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError>;
+    ) -> Result<Vec<Range>, EngineError>;
     // What a Paste Special with an operation would lose in `target`, before it writes.
     fn math_losses(
         &self,
@@ -3000,7 +3000,7 @@ impl Engine for Workbook {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         let pasted =
             paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks);
         self.settled(pasted)
