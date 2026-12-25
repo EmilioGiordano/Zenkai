@@ -160,7 +160,7 @@ fn a_pivot_chart_keeps_the_way_its_source_is_quoted() {
             "My data",
             "My new",
             "[a'!.xlsx]My data!P1",
-            "[a'!.xlsx]My new!P1",
+            "[a&apos;!.xlsx]My new!P1",
         ),
         (
             "My data",

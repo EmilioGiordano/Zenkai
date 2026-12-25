@@ -1,6 +1,6 @@
 // The sheets the workbook part lists, and the summary of them in the document properties.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
@@ -185,6 +185,71 @@ fn with_sheets_added(text: &str, added: &[AddedSheet], ids: &[String]) -> io::Re
     String::from_utf8(spliced(text, vec![(at..at, written)])).map_err(cannot_splice)
 }
 
+// `text`, the workbook part, listing its sheets by the ids of `order`, with what tells a sheet by
+// its place in the list following it.
+pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
+    let document = roxmltree::Document::parse(text).map_err(cannot_splice)?;
+    let sheets = main_child(&document, "sheets")
+        .map_err(cannot_splice)?
+        .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
+    let listed: Vec<_> = sheets
+        .children()
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")))
+        .collect();
+    let mut places = HashMap::with_capacity(order.len());
+    for (place, id) in order.iter().enumerate() {
+        places.insert(*id, place);
+    }
+    // A chart sheet, which the model does not hold, has no certain place among the others.
+    let uncertain = || cannot_splice("the order of the sheets is not certain");
+    let mut moved_to = Vec::with_capacity(listed.len());
+    for sheet in &listed {
+        let id = sheet.attribute("sheetId").map(|id| id.trim().parse());
+        let Some(Ok(id)) = id else {
+            return Err(uncertain());
+        };
+        moved_to.push(places.remove(&id).ok_or_else(uncertain)?);
+    }
+    if !places.is_empty() || listed.len() != order.len() {
+        return Err(uncertain());
+    }
+    let mut edits: Vec<(Range<usize>, String)> = listed
+        .iter()
+        .zip(&moved_to)
+        .map(|(sheet, &to)| (listed[to].range(), text[sheet.range()].to_string()))
+        .collect();
+    let place_after = |place: &str| {
+        let place = place.trim().parse::<usize>().ok();
+        let place = place.and_then(|place| moved_to.get(place));
+        place.copied().ok_or_else(uncertain)
+    };
+    for node in document.descendants().filter(roxmltree::Node::is_element) {
+        let attribute = match node.tag_name().name() {
+            "definedName" => "localSheetId",
+            "workbookView" => "activeTab",
+            _ => continue,
+        };
+        let start = node.range().start;
+        match (attribute_value(text, start, attribute)?, attribute) {
+            (Some(value), _) => {
+                let place = place_after(node.attribute(attribute).unwrap_or_default())?;
+                edits.push((value, place.to_string()));
+            }
+            // The first sheet is active when the view names none.
+            (None, "activeTab") => {
+                let name_end = text[start..]
+                    .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+                    .ok_or_else(uncertain)?;
+                let at = start + name_end;
+                edits.push((at..at, format!(r#" activeTab="{}""#, place_after("0")?)));
+            }
+            (None, _) => {}
+        }
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    String::from_utf8(spliced(text, edits)).map_err(cannot_splice)
+}
+
 // `text`, the extended properties, without the count and the names of the sheets, which say
 // nothing the workbook does not. `None` when it holds neither.
 pub(crate) fn without_sheet_titles(text: &str) -> Result<Option<Vec<u8>>, roxmltree::Error> {
@@ -306,6 +371,42 @@ mod tests {
         ] {
             let taken: Vec<String> = taken.into_iter().collect();
             let error = lists().add_sheets(&[sheet], &taken).unwrap_err();
+            assert!(is_cannot_splice(&error), "{error}");
+        }
+    }
+
+    fn listing(sheets: &str, first_view: &str, view: usize, names: [usize; 2]) -> String {
+        let [one, two] = names;
+        format!(
+            r#"<workbook xmlns="{MAIN_NAMESPACE}"><bookViews><workbookView{first_view}/><workbookView activeTab="{view}"/></bookViews><sheets>{sheets}</sheets><definedNames><definedName name="N" localSheetId="{one}">1</definedName><definedName name="M" localSheetId = '{two}'>1</definedName><definedName name="O">1</definedName></definedNames></workbook>"#
+        )
+    }
+
+    const A: &str = r#"<sheet name="A" sheetId="1"/>"#;
+    const B: &str = r#"<sheet name="B" sheetId="7"></sheet>"#;
+    const C: &str = r#"<sheet name="C" sheetId="3" state="hidden"/>"#;
+
+    #[test]
+    fn what_tells_a_sheet_by_its_place_follows_it() {
+        let before = listing(&format!("{A} {B}{C}"), "", 2, [0, 1]);
+        let after = with_sheets_in_order(&before, &[7, 3, 1]).unwrap();
+        let expected = listing(&format!("{B} {C}{A}"), r#" activeTab="2""#, 1, [2, 0]);
+        assert_eq!(after, expected);
+    }
+
+    #[test]
+    fn an_order_that_is_not_certain_is_refused() {
+        let sheets = format!("{A}{B}{C}");
+        let twice = format!("{A}{A}{C}");
+        for (text, order) in [
+            (listing(&sheets, "", 0, [0, 1]), vec![7, 1]),
+            (listing(&sheets, "", 0, [0, 1]), vec![7, 1, 4]),
+            (listing(&sheets, "", 0, [0, 1]), vec![7, 1, 3, 4]),
+            (listing(&twice, "", 0, [0, 1]), vec![3, 1, 7]),
+            (listing(&sheets, "", 3, [0, 1]), vec![7, 1, 3]),
+            (listing(&sheets, "", 0, [0, 9]), vec![7, 1, 3]),
+        ] {
+            let error = with_sheets_in_order(&text, &order).unwrap_err();
             assert!(is_cannot_splice(&error), "{error}");
         }
     }

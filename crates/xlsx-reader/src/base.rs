@@ -741,16 +741,16 @@ impl BasePackage {
         Ok(peeks_calc_chain(entry, &self.meter, name, &self.budgets))
     }
 
-    // The workbook part with `formulas` as the ones of their names and, given `filters`, the
+    // The workbook part, of `rewritten` or of the file, with `formulas` as the ones of their names and, given `filters`, the
     // filter names of the sheets at its positions replaced by its elements, so a save follows
     // moved names and filters and copies the rest of the part.
     pub fn workbook_with_names(
         &mut self,
         formulas: &[NameFormula],
         filters: Option<(&[usize], &str)>,
+        rewritten: &HashMap<String, Vec<u8>>,
     ) -> Result<Vec<u8>, ReadError> {
-        let name = self.entry_name(WORKBOOK_PART)?;
-        let mut text = self.read_text(&name)?;
+        let (_, mut text) = self.text_of(WORKBOOK_PART, rewritten)?;
         if !formulas.is_empty() {
             text = String::from_utf8(with_name_formulas(&text, formulas)?).map_err(unreadable)?;
         }
@@ -1467,7 +1467,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let workbook = format!(r#"<workbook xmlns="{MAIN}"><sheets/></workbook>"#);
         let mut base = package(dir.path(), &[(WORKBOOK_PART, workbook.as_bytes())]);
-        let written = base.workbook_with_names(&[], Some((&[0], NAME_0))).unwrap();
+        let written = base
+            .workbook_with_names(&[], Some((&[0], NAME_0)), &HashMap::new())
+            .unwrap();
         assert!(String::from_utf8(written).unwrap().contains(NAME_0));
     }
 
