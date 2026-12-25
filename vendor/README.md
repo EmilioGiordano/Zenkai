@@ -315,6 +315,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `a_spelling_two_entries_share_is_an_error_and_one_above_the_root_names_no_entry` in
   `src/import/part_names.rs` and `test_two_spellings_of_a_part_read_by_name_fail_the_import`
   in `tests/test.rs`.
+- `load_from_xlsx_bytes_with_strings` loads a workbook with shared strings its caller has
+  already read, and `read_shared_strings_from_string`, which reads them from XML, is public.
+  A caller can then read a very large part piece by piece instead of holding its whole tree
+  (`src/import/mod.rs`, `src/import/shared_strings.rs`). Stands on its own. Test:
+  `given_shared_strings_take_the_place_of_the_part` in `src/import/mod.rs`.
 
 Zenkai-only, not for upstream:
 

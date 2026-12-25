@@ -21,7 +21,8 @@ pub(crate) fn read_shared_strings<R: Read + std::io::Seek>(
     }
 }
 
-fn read_shared_strings_from_string(text: &str) -> Result<Vec<String>, XlsxError> {
+/// Reads the list of shared strings from the XML of the part
+pub fn read_shared_strings_from_string(text: &str) -> Result<Vec<String>, XlsxError> {
     let doc = roxmltree::Document::parse(text)?;
     let mut shared_strings = Vec::new();
     let nodes: Vec<Node> = doc.descendants().filter(|n| n.has_tag_name("si")).collect();

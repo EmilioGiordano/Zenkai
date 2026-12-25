@@ -31,6 +31,8 @@ use crate::error::XlsxError;
 
 use shared_strings::read_shared_strings;
 
+pub use shared_strings::read_shared_strings_from_string;
+
 pub use auto_filter::is_auto_filter_damaged;
 pub use part_names::{
     relationship_part_name, relationships_part, AmbiguousPart, PartEntries, MAX_TARGET_BYTES,
@@ -120,6 +122,7 @@ fn oversized_part<R: Read + std::io::Seek>(
 fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     name: String,
     reader: R,
+    shared_strings: Option<Vec<String>>,
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
@@ -135,13 +138,18 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     let core_path = entries.entry_name(&mut archive, "docProps/core.xml")?;
 
     let budget = ironcalc_base::open_budget::production_budget_bytes();
-    oversized_part(
-        &mut archive,
-        &shared_strings_path,
-        ironcalc_base::open_budget::SST_BYTES_PER_XML_BYTE,
-        budget,
-    )?;
-    let mut shared_strings = read_shared_strings(&mut archive, &shared_strings_path)?;
+    let mut shared_strings = match shared_strings {
+        Some(shared_strings) => shared_strings,
+        None => {
+            oversized_part(
+                &mut archive,
+                &shared_strings_path,
+                ironcalc_base::open_budget::SST_BYTES_PER_XML_BYTE,
+                budget,
+            )?;
+            read_shared_strings(&mut archive, &shared_strings_path)?
+        }
+    };
     let mut workbook = load_workbook(&mut archive, &workbook_path)?;
     let rels = load_relationships(&mut archive, &rels_path)?;
     let theme_path = resolve_theme_path(&rels)
@@ -250,7 +258,7 @@ fn load_from_excel(file_name: &str, locale: &str, tz: &str) -> Result<Workbook, 
         .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_string()))?
         .to_string_lossy()
         .to_string();
-    load_xlsx_from_reader(name, reader, locale, tz)
+    load_xlsx_from_reader(name, reader, None, locale, tz)
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file.
@@ -263,7 +271,21 @@ pub fn load_from_xlsx_bytes(
 ) -> Result<Workbook, XlsxError> {
     let cursor = Cursor::new(bytes);
     let reader = BufReader::new(cursor);
-    load_xlsx_from_reader(name.to_string(), reader, locale, tz)
+    load_xlsx_from_reader(name.to_string(), reader, None, locale, tz)
+}
+
+/// Loads a [Workbook] from the bytes of an xlsx file whose shared strings the caller has
+/// already read, for instance piece by piece because the part is too large to parse at once.
+/// The part itself is not read.
+pub fn load_from_xlsx_bytes_with_strings(
+    bytes: &[u8],
+    shared_strings: Vec<String>,
+    name: &str,
+    locale: &str,
+    tz: &str,
+) -> Result<Workbook, XlsxError> {
+    let reader = BufReader::new(Cursor::new(bytes));
+    load_xlsx_from_reader(name.to_string(), reader, Some(shared_strings), locale, tz)
 }
 
 /// Loads a [Model] from an xlsx file
@@ -304,6 +326,25 @@ mod tests {
 
     fn archived(bytes: &[u8]) -> zip::ZipArchive<Cursor<&[u8]>> {
         zip::ZipArchive::new(Cursor::new(bytes)).unwrap()
+    }
+
+    #[test]
+    fn given_shared_strings_take_the_place_of_the_part() {
+        let mut model = Model::new_empty("b", "en", "UTC", "en").unwrap();
+        model.set_user_input(0, 1, 1, "read".to_string()).unwrap();
+        let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let read = load_from_xlsx_bytes(&bytes, "b", "en", "UTC").unwrap();
+        assert_eq!(read.shared_strings, ["read"]);
+        let given = vec!["given".to_string()];
+        let read = load_from_xlsx_bytes_with_strings(&bytes, given, "b", "en", "UTC").unwrap();
+        assert_eq!(read.shared_strings, ["given"]);
+        let model = Model::from_workbook(read, "en").unwrap();
+        assert_eq!(
+            model.get_formatted_cell_value(0, 1, 1),
+            Ok("given".to_string())
+        );
     }
 
     #[test]
