@@ -426,10 +426,12 @@ fn extended_validations_that_cannot_be_read_are_dropped_and_said_so() {
     );
 }
 
-// The readers skip the comment, and the settings of the sheet, taken from its text, do not.
+// The readers take the cells under a root of any name, and the settings only under a worksheet.
 fn with_unreadable_settings(path: &Path) {
-    let comment = "<!-- 1 > 0 <sheetData> --><sheetData>";
-    with_held_sheet_replaced(path, &[("<sheetData>", comment)]);
+    with_held_sheet_replaced(
+        path,
+        &[("<worksheet", "<sheet"), ("</worksheet>", "</sheet>")],
+    );
 }
 
 fn whole_numbers(sheet: &mut Worksheet) {
