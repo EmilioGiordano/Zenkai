@@ -51,6 +51,21 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    // For a range `can_share_copies` accepted: no reference leaves the sheet in it, so they
+    // only grow towards its end and the last cell has the longest copy.
+    pub(crate) fn check_longest_copy(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        text: &str,
+        range: Range,
+    ) -> Result<(), EngineError> {
+        self.extended_inputs(sheet, from, text, Range::single(range.end))?
+            .iter()
+            .flatten()
+            .try_for_each(|text| check_input(text))
+    }
+
     // For a range `can_share_copies` accepted, once its first cell holds its copy.
     pub(crate) fn share_first_cell(
         &mut self,
@@ -117,11 +132,7 @@ impl Workbook {
         {
             return Ok(false);
         }
-        // The last cell has the longest copy.
-        let last = self.extended_inputs(sheet, from, text, Range::single(range.end))?;
-        last.iter()
-            .flatten()
-            .try_for_each(|text| check_input(text))?;
+        self.check_longest_copy(sheet, from, text, range)?;
         let first = self.extended_inputs(sheet, from, text, Range::single(range.start))?;
         self.log_content(sheet, range);
         let write = |book: &mut Workbook| {

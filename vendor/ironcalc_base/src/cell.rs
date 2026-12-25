@@ -84,6 +84,20 @@ impl Cell {
         matches!(self.formula_value(), Some(FormulaValue::Circular(_)))
     }
 
+    /// Whether the cell shows the error of a circular reference as the result of a formula.
+    pub fn shows_circular_error(&self) -> bool {
+        match self {
+            Cell::SpillCell(spill) => matches!(spill.v, SpillValue::Error(Error::CIRC)),
+            _ => match self.formula_value() {
+                Some(FormulaValue::Error(error)) => error.ei == Error::CIRC,
+                Some(FormulaValue::Cached(cached) | FormulaValue::Circular(cached)) => {
+                    matches!(&**cached, CachedValue::Error(error) if error.ei == Error::CIRC)
+                }
+                _ => false,
+            },
+        }
+    }
+
     pub(crate) fn is_unevaluated(&self) -> bool {
         matches!(self.formula_value(), Some(FormulaValue::Unevaluated))
     }

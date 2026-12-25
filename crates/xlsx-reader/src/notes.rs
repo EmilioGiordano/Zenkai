@@ -12,7 +12,6 @@ use crate::links::{
     MAX_RELATIONSHIPS_BYTES, SheetLink, SheetLinks, normalized_part_name, relationships_part,
     resolve,
 };
-use crate::nesting::NestingCheck;
 use crate::stream::{Budgets, CompressedMeter, read_part_to_peek};
 
 // Excel writes about a kilobyte of VML per note, so some 8,000 notes on a sheet. A larger
@@ -159,9 +158,6 @@ impl<R: Read + Seek> Reader<'_, R> {
                 return Ok(None);
             }
         };
-        if NestingCheck::new(&part).push(&bytes).is_err() {
-            return Ok(None);
-        }
         let Ok(text) = String::from_utf8(bytes) else {
             return Ok(None);
         };
@@ -444,6 +440,31 @@ mod tests {
             notes_of(&entries("<Relationships".to_string()), &NOTES),
             None
         );
+    }
+
+    #[test]
+    fn a_note_part_nested_past_the_cap_is_not_read_whatever_its_name() {
+        let cap = crate::nesting::MAX_XML_DEPTH;
+        for renamed in [COMMENTS, DRAWING, THREADED] {
+            for (levels, read) in [(cap, true), (cap + 1, false)] {
+                let threaded = relationship(
+                    3,
+                    "threadedComment",
+                    "../threadedComments/threadedComment1.xml",
+                );
+                let target = |part: &str| part.replacen("xl/", "../", 1);
+                let sheet_rels = rels(&format!("{}{threaded}", noted()))
+                    .replace(&target(renamed), &target("xl/other/part1.dat"));
+                let mut parts = entries(sheet_rels);
+                let part = parts.iter_mut().find(|(name, _)| *name == renamed).unwrap();
+                *part = (
+                    "xl/other/part1.dat",
+                    format!("{}{}", "<a>".repeat(levels), "</a>".repeat(levels)),
+                );
+                let found = notes_of(&parts, &NOTES);
+                assert_eq!(found.is_some(), read, "{renamed} {levels}");
+            }
+        }
     }
 
     #[test]

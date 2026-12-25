@@ -605,6 +605,14 @@ fn the_longest_and_deepest_formulas_filled_down_open() {
 }
 
 #[test]
+fn a_formula_split_by_a_comment_is_refused_for_its_whole_length() {
+    let half = "1+".repeat(2_500);
+    let cell = format!(r#"<c r="A1"><f>{half}<!-- x -->{half}1</f></c>"#);
+    let error = open_bytes(workbook_with_sheet(&sheet(&cell))).unwrap_err();
+    assert!(error.contains("10001 characters"), "{error}");
+}
+
+#[test]
 fn single_quoted_array_ref_on_new_line_is_rejected() {
     let cell = "<c r=\"A1\"><f
  t='array' ref='A1:XFD1048576'>1</f></c>";

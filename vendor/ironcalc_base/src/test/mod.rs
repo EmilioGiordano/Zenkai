@@ -34,6 +34,7 @@ mod test_fn_count;
 mod test_fn_depreciation;
 mod test_fn_financial_simple;
 mod test_forecast;
+mod test_sheet_and_isformula_of_no_reference;
 mod test_statistical_functions;
 // FIXME: These tests are failing
 // mod test_fn_datevalue_datedif;
@@ -110,6 +111,7 @@ mod test_criteria_semantics;
 mod test_criteria_totals;
 mod test_signed_times;
 mod test_time_criteria;
+mod test_time_text;
 mod test_cycle_reference;
 mod test_datetime_format;
 mod test_empty_formula_result;

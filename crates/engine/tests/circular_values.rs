@@ -100,21 +100,29 @@ fn write_file(path: &Path, total: &str, amount: &str, calculation: &str) {
     std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
 }
 
-// The `<v>` a file holds for a cell of a sheet.
-fn saved_value(path: &Path, sheet: SheetId, cell: &str) -> String {
+fn part(path: &Path, name: &str) -> String {
     let file = std::fs::File::open(path).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
-    let name = format!("xl/worksheets/sheet{}.xml", sheet.0 + 1);
     let mut xml = String::new();
     archive
-        .by_name(&name)
+        .by_name(name)
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
+    xml
+}
+
+// The `<v>` a file holds for a cell of a sheet.
+fn saved_value(path: &Path, sheet: SheetId, cell: &str) -> String {
+    let xml = part(path, &format!("xl/worksheets/sheet{}.xml", sheet.0 + 1));
     let (_, after) = xml.split_once(&format!(r#"<c r="{cell}""#)).unwrap();
     let (cell, _) = after.split_once("</c>").unwrap();
     let (_, value) = cell.split_once("<v>").unwrap();
     value.split_once("</v>").unwrap().0.to_string()
+}
+
+fn asks_for_a_calculation(path: &Path) -> bool {
+    part(path, "xl/workbook.xml").contains("fullCalcOnLoad")
 }
 
 fn at(a1: &str) -> CellPos {
@@ -143,6 +151,7 @@ fn assert_all_kept(path: &Path, reader: XlsxReader) {
     for (sheet, cell, value) in SHOWN {
         assert_eq!(saved_value(path, sheet, cell), value, "{sheet:?} {cell}");
     }
+    assert!(!asks_for_a_calculation(path));
     assert_shown(&open(path, reader), &SHOWN);
 }
 
@@ -236,9 +245,14 @@ fn an_edit_the_circle_reads_ends_its_values_and_undo_gives_them_back() {
 
         book.set_input(DATA, at("D5"), "2").unwrap();
         save(&book, path, SaveTarget::Document);
-        assert_eq!(saved_value(path, DATA, "H5"), "#VALUE!");
-        assert_eq!(saved_value(path, INDEX, "A5"), "#VALUE!");
+        assert_eq!(saved_value(path, DATA, "H5"), "0");
+        assert_eq!(saved_value(path, INDEX, "A5"), "0");
+        assert!(asks_for_a_calculation(path));
         assert_shown(&open(path, reader), &CIRCULAR);
+
+        book.undo().unwrap();
+        save(&book, path, SaveTarget::Document);
+        assert_all_kept(path, reader);
     });
 }
 
@@ -335,6 +349,26 @@ fn sheets_added_renamed_and_moved_keep_the_values_of_the_circle() {
             book.undo().unwrap();
         }
         assert_shown(&book, &SHOWN);
+    });
+}
+
+#[test]
+fn each_save_of_a_sheet_renamed_added_or_moved_keeps_the_values_of_the_circle() {
+    with_each_reader(|path, mut book, reader| {
+        book.rename_sheet(DATA, "Datos").unwrap();
+        save(&book, path, SaveTarget::Document);
+        assert_all_kept(path, reader);
+        book.add_sheet().unwrap();
+        save(&book, path, SaveTarget::Document);
+        assert_all_kept(path, reader);
+        book.move_sheet(DATA, 0).unwrap();
+        save(&book, path, SaveTarget::Document);
+        // Each sheet stays in its part, and only their order changes.
+        for (sheet, cell, value) in SHOWN {
+            assert_eq!(saved_value(path, sheet, cell), value, "{sheet:?} {cell}");
+        }
+        let swapped = SHOWN.map(|(sheet, cell, text)| (SheetId(1 - sheet.0), cell, text));
+        assert_shown(&open(path, reader), &swapped);
     });
 }
 

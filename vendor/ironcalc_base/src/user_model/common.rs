@@ -12,7 +12,10 @@ use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
     cell_areas::CellArea,
     cf_types::ExtendedStyle,
-    constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
+    constants::{
+        COLUMN_WIDTH_FACTOR, DEFAULT_COLUMN_WIDTH, LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE,
+        MIN_FONT_SIZE,
+    },
     dependency_index::CellKey,
     expressions::{
         parser::{
@@ -22,7 +25,7 @@ use crate::{
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
-    line_edit::{Axis, EditedLines, LineEdit, LineLosses},
+    line_edit::{Axis, EditedLines, LineEdit, LineLosses, RowInsert},
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -1412,8 +1415,24 @@ impl<'a> UserModel<'a> {
         edit: &LineEdit,
         structured: Option<Diff>,
     ) -> Result<DiffList, String> {
+        self.edit_lines_with_formats(edit, &[], structured)
+    }
+
+    // As `edit_lines`, for new rows that take the format of the row below in `from_below`.
+    fn edit_lines_with_formats(
+        &mut self,
+        edit: &LineEdit,
+        from_below: &[(i32, i32)],
+        structured: Option<Diff>,
+    ) -> Result<DiffList, String> {
         let mut diff_list = self.release_circles(self.model.circular_values_lines_reach(edit));
-        let losses = self.or_keep(&diff_list, |book| book.shift_lines(edit))?;
+        let losses = self.or_keep(&diff_list, |book| {
+            if edit.is_insert() {
+                book.insert_lines(edit, from_below)
+            } else {
+                book.shift_lines(edit)
+            }
+        })?;
         let losses = (!losses.is_empty()).then(|| Diff::RestoreLineLosses {
             sheet: edit.sheet,
             losses: Box::new(losses),
@@ -1541,6 +1560,19 @@ impl<'a> UserModel<'a> {
         Ok(losses)
     }
 
+    // Unlike undoing a deletion, which is `shift_lines` alone, inserting lines gives them the
+    // format of the line before them, or of the row below in the columns `from_below`.
+    pub(super) fn insert_lines(
+        &mut self,
+        edit: &LineEdit,
+        from_below: &[(i32, i32)],
+    ) -> Result<LineLosses, String> {
+        let formats = self.model.formats_to_inherit(edit, from_below)?;
+        let losses = self.shift_lines(edit)?;
+        self.model.inherit_formats(edit, formats)?;
+        Ok(losses)
+    }
+
     // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so
     // only its style is kept; one of a cached array is never evaluated again and is kept whole.
     fn kept_for_undo(&self, sheet: u32, cell: &Cell) -> Result<Cell, String> {
@@ -1579,12 +1611,13 @@ impl<'a> UserModel<'a> {
     }
 
     /// Writes each cell as it is, in place of what (`row`, `column`) of `sheet` holds, with
-    /// its formula given as written there, as one undo step. It is for a cell that keeps a
-    /// cached value, which no input would give back, moved by a caller such as a sort.
+    /// its formula given as written there, as one undo step. A spill cell has none. It is for a
+    /// cell that keeps a cached value, which no input would give back, or is part of an array
+    /// that does, moved or put back by the caller.
     pub fn set_kept_cells(
         &mut self,
         sheet: u32,
-        cells: Vec<(i32, i32, String, Cell)>,
+        cells: Vec<(i32, i32, Option<String>, Cell)>,
     ) -> Result<(), String> {
         let mut diff_list = Vec::with_capacity(cells.len());
         for (row, column, formula, cell) in cells {
@@ -1596,7 +1629,7 @@ impl<'a> UserModel<'a> {
                 .cloned();
             let new_value =
                 self.model
-                    .place_cached_cell(sheet, row, column, Some(&formula), cell)?;
+                    .place_cached_cell(sheet, row, column, formula.as_deref(), cell)?;
             diff_list.push(Diff::SetCell {
                 sheet,
                 row,
@@ -1946,7 +1979,8 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    /// Inserts `row_count` blank rows starting at `row` (both 0-based).
+    /// Inserts `row_count` blank rows starting at `row` (both 0-based), in the format of the
+    /// row above. [`Model::insert_rows`] leaves them without one.
     ///
     /// Parameters
     /// * `sheet` – worksheet index.
@@ -1960,13 +1994,34 @@ impl<'a> UserModel<'a> {
     ///
     /// See also [`Model::insert_rows`].
     pub fn insert_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
+        let insert = RowInsert {
+            first: row,
+            count: row_count,
+            from_below: Vec::new(),
+        };
+        self.insert_rows_with_formats(sheet, insert)
+    }
+
+    /// As [UserModel::insert_rows], for rows that take part of their format from the row
+    /// below, as those under the header of a table do.
+    pub fn insert_rows_with_formats(
+        &mut self,
+        sheet: u32,
+        insert: RowInsert,
+    ) -> Result<(), String> {
+        let RowInsert {
+            first: row,
+            count: row_count,
+            from_below,
+        } = insert;
         let restored = self.structured_formulas()?;
         let edit = LineEdit::insert(sheet, Axis::Row, row, row_count);
-        let mut diff_list = self.edit_lines(&edit, restored)?;
+        let mut diff_list = self.edit_lines_with_formats(&edit, &from_below, restored)?;
         diff_list.push(Diff::InsertRows {
             sheet,
             row,
             count: row_count,
+            from_below,
         });
         let moved = LineMove::Insert {
             at: row,
@@ -1983,7 +2038,28 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    /// Inserts `column_count` blank columns starting at `column` (0-based).
+    /// Refuses the inserts of `runs` of rows, apart from each other, that
+    /// together would make too many formatted cells. For a caller that does them one by one,
+    /// before the first.
+    pub fn check_row_inserts(&self, sheet: u32, runs: &[RowInsert]) -> Result<(), String> {
+        let runs = runs.iter().map(|run| {
+            let edit = LineEdit::insert(sheet, Axis::Row, run.first, run.count);
+            (edit, run.from_below.as_slice())
+        });
+        self.model.check_inherited_formats(Axis::Row, runs)
+    }
+
+    /// As [UserModel::check_row_inserts], for runs of columns `(first, count)`.
+    pub fn check_column_inserts(&self, sheet: u32, runs: &[(i32, i32)]) -> Result<(), String> {
+        let runs = runs.iter().map(|(first, count)| {
+            let edit = LineEdit::insert(sheet, Axis::Column, *first, *count);
+            (edit, [].as_slice())
+        });
+        self.model.check_inherited_formats(Axis::Column, runs)
+    }
+
+    /// Inserts `column_count` blank columns starting at `column` (0-based), in the format of
+    /// the column on the left. [`Model::insert_columns`] leaves them without one.
     ///
     /// Parameters
     /// * `sheet` – worksheet index.
@@ -2001,6 +2077,20 @@ impl<'a> UserModel<'a> {
         column: i32,
         column_count: i32,
     ) -> Result<(), String> {
+        let width = DEFAULT_COLUMN_WIDTH / COLUMN_WIDTH_FACTOR;
+        self.insert_columns_of_width(sheet, column, column_count, width)
+    }
+
+    /// As [UserModel::insert_columns], for a sheet whose columns without an entry are `width`
+    /// wide, in the unit of [Col::width]. Columns that get an entry for their style get that
+    /// width with it, as a file gives every entry one.
+    pub fn insert_columns_of_width(
+        &mut self,
+        sheet: u32,
+        column: i32,
+        column_count: i32,
+        width: f64,
+    ) -> Result<(), String> {
         let restored = self.structured_formulas()?;
         let edit = LineEdit::insert(sheet, Axis::Column, column, column_count);
         let mut diff_list = self.edit_lines(&edit, restored)?;
@@ -2009,6 +2099,12 @@ impl<'a> UserModel<'a> {
             column,
             count: column_count,
         });
+        let changed = self
+            .model
+            .inherit_column_entry(sheet, column, column_count, width)?;
+        if let Some((old, new)) = changed {
+            diff_list.push(Diff::SetColumnEntries { sheet, old, new });
+        }
         self.move_auto_filter(
             sheet,
             &mut diff_list,
@@ -3005,6 +3101,25 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         runs: &[(i32, i32, f64)],
     ) -> Result<(), String> {
+        self.change_column_widths(sheet, runs, true)
+    }
+
+    /// As [UserModel::set_column_widths], for columns that take the default width of the
+    /// sheet: theirs is not marked as set by hand.
+    pub fn set_column_widths_by_default(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+    ) -> Result<(), String> {
+        self.change_column_widths(sheet, runs, false)
+    }
+
+    fn change_column_widths(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+        custom: bool,
+    ) -> Result<(), String> {
         if runs
             .iter()
             .any(|(_, _, width)| !width.is_finite() || *width < 0.0)
@@ -3015,7 +3130,7 @@ impl<'a> UserModel<'a> {
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_column_widths(runs);
+            .plan_column_widths(runs, custom);
         self.apply_column_entries(sheet, planned)
     }
 

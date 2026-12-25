@@ -141,7 +141,8 @@ fn multiplying_a_column_by_a_copied_factor_matches_excel() {
         pasted,
         MathPasted::Written {
             text_left: 0,
-            cells: 4
+            cells: 4,
+            settled: vec![range("D2:D5")]
         }
     );
     for (cell, price) in [("D2", 49.0), ("D3", 19.0), ("D4", 7.5), ("D5", 3.2)] {
@@ -223,7 +224,8 @@ fn text_destinations_stay_and_are_counted_blanks_count_as_zero_and_errors_stay()
         pasted,
         MathPasted::Written {
             text_left: 2,
-            cells: 3
+            cells: 3,
+            settled: vec![range("D3"), range("D5:D6")]
         }
     );
     assert_eq!(
@@ -243,7 +245,8 @@ fn an_error_constant_stays_and_a_formula_that_errors_is_rewritten_like_any_formu
         pasted,
         MathPasted::Written {
             text_left: 0,
-            cells: 2
+            cells: 2,
+            settled: vec![range("D2"), range("D4")]
         }
     );
     assert_eq!(

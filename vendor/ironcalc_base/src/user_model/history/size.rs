@@ -632,8 +632,9 @@ impl HeapBytes for SheetLosses {
             formulas,
             names,
             rules,
+            tables,
         } = self;
-        formulas.heap_bytes() + names.heap_bytes() + rules.heap_bytes()
+        formulas.heap_bytes() + names.heap_bytes() + rules.heap_bytes() + tables.heap_bytes()
     }
 }
 
@@ -833,6 +834,12 @@ impl HeapBytes for Diff {
                 row: _,
                 old_value,
             } => old_value.heap_bytes(),
+            Diff::InsertRows {
+                sheet: _,
+                row: _,
+                count: _,
+                from_below,
+            } => from_below.heap_bytes(),
             Diff::DeleteRows {
                 sheet: _,
                 row: _,
@@ -1054,11 +1061,6 @@ impl HeapBytes for Diff {
                 row: _,
                 new_value: _,
                 old_value: _,
-            }
-            | Diff::InsertRows {
-                sheet: _,
-                row: _,
-                count: _,
             }
             | Diff::InsertColumns {
                 sheet: _,

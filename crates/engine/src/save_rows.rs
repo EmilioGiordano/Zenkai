@@ -3,7 +3,7 @@
 // means what a whole rewrite would; a part the copy cannot vouch for fails the save with
 // `RowsNotCopied` and is written whole by the next save, which still copies the other parts.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufWriter, Seek, Write};
 use std::ops::RangeInclusive;
 
@@ -16,9 +16,10 @@ use ironcalc::base::has_parse_error;
 use ironcalc::base::types::{Cell, Row, Worksheet};
 use ironcalc::export::{SharedFormula, ValueMetadata, row_styles, write_rows_xml};
 use zenkai_xlsx_reader::{
-    AnchorKind, BasePackage, ReachingAnchor, RowSpan, ViewZoom, cannot_splice,
+    AnchorKind, BasePackage, ReachingAnchor, RowSpan, ViewEdit, cannot_splice,
 };
 
+use crate::circular_errors::CircularErrors;
 use crate::error::EngineError;
 use crate::fingerprint::{MAX_ROW, ROWS_PER_BLOCK, SheetPrint, UsedBounds};
 use crate::replaced_errors::ReplacedErrors;
@@ -27,8 +28,20 @@ use crate::save_parts::PartWriter;
 use crate::save_sheet::{bounds_reference, with_row_outline, written_height};
 use crate::sheet_settings::{Carried, Outline};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowCopy {
+    WhenCheaper,
+    // However many rows changed, which costs about twice a whole write: a new name or place of
+    // another sheet must not take from the sheets that read it what a whole write leaves out.
+    WhenPossible,
+}
+
 // The blocks of rows that changed, when the sheet can be written row by row.
-pub(crate) fn dirty_blocks(saved: &SheetPrint, now: &SheetPrint) -> Option<BTreeSet<usize>> {
+pub(crate) fn dirty_blocks(
+    saved: &SheetPrint,
+    now: &SheetPrint,
+    copy: RowCopy,
+) -> Option<BTreeSet<usize>> {
     if !now.same_frame(saved) || now.moved_since(saved) {
         tracing::debug!("the sheet's frame changed or its rows moved; it is written whole");
         return None;
@@ -50,23 +63,25 @@ pub(crate) fn dirty_blocks(saved: &SheetPrint, now: &SheetPrint) -> Option<BTree
         }
     }
     // Past half of the blocks in use the copy saves little.
-    let few = !dirty.is_empty() && dirty.len().saturating_mul(2) <= used;
-    if !few {
+    let few = dirty.len().saturating_mul(2) <= used || copy == RowCopy::WhenPossible;
+    let by_rows = few && !dirty.is_empty();
+    if !by_rows {
         tracing::debug!(
             dirty = dirty.len(),
             used,
             "too many row blocks changed; the sheet is written whole"
         );
     }
-    few.then_some(dirty)
+    by_rows.then_some(dirty)
 }
 
 pub(crate) struct RowJob {
     pub(crate) part: String,
-    pub(crate) zoom: Option<ViewZoom>,
+    pub(crate) views: ViewEdit,
     // Only the rows in `spans`, with their formulas renumbered into `formulas`.
-    sheet: Worksheet,
+    pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
+    keep_value: HashSet<i32>,
     // Every row written in `spans`, in order.
     rows: Vec<i32>,
     spans: Vec<RowSpan>,
@@ -232,6 +247,7 @@ pub(crate) fn row_job(
         default_sizes: sheet.default_sizes,
     };
     let mut replaced_errors = ReplacedErrors::default();
+    let mut circular_errors = CircularErrors::default();
     for span in &spans {
         for row in span_rows(span) {
             if !sheet.sheet_data.has_row(row) {
@@ -242,6 +258,7 @@ pub(crate) fn row_job(
                 .row_cells(row)
                 .map(|(column, cell)| {
                     replaced_errors.add(row, column, cell);
+                    circular_errors.add(cell);
                     Ok((
                         column,
                         renumbered(cell, parsed, &mut formulas, &mut numbers)?,
@@ -252,12 +269,14 @@ pub(crate) fn row_job(
             rows.insert(row);
         }
     }
+    let keep_value = data.keep_value(index, &formulas, circular_errors)?;
     Ok(RowJob {
         part,
-        zoom: None,
+        views: ViewEdit::default(),
         dimension: bounds_reference(bounds),
         sheet: small,
         formulas,
+        keep_value,
         rows: rows.into_iter().collect(),
         spans,
         outline,
@@ -338,6 +357,7 @@ impl RowJob {
                 out,
                 &self.sheet,
                 &self.formulas,
+                &self.keep_value,
                 styles,
                 rows,
                 shared,
@@ -349,6 +369,7 @@ impl RowJob {
             &mut written,
             &self.sheet,
             &self.formulas,
+            &self.keep_value,
             styles,
             rows,
             shared,
@@ -370,7 +391,7 @@ pub(crate) fn write_rows<W: Write + Seek>(
     base.splice_rows(
         &job.part,
         &job.dimension,
-        job.zoom.as_ref(),
+        (!job.views.is_empty()).then_some(&job.views),
         &job.spans,
         &mut buffered,
         |span, reaching, out| job.write_span(span, reaching, &styles, value_metadata, out),
@@ -388,7 +409,7 @@ mod tests {
 
     use ironcalc::export::{ValueMetadata, row_styles};
 
-    use super::{dirty_blocks, row_job, spans_of, with_arrays};
+    use super::{RowCopy, dirty_blocks, row_job, spans_of, with_arrays};
     use crate::fingerprint::{ROW_PRINT_BUDGET_BYTES, SheetPrint, sheet_print};
     use crate::save::ModelData;
     use crate::sheet_settings::Carried;
@@ -424,7 +445,7 @@ mod tests {
         model.set_user_input(0, 5, 1, "x".to_string()).unwrap();
         model.set_user_input(0, 300, 1, "7".to_string()).unwrap();
         model.evaluate();
-        let dirty = dirty_blocks(&before, &print(&model)).unwrap();
+        let dirty = dirty_blocks(&before, &print(&model), RowCopy::WhenCheaper).unwrap();
         assert_eq!(dirty, BTreeSet::from([0, 18]));
         assert_eq!(
             spans_of(&dirty),
@@ -444,7 +465,7 @@ mod tests {
         let before = print(&model);
         model.insert_rows(0, 1, 1).unwrap();
         model.evaluate();
-        assert!(dirty_blocks(&before, &print(&model)).is_none());
+        assert!(dirty_blocks(&before, &print(&model), RowCopy::WhenCheaper).is_none());
     }
 
     #[test]
@@ -453,7 +474,7 @@ mod tests {
         let before = print(&model);
         model.set_user_input(0, 5, 1, "x".to_string()).unwrap();
         model.workbook.worksheets[0].frozen_rows = 1;
-        assert!(dirty_blocks(&before, &print(&model)).is_none());
+        assert!(dirty_blocks(&before, &print(&model), RowCopy::WhenCheaper).is_none());
     }
 
     #[test]
@@ -471,8 +492,24 @@ mod tests {
             &mut budget,
         )
         .unwrap();
-        assert!(dirty_blocks(&before, &print(&model)).is_some());
-        assert!(dirty_blocks(&before, &moved).is_none());
+        assert!(dirty_blocks(&before, &print(&model), RowCopy::WhenCheaper).is_some());
+        assert!(dirty_blocks(&before, &moved, RowCopy::WhenCheaper).is_none());
+    }
+
+    #[test]
+    fn a_sheet_with_every_block_changed_is_copied_around_its_rows_only_when_asked() {
+        let mut model = filled(20);
+        let before = print(&model);
+        for row in [1, 17] {
+            model.set_user_input(0, row, 1, "7".to_string()).unwrap();
+        }
+        model.evaluate();
+        let after = print(&model);
+        assert_eq!(dirty_blocks(&before, &after, RowCopy::WhenCheaper), None);
+        assert_eq!(
+            dirty_blocks(&before, &after, RowCopy::WhenPossible),
+            Some(BTreeSet::from([0, 1]))
+        );
     }
 
     #[test]
@@ -487,8 +524,8 @@ mod tests {
             &mut none,
         )
         .unwrap();
-        assert!(dirty_blocks(&unavailable, &print(&model)).is_none());
-        assert!(dirty_blocks(&print(&model), &unavailable).is_none());
+        assert!(dirty_blocks(&unavailable, &print(&model), RowCopy::WhenCheaper).is_none());
+        assert!(dirty_blocks(&print(&model), &unavailable, RowCopy::WhenCheaper).is_none());
     }
 
     #[test]

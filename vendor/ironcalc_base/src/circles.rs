@@ -18,7 +18,7 @@ use crate::{
     name_dependencies::NAMES_SHEET,
     name_formulas::depends_on_the_sheets,
     open_budget::cell_text_bytes,
-    types::{Cell, FormulaValue},
+    types::{CachedValue, Cell, FormulaValue},
     user_model::recalculation::Edits,
 };
 
@@ -92,7 +92,7 @@ impl OpenedValues {
             None if self.is_full || fills_other_cells(cell) => return None,
             None => cell.formula_value()?,
         };
-        // A circle without a value is saved as #VALUE!, which then stands for none.
+        // Other builds saved a circle without a value as #VALUE!, which then stands for none.
         let is_kept = match value {
             FormulaValue::Error(error) => matches!(
                 error.ei,
@@ -101,6 +101,34 @@ impl OpenedValues {
             _ => true,
         };
         is_kept.then(|| value.clone())
+    }
+
+    // `cell` is what the evaluation left there. What an array that fills other cells held is not
+    // known.
+    fn is_zero_or_missing(&self, key: CellKey, cell: &Cell) -> bool {
+        let value = match self.values.get(&key) {
+            Some(FormulaValue::Unevaluated) if matches!(cell, Cell::ArrayFormula(_)) => {
+                return false
+            }
+            Some(value) => Some(value),
+            None if self.is_full => return false,
+            None => cell.formula_value(),
+        };
+        match value {
+            Some(FormulaValue::Unevaluated) => true,
+            Some(FormulaValue::Number(number)) => *number == 0.0,
+            _ => false,
+        }
+    }
+}
+
+// A 0 the file holds for a formula that cannot be calculated here.
+fn keeps_a_zero(cell: &Cell) -> bool {
+    match cell.formula_value() {
+        Some(FormulaValue::Cached(cached)) => {
+            matches!(&**cached, CachedValue::Number(number) if *number == 0.0)
+        }
+        _ => false,
     }
 }
 
@@ -245,15 +273,37 @@ impl Model<'_> {
         }
     }
 
+    /// The formulas a file that asks for a full calculation holds without a value. `None` for one
+    /// that does not ask, whose cells are not looked at.
+    pub(crate) fn without_value_if_asked(&self) -> Option<Vec<CellKey>> {
+        let asks = self.workbook.settings.calculation.full_calculation_on_load;
+        asks.then(|| self.cells_that(Cell::is_unevaluated))
+    }
+
     /// After the first evaluation of an opened file: gives the cells of each circle the values
     /// the file held and evaluates again, now that no circle is left to evaluate: only what reads
-    /// them when that is `max_again` cells or fewer.
-    pub(crate) fn restore_circles(&mut self, max_again: usize) {
+    /// them when that is `max_again` cells or fewer. In a file that asks for a calculation the
+    /// zeros of a circle are what a save writes for `#CIRC!`, so they are left out.
+    /// `without_value` comes from [Model::without_value_if_asked].
+    pub(crate) fn restore_circles(
+        &mut self,
+        without_value: Option<Vec<CellKey>>,
+        max_again: usize,
+    ) {
+        let mut are_left_out = false;
         for _ in 0..MAX_ROUNDS {
             if self.circular_hits == 0 || self.result_text.is_spent() {
                 break;
             }
-            let cells = self.cells_of_circles();
+            let mut circles = self.circles_met();
+            if without_value.is_some() {
+                circles.retain(|circle| {
+                    let is_kept = !self.holds_no_number(circle);
+                    are_left_out |= !is_kept;
+                    is_kept
+                });
+            }
+            let cells = self.cells_as_opened(circles);
             if cells.is_empty() {
                 break;
             }
@@ -280,6 +330,17 @@ impl Model<'_> {
                 self.release_circular_values(over_others);
                 self.evaluate_indexed();
             }
+        }
+        // Any other formula without a value is a reason of its own to ask, and so is one with a 0
+        // that only the program that opens the file next can calculate.
+        let shows_error =
+            |cell: &CellKey| self.cell_at(*cell).is_some_and(Cell::shows_circular_error);
+        if are_left_out
+            && without_value.is_some_and(|cells| cells.iter().all(shows_error))
+            && self.cells_that(keeps_a_zero).is_empty()
+        {
+            let settings = &mut self.workbook.settings;
+            settings.calculation.full_calculation_on_load = false;
         }
     }
 
@@ -318,19 +379,41 @@ impl Model<'_> {
             .collect()
     }
 
-    // Each cell of the circles the last evaluation met as it was in the file. A circle that
-    // lacks the value of a cell is left out whole: the others would not go with what it gives.
-    fn cells_of_circles(&self) -> Vec<(CellKey, Cell)> {
-        let (Some(dependencies), Some(opened)) = (&self.dependencies, &self.opened_values) else {
+    // The cells of each circle the last evaluation met.
+    fn circles_met(&self) -> Vec<Vec<CellKey>> {
+        let Some(dependencies) = &self.dependencies else {
             return Vec::new();
         };
-        circles_with(&dependencies.index, &dependencies.circular)
-            .unwrap_or_default()
+        let mut circles =
+            circles_with(&dependencies.index, &dependencies.circular).unwrap_or_default();
+        for circle in &mut circles {
+            circle.retain(|(sheet, _, _)| *sheet != NAMES_SHEET);
+        }
+        circles
+    }
+
+    fn holds_no_number(&self, circle: &[CellKey]) -> bool {
+        let Some(opened) = &self.opened_values else {
+            return false;
+        };
+        let is_none = |key: &CellKey| {
+            self.cell_at(*key)
+                .is_some_and(|cell| opened.is_zero_or_missing(*key, cell))
+        };
+        !circle.is_empty() && circle.iter().all(is_none)
+    }
+
+    // Each cell of the circles as it was in the file. A circle that lacks the value of a cell is
+    // left out whole: the others would not go with what it gives.
+    fn cells_as_opened(&self, circles: Vec<Vec<CellKey>>) -> Vec<(CellKey, Cell)> {
+        let Some(opened) = &self.opened_values else {
+            return Vec::new();
+        };
+        circles
             .into_iter()
             .filter_map(|circle| {
                 circle
                     .into_iter()
-                    .filter(|(sheet, _, _)| *sheet != NAMES_SHEET)
                     .map(|key| Some((key, self.cell_as_opened(opened, key)?)))
                     .collect::<Option<Vec<_>>>()
             })

@@ -6,19 +6,20 @@
 // only into the file they were read from are `sheet_elements`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
 
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
 use zenkai_types::{Language, LineAxis, LineOp, SheetZoom};
+use zenkai_xlsx_reader::ReadError;
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
 };
 use crate::column_units;
-use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
+use crate::data_validations::{ChangedElement, SheetChange, SheetChangeHistory, SheetEdit};
 use crate::external_links::CarriedLinks;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
@@ -300,7 +301,7 @@ impl SheetSettings {
         let base: f64 = self
             .format_attribute("baseColWidth")
             .and_then(|base| base.parse().ok())
-            .unwrap_or(8.0);
+            .unwrap_or(column_units::DEFAULT_BASE_CHARACTERS);
         NumberText(column_units::default_stored_width(base)).to_string()
     }
 
@@ -484,6 +485,7 @@ struct DeletedSheet {
     from: usize,
     held: Option<SheetSettings>,
     zoom: Option<SheetZoom>,
+    source: Option<u32>,
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -494,12 +496,14 @@ pub struct Carried {
     tables: HashMap<u32, SheetTables>,
     // The zoom of the sheets shown at another one than their settings hold.
     zooms: HashMap<u32, SheetZoom>,
+    // The sheet each copy was made from.
+    copy_sources: HashMap<u32, u32>,
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
     // The last deletion of each sheet id whose step the history dropped.
     dropped_deletions: HashMap<u32, u64>,
-    validations: ValidationHistory,
+    changes: SheetChangeHistory,
     taken: Moves,
     deleted_tables_done: Vec<DeletedSheetTables>,
     deleted_tables_undone: Vec<DeletedSheetTables>,
@@ -534,11 +538,12 @@ impl Carried {
             sheets,
             tables,
             zooms: HashMap::new(),
+            copy_sources: HashMap::new(),
             deleted: Vec::new(),
             undeleted: Vec::new(),
             deletions: 0,
             dropped_deletions: HashMap::new(),
-            validations: ValidationHistory::default(),
+            changes: SheetChangeHistory::default(),
             taken: Moves::default(),
             deleted_tables_done: Vec::new(),
             deleted_tables_undone: Vec::new(),
@@ -605,6 +610,10 @@ impl Carried {
     fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
         self.get(sheet_id)
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
+    }
+
+    pub(crate) fn copy_sources(&self) -> &HashMap<u32, u32> {
+        &self.copy_sources
     }
 
     pub(crate) fn zoom(&self, sheet_id: u32) -> SheetZoom {
@@ -967,7 +976,7 @@ impl Carried {
         self.taken.redo_emptied();
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
-        self.validations.redo_emptied();
+        self.changes.redo_emptied();
     }
 
     fn element_bytes_left(&self) -> usize {
@@ -975,26 +984,38 @@ impl Carried {
         MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held)
     }
 
-    // The step after `model_depth` renamed or deleted a sheet, which the validations of the
-    // sheets that are left follow.
+    // The step after `model_depth` renamed or deleted a sheet, which the elements and the
+    // tables of the sheets that are left follow.
     pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, model_depth: usize) {
         let mut left = self.element_bytes_left();
         let mut ids: Vec<u32> = self.sheets.keys().copied().collect();
         ids.sort_unstable();
-        let mut sheets = Vec::new();
+        let mut elements = Vec::new();
         for id in ids {
             let Some(settings) = self.sheets.get_mut(&id) else {
                 continue;
             };
             let before = settings.elements.bytes();
-            if let Some(validations) = settings.elements.sheet_changed(change, left) {
-                left = (left + before).saturating_sub(settings.elements.bytes());
-                sheets.push((id, Some(validations)));
-            }
+            let changed = settings.elements.sheet_changed(change, left);
+            left = (left + before).saturating_sub(settings.elements.bytes());
+            elements.extend(changed.into_iter().map(|(name, held)| ChangedElement {
+                sheet_id: id,
+                name,
+                held: Some(held),
+            }));
         }
-        self.validations.push(ChangedValidations {
+        let tables = match change.renames() {
+            Some(renames) => self
+                .tables
+                .iter_mut()
+                .filter_map(|(id, tables)| Some((*id, tables.rename_sheets(&renames)?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.changes.push(SheetChange {
             from: model_depth,
-            sheets,
+            elements,
+            tables,
         });
     }
 
@@ -1005,21 +1026,30 @@ impl Carried {
         model_depth: usize,
         replayed: bool,
     ) {
-        while let Some(mut changed) = self.validations.pop(step, model_depth) {
+        while let Some(mut changed) = self.changes.pop(step, model_depth) {
             if !replayed {
                 continue;
             }
-            for (id, validations) in &mut changed.sheets {
-                match self.sheets.get_mut(id) {
-                    Some(settings) => {
-                        *validations = settings.elements.exchange_validations(validations.take());
-                    }
+            for ChangedElement {
+                sheet_id,
+                name,
+                held,
+            } in &mut changed.elements
+            {
+                match self.sheets.get_mut(sheet_id) {
+                    Some(settings) => *held = settings.elements.exchange(name, held.take()),
                     None => {
-                        tracing::warn!(sheet_id = *id, "validations of a missing sheet changed");
+                        tracing::warn!(sheet_id = *sheet_id, "elements of a missing sheet changed");
                     }
                 }
             }
-            self.validations.push_inverse(step, changed);
+            for (id, held) in &mut changed.tables {
+                match self.tables.get_mut(id) {
+                    Some(tables) => std::mem::swap(tables, held),
+                    None => tracing::warn!(sheet_id = *id, "tables of a missing sheet changed"),
+                }
+            }
+            self.changes.push_inverse(step, changed);
         }
     }
 
@@ -1049,6 +1079,7 @@ impl Carried {
             from: model_depth,
             held,
             zoom: self.zooms.remove(&id),
+            source: self.copy_sources.insert(id, source),
         });
     }
 
@@ -1067,13 +1098,18 @@ impl Carried {
                 held.weigh(weight);
             }
         }
-        for changed in self.validations.of_step(step, from) {
-            weight.list(&changed.sheets);
-            for (id, validations) in &changed.sheets {
-                if let Some(validations) = validations {
-                    self.texts_still_held(*id, weight);
-                    validations.weigh(weight);
+        for changed in self.changes.of_step(step, from) {
+            weight.list(&changed.elements);
+            for element in &changed.elements {
+                if let Some(held) = &element.held {
+                    self.texts_still_held(element.sheet_id, weight);
+                    held.weigh(weight);
                 }
+            }
+            weight.list(&changed.tables);
+            for (id, tables) in &changed.tables {
+                self.texts_still_held(*id, weight);
+                tables.weigh(weight);
             }
         }
         for entry in tables.iter().rev().take_while(|entry| entry.from == from) {
@@ -1123,7 +1159,7 @@ impl Carried {
     // The model dropped the steps before `bottom`, so no undo asks for what they took.
     pub(crate) fn steps_dropped(&mut self, bottom: usize) {
         self.taken.drop_before(bottom);
-        self.validations.steps_dropped(bottom);
+        self.changes.steps_dropped(bottom);
         let dropped = self.deleted.iter().take_while(|sheet| sheet.from < bottom);
         self.dropped_deletions
             .extend(dropped.filter_map(|sheet| Some((sheet.id, sheet.deletion?))));
@@ -1141,6 +1177,7 @@ impl Carried {
             from: model_depth,
             held: self.sheets.remove(&id),
             zoom: self.zooms.remove(&id),
+            source: self.copy_sources.remove(&id),
         });
     }
 
@@ -1151,6 +1188,22 @@ impl Carried {
             .iter()
             .any(|sheet| sheet.id == id && sheet.deletion > Some(deletion))
             || self.dropped_deletions.get(&id) > Some(&deletion)
+    }
+
+    // The ids of the sheets deleted after `deletion` was the last one. Nothing once that one was
+    // undone, or when the history does not tell.
+    pub(crate) fn deleted_after(&self, deletion: u64) -> Option<HashSet<u32>> {
+        let in_history = self
+            .deleted
+            .iter()
+            .filter_map(|sheet| Some((sheet.id, sheet.deletion?)));
+        let dropped = self.dropped_deletions.iter().map(|(id, at)| (*id, *at));
+        let known: Vec<(u32, u64)> = in_history.chain(dropped).collect();
+        if deletion != 0 && !known.iter().any(|(_, at)| *at == deletion) {
+            return None;
+        }
+        let after = known.into_iter().filter(|(_, at)| *at > deletion);
+        Some(after.map(|(id, _)| id).collect())
     }
 
     // Tells apart the workbooks before and after a sheet is deleted, also once another one
@@ -1187,6 +1240,10 @@ impl Carried {
             sheet.zoom = match sheet.zoom.take() {
                 Some(zoom) => self.zooms.insert(sheet.id, zoom),
                 None => self.zooms.remove(&sheet.id),
+            };
+            sheet.source = match sheet.source.take() {
+                Some(source) => self.copy_sources.insert(sheet.id, source),
+                None => self.copy_sources.remove(&sheet.id),
             };
             match step {
                 HistoryStep::Undo => self.undeleted.push(sheet),
@@ -1302,7 +1359,22 @@ fn escape_text(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-// `budget` is what the workbook has left for the elements `sheet_elements` keeps.
+// Without its cells a sheet is not the text the reader checked, so it is checked again.
+pub(crate) fn check_without_cells(head: &str, tail: &str) -> Result<(), ReadError> {
+    zenkai_xlsx_reader::check_joined_nesting("with a worksheet's settings", &[head, tail])
+}
+
+pub(crate) fn read_checked(
+    part: &str,
+    budget: &mut ElementBudget,
+) -> Result<SheetSettings, ReadError> {
+    let (head, _, tail) = split_at_cell_data(part);
+    check_without_cells(head, tail)?;
+    Ok(read(part, budget))
+}
+
+// `budget` is what the workbook has left for the elements `sheet_elements` keeps. A part
+// that comes from a file goes through `read_checked`.
 pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
     let part = part.strip_prefix('\u{feff}').unwrap_or(part);
     let (head, data, tail) = split_at_cell_data(part);
@@ -1311,12 +1383,12 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         Ok(document) => document,
         Err(error) => {
             tracing::debug!(%error, "sheet settings not readable; the engine reads cells only");
-            return SheetSettings::default();
+            return unread(part);
         }
     };
     let sheet = document.root_element();
     if sheet.tag_name().name() != "worksheet" {
-        return SheetSettings::default();
+        return unread(part);
     }
     let mut settings = SheetSettings {
         properties: properties(sheet),
@@ -1336,6 +1408,13 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         read_row_outline(data, &mut settings.rows);
     }
     settings
+}
+
+fn unread(part: &str) -> SheetSettings {
+    SheetSettings {
+        elements: Elements::unread(part),
+        ..SheetSettings::default()
+    }
 }
 
 // The view of the first workbook window, else the first view: the one IronCalc keeps.
@@ -1529,6 +1608,10 @@ fn read_row_outline(data: &str, rows: &mut Indexed) {
     let mut unnumbered: Option<Outline> = None;
     let mut rest = data;
     while let Some(at) = rest.find('<') {
+        if let Some(skipped) = skipped_markup(&rest[at..]) {
+            rest = &rest[at + skipped..];
+            continue;
+        }
         rest = &rest[at + 1..];
         let end = rest.find('>').unwrap_or(rest.len());
         let tag = &rest[..end];
@@ -1607,10 +1690,24 @@ pub(crate) fn split_at_cell_data(part: &str) -> (&str, &str, &str) {
     (&part[..start], &part[open_end..close], &part[close_end..])
 }
 
+// How much of `rest` is the comment, CDATA section or processing instruction it starts with, where
+// a `<` opens nothing. One that never closes takes all of it.
+fn skipped_markup(rest: &str) -> Option<usize> {
+    let (open, close) = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+        .into_iter()
+        .find(|(open, _)| rest.starts_with(open))?;
+    let end = rest[open.len()..].find(close);
+    Some(end.map_or(rest.len(), |end| open.len() + end + close.len()))
+}
+
 fn cell_data_start(part: &str) -> Option<(usize, usize)> {
     let mut offset = 0;
     while let Some(at) = part[offset..].find('<') {
         let start = offset + at;
+        if let Some(skipped) = skipped_markup(&part[start..]) {
+            offset = start + skipped;
+            continue;
+        }
         let end = start + part[start..].find('>')? + 1;
         let tag = &part[start + 1..end - 1];
         let name = tag
@@ -1660,14 +1757,8 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
     while let Some(at) = part[offset..].find('<') {
         let start = offset + at;
         let rest = &part[start..];
-        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
-            .into_iter()
-            .find(|(open, _)| rest.starts_with(open));
-        if let Some((open, close)) = skipped {
-            let Some(end) = rest[open.len()..].find(close) else {
-                return found;
-            };
-            offset = start + open.len() + end + close.len();
+        if let Some(skipped) = skipped_markup(rest) {
+            offset = start + skipped;
             continue;
         }
         offset = start + 1;
@@ -1787,6 +1878,9 @@ mod tests {
         assert!(!carried.deleted_since(3, 0));
         carried.sheet_deleted(3, 2);
         assert_eq!(carried.deletion(), 3);
+        assert_eq!(carried.deleted_after(0), Some(HashSet::from([1, 2, 3])));
+        assert_eq!(carried.deleted_after(2), Some(HashSet::from([3])));
+        assert_eq!(carried.deleted_after(4), None);
         carried.deletes_replayed(HistoryStep::Undo, 2, true);
         assert_eq!(carried.deletion(), 2);
     }
@@ -1799,10 +1893,22 @@ mod tests {
         }
         carried.steps_dropped(2);
         let mut kept = Vec::new();
-        while let Some(changed) = carried.validations.pop(HistoryStep::Undo, 0) {
+        while let Some(changed) = carried.changes.pop(HistoryStep::Undo, 0) {
             kept.push(changed.from);
         }
         assert_eq!(kept, [2]);
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_read_tells_whether_it_named_validations() {
+        let lost = |part: &str| {
+            let settings = read(part, &mut ElementBudget::workbook());
+            settings.elements.validations_lost()
+        };
+        for (open, close) in [("<worksheet><unclosed>", "</worksheet>"), ("<a>", "</a>")] {
+            assert!(lost(&format!("{open}<dataValidations/>{close}")), "{open}");
+            assert!(!lost(&format!("{open}<sheetData/>{close}")), "{open}");
+        }
     }
 
     #[test]
@@ -1991,6 +2097,76 @@ mod tests {
         assert_eq!(after, "<!-- </x:sheetData> -->");
         let commented = format!("<sheetData>{data}<!-- </sheetData> -->");
         assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
+    }
+
+    // Each holds a whole tag before the lookalike, so the `>` of that tag does not end the markup.
+    const HIDDEN: [&str; 3] = [
+        "<!-- <a> LOOKALIKE -->",
+        "<?pi <a> LOOKALIKE ?>",
+        "<sheetPr><![CDATA[<a> LOOKALIKE]]></sheetPr>",
+    ];
+
+    #[test]
+    fn cell_data_starts_at_its_own_start_tag_and_never_at_one_inside_markup() {
+        let data = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
+        for lookalike in ["<sheetData>", "<sheetData/>", "<x:sheetData>"] {
+            for hidden in HIDDEN {
+                let hidden = hidden.replace("LOOKALIKE", lookalike);
+                let part = sheet(&format!("{hidden}<sheetData>{data}</sheetData><a/>"));
+                let (head, cells, tail) = split_at_cell_data(&part);
+                assert!(head.ends_with(&hidden), "{head}");
+                assert_eq!(cells, data, "{hidden}");
+                assert_eq!(tail, "<a/></worksheet>", "{hidden}");
+            }
+        }
+        for unclosed in [
+            "<!-- <a> <sheetData></sheetData>",
+            "<![CDATA[<a> <sheetData></sheetData>",
+            "<?pi <a> <sheetData></sheetData>",
+        ] {
+            assert_eq!(split_at_cell_data(unclosed), (unclosed, "", ""));
+        }
+    }
+
+    #[test]
+    fn a_sheet_without_its_cells_is_checked_before_it_is_parsed() {
+        let nested = |levels: usize| {
+            let inner = levels - 1;
+            let part = format!(
+                r#"<worksheet><sheetData><row r="1"/></sheetData>{}{}</worksheet>"#,
+                "<x>".repeat(inner),
+                "</x>".repeat(inner)
+            );
+            read_checked(&part, &mut ElementBudget::workbook())
+        };
+        assert!(nested(256).is_ok());
+        assert!(matches!(nested(257), Err(ReadError::Unsafe(_))));
+    }
+
+    #[test]
+    fn a_sheet_tag_inside_a_comment_loses_no_settings() {
+        let settings = r#"<sheetPr><tabColor rgb="FFFF0000"/></sheetPr><cols><col min="2" max="3" width="9" outlineLevel="1"/></cols>"#;
+        let rest =
+            r#"<sheetData><row r="2" outlineLevel="1"/></sheetData><printOptions gridLines="1"/>"#;
+        let plain = sheet(&format!("{settings}{rest}"));
+        let commented = sheet(&format!("<!-- <a> <sheetData> -->{settings}{rest}"));
+        let read = |part: &str| read(part, &mut ElementBudget::workbook());
+        assert!(!read(&plain).properties.is_empty() && !read(&plain).print.is_empty());
+        assert_eq!(read(&commented), read(&plain));
+    }
+
+    #[test]
+    fn a_row_inside_markup_groups_nothing() {
+        for hidden in HIDDEN {
+            let hidden = hidden.replace("LOOKALIKE", r#"<row r="5" outlineLevel="3"/>"#);
+            let mut rows = Indexed::default();
+            read_row_outline(
+                &format!(r#"{hidden}<row r="9" outlineLevel="1"/>"#),
+                &mut rows,
+            );
+            let levels: Vec<_> = rows.outline.iter().map(|(r, o)| (*r, o.level)).collect();
+            assert_eq!(levels, [(9, 1)], "{hidden}");
+        }
     }
 
     #[test]

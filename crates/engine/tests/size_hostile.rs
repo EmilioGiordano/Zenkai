@@ -83,8 +83,9 @@ fn a_sheet_default_never_overwrites_a_column_whose_own_entry_comes_first() {
         book.set_default_column_width(SHEET, 145.0).unwrap();
         assert_eq!(width_at(&book, 2), Some(210.0), "{reader:?}");
         assert_eq!(width_at(&book, 3), Some(210.0), "{reader:?}");
-        assert_eq!(width_at(&book, 0), Some(145.0), "{reader:?}");
-        assert_eq!(width_at(&book, 9), Some(145.0), "{reader:?}");
+        for size in book.column_sizes(SHEET, &[0, 9].map(|col| ColIdx::new(col).unwrap())) {
+            assert_eq!((size.pixels, size.own), (145.0, false), "{reader:?}");
+        }
         book.undo().unwrap();
         assert_eq!(width_at(&book, 2), Some(210.0), "{reader:?}");
     }

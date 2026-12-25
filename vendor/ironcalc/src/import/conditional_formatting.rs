@@ -15,6 +15,15 @@ use ironcalc_base::types::{Color, Dxf, Theme};
 use super::styles::parse_dxf;
 use super::util::{get_attribute, get_color};
 
+/// The index of an empty format, for a rule that has none: 0 would give it the first format
+/// of the file. `found` keeps it, so the rules of a sheet share one.
+fn empty_format(dxfs: &mut Vec<Dxf>, found: &mut Option<u32>) -> u32 {
+    *found.get_or_insert_with(|| {
+        dxfs.push(Dxf::default());
+        dxfs.len() as u32 - 1
+    })
+}
+
 fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
     let val = node.attribute("val").unwrap_or("0");
     match node.attribute("type").unwrap_or("num") {
@@ -195,6 +204,7 @@ fn parse_x14_standalone_rules(
     ws: Node,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
+    empty: &mut Option<u32>,
 ) -> Result<Vec<ConditionalFormatting>, XlsxError> {
     let mut result = Vec::new();
     for ext_lst in ws.children().filter(|n| n.has_tag_name("extLst")) {
@@ -228,7 +238,9 @@ fn parse_x14_standalone_rules(
                                 Some(r) => r,
                                 None => continue,
                             },
-                            Some("expression") => parse_x14_expression_rule(rule, theme, dxfs)?,
+                            Some("expression") => {
+                                parse_x14_expression_rule(rule, theme, dxfs, empty)?
+                            }
                             _ => continue,
                         };
 
@@ -337,6 +349,7 @@ fn parse_x14_expression_rule(
     rule: Node,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
+    empty: &mut Option<u32>,
 ) -> Result<CfRule, XlsxError> {
     // Formula lives in <xm:f> (local name "f").
     let formula = rule
@@ -354,7 +367,7 @@ fn parse_x14_expression_rule(
             dxfs.push(dxf);
             id
         }
-        None => 0,
+        None => empty_format(dxfs, empty),
     };
     Ok(CfRule::Formula {
         formula: format!("={formula}"),
@@ -422,6 +435,7 @@ pub(super) fn load_conditional_formatting(
     dxfs: &mut Vec<Dxf>,
 ) -> Result<Vec<ConditionalFormatting>, XlsxError> {
     let x14_data_bars = parse_x14_data_bars(ws, theme);
+    let mut empty = None;
     let mut result = Vec::new();
 
     for cf in ws
@@ -436,15 +450,21 @@ pub(super) fn load_conditional_formatting(
                 .unwrap_or("0")
                 .parse::<u32>()
                 .unwrap_or(0);
-            let dxf_id = cf_rule
-                .attribute("dxfId")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
             let stop_if_true = cf_rule.attribute("stopIfTrue") == Some("1");
 
             let cf_type = match cf_rule.attribute("type") {
                 Some(t) => t,
                 None => continue,
+            };
+            let listed = cf_rule
+                .attribute("dxfId")
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&id| (id as usize) < dxfs.len());
+            let dxf_id = match (listed, cf_type) {
+                (Some(id), _) => id,
+                // These hold their format in themselves.
+                (None, "colorScale" | "dataBar" | "iconSet") => 0,
+                (None, _) => empty_format(dxfs, &mut empty),
             };
 
             let rule = match cf_type {
@@ -722,7 +742,7 @@ pub(super) fn load_conditional_formatting(
         }
     }
 
-    result.extend(parse_x14_standalone_rules(ws, theme, dxfs)?);
+    result.extend(parse_x14_standalone_rules(ws, theme, dxfs, &mut empty)?);
 
     // Excel: priority=1 is the most important rule (lowest number wins).
     // IronCalc: the highest priority number wins (new rules get max+1 and override old ones).
@@ -748,6 +768,47 @@ mod tests {
 
     fn dummy_theme() -> Theme {
         Theme::default()
+    }
+
+    #[test]
+    fn rules_with_no_format_share_an_empty_one() {
+        let xml = r#"<worksheet
+            xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+            xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+            <conditionalFormatting sqref="A1:A3">
+              <cfRule type="expression" priority="1" stopIfTrue="1"><formula>A1=1</formula></cfRule>
+              <cfRule type="expression" priority="2" dxfId="0"><formula>A1=2</formula></cfRule>
+              <cfRule type="expression" priority="3" dxfId="7"><formula>A1=3</formula></cfRule>
+            </conditionalFormatting>
+            <extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting>
+              <x14:cfRule type="expression" priority="4" id="{B7D9DC0D}"><xm:f>Key!B3</xm:f></x14:cfRule>
+              <xm:sqref>C9</xm:sqref>
+            </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>
+        </worksheet>"#;
+        let doc = parse_ws(xml);
+        let first = Dxf {
+            font: Some(Default::default()),
+            ..Dxf::default()
+        };
+        let mut dxfs = vec![first.clone()];
+        let rules =
+            load_conditional_formatting(doc.root_element(), &dummy_theme(), &mut dxfs).unwrap();
+        let ids: Vec<Option<u32>> = rules.iter().map(|cf| cf.cf_rule.dxf_id()).collect();
+        assert_eq!(ids, [Some(1), Some(0), Some(1), Some(1)]);
+        assert_eq!(dxfs, [first, Dxf::default()]);
+    }
+
+    #[test]
+    fn a_color_scale_adds_no_format() {
+        let doc = parse_ws(
+            r#"<worksheet><conditionalFormatting sqref="A1:A3"><cfRule type="colorScale" priority="1"><colorScale>
+            <cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/>
+            </colorScale></cfRule></conditionalFormatting></worksheet>"#,
+        );
+        let mut dxfs = Vec::new();
+        let rules =
+            load_conditional_formatting(doc.root_element(), &dummy_theme(), &mut dxfs).unwrap();
+        assert_eq!((rules.len(), dxfs.len()), (1, 0));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::TestAppContext;
 use rust_xlsxwriter::{Note, Table, TableColumn, Workbook as Source, Worksheet};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, open_xlsx, save_xlsx};
-use zenkai_types::{CellPos, LineAxis, LineChange};
+use zenkai_types::{CellPos, LineAxis, LineChange, Range, SheetId, StyleChange};
 
 use super::harness::Harness;
 use crate::actions;
@@ -307,4 +307,54 @@ fn a_refused_run_takes_back_the_table_columns_deleted_before_it(cx: &mut TestApp
     // The next undo is of the formula typed before the refused delete.
     app.undo();
     assert_eq!(app.input("F1"), "");
+}
+
+#[gpui_kit::test]
+fn of_several_areas_only_the_one_under_the_header_takes_the_format_below(cx: &mut TestAppContext) {
+    const SHEET: SheetId = SheetId(0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), Beside::Nothing);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let range = |text: &str| Range::parse_a1(text).unwrap();
+    book.apply_style(SHEET, range("B4:D4"), StyleChange::Bold(true))
+        .unwrap();
+    book.set_number_format(SHEET, range("B5:D5"), "0.00")
+        .unwrap();
+    book.set_number_format(SHEET, range("B9"), "@").unwrap();
+    book.set_number_format(SHEET, range("B10"), "0%").unwrap();
+    let mut app = Harness::open(cx, book);
+    let looks = |app: &mut Harness<'_>| {
+        app.with_workbook(|workbook, sheet| {
+            ["B4", "B5", "D5", "B6", "B10", "B11", "B12"].map(|cell| {
+                let style = workbook.cell(sheet, CellPos::parse_a1(cell).unwrap()).style;
+                (style.num_fmt, style.bold)
+            })
+        })
+    };
+    let depth = app.with_workbook(|workbook, _| workbook.undo_depth());
+    let start = looks(&mut app);
+    app.select_areas(&[&rows(5), &rows(10)]);
+    app.dispatch(actions::InsertRows);
+    let inserted = looks(&mut app);
+    let expected = [
+        ("general", true),
+        ("0.00", false),
+        ("0.00", false),
+        ("0.00", false),
+        ("@", false),
+        ("@", false),
+        ("0%", false),
+    ];
+    assert_eq!(
+        inserted,
+        expected.map(|(code, bold)| (code.to_string(), bold))
+    );
+    app.undo();
+    assert_eq!(looks(&mut app), start);
+    app.dispatch(actions::Redo);
+    assert_eq!(looks(&mut app), inserted);
+    assert_eq!(
+        app.with_workbook(|workbook, _| workbook.undo_depth()),
+        depth + 1
+    );
 }

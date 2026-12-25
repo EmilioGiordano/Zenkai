@@ -666,6 +666,7 @@ impl<'a> Model<'a> {
             formulas,
             names,
             rules,
+            tables: Vec::new(),
         })
     }
 
@@ -828,6 +829,7 @@ impl<'a> Model<'a> {
             view_id: 0,
             variable_stack: HashMap::new(),
             variable_cells: HashMap::new(),
+            noted_cell: None,
             last_variable_id: 0,
             lambdas: HashMap::new(),
             last_lambda_id: 0,

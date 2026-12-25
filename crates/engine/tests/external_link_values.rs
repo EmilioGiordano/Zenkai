@@ -224,6 +224,39 @@ fn edits_beside_a_link_and_of_a_cell_it_reads_keep_its_value() {
     }
 }
 
+// The other workbook has a sheet with the name this one loses, which stays in the links.
+#[test]
+fn a_sheet_renamed_added_or_moved_keeps_the_values_of_the_links() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("linked.xlsx");
+        write_linked_file(&path);
+        let mut book = open(&path, reader);
+
+        book.rename_sheet(SHEET, "Sales").unwrap();
+        assert_shown(&book, &SHOWN);
+        save(&book, &path, SaveTarget::Document);
+        assert_all_kept(&path, reader);
+
+        book.add_sheet().unwrap();
+        assert_shown(&book, &SHOWN);
+        save(&book, &path, SaveTarget::Document);
+        assert_all_kept(&path, reader);
+
+        book.move_sheet(SHEET, 1).unwrap();
+        save(&book, &path, SaveTarget::Document);
+        // The sheet stays in its part, second in the workbook.
+        assert_saved(&path, &LINKS);
+        assert_saved(&path, &[READS_LINK, SUM_OF_LINKS]);
+        let reopened = open(&path, reader);
+        assert_eq!(reopened.sheets()[1].name, "Sales");
+        for (cell, text) in SHOWN {
+            let shown = reopened.cell(SheetId(1), at(cell)).text;
+            assert_eq!(shown, text, "{reader:?} {cell}");
+        }
+    }
+}
+
 #[test]
 fn replacing_a_link_calculates_what_reads_it_and_undo_gives_its_value_back() {
     for reader in READERS {

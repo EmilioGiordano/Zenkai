@@ -145,14 +145,14 @@ fn a_save_that_writes_every_part_writes_the_cells_it_covers_now() {
     for target in TARGETS {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened(&dir.path().join("table.xlsx"));
-        book.add_sheet().unwrap();
-        let path = dir.path().join("saved.xlsx");
+        // Another kind of file, so the save writes every part.
+        let path = dir.path().join("saved.xlsm");
         let names = ["Sheet1!$B$3:$B$5", "SUM(Sheet1!$B$3:$B$5)+Sheet1!$B$5"];
         saved(&book, &path, target, false, names);
 
         // The file has no table by now, and the cells of the one of the workbook move.
         book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
-        let path = dir.path().join("moved.xlsx");
+        let path = dir.path().join("moved.xlsm");
         let names = ["Sheet1!$B$4:$B$6", "SUM(Sheet1!$B$4:$B$6)+Sheet1!$B$6"];
         saved(&book, &path, target, false, names);
         assert_eq!(shown(&book), ["36", "50", "100"]);
@@ -223,20 +223,16 @@ fn a_file_that_keeps_the_table_keeps_the_names_of_all_of_it() {
 
 #[test]
 fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
-    let drops: [fn(&mut Workbook); 2] = [
-        |book| book.set_input(DATA, at("B2"), "Renamed").unwrap(),
-        |book| {
-            book.add_sheet().unwrap();
-        },
-    ];
-    for (target, drop_table) in TARGETS
+    // A header the table does not know, and another kind of file, which writes every part.
+    let drops = [("Renamed", "xlsx"), ("Qty", "xlsm")];
+    for (target, (header, extension)) in TARGETS
         .into_iter()
         .flat_map(|target| drops.map(|d| (target, d)))
     {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened_whole(&dir.path().join("table.xlsx"));
-        drop_table(&mut book);
-        let path = dir.path().join("saved.xlsx");
+        book.set_input(DATA, at("B2"), header).unwrap();
+        let path = dir.path().join("saved").with_extension(extension);
         let names = [
             "ROWS(Sheet1!$A$3:$B$5)",
             "SUM(Sheet1!$A$3:$B$5)+Sheet1!$B$5",
@@ -246,7 +242,7 @@ fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
         assert_eq!(shown(&book), ["3", "50", "362"]);
 
         book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
-        let path = dir.path().join("moved.xlsx");
+        let path = dir.path().join("moved").with_extension(extension);
         let names = [
             "ROWS(Sheet1!$A$4:$B$6)",
             "SUM(Sheet1!$A$4:$B$6)+Sheet1!$B$6",

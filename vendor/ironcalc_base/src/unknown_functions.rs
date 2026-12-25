@@ -371,6 +371,22 @@ fn calls_of_sheet(
 }
 
 impl Model<'_> {
+    /// Which of `formulas`, of the sheet, lead to a function that is not known here or to another
+    /// workbook, themselves or through names, by index: opening a file keeps the value it holds
+    /// for them. Each name is looked at once.
+    pub fn formulas_that_keep_file_values(
+        &self,
+        sheet: u32,
+        formulas: &[(Node, StaticResult)],
+    ) -> HashSet<i32> {
+        let (per_formula, reach) = calls_of_sheet(formulas, sheet, &self.parsed_defined_names);
+        (0i32..)
+            .zip(&per_formula)
+            .filter(|(_, calls)| reach.keeps_value_of(calls))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     /// The formula of a cell for the row it moves to together with the value it keeps: as
     /// [Model::extend_to()], but its references to another workbook stay, as the value came from
     /// the cells they name.

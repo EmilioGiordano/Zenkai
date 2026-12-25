@@ -7,6 +7,8 @@ use zenkai_types::{CellPos, SheetId};
 use super::goal_seek::Session;
 use super::harness::Harness;
 use crate::actions;
+use crate::document::FileJob;
+use crate::pending_save::{AfterJob, JobEnd};
 use crate::whole_history;
 use zenkai_i18n::t;
 
@@ -261,4 +263,44 @@ fn save_as_while_the_status_is_open_is_refused(cx: &mut TestAppContext) {
         app.notice_texts()
             .contains(&t!("goal.finish_first").to_string())
     );
+}
+
+// The end of an autosave that was running when Save was pressed.
+fn end_the_autosave(app: &mut Harness<'_>) {
+    app.update_in(|workspace, window, cx| {
+        let id = workspace.documents.active_id().unwrap();
+        let document = workspace.documents.get_mut(id).unwrap();
+        let generation = document.generation();
+        document.end_file_job(generation);
+        assert_eq!(
+            document.settle_save(generation, JobEnd::Autosaved),
+            AfterJob::SaveAgain
+        );
+        workspace.save_again(id, window, cx);
+    });
+    app.settle();
+}
+
+#[gpui_kit::test]
+fn a_save_that_waited_does_not_write_the_preview(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, path) = open_saved_book(cx, directory.path());
+    app.update(|workspace, _| {
+        let id = workspace.documents.active_id().unwrap();
+        let document = workspace.documents.get_mut(id).unwrap();
+        assert!(document.begin_file_job(FileJob::Autosaving).is_some());
+    });
+    app.dispatch(actions::Save);
+    solve_b1_to_twelve(&mut app);
+    end_the_autosave(&mut app);
+    assert!(in_status(&mut app));
+    assert_eq!(stored_a1(&path), "2", "the file has no preview");
+    assert!(
+        app.notice_texts()
+            .contains(&t!("goal.finish_first").to_string())
+    );
+    app.dispatch(actions::KeepGoalSeek);
+    app.dispatch(actions::Save);
+    let stored: f64 = stored_a1(&path).parse().unwrap();
+    assert!((stored - 4.0).abs() < 1e-6, "the next save writes {stored}");
 }

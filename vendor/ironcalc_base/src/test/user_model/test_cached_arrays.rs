@@ -246,6 +246,40 @@ fn moving_rows_over_cached_arrays_moves_them_whole() {
 }
 
 #[test]
+fn kept_cells_put_back_a_cached_array_that_was_cleared() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+    for (at, (width, height), formula) in [
+        (SPILL, (2, 9), "=BDH(A1,\"PX_LAST\")"),
+        (CSE, (2, 2), "=BDS(A1,\"TOP\")"),
+    ] {
+        let area = Area {
+            sheet: 0,
+            row: at.0,
+            column: at.1,
+            width,
+            height,
+        };
+        let kept = (at.0..at.0 + height)
+            .flat_map(|row| (at.1..at.1 + width).map(move |column| (row, column)))
+            .map(|(row, column)| {
+                let formula = ((row, column) == at).then(|| formula.to_string());
+                (row, column, formula, before[&(row, column)].clone())
+            })
+            .collect();
+        model.range_clear_contents(&area).unwrap();
+        let cleared = cells(&model);
+        model.set_kept_cells(0, kept).unwrap();
+        assert_eq!(cells(&model), before);
+        assert_arrays_at(&model, SPILL, CSE, "A1");
+        model.undo().unwrap();
+        assert_eq!(cells(&model), cleared);
+        model.redo().unwrap();
+        assert_eq!(cells(&model), before);
+    }
+}
+
+#[test]
 fn a_step_that_would_split_a_cached_array_is_refused() {
     let mut model = cached_arrays();
     let before = cells(&model);
@@ -428,6 +462,31 @@ fn cutting_and_pasting_a_cached_cell_keeps_its_value_and_copying_it_evaluates_it
         .unwrap();
     assert_eq!(model.get_formatted_cell_value(0, 5, 9).unwrap(), "#NAME?");
     assert_eq!(model.get_formatted_cell_value(0, 2, 8).unwrap(), "9");
+}
+
+#[test]
+fn a_cached_cell_whose_formula_passes_the_length_limit_when_cut_is_refused() {
+    let mut book = cached_arrays().get_model().workbook.clone();
+    let formula = format!(
+        "BDP(\"{}\",R[0]C[-7])",
+        "x".repeat(8_192 - "=BDP(\"\",A1)".len())
+    );
+    let cell = book.worksheets[0].sheet_data.get(1, 8).unwrap();
+    let index = cell.get_formula().unwrap() as usize;
+    book.worksheets[0].shared_formulas[index] = formula;
+    let mut model = UserModel::from_model(Model::from_workbook(book, "en").unwrap());
+    model.new_sheet().unwrap();
+    assert_eq!(model.get_cell_content(0, 1, 8).unwrap().len(), 8_192);
+    let before = cells(&model);
+
+    model.set_selected_sheet(0).unwrap();
+    model.set_selected_cell(1, 8).unwrap();
+    let cut = model.copy_to_clipboard().unwrap();
+    model.set_selected_sheet(1).unwrap();
+    model.set_selected_cell(1, 8).unwrap();
+    let refused = model.paste_from_clipboard(0, (1, 8, 1, 8), &cut.data, true);
+    assert!(refused.unwrap_err().contains("8192"));
+    assert_eq!(cells(&model), before);
 }
 
 #[test]

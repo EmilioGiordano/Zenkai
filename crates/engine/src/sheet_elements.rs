@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
-use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
+use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks, with_sheets_renamed_in_xml};
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
 use crate::file::Unsupported;
@@ -67,6 +67,9 @@ const CARRIED: [(&str, Place); 15] = [
     ("controls", Place::AfterBreaks),
     ("tableParts", Place::AfterBreaks),
 ];
+
+// Those a renamed sheet is named in, besides the validations.
+const LOCATED: [&str; 3] = ["hyperlinks", "oleObjects", "controls"];
 
 // What a save that writes every part writes of these: they need no other part of the file.
 const WRITTEN_WHOLE: [&str; 2] = [VALIDATIONS, "ignoredErrors"];
@@ -159,7 +162,8 @@ pub(crate) struct Element {
     place: Place,
     // Shared, so a save takes the elements without copying their text.
     xml: Arc<str>,
-    // Of `xml`, taken once when read.
+    // Of `xml`, taken once when read, and kept while only the names of sheets change in it:
+    // a save gives them to the file's own copy, so they are no reason to write the sheet again.
     digest: u64,
     reach: Reach,
 }
@@ -284,6 +288,14 @@ impl Elements {
         read.validations_lost =
             !read.holds_validations() && names.any(|n| n.tag_name().name() == VALIDATIONS);
         read
+    }
+
+    // Of a sheet part that cannot be parsed: any mention counts, so no loss goes untold.
+    pub(crate) fn unread(part: &str) -> Elements {
+        Elements {
+            validations_lost: part.contains(VALIDATIONS),
+            ..Elements::default()
+        }
     }
 
     fn read_kept(sheet: Node, budget: &mut ElementBudget) -> Elements {
@@ -561,10 +573,74 @@ impl Elements {
         self.all().map(Element::bytes).sum()
     }
 
-    // A sheet the validations may read was renamed or deleted. Returns them as they were when
-    // they change. Longer names can take them past the caps, whose rest for the workbook is
-    // `left`; they go then, and the next save says so.
-    pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, left: usize) -> Option<Element> {
+    // A sheet the elements may name was renamed or deleted. Returns those that change as they
+    // were. Longer names can take them past the caps, whose rest for the workbook is `left`;
+    // they go then, and the next save says so.
+    pub(crate) fn sheet_changed(
+        &mut self,
+        change: SheetEdit<'_>,
+        mut left: usize,
+    ) -> Vec<(&'static str, Element)> {
+        let mut changed = Vec::new();
+        let before = self.bytes();
+        if let Some(validations) = self.validations_changed(change, left) {
+            changed.push((VALIDATIONS, validations));
+            left = (left + before).saturating_sub(self.bytes());
+        }
+        let Some(renames) = change.renames() else {
+            return changed;
+        };
+        for name in LOCATED {
+            let room = left.min(MAX_ELEMENT_BYTES.saturating_sub(self.bytes()));
+            let Some(element) = self.all_mut().find(|e| e.name == name) else {
+                continue;
+            };
+            let renamed = match with_sheets_renamed_in_xml(&element.xml, &renames) {
+                Ok(Some(renamed)) => renamed,
+                Ok(None) => continue,
+                Err(error) => {
+                    // It names no sheet a reader finds, and a save into its file refuses to.
+                    tracing::debug!(%error, element = name, "a renamed sheet is not followed");
+                    continue;
+                }
+            };
+            let grown = renamed.len().saturating_sub(element.xml.len());
+            let previous = element.clone();
+            if grown > room {
+                tracing::warn!(
+                    element = name,
+                    "too large with the new sheet name, not kept"
+                );
+                self.lose(name);
+            } else {
+                element.xml = renamed.into();
+                left -= grown;
+            }
+            changed.push((name, previous));
+        }
+        changed
+    }
+
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut Element> {
+        let linked = match &mut self.linked {
+            Linked::Kept { elements, .. } => elements.as_mut_slice(),
+            Linked::TablesOnly { table_parts } => std::slice::from_mut(table_parts),
+            Linked::Dropped => &mut [],
+        };
+        linked.iter_mut().chain(&mut self.standalone)
+    }
+
+    // With an element that points into the relationships part go all that do.
+    fn lose(&mut self, name: &str) {
+        let standalone = self.standalone.len();
+        self.standalone.retain(|element| element.name != name);
+        if self.standalone.len() == standalone {
+            self.linked = Linked::Dropped;
+            self.notes = None;
+        }
+    }
+
+    fn validations_changed(&mut self, change: SheetEdit<'_>, left: usize) -> Option<Element> {
         let at = self
             .standalone
             .iter()
@@ -576,7 +652,10 @@ impl Elements {
             Ok(Some(xml)) => {
                 let element = &mut self.standalone[at];
                 let changed = Element {
-                    digest: digest(&xml),
+                    digest: match change {
+                        SheetEdit::Renamed { .. } => element.digest,
+                        SheetEdit::Deleted { .. } => digest(&xml),
+                    },
                     xml: xml.into(),
                     ..element.clone()
                 };
@@ -611,8 +690,23 @@ impl Elements {
         copy
     }
 
-    // Only for a sheet that has validations: `None` stands for lost ones.
-    pub(crate) fn exchange_validations(&mut self, held: Option<Element>) -> Option<Element> {
+    // Only for a sheet that has the element: `None` stands for a lost one. One that was lost
+    // since does not come back, but for the validations.
+    pub(crate) fn exchange(&mut self, name: &str, held: Option<Element>) -> Option<Element> {
+        if name == VALIDATIONS {
+            return self.exchange_validations(held);
+        }
+        let now = self.all_mut().find(|element| element.name == name)?;
+        match held {
+            Some(held) => Some(std::mem::replace(now, held)),
+            None => {
+                self.lose(name);
+                None
+            }
+        }
+    }
+
+    fn exchange_validations(&mut self, held: Option<Element>) -> Option<Element> {
         self.validations_lost = held.is_none();
         let at = self.standalone.iter().position(|e| e.name == VALIDATIONS);
         let now = at.map(|at| self.standalone.remove(at));
@@ -1190,7 +1284,9 @@ mod tests {
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
         Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
     };
-    use crate::data_validations::{ChangedValidations, SheetEdit, ValidationHistory};
+    use crate::data_validations::{
+        ChangedElement, SheetChange, SheetChangeHistory, SheetEdit, VALIDATIONS,
+    };
     use crate::file::Unsupported;
     use crate::model::HistoryStep;
     use crate::saved::Remains;
@@ -1356,24 +1452,53 @@ mod tests {
             new: "Sales",
         };
         let mut changed = read.clone();
-        let before = changed.sheet_changed(renamed, 1).unwrap();
-        assert_eq!(changed, elements(&sheet.replace("Data!", "Sales!")));
-        assert_eq!(
-            hashed(&changed),
-            hashed(&elements(&sheet.replace("Data!", "Sales!")))
-        );
-        assert_eq!(changed.sheet_changed(renamed, 1), None);
-        let after = changed.exchange_validations(Some(before));
+        let (_, before) = changed.sheet_changed(renamed, 1).remove(0);
+        let in_order = elements(&sheet.replace("Data!", "Sales!"));
+        assert_eq!(written(&changed), written(&in_order));
+        assert_eq!(hashed(&changed), hashed(&read));
+        assert!(changed.sheet_changed(renamed, 1).is_empty());
+        let after = changed.exchange(VALIDATIONS, Some(before));
         assert_eq!(changed, read);
-        changed.exchange_validations(after);
-        assert_eq!(changed, elements(&sheet.replace("Data!", "Sales!")));
+        changed.exchange(VALIDATIONS, after);
+        assert_eq!(written(&changed), written(&in_order));
 
         let mut full = read.clone();
-        let before = full.sheet_changed(renamed, 0);
+        let before = full.sheet_changed(renamed, 0).pop().map(|(_, held)| held);
         assert!(!full.kinds().contains(&Unsupported::DataValidation));
         assert!(full.validations_lost());
-        assert_eq!(full.exchange_validations(before), None);
+        assert_eq!(full.exchange(VALIDATIONS, before), None);
         assert_eq!(full, read);
+    }
+
+    #[test]
+    fn links_and_controls_follow_a_renamed_sheet_and_come_back() {
+        let sheet = concat!(
+            r#"<hyperlinks><hyperlink ref="A1" location="Data!A1" display="Data!A1"/>"#,
+            r#"<hyperlink ref="A2" r:id="rId1" location="Data!A1"/></hyperlinks>"#,
+            r#"<drawing r:id="rId2"/><controls><control shapeId="1" r:id="rId3">"#,
+            r#"<controlPr linkedCell="Data!B1"/></control></controls>"#
+        );
+        let read = elements(sheet);
+        let renamed = SheetEdit::Renamed {
+            old: "Data",
+            new: "Sales",
+        };
+        let mut changed = read.clone();
+        let before = changed.sheet_changed(renamed, usize::MAX);
+        let expected = sheet
+            .replacen("location=\"Data", "location=\"Sales", 1)
+            .replace("linkedCell=\"Data", "linkedCell=\"Sales");
+        assert_eq!(written(&changed), written(&elements(&expected)));
+        assert_eq!(hashed(&changed), hashed(&read));
+        for (name, held) in before {
+            assert!(changed.exchange(name, Some(held)).is_some());
+        }
+        assert_eq!(changed, read);
+
+        let mut full = read.clone();
+        assert_eq!(full.sheet_changed(renamed, 0).len(), 1);
+        assert_eq!(full.relationships(), Relationships::Dropped);
+        assert_eq!(full.exchange("hyperlinks", None), None);
     }
 
     #[test]
@@ -1381,7 +1506,7 @@ mod tests {
         let mut sheet = elements(
             r#"<dataValidations count="1"><dataValidation sqref="A1"><formula1>Data_0!A1</formula1></dataValidation></dataValidations>"#,
         );
-        let mut history = ValidationHistory::default();
+        let mut history = SheetChangeHistory::default();
         let mut one = 0;
         for step in 0..3 {
             let (old, new) = (format!("Data_{step}"), format!("Data_{}", step + 1));
@@ -1389,20 +1514,25 @@ mod tests {
                 old: &old,
                 new: &new,
             };
-            let before = sheet.sheet_changed(edit, 0).unwrap();
+            let (name, before) = sheet.sheet_changed(edit, 0).remove(0);
             one = before.bytes();
-            history.push(ChangedValidations {
+            history.push(SheetChange {
                 from: step,
-                sheets: vec![(1, Some(before))],
+                elements: vec![ChangedElement {
+                    sheet_id: 1,
+                    name,
+                    held: Some(before),
+                }],
+                tables: Vec::new(),
             });
         }
         history.forget_past(3 * one);
         history.forget_past(2 * one);
         for (depth, kept) in [(2, true), (1, true), (0, false)] {
             let mut step = history.pop(HistoryStep::Undo, depth).unwrap();
-            let before = step.sheets.remove(0).1;
+            let before = step.elements.remove(0).held;
             assert_eq!(before.is_some(), kept, "{depth}");
-            sheet.exchange_validations(before);
+            sheet.exchange(VALIDATIONS, before);
             assert_eq!(sheet.validations_lost(), !kept);
         }
     }
