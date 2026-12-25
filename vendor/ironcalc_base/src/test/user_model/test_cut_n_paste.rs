@@ -855,6 +855,41 @@ fn pasting_literal_text_from_a_text_cell_stays_text() {
     }
 }
 
+// A file may hold such a text in a cell without the quote prefix.
+#[test]
+fn pasting_an_unquoted_text_that_would_be_typed_as_something_else_stays_text() {
+    for input in [
+        "=1+1", "=A1", "+5", "-3+1", "00123", "TRUE", "#N/A", "'x", "x",
+    ] {
+        for text_target in [false, true] {
+            for is_cut in [false, true] {
+                let quoted = format!("'{input}");
+                let mut model = text_format_paste_model(&quoted, false, text_target, false);
+                let mut style = model.get_cell_style(0, SOURCE.0, SOURCE.1).unwrap();
+                style.quote_prefix = false;
+                model
+                    .model
+                    .set_cell_style(0, SOURCE.0, SOURCE.1, &style)
+                    .unwrap();
+                paste_source_onto_target(&mut model, is_cut);
+
+                let case = format!("{input}, target @ {text_target}, cut {is_cut}");
+                let text = CellValue::String(input.to_string());
+                assert_eq!(value_at(&model, TARGET), text, "{case}");
+                assert_eq!(model.model.get_cell_formula(0, 2, 3), Ok(None), "{case}");
+                let pasted = model.get_cell_style(0, TARGET.0, TARGET.1).unwrap();
+                assert_eq!(pasted, style, "{case}");
+
+                model.undo().unwrap();
+                assert_eq!(value_at(&model, SOURCE), text, "{case}");
+                assert_eq!(value_at(&model, TARGET), CellValue::None, "{case}");
+                model.redo().unwrap();
+                assert_eq!(value_at(&model, TARGET), text, "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn pasting_a_quoted_literal_from_a_text_cell_gets_no_extra_apostrophe() {
     for text_target in [false, true] {
