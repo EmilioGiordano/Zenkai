@@ -401,6 +401,43 @@ fn lines_inserted_in_a_range_end_the_values_only_where_blanks_count() {
 }
 
 #[test]
+fn rows_and_columns_dragged_over_the_sheet_of_a_circle_end_its_values() {
+    type Drag = fn(&mut UserModel) -> Result<(), String>;
+    let drags: [(Drag, [(i32, i32); 3]); 5] = [
+        // The circle, down and to the right.
+        (|m| m.move_rows_action(0, 1, 3, 4), [(5, 1), (6, 1), (7, 1)]),
+        (
+            |m| m.move_columns_action(0, 1, 1, 4),
+            [(1, 5), (2, 5), (3, 5)],
+        ),
+        // A row of it.
+        (|m| m.move_rows_action(0, 2, 1, 4), [(1, 1), (6, 1), (2, 1)]),
+        // What is beside it, and what it reads.
+        (|m| m.move_rows_action(0, 8, 1, 2), [(1, 1), (2, 1), (3, 1)]),
+        (
+            |m| m.move_columns_action(0, 3, 1, 2),
+            [(1, 1), (2, 1), (3, 1)],
+        ),
+    ];
+    for (drag, places) in drags {
+        let mut model = opened(seed_reading("C1", &[(1, 3, "1", None), (8, 5, "2", None)]));
+        assert_eq!(column_a(&model), KEPT);
+        let before = cells(&model);
+        drag(&mut model).unwrap();
+        for _ in 0..2 {
+            for (row, column) in places {
+                assert_eq!(text(&model, row, column), "#CIRC!");
+            }
+            assert_as_evaluated_whole(&model);
+            model.undo().unwrap();
+            assert_eq!(cells(&model), before);
+            assert_as_evaluated_whole(&model);
+            model.redo().unwrap();
+        }
+    }
+}
+
+#[test]
 fn an_edit_that_is_refused_ends_no_value() {
     let last = [(4, 3, "2", None), (LAST_ROW, 5, "9", None)];
     let mut model = opened(seed_reading("COUNTBLANK(C1:C4)", &last));
