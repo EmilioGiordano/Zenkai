@@ -185,11 +185,14 @@ fn a_defined_name_that_names_a_link_past_the_limit_stops_the_save_and_says_which
         let mut book = open_xlsx(&file).unwrap().workbook;
         match way {
             "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
-            // The base file has no part for texts, so one makes the save write every part.
-            "package" => book.set_input(MAIN, at("D1"), "texto").unwrap(),
             _ => book.set_input(MAIN, at("D1"), "7").unwrap(),
         }
-        let refused = book.save_snapshot(&file, SaveTarget::Document);
+        // Another kind of file makes the save write every part.
+        let target = match way {
+            "package" => dir.path().join("linked.xlsm"),
+            _ => file.clone(),
+        };
+        let refused = book.save_snapshot(&target, SaveTarget::Document);
         assert!(
             matches!(refused, Err(EngineError::UnlistedLink(5_000))),
             "{way}"
@@ -212,8 +215,7 @@ fn a_defined_name_may_name_a_link_past_the_limit_while_the_file_lists_it() {
     save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
     assert_eq!(external_links(&file).len(), 1_025);
     assert!(part(&file, "xl/workbook.xml").contains("[1025]Precios!"));
-    book.set_input(MAIN, at("D3"), "texto").unwrap();
-    let whole = book.save_snapshot(&file, SaveTarget::Document);
+    let whole = book.save_snapshot(&file.with_extension("xlsm"), SaveTarget::Document);
     assert!(matches!(whole, Err(EngineError::UnlistedLink(1_025))));
 }
 
