@@ -299,7 +299,7 @@ fn shared_strings_with_a_forged_small_size_are_capped_on_their_real_size() {
     patch_declared_size(&mut bytes, "xl/sharedStrings.xml", 1_000);
     let started = Instant::now();
     let error = open_fast(bytes).unwrap_err();
-    assert!(error.contains("kept whole"), "{error}");
+    assert!(error.contains("before its first item"), "{error}");
     assert!(error.contains("harm"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(60));
 }

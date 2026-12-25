@@ -346,6 +346,28 @@ mod tests {
         }
     }
 
+    // The root tag is parsed again with every piece.
+    #[test]
+    fn what_comes_before_the_items_is_refused_past_its_cap() {
+        const HEAD_BYTES: usize = 64 * 1024;
+        let with_head = |bytes: usize| {
+            let filler = "x".repeat(bytes - "<!---->".len() - "<sst>".len());
+            format!("<!--{filler}--><sst><si><t>a</t></si></sst>")
+        };
+        for step in [1, 1_000, usize::MAX] {
+            let read = |xml: &str| in_pieces(xml.as_bytes(), step, 1, &roomy(u64::MAX));
+            assert_eq!(read(&with_head(HEAD_BYTES)).unwrap(), ["a"]);
+            for xml in [with_head(HEAD_BYTES + 1), "<".repeat(HEAD_BYTES + 1)] {
+                let error = read(&xml).unwrap_err();
+                assert!(matches!(error, ReadError::Unsafe(_)), "{error}");
+                assert!(
+                    error.to_string().contains("before its first item"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
     // Each empty item takes 5 bytes of the file and far more in memory.
     #[test]
     fn a_flood_of_empty_items_is_charged_to_the_memory_budget() {

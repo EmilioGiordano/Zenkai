@@ -166,6 +166,30 @@ mod tests {
     }
 
     #[test]
+    fn shared_strings_past_the_cap_must_start_their_items_early() {
+        const HEAD_BYTES: usize = 64 * 1024;
+        let part = "xl/sharedStrings.xml";
+        let cap = 2 * HEAD_BYTES as u64;
+        let check = |head: usize| {
+            let filler = "x".repeat(head - "<!---->".len() - "<sst>".len());
+            let items = "<si><t>a</t></si>".repeat(10_000);
+            let xml = format!("<!--{filler}--><sst>{items}</sst>");
+            let budgets = Budgets::with_whole_cap(CellBudget::max_cells_for_test(u64::MAX), cap);
+            let size = xml.len() as u64;
+            let mut limits =
+                OpenLimits::admit(part, WrittenPart::SharedStrings, size, &budgets).unwrap();
+            limits.push(xml.as_bytes());
+            limits.finish(part, &budgets)
+        };
+        check(HEAD_BYTES).unwrap();
+        let error = check(HEAD_BYTES + 1).unwrap_err();
+        assert!(
+            error.to_string().contains("before its first item"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_worksheet_may_pass_the_cap_but_not_what_follows_its_rows() {
         let part = "xl/worksheets/sheet1.xml";
         let kind = WrittenPart::Worksheet;
