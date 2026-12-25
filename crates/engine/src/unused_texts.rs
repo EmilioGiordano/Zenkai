@@ -108,7 +108,7 @@ fn named_in<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> impl Iterator<It
         .filter_map(|(_, _, cell)| text_named_by(cell))
 }
 
-// A formula names one too when the value its file stored is kept, which is written back.
+// A formula Zenkai cannot calculate is written back with the text number its file gave it.
 fn text_named_by(cell: &Cell) -> Option<usize> {
     let value = match cell {
         Cell::SharedString { si, .. } => return usize::try_from(*si).ok(),
