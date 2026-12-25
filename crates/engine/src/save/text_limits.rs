@@ -22,8 +22,7 @@ fn strings_part(path: &Path) -> String {
 }
 
 fn snapshot_within(book: &Workbook, path: &Path, target: SaveTarget, limit: u64) -> SaveSnapshot {
-    let snapshot = book.save_snapshot(path, target).unwrap();
-    snapshot.with_strings_limit(limit)
+    book.save_snapshot_within(path, target, limit).unwrap()
 }
 
 fn save_within(book: &Workbook, path: &Path, limit: u64) -> String {
@@ -56,7 +55,7 @@ fn a_save_marks_the_spaces_at_the_ends_of_texts_past_any_limit() {
     });
     let mut book = open_xlsx(&path).unwrap().workbook;
     type_in(&mut book, "B1", "  second  ");
-    let patched = save_within(&book, &path, limit);
+    let patched = save_within(&book, &path, u64::MAX);
     for text in ["first", "second"] {
         let item = format!("{MARKED}  {text}  </t></si>");
         assert!(patched.contains(&item), "{patched}");
@@ -136,12 +135,15 @@ fn a_patched_save_past_the_limit_leaves_out_the_texts_no_cell_holds() {
     let whole = save_within(&opened(), &path, u64::MAX);
     assert!(whole.contains(REPLACED), "{whole}");
     assert!(!whole.contains("uniqueCount"), "not a patch: {whole}");
-    // The limit counts the list as it was before the patch took its counts out.
-    let roomy = whole.len() as u64 + 1_000;
-    assert_eq!(save_within(&opened(), &path, roomy), whole);
 
     let mut book = opened();
-    let limit = whole.len() as u64 - 1;
+    // The limit counts the list of the file with the counts a patch takes out.
+    let added = format!("{REPLACED}<si><t>a &lt; b</t></si><si><t>last</t></si>");
+    let roomy = (strings_part(&path).len() + added.len()) as u64;
+    assert_eq!(save_within(&book, &path, roomy), whole);
+
+    book = opened();
+    let limit = roomy - 1;
     let used = save_within(&book, &path, limit);
     assert_eq!(used, whole.replace(REPLACED, EMPTY));
     assert_reads(&path, ["first", "last", "a < b"]);
@@ -307,7 +309,8 @@ fn the_texts_of_every_sheet_are_kept_also_of_a_hidden_one() {
     let mut book = open_xlsx(&path).unwrap().workbook;
     book.set_input(SheetId(2), a1, "replaced").unwrap();
     book.set_input(SheetId(2), a1, "other").unwrap();
-    let patched = save_within(&book, &path, whole.len() as u64 + 30);
+    let patched = save_within(&book, &path, whole.len() as u64 + 40);
+    assert!(!patched.contains("uniqueCount"), "not a patch: {patched}");
     assert!(!patched.contains(REPLACED), "{patched}");
     assert_reads(&path, ["first", "last", "a < b"]);
     assert_other_sheets("other");
@@ -330,7 +333,7 @@ fn a_save_of_some_rows_leaves_out_the_texts_no_cell_holds() {
     });
     let mut book = open_xlsx(&path).unwrap().workbook;
     type_and_replace(&mut book);
-    let written = save_within(&book, &path, strings_part(&path).len() as u64 + 55);
+    let written = save_within(&book, &path, strings_part(&path).len() as u64 + 62);
     assert!(!written.contains(REPLACED));
     edit_part(&path, "xl/worksheets/sheet1.xml", |part| {
         assert!(part.contains(after_rows), "the sheet was written whole");

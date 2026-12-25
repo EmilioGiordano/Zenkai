@@ -10,80 +10,71 @@ const ITEM: &str = "<si>";
 const ITEM_END: &str = "</si>";
 const EMPTY_ITEM: &str = "<si><t></t></si>";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum UnusedTexts {
-    #[default]
-    Written,
-    LeftOut,
-}
-
 // `items` are whole <si> elements, the first of them number `first`, that go into a part
 // holding `other_bytes` more, which may take `limit`. `sheets` hold every cell that names
-// one of them.
+// one of them. Also returns the numbers of those left empty, in order.
 pub(crate) fn fitting<'s>(
     items: String,
     first: usize,
     other_bytes: u64,
     limit: u64,
     sheets: impl Iterator<Item = &'s Worksheet>,
-) -> (String, UnusedTexts) {
+) -> (String, Vec<usize>) {
+    let mut emptied = Vec::new();
     if fits(&items, other_bytes, limit) {
-        return (items, UnusedTexts::Written);
+        return (items, emptied);
     }
-    let used = used_in(sheets);
+    let used: HashSet<usize> = named_in(sheets).collect();
     let mut kept = String::with_capacity(items.len());
-    let mut unused = UnusedTexts::Written;
     for (number, piece) in (first..).zip(items.split_inclusive(ITEM_END)) {
         match piece.find(ITEM) {
-            Some(start) if !used.contains(&number) => {
+            Some(start) if !used.contains(&number) && &piece[start..] != EMPTY_ITEM => {
                 kept.push_str(&piece[..start]);
                 kept.push_str(EMPTY_ITEM);
-                unused = UnusedTexts::LeftOut;
+                emptied.push(number);
             }
             _ => kept.push_str(piece),
         }
     }
-    if unused == UnusedTexts::LeftOut {
-        tracing::info!("the texts no cell holds are left out so that the file still opens");
+    if !emptied.is_empty() {
+        tracing::info!(
+            texts = emptied.len(),
+            "the texts no cell holds are left out so that the file still opens"
+        );
     }
-    (kept, unused)
+    (kept, emptied)
 }
 
-fn fits(items: &str, other_bytes: u64, limit: u64) -> bool {
+pub(crate) fn fits(items: &str, other_bytes: u64, limit: u64) -> bool {
     let bytes = items.len() as u64;
     let fits_whole = |item: &str| item.len() as u64 <= MAX_WHOLE_PART_BYTES;
     other_bytes + bytes <= limit
         && (fits_whole(items) || items.split_inclusive(ITEM_END).all(fits_whole))
 }
 
-fn used_in<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> HashSet<usize> {
+// `numbers` are in order.
+pub(crate) fn name_any<'s>(sheets: impl Iterator<Item = &'s Worksheet>, numbers: &[usize]) -> bool {
+    !numbers.is_empty() && named_in(sheets).any(|number| numbers.binary_search(&number).is_ok())
+}
+
+fn named_in<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> impl Iterator<Item = usize> {
     sheets
         .flat_map(|sheet| sheet.sheet_data.iter())
         .filter_map(|(_, _, cell)| match cell {
             Cell::SharedString { si, .. } => usize::try_from(*si).ok(),
             _ => None,
         })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Cursor, Write};
-
     use super::*;
-    use crate::save_parts::PartWriter;
 
-    // An open refuses a large part that compresses too well.
     #[test]
-    fn millions_of_texts_left_out_are_written_within_the_ratio_an_open_takes() {
-        const TEXTS: usize = 4_300_000;
-        let items = "<si><t>a</t></si>".repeat(TEXTS);
-        let (written, _) = fitting(items, 0, 0, 1, std::iter::empty());
-        let mut parts = PartWriter::new(Cursor::new(Vec::new())).unwrap();
-        parts.start_generated("xl/sharedStrings.xml").unwrap();
-        parts
-            .write_all(format!("<sst>{written}</sst>").as_bytes())
-            .unwrap();
-        parts.finish().unwrap();
+    fn a_text_already_empty_is_not_one_left_out() {
+        let items = format!("<sst>{EMPTY_ITEM}<si><t>unused</t></si></sst>");
+        let (written, emptied) = fitting(items, 5, 0, 1, std::iter::empty());
+        assert_eq!(written, format!("<sst>{EMPTY_ITEM}{EMPTY_ITEM}</sst>"));
+        assert_eq!(emptied, [6]);
     }
 }

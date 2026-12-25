@@ -43,7 +43,7 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::save::{History, ModelData, SaveSnapshot, SaveTarget};
+use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::Relationships;
@@ -2203,16 +2203,28 @@ impl Workbook {
         path: &std::path::Path,
         target: SaveTarget,
     ) -> Result<SaveSnapshot, EngineError> {
+        self.save_snapshot_within(path, target, zenkai_xlsx_reader::limits::MAX_ENTRY_BYTES)
+    }
+
+    pub(crate) fn save_snapshot_within(
+        &self,
+        path: &std::path::Path,
+        target: SaveTarget,
+        strings_limit: u64,
+    ) -> Result<SaveSnapshot, EngineError> {
         let model = self.model.get_model();
         let history = match self.model.undo_depth() {
             0 => History::Untouched,
             _ => History::Edited,
         };
         crate::save::snapshot(
-            path,
-            target,
+            Asked {
+                path,
+                target,
+                history,
+                strings_limit,
+            },
             model,
-            history,
             &self.carried,
             &self.saved,
             &self.opened,
@@ -4274,8 +4286,7 @@ impl Engine for Workbook {
 
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError> {
         let plan = crate::save::full_plan(self.model.get_model(), &self.carried)?;
-        let (xlsx, _) =
-            crate::save::write_full(plan, Cursor::new(Vec::new()), &mut Default::default())?;
+        let (xlsx, _) = crate::save::write_full(plan, Cursor::new(Vec::new()))?;
         Ok(xlsx.into_inner())
     }
 
