@@ -1272,6 +1272,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
+- `UserModel::set_full_calculation_on_load` changes that calculation setting of an opened file
+  outside the undo history (`src/user_model/common.rs`). Needs the calculation settings patch.
+  Tests: `a_file_read_again_asks_only_while_it_has_the_circle` and the ones after it in
+  `crates/engine/tests/circular_saves.rs`.
 - A formula reads a cell that holds `#CIRC!` as a constant as `#VALUE!`, which is what the export
   writes for it, so only the formulas of a circle, and what reads them, show `#CIRC!`
   (`Model::get_cell_value` in `src/model.rs`). Stands on its own. Test:
