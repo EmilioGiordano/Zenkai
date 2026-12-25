@@ -26,9 +26,10 @@ use thiserror::Error;
 
 use crate::error::XlsxError;
 
+use super::conditional_formatting::{LoadedRules, RuleRoom};
 use super::{
     auto_filter::load_auto_filter,
-    conditional_formatting::{load_conditional_formatting, LoadedRules, RuleRoom},
+    conditional_formatting::load_conditional_formatting,
     part_names::{relationship_part_name, relationships_part, PartEntries},
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, SharedStrings},
     tables::load_table,
