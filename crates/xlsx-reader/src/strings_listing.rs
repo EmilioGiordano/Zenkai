@@ -1,15 +1,15 @@
 // The shared strings part a save adds to a package that keeps its texts in the cells.
 
 use std::collections::HashSet;
+use std::io;
 
-use crate::ReadError;
-use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART};
+use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART, main_child};
 use crate::external_links::{
     CONTENT_TYPES, OFFICE_RELATIONSHIPS, PACKAGE_RELATIONSHIPS, PackageLists, before_the_end,
-    unreadable,
 };
 use crate::links::resolve;
 use crate::shared_strings::SHARED_STRINGS_PART;
+use crate::splice::cannot_splice;
 
 const STRINGS_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml";
@@ -25,47 +25,22 @@ fn names_the_part(source: &str, name: &str) -> bool {
     resolve(source, name).is_some_and(|part| part.eq_ignore_ascii_case(SHARED_STRINGS_PART))
 }
 
-// Whether the relationships list the part already, which a package may do without holding it.
-fn is_related(relationships: &roxmltree::Document) -> Result<bool, ReadError> {
-    let mut related = false;
-    for node in relationships
+// The types may list a part the package does not hold.
+fn is_typed(types: &roxmltree::Document) -> io::Result<bool> {
+    let mut kinds = types
         .descendants()
-        .filter(|node| node.has_tag_name((PACKAGE_RELATIONSHIPS, "Relationship")))
-    {
-        let of_strings = node
-            .attribute("Type")
-            .is_some_and(|kind| kind.ends_with("/sharedStrings"));
-        let internal = !node
-            .attribute("TargetMode")
-            .is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
-        let to_the_part = internal
-            && node
-                .attribute("Target")
-                .is_some_and(|target| names_the_part(WORKBOOK_PART, target));
-        if of_strings != to_the_part {
-            return Err(unreadable("the shared strings are listed as another part"));
-        }
-        related |= of_strings;
-    }
-    Ok(related)
-}
-
-fn is_typed(types: &roxmltree::Document) -> Result<bool, ReadError> {
-    let mut typed = false;
-    for node in types
-        .descendants()
-        .filter(|node| node.has_tag_name((CONTENT_TYPES, "Override")))
         .filter(|node| {
-            node.attribute("PartName")
-                .is_some_and(|part| names_the_part("", part))
+            let part = node.attribute("PartName");
+            part.is_some_and(|part| names_the_part("", part))
         })
-    {
-        if node.attribute("ContentType") != Some(STRINGS_CONTENT_TYPE) {
-            return Err(unreadable("the shared strings are listed as another part"));
-        }
-        typed = true;
+        .map(|node| node.attribute("ContentType"));
+    match (kinds.next(), kinds.next()) {
+        (None, _) => Ok(false),
+        (Some(Some(STRINGS_CONTENT_TYPE)), None) => Ok(true),
+        _ => Err(cannot_splice(
+            "the shared strings have the type of another part",
+        )),
     }
-    Ok(typed)
 }
 
 fn free_id(relationships: &roxmltree::Document) -> String {
@@ -81,30 +56,37 @@ fn free_id(relationships: &roxmltree::Document) -> String {
 }
 
 impl PackageLists {
-    pub fn add_shared_strings(&mut self) -> Result<(), ReadError> {
-        let relationship = {
-            let document = roxmltree::Document::parse(&self.relationships).map_err(unreadable)?;
-            match is_related(&document)? {
-                true => None,
-                false => Some(free_id(&document)),
-            }
-        };
-        if let Some(id) = relationship {
-            let relationship = format!(
-                r#"<Relationship xmlns="{PACKAGE_RELATIONSHIPS}" Id="{id}" Type="{OFFICE_RELATIONSHIPS}/sharedStrings" Target="/{SHARED_STRINGS_PART}"/>"#
-            );
-            self.relationships = before_the_end(&self.relationships, relationship)?;
+    // For a package that neither holds the part nor has a relationship of its kind.
+    pub fn add_shared_strings(&mut self) -> io::Result<()> {
+        let workbook = roxmltree::Document::parse(&self.workbook).map_err(cannot_splice)?;
+        // The part and its relationship are of the transitional kind, as this workbook must be.
+        main_child(&workbook, "sheets")
+            .map_err(cannot_splice)?
+            .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
+        let relationships =
+            roxmltree::Document::parse(&self.relationships).map_err(cannot_splice)?;
+        let mut targets = relationships
+            .descendants()
+            .filter_map(|node| node.attribute("Target"));
+        if targets.any(|target| names_the_part(WORKBOOK_PART, target)) {
+            return Err(cannot_splice(
+                "the shared strings are related as another part",
+            ));
         }
-        let typed = {
-            let document = roxmltree::Document::parse(&self.content_types).map_err(unreadable)?;
-            is_typed(&document)?
-        };
-        if !typed {
+        let id = free_id(&relationships);
+        let types = roxmltree::Document::parse(&self.content_types).map_err(cannot_splice)?;
+        if !is_typed(&types)? {
             let kind = format!(
                 r#"<Override xmlns="{CONTENT_TYPES}" PartName="/{SHARED_STRINGS_PART}" ContentType="{STRINGS_CONTENT_TYPE}"/>"#
             );
-            self.content_types = before_the_end(&self.content_types, kind)?;
+            self.content_types =
+                before_the_end(&self.content_types, kind).map_err(cannot_splice)?;
         }
+        let relationship = format!(
+            r#"<Relationship xmlns="{PACKAGE_RELATIONSHIPS}" Id="{id}" Type="{OFFICE_RELATIONSHIPS}/sharedStrings" Target="/{SHARED_STRINGS_PART}"/>"#
+        );
+        self.relationships =
+            before_the_end(&self.relationships, relationship).map_err(cannot_splice)?;
         Ok(())
     }
 }
@@ -113,19 +95,15 @@ impl PackageLists {
 mod tests {
     use super::*;
 
-    fn relationship(id: &str, kind: &str, target: &str) -> String {
-        format!(
-            r#"<Relationship Id="{id}" Type="{OFFICE_RELATIONSHIPS}/{kind}" Target="{target}"/>"#
-        )
+    const SHEET: &str = r#"<Relationship Id="rIdStrings1" Target="worksheets/sheet1.xml"/>"#;
+
+    fn typed(kind: &str) -> String {
+        format!(r#"<Override PartName="/xl/SharedStrings.xml" ContentType="{kind}"/>"#)
     }
 
-    fn typed(part: &str, kind: &str) -> String {
-        format!(r#"<Override PartName="{part}" ContentType="{kind}"/>"#)
-    }
-
-    fn lists(relationships: &str, types: &str) -> PackageLists {
+    fn lists(namespace: &str, relationships: &str, types: &str) -> PackageLists {
         PackageLists {
-            workbook: String::new(),
+            workbook: format!(r#"<workbook xmlns="{namespace}"><sheets/></workbook>"#),
             relationships: format!(
                 r#"<Relationships xmlns="{PACKAGE_RELATIONSHIPS}">{relationships}</Relationships>"#
             ),
@@ -133,55 +111,36 @@ mod tests {
         }
     }
 
-    fn assert_listed_once(lists: &PackageLists) {
-        let relationships = roxmltree::Document::parse(&lists.relationships).unwrap();
-        assert!(is_related(&relationships).unwrap());
-        let types = roxmltree::Document::parse(&lists.content_types).unwrap();
-        assert!(is_typed(&types).unwrap());
-        for list in [&lists.relationships, &lists.content_types] {
-            assert_eq!(list.to_lowercase().matches("/sharedstrings.xml").count(), 1);
-        }
-    }
-
     #[test]
-    fn the_part_is_listed_under_an_id_that_is_free() {
-        let sheet = relationship("rIdStrings1", "worksheet", "worksheets/sheet1.xml");
-        let mut added = lists(&sheet, "");
-        added.add_shared_strings().unwrap();
-        assert_listed_once(&added);
-        assert!(added.relationships.contains(&sheet));
-        assert!(added.relationships.contains(r#"Id="rIdStrings2""#));
-    }
-
-    #[test]
-    fn a_part_the_lists_name_and_the_package_lacks_is_not_listed_twice() {
-        let related = relationship("rId4", "sharedStrings", "/xl/SharedStrings.xml");
-        let of_strings = typed("/xl/sharedStrings.xml", STRINGS_CONTENT_TYPE);
-        for (relationships, types) in [
-            (related.as_str(), of_strings.as_str()),
-            (related.as_str(), ""),
-            ("", of_strings.as_str()),
-        ] {
-            let mut added = lists(relationships, types);
+    fn the_part_is_listed_once_under_an_id_that_is_free() {
+        for types in [String::new(), typed(STRINGS_CONTENT_TYPE)] {
+            let mut added = lists(MAIN_NAMESPACE, SHEET, &types);
             added.add_shared_strings().unwrap();
-            assert_listed_once(&added);
+            for list in [&added.relationships, &added.content_types] {
+                let document = roxmltree::Document::parse(list).unwrap();
+                let listed = document.descendants().filter(|node| {
+                    let part = node.attribute("Target").or(node.attribute("PartName"));
+                    part.is_some_and(|part| names_the_part("", part))
+                });
+                assert_eq!(listed.count(), 1, "{list}");
+            }
+            assert!(added.relationships.contains(SHEET));
+            assert!(added.relationships.contains(r#"Id="rIdStrings2""#));
         }
     }
 
     #[test]
-    fn a_package_that_lists_other_shared_strings_is_not_changed() {
-        let elsewhere = relationship("rId4", "sharedStrings", "texts.xml");
-        let external = elsewhere.replace("/>", r#" TargetMode="External"/>"#);
-        let of_another_kind = relationship("rId4", "worksheet", "sharedStrings.xml");
-        let as_a_sheet = typed("/xl/sharedStrings.xml", "application/xml");
-        for (relationships, types) in [
-            (elsewhere.as_str(), ""),
-            (external.as_str(), ""),
-            (of_another_kind.as_str(), ""),
-            ("", as_a_sheet.as_str()),
+    fn a_package_the_part_does_not_fit_in_is_refused() {
+        let as_another_part = r#"<Relationship Id="rId4" Target="sharedStrings.xml"/>"#;
+        let strict = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+        let of_another_type = typed("application/xml");
+        for (namespace, relationships, types) in [
+            (MAIN_NAMESPACE, as_another_part, ""),
+            (MAIN_NAMESPACE, SHEET, of_another_type.as_str()),
+            (strict, SHEET, ""),
         ] {
-            let added = lists(relationships, types).add_shared_strings();
-            assert!(added.is_err(), "{relationships}{types}");
+            let refused = lists(namespace, relationships, types).add_shared_strings();
+            assert!(refused.is_err(), "{namespace} {relationships} {types}");
         }
     }
 }

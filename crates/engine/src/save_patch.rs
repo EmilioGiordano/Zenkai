@@ -75,7 +75,7 @@ pub(crate) struct PatchPlan {
     pub(crate) base: Arc<SavedFile>,
     sheets: Vec<SheetPatch>,
     // Whole <si> elements for the strings the model added since the file was written,
-    // which held `strings_in_file`.
+    // which held `strings_in_file`. The whole part when the file has none.
     strings: String,
     strings_in_file: usize,
     // `Unmarked` when the copy of the part must also mark the texts Excel would trim.
@@ -262,6 +262,12 @@ pub(crate) fn patch_plan(
             }
         },
         Strings::Absent if all_strings.is_empty() => (String::new(), Strings::Absent),
+        Strings::Absent if base.sheet_list == SheetList::Refused => {
+            tracing::info!(
+                "the file cannot take a shared strings part; the save writes everything"
+            );
+            return Ok(None);
+        }
         Strings::Absent => {
             let items: String = all_strings
                 .iter()
@@ -712,7 +718,8 @@ pub(crate) struct Refused {
     pub(crate) rows: Option<String>,
     // Their zoom alone: the save went on, and the file keeps the zoom it has.
     pub(crate) zooms: Vec<String>,
-    // The new, moved or renamed sheets: the save failed, and the next one writes everything.
+    // The new, moved or renamed sheets, or the shared strings part the file lacks: the save
+    // failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
 }
 
@@ -876,7 +883,9 @@ pub(crate) fn write_patch<W: Write + Seek>(
     }
     if adds_strings {
         let (part_names, mut lists) = package_lists(&mut base, &rewritten).map_err(read_failed)?;
-        lists.add_shared_strings().map_err(read_failed)?;
+        lists
+            .add_shared_strings()
+            .map_err(|error| list_failed(saved, refused, &error))?;
         rewritten.extend(part_names.into_iter().zip(lists.into_parts()));
         let strings = std::mem::take(&mut strings_left).into_bytes();
         new_parts.push((SHARED_STRINGS_PART.to_string(), strings));

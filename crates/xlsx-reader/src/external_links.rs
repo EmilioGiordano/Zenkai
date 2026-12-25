@@ -46,7 +46,7 @@ pub struct ExternalLinks {
     pub parts: Vec<Option<ExternalLink>>,
 }
 
-pub(crate) fn unreadable(error: impl ToString) -> ReadError {
+fn unreadable(error: impl ToString) -> ReadError {
     ReadError::Unreadable(error.to_string())
 }
 
