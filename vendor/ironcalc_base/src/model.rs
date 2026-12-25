@@ -330,6 +330,12 @@ pub(crate) struct StoredFormula {
     pub(crate) is_dynamic: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    // The shared formulas `store_formula` compared with the one to store, in this thread.
+    pub(crate) static FORMULAS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where a sheet has each of its shared formulas, for a caller storing many in it, which
 /// keeps one while nothing else changes the shared formulas. `last` is the one stored last
 /// and `by_text`, all of them by their text, is built when a formula is another one.
@@ -3072,7 +3078,11 @@ impl<'a> Model<'a> {
             .worksheet(sheet)?
             .shared_formulas
             .iter()
-            .position(|x| x == &s);
+            .position(|x| {
+                #[cfg(test)]
+                FORMULAS_COMPARED.with(|compared| compared.set(compared.get() + 1));
+                x == &s
+            });
         let formula_index = match found {
             Some(index) => index as i32,
             None => self.push_shared_formula(sheet, s, parsed_formula, static_result)?,
