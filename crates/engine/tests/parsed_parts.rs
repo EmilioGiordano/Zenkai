@@ -251,6 +251,49 @@ fn a_part_nothing_parses_is_left_alone() {
     }
 }
 
+// The first is shallow and names a formula; the second lies past the cap and holds a formula
+// that is refused once read, so reading it in place of the first is seen in the error.
+fn stored_twice(entry: &str) -> Parts {
+    let twice = |formula: &str| {
+        (
+            entry.to_string(),
+            format!("<part><f>{formula}</f></part>").into_bytes(),
+        )
+    };
+    let second = deepened(
+        vec![twice(&format!("{}1", "(".repeat(300)))],
+        entry,
+        MAX_LEVELS + 1,
+    );
+    workbook()
+        .into_iter()
+        .filter(|(name, _)| name != entry)
+        .chain([twice("1")])
+        .chain(second)
+        .collect()
+}
+
+#[test]
+fn a_part_is_read_again_from_the_entry_that_was_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("twice.xlsx");
+    for reader in READERS {
+        write(&path, &stored_twice("xl/worksheets/notes1.vml"));
+        let opened = open_xlsx_with(&path, reader)
+            .unwrap_or_else(|error| panic!("a part nothing parses, {reader:?}: {error}"));
+        let header = opened
+            .workbook
+            .input(SheetId(0), CellPos::parse_a1("A1").unwrap());
+        assert_eq!(header, "header", "{reader:?}");
+        write(&path, &stored_twice("xl/styles.xml"));
+        let error = open_xlsx_with(&path, reader).err().unwrap().to_string();
+        assert!(
+            error.contains("nests elements deeper"),
+            "{reader:?}: {error}"
+        );
+    }
+}
+
 // A link per cell gives a sheet a relationships part of many megabytes.
 #[test]
 fn a_sheet_with_tens_of_thousands_of_relationships_still_opens() {
