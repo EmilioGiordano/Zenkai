@@ -1,16 +1,17 @@
-// The model's list of texts only grows, as the undo history may still name any of them. Past
-// what an open reads, those no cell holds are written empty, and the others keep their numbers.
+// The model's list of texts only grows, as an undo may name any of them. No save adds to a file
+// one that no cell holds. Those a copied file has are left out only when a sheet was deleted:
+// finding them reads every cell.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-use ironcalc::base::types::{CachedValue, Cell, FormulaValue, StoredKind, Worksheet};
+use ironcalc::base::types::{CachedValue, Cell, FormulaValue, SpillValue, StoredKind, Worksheet};
 use zenkai_xlsx_reader::limits::{MAX_ENTRY_BYTES, MAX_WHOLE_PART_BYTES, RATIO_GATE_BYTES};
 
 use crate::save_parts::Packing;
 
 const ITEM: &str = "<si>";
 const ITEM_END: &str = "</si>";
-const EMPTY_ITEM: &str = "<si><t></t></si>";
+pub(crate) const EMPTY_ITEM: &str = "<si><t></t></si>";
 // A run of empty items compresses past the ratio an open takes, which it checks from
 // `RATIO_GATE_BYTES` on. Up to half of those bytes, the other texts outweigh the run.
 const MOST_EMPTY_BYTES: u64 = RATIO_GATE_BYTES / 2;
@@ -30,38 +31,33 @@ impl TextLimits {
     };
 }
 
-// `items` are whole <si> elements, the first of them number `first`, that go into a part
-// holding `other_bytes` more, which may take `limit`. `sheets` hold every cell that names
-// one of them. Also returns the numbers of those left empty, in order.
-pub(crate) fn fitting<'s>(
+// `items` are the whole <si> elements of `texts`, the first of them number `first`, and
+// `sheets` hold every cell that uses one. Also returns the numbers of those left empty, in order.
+pub(crate) fn without_unused<'s>(
     items: String,
+    texts: &[String],
     first: usize,
-    other_bytes: u64,
-    limit: u64,
     sheets: impl Iterator<Item = &'s Worksheet>,
 ) -> (String, Vec<usize>) {
-    let mut emptied = Vec::new();
-    if fits(&items, other_bytes, limit) {
+    let emptied = unused_in(texts, first, sheets);
+    if emptied.is_empty() {
         return (items, emptied);
     }
-    let used: HashSet<usize> = named_in(sheets).collect();
+    let mut left = emptied.iter().copied().peekable();
     let mut kept = String::with_capacity(items.len());
     for (number, piece) in (first..).zip(items.split_inclusive(ITEM_END)) {
         match piece.find(ITEM) {
-            Some(start) if !used.contains(&number) && &piece[start..] != EMPTY_ITEM => {
+            Some(start) if left.next_if_eq(&number).is_some() => {
                 kept.push_str(&piece[..start]);
                 kept.push_str(EMPTY_ITEM);
-                emptied.push(number);
             }
             _ => kept.push_str(piece),
         }
     }
-    if !emptied.is_empty() {
-        tracing::info!(
-            texts = emptied.len(),
-            "the texts no cell holds are left out so that the file still opens"
-        );
-    }
+    tracing::info!(
+        texts = emptied.len(),
+        "the texts no cell holds are left out"
+    );
     (kept, emptied)
 }
 
@@ -73,8 +69,42 @@ pub(crate) fn fits(items: &str, other_bytes: u64, limit: u64) -> bool {
 }
 
 // `numbers` are in order.
-pub(crate) fn name_any<'s>(sheets: impl Iterator<Item = &'s Worksheet>, numbers: &[usize]) -> bool {
-    !numbers.is_empty() && named_in(sheets).any(|number| numbers.binary_search(&number).is_ok())
+pub(crate) fn named_among<'s>(
+    sheets: impl Iterator<Item = &'s Worksheet>,
+    numbers: &[usize],
+) -> BTreeSet<usize> {
+    if numbers.is_empty() {
+        return BTreeSet::new();
+    }
+    cells_of(sheets)
+        .filter_map(text_named_by)
+        .filter(|number| numbers.binary_search(number).is_ok())
+        .collect()
+}
+
+// The numbers of `texts`, whose first is number `first`, that no cell of `sheets` uses, in order.
+pub(crate) fn unused_in<'s>(
+    texts: &[String],
+    first: usize,
+    sheets: impl Iterator<Item = &'s Worksheet>,
+) -> Vec<usize> {
+    let mut used: Vec<bool> = texts.iter().map(String::is_empty).collect();
+    let mut shown = HashSet::new();
+    for cell in cells_of(sheets) {
+        if let Some(text) = text_shown_by(cell) {
+            shown.insert(text);
+        }
+        let place = text_named_by(cell).and_then(|number| number.checked_sub(first));
+        if let Some(used) = place.and_then(|place| used.get_mut(place)) {
+            *used = true;
+        }
+    }
+    let shown_too = |text: &String| !shown.is_empty() && shown.contains(text.as_str());
+    (first..)
+        .zip(used.iter().zip(texts))
+        .filter(|&(_, (used, text))| !*used && !shown_too(text))
+        .map(|(number, _)| number)
+        .collect()
 }
 
 // For a part that holds `texts`, those numbered in `emptied` as empty ones.
@@ -86,10 +116,22 @@ pub(crate) fn packing(texts: &[String], emptied: &[usize], most_empty_bytes: u64
     }
 }
 
-fn named_in<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> impl Iterator<Item = usize> {
+fn cells_of<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> impl Iterator<Item = &'s Cell> {
     sheets
         .flat_map(|sheet| sheet.sheet_data.iter())
-        .filter_map(|(_, _, cell)| text_named_by(cell))
+        .map(|(_, _, cell)| cell)
+}
+
+// The other cells of an array formula hold their text, not its number, but an open looks for it
+// in the list, and a list that lacks it cannot be copied by the next save.
+fn text_shown_by(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::SpillCell(spill) => match &spill.v {
+            SpillValue::Text(text) => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 // A formula Zenkai cannot calculate is written back with the text number its file gave it.
@@ -138,7 +180,8 @@ mod tests {
     #[test]
     fn millions_of_texts_left_out_are_written_within_the_ratio_an_open_takes() {
         let items = "<si><t>a</t></si>".repeat(PAST_THE_GATE);
-        let (written, emptied) = fitting(items, 0, 0, 1, std::iter::empty());
+        let texts = vec!["a".to_string(); PAST_THE_GATE];
+        let (written, emptied) = without_unused(items, &texts, 0, std::iter::empty());
         assert_eq!(emptied.len(), PAST_THE_GATE);
         write(&written, packing(&[], &emptied, MOST_EMPTY_BYTES)).unwrap();
     }
@@ -166,7 +209,8 @@ mod tests {
     #[test]
     fn a_text_already_empty_is_not_one_left_out() {
         let items = format!("<sst>{EMPTY_ITEM}<si><t>unused</t></si></sst>");
-        let (written, emptied) = fitting(items, 5, 0, 1, std::iter::empty());
+        let texts = ["", "unused"].map(String::from);
+        let (written, emptied) = without_unused(items, &texts, 5, std::iter::empty());
         assert_eq!(written, format!("<sst>{EMPTY_ITEM}{EMPTY_ITEM}</sst>"));
         assert_eq!(emptied, [6]);
     }

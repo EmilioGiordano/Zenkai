@@ -54,6 +54,14 @@ pub(crate) struct WorksheetPart {
     pub(crate) path: String,
 }
 
+// Which sheets can name a shared string. The model has no macro or dialog sheets, so it does
+// not know which strings theirs are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextUsers {
+    Worksheets,
+    OtherSheetsToo,
+}
+
 // What sheet parsing needs from workbook.xml, built the way IronCalc's importer builds it:
 // every <sheet> (chart sheets included) names a formula target, and defined names carry
 // their raw formulas, scoped by sheet position.
@@ -64,6 +72,7 @@ pub(crate) struct Package {
     pub(crate) names_place: NamesPlace,
     pub(crate) worksheets: Vec<WorksheetPart>,
     pub(crate) shared_strings: Option<String>,
+    pub(crate) text_users: TextUsers,
     pub(crate) importer_sheets: ImporterSheets,
 }
 
@@ -237,11 +246,15 @@ pub(crate) fn read_package<R: Read + Seek>(
         ..ImporterSheets::default()
     };
     let mut seen_paths = std::collections::HashSet::new();
+    let mut text_users = TextUsers::Worksheets;
     for sheet in &sheets {
         let (kind, part) = targets
             .get(sheet.rel_id.as_str())
             .ok_or_else(|| unreadable("a sheet has no relationship"))?;
         if !kind.ends_with("worksheet") {
+            if !kind.ends_with("chartsheet") {
+                text_users = TextUsers::OtherSheetsToo;
+            }
             continue;
         }
         let path = entry_of(part)?;
@@ -268,6 +281,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         names_place,
         worksheets,
         shared_strings,
+        text_users,
         importer_sheets,
     })
 }
