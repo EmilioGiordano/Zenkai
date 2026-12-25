@@ -1389,10 +1389,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `MAX_FORMATS_CHECKS` (50,000,000) and also `CHECKS_PER_CELL` (500) for each cell of the ranges
   of every rule, `CHECKS_PER_FORMULA_CELL` (900) for those of a formula rule or
   `CHECKS_PER_RANKED_CELL` (50) for those of a top or bottom rule (`update_formats` in
-  `src/cf_runs.rs`). Otherwise, the cells of a formula rule
-  that read the changed ones are listed once for all the changed cells they read through an
-  absolute reference, and the rule is evaluated over its whole range past `MAX_LISTED_READERS` (16,777,216) readers listed, which
-  only several long references that move with the cell reach
+  `src/cf_runs.rs`). Otherwise, the cells of a formula rule that read the changed ones are listed
+  once for all the changed cells they read through an absolute reference, and the rule is
+  evaluated over its whole range past `MAX_LISTED_READERS` (16,777,216) readers listed, which only
+  several long references that move with the cell reach
   (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
   `src/dependency_index.rs`, `is_whole_pass_cheaper` and `cells_reading` in `src/cf_runs.rs`). Needs
   the patch above and the conditional formatting one of the incremental recalculation.
