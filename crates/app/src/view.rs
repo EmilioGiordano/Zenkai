@@ -114,6 +114,8 @@ mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
 mod format_summary;
+#[cfg(test)]
+mod formula_bar_paths;
 mod goal_seek;
 mod goal_seek_dialog;
 #[cfg(test)]
