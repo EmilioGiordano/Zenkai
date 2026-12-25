@@ -158,7 +158,11 @@ pub(crate) fn read_package<R: Read + Seek>(
         defined_names.push((
             name.to_string(),
             scope,
-            node.text().unwrap_or("").to_string(),
+            // A comment inside the element splits its text in several nodes.
+            node.children()
+                .filter(|child| child.is_text())
+                .filter_map(|text| text.text())
+                .collect(),
         ));
     }
 
