@@ -2,7 +2,7 @@
 // Excel drops a formula that names a table it cannot find. Any other is written as the
 // range it reads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
@@ -13,19 +13,63 @@ use ironcalc::base::types::Workbook;
 
 use crate::file::Unsupported;
 use crate::held::Held;
+use crate::sheet_settings::Carried;
+use crate::table_shift::SheetTables;
 
-// The tables of the sheets whose part still links its table parts once the save is written.
-pub(crate) fn kept_tables(book: &Workbook, held: &Held) -> BTreeSet<String> {
-    let linked: Vec<&str> = book
+// What a file holds of the tables of a sheet it links to table parts.
+enum Linked {
+    // Which ones is not known.
+    Every,
+    // By name in lowercase, as table names are matched without case.
+    Named(HashSet<String>),
+}
+
+impl Linked {
+    // `left` are the table relationships in the file, when a save left some out.
+    fn of(tables: Option<&SheetTables>, left: Option<&BTreeSet<String>>) -> Linked {
+        let Some(SheetTables::Tracked(tables)) = tables else {
+            return Linked::Every;
+        };
+        let in_file = tables
+            .iter()
+            .filter(|table| left.is_none_or(|ids| ids.contains(&table.rel_id)));
+        Linked::Named(in_file.map(|table| table.name.to_lowercase()).collect())
+    }
+
+    fn holds(&self, table: &str) -> bool {
+        match self {
+            Linked::Every => true,
+            Linked::Named(names) => names.contains(&table.to_lowercase()),
+        }
+    }
+}
+
+// The tables of the workbook that a file holds too. `held` and `kept_table_rels` tell of the file,
+// as `Contents` keeps them: a table an undo brought back after a save left it out is not there.
+pub(crate) fn kept_tables(
+    book: &Workbook,
+    carried: &Carried,
+    held: &Held,
+    kept_table_rels: &[Option<BTreeSet<String>>],
+) -> BTreeSet<String> {
+    let linked: HashMap<&str, Linked> = book
         .worksheets
         .iter()
         .enumerate()
         .filter(|(index, _)| held.links_to(*index, Unsupported::Tables))
-        .map(|(_, sheet)| sheet.name.as_str())
+        .map(|(index, sheet)| {
+            let left = kept_table_rels.get(index).and_then(Option::as_ref);
+            let tables = carried.sheet_tables(sheet.sheet_id);
+            (sheet.name.as_str(), Linked::of(tables, left))
+        })
         .collect();
     book.tables
         .iter()
-        .filter(|(_, table)| linked.contains(&table.sheet_name.as_str()))
+        .filter(|(_, table)| {
+            linked
+                .get(table.sheet_name.as_str())
+                .is_some_and(|linked| linked.holds(&table.name))
+        })
         .map(|(name, _)| name.clone())
         .collect()
 }
