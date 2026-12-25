@@ -241,6 +241,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             tz: tz.to_string(),
             locale: locale.to_string(),
             date_system: workbook.date_system,
+            calculation: workbook.calculation,
         },
         metadata,
         tables,

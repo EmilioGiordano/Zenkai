@@ -1,6 +1,8 @@
 use std::io::Read;
 
-use ironcalc_base::types::{DateSystem, DefinedName, SheetState};
+use ironcalc_base::types::{
+    CalculationMode, CalculationSettings, DateSystem, DefinedName, ReferenceStyle, SheetState,
+};
 use roxmltree::Node;
 
 use crate::error::XlsxError;
@@ -83,6 +85,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         worksheets: sheets,
         defined_names,
         date_system,
+        calculation: load_calculation(&doc),
     })
 }
 
@@ -98,6 +101,54 @@ fn load_date_system(doc: &roxmltree::Document) -> Result<DateSystem, XlsxError> 
         None | Some("0") | Some("false") => Ok(DateSystem::Date1900),
         Some("1") | Some("true") => Ok(DateSystem::Date1904),
         Some(value) => Err(XlsxError::Xml(format!("Unknown date1904 value: {value}"))),
+    }
+}
+
+// A value outside the schema, or past what Excel takes, reads as the default. `calcId` and
+// `calcCompleted` are not read: they are about the values Excel last calculated, and the ones
+// an export writes are IronCalc's.
+fn load_calculation(doc: &roxmltree::Document) -> CalculationSettings {
+    let defaults = CalculationSettings::default();
+    let root = doc.root_element();
+    let Some(node) = root.children().find(|node| {
+        node.has_tag_name("calcPr") && node.tag_name().namespace() == root.tag_name().namespace()
+    }) else {
+        return defaults;
+    };
+    let flag = |name: &str, default: bool| match node.attribute(name).map(str::trim) {
+        Some("1") | Some("true") => true,
+        Some("0") | Some("false") => false,
+        _ => default,
+    };
+    let count = |name: &str, most: u32| {
+        let count = node.attribute(name)?.trim().parse::<u32>().ok()?;
+        (1..=most).contains(&count).then_some(count)
+    };
+    CalculationSettings {
+        mode: match node.attribute("calcMode") {
+            Some("manual") => CalculationMode::Manual,
+            Some("autoNoTable") => CalculationMode::AutomaticExceptTables,
+            _ => defaults.mode,
+        },
+        full_calculation_on_load: flag("fullCalcOnLoad", defaults.full_calculation_on_load),
+        reference_style: match node.attribute("refMode") {
+            Some("R1C1") => ReferenceStyle::R1C1,
+            _ => defaults.reference_style,
+        },
+        iterate: flag("iterate", defaults.iterate),
+        iterate_count: count("iterateCount", CalculationSettings::MAX_ITERATIONS)
+            .unwrap_or(defaults.iterate_count),
+        iterate_delta: node
+            .attribute("iterateDelta")
+            .and_then(|delta| delta.trim().parse::<f64>().ok())
+            .filter(|delta| delta.is_finite() && *delta >= 0.0)
+            .map(f64::abs)
+            .unwrap_or(defaults.iterate_delta),
+        full_precision: flag("fullPrecision", defaults.full_precision),
+        calculate_on_save: flag("calcOnSave", defaults.calculate_on_save),
+        concurrent: flag("concurrentCalc", defaults.concurrent),
+        concurrent_threads: count("concurrentManualCount", CalculationSettings::MAX_THREADS),
+        force_full_calculation: flag("forceFullCalc", defaults.force_full_calculation),
     }
 }
 

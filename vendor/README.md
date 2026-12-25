@@ -195,6 +195,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads the options of `calcPr` into `WorkbookSettings::calculation` and the
+  export writes those that differ from the defaults of the schema, where it wrote a bare
+  `<calcPr/>`: `calcMode`, `fullCalcOnLoad`, `refMode`, `iterate`, `iterateCount`,
+  `iterateDelta`, `fullPrecision`, `calcOnSave`, `concurrentCalc`, `concurrentManualCount` and
+  `forceFullCalc`. `calcId` and `calcCompleted` are left out: they say which Excel calculated the
+  values and whether it finished, and the values written are IronCalc's. A value outside the schema, a count of iterations outside 1 to 32,767,
+  one of threads outside 1 to 1,024 and a negative or infinite change read as the default
+  (`load_calculation` in `src/import/workbook.rs`, `src/import/worksheets.rs`,
+  `src/import/mod.rs`, `get_calculation_xml` in `src/export/workbook.rs`). Needs the calculation
+  settings patch in `ironcalc_base`. Tests:
+  `the_calculation_settings_round_trip_without_the_state_of_the_last_calculation` in
+  `src/export/test/test_export.rs` and `crates/engine/tests/calc_settings.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
   byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
@@ -1483,6 +1495,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`
   in `src/test/test_criteria.rs` and the 1904 tests at the end of
   `src/test/conditional_formatting/time_period.rs`.
+- `WorkbookSettings::calculation` (`CalculationSettings`, `src/types.rs`) holds the calculation
+  options of a file for its next export; IronCalc calculates in the same way with any of them.
+  `WorkbookSettings` is no longer `Eq`, as it holds a number, and its bitcode encoding changed, so
+  `.ic` files written by earlier builds do not load. Stands on its own; the `calcPr` import and
+  export in `ironcalc` need it.
 - `Font::sz` is an `f64`, so a size such as 10.5 points is kept; the `font.size` style path
   takes one and refuses a size outside Excel's 1 to 409 points, as the other font size paths
   do (`src/types.rs`, `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own.

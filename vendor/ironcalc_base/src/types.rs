@@ -112,11 +112,78 @@ pub enum DateSystem {
     Date1904,
 }
 
-#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+/// When Excel calculates a workbook (`calcPr calcMode` in xlsx).
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum CalculationMode {
+    #[default]
+    Automatic,
+    /// Automatic but for the data tables.
+    AutomaticExceptTables,
+    Manual,
+}
+
+/// How Excel shows references (`calcPr refMode` in xlsx). A file always holds them as A1.
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum ReferenceStyle {
+    #[default]
+    A1,
+    R1C1,
+}
+
+/// The calculation options a workbook keeps for Excel (`calcPr` in xlsx). They are only
+/// carried from the import to the export: IronCalc calculates in the same way with any of them.
+#[derive(Encode, Decode, Debug, PartialEq, Clone)]
+pub struct CalculationSettings {
+    pub mode: CalculationMode,
+    pub full_calculation_on_load: bool,
+    pub reference_style: ReferenceStyle,
+    pub iterate: bool,
+    /// The most iterations of a circular reference, from 1 to [Self::MAX_ITERATIONS].
+    pub iterate_count: u32,
+    /// The iterations end once no value changes by more than this, which is never negative.
+    pub iterate_delta: f64,
+    /// False calculates with the numbers as displayed.
+    pub full_precision: bool,
+    /// Whether a workbook in manual mode is calculated before each save.
+    pub calculate_on_save: bool,
+    pub concurrent: bool,
+    /// The threads the user chose, from 1 to [Self::MAX_THREADS]; `None` leaves it to Excel.
+    pub concurrent_threads: Option<u32>,
+    pub force_full_calculation: bool,
+}
+
+impl CalculationSettings {
+    /// The most iterations Excel takes.
+    pub const MAX_ITERATIONS: u32 = 32_767;
+    /// The most calculation threads Excel takes.
+    pub const MAX_THREADS: u32 = 1_024;
+}
+
+/// What a file that says nothing means.
+impl Default for CalculationSettings {
+    fn default() -> Self {
+        CalculationSettings {
+            mode: CalculationMode::Automatic,
+            full_calculation_on_load: false,
+            reference_style: ReferenceStyle::A1,
+            iterate: false,
+            iterate_count: 100,
+            iterate_delta: 0.001,
+            full_precision: true,
+            calculate_on_save: true,
+            concurrent: true,
+            concurrent_threads: None,
+            force_full_calculation: false,
+        }
+    }
+}
+
+#[derive(Encode, Decode, Debug, PartialEq, Clone)]
 pub struct WorkbookSettings {
     pub tz: String,
     pub locale: String,
     pub date_system: DateSystem,
+    pub calculation: CalculationSettings,
 }
 
 /// A Workbook View tracks of the selected sheet for each view

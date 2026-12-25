@@ -35,10 +35,14 @@ use ironcalc_base::expressions::parser::{
     new_parser_english, stringify::to_excel_string, structured_reference::forget_tables_in_name,
 };
 use ironcalc_base::expressions::types::CellReferenceRC;
-use ironcalc_base::types::{DateSystem, DefinedName, SheetState, Table, Workbook};
+use ironcalc_base::types::{
+    CalculationMode, CalculationSettings, DateSystem, DefinedName, ReferenceStyle, SheetState,
+    Table, Workbook,
+};
 
 use super::auto_filter::{get_filter_database_xml, is_filter_database};
 use super::escape::escape_xml;
+use super::number_text::NumberText;
 use super::xml_constants::XML_DECLARATION;
 
 /// The text of the `<definedName>` element of each of `names`, escaped. Formulas are stored in
@@ -89,6 +93,62 @@ fn defined_name_formulas(
             escape_xml(&to_excel_string(&node, &parse_context)).to_string()
         })
         .collect()
+}
+
+// Only what differs from the defaults of the schema is written, as Excel does, in the order
+// of its attributes.
+fn get_calculation_xml(settings: &CalculationSettings) -> String {
+    let defaults = CalculationSettings::default();
+    let flag = |name: &'static str, value: bool, default: bool| {
+        (value != default).then(|| (name, u8::from(value).to_string()))
+    };
+    let mode = match settings.mode {
+        CalculationMode::Automatic => None,
+        CalculationMode::AutomaticExceptTables => Some("autoNoTable"),
+        CalculationMode::Manual => Some("manual"),
+    };
+    let reference_style = match settings.reference_style {
+        ReferenceStyle::A1 => None,
+        ReferenceStyle::R1C1 => Some("R1C1"),
+    };
+    let count = settings.iterate_count;
+    let delta = settings.iterate_delta;
+    let attributes: String = [
+        mode.map(|mode| ("calcMode", mode.to_string())),
+        flag(
+            "fullCalcOnLoad",
+            settings.full_calculation_on_load,
+            defaults.full_calculation_on_load,
+        ),
+        reference_style.map(|style| ("refMode", style.to_string())),
+        flag("iterate", settings.iterate, defaults.iterate),
+        (count != defaults.iterate_count).then(|| ("iterateCount", count.to_string())),
+        (delta != defaults.iterate_delta).then(|| ("iterateDelta", NumberText(delta).to_string())),
+        flag(
+            "fullPrecision",
+            settings.full_precision,
+            defaults.full_precision,
+        ),
+        flag(
+            "calcOnSave",
+            settings.calculate_on_save,
+            defaults.calculate_on_save,
+        ),
+        flag("concurrentCalc", settings.concurrent, defaults.concurrent),
+        settings
+            .concurrent_threads
+            .map(|threads| ("concurrentManualCount", threads.to_string())),
+        flag(
+            "forceFullCalc",
+            settings.force_full_calculation,
+            defaults.force_full_calculation,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(name, value)| format!(" {name}=\"{value}\""))
+    .collect();
+    format!("<calcPr{attributes}/>")
 }
 
 pub(crate) fn get_workbook_xml(
@@ -167,6 +227,7 @@ pub(crate) fn get_workbook_xml(
         DateSystem::Date1900 => "",
         DateSystem::Date1904 => "<workbookPr date1904=\"1\"/>",
     };
+    let calculation = get_calculation_xml(&workbook.settings.calculation);
     format!("{XML_DECLARATION}\n\
     <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
     {workbook_pr}<bookViews>
@@ -178,6 +239,6 @@ pub(crate) fn get_workbook_xml(
       <definedNames>\
         {defined_names}\
       </definedNames>\
-      <calcPr/>\
+      {calculation}\
     </workbook>")
 }
