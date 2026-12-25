@@ -351,6 +351,7 @@ impl Model<'_> {
         };
         self.result_text = ResultText::Left(allowance.result_text_bytes());
         self.evaluate_indexed();
+        self.restore_circles();
         let spent = self.result_text.is_spent();
         self.result_text = ResultText::Unbounded;
         if spent {

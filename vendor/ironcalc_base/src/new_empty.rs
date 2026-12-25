@@ -842,6 +842,8 @@ impl<'a> Model<'a> {
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
+            opened_values: None,
+            keeps_circles: false,
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),

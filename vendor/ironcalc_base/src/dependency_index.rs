@@ -24,7 +24,7 @@ const MAX_INDEXED_COLUMNS: i32 = 16;
 // ranges over a row that a large paste edits, make the entries examined grow with the
 // square of the formulas; past this, a full evaluation is the cheaper way. An entry costs
 // tens of ns, so this is about 0.1 to 0.2 s, against 2 s to evaluate 1M formulas.
-const MAX_DEPENDENT_VISITS: usize = 4_000_000;
+pub(crate) const MAX_DEPENDENT_VISITS: usize = 4_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Reference {
@@ -920,7 +920,7 @@ impl SheetsRead {
 }
 
 // Who reads a cell: one formula or a block of them.
-enum Reader {
+pub(crate) enum Reader {
     Cell(CellKey),
     Area(CellArea),
 }
@@ -1302,7 +1302,7 @@ impl DependencyIndex {
 
     // Visits who reads any cell of `read`, more than once when it reads several, and returns the
     // entries examined, including wide ranges over other columns of the rows.
-    fn for_each_reader(&self, read: &CellArea, visit: &mut impl FnMut(Reader)) -> usize {
+    pub(crate) fn for_each_reader(&self, read: &CellArea, visit: &mut impl FnMut(Reader)) -> usize {
         let CellArea { sheet, first, last } = *read;
         let rows = (first.0, last.0);
         let mut examined = 0;
@@ -1356,6 +1356,10 @@ impl DependencyIndex {
 
     pub(crate) fn has_reads_at_run_time(&self) -> bool {
         !self.reads_at_run_time.is_empty()
+    }
+
+    pub(crate) fn formulas_reading_at_run_time(&self) -> impl Iterator<Item = CellKey> + '_ {
+        self.reads_at_run_time.iter().copied()
     }
 
     pub(crate) fn direct_dependents_on_sheet(

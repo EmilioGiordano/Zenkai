@@ -43,6 +43,7 @@ use crate::{
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
+use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lambda_use::{Lambda, LambdaUse, StoredLambda};
@@ -269,6 +270,11 @@ pub struct Model<'a> {
     /// The cells that were reached again while being evaluated, since the last full
     /// evaluation, up to one past `MAX_CIRCULAR_CELLS`.
     pub(crate) circular_cells: HashSet<(u32, i32, i32)>,
+    /// What the file being opened held in the cells that may be in a circular reference, until
+    /// its first evaluation ends.
+    pub(crate) opened_values: Option<Box<OpenedValues>>,
+    /// Whether any cell may hold a [FormulaValue::Circular]. Once true it stays so.
+    pub(crate) keeps_circles: bool,
     pub(crate) last_recalculation: Recalculation,
     pub(crate) criteria_ranges: CriteriaRanges,
     pub(crate) lookup_indexes: LookupIndexes,
@@ -1764,6 +1770,10 @@ impl<'a> Model<'a> {
                     return CalcResult::new_error(Error::ERROR, cell_reference, e);
                 };
 
+                if self.circular_hits != 0 {
+                    self.keep_opened_value(key, &original_cell);
+                }
+
                 if original_cell.dynamic_range().is_some() {
                     let size = self
                         .fetch_cell(cell_reference)
@@ -1991,6 +2001,9 @@ impl<'a> Model<'a> {
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
+            opened_values: matches!(open, crate::unknown_functions::UnknownFunctionOpen::Freeze)
+                .then(Box::default),
+            keeps_circles: false,
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
@@ -3661,6 +3674,11 @@ impl<'a> Model<'a> {
     }
 
     fn evaluate_every_cell(&mut self) {
+        // `evaluate_opened` takes the allowance before: this is another evaluation, after which
+        // the cells no longer hold what the file did.
+        if self.open_allowance.is_some() {
+            self.opened_values = None;
+        }
         self.dependencies = None;
         self.settled = false;
         self.last_recalculation = Recalculation::Full;
