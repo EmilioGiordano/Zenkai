@@ -1793,7 +1793,9 @@ fn is_reference_argument(kind: &Function, index: usize) -> bool {
         | Function::Concat
         | Function::And
         | Function::Or
-        | Function::Xor => true,
+        | Function::Xor
+        | Function::Imsum
+        | Function::Improduct => true,
         Function::Large
         | Function::Small
         | Function::Trimmean
