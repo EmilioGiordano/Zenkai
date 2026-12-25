@@ -221,6 +221,10 @@ fn a_workbook_saved_after_filling_a_formula_at_the_limit_opens_again() {
         let source = longest_formula(&reference.repeat(2));
         let mut book = Workbook::new_empty().unwrap();
         book.set_input(SHEET, pos(0, 0), &source).unwrap();
+        let fits = first_cell_and(step, 1);
+        fill(&mut book, fits).unwrap();
+        let copy = book.input(SHEET, fits.end);
+        assert_eq!(copy.len(), 8_192, "{way}");
         let _refused = fill(&mut book, first_cell_and(step, 2));
 
         let path = dir.path().join(format!("filled{index}.xlsx"));
@@ -231,5 +235,6 @@ fn a_workbook_saved_after_filling_a_formula_at_the_limit_opens_again() {
         let reopened =
             zenkai_engine::open_xlsx(&path).unwrap_or_else(|error| panic!("{way}: {error}"));
         assert_eq!(reopened.workbook.input(SHEET, pos(0, 0)), source, "{way}");
+        assert_eq!(reopened.workbook.input(SHEET, fits.end), copy, "{way}");
     }
 }
