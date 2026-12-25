@@ -117,3 +117,30 @@ fn a_reference_is_measured_without_evaluating_its_cells() {
     assert_eq!(model._get_text("A1"), *"1048576");
     assert_eq!(model._get_text("B2"), *"16384");
 }
+
+const ON_ANOTHER_SHEET: &[(&str, &str)] = &[
+    ("=SUM(Sheet2!C1:INDEX(Sheet2!C:C,3))", "6"),
+    ("=SUM(Sheet2!$C$1:OFFSET(Sheet2!$C$1,1,0))", "3"),
+    ("=SUM(Sheet2!C3:Sheet2!C2)", "5"),
+    ("=SUM($C$1:INDEX(C:C,2))", "200"),
+    // No range spans two sheets.
+    ("=SUM(Sheet2!C1:INDEX(C:C,3))", "#VALUE!"),
+    ("=SUM(Sheet2!C1:(C3))", "#VALUE!"),
+];
+
+#[test]
+fn a_range_on_another_sheet_ends_where_a_function_points() {
+    let mut model = new_empty_model();
+    model.new_sheet();
+    for row in 1..=3 {
+        model._set(&format!("Sheet2!C{row}"), &row.to_string());
+        model._set(&format!("C{row}"), "100");
+    }
+    for (row, (formula, _)) in (1..).zip(ON_ANOTHER_SHEET) {
+        model._set(&format!("A{row}"), formula);
+    }
+    model.evaluate();
+    for (row, (formula, value)) in (1..).zip(ON_ANOTHER_SHEET) {
+        assert_eq!(model._get_text(&format!("A{row}")), *value, "{formula}");
+    }
+}

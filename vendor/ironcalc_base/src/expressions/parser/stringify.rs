@@ -455,6 +455,37 @@ pub(crate) fn stringify_reference(
     }
 }
 
+fn names_its_sheet(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::ReferenceKind {
+            sheet_name: Some(_),
+            structured: None,
+            ..
+        } | Node::WrongReferenceKind {
+            sheet_name: Some(_),
+            ..
+        }
+    )
+}
+
+// `B2` in `Sheet1!A1 :B2` is a cell of the sheet of the formula, but one of Sheet1 in
+// `Sheet1!A1:B2`.
+fn reads_the_sheet_before(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::ReferenceKind {
+            sheet_name: None,
+            structured: None,
+            ..
+        } | Node::RangeKind {
+            sheet_name: None,
+            structured: None,
+            ..
+        }
+    )
+}
+
 fn format_function(
     name: &str,
     args: &Vec<Node>,
@@ -739,25 +770,24 @@ fn stringify(
             );
             format!("{s1}:{s2}")
         }
-        OpRangeKind { left, right } => format!(
-            "{}:{}",
-            stringify(
-                left,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            ),
-            stringify(
-                right,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            )
-        ),
+        OpRangeKind { left, right } => {
+            let write = |node: &Node| {
+                stringify(
+                    node,
+                    context,
+                    displace_data,
+                    export_to_excel,
+                    locale,
+                    language,
+                )
+            };
+            let (first, last) = (write(left), write(right));
+            if names_its_sheet(left) && reads_the_sheet_before(right) {
+                format!("{first}:({last})")
+            } else {
+                format!("{first}:{last}")
+            }
+        }
         OpConcatenateKind { left, right } => format!(
             "{}&{}",
             stringify(
