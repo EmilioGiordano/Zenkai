@@ -1050,6 +1050,17 @@ pub(crate) fn write_patch<W: Write + Seek>(
         Some(chain) => (chain.dropped, chain.rewritten.into_iter().collect()),
         None => (Vec::new(), HashMap::new()),
     };
+    // Before the deleted sheets are taken out: a table the file has reading one no longer does.
+    let mut tables = HashSet::with_capacity(plan.tables.len());
+    for (part, bytes) in plan.tables {
+        let exact = names
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&part))
+            .ok_or_else(|| base_unusable(saved)(&"a table part is missing from it"))?
+            .clone();
+        tables.insert(exact.clone());
+        rewritten.insert(exact, bytes);
+    }
     let mut left_out = Vec::new();
     if !plan.removed.is_empty() {
         let written_whole: HashSet<&str> = plan
@@ -1203,16 +1214,6 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let bytes = base
             .relationships_keeping_ids(&exact, keep_ids)
             .map_err(read_failed)?;
-        rewritten.insert(exact, bytes);
-    }
-    let mut tables = HashSet::with_capacity(plan.tables.len());
-    for (part, bytes) in plan.tables {
-        let exact = names
-            .iter()
-            .find(|name| name.eq_ignore_ascii_case(&part))
-            .ok_or_else(|| base_unusable(saved)(&"a table part is missing from it"))?
-            .clone();
-        tables.insert(exact.clone());
         rewritten.insert(exact, bytes);
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
