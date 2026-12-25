@@ -1358,10 +1358,6 @@ impl DependencyIndex {
         !self.reads_at_run_time.is_empty()
     }
 
-    pub(crate) fn formulas_reading_at_run_time(&self) -> impl Iterator<Item = CellKey> + '_ {
-        self.reads_at_run_time.iter().copied()
-    }
-
     pub(crate) fn direct_dependents_on_sheet(
         &self,
         target: CellKey,

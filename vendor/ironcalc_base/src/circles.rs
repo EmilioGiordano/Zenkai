@@ -104,9 +104,6 @@ fn fills_other_cells(cell: &Cell) -> bool {
     matches!(cell, Cell::ArrayFormula(array) if array.r != (1, 1))
 }
 
-// Stands for what formulas such as OFFSET read, which can be any cell. No name has this row.
-const ANY_CELL: CellKey = (NAMES_SHEET, 0, 0);
-
 #[derive(Clone, Copy)]
 struct Place {
     number: u32,
@@ -119,7 +116,6 @@ struct Place {
 // references as written, so the circles found do not depend on the order of the evaluation.
 struct Walk<'i> {
     index: &'i DependencyIndex,
-    through_any_cell: bool,
     places: CellHashMap<CellKey, Place>,
     // The cells being followed, each with where its readers begin in `readers`.
     path: Vec<(CellKey, usize)>,
@@ -144,19 +140,12 @@ impl Walk<'_> {
         let first = self.readers.len();
         self.path.push((cell, first));
         let index = self.index;
-        if cell == ANY_CELL {
-            self.readers.extend(index.formulas_reading_at_run_time());
-        } else {
-            let readers = &mut self.readers;
-            self.visits +=
-                index.for_each_reader(&CellArea::of_cell(cell), &mut |reader| match reader {
-                    Reader::Cell(cell) => readers.push(cell),
-                    Reader::Area(area) => readers.extend(area.cells()),
-                });
-            if self.through_any_cell {
-                self.readers.push(ANY_CELL);
-            }
-        }
+        let readers = &mut self.readers;
+        self.visits +=
+            index.for_each_reader(&CellArea::of_cell(cell), &mut |reader| match reader {
+                Reader::Cell(cell) => readers.push(cell),
+                Reader::Area(area) => readers.extend(area.cells()),
+            });
         self.visits += self.readers.len() - first;
     }
 
@@ -194,15 +183,10 @@ impl Walk<'_> {
 }
 
 // The circles that hold any of `starts`, which are in order. `None` when following them takes too
-// long.
-fn circles_with(
-    index: &DependencyIndex,
-    starts: &[CellKey],
-    through_any_cell: bool,
-) -> Option<Vec<Vec<CellKey>>> {
+// long. One closed only by an OFFSET cannot be told from cells whose value is out of date.
+fn circles_with(index: &DependencyIndex, starts: &[CellKey]) -> Option<Vec<Vec<CellKey>>> {
     let mut walk = Walk {
         index,
-        through_any_cell,
         places: CellHashMap::default(),
         path: Vec::new(),
         readers: Vec::new(),
@@ -289,27 +273,18 @@ impl Model<'_> {
         let (Some(dependencies), Some(opened)) = (&self.dependencies, &self.opened_values) else {
             return Vec::new();
         };
-        let index = &dependencies.index;
-        let as_opened = |through_any_cell: bool| -> Vec<(CellKey, Cell)> {
-            circles_with(index, &dependencies.circular, through_any_cell)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|circle| {
-                    circle
-                        .into_iter()
-                        .filter(|(sheet, _, _)| *sheet != NAMES_SHEET)
-                        .map(|key| Some((key, self.cell_as_opened(opened, key)?)))
-                        .collect::<Option<Vec<_>>>()
-                })
-                .flatten()
-                .collect()
-        };
-        let cells = as_opened(false);
-        if cells.is_empty() && index.has_reads_at_run_time() {
-            as_opened(true)
-        } else {
-            cells
-        }
+        circles_with(&dependencies.index, &dependencies.circular)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|circle| {
+                circle
+                    .into_iter()
+                    .filter(|(sheet, _, _)| *sheet != NAMES_SHEET)
+                    .map(|key| Some((key, self.cell_as_opened(opened, key)?)))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .flatten()
+            .collect()
     }
 
     fn cell_as_opened(&self, opened: &OpenedValues, key: CellKey) -> Option<Cell> {
@@ -497,14 +472,12 @@ mod tests {
             data.insert(row, 1, below.clone());
         }
         let index = model.build_dependencies().index;
-        let circles = circles_with(&index, &[(0, 1, 1)], false).unwrap();
+        let circles = circles_with(&index, &[(0, 1, 1)]).unwrap();
         assert_eq!(circles.len(), 1);
         assert_eq!(circles[0].len(), ROWS as usize);
         assert!(!circles[0].contains(&(0, 1, 2)));
         // One a circle leads to is not one of the circles asked for.
-        assert!(circles_with(&index, &[(0, 1, 2)], false)
-            .unwrap()
-            .is_empty());
+        assert!(circles_with(&index, &[(0, 1, 2)]).unwrap().is_empty());
     }
 
     fn text_cell(length: usize) -> Cell {
