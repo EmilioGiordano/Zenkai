@@ -12,7 +12,6 @@ use crate::links::{
     MAX_RELATIONSHIPS_BYTES, SheetLink, SheetLinks, normalized_part_name, relationships_part,
     resolve,
 };
-use crate::nesting::NestingCheck;
 use crate::stream::{Budgets, CompressedMeter, read_part_to_peek};
 
 // Excel writes about a kilobyte of VML per note, so some 8,000 notes on a sheet. A larger
@@ -159,9 +158,6 @@ impl<R: Read + Seek> Reader<'_, R> {
                 return Ok(None);
             }
         };
-        if NestingCheck::new(&part).push(&bytes).is_err() {
-            return Ok(None);
-        }
         let Ok(text) = String::from_utf8(bytes) else {
             return Ok(None);
         };
