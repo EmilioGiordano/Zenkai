@@ -17,7 +17,8 @@ pub const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 // Parts inflated whole for a DOM parse or copied whole expand several times over
 // in memory, so they are capped far below streamed parts and charged to the
-// memory budget cells share.
+// memory budget cells share. The shared strings are read in pieces, and only each of
+// their items is held to it.
 pub const MAX_WHOLE_PART_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 20_000;
 // A part expanding past this ratio is a zip bomb. Repetitive Excel files stay far

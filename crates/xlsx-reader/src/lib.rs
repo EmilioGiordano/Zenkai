@@ -20,6 +20,7 @@ mod sheet_data;
 mod sheet_stream;
 mod splice;
 mod stream;
+mod string_items;
 mod styles_part;
 #[cfg(test)]
 mod test_sheets;
@@ -60,7 +61,9 @@ use crate::formulas::Names;
 use crate::package::{importer_part_loads, importer_worksheet_paths, read_package, stub_archive};
 use crate::parallel::{Job, Open, ReadPlan, SheetStreams, SheetTask};
 use crate::sheet_stream::{StreamedSheet, Tuning, stream_config, stream_worksheet};
-use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part_if_checked};
+use crate::stream::{
+    Budgets, CHUNK_BYTES, CompressedMeter, Counted, PartUse, read_part_if_checked,
+};
 
 pub use stream::{has_checked_element, start_tag_names};
 
@@ -279,6 +282,19 @@ fn read_phases<R: Read + Seek>(
         }
     }
     drop(declared_span);
+    // The importer reads these two by name, under whatever spelling the archive keeps them.
+    let mut entries = PartEntries::default();
+    let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
+    let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
+    if positions.contains_key(strings_name.as_str()) {
+        return Err(ReadError::Unsupported(
+            "a worksheet is also the shared strings".to_string(),
+        ));
+    }
+    let known = KnownParts {
+        worksheets: positions,
+        shared_strings: &strings_name,
+    };
     budgets.expect_sheet_bytes(declared);
     let job = Job::new(open, &package, &budgets, &tasks, plan);
     let entries_span = tracing::info_span!("open_entries").entered();
@@ -288,7 +304,7 @@ fn read_phases<R: Read + Seek>(
             &mut archive,
             meter,
             &package,
-            &positions,
+            &known,
             &budgets,
             inspect,
             &mut streams,
@@ -304,7 +320,14 @@ fn read_phases<R: Read + Seek>(
     drop(entries_span);
     check_not_cancelled(cancel)?;
 
-    let mut replaced = std::collections::HashMap::new();
+    let strings = tracing::info_span!("open_shared_strings").in_scope(|| {
+        guarded(|| string_items::shared_strings(&mut archive, &strings_name, meter, &budgets))
+    })?;
+    check_not_cancelled(cancel)?;
+
+    // The importer is given the strings, so the stub need not hold them.
+    let mut replaced =
+        std::collections::HashMap::from([(strings_name.clone(), b"<sst/>".to_vec())]);
     let mut cells = Vec::with_capacity(sheets.len());
     let mut configs = Vec::with_capacity(sheets.len());
     for (part, sheet) in package.worksheets.iter().zip(sheets) {
@@ -327,8 +350,10 @@ fn read_phases<R: Read + Seek>(
 
     let mut workbook = tracing::info_span!("open_ironcalc_load").in_scope(|| {
         guarded(|| {
-            ironcalc::import::load_from_xlsx_bytes(&stub, name, locale, timezone)
-                .map_err(|e| ReadError::Unreadable(format!("{e:?}")))
+            ironcalc::import::load_from_xlsx_bytes_with_strings(
+                &stub, strings, name, locale, timezone,
+            )
+            .map_err(|e| ReadError::Unreadable(format!("{e:?}")))
         })
     })?;
     let same_sheets = workbook.worksheets.len() == package.worksheets.len()
@@ -363,10 +388,6 @@ fn read_phases<R: Read + Seek>(
             &sheet_links,
         )
     })?;
-    // The importer read these two by name, under whatever spelling the archive keeps them.
-    let mut entries = PartEntries::default();
-    let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
-    let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
     let shared_strings = tracing::info_span!("open_shared_strings_layout").in_scope(|| {
         layout::shared_strings_layout(
             &mut archive,
@@ -423,13 +444,20 @@ fn read_phases<R: Read + Seek>(
         })
 }
 
+// The archive entries the walk reads in their own way.
+struct KnownParts<'a> {
+    // Each worksheet's position in the workbook.
+    worksheets: std::collections::HashMap<&'a str, usize>,
+    shared_strings: &'a str,
+}
+
 // Every archive entry in order: worksheets from their thread or streamed here, the other
 // parts read here and handed to `inspect`. A sheet streamed here is small, so no workers.
 fn stream_entries<R: Read + Seek>(
     archive: &mut zip::ZipArchive<Counted<R>>,
     meter: &CompressedMeter,
     package: &package::Package,
-    positions: &std::collections::HashMap<&str, usize>,
+    known: &KnownParts<'_>,
     budgets: &Budgets,
     inspect: &Inspect<'_>,
     streams: &mut Option<SheetStreams<'_>>,
@@ -443,7 +471,7 @@ fn stream_entries<R: Read + Seek>(
                 .map_err(|e| ReadError::Unreadable(e.to_string()))?;
             entry.name().to_string()
         };
-        if let Some(&position) = positions.get(entry_name.as_str()) {
+        if let Some(&position) = known.worksheets.get(entry_name.as_str()) {
             let streamed = match streams.as_mut().and_then(|streams| streams.take(index)) {
                 Some(streamed) => streamed?,
                 None => {
@@ -474,8 +502,12 @@ fn stream_entries<R: Read + Seek>(
             inspect(&entry_name, &[])?;
             continue;
         }
+        let part_use = match entry_name == known.shared_strings {
+            true => PartUse::SharedStrings,
+            false => PartUse::Whole,
+        };
         let (_, part, _) =
-            read_part_if_checked(archive, index, meter, budgets, false, NonZeroU64::MIN)?;
+            read_part_if_checked(archive, index, meter, budgets, part_use, NonZeroU64::MIN)?;
         inspect(&entry_name, &part)?;
     }
     Ok(sheets)
@@ -506,7 +538,7 @@ pub fn scan_parts(bytes: &[u8], inspect: &Inspect<'_>) -> Result<(), ReadError> 
             index,
             &meter,
             &budgets,
-            false,
+            PartUse::Whole,
             NonZeroU64::MIN,
         )?;
         inspect(&entry_name, &part)?;
@@ -575,7 +607,10 @@ fn scan_archive<R: Read + Seek>(
             index,
             meter,
             budgets,
-            count_cells,
+            match count_cells {
+                true => PartUse::ImportedWorksheet,
+                false => PartUse::Whole,
+            },
             part_loads
                 .get(&entry_name)
                 .copied()

@@ -101,6 +101,11 @@ impl<'p> NestingCheck<'p> {
         Ok(())
     }
 
+    // Whether what comes next is a child of the root, or what follows the last one.
+    pub(crate) fn between_items(&self) -> bool {
+        self.depth == 1 && matches!(self.state, State::Text)
+    }
+
     fn in_open_tag(&mut self, byte: u8, quote: u8, slash: bool) -> Result<State, ReadError> {
         if quote != 0 {
             let quote = if byte == quote { 0 } else { quote };
