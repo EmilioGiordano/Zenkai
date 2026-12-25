@@ -289,6 +289,11 @@ fn typed_percents_and_dollars_fill_with_their_format(cx: &mut TestAppContext) {
     assert_eq!(shown(&mut app, "B2"), "");
     app.undo();
     assert_eq!(shown(&mut app, "A3"), "");
+
+    app.ctrl_drag_fill_handle("A1:A2", "A1:A4");
+    assert_eq!(["A3", "A4"].map(|a1| shown(&mut app, a1)), ["10%", "20%"]);
+    app.ctrl_drag_fill_handle("B1", "B1:B3");
+    assert_eq!(["B2", "B3"].map(|a1| shown(&mut app, a1)), ["$10", "$10"]);
 }
 
 #[gpui_kit::test]
