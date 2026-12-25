@@ -160,6 +160,33 @@ pub(crate) fn check_views<R: Read>(part: R, views: &ViewEdit) -> io::Result<()> 
     head(&mut scanner(part), &mut io::sink(), None, Some(views)).map(|_| ())
 }
 
+// Whether a view of the sheet, in any window, has its tab selected.
+pub(crate) fn tab_is_selected<R: Read>(part: R) -> io::Result<bool> {
+    let mut scan = scanner(part);
+    loop {
+        if !scan.text(None)? {
+            return Err(cannot_splice("the sheet has no sheet data"));
+        }
+        let kind = scan.markup()?;
+        if !matches!(kind, Markup::Start | Markup::Empty) {
+            continue;
+        }
+        let name = tag_name(&scan.tag);
+        let local = name.rsplit(|byte| *byte == b':').next().unwrap_or(name);
+        match local {
+            b"sheetData" => return Ok(false),
+            b"sheetView" => {
+                let selected = attribute_span(&scan.tag, b"tabSelected")
+                    .map(|(start, end)| scan.tag[start..end].trim_ascii());
+                if matches!(selected, Some(b"1" | b"true")) {
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +284,20 @@ mod tests {
         assert_zoomed(&UNSELECTED, &views("", on), &views(off, off));
         assert_zoomed(&SELECTED, &views("", ""), &views(on, ""));
         assert_zoomed(&SELECTED, &views(off, off), &views(on, off));
+    }
+
+    #[test]
+    fn a_tab_selected_in_any_window_is_found() {
+        let selected = |views: &str| {
+            let sheet = format!("{ROOT}<sheetViews>{views}</sheetViews><sheetData/></worksheet>");
+            tab_is_selected(sheet.as_bytes()).unwrap()
+        };
+        assert!(selected(
+            r#"<sheetView tabSelected="0"/><sheetView tabSelected="true"/>"#
+        ));
+        assert!(!selected(r#"<sheetView/><sheetView tabSelected="0"/>"#));
+        let error = tab_is_selected(ROOT.as_bytes()).unwrap_err();
+        assert!(is_cannot_splice(&error), "{error}");
     }
 
     #[test]

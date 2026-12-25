@@ -324,32 +324,41 @@ fn names_of_the_source(book: &Workbook) -> [String; 3] {
     })
 }
 
-// Excel edits all the selected sheets at once, and cannot open with a hidden one.
-fn assert_one_tab_is_active(saved: &Path) {
+// The place of the sheet the file opens on, which has to be visible, and whether each of its
+// sheets has its tab selected.
+fn tabs(saved: &Path) -> (usize, Vec<bool>) {
     let parts = parts(saved);
     let workbook = roxmltree::Document::parse(&parts["xl/workbook.xml"]).unwrap();
     let named = |name: &str| {
         let nodes = workbook
             .descendants()
-            .filter(|n| n.has_tag_name((MAIN, name)));
+            .filter(|node| node.has_tag_name((MAIN, name)));
         nodes.collect::<Vec<_>>()
     };
     let active = named("workbookView")[0]
         .attribute("activeTab")
         .unwrap_or("0");
     let active: usize = active.parse().unwrap();
+    let state = named("sheet")[active].attribute("state");
+    assert!(matches!(state, None | Some("visible")), "{state:?}");
     let relationships = roxmltree::Document::parse(&parts["xl/_rels/workbook.xml.rels"]).unwrap();
-    for (index, sheet) in named("sheet").into_iter().enumerate() {
+    let selected = named("sheet").into_iter().map(|sheet| {
         let id = sheet.attribute((RELATIONSHIPS, "id"));
         let relationship = relationships
             .descendants()
             .find(|node| node.attribute("Id") == id && id.is_some());
         let target = relationship.unwrap().attribute("Target").unwrap();
         let part = &parts[&format!("xl/{}", target.trim_start_matches("/xl/"))];
-        let is_selected = part.contains("tabSelected=\"1\"");
-        assert_eq!(is_selected, index == active, "{target}");
-        let state = sheet.attribute("state").unwrap_or("visible");
-        assert!(index != active || state == "visible", "{target}");
+        part.contains("tabSelected=\"1\"")
+    });
+    (active, selected.collect())
+}
+
+// Excel edits all the selected sheets at once.
+fn assert_one_tab_is_active(saved: &Path) {
+    let (active, tabs) = tabs(saved);
+    for (index, is_selected) in tabs.into_iter().enumerate() {
+        assert_eq!(is_selected, index == active, "{index}");
     }
 }
 
@@ -824,6 +833,64 @@ fn a_hidden_sheet_keeps_every_part_and_opens_on_a_visible_one() {
     assert_eq!(save(&book, &path), []);
     assert_follows_with_titles(&held, &path);
     assert_same_model(&book, &path);
+}
+
+// Excel saves grouped sheets with several tabs selected, and other programs select none.
+#[test]
+fn hiding_a_sheet_never_leaves_one_grouped_that_was_not() {
+    let cases: [(&str, &[usize], usize, u32); 7] = [
+        ("0", &[0, 1], 1, 2),
+        ("0", &[0, 1], 0, 2),
+        ("0", &[0, 1], 0, 1),
+        ("2", &[], 0, 1),
+        ("2", &[], 2, 0),
+        ("1", &[0, 1, 2], 1, 0),
+        ("7", &[0], 1, 2),
+    ];
+    for (active, selected, hidden, front) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        let mut held = parts(&path);
+        let workbook = held.get_mut("xl/workbook.xml").unwrap();
+        *workbook = workbook.replace(
+            "<workbookView ",
+            &format!("<workbookView activeTab=\"{active}\" "),
+        );
+        for index in 0..NAMES.len() {
+            let sheet = held
+                .get_mut(&format!("xl/worksheets/sheet{}.xml", index + 1))
+                .unwrap();
+            *sheet = sheet.replace(" tabSelected=\"1\"", "");
+            if selected.contains(&index) {
+                *sheet = sheet.replace("<sheetView ", "<sheetView tabSelected=\"1\" ");
+            }
+        }
+        write_parts(&path, &held);
+        let case = format!("{active} {selected:?} {hidden} {front}");
+
+        let mut book = open(&path);
+        book.hide_sheet(SheetId(hidden as u32)).unwrap();
+        book.select_sheet(SheetId(front));
+        assert_eq!(save(&book, &path), [], "{case}");
+        assert_follows_with_titles(&held, &path);
+        let (opens_on, tabs) = tabs(&path);
+        let stayed = active.parse::<usize>().unwrap();
+        let expected = match stayed == hidden || stayed >= NAMES.len() {
+            true => front as usize,
+            false => stayed,
+        };
+        assert_eq!(opens_on, expected, "{case}");
+        let may_be_selected = |index: usize| {
+            index == expected
+                || (expected == stayed && index != hidden && selected.contains(&index))
+        };
+        for (index, is_selected) in tabs.into_iter().enumerate() {
+            assert!(!is_selected || may_be_selected(index), "{case}: {index}");
+        }
+        book.set_input(SheetId(front), pos("A2"), "8").unwrap();
+        assert_eq!(save(&book, &path), [], "{case}");
+        assert_eq!(self::tabs(&path).0, expected, "{case}");
+    }
 }
 
 #[test]

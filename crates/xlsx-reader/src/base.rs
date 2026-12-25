@@ -20,6 +20,7 @@ use crate::sheet_list::{
 use crate::splice::{
     ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewEdit, cannot_splice,
     check_views, copy_with_views, is_cannot_splice, names_renamed_sheet, splice_rows,
+    tab_is_selected,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
@@ -901,6 +902,13 @@ impl BasePackage {
         with_renames(GuardRead(&mut guard), &self.renames, |part| {
             copy_with_views(part, views, out)
         })
+    }
+
+    // Whether the worksheet `part` has its tab selected.
+    pub fn tab_is_selected(&mut self, part: &str) -> io::Result<bool> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
+        tab_is_selected(GuardRead(&mut guard))
     }
 
     // An error means `copy_with_views` cannot write the part.

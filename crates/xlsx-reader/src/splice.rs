@@ -17,7 +17,7 @@ mod views;
 pub(crate) use sheet_names::{Renamed, attributes, escaped, is_utf8_after, names_renamed_sheet};
 pub use sheet_names::{RowFormulas, SheetRenames, with_sheets_renamed_in_xml};
 pub use views::{TabMark, ViewEdit, ViewZoom};
-pub(crate) use views::{check_views, copy_with_views};
+pub(crate) use views::{check_views, copy_with_views, tab_is_selected};
 
 const MAIN_NAMESPACE: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 // A tag is held whole to read its name and attributes. Excel's longest are a few

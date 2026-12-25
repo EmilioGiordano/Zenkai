@@ -37,8 +37,8 @@ pub struct AddedSheet {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetStates {
     pub changed: Vec<(u32, SheetState)>,
-    // The sheet that is active instead of a hidden one.
-    pub active: Option<u32>,
+    // The sheet a window opens on instead of a hidden one.
+    pub instead: Option<u32>,
 }
 
 const WORKSHEET_CONTENT_TYPE: &str =
@@ -361,13 +361,45 @@ fn attribute_edit(
     Ok((at..at, format!(r#" {name}="{value}""#)))
 }
 
+fn windows<'a, 'input>(
+    document: &'a roxmltree::Document<'input>,
+) -> io::Result<Vec<roxmltree::Node<'a, 'input>>> {
+    let list = main_child(document, "bookViews").map_err(cannot_splice)?;
+    let nodes = list.into_iter().flat_map(|list| list.children());
+    Ok(nodes
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "workbookView")))
+        .collect())
+}
+
+fn active_place(window: &roxmltree::Node<'_, '_>) -> Option<usize> {
+    let place = window.attribute("activeTab").unwrap_or("0");
+    place.trim().parse().ok()
+}
+
+// The `sheetId` of the sheet the first window opens on in `text`, the workbook part. It may be
+// the one of a chart sheet. `None` when the part does not tell.
+pub fn active_sheet(text: &str) -> io::Result<Option<u32>> {
+    let document = parsed(text)?;
+    let place = match windows(&document)?.first() {
+        Some(window) => active_place(window),
+        None => Some(0),
+    };
+    let sheets = main_child(&document, "sheets").map_err(cannot_splice)?;
+    let mut listed = sheets
+        .into_iter()
+        .flat_map(|sheets| sheets.children())
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")));
+    let active = place.and_then(|place| listed.nth(place));
+    Ok(active.and_then(|sheet| sheet.attribute("sheetId")?.trim().parse().ok()))
+}
+
 impl SheetStates {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.active.is_none()
+        self.changed.is_empty()
     }
 
     // `text`, the workbook part, with them. Excel cannot show a hidden sheet, so every window
-    // that has one active gets the one of `active`.
+    // that has one active gets the one of `instead`.
     pub fn written_in(&self, text: &str) -> io::Result<String> {
         let document = parsed(text)?;
         let sheets = main_child(&document, "sheets")
@@ -399,23 +431,16 @@ impl SheetStates {
             let start = listed[at].range().start;
             edits.push(attribute_edit(text, start, "state", &state.to_string())?);
         }
-        let mut windows = main_child(&document, "bookViews")
-            .map_err(cannot_splice)?
-            .into_iter()
-            .flat_map(|list| list.children())
-            .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "workbookView")))
-            .peekable();
-        let active = self.active.map(place_of).transpose()?;
-        if active.is_some() && windows.peek().is_none() {
+        let windows = windows(&document)?;
+        if windows.is_empty() && visible.first() != Some(&true) {
             return Err(cannot_splice("the workbook part names no active sheet"));
         }
+        let instead = self.instead.map(place_of).transpose()?;
         for window in windows {
-            let shown = window.attribute("activeTab").unwrap_or("0");
-            let shown = shown.trim().parse::<usize>().ok();
-            if shown.and_then(|at| visible.get(at)) == Some(&true) {
+            if active_place(&window).and_then(|at| visible.get(at)) == Some(&true) {
                 continue;
             }
-            let Some(active) = active.filter(|&at| visible[at]) else {
+            let Some(active) = instead.filter(|&at| visible[at]) else {
                 return Err(cannot_splice("which sheet is active is not certain"));
             };
             let start = window.range().start;
@@ -541,10 +566,10 @@ mod tests {
         }
     }
 
-    fn states(changed: &[(u32, SheetState)], active: Option<u32>) -> SheetStates {
+    fn states(changed: &[(u32, SheetState)], instead: Option<u32>) -> SheetStates {
         SheetStates {
             changed: changed.to_vec(),
-            active,
+            instead,
         }
     }
 
@@ -607,9 +632,33 @@ mod tests {
                 r#"<workbookView activeTab="0"/><workbookView activeTab="1"/>"#,
                 r#"<workbookView activeTab="1"/><workbookView activeTab="1"/>"#,
             ),
+            (
+                r#"<workbookView activeTab="1"/><workbookView activeTab="0"/>"#,
+                r#"<workbookView activeTab="1"/><workbookView activeTab="1"/>"#,
+            ),
+            (
+                r#"<workbookView activeTab="9"/>"#,
+                r#"<workbookView activeTab="1"/>"#,
+            ),
         ] {
             let written = hide.written_in(&with_views(before, sheets)).unwrap();
             assert_eq!(written, with_views(after, hidden));
+            assert_eq!(active_sheet(&written).unwrap(), Some(7));
+        }
+    }
+
+    #[test]
+    fn the_active_sheet_is_the_one_the_first_window_names() {
+        let sheets = r#"<sheet name="One" sheetId="1"/><sheet name="Two" sheetId="7"/>"#;
+        for (view, active) in [
+            ("", Some(1)),
+            ("<workbookView/>", Some(1)),
+            (r#"<workbookView activeTab="1"/><workbookView/>"#, Some(7)),
+            (r#"<workbookView activeTab="2"/>"#, None),
+            (r#"<workbookView activeTab="x"/>"#, None),
+        ] {
+            let found = active_sheet(&with_views(view, sheets));
+            assert_eq!(found.unwrap(), active, "{view}");
         }
     }
 

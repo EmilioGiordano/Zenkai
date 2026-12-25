@@ -15,7 +15,7 @@ use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, RenamedSheet, RowFormulas, SHARED_STRINGS_PART,
     STYLES_PART, SheetStates, StyleAppendix, TabMark, ViewEdit, WORKBOOK_PART, Written,
-    cannot_splice, is_cannot_splice, normalized_part_name, relationships_part,
+    active_sheet, cannot_splice, is_cannot_splice, normalized_part_name, relationships_part,
     with_sheets_in_order,
 };
 
@@ -152,34 +152,28 @@ fn moved_names(
         .collect()
 }
 
-// The sheets hidden or shown since the file was written, and the one it opens with, by position.
-// That stays the one of the file until it is hidden.
-fn state_edits(saved: &Contents, book: &Workbook) -> (SheetStates, usize) {
-    let is_visible = |index: usize| {
-        let sheet = book.worksheets.get(index);
-        sheet.is_some_and(|sheet| sheet.state == SheetState::Visible)
-    };
-    let changed: Vec<(u32, SheetState)> = book
+// The sheets hidden or shown since the file was written, by position.
+fn state_edits(saved: &Contents, book: &Workbook) -> SheetStates {
+    let changed = book
         .worksheets
         .iter()
         .zip(&saved.sheet_states)
         .filter(|(sheet, in_file)| sheet.state != **in_file)
         .map(|(sheet, _)| (sheet.sheet_id, sheet.state.clone()))
         .collect();
-    let was_visible = saved.sheet_states.get(saved.selected) == Some(&SheetState::Visible);
-    if is_visible(saved.selected) || !was_visible {
-        let states = SheetStates {
-            changed,
-            active: None,
-        };
-        return (states, saved.selected);
+    let mut visible = book
+        .worksheets
+        .iter()
+        .filter(|sheet| sheet.state == SheetState::Visible);
+    let instead = book
+        .worksheets
+        .get(selected_sheet(book))
+        .filter(|sheet| sheet.state == SheetState::Visible)
+        .or_else(|| visible.next());
+    SheetStates {
+        changed,
+        instead: instead.map(|sheet| sheet.sheet_id),
     }
-    let shown = Some(selected_sheet(book)).filter(|&index| is_visible(index));
-    let selected = shown
-        .or_else(|| (0..book.worksheets.len()).find(|&index| is_visible(index)))
-        .unwrap_or(saved.selected);
-    let active = book.worksheets.get(selected).map(|sheet| sheet.sheet_id);
-    (SheetStates { changed, active }, selected)
 }
 
 // By position: a patch save has the sheets of the file in its order.
@@ -236,24 +230,7 @@ pub(crate) fn patch_plan(
     let names_now = sheet_names(data.book);
     let renamed = renamed_sheets(saved, &names_now);
     let certain = base.sheet_list == SheetList::Editable && saved.names_place == NamesPlace::Found;
-    let (states, selected) = state_edits(saved, data.book);
-    let hidden: HashSet<u32> = states
-        .changed
-        .iter()
-        .filter(|(_, state)| *state != SheetState::Visible)
-        .map(|(id, _)| *id)
-        .collect();
-    let views_of = |index: usize| {
-        let id = data.book.worksheets.get(index).map(|sheet| sheet.sheet_id);
-        let tab = match id.is_some_and(|id| hidden.contains(&id)) {
-            true => Some(TabMark::Unselected),
-            false => (selected != saved.selected && index == selected).then_some(TabMark::Selected),
-        };
-        ViewEdit {
-            zoom: zoom_edit(data.book, carried, &saved.zooms, index),
-            tab,
-        }
-    };
+    let states = state_edits(saved, data.book);
     if (!renamed.is_empty() || arranged.is_some() || !states.is_empty()) && !certain {
         tracing::info!("the list of sheets cannot be edited in place; the save writes everything");
         return Ok(None);
@@ -405,7 +382,7 @@ pub(crate) fn patch_plan(
                     dropped.extend(carried.unwritable_restored(sheet, in_file));
                 }
                 let mut job = row_job(data, carried, index, part, blocks, &prints[index].bounds())?;
-                job.views = views_of(index);
+                job.views.zoom = zoom_edit(data.book, carried, &saved.zooms, index);
                 written_errors.push((index, job.replaced_errors));
                 sheets.push(SheetPatch::Rows(Box::new(job)));
                 continue;
@@ -414,7 +391,7 @@ pub(crate) fn patch_plan(
                 true => in_file,
                 false => in_file.unlinked(),
             };
-            let mut job = sheet_job(data, carried, index, part, index == selected, in_file)?;
+            let mut job = sheet_job(data, carried, index, part, index == saved.selected, in_file)?;
             if let Some(Some(allowed)) = kept_table_rels.get(index)
                 && let Some(settings) = &mut job.settings
             {
@@ -517,11 +494,15 @@ pub(crate) fn patch_plan(
     }
     let written: HashSet<String> = sheets.iter().map(|job| job.part().to_string()).collect();
     for (index, part) in saved.worksheets.iter().enumerate() {
-        let views = views_of(index);
-        if !written.contains(part) && !views.is_empty() {
+        if !written.contains(part)
+            && let Some(zoom) = zoom_edit(data.book, carried, &saved.zooms, index)
+        {
             sheets.push(SheetPatch::Views {
                 part: part.clone(),
-                views,
+                views: ViewEdit {
+                    zoom: Some(zoom),
+                    tab: None,
+                },
             });
         }
     }
@@ -606,7 +587,7 @@ pub(crate) fn patch_plan(
         names_place: saved.names_place,
         sheets: prints.to_vec(),
         zooms: sheet_zooms(data.book, carried),
-        selected,
+        selected: saved.selected,
         metadata: saved.metadata,
         held,
         remains,
@@ -791,9 +772,48 @@ fn package_lists(
     Ok(([workbook_name, relationships_name, types_name], lists))
 }
 
+// The sheet the written file opens on, and the tabs to select or unselect in it, by part.
+struct Tabs {
+    // `None` when the file does not tell.
+    active: Option<u32>,
+    marks: HashMap<String, TabMark>,
+}
+
+impl Tabs {
+    // `parts` holds the part of each sheet by its id. The file is read for what it has selected,
+    // as its sheets may be grouped, which the model does not know.
+    fn of(
+        base: &mut BasePackage,
+        parts: &HashMap<u32, String>,
+        states: &SheetStates,
+        before: &str,
+        written: &str,
+    ) -> std::io::Result<Tabs> {
+        let active = active_sheet(written)?;
+        let moved = active != active_sheet(before)?;
+        let mut marks = HashMap::new();
+        for (id, part) in parts {
+            let changed = states.changed.iter().any(|(changed, _)| changed == id);
+            if !moved && !changed {
+                continue;
+            }
+            let selects = active == Some(*id);
+            if base.tab_is_selected(part)? == selects {
+                continue;
+            }
+            let mark = match selects {
+                true => TabMark::Selected,
+                false => TabMark::Unselected,
+            };
+            marks.insert(part.clone(), mark);
+        }
+        Ok(Tabs { active, marks })
+    }
+}
+
 // Returns what was written, part by part, for the verification.
 pub(crate) fn write_patch<W: Write + Seek>(
-    plan: PatchPlan,
+    mut plan: PatchPlan,
     writer: W,
     refused: &mut Refused,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
@@ -894,15 +914,40 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map_err(|error| list_failed(saved, refused, &error))?;
         rewritten.insert(name, workbook.into_bytes());
     }
+    let in_file: HashMap<u32, String> = saved
+        .contents
+        .sheet_ids
+        .iter()
+        .copied()
+        .zip(saved.contents.worksheets.iter().cloned())
+        .collect();
+    let mut tabs = Tabs {
+        active: None,
+        marks: HashMap::new(),
+    };
     if !plan.states.is_empty() {
         let (name, workbook) = base
             .text_of(WORKBOOK_PART, &rewritten)
             .map_err(read_failed)?;
-        let workbook = plan
+        let written = plan
             .states
             .written_in(&workbook)
             .map_err(|error| list_failed(saved, refused, &error))?;
-        rewritten.insert(name, workbook.into_bytes());
+        tabs = Tabs::of(&mut base, &in_file, &plan.states, &workbook, &written)
+            .map_err(|error| list_failed(saved, refused, &error))?;
+        rewritten.insert(name, written.into_bytes());
+    } else if plan
+        .sheets
+        .iter()
+        .any(|job| matches!(job, SheetPatch::Whole(_)))
+    {
+        let (_, workbook) = base
+            .text_of(WORKBOOK_PART, &rewritten)
+            .map_err(read_failed)?;
+        tabs.active = active_sheet(&workbook).unwrap_or_else(|error| {
+            tracing::warn!(%error, "the sheet the file opens on is not known");
+            None
+        });
     }
     // The names tell their sheets by their places in the list, which has to be the new one.
     if plan.filter_names.is_some() || !plan.names.is_empty() {
@@ -958,6 +1003,29 @@ pub(crate) fn write_patch<W: Write + Seek>(
         rewritten.insert(exact, bytes);
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
+    for job in &mut plan.sheets {
+        match job {
+            SheetPatch::Whole(job) => {
+                tabs.marks.remove(&job.part);
+                if let Some(active) = tabs.active {
+                    job.selected = active == job.sheet.sheet_id;
+                }
+            }
+            SheetPatch::Rows(job) => job.views.tab = tabs.marks.remove(&job.part),
+            SheetPatch::Views { part, views } => views.tab = tabs.marks.remove(part),
+        }
+    }
+    let marked = tabs
+        .marks
+        .into_iter()
+        .map(|(part, mark)| SheetPatch::Views {
+            part,
+            views: ViewEdit {
+                zoom: None,
+                tab: Some(mark),
+            },
+        });
+    plan.sheets.extend(marked);
     for mut job in plan.sheets {
         // A zoom is no reason to fail a save or to write a sheet whole.
         if let Some((part, views)) = job.views_in_place()
