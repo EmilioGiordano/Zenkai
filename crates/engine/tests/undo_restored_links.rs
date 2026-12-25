@@ -94,6 +94,18 @@ fn add_a_control(path: &Path) {
     out.finish().unwrap();
 }
 
+// The parts of a chart stay in the file, so only the sheet tells whether it still shows it.
+fn drawn_sheet(path: &Path) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
 fn save(book: &Workbook, path: &Path) -> Vec<Unsupported> {
     let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
     let dropped = snapshot.dropped().to_vec();
@@ -169,6 +181,7 @@ fn what_an_undo_brings_back_is_told_once_and_not_after_a_redo() {
     let dir = tempfile::tempdir().unwrap();
     for drawn in [Drawn::Chart, Drawn::Image, Drawn::ImageAndNote] {
         let path = workbook_with(dir.path(), drawn);
+        assert!(drawn_sheet(&path).contains("rawing "), "{drawn:?}");
         let mut book = open_xlsx(&path).unwrap().workbook;
         book.insert_rows(DRAWN, RowIdx::new(1).unwrap(), 1).unwrap();
         save(&book, &path);
@@ -179,10 +192,8 @@ fn what_an_undo_brings_back_is_told_once_and_not_after_a_redo() {
 
         book.undo().unwrap();
         assert_tells(&save(&book, &path), drawn, "after the undo");
-        let reopened = open_xlsx(&path).unwrap().unsupported;
-        for kind in drawn.kinds() {
-            assert!(!reopened.contains(kind), "{drawn:?} written: {reopened:?}");
-        }
+        let sheet = drawn_sheet(&path);
+        assert!(!sheet.contains("rawing "), "{drawn:?} written: {sheet}");
         let dropped = save(&book, &path);
         assert!(dropped.is_empty(), "{drawn:?} told twice: {dropped:?}");
     }
