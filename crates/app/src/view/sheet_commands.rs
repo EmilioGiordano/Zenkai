@@ -17,7 +17,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.last_visible_sheet"), cx);
             return;
         }
-        if self.commit_open_edit(window, cx) {
+        if self.enter_typed_text(window, cx) {
             self.edit(window, cx, move |wb| wb.hide_sheet(sheet));
         }
     }

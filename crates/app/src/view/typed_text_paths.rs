@@ -121,6 +121,17 @@ fn hiding_the_sheet_enters_the_text(cx: &mut TestAppContext) {
     assert_entered(&mut app, "kept");
 }
 
+#[gpui_kit::test]
+fn unhiding_a_sheet_enters_the_text(cx: &mut TestAppContext) {
+    let mut book = two_sheets();
+    book.hide_sheet(SECOND).unwrap();
+    let mut app = typing(cx, book, "kept");
+    app.dispatch(actions::UnhideSheet);
+    app.dispatch(actions::ConfirmUnhide);
+    assert_eq!(shown(&mut app), SECOND);
+    assert_entered(&mut app, "kept");
+}
+
 fn typing_in_a_file(cx: &mut TestAppContext) -> (Harness<'_>, tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("typed.xlsx");

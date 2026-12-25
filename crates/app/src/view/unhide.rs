@@ -36,6 +36,9 @@ impl Workspace {
         if self.fill_series_is_open() || self.condfmt_sheet_locked() {
             return;
         }
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         let Some(document) = self.documents.active() else {
             return;
         };

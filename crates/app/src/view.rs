@@ -2092,21 +2092,13 @@ impl Workspace {
         .detach();
     }
 
-    // Text typed in a cell or in the formula bar is entered before saving, as in Excel. What
-    // cannot be entered now would be missing from the file, so then nothing is saved.
-    fn refuse_save_while_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.commit_open_edit(window, cx) {
-            return false;
-        }
-        self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-        true
-    }
-
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         if self.refuse_during_goal_seek_preview(cx) {
             return;
         }
-        if self.refuse_save_while_typing(window, cx) {
+        // Text typed in a cell or in the formula bar is entered before saving, as in Excel. What
+        // cannot be entered now would be missing from the file, so then nothing is saved.
+        if !self.enter_typed_text(window, cx) {
             return;
         }
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
@@ -2259,7 +2251,7 @@ impl Workspace {
         if self.refuse_during_goal_seek_preview(cx) {
             return;
         }
-        if self.refuse_save_while_typing(window, cx) {
+        if !self.enter_typed_text(window, cx) {
             return;
         }
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
@@ -3239,7 +3231,7 @@ impl Workspace {
         if sheet == document.sheet || !document.is_shown(sheet) {
             return;
         }
-        if !self.commit_open_edit(window, cx) {
+        if !self.enter_typed_text(window, cx) {
             return;
         }
         let Some(document) = self.documents.active_mut() else {
@@ -3944,7 +3936,7 @@ impl Workspace {
     }
 
     fn duplicate_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.commit_open_edit(window, cx) {
+        if !self.enter_typed_text(window, cx) {
             return;
         }
         let Some(sheet) = self.active_sheet() else {
@@ -3958,7 +3950,7 @@ impl Workspace {
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.commit_open_edit(window, cx) {
+        if !self.enter_typed_text(window, cx) {
             return;
         }
         let Some(document) = self.documents.active() else {
@@ -4166,7 +4158,7 @@ impl Workspace {
     }
 
     fn move_sheet(&mut self, left: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.commit_open_edit(window, cx) {
+        if !self.enter_typed_text(window, cx) {
             return;
         }
         let Some(sheet) = self.active_sheet() else {
