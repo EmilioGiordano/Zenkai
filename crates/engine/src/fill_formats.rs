@@ -197,7 +197,13 @@ pub(crate) fn is_dollar_amount(code: &str) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::sync::{Arc, Mutex};
+
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
     use super::*;
+    use crate::fill::FillMode;
     use crate::workbook::Engine;
 
     const SHEET: SheetId = SheetId(0);
@@ -238,6 +244,59 @@ mod tests {
         ] {
             assert_eq!(styled_before(text, code, false, filled), 1, "{text} {code}");
         }
+    }
+
+    // The names of the spans opened, in order.
+    #[derive(Default)]
+    struct SpanNames(Mutex<Vec<&'static str>>);
+
+    impl Subscriber for SpanNames {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, span: &Attributes<'_>) -> Id {
+            self.0.lock().unwrap().push(span.metadata().name());
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, _: &Event<'_>) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    // Whether a fill of 10% over A2:A10 styled cells before it wrote them, and after.
+    fn styled_around_the_write(held: &[&str]) -> (bool, bool) {
+        let mut book = Workbook::new_empty().unwrap();
+        for a1 in ["A1"].iter().chain(held) {
+            book.set_input(SHEET, CellPos::parse_a1(a1).unwrap(), "10%")
+                .unwrap();
+        }
+        for a1 in held {
+            book.set_number_format(SHEET, Range::parse_a1(a1).unwrap(), "general")
+                .unwrap();
+        }
+        let spans = Arc::new(SpanNames::default());
+        tracing::subscriber::with_default(spans.clone(), || {
+            let source = Range::parse_a1("A1").unwrap();
+            let target = Range::parse_a1("A1:A10").unwrap();
+            book.extend(SHEET, source, target, FillMode::Copy).unwrap();
+        });
+        let names = spans.0.lock().unwrap();
+        let written = names.iter().position(|name| *name == "inputs_write");
+        let (before, after) = names.split_at(written.unwrap());
+        (
+            before.contains(&"fill_styles"),
+            after.contains(&"fill_styles"),
+        )
+    }
+
+    #[test]
+    fn a_fill_of_new_cells_styles_them_only_once_written() {
+        assert_eq!(styled_around_the_write(&[]), (false, true));
+        assert!(styled_around_the_write(&["A5"]).0);
     }
 
     #[test]
