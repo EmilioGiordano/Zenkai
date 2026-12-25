@@ -77,33 +77,6 @@ pub fn reads_a_name_over_names(root: &Node) -> bool {
     )
 }
 
-/// Whether the formula reads a name that may call a function, itself or through other names. As in
-/// [reads_a_name_over_names], only the text of the names it reads itself is known.
-pub fn reads_a_name_that_may_call(root: &Node) -> bool {
-    any_node(root, &|node| {
-        matches!(node, Node::DefinedNameKind((_, _, formula))
-            if may_read_a_name(formula) || calls_a_function(formula))
-    })
-}
-
-fn calls_a_function(formula: &str) -> bool {
-    let mut quote = None;
-    formula.chars().any(|c| match quote {
-        Some(open) => {
-            if c == open {
-                quote = None;
-            }
-            false
-        }
-        None => {
-            if matches!(c, '"' | '\'') {
-                quote = Some(c);
-            }
-            c == '('
-        }
-    })
-}
-
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
 // the evaluation resolves it.
 fn lambda_key(name: &str, sheet: u32, names: &ParsedNames) -> Option<NameKey> {
@@ -398,6 +371,22 @@ fn calls_of_sheet(
 }
 
 impl Model<'_> {
+    /// Which of `formulas`, of the sheet, lead to a function that is not known here or to another
+    /// workbook, themselves or through names, by index: opening a file keeps the value it holds
+    /// for them. Each name is looked at once.
+    pub fn formulas_that_keep_file_values(
+        &self,
+        sheet: u32,
+        formulas: &[(Node, StaticResult)],
+    ) -> HashSet<i32> {
+        let (per_formula, reach) = calls_of_sheet(formulas, sheet, &self.parsed_defined_names);
+        (0i32..)
+            .zip(&per_formula)
+            .filter(|(_, calls)| reach.keeps_value_of(calls))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     /// The formula of a cell for the row it moves to together with the value it keeps: as
     /// [Model::extend_to()], but its references to another workbook stay, as the value came from
     /// the cells they name.

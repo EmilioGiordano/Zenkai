@@ -19,6 +19,7 @@ mod worksheets;
 mod xml_constants;
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::BufWriter;
 use std::{
     fs,
@@ -193,11 +194,15 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
     let options = zip::write::FileOptions::default();
 
     let mut directories: Vec<String> = vec![];
-    let has_circles = workbook.worksheets.iter().any(|sheet| {
-        let mut cells = sheet.sheet_data.iter();
-        cells.any(|(_, _, cell)| cell.shows_circular_error())
-    });
-    let load = match has_circles {
+    let shows_circles: Vec<bool> = workbook
+        .worksheets
+        .iter()
+        .map(|sheet| {
+            let mut cells = sheet.sheet_data.iter();
+            cells.any(|(_, _, cell)| cell.shows_circular_error())
+        })
+        .collect();
+    let load = match shows_circles.contains(&true) {
         true => LoadCalculation::Full,
         false => LoadCalculation::AsSet,
     };
@@ -230,10 +235,16 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
         // The rows are written in many small pieces; the deflate stream takes them in
         // larger chunks.
         let mut buffered = BufWriter::new(&mut zip);
+        let formulas = formulas_without_tables(model, sheet_index);
+        let keep_value = match shows_circles[sheet_index] {
+            true => model.formulas_that_keep_file_values(sheet_index as u32, &formulas),
+            false => HashSet::new(),
+        };
         worksheets::write_worksheet_xml(
             &mut buffered,
             worksheet,
-            &formulas_without_tables(model, sheet_index),
+            &formulas,
+            &keep_value,
             sheet_dimension_str,
             is_sheet_selected,
             // The metadata part this package holds is IronCalc's own.

@@ -21,7 +21,7 @@
 //! Formula in F6 would then be 'A6+C6'
 //! A run of cells down a column that hold the same formula is written this way, so the
 //! text is stringified once for the run instead of once per cell.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 use ironcalc_base::{
@@ -36,7 +36,7 @@ use ironcalc_base::{
         types::CellReferenceRC,
         utils::number_to_column,
     },
-    may_keep_stored_value, reads_a_link, reads_a_name_over_names, reads_a_name_that_may_call,
+    may_keep_stored_value, reads_a_link, reads_a_name_over_names,
     types::{
         ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
         StoredValue, Worksheet,
@@ -121,11 +121,16 @@ fn write_plain_number<W: Write>(
 // the other code would be shown as if Excel had computed it. What a name holds is not known here,
 // so one counts as if it called a function whose value is kept. A circular error goes as 0, as
 // Excel saves a circle it does not iterate: asked to calculate, it iterates from the 0 and never
-// from an error or a cell without a value.
-fn exported_error<'a>(error: &Error, formula: &Node) -> ExportedFormulaValue<'a> {
+// from an error or a cell without a value. `keeps_value` tells that opening the file keeps what it
+// holds for the formula, which would then be the 0.
+fn exported_error<'a>(
+    error: &Error,
+    formula: &Node,
+    keeps_value: bool,
+) -> ExportedFormulaValue<'a> {
     let reads_a_name = || any_node(formula, &|node| matches!(node, Node::DefinedNameKind(_)));
     if *error == Error::CIRC {
-        return match may_keep_stored_value(formula) || reads_a_name_that_may_call(formula) {
+        return match keeps_value {
             true => ExportedFormulaValue::Missing,
             false => exported_number(0.0),
         };
@@ -157,13 +162,15 @@ fn link_read_of(formula: &Node) -> LinkRead {
 // The formulas of a sheet, each walked for links once and not in every cell that holds it.
 struct SheetFormulas<'a> {
     parsed: &'a [(Node, StaticResult)],
+    keep_value: &'a HashSet<i32>,
     link_reads: HashMap<i32, LinkRead>,
 }
 
 impl<'a> SheetFormulas<'a> {
-    fn new(parsed: &'a [(Node, StaticResult)]) -> Self {
+    fn new(parsed: &'a [(Node, StaticResult)], keep_value: &'a HashSet<i32>) -> Self {
         SheetFormulas {
             parsed,
+            keep_value,
             link_reads: HashMap::new(),
         }
     }
@@ -194,6 +201,7 @@ fn exported_formula_value<'a>(
     value: &'a FormulaValue,
     formula: &Node,
     link_read: impl FnOnce() -> LinkRead,
+    keeps_value: bool,
 ) -> io::Result<ExportedFormulaValue<'a>> {
     match value {
         FormulaValue::Unevaluated => Err(io::Error::other(
@@ -210,14 +218,14 @@ fn exported_formula_value<'a>(
                     ExportedFormulaValue::Stored(stored)
                 }
                 Some(_) => ExportedFormulaValue::Missing,
-                None => exported_error(&error.ei, formula),
+                None => exported_error(&error.ei, formula, keeps_value),
             }),
         },
         value if may_be_of_an_unread_link(value, link_read()) => Ok(ExportedFormulaValue::Missing),
         FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
         FormulaValue::Number(v) => Ok(exported_number(*v)),
         FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
-        FormulaValue::Error(error) => Ok(exported_error(&error.ei, formula)),
+        FormulaValue::Error(error) => Ok(exported_error(&error.ei, formula, keeps_value)),
     }
 }
 
@@ -323,11 +331,15 @@ fn shared_formula_of(
 }
 
 /// Writes the worksheet part row by row, so a large sheet is never held whole in memory
-/// as text.
+/// as text. `keep_value` comes from [`Model::formulas_that_keep_file_values`] and only counts for
+/// the formulas that show a circular error, so a sheet without any can go with none.
+///
+/// [`Model::formulas_that_keep_file_values`]: ironcalc_base::Model::formulas_that_keep_file_values
 pub fn write_worksheet_xml<W: Write>(
     writer: &mut W,
     worksheet: &Worksheet,
     parsed_formulas: &[(Node, StaticResult)],
+    keep_value: &HashSet<i32>,
     dimension: &str,
     is_sheet_selected: bool,
     value_metadata: ValueMetadata,
@@ -493,7 +505,7 @@ pub fn write_worksheet_xml<W: Write>(
         .iter()
         .map(|(node, _)| written_in_full(node))
         .collect();
-    let mut formulas = SheetFormulas::new(parsed_formulas);
+    let mut formulas = SheetFormulas::new(parsed_formulas, keep_value);
     let mut shared_runs = HashMap::new();
     let mut next_si = 0;
     for row_index in &worksheet.sheet_data.rows_sorted() {
@@ -594,18 +606,20 @@ pub fn row_styles(worksheet: &Worksheet) -> HashMap<i32, &Row> {
 /// cells is written empty, with its height and style from `row_styles`, which the caller
 /// builds once for all its calls. `shared(row, column)` says how
 /// each formula cell refers to a shared formula; answering [`SharedFormula::No`] never
-/// starts a shared formula whose `si` could clash with the rows around them.
+/// starts a shared formula whose `si` could clash with the rows around them. `keep_value` is as
+/// for [`write_worksheet_xml`].
 pub fn write_rows_xml<W: Write>(
     writer: &mut W,
     worksheet: &Worksheet,
     parsed_formulas: &[(Node, StaticResult)],
+    keep_value: &HashSet<i32>,
     row_styles: &HashMap<i32, &Row>,
     rows: &[i32],
     shared: impl Fn(i32, i32) -> SharedFormula,
     value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let sheet_name = worksheet.get_name();
-    let mut formulas = SheetFormulas::new(parsed_formulas);
+    let mut formulas = SheetFormulas::new(parsed_formulas, keep_value);
     for &row_index in rows {
         write_row(
             writer,
@@ -733,7 +747,9 @@ fn write_cell<W: Write>(
         }
         Cell::CellFormula { f, v, s } => {
             let node = node_of(f)?;
-            let value = exported_formula_value(v, node, || formulas.link_read(*f, node))?;
+            let keeps_value = formulas.keep_value.contains(f);
+            let link_read = || formulas.link_read(*f, node);
+            let value = exported_formula_value(v, node, link_read, keeps_value)?;
             let formula = formula_xml(f)?;
             let style = get_cell_style_attribute(*s);
             match value {
@@ -809,7 +825,9 @@ fn write_cell<W: Write>(
         Cell::ArrayFormula(array) => {
             let ArrayFormulaCell { f, s, r, kind, v } = &**array;
             let node = node_of(f)?;
-            let value = exported_formula_value(v, node, || formulas.link_read(*f, node))?;
+            let keeps_value = formulas.keep_value.contains(f);
+            let link_read = || formulas.link_read(*f, node);
+            let value = exported_formula_value(v, node, link_read, keeps_value)?;
             let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
                 return Ok(());
             };

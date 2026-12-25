@@ -56,6 +56,7 @@ pub(crate) struct SheetJob {
     pub(crate) part: String,
     pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
+    keep_value: HashSet<i32>,
     pub(crate) settings: Option<SheetSettings>,
     pub(crate) selected: bool,
     pub(crate) replaced_errors: ReplacedErrors,
@@ -188,6 +189,7 @@ pub(crate) fn rejected(error: impl ToString) -> EngineError {
 pub(crate) struct ModelData<'m> {
     pub(crate) book: &'m ironcalc::base::types::Workbook,
     pub(crate) formulas: &'m [Arc<Vec<(Node, StaticResult)>>],
+    model: &'m Model<'m>,
 }
 
 impl<'m> ModelData<'m> {
@@ -195,7 +197,23 @@ impl<'m> ModelData<'m> {
         ModelData {
             book: &model.workbook,
             formulas: &model.parsed_formulas,
+            model,
         }
+    }
+
+    // Which of the `formulas` a save writes of the sheet keep the value of the file when it is
+    // opened; only looked for when some cell written shows the circular error.
+    pub(crate) fn keep_value(
+        self,
+        index: usize,
+        formulas: &[(Node, StaticResult)],
+        errors: CircularErrors,
+    ) -> Result<HashSet<i32>, EngineError> {
+        if errors == CircularErrors::Absent {
+            return Ok(HashSet::new());
+        }
+        let sheet = u32::try_from(index).map_err(rejected)?;
+        Ok(self.model.formulas_that_keep_file_values(sheet, formulas))
     }
 }
 
@@ -230,10 +248,12 @@ pub(crate) fn sheet_job(
         replaced_errors,
         circular_errors,
     } = copied_sheet(sheet, formulas)?;
+    let keep_value = data.keep_value(index, &formulas, circular_errors)?;
     Ok(SheetJob {
         part,
         sheet,
         formulas,
+        keep_value,
         settings,
         selected,
         replaced_errors,
@@ -631,6 +651,7 @@ pub(crate) fn write_sheet<W: Write + Seek>(
         &mut buffered,
         &job.sheet,
         &job.formulas,
+        &job.keep_value,
         &dimension,
         job.selected,
         value_metadata,

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 
 use ironcalc_base::types::{FontUnderline, Style, StyleIncludes};
@@ -588,6 +589,7 @@ fn written_worksheet_matches_the_saved_part() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &HashSet::new(),
         "A1:B3",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -691,6 +693,7 @@ fn a_run_of_the_same_formula_is_written_as_a_shared_formula() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &HashSet::new(),
         "A1:C6",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -753,6 +756,7 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
         &mut written,
         &worksheet,
         &model.parsed_formulas[0],
+        &HashSet::new(),
         &crate::export::row_styles(&worksheet),
         &[2, 3, 7],
         |row, column| match (row, column) {
@@ -793,6 +797,7 @@ fn a_typed_link_under_a_shared_formula_is_written_without_a_value() {
         &mut written,
         worksheet,
         &model.parsed_formulas[0],
+        &HashSet::new(),
         &crate::export::row_styles(worksheet),
         &[2, 3],
         |row, _| match row {
@@ -840,6 +845,7 @@ fn a_row_entry_without_a_height_is_written_without_ht() {
         &mut written,
         &worksheet,
         &[],
+        &HashSet::new(),
         &crate::export::row_styles(&worksheet),
         &[7, 8, 9],
         |_, _| crate::export::SharedFormula::No,
@@ -877,6 +883,7 @@ fn columns_moved_past_the_last_column_are_written_inside_the_sheet() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &HashSet::new(),
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -909,6 +916,7 @@ fn column_ranges_starting_before_the_first_column_are_written_from_column_one() 
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &HashSet::new(),
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1015,6 +1023,7 @@ fn cached_unknown_function_values_export_with_their_formula_and_type() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &HashSet::new(),
         "A1",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1086,6 +1095,7 @@ fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
             &mut written,
             &model.workbook.worksheets[0],
             &model.parsed_formulas[0],
+            &HashSet::new(),
             "A1:E1",
             true,
             value_metadata,
@@ -1376,6 +1386,7 @@ fn typed_formulas_that_give_one_value_are_written_as_plain_formulas() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &HashSet::new(),
         "A1:K9",
         true,
         crate::export::ValueMetadata::Dropped,
@@ -1544,6 +1555,7 @@ fn a_formula_that_names_a_table_is_written_whole() {
         &mut written,
         &model.workbook.worksheets[0],
         &model.parsed_formulas[0],
+        &HashSet::new(),
         "A1:E4",
         true,
         crate::export::ValueMetadata::Dropped,

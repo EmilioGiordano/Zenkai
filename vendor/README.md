@@ -211,11 +211,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `get_package_parts` takes whether the package then asks for `fullCalcOnLoad`
   (`LoadCalculation`, a new argument). Excel saves the 0 for a circle it does not iterate, and
   asked to calculate it iterates from it; from no value or an error it gives `#VALUE!` for good.
-  A formula that may lead to a function not known here has no value instead, as the import would
-  keep the 0. `save_xlsx_to_writer` finds the cells by looking at all (`src/export/mod.rs`,
+  A formula that leads to a function not known here has no value instead, as the import would
+  keep the 0: `write_worksheet_xml` and `write_rows_xml` take which ones do.
+  `save_xlsx_to_writer` finds the cells by looking at all (`src/export/mod.rs`,
   `src/export/workbook.rs`, `src/export/worksheets.rs`). Needs `Cell::shows_circular_error` and
-  `reads_a_name_that_may_call` from the `ironcalc_base` patches and the export of the calculation
-  settings above. Tests: `a_circular_error_is_written_as_0_and_asks_for_a_calculation` in
+  `Model::formulas_that_keep_file_values` from the `ironcalc_base` patches and the export of the
+  calculation settings above. Tests: `a_circular_error_is_written_as_0_and_asks_for_a_calculation` in
   `src/export/test/test_export.rs` and `crates/engine/tests/circular_saves.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
@@ -1284,9 +1285,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/open_budget.rs`). Needs the calculation settings patch and the values of circles below.
   Tests: `src/test/user_model/test_circular_values.rs` and
   `crates/engine/tests/circular_saves.rs`.
-- `reads_a_name_that_may_call` tells whether a formula reads a name that may call a function
-  (`src/unknown_functions.rs`, `src/lib.rs`). Needs the unknown function cached values patch.
-  Test: `a_circle_through_a_name_is_saved_as_0_unless_the_name_may_call_a_function` in
+- `Model::formulas_that_keep_file_values` tells which formulas of a sheet lead to a function not
+  known here or to another workbook, themselves or through names, as opening a file decides it
+  (`src/unknown_functions.rs`). Needs the unknown function cached values patch. Test:
+  `a_circle_through_a_name_is_saved_as_0_unless_it_leads_to_a_function_not_known` in
   `crates/engine/tests/circular_saves.rs`.
 - A formula reads a cell that holds `#CIRC!` as a constant as `#VALUE!`, which is what the export
   writes for it, so only the formulas of a circle, and what reads them, show `#CIRC!`
