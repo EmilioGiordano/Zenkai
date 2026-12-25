@@ -252,6 +252,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#813](https://github.com/EmilioGiordano/Zenkai/issues/813))
 - A workbook with more than 64 MB of text opens. Before, Zenkai saved it without a word and then refused to open it, recovery copies included. A save that would write a file past Zenkai's size limits stops with an error and leaves the one on disk as it was.
   ([#772](https://github.com/EmilioGiordano/Zenkai/issues/772))
+- Spaces at the start and end of a text are kept in Excel however much text the workbook holds. Before, a save left out what keeps them when the texts passed 64 MB, and Excel removed those spaces.
+  ([#819](https://github.com/EmilioGiordano/Zenkai/issues/819))
+- After a save refused for the size of the texts, deleting or shortening them lets the workbook be saved. Before, texts deleted since the workbook was opened still counted, and every later save was refused too. Undo still brings them back.
+  ([#821](https://github.com/EmilioGiordano/Zenkai/issues/821))
 - Zenkai checks every part of a workbook that it parses before opening it, whatever the part is called.
 - A workbook with hundreds of grouped rows always opens. Before, if it also held something the fast reader does not support, Zenkai refused it as a file that could harm it.
 
