@@ -82,8 +82,7 @@ impl Worksheet {
         rows: RangeInclusive<i32>,
         styles: &mut Styles,
     ) -> Result<(), String> {
-        let cells: Vec<StyledCell> = self.styled_cells_of_row(above).collect();
-        let cells = without_quote_prefix(cells, styles)?;
+        let cells = inherited_cells(self.styled_cells_of_row(above), styles)?;
         if !cells.is_empty() {
             for row in rows.clone() {
                 self.sheet_data
@@ -95,6 +94,7 @@ impl Worksheet {
             .filter(|entry| entry.custom_format)
             .map(|entry| entry.s);
         if let Some(s) = row_style {
+            let s = without_quote_prefix(s, styles)?;
             self.insert_row_entries(
                 rows.map(|r| Row {
                     r,
@@ -117,8 +117,7 @@ impl Worksheet {
         columns: RangeInclusive<i32>,
         styles: &mut Styles,
     ) -> Result<(), String> {
-        let cells: Vec<StyledCell> = self.styled_cells_of_column(left).collect();
-        for cell in without_quote_prefix(cells, styles)? {
+        for cell in inherited_cells(self.styled_cells_of_column(left), styles)? {
             self.sheet_data
                 .insert_empty_run(cell.at, columns.clone(), cell.style);
         }
@@ -126,6 +125,7 @@ impl Worksheet {
         let (min, max) = columns.into_inner();
         // Columns inserted inside a run of columns with one entry are already in it.
         if self.column_style_in_force(min) != style {
+            let style = without_quote_prefix(style, styles)?;
             let place = self.cols.iter().position(|col| col.max >= min);
             self.cols.insert(
                 place.unwrap_or(self.cols.len()),
@@ -150,26 +150,83 @@ impl StyledCell {
 }
 
 // The apostrophe before a text belongs to what the cell holds, which is not inherited.
-fn without_quote_prefix(
-    mut cells: Vec<StyledCell>,
+fn without_quote_prefix(style: i32, styles: &mut Styles) -> Result<i32, String> {
+    if styles.style_is_quote_prefix(style) {
+        styles.get_style_without_quote_prefix(style)
+    } else {
+        Ok(style)
+    }
+}
+
+// Tells the cells whose style differs from the one of their line in more than the quote
+// prefix. Only those make new ones.
+struct Differing<'a> {
+    styles: &'a Styles,
+    known: HashMap<(i32, i32), bool>,
+}
+
+impl<'a> Differing<'a> {
+    fn new(styles: &'a Styles) -> Self {
+        Differing {
+            styles,
+            known: HashMap::new(),
+        }
+    }
+
+    fn holds(&mut self, cell: &StyledCell) -> Result<bool, String> {
+        let pair = (cell.style, cell.line_style);
+        if !self.styles.style_is_quote_prefix(pair.0) && !self.styles.style_is_quote_prefix(pair.1)
+        {
+            return Ok(true);
+        }
+        if let Some(differs) = self.known.get(&pair) {
+            return Ok(*differs);
+        }
+        let mut style = self.styles.get_style(pair.0)?;
+        let mut line_style = self.styles.get_style(pair.1)?;
+        style.quote_prefix = false;
+        line_style.quote_prefix = false;
+        let differs = style != line_style;
+        self.known.insert(pair, differs);
+        Ok(differs)
+    }
+}
+
+fn inherited_cells(
+    cells: impl Iterator<Item = StyledCell>,
     styles: &mut Styles,
 ) -> Result<Vec<StyledCell>, String> {
-    let mut unquoted: HashMap<i32, i32> = HashMap::new();
-    for cell in &mut cells {
-        if !styles.style_is_quote_prefix(cell.style) {
-            continue;
+    let mut inherited = Vec::new();
+    let mut differing = Differing::new(styles);
+    for cell in cells {
+        if differing.holds(&cell)? {
+            inherited.push(cell);
         }
+    }
+    let mut unquoted: HashMap<i32, i32> = HashMap::new();
+    for cell in &mut inherited {
         cell.style = match unquoted.get(&cell.style) {
             Some(style) => *style,
             None => {
-                let style = styles.get_style_without_quote_prefix(cell.style)?;
+                let style = without_quote_prefix(cell.style, styles)?;
                 unquoted.insert(cell.style, style);
                 style
             }
         };
     }
-    cells.retain(|cell| cell.style != cell.line_style);
-    Ok(cells)
+    Ok(inherited)
+}
+
+fn count_inherited(
+    cells: impl Iterator<Item = StyledCell>,
+    styles: &Styles,
+) -> Result<usize, String> {
+    let mut differing = Differing::new(styles);
+    let mut count = 0;
+    for cell in cells {
+        count += usize::from(differing.holds(&cell)?);
+    }
+    Ok(count)
 }
 
 impl Model<'_> {
@@ -179,16 +236,17 @@ impl Model<'_> {
             return Ok(());
         };
         let worksheet = self.workbook.worksheet(edit.sheet)?;
+        let styles = &self.workbook.styles;
         let (cells, name) = match edit.axis {
             Axis::Row => {
                 let entry = worksheet
                     .row_entry(neighbour)
                     .filter(|entry| entry.custom_format);
-                let cells = worksheet.styled_cells_of_row(neighbour).count();
+                let cells = count_inherited(worksheet.styled_cells_of_row(neighbour), styles)?;
                 (cells + usize::from(entry.is_some()), "rows")
             }
             Axis::Column => (
-                worksheet.styled_cells_of_column(neighbour).count(),
+                count_inherited(worksheet.styled_cells_of_column(neighbour), styles)?,
                 "columns",
             ),
         };
@@ -261,5 +319,48 @@ mod tests {
         assert_eq!(cells.iter().count(), 17 * 1001);
         model.undo().unwrap();
         assert_eq!(model.to_bytes(), before);
+    }
+
+    #[test]
+    fn cells_with_only_an_apostrophe_of_their_own_do_not_count() {
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        for column in 1..=17 {
+            model.set_user_input(0, 1, column, "'007").unwrap();
+        }
+        model.insert_rows(0, 2, LAST_ROW - 1).unwrap();
+        let cells = &model.get_model().workbook.worksheets[0].sheet_data;
+        assert_eq!(cells.iter().count(), 17);
+    }
+
+    #[test]
+    fn the_apostrophe_of_a_row_or_column_style_is_not_inherited() {
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        let workbook = &mut model.model.workbook;
+        let quoted = workbook.styles.get_style_with_quote_prefix(0).unwrap();
+        workbook.worksheets[0].cols = vec![Col {
+            min: 2,
+            max: 2,
+            width: DEFAULT_COLUMN_WIDTH / COLUMN_WIDTH_FACTOR,
+            custom_width: false,
+            hidden: false,
+            style: Some(quoted),
+        }];
+        workbook.worksheets[0].insert_row_entries(vec![Row {
+            r: 5,
+            height: DEFAULT_ROW_HEIGHT / ROW_HEIGHT_FACTOR,
+            has_height: false,
+            custom_format: true,
+            custom_height: false,
+            s: quoted,
+            hidden: false,
+        }]);
+        model.insert_columns(0, 3, 1).unwrap();
+        model.insert_rows(0, 6, 1).unwrap();
+        let quoted_at = |row, column| {
+            let style = model.get_model().get_style_for_cell(0, row, column);
+            style.unwrap().quote_prefix
+        };
+        assert!(quoted_at(1, 2) && quoted_at(5, 9));
+        assert!(!quoted_at(1, 3) && !quoted_at(6, 9));
     }
 }
