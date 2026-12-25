@@ -144,15 +144,28 @@ fn a_circle_met_once_another_has_its_values_is_kept_too() {
 }
 
 #[test]
-fn a_cell_that_reads_itself_and_a_circle_through_an_offset_are_kept() {
+fn a_cell_that_reads_itself_is_kept_and_a_circle_only_an_offset_closes_is_not() {
     let model = opened(stored(&[
         (1, 1, "=A1+1", Some(3.0)),
         (1, 3, "=OFFSET(D1,1,-1)", Some(6.0)),
         (2, 3, "=C1", Some(6.0)),
+        // What an INDIRECT outside of any circle gives is never the value of the file.
+        (1, 4, "1", None),
+        (1, 6, "=INDIRECT(\"D1\")", Some(99.0)),
+        (1, 7, "=F1*2", Some(99.0)),
     ]));
     assert_eq!(text(&model, 1, 1), "3");
-    assert_eq!(text(&model, 1, 3), "6");
-    assert_eq!(text(&model, 2, 3), "6");
+    assert_eq!(text(&model, 1, 3), "#CIRC!");
+    assert_eq!(text(&model, 2, 3), "#CIRC!");
+    assert_eq!(text(&model, 1, 6), "1");
+    assert_eq!(text(&model, 1, 7), "2");
+    assert_as_evaluated_whole(&model);
+}
+
+#[test]
+fn an_offset_in_a_circle_the_references_close_is_kept() {
+    let model = opened(seed_reading("OFFSET(D1,1,0)", &[]));
+    assert_eq!(column_a(&model), KEPT);
 }
 
 #[test]
