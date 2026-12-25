@@ -2186,6 +2186,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
   `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
   times. Tests: `src/test/test_signed_times.rs`.
+- `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
+  the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
+  (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
 
 Zenkai-only, not for upstream:
 

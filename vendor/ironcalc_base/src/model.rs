@@ -2036,34 +2036,11 @@ impl<'a> Model<'a> {
     /// # }
     /// ```
     pub fn parse_reference(&self, s: &str) -> Option<CellReferenceIndex> {
-        let bytes = s.as_bytes();
-        let mut sheet_name = "".to_string();
-        let mut column = "".to_string();
-        let mut row = "".to_string();
-        let mut state = "sheet"; // "sheet", "col", "row"
-        for &byte in bytes {
-            match state {
-                "sheet" => {
-                    if byte == b'!' {
-                        state = "col"
-                    } else {
-                        sheet_name.push(byte as char);
-                    }
-                }
-                "col" => {
-                    if byte.is_ascii_alphabetic() {
-                        column.push(byte as char);
-                    } else {
-                        state = "row";
-                        row.push(byte as char);
-                    }
-                }
-                _ => {
-                    row.push(byte as char);
-                }
-            }
-        }
-        let sheet = self.get_sheet_index_by_name(&sheet_name)?;
+        // A sheet name can hold a '!', a cell cannot.
+        let (sheet_name, cell) = s.rsplit_once('!')?;
+        let row_start = cell.find(|c: char| !c.is_ascii_alphabetic())?;
+        let (column, row) = cell.split_at(row_start);
+        let sheet = self.get_sheet_index_by_name(sheet_name)?;
         let row = match row.parse::<i32>() {
             Ok(r) => r,
             Err(_) => return None,
@@ -2072,7 +2049,7 @@ impl<'a> Model<'a> {
             return None;
         }
 
-        let column = match utils::column_to_number(&column) {
+        let column = match utils::column_to_number(column) {
             Ok(column) => {
                 if is_valid_column_number(column) {
                     column
