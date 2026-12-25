@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::test_cached_arrays::cells;
 use crate::constants::LAST_ROW;
 use crate::expressions::types::Area;
-use crate::types::{Cell, FormulaValue, Table, TableColumn, TableStyleInfo};
+use crate::types::{Cell, DefinedName, FormulaValue, Table, TableColumn, TableStyleInfo};
 use crate::{Model, UserModel};
 
 // (row, column, formula or value, value stored for the formula)
@@ -214,6 +214,42 @@ fn a_sheet_ends_the_values_of_a_circle_that_counts_them() {
     model.new_sheet().unwrap();
     model.rename_sheet(0, "Other").unwrap();
     assert_eq!(column_a(&model), KEPT);
+}
+
+// The circle reads `Count`, one of the names of the book.
+fn reading_names(names: &[(&str, &str)]) -> UserModel<'static> {
+    let mut seed = seed_reading("Count", &[]);
+    for (name, formula) in names {
+        seed.workbook.defined_names.push(DefinedName {
+            name: name.to_string(),
+            formula: formula.to_string(),
+            sheet_id: None,
+        });
+    }
+    opened(seed)
+}
+
+#[test]
+fn a_sheet_ends_the_values_of_a_circle_that_a_name_leads_to_it() {
+    let names: [&[(&str, &str)]; 5] = [
+        &[("Count", "SHEETS()")],
+        &[("Tabs", "SHEETS()"), ("Count", "Tabs+1")],
+        &[("Count", "Sheet2!$A$1")],
+        &[("Count", "Sheet2!$A$1*2")],
+        &[("Later", "Sheet2!$A$1"), ("Count", "Later*2")],
+    ];
+    for names in names {
+        assert_ends(reading_names(names), |model| model.new_sheet());
+    }
+    assert_ends(reading_names(&[("Count", "Later!$A$1")]), |model| {
+        model.rename_sheet(0, "Later")
+    });
+    for formula in ["3", "Sheet1!$C$1", "Sheet1!$C$1*2"] {
+        let mut model = reading_names(&[("Count", formula), ("Tabs", "SHEETS()")]);
+        model.new_sheet().unwrap();
+        model.rename_sheet(0, "Other").unwrap();
+        assert_eq!(column_a(&model), KEPT);
+    }
 }
 
 #[test]
