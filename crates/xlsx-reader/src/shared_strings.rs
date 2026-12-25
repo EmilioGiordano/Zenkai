@@ -342,7 +342,7 @@ mod tests {
 
     #[test]
     fn items_are_replaced_by_number_whatever_the_chunks() {
-        fn changes(replaced: &[(usize, Cow<'static, str>)]) -> StringChanges<'_> {
+        fn changes<'a>(replaced: &'a [(usize, Cow<'static, str>)]) -> StringChanges<'a> {
             StringChanges {
                 replaced,
                 appended: APPENDED.as_bytes(),
