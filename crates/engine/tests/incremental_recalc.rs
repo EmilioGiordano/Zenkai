@@ -1067,6 +1067,78 @@ fn two_sheets_with_links(date_system: DateSystem) -> UserModel<'static> {
     UserModel::from_model(model)
 }
 
+// The circles of a file, whose values solve them, so that evaluating any of their cells alone
+// gives what it holds: Sheet1!A1 with Sheet2!B2, and Sheet1!B3 with Sheet1!B4.
+const CIRCLES: [(u32, i32, i32, &str, f64); 4] = [
+    (0, 1, 1, "=Sheet2!B2*0.5+SUM(D:D)", 5.0),
+    (1, 2, 2, "=N(Sheet1!A1)+Sheet2!D3", 6.0),
+    (0, 3, 2, "=B4*0.5+base+C2", 8.0),
+    (0, 4, 2, "=B3", 8.0),
+];
+
+fn two_sheets_with_circles(date_system: DateSystem) -> UserModel<'static> {
+    let mut seed = Model::new_empty("book", "en", "UTC", "en").unwrap();
+    seed.workbook.settings.date_system = date_system;
+    seed.new_sheet();
+    seed.new_defined_name("base", None, "=Sheet1!$C$5").unwrap();
+    for (sheet, row, column, input) in [
+        (0, 4, 4, "2"),
+        (0, 5, 3, "4"),
+        (1, 3, 4, "=1"),
+        (1, 1, 1, "=SUM(Sheet1!A1:B4)*2"),
+    ] {
+        seed.set_user_input(sheet, row, column, input.to_string())
+            .unwrap();
+    }
+    for (sheet, row, column, formula, value) in CIRCLES {
+        seed.set_user_input(sheet, row, column, formula.to_string())
+            .unwrap();
+        let cells = &mut seed.workbook.worksheets[sheet as usize].sheet_data;
+        let cell = cells.get_mut(row, column).unwrap();
+        *cell.formula_value_mut().unwrap() = FormulaValue::Number(value);
+    }
+    let mut model = Model::from_workbook(seed.workbook, "en").unwrap();
+    model.evaluate_opened().unwrap();
+    UserModel::from_model(model)
+}
+
+fn circular_values(model: &UserModel) -> Vec<(u32, i32, i32)> {
+    let sheets = &model.get_model().workbook.worksheets;
+    (0u32..)
+        .zip(sheets)
+        .flat_map(|(sheet, worksheet)| {
+            worksheet
+                .sheet_data
+                .iter()
+                .filter(|(_, _, cell)| cell.is_circular_value())
+                .map(move |(row, column, _)| (sheet, row, column))
+        })
+        .collect()
+}
+
+// Each kept value is still what its formula gives with everything else as it is.
+fn assert_kept_values_hold(model: &UserModel, op: &Op) -> Result<(), TestCaseError> {
+    for (sheet, row, column) in circular_values(model) {
+        let mut book = model.get_model().workbook.clone();
+        let cell = book.worksheets[sheet as usize]
+            .sheet_data
+            .get_mut(row, column)
+            .unwrap();
+        let value = cell.formula_value_mut().unwrap();
+        let kept = value.number().unwrap();
+        *value = FormulaValue::Unevaluated;
+        let mut alone = Model::from_workbook(book, "en").unwrap();
+        alone.evaluate();
+        let given = alone.get_cell_value_by_index(sheet, row, column).unwrap();
+        prop_assert!(
+            matches!(given, CellValue::Number(given) if (given - kept).abs() < 1e-9),
+            "{kept} kept and {given:?} given in {:?} after {op:?}",
+            (sheet, row, column)
+        );
+    }
+    Ok(())
+}
+
 fn keeps_a_value(model: &UserModel) -> bool {
     let sheets = &model.get_model().workbook.worksheets;
     sheets.iter().any(|sheet| {
@@ -1205,6 +1277,57 @@ fn the_cells_that_read_a_kept_link_match_a_full_evaluation() {
         kept.get(),
         steps.get()
     );
+}
+
+#[test]
+fn the_values_kept_for_circles_match_a_full_evaluation_and_come_back_with_undo() {
+    let config = Config {
+        cases: 300,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let steps = std::cell::Cell::new(0u32);
+    let kept = std::cell::Cell::new(0u32);
+    let ended = std::cell::Cell::new(0u32);
+    let date_system = prop::sample::select(vec![DateSystem::Date1900, DateSystem::Date1904]);
+    let cases = (prop::collection::vec(op(), 1..12), date_system);
+    let result = runner.run(&cases, |(ops, date_system)| {
+        let mut model = two_sheets_with_circles(date_system);
+        let before = values(&model);
+        prop_assert_eq!(circular_values(&model).len(), CIRCLES.len());
+        for op in &ops {
+            apply(&mut model, op);
+            steps.set(steps.get() + 1);
+            match circular_values(&model).len() {
+                0 => {}
+                all if all >= CIRCLES.len() => kept.set(kept.get() + 1),
+                _ => ended.set(ended.get() + 1),
+            }
+            assert_as_from_scratch(&model, op)?;
+            assert_kept_values_hold(&model, op)?;
+        }
+        while model.can_undo() {
+            model.undo().unwrap();
+        }
+        prop_assert_eq!(values(&model), before);
+        prop_assert_eq!(circular_values(&model).len(), CIRCLES.len());
+        Ok(())
+    });
+    if let Err(failure) = result {
+        panic!("{failure}");
+    }
+    writeln!(
+        std::io::stderr(),
+        "of {} steps, {} kept both circles and {} one",
+        steps.get(),
+        kept.get(),
+        ended.get()
+    )
+    .unwrap();
+    // Not measured yet: low enough to only tell that both states are under test.
+    assert!(kept.get() * 20 > steps.get() && ended.get() * 20 > steps.get());
 }
 
 // A criteria total is kept from 1024 cells, and a delta from at most an eighth of its cells
