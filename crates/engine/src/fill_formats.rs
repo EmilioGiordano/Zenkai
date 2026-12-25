@@ -65,7 +65,9 @@ fn may_be_styled_after(text: &str, format: SourceFormat, line: &WrittenLine) -> 
 
 impl Workbook {
     // A cell that does not exist is not created only to hold a style while it is written: the
-    // undo and the recalculation would then go through it twice.
+    // undo and the recalculation would then go through it twice. One whose row or column has a
+    // style is: a quoted text, a formula or a number as 1E-06 would add a style based on that one
+    // to the workbook, for each such row or column, that no cell keeps.
     pub(crate) fn fill_styles(
         &self,
         sheet: SheetId,
@@ -87,9 +89,10 @@ impl Workbook {
                 let (row, col) = (row_i32(pos.row), col_i32(pos.col));
                 let format = format_at(pos);
                 let only_after = ws.cell(row, col).is_none()
+                    && ws.get_style(row, col) == 0
                     && may_be_styled_after(text, format, written)
                     && !reads_as_text(format.entered_under)
-                    && !reads_as_text(ws.get_style(row, col));
+                    && !reads_as_text(0);
                 if !only_after {
                     found.before.push((row, col, format.entered_under));
                 }
@@ -201,6 +204,7 @@ mod tests {
 
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Metadata, Subscriber};
+    use zenkai_types::StyleChange;
 
     use super::*;
     use crate::fill::FillMode;
@@ -297,6 +301,48 @@ mod tests {
     fn a_fill_of_new_cells_styles_them_only_once_written() {
         assert_eq!(styled_around_the_write(&[]), (false, true));
         assert!(styled_around_the_write(&["A5"]).0);
+    }
+
+    // How many styles filling A1, in bold, over B1:F1 adds, with a format for each of the five
+    // columns. Cells that exist are styled before they are written, as new ones once were.
+    fn styles_added(text: &str, cells_exist: bool) -> usize {
+        let mut book = Workbook::new_empty().unwrap();
+        for (column, code) in [
+            ("B1:B1048576", "0.0"),
+            ("C1:C1048576", "0.000"),
+            ("D1:D1048576", "0.0%"),
+            ("E1:E1048576", "#,##0.0"),
+            ("F1:F1048576", "0.0000"),
+        ] {
+            book.set_number_format(SHEET, Range::parse_a1(column).unwrap(), code)
+                .unwrap();
+        }
+        let source = CellPos::parse_a1("A1").unwrap();
+        book.set_input(SHEET, source, text).unwrap();
+        book.apply_style(SHEET, Range::single(source), StyleChange::Bold(true))
+            .unwrap();
+        let filled = Range::parse_a1("B1:F1").unwrap();
+        if cells_exist {
+            for pos in filled.positions() {
+                book.set_input(SHEET, pos, "x").unwrap();
+            }
+            book.clear(SHEET, filled).unwrap();
+        }
+        let styles = |book: &Workbook| book.model.get_model().workbook.styles.cell_xfs.len();
+        let before = styles(&book);
+        let target = Range::parse_a1("A1:F1").unwrap();
+        book.extend(SHEET, Range::single(source), target, FillMode::Copy)
+            .unwrap();
+        styles(&book) - before
+    }
+
+    #[test]
+    fn a_fill_over_styled_columns_adds_no_style_for_each_of_them() {
+        for text in ["'007", "0.000001", "10%", "=A1048576"] {
+            let added = styles_added(text, false);
+            assert_eq!(added, styles_added(text, true), "{text}");
+            assert!(added <= 1, "{added} styles added by {text}");
+        }
     }
 
     #[test]
