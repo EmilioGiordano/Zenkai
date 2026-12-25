@@ -94,11 +94,58 @@ pub(super) fn assign_variable_ids(node: &mut Node, target: &str, id: u32) {
 
 impl<'a> Model<'a> {
     pub(super) fn bind_variable(&mut self, id: usize, node: &Node, cell: CellReferenceIndex) {
-        if let Some(reference) = self.cell_named_by(node, cell) {
+        let value = self.evaluate_noting_cell(node, cell);
+        if let Some(reference) = self.noted_cell.take() {
             self.variable_cells.insert(id, reference);
         }
-        let value = self.evaluate_node_in_context(node, cell);
         self.set_variable(id, value);
+    }
+
+    // The value of the node, with the cell it was read from in `noted_cell` when it is that of one
+    // cell. The cell is noted last: evaluating a value can bind other variables.
+    fn evaluate_noting_cell(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let node = node.without_parentheses();
+        let Node::FunctionKind { kind, args } = node else {
+            let value = self.evaluate_node_in_context(node, cell);
+            self.noted_cell = self.cell_named_by(node, cell);
+            return value;
+        };
+        let value = match kind {
+            Function::If => self.if_reading(args, cell, Self::evaluate_noting_cell),
+            Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_noting_cell),
+            Function::Switch => self.switch_reading(args, cell, Self::evaluate_noting_cell),
+            Function::Index => {
+                let picked = self.index_reading(args, cell);
+                self.value_noting_cell(picked)
+            }
+            Function::Xlookup => {
+                let picked = self.xlookup_reading(args, cell, Self::evaluate_to_noted_cell);
+                self.value_noting_cell(picked)
+            }
+            _ => return self.evaluate_node_in_context(node, cell),
+        };
+        self.count_work_of(&value);
+        value
+    }
+
+    // The cell instead of its value where there is one, and the same value anywhere else.
+    fn evaluate_to_noted_cell(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let value = self.evaluate_noting_cell(node, cell);
+        match self.noted_cell.take() {
+            Some(reference) => self.reference_range(reference, reference),
+            None => value,
+        }
+    }
+
+    fn value_noting_cell(&mut self, picked: CalcResult) -> CalcResult {
+        match picked {
+            CalcResult::Range { left, right } if left == right => {
+                let value = self.evaluate_cell(left);
+                self.noted_cell = Some(left);
+                value
+            }
+            picked => picked,
+        }
     }
 
     pub(super) fn unbind_variable(&mut self, id: usize) {

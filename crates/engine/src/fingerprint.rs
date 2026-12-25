@@ -3,13 +3,13 @@
 // of IronCalc's hash maps does not matter. The structs are taken apart field by field so
 // a field added to IronCalc fails to build here instead of going unnoticed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{self, Write as _};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{
-    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Workbook, Worksheet,
+    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Table, Workbook, Worksheet,
 };
 
 use crate::error::EngineError;
@@ -383,13 +383,14 @@ pub(crate) fn sheet_print(
         dimension: _,
         cols,
         rows,
-        name,
+        // In the workbook part, and compared apart (`Contents::sheet_names` and `sheet_states`).
+        name: _,
+        state: _,
         sheet_data,
         // Which formulas share a text, which the parsed formulas tell too; it grows with
         // every formula entered, so it would make every edit change the frame.
         shared_formulas: _,
         sheet_id,
-        state,
         color,
         merge_cells,
         comments,
@@ -430,7 +431,7 @@ pub(crate) fn sheet_print(
         .fold(0u64, |sum, (_, hash)| sum.wrapping_add(*hash));
     let mut frame = DefaultHasher::new();
     hash_frame(&mut frame, cols, comments);
-    (name, sheet_id, merge_cells).hash(&mut frame);
+    (sheet_id, merge_cells).hash(&mut frame);
     (
         frozen_rows,
         frozen_columns,
@@ -439,10 +440,7 @@ pub(crate) fn sheet_print(
     )
         .hash(&mut frame);
     settings.hash(&mut frame);
-    hash_debug(
-        &mut frame,
-        &(state, color, conditional_formatting, auto_filter),
-    )?;
+    hash_debug(&mut frame, &(color, conditional_formatting, auto_filter))?;
     let frame = frame.finish();
     let mut hasher = DefaultHasher::new();
     (frame, cells).hash(&mut hasher);
@@ -496,11 +494,55 @@ pub(crate) fn name_formulas(book: &Workbook) -> Vec<u64> {
         .collect()
 }
 
-// What the parts shared by every sheet depend on: the sheet list, the names and the rest
-// of the workbook a save writes outside the sheets. The styles are compared apart
-// (`style_growth`): a patch save appends to them. The shared strings are
-// left out; they only grow, and a save appends them.
-pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
+// What a save writes outside the sheets, by what a deleted sheet takes along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BookPrint {
+    rest: u64,
+    // Which names the workbook has, in order, with the sheet each belongs to.
+    names: Vec<(Option<u32>, u64)>,
+    // By the name of the table, with its sheet. The model keeps the tables of a deleted sheet,
+    // which no save writes, so they are left out.
+    tables: BTreeMap<String, (u32, u64)>,
+}
+
+impl BookPrint {
+    pub(crate) fn without_sheets(&self, deleted: &HashSet<u32>) -> BookPrint {
+        let stays = |sheet: &Option<u32>| sheet.is_none_or(|id| !deleted.contains(&id));
+        let names = self.names.iter().filter(|(sheet, _)| stays(sheet));
+        let tables = self
+            .tables
+            .iter()
+            .filter(|(_, (sheet, _))| !deleted.contains(sheet));
+        BookPrint {
+            rest: self.rest,
+            names: names.copied().collect(),
+            tables: tables.map(|(name, print)| (name.clone(), *print)).collect(),
+        }
+    }
+
+    // Of `by_name`, in the order of the names, those that do not belong to a sheet of `deleted`.
+    pub(crate) fn left_of(&self, by_name: &[u64], deleted: &HashSet<u32>) -> Vec<u64> {
+        let named = self.names.iter().zip(by_name);
+        named
+            .filter(|((sheet, _), _)| sheet.is_none_or(|id| !deleted.contains(&id)))
+            .map(|(_, formula)| *formula)
+            .collect()
+    }
+
+    pub(crate) fn tables_of(&self, sheets: &HashSet<u32>) -> BTreeSet<String> {
+        self.tables
+            .iter()
+            .filter(|(_, (sheet, _))| sheets.contains(sheet))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
+// What the parts shared by every sheet depend on: the names and the rest of the workbook a save
+// writes outside the sheets. The list of sheets is compared apart (`Contents::sheet_ids`), and
+// so are the styles (`style_growth`): a patch save appends to them. The shared strings are left
+// out; they only grow, and a save appends them.
+pub(crate) fn book_print(book: &Workbook) -> Result<BookPrint, EngineError> {
     let Workbook {
         shared_strings: _,
         defined_names,
@@ -514,22 +556,42 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
         views: _,
         theme,
     } = book;
-    let mut hasher = DefaultHasher::new();
     // The filter ranges workbook.xml names are compared apart (`filter_areas`): a patch
     // save writes those names into the part it copies. So are the formulas of the names
-    // (`name_formulas`), which follow the rows and columns.
-    let sheets: Vec<_> = worksheets
+    // (`name_formulas`), which follow the rows and columns. A table counts by the id of its
+    // sheet, whose name is compared apart too.
+    let id_of = |name: &str| {
+        let sheet = worksheets.iter().find(|sheet| sheet.name == name);
+        sheet.map(|sheet| sheet.sheet_id)
+    };
+    let names = defined_names
         .iter()
-        .map(|sheet| (&sheet.name, sheet.sheet_id, &sheet.state))
+        .map(|defined| {
+            let mut hasher = DefaultHasher::new();
+            defined.name.hash(&mut hasher);
+            (defined.sheet_id, hasher.finish())
+        })
         .collect();
-    let names: Vec<_> = defined_names
+    let tables = tables
         .iter()
-        .map(|defined| (&defined.name, defined.sheet_id))
-        .collect();
-    let tables: BTreeMap<_, _> = tables.iter().collect();
-    hash_debug(&mut hasher, &(&sheets, &names, &tables, name))?;
-    hash_debug(&mut hasher, &(settings, metadata, theme))?;
-    Ok(hasher.finish())
+        .filter_map(|(key, table)| Some((key, table, id_of(&table.sheet_name)?)))
+        .map(|(key, table, sheet)| {
+            let unplaced = Table {
+                sheet_name: String::new(),
+                ..table.clone()
+            };
+            let mut hasher = DefaultHasher::new();
+            hash_debug(&mut hasher, &unplaced)?;
+            Ok((key.clone(), (sheet, hasher.finish())))
+        })
+        .collect::<Result<_, EngineError>>()?;
+    let mut hasher = DefaultHasher::new();
+    hash_debug(&mut hasher, &(name, settings, metadata, theme))?;
+    Ok(BookPrint {
+        rest: hasher.finish(),
+        names,
+        tables,
+    })
 }
 
 #[cfg(test)]
@@ -730,6 +792,22 @@ mod tests {
         let (before, after) = (print(&base, 1), print(&moved, 1));
         assert!(changed(&before, &after));
         assert_eq!(dirty_blocks(&before, &after), [block(1)]);
+    }
+
+    #[test]
+    fn a_renamed_sheet_changes_only_the_rows_that_read_it() {
+        let base = model();
+        let mut renamed = model();
+        renamed.rename_sheet_by_index(0, "Data").unwrap();
+        renamed.evaluate();
+        assert!(!changed(&print(&base, 0), &print(&renamed, 0)));
+        let (before, after) = (print(&base, 1), print(&renamed, 1));
+        assert!(after.same_frame(&before));
+        assert_eq!(dirty_blocks(&before, &after), [block(1)]);
+        assert_eq!(
+            book_print(&base.workbook).unwrap(),
+            book_print(&renamed.workbook).unwrap()
+        );
     }
 
     #[test]

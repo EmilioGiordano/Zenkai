@@ -289,3 +289,17 @@ fn equals_compares_text_only() {
     assert!(!is_red(&model, 1), "5 is a number, not the text \"5\"");
     assert!(!is_red(&model, 2));
 }
+
+// Excel writes the rule with SEARCH, which reads 0.1+0.2 as 0.3.
+#[test]
+fn a_text_rule_reads_at_most_fifteen_digits_of_a_number() {
+    let mut model = new_empty_model();
+    model._set("A1", "=0.1+0.2");
+    model._set("A2", "0.3");
+    model
+        .add_conditional_formatting(0, "A1:A2", text_rule(TextOperator::EndsWith, "3"))
+        .unwrap();
+    model.evaluate();
+    assert!(is_red(&model, 1));
+    assert!(is_red(&model, 2));
+}

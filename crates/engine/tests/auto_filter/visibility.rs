@@ -128,6 +128,7 @@ proptest! {
                     }
                 }
             } else {
+                let applied = names.is_some() || amounts.is_some();
                 match step {
                     Step::Names(shown_names) => {
                         names.clone_from(shown_names);
@@ -151,7 +152,12 @@ proptest! {
                         book.clear_filters(SHEET).unwrap();
                     }
                 }
-                let by_hand: BTreeSet<u32> = hidden.difference(&filtered).copied().collect();
+                let applies = names.is_some() || amounts.is_some();
+                let by_hand: BTreeSet<u32> = if applied == applies {
+                    hidden.difference(&filtered).copied().collect()
+                } else {
+                    BTreeSet::new()
+                };
                 let left_out: BTreeSet<u32> = (2u32..)
                     .zip(&cells)
                     .filter(|(_, (name, amount))| {
@@ -187,7 +193,7 @@ proptest! {
 }
 
 #[test]
-fn a_row_hidden_by_hand_during_a_filter_outlives_it() {
+fn a_row_hidden_by_hand_shows_when_a_filter_is_cleared_or_applied() {
     let (mut book, last) = sheet_of(&[(0, 1), (1, 1), (0, 2), (2, 2)]);
     book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
         .unwrap();
@@ -198,14 +204,14 @@ fn a_row_hidden_by_hand_during_a_filter_outlives_it() {
     // Row 4 is hidden by hand, which only 109 leaves out.
     assert_eq!(totals(&book), [20.0, 4.0]);
     book.clear_filters(SHEET).unwrap();
-    assert_eq!(hidden_rows(&book), [4]);
-    assert_eq!(totals(&book), [54.0, 38.0]);
+    assert!(hidden_rows(&book).is_empty());
+    assert_eq!(totals(&book), [54.0, 54.0]);
     book.set_rows_hidden(SHEET, range("A2"), true).unwrap();
     book.set_column_filter(SHEET, col('A'), shown(&["y"], false))
         .unwrap();
     assert_eq!(hidden_rows(&book), [2, 4, 5]);
     assert_eq!(totals(&book), expected_totals(&book, last));
-    assert_eq!(totals(&book), [29.0, 9.0]);
+    assert_eq!(totals(&book), [9.0, 9.0]);
 }
 
 #[test]
@@ -227,8 +233,8 @@ fn a_rule_kept_from_excel_hides_its_rows_through_lists_and_rows_hidden_by_hand()
         assert_eq!(hidden_rows(&book), [3, 4, 5, 9]);
         assert_eq!(totals(&book), [90.0, 60.0]);
         book.clear_filters(SHEET).unwrap();
-        assert_eq!(hidden_rows(&book), [4, 9]);
-        assert_eq!(totals(&book), [150.0, 120.0]);
+        assert_eq!(hidden_rows(&book), [9]);
+        assert_eq!(totals(&book), [150.0, 150.0]);
         book.undo().unwrap();
         assert_eq!(hidden_rows(&book), [3, 4, 5, 9]);
         assert_eq!(totals(&book), [90.0, 60.0]);
@@ -271,7 +277,7 @@ fn conditional_formats_follow_a_filter_as_if_added_after_it() {
         book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
             .unwrap();
     };
-    let mut all = fresh();
+    let (mut all, _) = sheet_of(&cells);
     add_rules(&mut all);
     let all = shown_styles(&all);
     let mut filtered = fresh();

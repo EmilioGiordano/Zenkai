@@ -715,6 +715,7 @@ fn links_to_other_workbooks_go_with_every_save() {
         "edit",
         "inserted row",
         "copy with a text",
+        "every part",
         "package",
         "saved twice",
     ] {
@@ -723,7 +724,11 @@ fn links_to_other_workbooks_go_with_every_save() {
         for (cell, formula) in LINKED {
             assert_eq!(book.input(MAIN, at(cell)), formula);
         }
-        let target = dir.path().join("copy.xlsx");
+        // Another kind of file makes the save write every part.
+        let target = dir.path().join(match way {
+            "every part" => "copy.xlsm",
+            _ => "copy.xlsx",
+        });
         match way {
             "edit" => book.set_input(MAIN, at("D1"), "5").unwrap(),
             _ => book.insert_rows(MAIN, RowIdx::clamped(0), 1).unwrap(),
@@ -731,9 +736,9 @@ fn links_to_other_workbooks_go_with_every_save() {
         if way == "package" {
             std::fs::write(&target, book.to_xlsx().unwrap()).unwrap();
         } else {
-            // The base file has no part for texts, so one makes the save write every part.
-            if way != "edit" && way != "inserted row" {
-                book.set_input(MAIN, at("D1"), "texto").unwrap();
+            match way {
+                "edit" | "inserted row" | "every part" => {}
+                _ => book.set_input(MAIN, at("D1"), "texto").unwrap(),
             }
             let snapshot = book.save_snapshot(&target, SaveTarget::Document).unwrap();
             assert_eq!(snapshot.dropped(), [], "{way}");
@@ -743,7 +748,9 @@ fn links_to_other_workbooks_go_with_every_save() {
         if way == "saved twice" {
             book.set_input(MAIN, at("D2"), "7").unwrap();
             save(&book, &target);
-            book.add_sheet().unwrap();
+            let added = book.add_sheet().unwrap();
+            save(&book, &target);
+            book.hide_sheet(added).unwrap();
             save(&book, &target);
         }
         assert_linked(&target, way);
@@ -754,6 +761,7 @@ fn links_to_other_workbooks_go_with_every_save() {
         });
         let mut reopened = open_xlsx(&target).unwrap().workbook;
         reopened.set_input(DATA, at("D1"), "otro").unwrap();
+        let target = dir.path().join("again.xlsx");
         std::fs::write(&target, reopened.to_xlsx().unwrap()).unwrap();
         assert_linked(&target, way);
     }

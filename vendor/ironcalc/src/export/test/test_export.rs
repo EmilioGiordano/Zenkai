@@ -1,6 +1,6 @@
 use std::fs;
 
-use ironcalc_base::types::{FontUnderline, Style, StyleIncludes};
+use ironcalc_base::types::{Dxf, FontUnderline, NumFmt, Style, StyleIncludes};
 use ironcalc_base::Model;
 
 use crate::error::XlsxError;
@@ -686,6 +686,7 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
         fills: model.workbook.styles.fills.len(),
         borders: model.workbook.styles.borders.len(),
         cell_xfs: model.workbook.styles.cell_xfs.len(),
+        dxfs: model.workbook.styles.dxfs.len(),
     };
     assert_eq!(
         get_style_items_xml(&model.workbook.styles, before),
@@ -696,6 +697,13 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
     style.fill.color = ironcalc_base::types::Color::Rgb("#FF0000".to_string());
     style.num_fmt = "0.000\" kg\"".to_string();
     model.set_cell_style(0, 1, 1, &style).unwrap();
+    model.workbook.styles.dxfs.push(Dxf {
+        num_fmt: Some(NumFmt {
+            num_fmt_id: 164,
+            format_code: "0.0".to_string(),
+        }),
+        ..Dxf::default()
+    });
 
     let items = get_style_items_xml(&model.workbook.styles, before);
     let styles = crate::export::get_package_parts(&model)
@@ -705,12 +713,14 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
         .unwrap()
         .1;
     assert!(items.num_fmts.starts_with("<numFmt "));
+    assert!(items.dxfs.starts_with("<dxf>"));
     for (items, end) in [
         (&items.num_fmts, "</numFmts>"),
         (&items.fonts, "</fonts>"),
         (&items.fills, "</fills>"),
         (&items.borders, "</borders>"),
         (&items.cell_xfs, "</cellXfs>"),
+        (&items.dxfs, "</dxfs>"),
     ] {
         if !items.is_empty() {
             assert!(styles.contains(&format!("{items}{end}")), "{items}");

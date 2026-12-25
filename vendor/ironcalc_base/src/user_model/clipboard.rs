@@ -11,9 +11,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cell::CellValue,
     cf_types::{CfRule, ConditionalFormatting},
-    cut_paste::map_cf_sqref_to_target,
+    cut_paste::{
+        check_formula_length, check_rule_length, check_stored_length, map_cf_sqref_to_target,
+    },
     expressions::types::{Area, CellReferenceIndex},
-    model::CellStructure,
+    model::{CellStructure, KnownFormulas},
     name_rename::RenamedTexts,
     types::{ArrayKind, Cell, Style},
     UserModel,
@@ -314,6 +316,7 @@ impl<'a> UserModel<'a> {
                                 &source_area,
                             )?),
                         };
+                        formula.as_deref().map_or(Ok(()), check_formula_length)?;
                         let old_value = self
                             .model
                             .workbook
@@ -380,6 +383,9 @@ impl<'a> UserModel<'a> {
                         PastedInput::Typed,
                     )
                 };
+                if input == PastedInput::Typed {
+                    check_formula_length(&new_value)?;
+                }
 
                 let old_value = self
                     .model
@@ -444,6 +450,7 @@ impl<'a> UserModel<'a> {
             });
         }
         // set the new values and styles
+        let mut known = KnownFormulas::worth_for(changes.len()).then(KnownFormulas::default);
         for (target_row, target_column, old_value, old_style, new_value, style, input) in changes {
             // Typing under `@` stores text, so the pasted style goes first only for literal
             // text; a formula or number from an `@` cell is typed under General and gets its
@@ -476,8 +483,13 @@ impl<'a> UserModel<'a> {
                 });
             }
             if let Some(ref v) = new_value {
-                self.model
-                    .set_user_input(sheet, target_row, target_column, v.clone())?;
+                self.model.set_user_input_knowing(
+                    sheet,
+                    target_row,
+                    target_column,
+                    v.clone(),
+                    known.as_mut(),
+                )?;
                 diff_list.push(Diff::SetCellValue {
                     sheet,
                     row: target_row,
@@ -550,6 +562,7 @@ impl<'a> UserModel<'a> {
                 .model
                 .get_defined_name_updates_for_cut(&source_area, target_area)?;
             for (dn_name, dn_scope, old_formula, new_formula) in dn_updates {
+                check_stored_length(&new_formula)?;
                 self.model.replace_defined_name(
                     &dn_name,
                     dn_scope,
@@ -575,6 +588,7 @@ impl<'a> UserModel<'a> {
                 selected_column,
             )?;
             for (cf_sheet, cf_idx, new_range, new_rule) in cf_updates {
+                check_rule_length(&new_rule)?;
                 let old_cf = self
                     .model
                     .workbook
@@ -755,13 +769,20 @@ impl<'a> UserModel<'a> {
         self.clear_pasted_area(&paste_area, &mut diff_list)?;
 
         // Second pass: write values and build diff list.
+        let inputs = records.iter().map(Vec::len).sum();
+        let mut known = KnownFormulas::worth_for(inputs).then(KnownFormulas::default);
         let mut row = area.row;
         for row_data in &records {
             let mut column = area.column;
             for value in row_data {
                 let old_value = old_values.remove(&(row, column)).unwrap_or(None);
-                self.model
-                    .set_user_input(sheet, row, column, value.to_string())?;
+                self.model.set_user_input_knowing(
+                    sheet,
+                    row,
+                    column,
+                    value.to_string(),
+                    known.as_mut(),
+                )?;
                 diff_list.push(Diff::SetCellValue {
                     sheet,
                     row,
