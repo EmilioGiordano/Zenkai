@@ -680,6 +680,29 @@ fn a_moved_sheet_takes_what_the_file_tells_by_its_place() {
 }
 
 #[test]
+fn a_workbook_part_that_wraps_a_view_in_a_sheet_leaves_the_move_to_a_whole_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let listed = "<sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"";
+    edit_part(
+        &path,
+        "xl/workbook.xml",
+        &format!("{listed}/>"),
+        &format!("{listed}><workbookView activeTab=\"0\"/></sheet>"),
+    );
+    let mut book = open(&path);
+    book.move_sheet(DATA, 2).unwrap();
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    let refused = save_xlsx(snapshot);
+    assert!(
+        matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+        "{refused:?}"
+    );
+    assert!(save(&book, &path).contains(&Unsupported::Charts));
+    assert_same_model(&book, &path);
+}
+
+#[test]
 fn a_sheet_that_reads_a_moved_one_keeps_its_sparklines() {
     let dir = tempfile::tempdir().unwrap();
     let path = small_reader(dir.path());
