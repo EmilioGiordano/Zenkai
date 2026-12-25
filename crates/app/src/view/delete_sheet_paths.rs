@@ -24,12 +24,17 @@ fn sheet_names(app: &mut Harness<'_>, id: WorkbookId) -> Vec<String> {
     })
 }
 
+fn says_not_deleted(app: &mut Harness<'_>) -> bool {
+    let refused = t!("notice.sheet_not_deleted", name = "Sheet1");
+    app.notice_texts().contains(&refused)
+}
+
 // A file whose opening began before the question shows itself while the question is open.
 fn asked_while_another_opens(cx: &mut TestAppContext) -> (Harness<'_>, WorkbookId, WorkbookId) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("other.xlsx");
     let mut source = rust_xlsxwriter::Workbook::new();
-    source.add_worksheet().set_name("Budget").unwrap();
+    source.add_worksheet().set_name("Sheet1").unwrap();
     source.add_worksheet().set_name("Plan").unwrap();
     source.save(&path).unwrap();
 
@@ -50,9 +55,12 @@ fn asked_while_another_opens(cx: &mut TestAppContext) -> (Harness<'_>, WorkbookI
 fn the_sheet_is_deleted_in_the_workbook_the_question_was_about(cx: &mut TestAppContext) {
     let (mut app, asked, opened) = asked_while_another_opens(cx);
     app.answer_prompt(t!("button.delete"));
-    assert_eq!(sheet_names(&mut app, opened), ["Budget", "Plan"]);
+    assert_eq!(sheet_names(&mut app, opened), ["Sheet1", "Plan"]);
     assert_eq!(sheet_names(&mut app, asked), ["Sheet2"]);
     assert_eq!(active_id(&mut app), asked);
+    app.undo();
+    assert_eq!(sheet_names(&mut app, asked), ["Sheet1", "Sheet2"]);
+    assert_eq!(sheet_names(&mut app, opened), ["Sheet1", "Plan"]);
 }
 
 #[gpui_kit::test]
@@ -60,18 +68,64 @@ fn nothing_is_deleted_when_the_workbook_of_the_question_is_closed(cx: &mut TestA
     let (mut app, asked, opened) = asked_while_another_opens(cx);
     app.update_in(|workspace, window, cx| workspace.finish_close(asked, window, cx));
     app.answer_prompt(t!("button.delete"));
-    assert_eq!(sheet_names(&mut app, opened), ["Budget", "Plan"]);
+    assert_eq!(sheet_names(&mut app, opened), ["Sheet1", "Plan"]);
+    assert!(says_not_deleted(&mut app));
+}
+
+#[gpui_kit::test]
+fn nothing_is_deleted_when_the_workbook_of_the_question_left_memory(cx: &mut TestAppContext) {
+    let (mut app, asked, opened) = asked_while_another_opens(cx);
+    app.update(|workspace, _| {
+        let document = workspace.documents.get_mut(asked).unwrap();
+        document.path = Some("asked.xlsx".into());
+        assert!(workspace.documents.unload(asked));
+    });
+    app.answer_prompt(t!("button.delete"));
+    assert_eq!(sheet_names(&mut app, opened), ["Sheet1", "Plan"]);
+    assert_eq!(active_id(&mut app), opened);
+    assert!(says_not_deleted(&mut app));
+}
+
+#[gpui_kit::test]
+fn nothing_is_deleted_when_the_sheet_was_renamed_during_the_question(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    let asked = active_id(&mut app);
+    app.dispatch(actions::DeleteSheet);
+    app.update_in(|workspace, window, cx| {
+        workspace.edit_document(asked, window, cx, |book| {
+            book.rename_sheet(SheetId(0), "Costs")
+        })
+    });
+    app.answer_prompt(t!("button.delete"));
+    assert_eq!(sheet_names(&mut app, asked), ["Costs", "Sheet2"]);
+    assert!(says_not_deleted(&mut app));
 }
 
 // An edit queued before the question can end while it is open and move the sheets.
 #[gpui_kit::test]
 fn the_named_sheet_is_deleted_when_the_sheets_moved_during_the_question(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, two_sheets());
+    let mut book = two_sheets();
+    book.add_sheet().unwrap();
+    let mut app = Harness::open(cx, book);
     let asked = active_id(&mut app);
     app.dispatch(actions::DeleteSheet);
     app.update_in(|workspace, window, cx| {
-        workspace.edit_document(asked, window, cx, |book| book.move_sheet(SheetId(0), 1))
+        workspace.edit_document(asked, window, cx, |book| book.move_sheet(SheetId(0), 2))
     });
     app.answer_prompt(t!("button.delete"));
+    assert_eq!(sheet_names(&mut app, asked), ["Sheet2", "Sheet3"]);
+    assert_eq!(app.with_workbook(|_, sheet| sheet), SheetId(1));
+}
+
+// The move is queued and has not run when the answer arrives.
+#[gpui_kit::test]
+fn the_named_sheet_is_deleted_when_a_move_still_waits(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    let asked = active_id(&mut app);
+    app.update_in(|workspace, window, cx| {
+        workspace.edit_document(asked, window, cx, |book| book.move_sheet(SheetId(0), 1));
+        workspace.delete_confirmed_sheet(asked, "Sheet1".to_string(), window, cx);
+    });
+    app.settle();
     assert_eq!(sheet_names(&mut app, asked), ["Sheet2"]);
 }
