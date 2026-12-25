@@ -109,12 +109,21 @@ mod tests {
     }
 
     #[test]
-    fn a_sheet_without_formatted_lines_has_no_line_styles() {
+    fn line_styles_follow_a_column_formatted_cleared_and_undone() {
         let mut book = Workbook::new_empty().unwrap();
-        let cell = Range::parse_a1("B2").unwrap();
-        book.apply_style(SHEET, cell, StyleChange::Bold(true))
-            .unwrap();
         let blanks: Vec<CellPos> = Range::parse_a1("A3:D9").unwrap().positions().collect();
-        assert!(book.line_styles(SHEET, &blanks).unwrap().is_empty());
+        let count = |book: &Workbook| book.line_styles(SHEET, &blanks).unwrap().len();
+        let column = Range::parse_a1("B1:B1048576").unwrap();
+        assert_eq!(count(&book), 0);
+        let fill = StyleChange::Fill(Some(Rgb(0xFF_FF_00)));
+        book.apply_style(SHEET, column, fill).unwrap();
+        // The column and the two beside it, which share its edges.
+        assert_eq!(count(&book), 21);
+        book.undo().unwrap();
+        assert_eq!(count(&book), 0);
+        book.redo().unwrap();
+        assert_eq!(count(&book), 21);
+        book.clear_formats(SHEET, column).unwrap();
+        assert_eq!(count(&book), 0);
     }
 }
