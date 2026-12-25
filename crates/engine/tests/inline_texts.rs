@@ -262,6 +262,26 @@ fn a_sheet_added_with_the_first_text_is_listed_beside_the_part() {
     );
 }
 
+// The list of sheets and the package lists change in the same save.
+#[test]
+fn a_sheet_hidden_with_the_first_text_stays_hidden_beside_the_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |sheet| {
+        sheet.insert_note(1, 1, &Note::new("checked")).unwrap();
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.hide_sheet(OTHER).unwrap();
+    book.set_input(EDITED, at("D2"), "first").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let workbook = text(&parts(&path), "xl/workbook.xml");
+    assert_eq!(
+        workbook.matches(r#"state="hidden""#).count(),
+        1,
+        "{workbook}"
+    );
+    assert_reads_the_same(&book, &path);
+}
+
 // The file is as it was, and the next save, which the app makes at once, says what it drops.
 #[test]
 fn a_file_the_part_does_not_fit_in_is_written_whole_by_the_next_save() {
