@@ -675,7 +675,7 @@ pub(crate) fn whole_too_big(part: &str, cap: u64) -> ReadError {
 
 pub(crate) fn item_too_big(part: &str, cap: u64) -> ReadError {
     ReadError::Unsafe(format!(
-        "part {part} holds one item larger than the {} kept whole",
+        "a cell holds a text larger than {}; shorten it (part {part})",
         limits::describe_bytes(cap),
     ))
 }
