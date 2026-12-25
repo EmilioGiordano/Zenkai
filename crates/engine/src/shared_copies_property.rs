@@ -809,7 +809,35 @@ fn a_circle_that_reads_a_broken_reference_shows_what_a_whole_evaluation_does() {
         ),
         (Written::Pasted(SHEET, at("D1")), area("B1:B7")),
     ];
-    check(&setups, &writes, Steps::OfEachWrite, &Counts::default()).unwrap();
+    let mut steps = Vec::new();
+    for undone in [false, true] {
+        let mut book = prepared(&setups);
+        for (step, (written, target)) in writes.iter().enumerate() {
+            write(&mut book, written, *target).unwrap();
+            if undone {
+                book.undo().unwrap();
+                book.redo().unwrap();
+            }
+            let mut whole = UserModel::from_bytes(&book.model.to_bytes(), "en").unwrap();
+            whole.evaluate();
+            let shown = |model: &UserModel| {
+                let model = model.get_model();
+                [(1, 3), (4, 5), (6, 3), (7, 2)].map(|(row, column)| {
+                    let cell = model.workbook.worksheets[0].cell(row, column);
+                    let may_spill = cell.is_some_and(|cell| model.may_spill(0, cell));
+                    format!("{may_spill} {cell:?}")
+                })
+            };
+            steps.push(format!(
+                "undone {undone}, step {step}, {:?}:\n  kept {:#?}\n  in full {:#?}",
+                book.model.get_model().last_recalculation(),
+                shown(&book.model),
+                shown(&whole),
+            ));
+        }
+    }
+    let compared = check(&setups, &writes, Steps::OfEachWrite, &Counts::default());
+    assert!(compared.is_ok(), "{}", steps.join("\n"));
 }
 
 #[test]

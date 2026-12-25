@@ -178,7 +178,7 @@ fn a_cycle_that_reads_a_broken_reference_matches_a_full_evaluation() {
     let mut steps = Vec::new();
     let mut differs = false;
     for with_a_spill in [true, false] {
-        for in_one_edit in [true, false] {
+        for (in_one_edit, undone) in [(true, false), (false, false), (true, true), (false, true)] {
             let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
             put(&mut model, &[(6, 3, "=SUM(ABS(C4:E1))")]);
             put(&mut model, &[(1, 3, "=SUBTOTAL(9,B7:A8)")]);
@@ -196,6 +196,10 @@ fn a_cycle_that_reads_a_broken_reference_matches_a_full_evaluation() {
             }
             for (step, edit) in edits.iter().enumerate() {
                 put(&mut model, edit);
+                if undone {
+                    model.undo().unwrap();
+                    model.redo().unwrap();
+                }
                 let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
                 fresh.evaluate();
                 let shown = |model: &UserModel| {
@@ -205,7 +209,7 @@ fn a_cycle_that_reads_a_broken_reference_matches_a_full_evaluation() {
                 };
                 differs |= texts(&model) != texts(&fresh);
                 steps.push(format!(
-                    "spill {with_a_spill}, one edit {in_one_edit}, step {step}, {:?}: C1 E4 C6 B7 {:?}, in full {:?}",
+                    "spill {with_a_spill}, one edit {in_one_edit}, undone {undone}, step {step}, {:?}: C1 E4 C6 B7 {:?}, in full {:?}",
                     mode(&model),
                     shown(&model),
                     shown(&fresh),
