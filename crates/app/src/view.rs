@@ -31,6 +31,8 @@ use zenkai_types::{
 mod agent_access;
 mod agent_calls;
 mod agent_chip;
+#[cfg(test)]
+mod agent_copy_mode_paths;
 mod agent_files;
 mod agent_review;
 #[cfg(test)]
