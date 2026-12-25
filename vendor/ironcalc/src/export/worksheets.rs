@@ -130,21 +130,18 @@ fn exported_error<'a>(error: &Error, formula: &Node) -> ExportedFormulaValue<'a>
 
 // Without the other workbook a link evaluates to `#REF!` or `#NAME?`, and what reads it to a value
 // that is not its own. Saved, the next open would keep that value as if it were the link's. Under
-// a name over other names only those two errors tell that there may be a link. A formula with a
-// link is never written as shared, so the others are not walked.
-fn may_be_of_an_unread_link(value: &FormulaValue, formula: &Node, shared: SharedFormula) -> bool {
+// a name over other names only those two errors tell that there may be a link.
+fn may_be_of_an_unread_link(value: &FormulaValue, formula: &Node) -> bool {
     let is_link_error = matches!(
         value,
         FormulaValue::Error(error) if matches!(error.ei, Error::REF | Error::NAME)
     );
-    shared == SharedFormula::No && reads_a_link(formula)
-        || is_link_error && reads_a_name_over_names(formula)
+    reads_a_link(formula) || is_link_error && reads_a_name_over_names(formula)
 }
 
 fn exported_formula_value<'a>(
     value: &'a FormulaValue,
     formula: &Node,
-    shared: SharedFormula,
 ) -> io::Result<ExportedFormulaValue<'a>> {
     match value {
         FormulaValue::Unevaluated => Err(io::Error::other(
@@ -164,9 +161,7 @@ fn exported_formula_value<'a>(
                 None => exported_error(&error.ei, formula),
             }),
         },
-        value if may_be_of_an_unread_link(value, formula, shared) => {
-            Ok(ExportedFormulaValue::Missing)
-        }
+        value if may_be_of_an_unread_link(value, formula) => Ok(ExportedFormulaValue::Missing),
         FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
         FormulaValue::Number(v) => Ok(exported_number(*v)),
         FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
@@ -682,7 +677,7 @@ fn write_cell<W: Write>(
             )
         }
         Cell::CellFormula { f, v, s } => {
-            let value = exported_formula_value(v, node_of(f)?, shared)?;
+            let value = exported_formula_value(v, node_of(f)?)?;
             let formula = formula_xml(f)?;
             let style = get_cell_style_attribute(*s);
             match value {
@@ -754,7 +749,7 @@ fn write_cell<W: Write>(
         }
         Cell::ArrayFormula(array) => {
             let ArrayFormulaCell { f, s, r, kind, v } = &**array;
-            let value = exported_formula_value(v, node_of(f)?, shared)?;
+            let value = exported_formula_value(v, node_of(f)?)?;
             let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
                 return Ok(());
             };
