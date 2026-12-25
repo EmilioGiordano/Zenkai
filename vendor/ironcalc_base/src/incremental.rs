@@ -467,7 +467,7 @@ impl Model<'_> {
 
     // Whether any of `formulas`, which holds those of `areas` too, is an array. The cells of an
     // area are walked, which is faster than looking each one up.
-    fn computes_array(&self, formulas: &[CellKey], areas: &[CellArea]) -> bool {
+    pub(crate) fn computes_array(&self, formulas: &[CellKey], areas: &[CellArea]) -> bool {
         formulas.iter().any(|cell| {
             !areas.iter().any(|area| area.contains(*cell)) && self.is_array_formula(*cell)
         }) || areas.iter().any(|area| {

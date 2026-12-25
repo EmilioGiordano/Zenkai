@@ -40,8 +40,9 @@ const MAX_WALKED_CELLS: usize = 1_000_000;
 // than finding the circles takes.
 pub(crate) const MAX_EVALUATED_AGAIN: usize = MAX_WALKED_CELLS;
 
-// The most cells looked at to tell where the ranges to INDEX of the circles end, at tens of ns
-// each. The ranges past it count as the widest they can be.
+// The most cells the positions of the ranges to INDEX of the circles may read, at tens of ns each,
+// together with the areas kept for it, of 20 bytes: about 140 MB with the map that holds them. A
+// position may read three whole columns. The ranges past it count as the widest they can be.
 const MAX_POSITION_CELLS: usize = MAX_DEPENDENT_VISITS;
 
 // A circle can come to light once the values of another are back, and each round may evaluate the
@@ -156,6 +157,13 @@ struct Place {
 // What the formulas of some cells read, for those the index follows by more than that.
 type CellsRead = CellHashMap<CellKey, Vec<CellArea>>;
 
+// Whether there was as much left. What does not fit leaves nothing for the rest.
+fn spend(room: &mut usize, cost: usize) -> bool {
+    let left = room.checked_sub(cost);
+    *room = left.unwrap_or(0);
+    left.is_some()
+}
+
 // Tarjan's search for the cells that reach each other, without recursion. It follows the
 // references as written, so the circles found do not depend on the order of the evaluation.
 struct Walk<'i> {
@@ -197,6 +205,7 @@ impl Walk<'_> {
             for at in first..self.readers.len() {
                 let reader = self.readers[at];
                 let areas = self.read.get(&reader);
+                self.visits += areas.map_or(0, Vec::len);
                 if areas.is_none_or(|areas| areas.iter().any(|area| area.contains(cell))) {
                     self.readers[kept] = reader;
                     kept += 1;
@@ -411,10 +420,12 @@ impl Model<'_> {
 
     // The cells of each circle the last evaluation met.
     fn circles_met(&mut self) -> Vec<Vec<CellKey>> {
-        let mut circles = self.circles_following(&CellsRead::default());
+        let Some(mut circles) = self.circles_following(&CellsRead::default()) else {
+            return Vec::new();
+        };
         let read = self.read_through_index(&circles, MAX_POSITION_CELLS);
         if !read.is_empty() {
-            circles = self.circles_following(&read);
+            circles = self.circles_following(&read).unwrap_or(circles);
         }
         for circle in &mut circles {
             circle.retain(|(sheet, _, _)| *sheet != NAMES_SHEET);
@@ -422,13 +433,9 @@ impl Model<'_> {
         circles
     }
 
-    fn circles_following(&self, read: &CellsRead) -> Vec<Vec<CellKey>> {
-        self.dependencies
-            .as_ref()
-            .and_then(|dependencies| {
-                circles_with(&dependencies.index, &dependencies.circular, read)
-            })
-            .unwrap_or_default()
+    fn circles_following(&self, read: &CellsRead) -> Option<Vec<Vec<CellKey>>> {
+        let dependencies = self.dependencies.as_ref()?;
+        circles_with(&dependencies.index, &dependencies.circular, read)
     }
 
     // What the last evaluation read in the cells of `circles` whose formula has a range to INDEX:
@@ -456,6 +463,10 @@ impl Model<'_> {
         let Some(unsettled) = unsettled else {
             return read;
         };
+        // The index does not tell who reads the other cells an array fills.
+        if self.computes_array(&self.formulas_among(&unsettled), unsettled.areas()) {
+            return read;
+        }
         for cell in cells {
             let ranges = self
                 .formula_node(cell)
@@ -469,7 +480,9 @@ impl Model<'_> {
             let node = self.formula_node(cell);
             if let (Some(given), Some(node)) = (given, node) {
                 let areas = areas_read(node, cell, self.names_read(), &given);
-                read.insert(cell, areas);
+                if spend(&mut room, areas.len()) {
+                    read.insert(cell, areas);
+                }
             }
             if room == 0 {
                 break;
@@ -491,8 +504,7 @@ impl Model<'_> {
             .collect()
     }
 
-    // `None` when a position reads a cell of `unsettled`, or one an array fills, whose formula the
-    // index does not tell.
+    // `None` when a position reads a cell of `unsettled`.
     fn area_given(
         &mut self,
         range: &RangeToIndex,
@@ -500,16 +512,20 @@ impl Model<'_> {
         unsettled: &CellSet,
         room: &mut usize,
     ) -> Option<CellArea> {
-        *room = room.checked_sub(1)?;
+        if !spend(room, 1) {
+            return None;
+        }
         for area in &range.read_by_positions {
-            let worksheet = self.workbook.worksheets.get(area.sheet as usize)?;
-            let cells = worksheet.sheet_data.iter_between(area.first, area.last);
-            for (row, column, cell) in cells {
-                *room = room.checked_sub(1)?;
-                let is_unsettled = unsettled.contains((area.sheet, row, column));
-                if is_unsettled || cell.spill_anchor().is_some() {
-                    return None;
-                }
+            if !spend(room, area.count()) {
+                return None;
+            }
+            let is_unsettled = if area.count() < unsettled.len() {
+                area.cells().any(|cell| unsettled.contains(cell))
+            } else {
+                unsettled.has_any_in(area)
+            };
+            if is_unsettled {
+                return None;
             }
         }
         let [left, right] = &range.ends;

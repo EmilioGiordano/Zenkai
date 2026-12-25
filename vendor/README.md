@@ -1381,10 +1381,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A circle through a range with an end in `INDEX`, such as `A1:INDEX(C1:C3,1)`, is made of the
   cells the range covers in the evaluation that met it, not of every cell it could cover, so an
   error in one it never reads does not cost the circle its values. The end is worked out again
-  from the settled cells, and only where its positions read no name, no cell an array fills and
-  nothing volatile or that reads a circle, themselves or through other cells; elsewhere, and past
-  `MAX_POSITION_CELLS` (4,000,000 cells looked at), the range counts as the widest it can be. The
-  dependency index does not change, so an edit of any cell the range could cover still ends the
+  from the settled cells, and only where its positions read no name and
+  nothing volatile or that reads a circle, themselves or through other cells, and where no array
+  reads any of that; elsewhere, and past `MAX_POSITION_CELLS` (4,000,000 cells the positions may
+  read and areas kept), the range counts as the widest it can be. The dependency index does not change, so an edit of any cell the range could cover still ends the
   values (`Model::read_through_index` in `src/circles.rs`, `ranges_to_index` and `areas_read` in
   `src/dependency_index.rs`). Needs the patch above and the one that follows ranges to `INDEX`.
   Tests: `src/test/user_model/test_circles_through_index.rs`, `src/circles.rs` and
