@@ -139,6 +139,8 @@ pub(crate) struct StringScan {
     head: Vec<u8>,
     root_end: RootEnd,
     closing_at: u64,
+    // The start of each item, only while a copy asks for them.
+    item_starts: Option<Vec<u64>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -178,6 +180,18 @@ impl StringScan {
     // Where the closing tag starts, once one is seen.
     pub(crate) fn closing_at(&self) -> Option<u64> {
         (self.root_end != RootEnd::Unseen).then_some(self.closing_at)
+    }
+
+    pub(crate) fn keep_item_starts(&mut self) {
+        self.item_starts = Some(Vec::new());
+    }
+
+    // The items found since the last call.
+    pub(crate) fn take_item_starts(&mut self) -> Vec<u64> {
+        self.item_starts
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     // How much of the part has been looked at; the rest waits for more bytes.
@@ -244,6 +258,9 @@ impl StringScan {
             RootEnd::Unseen if rest.starts_with(b"<") => {
                 if delimited(b"<si") {
                     self.items += 1;
+                    if let Some(starts) = &mut self.item_starts {
+                        starts.push(position);
+                    }
                 } else if delimited(b"<sst") {
                     self.unprefixed_root = true;
                 } else if delimited(b"</sst") {

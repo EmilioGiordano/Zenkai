@@ -12,7 +12,7 @@ use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::package::{read_entry, read_package};
-use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
+use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, StringChanges, copy_changed};
 use crate::sheet_list::{
     RenamedSheet, check_names_follow, check_workbook_follows, with_sheet_names,
     without_sheet_titles,
@@ -865,13 +865,12 @@ impl BasePackage {
         Ok(without_ranges(text, removed))
     }
 
-    // The shared strings part with `appended`, whole <si> elements, before </sst>. The
-    // open checked the part can take them (`SharedStrings::Aligned`). Nothing appended
-    // keeps the counts; `EndSpaces::Unmarked` marks the texts Excel would trim.
+    // The shared strings part with its `changes`. The open checked the part can take them
+    // (`SharedStrings::Aligned`). Nothing appended keeps the counts; `EndSpaces::Unmarked` marks the texts Excel would trim.
     pub fn copy_shared_strings(
         &mut self,
         expected: usize,
-        appended: &[u8],
+        changes: StringChanges<'_>,
         spaces: EndSpaces,
         out: &mut impl Write,
     ) -> io::Result<()> {
@@ -880,7 +879,7 @@ impl BasePackage {
             .map_err(io::Error::other)?;
         let entry = self.archive.by_name(&name).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream(entry, &self.meter, &name);
-        copy_appended(&mut guard, expected, appended, spaces, out)
+        copy_changed(&mut guard, expected, changes, spaces, out)
     }
 
     // The styles part with the elements of `appendix` added to the lists they belong to.
@@ -1213,12 +1212,21 @@ mod tests {
         let sst = br#"<?xml version="1.0"?><sst xmlns="m" count="1" uniqueCount="1"><si><t>a</t></si></sst>"#;
         let mut base = package(dir.path(), &[(SHARED_STRINGS_PART, sst), ("x.bin", b"raw")]);
         let mut out = Vec::new();
-        base.copy_shared_strings(1, b"<si><t>b</t></si>", EndSpaces::Marked, &mut out)
+        let changes = StringChanges {
+            replaced: &[],
+            appended: b"<si><t>b</t></si>",
+        };
+        base.copy_shared_strings(1, changes, EndSpaces::Marked, &mut out)
             .unwrap();
         assert_eq!(base.shared_string_count().unwrap(), Some(1));
         assert!(
-            base.copy_shared_strings(2, b"", EndSpaces::Marked, &mut Vec::new())
-                .is_err()
+            base.copy_shared_strings(
+                2,
+                StringChanges::default(),
+                EndSpaces::Marked,
+                &mut Vec::new()
+            )
+            .is_err()
         );
         assert_eq!(
             String::from_utf8(out).unwrap(),

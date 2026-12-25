@@ -65,27 +65,44 @@ fn without_counts(tag: &[u8]) -> io::Result<Vec<u8>> {
     Ok(rewritten)
 }
 
-// Writes the part on with `appended` in front of its closing tag, holding only what `scan`
-// has not looked at yet.
+// What a copy of the part changes. Both hold whole <si> elements.
+#[derive(Clone, Copy, Default)]
+pub struct StringChanges<'a> {
+    // By number, in order: what goes in the place of an item, and of what follows it up to
+    // the next one.
+    pub replaced: &'a [(usize, String)],
+    pub appended: &'a [u8],
+}
+
+// Writes the part on with its `changes`, `appended` in front of its closing tag, holding only
+// what `scan` has not looked at yet.
 struct Closing<'a> {
     scan: StringScan,
     held: Vec<u8>,
     // Where `held` starts in the part.
     written: u64,
-    appended: &'a [u8],
+    changes: StringChanges<'a>,
+    // How many items have started, and whether the last one is left out.
+    items: usize,
+    leaving_out: bool,
     inserted: bool,
 }
 
 impl<'a> Closing<'a> {
     // `root` is the part up to the end of its root tag, which the caller writes itself.
-    fn new(root: &[u8], appended: &'a [u8]) -> Self {
+    fn new(root: &[u8], changes: StringChanges<'a>) -> Self {
         let mut scan = StringScan::default();
+        if !changes.replaced.is_empty() {
+            scan.keep_item_starts();
+        }
         scan.push(root);
         Closing {
             written: root.len() as u64,
             held: Vec::new(),
             scan,
-            appended,
+            changes,
+            items: 0,
+            leaving_out: false,
             inserted: false,
         }
     }
@@ -97,11 +114,24 @@ impl<'a> Closing<'a> {
     }
 
     fn release(&mut self, out: &mut impl Write) -> io::Result<()> {
+        for start in self.scan.take_item_starts() {
+            self.write_until(start, out)?;
+            self.leaving_out = false;
+            if let Some(((number, item), rest)) = self.changes.replaced.split_first()
+                && *number == self.items
+            {
+                out.write_all(item.as_bytes())?;
+                self.changes.replaced = rest;
+                self.leaving_out = true;
+            }
+            self.items += 1;
+        }
         if !self.inserted
             && let Some(at) = self.scan.closing_at()
         {
             self.write_until(at, out)?;
-            out.write_all(self.appended)?;
+            self.leaving_out = false;
+            out.write_all(self.changes.appended)?;
             self.inserted = true;
         }
         self.write_until(self.scan.scanned_bytes(), out)
@@ -109,7 +139,9 @@ impl<'a> Closing<'a> {
 
     fn write_until(&mut self, position: u64, out: &mut impl Write) -> io::Result<()> {
         let count = position.saturating_sub(self.written) as usize;
-        out.write_all(&self.held[..count])?;
+        if !self.leaving_out {
+            out.write_all(&self.held[..count])?;
+        }
         self.held.drain(..count);
         self.written += count as u64;
         Ok(())
@@ -118,7 +150,7 @@ impl<'a> Closing<'a> {
     fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<()> {
         self.scan.finish();
         self.release(out)?;
-        if self.scan.appendable_items() != Some(expected) {
+        if self.scan.appendable_items() != Some(expected) || !self.changes.replaced.is_empty() {
             return Err(invalid(
                 "the shared strings part is not the one the file was read with",
             ));
@@ -164,13 +196,12 @@ impl<R: Read> Read for GuardRead<'_, '_, R> {
     }
 }
 
-// Copies the part with `appended` (whole <si> elements) inserted before </sst> when the
-// part still holds exactly `expected` items, the count the open checked. An unmarked part
-// also has the attribute added to its texts that need it.
-pub(crate) fn copy_appended<R: Read>(
+// Copies the part with its `changes` when it still holds exactly `expected` items, the count the
+// open checked. An unmarked part also has the attribute added to its texts that need it.
+pub(crate) fn copy_changed<R: Read>(
     guard: &mut Guard<'_, R>,
     expected: usize,
-    appended: &[u8],
+    changes: StringChanges<'_>,
     spaces: EndSpaces,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -182,7 +213,7 @@ pub(crate) fn copy_appended<R: Read>(
     let (start, end) =
         sst_root(&head).ok_or_else(|| invalid("the shared strings part has no <sst> root"))?;
     out.write_all(&head[..start])?;
-    match appended.is_empty() {
+    match changes.appended.is_empty() {
         true => out.write_all(&head[start..end])?,
         false => out.write_all(&without_counts(&head[start..end])?)?,
     }
@@ -192,7 +223,7 @@ pub(crate) fn copy_appended<R: Read>(
             EndSpaces::Marked => None,
         },
         marked: Vec::new(),
-        closing: Closing::new(&head[..end], appended),
+        closing: Closing::new(&head[..end], changes),
     };
     items.push(&head[end..], out)?;
     let mut chunk = vec![0u8; CHUNK_BYTES];
@@ -234,10 +265,23 @@ mod tests {
     const APPENDED: &str = "<si><t>new</t></si>";
 
     fn appended_to(part: &str, expected: usize, chunk: usize) -> io::Result<String> {
+        let changes = StringChanges {
+            replaced: &[],
+            appended: APPENDED.as_bytes(),
+        };
+        changed(part, changes, expected, chunk)
+    }
+
+    fn changed(
+        part: &str,
+        changes: StringChanges<'_>,
+        expected: usize,
+        chunk: usize,
+    ) -> io::Result<String> {
         let part = part.as_bytes();
         let (_, end) = sst_root(part).ok_or_else(|| invalid("no root"))?;
         let mut out = part[..end].to_vec();
-        let mut closing = Closing::new(&part[..end], APPENDED.as_bytes());
+        let mut closing = Closing::new(&part[..end], changes);
         for piece in part[end..].chunks(chunk) {
             closing.push(piece, &mut out)?;
         }
@@ -274,6 +318,41 @@ mod tests {
         }
         let out = appended_to(&format!("<sst><si/>{long}"), 1, 4096).unwrap();
         assert_eq!(out, format!("<sst><si/>{APPENDED}{long}"));
+    }
+
+    #[test]
+    fn items_are_replaced_by_number_whatever_the_chunks() {
+        let part = "<sst>\n<si><t>a</t></si>\n<si><r><t>b</t></r></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n</sst>\n";
+        let empty = |number: usize| (number, "<si><t/></si>".to_string());
+        let cases = [
+            (
+                vec![empty(0), (2, "<si><t>c</t></si>".to_string())],
+                "<sst>\n<si><t/></si><si><r><t>b</t></r></si><!-- <si> --><si><t>c</t></si><si a=\"x\"><t>d</t></si>\n<si><t>new</t></si></sst>\n",
+            ),
+            (
+                vec![empty(1), empty(3)],
+                "<sst>\n<si><t>a</t></si>\n<si><t/></si><si/><si><t/></si><si><t>new</t></si></sst>\n",
+            ),
+        ];
+        for (replaced, expected) in cases {
+            let changes = StringChanges {
+                replaced: &replaced,
+                appended: APPENDED.as_bytes(),
+            };
+            for chunk in 1..=part.len() {
+                assert_eq!(
+                    changed(part, changes, 4, chunk).unwrap(),
+                    expected,
+                    "by {chunk}"
+                );
+            }
+        }
+        let past = [empty(4)];
+        let changes = StringChanges {
+            replaced: &past,
+            appended: b"",
+        };
+        assert!(changed(part, changes, 4, 7).is_err());
     }
 
     #[test]
