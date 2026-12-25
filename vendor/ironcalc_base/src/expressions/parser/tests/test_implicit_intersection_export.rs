@@ -1160,9 +1160,16 @@ fn a_let_keeps_a_range_whole_and_takes_one_cell_of_it_to_compute() {
         ),
         (
             "_xlfn.LET(_xlpm.x,SUM(Start),_xlpm.x*2)",
-("_xlfn.LET(_xlpm.x,SUM(Start),_xlpm.x*2)", "LET(x,SUM(Start),x*2)"),
-("_xlfn.LET(_xlpm.x,AVERAGE(Start),_xlpm.x*2)", "LET(x,AVERAGE(Start),x*2)"),
-("_xlfn.LET(_xlpm.x,COUNT(Start),_xlpm.x*2)", "LET(x,COUNT(Start),x*2)"),
+            "LET(x,SUM(Start),x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,AVERAGE(Start),_xlpm.x*2)",
+            "LET(x,AVERAGE(Start),x*2)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,COUNT(Start),_xlpm.x*2)",
+            "LET(x,COUNT(Start),x*2)",
+        ),
         (
             "_xlfn.LET(_xlpm.x,IF(TRUE,Start),_xlpm.x*2)",
             "LET(x,IF(TRUE,Start),@x*2)",
