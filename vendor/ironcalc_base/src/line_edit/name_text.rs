@@ -370,14 +370,19 @@ pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
         // A word before a `!` is the next reference instead.
         let after = &formula[reference.end..];
         let name = word(after).len();
-        let columns = match after[name..].starts_with('[') {
+        let columns = match name > 0 && after[name..].starts_with('[') {
             true => bracketed(&after[name..])?,
             false => 0,
         };
+        // In `Sheet1!Sales[1]Sheet1!A1` the brackets are of the next reference, and tell that it
+        // reads another workbook.
+        let is_of_next =
+            after[name + columns..].starts_with(|c| matches!(c, '\'' | '!') || is_in_word(c));
         copied = reference.end
             + match after.starts_with(LOST) {
                 true => LOST.len(),
                 false if after[name..].starts_with('!') => 0,
+                false if is_of_next => name,
                 false => name + columns,
             };
     }
@@ -535,6 +540,9 @@ mod tests {
             ("Data!#REF!", "#REF!"),
             ("Data!Total*2", "#REF!*2"),
             ("SUM(Data!Sales[[#All],[Qty]])*2", "SUM(#REF!)*2"),
+            ("Data![1]Data!A1", "#REF![1]Data!A1"),
+            ("Data!Sales[1]Data!A1", "#REF![1]Data!A1"),
+            ("Data!Sales[1]'Data'!A1", "#REF![1]'Data'!A1"),
             ("Data!Data!A1", "#REF!#REF!"),
             ("Data!Other!A1", "#REF!Other!A1"),
             ("Data!A1Data!A1", "#REF!A1Data!A1"),
