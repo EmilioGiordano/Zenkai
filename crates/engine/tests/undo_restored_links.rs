@@ -198,3 +198,36 @@ fn what_an_undo_brings_back_is_told_once_and_not_after_a_redo() {
         assert!(dropped.is_empty(), "{drawn:?} told twice: {dropped:?}");
     }
 }
+
+// Saving as .xlsm writes every part again, so nothing the file holds of the sheet is left.
+#[test]
+fn a_deleted_sheet_an_undo_brings_back_is_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    for drawn in [Drawn::Chart, Drawn::Image, Drawn::ImageAndNote] {
+        let path = workbook_with(dir.path(), drawn);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        let whole = path.with_extension("xlsm");
+        book.delete_sheet(DRAWN).unwrap();
+        save(&book, &whole);
+        book.undo().unwrap();
+        assert_tells(&save(&book, &whole), drawn, "after the undo");
+        let dropped = save(&book, &whole);
+        assert!(dropped.is_empty(), "{drawn:?} told twice: {dropped:?}");
+    }
+}
+
+#[test]
+fn undoing_a_deletion_before_any_save_loses_nothing_and_tells_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    for drawn in [Drawn::Chart, Drawn::Image, Drawn::ImageAndNote] {
+        let path = workbook_with(dir.path(), drawn);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.delete_sheet(DRAWN).unwrap();
+        book.undo().unwrap();
+        book.set_input(DRAWN, CellPos::parse_a1("D1").unwrap(), "5")
+            .unwrap();
+        let dropped = save(&book, &path);
+        assert!(dropped.is_empty(), "{drawn:?}: {dropped:?}");
+        assert!(drawn_sheet(&path).contains("rawing "), "{drawn:?}");
+    }
+}
