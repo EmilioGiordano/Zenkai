@@ -1476,8 +1476,8 @@ fn assert_reads_only(saved: &Path, names: &[String], linked: &[String]) {
             };
             let read = [formula, node.attribute("textlink").map(str::to_string)];
             for text in read.into_iter().flatten() {
-                // The model keeps the text of a formula it does not read, deleted sheets included.
-                let names = match text.contains("#This Row") {
+                // The formula of a table column keeps the name of a deleted sheet.
+                let names = match node.tag_name().name() == "calculatedColumnFormula" {
                     true => linked,
                     false => names,
                 };
@@ -1766,6 +1766,26 @@ fn a_cell_formula_the_model_does_not_read_follows_the_rename() {
     assert_eq!(book.input(DATA, pos("B2")), before);
     assert_eq!(save(&book, &path), []);
     assert_same_model(&book, &path);
+}
+
+#[test]
+fn a_cell_formula_the_model_does_not_read_loses_a_deleted_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let mut book = open(&path);
+    let before = book.input(DATA, pos("B2"));
+    assert!(before.contains("'Q&A''s'!$A$1"), "{before}");
+    book.delete_sheet(SheetId(2)).unwrap();
+    let added = book.add_sheet().unwrap();
+    book.rename_sheet(added, "Q&A's").unwrap();
+    assert_left_to_a_whole_save(&book, &path);
+    let sheet = unescaped(&parts(&path)["xl/worksheets/sheet1.xml"]);
+    assert_eq!(sheet.matches("*#REF!</f>").count(), 3, "{sheet}");
+    assert!(!sheet.contains("Q&A"), "{sheet}");
+    for _ in 0..3 {
+        book.undo().unwrap();
+    }
+    assert_eq!(book.input(DATA, pos("B2")), before);
 }
 
 #[test]
