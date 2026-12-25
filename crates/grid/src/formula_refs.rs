@@ -87,6 +87,12 @@ pub fn references(formula: &str) -> Vec<Range> {
         return Vec::new();
     }
     let bytes = formula.as_bytes();
+    let token_end = |start: usize| {
+        bytes[start..]
+            .iter()
+            .position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'$' | b':')))
+            .map_or(bytes.len(), |length| start + length)
+    };
     let mut found = Vec::new();
     let mut i = 1;
     while i < bytes.len() {
@@ -99,16 +105,18 @@ pub fn references(formula: &str) -> Vec<Range> {
             continue;
         }
         let previous = bytes[i - 1];
+        // Both ends of `Sheet2!B2:C3` are on the other sheet.
+        if previous == b'!' && (b == b'$' || b.is_ascii_alphanumeric()) {
+            i = token_end(i);
+            continue;
+        }
         let starts_token = !(previous.is_ascii_alphanumeric()
             || matches!(previous, b'_' | b'.' | b'!' | b'$' | b'\''));
         if !starts_token || !(b == b'$' || b.is_ascii_alphabetic()) {
             i += 1;
             continue;
         }
-        let end = bytes[i..]
-            .iter()
-            .position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'$' | b':')))
-            .map_or(bytes.len(), |p| i + p);
+        let end = token_end(i);
         let token = &formula[i..end];
         let followed_by_call = bytes.get(end) == Some(&b'(') || bytes.get(end) == Some(&b'!');
         if !followed_by_call && let Some(range) = Range::parse_a1(token) {
