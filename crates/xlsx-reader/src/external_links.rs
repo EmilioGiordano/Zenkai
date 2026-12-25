@@ -8,6 +8,7 @@ use crate::base::{CONTENT_TYPES_PART, MAIN_NAMESPACE, WORKBOOK_RELS_PART, main_c
 use crate::layout::{PartNames, names_in_order, part_names_of};
 use crate::links::{MAX_RELATIONSHIPS_BYTES, relationships_part};
 use crate::package::read_entry;
+use crate::sheet_list::known_parts;
 use crate::stream::{Budgets, CompressedMeter, read_part};
 use crate::verify::check_xml;
 use crate::{ReadError, WORKBOOK_PART, limits};
@@ -225,7 +226,11 @@ impl PackageLists {
         links: Vec<ExternalLink>,
         taken: &[String],
     ) -> Result<Vec<(String, Vec<u8>)>, ReadError> {
-        let taken: HashSet<String> = taken.iter().map(|name| name.to_ascii_lowercase()).collect();
+        let taken = known_parts(
+            taken,
+            &roxmltree::Document::parse(&self.content_types).map_err(unreadable)?,
+            &roxmltree::Document::parse(&self.relationships).map_err(unreadable)?,
+        );
         let free_names = (1..)
             .map(|number| format!("xl/externalLinks/externalLink{number}.xml"))
             .filter(|name| {
@@ -364,6 +369,37 @@ mod tests {
             assert!(last.attribute((OFFICE_RELATIONSHIPS, "id")).is_some());
             assert!(last.has_tag_name((MAIN_NAMESPACE, "externalReference")));
         }
+    }
+
+    // The formulas with `[1]` would read the new link in place of the one that has its name.
+    #[test]
+    fn a_new_link_does_not_take_a_name_the_package_already_uses() {
+        let added_to = |mut lists: PackageLists, taken: &[&str]| {
+            let taken: Vec<String> = taken.iter().map(|name| name.to_string()).collect();
+            let parts = lists.add_links(vec![link()], &taken).unwrap();
+            parts[1].0.clone()
+        };
+        let first = "xl/externalLinks/externalLink1.xml";
+        let second = "xl/externalLinks/externalLink2.xml";
+        assert_eq!(added_to(lists("<x:sheets/>"), &[]), first);
+        for held in [
+            "xl\\externalLinks\\externalLink1.xml",
+            "xl/x/../externalLinks/externalLink1.xml",
+            "xl/externalLinks\\_rels/externalLink1.xml.rels",
+        ] {
+            assert_eq!(added_to(lists("<x:sheets/>"), &[held]), second, "{held}");
+        }
+        let mut named = lists("<x:sheets/>");
+        named.relationships = named.relationships.replace(
+            "</",
+            r#"<Relationship Id="a" Target="externalLinks/externalLink1.xml"/></"#,
+        );
+        assert_eq!(added_to(named, &[]), second);
+        let mut overridden = lists("<x:sheets/>");
+        overridden.content_types = overridden
+            .content_types
+            .replace("</", &format!(r#"<Override PartName="/{first}"/></"#));
+        assert_eq!(added_to(overridden, &[]), second);
     }
 
     #[test]
