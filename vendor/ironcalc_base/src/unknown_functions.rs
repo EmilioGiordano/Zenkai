@@ -772,11 +772,7 @@ mod tests {
                 text,
                 "A{row}"
             );
-            assert_eq!(
-                is_cached(&model, row, 1),
-                !matches!(row, 7 | 9),
-                "A{row}"
-            );
+            assert_eq!(is_cached(&model, row, 1), !matches!(row, 7 | 9), "A{row}");
         }
 
         let mut user = UserModel::from_model(model);
