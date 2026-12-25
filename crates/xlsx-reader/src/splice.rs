@@ -10,6 +10,7 @@ use ironcalc::base::expressions::utils::{is_valid_column_number, is_valid_row};
 
 use crate::sheet_data::{cell_position, parse_range};
 use crate::stream::CHUNK_BYTES;
+use crate::text::with_line_feeds;
 
 mod sheet_names;
 mod views;
@@ -486,7 +487,8 @@ impl<F> Splice<'_, F> {
             }
         }
         let text = std::str::from_utf8(&text).map_err(cannot_splice)?;
-        let text = quick_xml::escape::unescape(text).map_err(cannot_splice)?;
+        let text = with_line_feeds(text.into());
+        let text = quick_xml::escape::unescape(&text).map_err(cannot_splice)?;
         self.reaching.push(ReachingAnchor {
             row: first.0,
             column: first.1,
@@ -940,6 +942,20 @@ mod tests {
                 r#"{ROOT}<sheetData><row r="4"><c r="A4"><v>0</v></c></row></sheetData></worksheet>"#
             )
         );
+    }
+
+    #[test]
+    fn a_shared_formula_reaching_kept_rows_has_the_line_ends_xml_reads() {
+        let rows = [
+            row(
+                2,
+                "<c r=\"B2\"><f t=\"shared\" ref=\"B2:B4\" si=\"3\">A2&amp;\"x\r\ny\rz&#13;\n\"</f><v>1</v></c>",
+            ),
+            row(4, r#"<c r="B4"><f t="shared" si="3"/><v>1</v></c>"#),
+        ];
+        let (out, calls) = spliced(&sheet(&rows.concat()), &[span(2, 2)]).unwrap();
+        assert!(out.contains(&rows[1]));
+        assert_eq!(calls[0].1[0].text, "A2&\"x\ny\nz\r\n\"");
     }
 
     #[test]

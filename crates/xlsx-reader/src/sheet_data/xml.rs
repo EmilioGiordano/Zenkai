@@ -5,6 +5,7 @@ use quick_xml::events::{BytesStart, Event};
 use super::{CHECKED_ELEMENTS, CellXml, FormulaXml, Scanner, unreadable, unsupported};
 use crate::ReadError;
 use crate::limits;
+use crate::text::with_line_feeds;
 
 impl<'a> Scanner<'a, '_> {
     pub(super) fn next(&mut self) -> Result<Event<'a>, ReadError> {
@@ -299,15 +300,6 @@ fn attributes_run_together(raw: &[u8]) -> bool {
         }
     }
     false
-}
-
-// XML reads a CR LF or a lone CR of the file as one LF; quick-xml leaves that to its caller.
-// One written as a reference (`&#13;`) stays.
-fn with_line_feeds(text: Cow<'_, str>) -> Cow<'_, str> {
-    if !text.contains('\r') {
-        return text;
-    }
-    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 fn is_xml_char(c: char) -> bool {

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 // Excel's `_xHHHH_` escapes for characters XML 1.0 cannot carry, decoded as IronCalc does.
 pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
     if !s.contains("_x") {
@@ -28,6 +30,15 @@ pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
         }
     }
     result
+}
+
+// XML reads a CR LF or a lone CR of the file as one LF; quick-xml leaves that to its caller.
+// One written as a reference (`&#13;`) stays, so this comes before unescaping.
+pub(crate) fn with_line_feeds(text: Cow<'_, str>) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return text;
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 // An xsd:boolean attribute read as IronCalc reads it: trimmed, case-insensitive, and false
