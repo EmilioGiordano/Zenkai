@@ -505,6 +505,32 @@ fn a_reject_while_a_cell_is_edited_keeps_the_review_and_says_why(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn an_array_formula_an_agent_wrote_over_twice_is_rejected_whole(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut file = rust_xlsxwriter::Workbook::new();
+    let sheet = file.add_worksheet();
+    sheet.write_array_formula(0, 0, 1, 0, "{=D1:D2*2}").unwrap();
+    sheet.write_number(0, 3, 1).unwrap();
+    sheet.write_number(1, 3, 2).unwrap();
+    file.save(&path).unwrap();
+    let book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+    let (mut app, mut calls) = opened(cx, book, 2);
+    let array = inputs(&mut app, ["A1", "A2"]);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &["x", "x"]);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A2", &["y"]);
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), ["x", "y"]);
+    assert_eq!(marked(&mut app), ["A1", "A2"]);
+    app.dispatch(RejectAllAgentChanges);
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), array);
+    let shown = ["A1", "A2"].map(|a1| app.with_workbook(|book, _| book.cell(SHEET, at(a1)).text));
+    assert_eq!(shown, ["2", "4"]);
+    assert!(marked(&mut app).is_empty());
+    app.undo();
+    assert_eq!(inputs(&mut app, ["A1", "A2"]), ["x", "y"]);
+}
+
+#[gpui_kit::test]
 fn a_review_shortcut_with_nothing_to_review_says_nothing_while_typing(cx: &mut TestAppContext) {
     let (mut app, _) = opened(cx, one_two_three(), 0);
     app.select("C1");
