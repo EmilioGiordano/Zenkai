@@ -628,7 +628,7 @@ fn values_of_a_spill_or_an_array_under_the_text_format_stay_values() {
         extend(&mut book, "B2:B3", "B2:C3", FillMode::Auto);
         let [number, logical] = ["C2", "C3"].map(|a1| book.cell(SHEET, at(a1)));
         assert_eq!((number.kind, number.number), (ValueKind::Number, Some(2.0)));
-        assert_eq!(logical.kind, ValueKind::Boolean);
+        assert_eq!(logical.kind, ValueKind::Bool);
         assert_eq!([number.style.num_fmt, logical.style.num_fmt], ["@", "@"]);
     }
 }
@@ -702,7 +702,7 @@ fn held(book: &Workbook, pos: CellPos) -> (ValueKind, Option<f64>, Option<String
 
 // The mode that fills the same values when every format is General, as a lone dollar amount or
 // whole date counts only by its format. `None` for the other numbers with a date or time among
-// them, which have no such mode; `typed_dates_paths` and the date tests cover those.
+// them: no mode without formats fills the same.
 fn mode_without_formats(book: &Workbook, source: Range, mode: FillMode) -> Option<FillMode> {
     let cells: Vec<CellView> = source
         .positions()
