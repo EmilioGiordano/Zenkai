@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use crate::{
-    cell_areas::CellArea,
+    cell_areas::{CellArea, CellSet},
     cell_hash::CellHashMap,
     constants::{LAST_COLUMN, LAST_ROW},
     dependency_index::{CellKey, DependencyIndex, Reader, MAX_DEPENDENT_VISITS},
@@ -265,6 +265,50 @@ impl Model<'_> {
             self.evaluate_indexed();
         }
         self.opened_values = None;
+        // What the file holds for a circle that reads one without its values goes with values that
+        // are gone.
+        if self.keeps_circles && self.circular_hits != 0 && !self.result_text.is_spent() {
+            let over_others = self.circular_values_over_circles();
+            if !over_others.is_empty() {
+                self.release_circular_values(over_others);
+                self.evaluate_indexed();
+            }
+        }
+    }
+
+    // The cells that keep their value and read, through any others, a circle that has none.
+    fn circular_values_over_circles(&self) -> Vec<CellKey> {
+        let Some(dependencies) = self.dependencies.as_deref() else {
+            return self.circular_values();
+        };
+        let mut circular = self.cells_that(|cell| {
+            matches!(cell.formula_value(), Some(FormulaValue::Error(error)) if error.ei == Error::CIRC)
+        });
+        circular.extend(&dependencies.circular);
+        let Some(reached) = dependencies.index.dependents_of(&circular, usize::MAX) else {
+            return self.circular_values();
+        };
+        let mut cells = self.formulas_among(&reached);
+        // What reads the other cells of an array is not among them.
+        if cells
+            .iter()
+            .any(|cell| self.cell_at(*cell).is_some_and(fills_other_cells))
+        {
+            return self.circular_values();
+        }
+        cells.retain(|cell| self.holds_circular_value(*cell));
+        cells
+    }
+
+    fn formulas_among(&self, reached: &CellSet) -> Vec<CellKey> {
+        let areas = reached.areas().iter();
+        let in_areas = areas.flat_map(|area| self.formulas_in(area));
+        reached
+            .single_cells()
+            .iter()
+            .copied()
+            .chain(in_areas)
+            .collect()
     }
 
     // Each cell of the circles the last evaluation met as it was in the file. A circle that
@@ -300,22 +344,28 @@ impl Model<'_> {
         Some(cell)
     }
 
-    pub(crate) fn holds_circular_value(&self, (sheet, row, column): CellKey) -> bool {
-        self.workbook
-            .worksheets
-            .get(sheet as usize)
-            .and_then(|worksheet| worksheet.sheet_data.get(row, column))
-            .is_some_and(Cell::is_circular_value)
+    fn cell_at(&self, (sheet, row, column): CellKey) -> Option<&Cell> {
+        let worksheet = self.workbook.worksheets.get(sheet as usize)?;
+        worksheet.sheet_data.get(row, column)
+    }
+
+    pub(crate) fn holds_circular_value(&self, cell: CellKey) -> bool {
+        self.cell_at(cell).is_some_and(Cell::is_circular_value)
     }
 
     /// Every cell that keeps its value as part of a circle.
     pub(crate) fn circular_values(&self) -> Vec<CellKey> {
+        self.cells_that(Cell::is_circular_value)
+    }
+
+    fn cells_that(&self, is_one: impl Fn(&Cell) -> bool) -> Vec<CellKey> {
+        let is_one = &is_one;
         (0u32..)
             .zip(&self.workbook.worksheets)
-            .flat_map(|(sheet, worksheet)| {
+            .flat_map(move |(sheet, worksheet)| {
                 let cells = worksheet.sheet_data.iter();
                 cells
-                    .filter(|(_, _, cell)| cell.is_circular_value())
+                    .filter(move |(_, _, cell)| is_one(cell))
                     .map(move |(row, column, _)| (sheet, row, column))
             })
             .collect()
@@ -342,17 +392,11 @@ impl Model<'_> {
         ) else {
             return self.circular_values();
         };
-        let mut cells: Vec<CellKey> = reached.single_cells().iter().copied().collect();
+        let mut cells = self.formulas_among(&reached);
         // Only the evaluation tells the cells an array will spill into, and what reads them.
         if self.may_change_spills(dependencies, edits, &cells, reached.areas()) {
             return self.circular_values();
         }
-        cells.extend(
-            reached
-                .areas()
-                .iter()
-                .flat_map(|area| self.formulas_in(area)),
-        );
         cells.retain(|cell| self.holds_circular_value(*cell));
         cells.sort_unstable();
         cells
