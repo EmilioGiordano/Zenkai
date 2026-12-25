@@ -1025,3 +1025,105 @@ fn the_rows_a_function_takes_in_an_array_argument() {
         check(&[(formula.as_str(), shown.as_str(), formula.as_str())]);
     }
 }
+
+// What Excel shows of a plain formula it saved while the name pointed at one cell, once the name
+// points at a range. A variable takes an `@` only when it may hold a range.
+#[test]
+fn a_let_keeps_a_range_whole_and_takes_one_cell_of_it_to_compute() {
+    let excel = [
+        ("_xlfn.LET(_xlpm.x,Start,_xlpm.x)", "@LET(x,Start,x)"),
+        ("_xlfn.LET(_xlpm.x,Start,_xlpm.x*2)", "LET(x,Start,@x*2)"),
+        ("_xlfn.LET(_xlpm.x,1,_xlpm.x+Start)", "LET(x,1,x+@Start)"),
+        (
+            "_xlfn.LET(_xlpm.x,Start,ABS(_xlpm.x))",
+            "LET(x,Start,ABS(@x))",
+        ),
+        ("_xlfn.LET(_xlpm.x,Start*2,_xlpm.x)", "LET(x,@Start*2,x)"),
+        (
+            "_xlfn.LET(_xlpm.x,Start*2,SUM(_xlpm.x))",
+            "LET(x,@Start*2,SUM(x))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,ABS(Start),SUM(_xlpm.x))",
+            "LET(x,ABS(@Start),SUM(x))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,SUM(_xlpm.x))",
+            "LET(x,Start,SUM(x))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,SUM(_xlpm.x*2))",
+            "LET(x,Start,SUM(@x*2))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,SUMPRODUCT(_xlpm.x*2))",
+            "LET(x,Start,SUMPRODUCT(x*2))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,IF(_xlpm.x>15,1,0))",
+            "LET(x,Start,IF(@x>15,1,0))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,_xlfn.LET(_xlpm.y,_xlpm.x,_xlpm.y*2))",
+            "LET(x,Start,LET(y,x,@y*2))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,_xlpm.y,_xlpm.x*2,_xlpm.y+1)",
+            "LET(x,Start,y,@x*2,y+1)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,INDEX(_xlpm.x,2))",
+            "LET(x,Start,INDEX(x,2))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,ROWS(_xlpm.x))",
+            "LET(x,Start,ROWS(x))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,COUNTIFS(A1:A3,_xlpm.x))",
+            "LET(x,Start,COUNTIFS(A1:A3,@x))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,IF(TRUE,_xlpm.x))",
+            "@LET(x,Start,IF(TRUE,x))",
+        ),
+        (
+            "SUM(_xlfn.LET(_xlpm.x,Start,_xlpm.x))",
+            "SUM(LET(x,Start,x))",
+        ),
+        (
+            "SUM(_xlfn.LET(_xlpm.x,Start,_xlpm.x*2))",
+            "SUM(LET(x,Start,@x*2))",
+        ),
+        ("_xlfn.LET(_xlpm.x,Start,-_xlpm.x)", "LET(x,Start,-@x)"),
+        ("1+_xlfn.LET(_xlpm.x,Start,_xlpm.x)", "1+@LET(x,Start,x)"),
+        (
+            "_xlfn.LET(_xlpm.x,Start,\"a\"&_xlpm.x)",
+            "LET(x,Start,\"a\"&@x)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,A1:A3,_xlpm.y,Start,SUM(_xlpm.x)+_xlpm.y)",
+            "LET(x,A1:A3,y,Start,SUM(x)+@y)",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,SUM(ABS(_xlpm.x)))",
+            "LET(x,Start,SUM(ABS(@x)))",
+        ),
+        (
+            "_xlfn.LET(_xlpm.x,Start,MAX(_xlpm.x,Start))",
+            "LET(x,Start,MAX(x,Start))",
+        ),
+        ("_xlfn.LET(_xlpm.x,Start,(_xlpm.x))", "@LET(x,Start,(x))"),
+        (
+            "_xlfn.LET(_xlpm.x,Start,_xlpm.y,_xlpm.x,SUM(_xlpm.y))",
+            "LET(x,Start,y,x,SUM(y))",
+        ),
+        ("_xlfn.LET(_xlpm.x,1,_xlpm.x*2)", "LET(x,1,x*2)"),
+        (
+            "_xlfn.LET(_xlpm.x,A1,_xlpm.y,_xlpm.x,_xlpm.y*2)",
+            "LET(x,A1,y,x,y*2)",
+        ),
+    ];
+    let cases = excel.map(|(file, shown)| (file, shown, file));
+    check_with_names(&[("Start", "Sheet1!$A$1:$A$3")], &cases);
+}
