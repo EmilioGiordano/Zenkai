@@ -318,6 +318,10 @@ GitHub Actions, in `.github/workflows/`:
   runs): `cargo deny check` on Linux.
 - `bench.yml` (manual runs only): builds the benchmark in release on Windows and runs the
   baseline check above. Each run uploads its numbers as the `bench-current` artifact.
+- `app-build.yml` (manual runs): joins the pull requests given on `main` and builds the Windows
+  app in release, to try them by hand: `gh workflow run app-build.yml -f prs="828 829"`. The
+  `zenkai-test-build` artifact holds the programs, without `pdfium.dll`, and a `commit.txt`
+  with the commits. It is not signed and is kept 7 days. It also runs on PRs that change it.
 - `release.yml` (`v*` tags): builds and packages every platform, signs the update zips in a
   separate job behind the `release-signing` environment, and publishes the release. The
   signing keys and the release procedure are in [`RELEASING.md`](RELEASING.md).

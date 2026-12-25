@@ -1,0 +1,76 @@
+name: App build
+
+# A Windows build of the app to try pull requests by hand. It is never signed or released.
+on:
+  workflow_dispatch:
+    inputs:
+      prs:
+        description: "Pull requests to join on main, such as: 828 829"
+        required: true
+  pull_request:
+    paths: [".github/workflows/app-build.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-build-${{ github.ref }}-${{ inputs.prs }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: App (Windows, release)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Join the pull requests
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PRS: ${{ inputs.prs }}
+        run: |
+          [[ "$PRS" =~ ^[0-9]+(\ [0-9]+)*$ ]] || { echo "not a list of numbers" >&2; exit 1; }
+          git config user.name "app build"
+          git config user.email "app-build@localhost"
+          for pr in $PRS; do
+            git fetch origin "refs/pull/$pr/head"
+            echo "#$pr $(git rev-parse FETCH_HEAD)" >> "$RUNNER_TEMP/commit.txt"
+            git merge --no-ff -m "Join #$pr" FETCH_HEAD
+          done
+
+      - name: Install the toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      # A manual run is on main, whose cache every branch reads: code of a pull request never
+      # writes it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - name: Build
+        run: cargo build --locked --release -p zenkai -p zenkai-pdf-host -p zenkai-values-host
+
+      - name: Gather the files
+        run: |
+          mkdir app
+          cp target/release/{zenkai,zenkai-pdf-host,zenkai-values-host}.exe app/
+          echo "base $GITHUB_SHA" > app/commit.txt
+          if [ -f "$RUNNER_TEMP/commit.txt" ]; then cat "$RUNNER_TEMP/commit.txt" >> app/commit.txt; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zenkai-test-build
+          path: app
+          if-no-files-found: error
+          retention-days: 7
