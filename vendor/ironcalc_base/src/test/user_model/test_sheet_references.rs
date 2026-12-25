@@ -352,3 +352,30 @@ fn a_deletion_redone_twice_takes_the_same_from_tables_and_formulas() {
         assert_eq!(state(&model), deleted);
     }
 }
+
+#[test]
+fn a_formula_that_does_not_parse_follows_a_renamed_sheet() {
+    let mut model = reading(&[
+        "=[[#This Row],Item]*Sheet2!$A$1",
+        "=[[#This Row],Item]*Sheet3!$A$1",
+        "=[[#This Row],Item]*Sheet2!$A$1",
+    ]);
+    let before = contents(&model);
+    model.rename_sheet(1, "R&D").unwrap();
+    let renamed = contents(&model);
+    let texts: Vec<&str> = renamed[..3].iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "=[[#This Row],Item]*'R&D'!$A$1",
+            "=[[#This Row],Item]*Sheet3!$A$1",
+            "=[[#This Row],Item]*'R&D'!$A$1",
+        ]
+    );
+    for _ in 0..2 {
+        model.undo().unwrap();
+        assert_eq!(contents(&model), before);
+        model.redo().unwrap();
+        assert_eq!(contents(&model), renamed);
+    }
+}

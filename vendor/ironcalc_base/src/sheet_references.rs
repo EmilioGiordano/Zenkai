@@ -174,7 +174,12 @@ impl Model<'_> {
         sheet: u32,
         new_name: &str,
     ) -> Vec<FormulaRun> {
+        let names = self.workbook.get_worksheet_names();
+        let old_name = names.get(sheet as usize).map_or("", String::as_str);
         self.rewrite_formulas(&|node| {
+            if let Node::ParseErrorKind { formula, .. } = node {
+                return with_sheet_renamed(formula, old_name, new_name);
+            }
             if !any_node(node, &|node| reads_sheet(node, sheet)) {
                 return None;
             }
