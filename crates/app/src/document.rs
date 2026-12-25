@@ -2758,7 +2758,7 @@ mod tests {
         book.rename_sheet(SheetId(0), "Sales").unwrap();
         let shared = RwLock::new(book);
         let save = |accepted: &[Unsupported]| {
-            let write = |snapshot| zenkai_engine::save_xlsx(snapshot);
+            let write = zenkai_engine::save_xlsx;
             save_document_file(&shared, &target, accepted, ChangedFile::Ask, None, write).unwrap()
         };
         let DocumentSave::Refused { dropped } = save(&[]) else {
