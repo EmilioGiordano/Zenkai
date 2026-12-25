@@ -100,6 +100,7 @@ fn a_cell_of_one_line_is_edited_in_the_bar(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, book);
     open_bar(&mut app);
     assert!(app.update(|workspace, _| workspace.formula_bar.is_some()));
+    app.press("end");
     app.type_text("x");
     app.press("enter");
     assert_eq!(app.input("A1"), "onex");
