@@ -178,7 +178,7 @@ impl Session {
     }
 }
 
-const ALL_UNSUPPORTED: [Unsupported; 28] = [
+const ALL_UNSUPPORTED: [Unsupported; 29] = [
     Unsupported::Charts,
     Unsupported::Images,
     Unsupported::PivotTables,
@@ -207,6 +207,7 @@ const ALL_UNSUPPORTED: [Unsupported; 28] = [
     Unsupported::DamagedFilter,
     Unsupported::ErrorValues,
     Unsupported::UnknownExtensions,
+    Unsupported::ExcessConditionalFormats,
 ];
 
 fn unsupported_code(unsupported: Unsupported) -> &'static str {
@@ -239,6 +240,7 @@ fn unsupported_code(unsupported: Unsupported) -> &'static str {
         Unsupported::DamagedFilter => "damaged-filter",
         Unsupported::ErrorValues => "error-values",
         Unsupported::UnknownExtensions => "unknown-extensions",
+        Unsupported::ExcessConditionalFormats => "excess-conditional-formats",
     }
 }
 
