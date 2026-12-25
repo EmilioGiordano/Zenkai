@@ -715,6 +715,7 @@ fn links_to_other_workbooks_go_with_every_save() {
         "edit",
         "inserted row",
         "copy with a text",
+        "every part",
         "package",
         "saved twice",
     ] {
@@ -731,9 +732,11 @@ fn links_to_other_workbooks_go_with_every_save() {
         if way == "package" {
             std::fs::write(&target, book.to_xlsx().unwrap()).unwrap();
         } else {
-            // The base file has no part for texts, so one makes the save write every part.
-            if way != "edit" && way != "inserted row" {
-                book.set_input(MAIN, at("D1"), "texto").unwrap();
+            match way {
+                "edit" | "inserted row" => {}
+                // A hidden sheet makes the save write every part.
+                "every part" => book.hide_sheet(DATA).unwrap(),
+                _ => book.set_input(MAIN, at("D1"), "texto").unwrap(),
             }
             let snapshot = book.save_snapshot(&target, SaveTarget::Document).unwrap();
             assert_eq!(snapshot.dropped(), [], "{way}");

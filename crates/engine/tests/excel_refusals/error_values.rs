@@ -31,8 +31,8 @@ fn edited(dir: &Path, way: &str, edit: impl Fn(&mut Workbook)) -> (Workbook, Pat
     edit(&mut book);
     match way {
         "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
-        // The base file has no part for texts, so one makes the save write every part.
-        "package" => book.set_input(MAIN, at("J1"), "texto").unwrap(),
+        // A hidden sheet makes the save write every part.
+        "package" => book.hide_sheet(DATA).unwrap(),
         _ => {}
     }
     (book, file)

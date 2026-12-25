@@ -41,8 +41,8 @@ fn a_link_that_cannot_be_kept_is_told_and_the_others_keep_their_place() {
         linked_file(&file);
         edit_parts(&file, damage);
         let mut book = open_xlsx(&file).unwrap().workbook;
-        // The base file has no part for texts, so one makes the save write every part.
-        book.set_input(MAIN, at("D1"), "texto").unwrap();
+        // A hidden sheet makes the save write every part.
+        book.hide_sheet(DATA).unwrap();
         let copy = dir.path().join("copy.xlsx");
         let snapshot = book.save_snapshot(&copy, SaveTarget::Document).unwrap();
         assert_eq!(snapshot.dropped(), [Unsupported::ExternalLinks], "{way}");
@@ -111,7 +111,7 @@ fn a_list_of_links_past_the_limit_is_lost_and_told_without_following_it() {
         file_with_links(&file, count);
         let started = Instant::now();
         let mut book = open_xlsx(&file).unwrap().workbook;
-        book.set_input(MAIN, at("D1"), "texto").unwrap();
+        book.hide_sheet(DATA).unwrap();
         let copy = dir.path().join("copy.xlsx");
         let snapshot = book.save_snapshot(&copy, SaveTarget::Document).unwrap();
         let (dropped, listed) = match kept {
@@ -140,8 +140,8 @@ fn a_formula_that_names_a_link_past_the_limit_stops_the_save_and_says_which() {
         book.set_input(MAIN, at("D1"), "=[5000]Datos!A1+1").unwrap();
         match way {
             "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
-            // The base file has no part for texts, so one makes the save write every part.
-            "package" => book.set_input(MAIN, at("D2"), "texto").unwrap(),
+            // A hidden sheet makes the save write every part.
+            "package" => book.hide_sheet(DATA).unwrap(),
             _ => {}
         }
         let refused = book.save_snapshot(&file, SaveTarget::Document);
@@ -172,7 +172,7 @@ fn a_formula_may_name_a_link_past_the_limit_while_the_file_lists_it() {
     book.set_input(MAIN, at("D2"), "=[2024]*2").unwrap();
     save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
     assert_eq!(external_links(&file).len(), 1_025);
-    book.set_input(MAIN, at("D3"), "texto").unwrap();
+    book.hide_sheet(DATA).unwrap();
     let whole = book.save_snapshot(&file, SaveTarget::Document);
     assert!(matches!(whole, Err(EngineError::UnlistedLink(1_025))));
 }
