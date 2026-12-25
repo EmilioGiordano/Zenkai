@@ -1863,6 +1863,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_to_save_a_preview(id, window, cx) {
+            return;
+        }
         let Some(document) = self.documents.get_mut(id) else {
             self.save_ended(id, false, window, cx);
             return;
@@ -2186,10 +2189,7 @@ impl Workspace {
         if self.refuse_during_save_as(id, cx) {
             return;
         }
-        // The preview can come up while the save waits for another job.
-        if self.goal_seek_previews(id) {
-            self.notify(Severity::Warning, t!("goal.finish_first"), cx);
-            self.save_ended(id, false, window, cx);
+        if self.refuse_to_save_a_preview(id, window, cx) {
             return;
         }
         let Some(document) = self.documents.get(id) else {
@@ -2274,6 +2274,9 @@ impl Workspace {
     }
 
     fn save_as_dialog(&mut self, id: WorkbookId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_to_save_a_preview(id, window, cx) {
+            return;
+        }
         if !self.begin_save_as(id, cx) {
             return;
         }
@@ -2576,6 +2579,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_to_save_a_preview(id, window, cx) {
+            return;
+        }
         let Some(document) = self.documents.get_mut(id) else {
             self.save_ended(id, false, window, cx);
             return;
