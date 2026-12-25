@@ -17,7 +17,6 @@ use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks, with_sheets_renamed_i
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
 use crate::file::Unsupported;
-use crate::held::kind_of;
 use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
@@ -802,9 +801,7 @@ impl Elements {
     pub fn links_read(&mut self, links: &SheetLinks) {
         let (
             Linked::Kept {
-                elements,
-                pointed,
-                kinds,
+                elements, pointed, ..
             },
             SheetLinks::Known(links),
         ) = (&mut self.linked, links)
@@ -816,12 +813,6 @@ impl Elements {
         if links.is_empty() && !elements.is_empty() {
             return;
         }
-        // `Carried` follows the tables on their own, and an undo brings no printer settings back.
-        *kinds = links
-            .iter()
-            .filter(|link| !matches!(link, SheetLink::Table | SheetLink::PrinterSettings))
-            .filter_map(|link| kind_of(*link))
-            .collect();
         if links.iter().all(|link| names_own_sheet_only(*link)) {
             *pointed = Pointed::OwnSheet;
         } else if links
@@ -829,6 +820,16 @@ impl Elements {
             .all(|link| names_own_sheet_only(*link) || *link == SheetLink::Table)
         {
             *pointed = Pointed::OwnSheetAndTables;
+        }
+    }
+
+    // What the relationships may point at, as the first save that leaves them out tells it.
+    // `Carried` follows the tables on their own, and an undo brings no printer settings back.
+    pub(crate) fn linked_kinds_read(&mut self, held: &BTreeSet<Unsupported>) {
+        if let Linked::Kept { kinds, .. } = &mut self.linked {
+            kinds.extend(held.iter().copied().filter(|kind| {
+                !matches!(kind, Unsupported::Tables | Unsupported::PrinterSettings)
+            }));
         }
     }
 
@@ -991,7 +992,7 @@ impl Elements {
     }
 }
 
-// For a sheet whose relationships are not known, which these elements alone tell.
+// Until `linked_kinds_read` tells what the relationships point at, these elements alone do.
 fn drawn_kinds(linked: &[Element]) -> BTreeSet<Unsupported> {
     linked
         .iter()

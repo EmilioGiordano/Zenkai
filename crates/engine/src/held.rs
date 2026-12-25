@@ -83,7 +83,7 @@ const LINKABLE: [Unsupported; 9] = [
 ];
 
 // A cell reference rides on a drawing or a hyperlink, whose kind reports its loss.
-pub(crate) fn kind_of(link: SheetLink) -> Option<Unsupported> {
+fn kind_of(link: SheetLink) -> Option<Unsupported> {
     match link {
         SheetLink::Drawing | SheetLink::Image => Some(Unsupported::Images),
         SheetLink::Chart => Some(Unsupported::Charts),
@@ -187,6 +187,13 @@ impl Held {
         self.sheets
             .get(index)
             .is_some_and(|owned| owned.elements.contains(&kind))
+    }
+
+    pub(crate) fn linked(&self, index: usize) -> BTreeSet<Unsupported> {
+        self.sheets
+            .get(index)
+            .map(|owned| owned.linked.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn links_to(&self, index: usize, kind: Unsupported) -> bool {
