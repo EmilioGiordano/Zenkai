@@ -153,6 +153,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
   reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
   its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
+- The export writes U+FFFE and U+FFFF, which XML forbids, as `_xFFFE_` and `_xFFFF_`, as it
+  does control characters (`src/export/escape.rs`). Stands on its own. Test:
+  `test_noncharacters_xml_forbids_are_encoded` there.
+- An empty `<t/>` in a comment reads as no text instead of a panic
+  (`src/import/worksheets.rs`). Stands on its own. Test:
+  `a_workbook_with_an_empty_comment_opens_with_its_formulas` in Zenkai's
+  `crates/engine/tests/odd_texts.rs`.
 - The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
   sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
   drops the file's own one for a filtered sheet so it is never written twice
