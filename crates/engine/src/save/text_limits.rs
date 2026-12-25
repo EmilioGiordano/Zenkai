@@ -1,5 +1,6 @@
 // Spec: a save keeps the spaces of every text, and leaves out those no cell holds: always when
-// it writes everything, and when it copies the file only past what an open reads.
+// it writes everything, and when it copies the file past what an open reads or after a deletion
+// of a sheet.
 use std::io::Read;
 use std::path::Path;
 
@@ -178,6 +179,34 @@ fn opened_with_picture(path: &Path, texts: [&str; 3]) -> Workbook {
     open_xlsx(path).unwrap().workbook
 }
 
+#[test]
+fn the_texts_of_a_deleted_sheet_leave_a_copied_file_and_one_typed_again_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with_picture(&path, ["first", "second", "third"]);
+    let gone = book.add_sheet().unwrap();
+    for (cell, text) in [("A1", "SECRETSHEET"), ("A2", "first")] {
+        book.set_input(gone, CellPos::parse_a1(cell).unwrap(), text)
+            .unwrap();
+    }
+    let held = save_within(&book, &path, u64::MAX);
+    assert!(held.contains("SECRETSHEET"), "{held}");
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(gone).unwrap();
+    let written = save_within(&book, &path, u64::MAX);
+    assert!(!written.contains("SECRET"), "{written}");
+    assert!(has_picture(&path));
+    assert_reads(&path, ["first", "second", "third"]);
+
+    for text in ["SECRETSHEET", "new", "SECRETSHEET"] {
+        type_in(&mut book, "A2", text);
+        save_within(&book, &path, u64::MAX);
+        assert!(has_picture(&path), "{text}");
+        assert_reads(&path, ["first", text, "third"]);
+    }
+}
+
 // The long text is one the file holds, between two others, and no cell does any more.
 fn with_long_text_replaced(path: &Path) -> (Workbook, String) {
     let long = "long ".repeat(200);
@@ -333,7 +362,7 @@ fn a_recovery_copy_past_the_limit_leaves_the_next_save_as_it_was() {
 }
 
 #[test]
-fn saves_after_one_that_left_texts_out_copy_the_file_until_a_cell_holds_one() {
+fn saves_after_one_that_left_texts_out_copy_the_file_also_when_a_cell_holds_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let unused = "unused ".repeat(100);
@@ -364,8 +393,9 @@ fn saves_after_one_that_left_texts_out_copy_the_file_until_a_cell_holds_one() {
     }
     let elsewhere = dir.path().join("undone.xlsx");
     let snapshot = snapshot_within(&book, &elsewhere, SaveTarget::Document, u64::MAX);
-    assert!(snapshot.dropped().contains(&Unsupported::Images));
+    assert!(!snapshot.dropped().contains(&Unsupported::Images));
     save_xlsx(snapshot).unwrap();
+    assert!(has_picture(&elsewhere));
     assert_reads(&elsewhere, ["first", &unused, "third"]);
 }
 
@@ -395,7 +425,9 @@ fn texts_left_out_by_two_saves_of_the_same_file_both_come_back() {
         save_xlsx(snapshot_within(&book, &copy, SaveTarget::Copy, u64::MAX)).unwrap();
         assert_reads(&copy, ["first", unused, "third"]);
     }
-    save_within(&book, &path, u64::MAX);
+    let written = save_within(&book, &path, u64::MAX);
+    assert!(has_picture(&path));
+    assert!(!written.contains(later.as_str()), "{written}");
     assert_reads(&path, ["first", &earlier, "third"]);
 }
 

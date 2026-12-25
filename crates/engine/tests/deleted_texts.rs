@@ -1,5 +1,5 @@
-// A text no cell holds any more does not stay readable inside the file a save writes whole
-// (#752), and one that comes back is in the next file.
+// A text no cell holds any more does not stay readable inside the file of a save that writes
+// everything or that deletes a sheet (#752), and one that comes back is in the next file.
 #![allow(clippy::unwrap_used)]
 
 use std::io::{Read, Write};
@@ -155,9 +155,9 @@ fn the_text_kept_as_the_value_of_a_formula_is_in_the_file() {
         let opened = open_xlsx_with(&path, reader).unwrap();
         assert_eq!(opened.fallback, None);
         let mut book = opened.workbook;
-        // A hidden sheet makes the save write every part.
-        let added = book.add_sheet().unwrap();
-        book.hide_sheet(added).unwrap();
+        book.set_input(FIRST, at("B1"), "new").unwrap();
+        // Another kind of file makes the save write every part.
+        let path = path.with_extension("xlsm");
         save(&book, &path);
         let sheet = part(&path, FIRST_SHEET);
         for kept in [r#" t="s""#, ">BDP(1)</f><v>0</v></c>"] {
@@ -165,5 +165,34 @@ fn the_text_kept_as_the_value_of_a_formula_is_in_the_file() {
         }
         let strings = shared_strings(&path);
         assert!(strings.contains("SECRETCELL"), "{strings}");
+    }
+}
+
+// The sheet with the formula is copied, so its cell still names the text by its number.
+#[test]
+fn a_deleted_sheet_leaves_the_text_a_copied_formula_names() {
+    let computed = r#"<c r="A1" t="s"><f>"SECRET"&amp;"CELL"</f><v>0</v></c>"#;
+    let readers = [XlsxReader::Fast, XlsxReader::IronCalc];
+    let formulas = [FORMULAS[0], FORMULAS[1], computed];
+    for (reader, formula) in readers.into_iter().flat_map(|r| formulas.map(|f| (r, f))) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = three_texts();
+        let deleted = book.add_sheet().unwrap();
+        book.set_input(deleted, at("A1"), "SECRETSHEET").unwrap();
+        save(&book, &path);
+        make_first_cell(&path, formula);
+
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.delete_sheet(deleted).unwrap();
+        save(&book, &path);
+        let strings = shared_strings(&path);
+        assert!(!strings.contains("SECRETSHEET"), "{strings}");
+        let sheet = part(&path, FIRST_SHEET);
+        if sheet.contains(r#"<c r="A1" t="s""#) {
+            assert!(strings.contains("SECRETCELL"), "{sheet} {strings}");
+        } else {
+            assert!(sheet.contains("SECRETCELL"), "{sheet}");
+        }
     }
 }
