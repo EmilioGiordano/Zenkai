@@ -4,6 +4,7 @@
 
 use ironcalc::base::{with_sheet_lost, with_sheet_renamed};
 use roxmltree::{Document, Node};
+use zenkai_xlsx_reader::SheetRenames;
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
 use crate::carried_moves::drop_before;
@@ -12,10 +13,11 @@ use crate::sheet_elements::{
     Element, MAIN, MAX_WORKBOOK_ELEMENT_BYTES, RELATIONSHIPS, Unbuildable, attribute_entity,
     in_main, points_into_relationships, push_escaped, rebuild, text_entity,
 };
+use crate::table_shift::SheetTables;
 
 pub(crate) const VALIDATIONS: &str = "dataValidations";
 const EXTENDED: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
-// What the history may hold of earlier validations. One step never holds more than a workbook
+// What the history may hold of earlier elements. One step never holds more than a workbook
 // may, so the last one can always be undone whole.
 const MAX_HISTORY_BYTES: usize = MAX_WORKBOOK_ELEMENT_BYTES;
 const EXTENDED_VALUES: &str = "http://schemas.microsoft.com/office/excel/2006/main";
@@ -138,7 +140,7 @@ fn text_of(node: Node) -> String {
         .collect()
 }
 
-// What happened to a sheet that validations on any sheet may read.
+// What happened to a sheet that validations, links and tables on any sheet may read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SheetEdit<'a> {
     Renamed { old: &'a str, new: &'a str },
@@ -146,6 +148,14 @@ pub(crate) enum SheetEdit<'a> {
 }
 
 impl SheetEdit<'_> {
+    // `None` for a deletion.
+    pub(crate) fn renames(self) -> Option<SheetRenames> {
+        match self {
+            SheetEdit::Renamed { old, new } => Some(SheetRenames::new([(old, new)])),
+            SheetEdit::Deleted { .. } => None,
+        }
+    }
+
     // A longer sheet name can multiply the text, so the length is checked before too.
     fn applied(self, formula: &str) -> Result<Option<String>, Unbuildable> {
         let fits = |text: &str| text.chars().nth(MAX_FORMULA_CHARS).is_none();
@@ -198,25 +208,34 @@ pub(crate) fn following(
     }
 }
 
-// The validations a renamed or deleted sheet changed, as the sheets held them before. `from`
-// is the model's undo depth before that step; each undo or redo of it exchanges them. `None`
-// stands for lost ones: undoing the step leaves the sheet without any, and a save says so.
+// An element as a sheet held it, `None` for a lost one: undoing the step leaves the sheet
+// without it, and a save says so.
 #[derive(Clone, Debug)]
-pub(crate) struct ChangedValidations {
+pub(crate) struct ChangedElement {
+    pub(crate) sheet_id: u32,
+    pub(crate) name: &'static str,
+    pub(crate) held: Option<Element>,
+}
+
+// What a renamed or deleted sheet changed on the others, as they held it before. `from` is
+// the model's undo depth before that step; each undo or redo of it exchanges them.
+#[derive(Clone, Debug)]
+pub(crate) struct SheetChange {
     pub(crate) from: usize,
-    pub(crate) sheets: Vec<(u32, Option<Element>)>,
+    pub(crate) elements: Vec<ChangedElement>,
+    pub(crate) tables: Vec<(u32, SheetTables)>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ValidationHistory {
-    done: Vec<ChangedValidations>,
-    undone: Vec<ChangedValidations>,
+pub(crate) struct SheetChangeHistory {
+    done: Vec<SheetChange>,
+    undone: Vec<SheetChange>,
 }
 
-impl ValidationHistory {
-    pub(crate) fn push(&mut self, changed: ChangedValidations) {
+impl SheetChangeHistory {
+    pub(crate) fn push(&mut self, changed: SheetChange) {
         self.undone.clear();
-        if !changed.sheets.is_empty() {
+        if !changed.elements.is_empty() || !changed.tables.is_empty() {
             self.done.push(changed);
             self.forget_past(MAX_HISTORY_BYTES);
         }
@@ -224,10 +243,10 @@ impl ValidationHistory {
 
     // Undoing only trades these for what the sheets hold, which has its own cap.
     pub(crate) fn forget_past(&mut self, limit: usize) {
-        let held = |changed: &ChangedValidations| -> usize {
-            let sheets = changed.sheets.iter();
-            sheets
-                .filter_map(|(_, held)| held.as_ref())
+        let held = |changed: &SheetChange| -> usize {
+            let elements = changed.elements.iter();
+            elements
+                .filter_map(|element| element.held.as_ref())
                 .map(Element::bytes)
                 .sum()
         };
@@ -237,8 +256,8 @@ impl ValidationHistory {
                 return;
             }
             bytes -= held(oldest);
-            for (_, validations) in &mut oldest.sheets {
-                *validations = None;
+            for element in &mut oldest.elements {
+                element.held = None;
             }
         }
     }
@@ -257,7 +276,7 @@ impl ValidationHistory {
         &self,
         step: HistoryStep,
         from: usize,
-    ) -> impl Iterator<Item = &ChangedValidations> {
+    ) -> impl Iterator<Item = &SheetChange> {
         let changes = match step {
             HistoryStep::Undo => &self.done,
             HistoryStep::Redo => &self.undone,
@@ -267,18 +286,14 @@ impl ValidationHistory {
     }
 
     // The next change of the step the model replayed, now at `model_depth`.
-    pub(crate) fn pop(
-        &mut self,
-        step: HistoryStep,
-        model_depth: usize,
-    ) -> Option<ChangedValidations> {
+    pub(crate) fn pop(&mut self, step: HistoryStep, model_depth: usize) -> Option<SheetChange> {
         match step {
             HistoryStep::Undo => self.done.pop_if(|changed| changed.from >= model_depth),
             HistoryStep::Redo => self.undone.pop_if(|changed| changed.from < model_depth),
         }
     }
 
-    pub(crate) fn push_inverse(&mut self, step: HistoryStep, inverse: ChangedValidations) {
+    pub(crate) fn push_inverse(&mut self, step: HistoryStep, inverse: SheetChange) {
         match step {
             HistoryStep::Undo => self.undone.push(inverse),
             HistoryStep::Redo => self.done.push(inverse),

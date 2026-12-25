@@ -6,7 +6,7 @@ use ironcalc::base::LostColumns;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
 use zenkai_types::{Language, LineOp, Range};
-use zenkai_xlsx_reader::SheetTablePart;
+use zenkai_xlsx_reader::{SheetRenames, SheetTablePart, with_sheets_renamed_in_xml};
 
 use crate::kept_beside::Weight;
 use crate::table_columns::{columns_after, edit_columns, formulas_without, inserted_inside};
@@ -27,6 +27,8 @@ pub(crate) struct CarriedTable {
     pub(crate) totals_rows: u32,
     pub(crate) columns: Vec<String>,
     pub(crate) xml: Arc<str>,
+    // Of `xml`, kept while only the names of sheets change in it: a save gives them to the
+    // file's own copy of the part.
     pub(crate) digest: u64,
 }
 
@@ -56,6 +58,34 @@ impl SheetTables {
             SheetTables::Tracked(tables) => tables,
             SheetTables::Unmanaged { .. } => &[],
         }
+    }
+
+    // Gives the formulas of the tables the new names. Returns the tables as they were when one
+    // changes.
+    pub(crate) fn rename_sheets(&mut self, renames: &SheetRenames) -> Option<SheetTables> {
+        let SheetTables::Tracked(tables) = self else {
+            return None;
+        };
+        let renamed: Vec<Option<String>> = tables
+            .iter()
+            .map(|table| {
+                with_sheets_renamed_in_xml(&table.xml, renames).unwrap_or_else(|error| {
+                    // The save that copies the part refuses to.
+                    tracing::debug!(%error, table = table.name, "a renamed sheet is not followed");
+                    None
+                })
+            })
+            .collect();
+        if renamed.iter().all(Option::is_none) {
+            return None;
+        }
+        let before = SheetTables::Tracked(tables.clone());
+        for (table, renamed) in tables.iter_mut().zip(renamed) {
+            if let Some(xml) = renamed {
+                table.xml = xml.into();
+            }
+        }
+        Some(before)
     }
 
     pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
