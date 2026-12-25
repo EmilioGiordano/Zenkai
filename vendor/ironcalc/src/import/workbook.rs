@@ -66,6 +66,8 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
             .filter(Node::is_text)
             .filter_map(|text| text.text())
             .collect::<String>();
+        // A range is only known as one when nothing follows it.
+        let formula = formula.trim_end();
         // NOTE: In Excel the `localSheetId` is just the index of the worksheet and unrelated to the sheetId
         let sheet_id = match node.attribute("localSheetId") {
             Some(s) => {
@@ -81,7 +83,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         };
         defined_names.push(DefinedName {
             name,
-            formula,
+            formula: formula.to_string(),
             sheet_id,
         })
     }

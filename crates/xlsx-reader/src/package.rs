@@ -162,7 +162,9 @@ pub(crate) fn read_package<R: Read + Seek>(
             node.children()
                 .filter(|child| child.is_text())
                 .filter_map(|text| text.text())
-                .collect(),
+                .collect::<String>()
+                .trim_end()
+                .to_string(),
         ));
     }
 

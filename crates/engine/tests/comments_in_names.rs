@@ -116,6 +116,7 @@ fn a_cell_that_names_a_range_with_a_comment_reads_the_cell_on_its_row() {
         RANGE,
         "<!-- all of them -->Data!$A$1:$A$3",
         "Data!$A$1:<!-- to the last -->$A$3",
+        "Data!$A$1:$A$3<!-- all of them -->\n    ",
     ] {
         let path = dir.path().join("range.xlsx");
         write_source_of(&path, (1, 1), RANGE, written);
