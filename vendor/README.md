@@ -2024,6 +2024,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and comes back with the undo (`src/sheet_references.rs`). Needs the patch that gives a rename back.
   Test: `a_formula_that_does_not_parse_follows_a_renamed_sheet` in
   `src/test/user_model/test_sheet_references.rs`.
+- A formula of a cell that does not parse gets `#REF!` for a deleted sheet in its text, as a defined
+  name does, and comes back with the undo (`src/sheet_references.rs`). Needs the patch that turns the
+  references to a deleted sheet into `#REF!`. Test:
+  `a_formula_that_does_not_parse_loses_a_deleted_sheet` in
+  `src/test/user_model/test_sheet_references.rs`.
 - The tables of a deleted sheet are left without a sheet until the deletion is undone, so a sheet that
   takes the name later, and is renamed or undone, no longer takes them along (`tables` in
   `SheetLosses`, so the bitcode encoding of the history changes). Needs the patch that turns the
