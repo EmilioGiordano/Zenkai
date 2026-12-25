@@ -99,7 +99,7 @@ pub(super) fn bracketed(text: &str) -> Option<usize> {
 
 // The length of the error at the start of `text`, 0 if there is none. No sheet follows a `#`, so a
 // word there with a `!` is an error too, as the `#FIELD!` no language here has.
-fn error_literal(text: &str) -> usize {
+pub(super) fn error_literal(text: &str) -> usize {
     let known = errors_of_every_language()
         .flat_map(Errors::texts)
         .filter(|error| text.starts_with(error))
@@ -366,15 +366,26 @@ pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
         }
         left.push_str(&formula[copied..reference.start]);
         left.push_str(LOST);
-        // The sheet goes with whatever it was followed by: `Sheet1!#REF!`, `Sheet1!Total`.
+        // The sheet goes with what followed it: `Sheet1!#REF!`, `Sheet1!Total`, `Sheet1!Sales[Qty]`.
         // A word before a `!` is the next reference instead.
         let after = &formula[reference.end..];
         let name = word(after).len();
+        // A short name of a table, as `Tax`, was read as cells.
+        let is_named = reference.end + name > reference.cells;
+        let columns = match is_named && after[name..].starts_with('[') {
+            true => bracketed(&after[name..])?,
+            false => 0,
+        };
+        // In `Sheet1!Sales[1]Sheet1!A1` the brackets are of the next reference, and tell that it
+        // reads another workbook.
+        let is_of_next =
+            after[name + columns..].starts_with(|c| matches!(c, '\'' | '!') || is_in_word(c));
         copied = reference.end
             + match after.starts_with(LOST) {
                 true => LOST.len(),
                 false if after[name..].starts_with('!') => 0,
-                false => name,
+                false if is_of_next => name,
+                false => name + columns,
             };
     }
     if copied == 0 {
@@ -530,6 +541,12 @@ mod tests {
             ("data!$A:$A", "#REF!"),
             ("Data!#REF!", "#REF!"),
             ("Data!Total*2", "#REF!*2"),
+            ("SUM(Data!Sales[[#All],[Qty]])*2", "SUM(#REF!)*2"),
+            ("SUM(Data!Tax[Qty])", "SUM(#REF!)"),
+            ("Data!A1[1]Data!A1", "#REF![1]Data!A1"),
+            ("Data![1]Data!A1", "#REF![1]Data!A1"),
+            ("Data!Sales[1]Data!A1", "#REF![1]Data!A1"),
+            ("Data!Sales[1]'Data'!A1", "#REF![1]'Data'!A1"),
             ("Data!Data!A1", "#REF!#REF!"),
             ("Data!Other!A1", "#REF!Other!A1"),
             ("Data!A1Data!A1", "#REF!A1Data!A1"),

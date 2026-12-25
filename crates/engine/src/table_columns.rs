@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range as ByteRange;
 
-use ironcalc::base::LostColumns;
+use ironcalc::base::{LostColumns, with_sheet_lost};
 use roxmltree::Node;
 use zenkai_types::{Language, LineAxis, LineChange, LineOp, MAX_COLS, Range};
 
@@ -97,6 +97,21 @@ pub(crate) fn formulas_without(xml: &str, table: &str, lost: &LostColumns) -> Op
     if lost.is_empty() {
         return None;
     }
+    with_column_formulas(xml, |formula| lost.taken_out(formula, Some(table)))
+}
+
+// The XML of a table with `#REF!` in its column formulas where they read the deleted `sheet` or
+// one of its tables, which are in `lost`, `None` when it stays as it is.
+pub(crate) fn formulas_without_sheet(xml: &str, sheet: &str, lost: &LostColumns) -> Option<String> {
+    with_column_formulas(xml, |formula| {
+        let left = with_sheet_lost(formula, sheet);
+        let without_tables = lost.taken_out(left.as_deref().unwrap_or(formula), None);
+        without_tables.or(left)
+    })
+}
+
+// `changed` gives the new text of a formula, `None` for one that stays.
+fn with_column_formulas(xml: &str, changed: impl Fn(&str) -> Option<String>) -> Option<String> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let mut edits = Vec::new();
     for node in doc.root_element().descendants() {
@@ -108,8 +123,8 @@ pub(crate) fn formulas_without(xml: &str, table: &str, lost: &LostColumns) -> Op
             continue;
         }
         let formula: String = node.children().filter_map(|child| child.text()).collect();
-        if let Some(left) = lost.taken_out(&formula, Some(table)) {
-            edits.push((inner_text_range(xml, node)?, escape_xml_text(&left)));
+        if let Some(formula) = changed(&formula) {
+            edits.push((inner_text_range(xml, node)?, escape_xml_text(&formula)));
         }
     }
     if edits.is_empty() {

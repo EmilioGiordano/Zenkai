@@ -1963,6 +1963,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
   `src/test/test_structured_references.rs`, and Zenkai's
   `crates/engine/src/deleted_table_columns_tests.rs`.
+- `LostColumns::insert_table` takes a whole table out of a formula kept as text, also where it is
+  named without brackets, and a table of another workbook, as in `[1]!Sales[Price]`, is no longer
+  taken for one of this one (`src/line_edit/lost_columns.rs`). Needs the patch above. Tests:
+  `references_to_a_lost_table_become_errors` in that file and Zenkai's
+  `crates/engine/tests/deleted_sheet_tables.rs`.
 - SUBTOTAL looks for the filters of tables in the tables of the parser instead
   of in `workbook.tables`, so it follows a table a row or column edit moved
   (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
