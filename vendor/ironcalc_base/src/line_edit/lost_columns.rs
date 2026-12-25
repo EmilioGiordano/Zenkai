@@ -3,7 +3,9 @@
 
 use std::collections::HashSet;
 
-use super::name_text::{bracketed, error_literal, is_in_word, quoted, word, LOST};
+use super::name_text::{
+    bracketed, error_literal, is_in_word, is_of_another_workbook, quoted, word, LOST,
+};
 
 #[derive(Default)]
 pub struct LostColumns {
@@ -50,17 +52,17 @@ impl LostColumns {
         let mut left = String::new();
         let mut copied = 0;
         let mut at = 0;
+        // `[1]!Sales[Price]` and `'[1]Data'!Sales` name a table of another workbook.
+        let mut in_other_book = false;
         while let Some(c) = formula[at..].chars().next() {
             let rest = &formula[at..];
             let table = word(rest);
             let brackets = &rest[table.len()..];
-            // `[1]!Sales[Price]` and `'Book.xlsx'!Sales` name a table of another workbook.
-            let qualified = formula[..at].ends_with(['!', ']']);
             let (end, is_lost) = if brackets.starts_with('[') {
                 let end = at + table.len() + bracketed(brackets)?;
                 // `[1]Sheet1!A1` reads another workbook.
                 let external =
-                    qualified || formula[end..].starts_with(|c| c == '!' || is_in_word(c));
+                    in_other_book || formula[end..].starts_with(|c| c == '!' || is_in_word(c));
                 let named = if table.is_empty() {
                     own_table
                 } else {
@@ -79,8 +81,8 @@ impl LostColumns {
                 };
                 // `Tax:Tax` is a range of columns, and `Tax!A1` a cell of a sheet.
                 let alone = !table.is_empty()
-                    && !qualified
-                    && !formula[..at].ends_with(':')
+                    && !in_other_book
+                    && !formula[..at].ends_with(['!', ':'])
                     && !brackets.starts_with(['!', '(', ':']);
                 (
                     at + length,
@@ -92,6 +94,12 @@ impl LostColumns {
                 left.push_str(LOST);
                 copied = end;
             }
+            in_other_book = match c {
+                '[' => true,
+                '\'' => is_of_another_workbook(&formula[at..end]),
+                '!' => in_other_book,
+                _ => in_other_book && end == at + table.len(),
+            };
             at = end;
         }
         if copied == 0 {
@@ -167,6 +175,9 @@ mod tests {
                 "SUM(#REF!,Sales[Item],#REF!)",
             ),
             ("[@Unit Price]*$G$1", "#REF!*$G$1"),
+            ("Data!Sales[Unit Price]", "Data!#REF!"),
+            ("'My data'!Sales[Unit Price]", "'My data'!#REF!"),
+            ("[@Item]*Sales[Unit Price]", "[@Item]*#REF!"),
         ] {
             assert_eq!(
                 lost.taken_out(before, Some("Sales")).as_deref(),
@@ -181,6 +192,8 @@ mod tests {
             "Other[Unit Price]",
             "[1]Data!$A$1",
             "[1]!Sales[Unit Price]",
+            "[1]Data!Sales[Unit Price]",
+            "'[1]My data'!Sales[Unit Price]",
             "\"Sales[Unit Price]\"",
             "'Sales[1]'!A1",
             "Sales[Unit Price",
@@ -219,7 +232,6 @@ mod tests {
             "\"Other[Q] or Other\"",
             "Other!A1+'Other'!A1",
             "[1]!Other[Q]+[1]!Other",
-            "'Book.xlsx'!Other[Q]",
             "'[1]Data'!Other",
             "[1]Other!$A$1",
             "SUM(Tax:Tax)",
