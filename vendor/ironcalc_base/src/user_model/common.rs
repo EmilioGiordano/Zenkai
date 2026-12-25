@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Debug,
 };
 
@@ -30,8 +30,8 @@ use crate::{
 };
 
 use crate::user_model::history::{
-    moves_lines, sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History,
-    KeptFormula, QueueDiffs, RowChange, RowData, Step, StepCells,
+    moved_lines, moves_lines, sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType,
+    History, KeptFormula, MovedLines, QueueDiffs, RowChange, RowData, Step, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -281,6 +281,8 @@ pub struct UserModel<'a> {
     // `None` after `disable_send_queue`: no change is queued.
     send_queue: Option<Vec<QueueDiffs>>,
     pause_evaluation: bool,
+    // Set by an edit that did not evaluate as evaluation was paused, until the next evaluation.
+    evaluation_left_out: bool,
     edit_group: Option<EditGroup>,
     pub(crate) pending_recalculation: PendingRecalculation,
     // The spill cells an undo put back that the next evaluation has to confirm.
@@ -342,6 +344,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -364,6 +367,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -381,6 +385,7 @@ impl<'a> UserModel<'a> {
             history: History::default(),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -543,6 +548,7 @@ impl<'a> UserModel<'a> {
             history: History::restored(undo_stack, redo_stack, dropped as usize),
             send_queue: Some(vec![]),
             pause_evaluation: false,
+            evaluation_left_out: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
             spill_cells_put_back: Vec::new(),
@@ -658,6 +664,29 @@ impl<'a> UserModel<'a> {
             .redo_stack
             .last()
             .is_some_and(|step| moves_lines(&step.diffs))
+    }
+
+    /// The rows and columns the next [UserModel::undo] inserts and deletes, in the order it
+    /// does so, or `None` when the step moves some to another place in their sheet or also
+    /// adds, removes or moves sheets.
+    pub fn lines_moved_by_undo(&self) -> Option<Vec<MovedLines>> {
+        let Some(step) = self.history.undo_stack.back() else {
+            return Some(Vec::new());
+        };
+        let done = moved_lines(&step.diffs)?;
+        let undone = done.into_iter().rev().map(|lines| MovedLines {
+            inserted: !lines.inserted,
+            ..lines
+        });
+        Some(undone.collect())
+    }
+
+    /// As [UserModel::lines_moved_by_undo], for the next [UserModel::redo].
+    pub fn lines_moved_by_redo(&self) -> Option<Vec<MovedLines>> {
+        match self.history.redo_stack.last() {
+            Some(step) => moved_lines(&step.diffs),
+            None => Some(Vec::new()),
+        }
     }
 
     /// Returns true if there are items to be undone
@@ -811,6 +840,7 @@ impl<'a> UserModel<'a> {
         if !group.evaluated && self.pending_recalculation.changes_no_cell() {
             self.pending_recalculation = group.pending_at_begin;
             if self.pending_recalculation.is_nothing() {
+                self.evaluation_left_out = false;
                 return undone;
             }
         }
@@ -849,6 +879,7 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::pause_evaluation]
     pub fn evaluate(&mut self) {
+        self.evaluation_left_out = false;
         if let Some(group) = &mut self.edit_group {
             group.evaluated = true;
         }
@@ -863,22 +894,36 @@ impl<'a> UserModel<'a> {
         }
     }
 
+    /// Evaluates the model if an edit would have, had evaluation not been paused, so a caller
+    /// can join several changes in one evaluation and none when they need none.
+    ///
+    /// See also:
+    /// * [UserModel::pause_evaluation]
+    /// * [UserModel::evaluate]
+    pub fn evaluate_if_left_out(&mut self) {
+        if self.evaluation_left_out {
+            self.evaluate();
+        }
+    }
+
     fn evaluate_pending(&mut self) {
-        match std::mem::replace(
+        let pending = std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
-        ) {
-            PendingRecalculation::Workbook => self.model.evaluate_indexed(),
-            PendingRecalculation::Cells(edits) => self.model.evaluate_incremental(&edits),
+        );
+        self.model.with_room_for_lambdas(|model| match &pending {
+            PendingRecalculation::Workbook => model.evaluate_indexed(),
+            PendingRecalculation::Cells(edits) => model.evaluate_incremental(edits),
             PendingRecalculation::CellsAndRules(edits) => {
-                self.model.evaluate_incremental_with_every_rule(&edits);
+                model.evaluate_incremental_with_every_rule(edits);
             }
-        }
+        });
     }
 
     /// Evaluates the whole workbook, refusing it as [Model::evaluate_opened] does.
     pub fn evaluate_opened(&mut self) -> Result<(), String> {
         self.pending_recalculation = PendingRecalculation::nothing();
+        self.evaluation_left_out = false;
         self.model.evaluate_opened()
     }
 
@@ -1253,8 +1298,8 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    // The step that gives back, on undo, every formula holding a structured reference as it
-    // is now, before a row or column edit rewrites some of them as ranges.
+    // The step that gives back, on undo, every formula and name holding a structured reference
+    // as it is now, before a row or column edit rewrites some of them as ranges.
     fn structured_formulas(&self) -> Result<Option<Diff>, String> {
         Ok(self.formulas_naming_tables(&|_| true, self.model.table_moves.clone()))
     }
@@ -1269,6 +1314,7 @@ impl<'a> UserModel<'a> {
         if self.model.workbook.tables.is_empty() {
             return None;
         }
+        let kept_names = self.model.names_of_tables(names);
         let mut formulas = Vec::new();
         for (index, worksheet) in self.model.workbook.worksheets.iter().enumerate() {
             let structured: Vec<bool> = self.model.parsed_formulas[index]
@@ -1300,8 +1346,14 @@ impl<'a> UserModel<'a> {
                 }
             }
         }
-        (!formulas.is_empty()).then_some(Diff::RestoreFormulas {
+        // Redo needs the columns of the tables also when only a defined name reads them.
+        let renames_columns = table_moves
+            .as_ref()
+            .is_some_and(|moves| !moves.columns.is_empty());
+        let is_needed = renames_columns || !formulas.is_empty() || !kept_names.is_empty();
+        is_needed.then_some(Diff::RestoreFormulas {
             formulas,
+            names: kept_names,
             table_moves,
         })
     }
@@ -3211,16 +3263,43 @@ impl<'a> UserModel<'a> {
         self.model.get_defined_name_list()
     }
 
+    // The steps that leave to the evaluation the values a file stored for formulas that call a
+    // function that is not known, where a changed name no longer leads to one.
+    fn release_outdated_values(&mut self) -> Result<Vec<Diff>, String> {
+        let outdated = self.model.cells_with_outdated_values();
+        let mut steps = Vec::with_capacity(outdated.len());
+        for (sheet, row, column) in outdated {
+            let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+            let Some(old_value) = worksheet.cell(row, column).cloned() else {
+                continue;
+            };
+            let mut new_value = old_value.clone();
+            if let Some(value) = new_value.formula_value_mut() {
+                value.thaw();
+            }
+            worksheet.update_cell(row, column, new_value.clone())?;
+            steps.push(Diff::SetCell {
+                sheet,
+                row,
+                column,
+                new_value: Box::new(new_value),
+                old_value: Box::new(Some(old_value)),
+            });
+        }
+        Ok(steps)
+    }
+
     /// Delete an existing defined name
     pub fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
         let old_value = self.model.get_defined_name_formula(name, scope)?;
-        let diff_list = vec![Diff::DeleteDefinedName {
+        self.model.delete_defined_name(name, scope)?;
+        let mut diff_list = vec![Diff::DeleteDefinedName {
             name: name.to_string(),
             scope,
             old_value,
         }];
+        diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);
-        self.model.delete_defined_name(name, scope)?;
         self.evaluate_if_not_paused();
         Ok(())
     }
@@ -3238,11 +3317,12 @@ impl<'a> UserModel<'a> {
         // just-created name is guaranteed to be retrievable, so propagate any
         // (unexpected) error rather than masking it with a localized formula.
         let value = self.model.get_defined_name_formula(name, scope)?;
-        let diff_list = vec![Diff::CreateDefinedName {
+        let mut diff_list = vec![Diff::CreateDefinedName {
             name: name.to_string(),
             scope,
             value,
         }];
+        diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -3263,19 +3343,29 @@ impl<'a> UserModel<'a> {
             .model
             .get_defined_name_formula(name, scope)
             .map_err(|_| "General: Failed to get old name")?;
-        self.model
-            .update_defined_name(name, scope, new_name, new_scope, new_formula)?;
+        let context = self.model.defined_name_context();
+        let internal_formula = self.model.user_name_to_internal(new_formula, &context)?;
+        let renamed = self.model.replace_defined_name(
+            name,
+            scope,
+            new_name,
+            new_scope,
+            internal_formula,
+            None,
+        )?;
         // Read back the canonical (English) formula that was just stored so the
         // diff stays canonical; a successful update guarantees it is retrievable.
         let new_formula_internal = self.model.get_defined_name_formula(new_name, new_scope)?;
-        let diff_list = vec![Diff::UpdateDefinedName {
+        let mut diff_list = vec![Diff::UpdateDefinedName {
             name: name.to_string(),
             scope,
             old_formula,
             new_name: new_name.to_string(),
             new_scope,
             new_formula: new_formula_internal,
+            renamed,
         }];
+        diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -3312,13 +3402,15 @@ impl<'a> UserModel<'a> {
 
     /// Replaces the table definitions the formula parser resolves structured references against
     /// without changing `workbook.tables`, parses again the formulas that may read them
-    /// otherwise, and evaluates what depends on those, unless evaluation is paused.
+    /// otherwise, and evaluates what depends on those and on the rows their filters hide,
+    /// unless evaluation is paused.
     ///
     /// See also:
     /// * [Model::set_parser_tables]
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        let filtered = self.sheets_filtered_otherwise(&tables);
         let reparsed = self.model.set_parser_tables(tables);
-        self.evaluate_reparsed(&reparsed);
+        self.evaluate_table_readers(&reparsed, filtered);
     }
 
     /// As [UserModel::set_parser_tables], first writing the formulas that name a table
@@ -3327,15 +3419,35 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [Model::set_parser_tables_keeping_dropped_reads]
     pub fn set_parser_tables_keeping_dropped_reads(&mut self, tables: HashMap<String, Table>) {
+        let filtered = self.sheets_filtered_otherwise(&tables);
         let reparsed = self.model.set_parser_tables_keeping_dropped_reads(tables);
-        self.evaluate_reparsed(&reparsed);
+        self.evaluate_table_readers(&reparsed, filtered);
     }
 
-    // Only the cells holding the formulas parsed again changed; a pending evaluation of the
-    // whole workbook covers them already.
-    fn evaluate_reparsed(&mut self, reparsed: &[(u32, Vec<i32>)]) {
-        if reparsed.is_empty() {
+    // The sheets where the filtered tables of the parser and `tables` cover other cells, which
+    // changes the hidden rows SUBTOTAL skips as if the rows were hidden or shown.
+    fn sheets_filtered_otherwise(&self, tables: &HashMap<String, Table>) -> Vec<u32> {
+        let filtered = |tables: &HashMap<String, Table>| -> HashSet<(String, String)> {
+            tables
+                .values()
+                .filter(|table| table.has_filters)
+                .map(|table| (table.sheet_name.clone(), table.reference.clone()))
+                .collect()
+        };
+        filtered(self.model.parser_tables())
+            .symmetric_difference(&filtered(tables))
+            .filter_map(|(sheet, _)| self.model.get_sheet_index_by_name(sheet))
+            .collect()
+    }
+
+    // Only the cells holding the formulas parsed again and the SUBTOTAL over the `filtered`
+    // sheets changed; a pending evaluation of the whole workbook covers them already.
+    fn evaluate_table_readers(&mut self, reparsed: &[(u32, Vec<i32>)], filtered: Vec<u32>) {
+        if reparsed.is_empty() && filtered.is_empty() {
             return;
+        }
+        for sheet in filtered {
+            self.pending_recalculation.add_rows_shown_or_hidden(sheet);
         }
         if !matches!(self.pending_recalculation, PendingRecalculation::Workbook) {
             let cells = self.model.cells_with_formulas(reparsed);
@@ -3401,7 +3513,9 @@ impl<'a> UserModel<'a> {
     }
 
     pub(super) fn evaluate_if_not_paused(&mut self) {
-        if !self.pause_evaluation {
+        if self.pause_evaluation {
+            self.evaluation_left_out = true;
+        } else {
             self.evaluate();
         }
     }

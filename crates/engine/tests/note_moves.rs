@@ -281,8 +281,8 @@ fn save_and_check(book: &Workbook, path: &Path, count: usize, threaded: bool) {
     assert_eq!(labels(&reopened, count), expected);
 }
 
-// What the saves into one file reported so far. Beside a table, a move that drops it (a
-// column inserted inside it, its header deleted) drops the notes with it and says so; a later
+// What the saves into one file reported so far. Beside a table, a move that drops it (its
+// header or all its columns deleted) drops the notes with it and says so; a later
 // save into that file cannot write back what it lacks, even after an undo, and must say so
 // or keep the notes on their cells.
 #[derive(Default)]

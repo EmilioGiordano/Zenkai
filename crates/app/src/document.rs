@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::time::{Duration, Instant};
 use zenkai_i18n::t;
 
@@ -16,7 +16,7 @@ use zenkai_types::{
     WorkbookId,
 };
 
-use crate::agent_review::Review;
+use crate::agent_review::{CaughtUp, FollowUp, Review};
 use crate::csv_options::{CsvBinding, CsvOptions};
 use crate::entry::{FileSeen, display_name};
 use crate::files;
@@ -124,6 +124,8 @@ pub struct Document {
     pub view: ViewState,
     pub find: Option<FindBar>,
     pub review: Review,
+    // The review as the running batch left it, for when the batch ends.
+    review_followed: Arc<Mutex<Option<FollowUp>>>,
     pub last_used: Instant,
     last_edited: Option<Instant>,
     autosave_attempted: Instant,
@@ -269,6 +271,7 @@ impl Document {
             view: ViewState::default(),
             find: None,
             review: Review::default(),
+            review_followed: Arc::default(),
             last_used: Instant::now(),
             last_edited: None,
             autosave_attempted: Instant::now(),
@@ -304,16 +307,18 @@ impl Document {
         }
     }
 
-    // Called when a batch of edits ends; a busy workbook is checked after the next one.
-    pub fn revalidate_review(&mut self) {
-        if self.review.is_empty() {
-            return;
-        }
-        let Ok(workbook) = self.workbook.try_read() else {
-            return;
-        };
-        self.review
-            .retain_unchanged(|cell| workbook.input(cell.sheet, cell.pos));
+    // Called when a batch of edits ends. `None` when there was nothing to review.
+    pub fn finish_review(&mut self) -> Option<CaughtUp> {
+        let followed = self
+            .review_followed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        Some(self.review.take_followed(followed))
+    }
+
+    pub fn has_queued_edits(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     pub fn stale_slot(&self) -> Arc<StaleSlot> {
@@ -484,14 +489,20 @@ impl Document {
     }
 
     pub fn take_batch(&mut self) -> Option<(SharedWorkbook, Vec<Edit>)> {
-        if self.batch_running || self.pending.is_empty() {
+        if self.batch_running || (self.pending.is_empty() && !self.review.is_behind()) {
             return None;
         }
         self.batch_running = true;
-        Some((
-            Arc::clone(&self.workbook),
-            std::mem::take(&mut self.pending),
-        ))
+        let mut edits = std::mem::take(&mut self.pending);
+        if let Some(review) = self.review.follow_up() {
+            let left = Arc::clone(&self.review_followed);
+            edits.push(Box::new(move |workbook| {
+                let followed = review.catch_up(workbook);
+                *left.lock().unwrap_or_else(PoisonError::into_inner) = Some(followed);
+                Ok(())
+            }));
+        }
+        Some((Arc::clone(&self.workbook), edits))
     }
 
     pub fn generation(&self) -> u64 {
@@ -1044,13 +1055,31 @@ fn with_snapshot<T: std::fmt::Debug>(
     let started = Instant::now();
     let snapshot = read_shared(shared).save_snapshot(target, kind);
     let locked_ms = started.elapsed().as_millis();
-    let first = snapshot.and_then(&attempt);
+    let mut first = snapshot.and_then(&attempt);
+    // An ordinary edit can leave rows that cannot be copied, one sheet found on each attempt
+    // and written whole by the next.
+    let mut sheets_left = None;
+    while let Err(error @ EngineError::RowsNotCopied { .. }) = &first {
+        let left = sheets_left.unwrap_or_else(|| read_shared(shared).sheets().len());
+        if left == 0 {
+            break;
+        }
+        sheets_left = Some(left - 1);
+        tracing::info!(?job, %error, "saving again with that sheet whole");
+        // The engine looks again at the file it copies from, which is not always the target.
+        first = if changed == ChangedFile::Ask && file_changed_since(guard, target) {
+            Err(EngineError::ChangedOnDisk(target.to_path_buf()))
+        } else {
+            read_shared(shared)
+                .save_snapshot(target, kind)
+                .and_then(&attempt)
+        };
+    }
     let retry = first
         .as_ref()
         .err()
         .is_some_and(|error| retries_whole(error, target, changed, guard));
-    // The engine forgot the file it copies from, or the one sheet it could not splice, so the
-    // second snapshot writes that whole.
+    // The engine forgot the file it copies from, so this snapshot writes everything.
     let finished = match (retry, first) {
         (true, Err(error)) => {
             tracing::warn!(?job, %error, "the file copied from changed, writing it whole");
@@ -1580,6 +1609,38 @@ mod tests {
         }));
         let (shared, edits) = document.take_batch().unwrap();
         assert!(run_batch_serving(&shared, edits, None).is_empty());
+    }
+
+    #[test]
+    fn a_batch_follows_the_review_where_its_edits_run() {
+        use crate::agent_review::{Written, cells_in, changes_since};
+        let mut document = document();
+        let (sheet, first) = (SheetId(0), CellPos::default());
+        let written = {
+            let mut book = document.workbook.write().unwrap();
+            let before = cells_in(&book, sheet, Range::single(first));
+            book.set_input(sheet, first, "0").unwrap();
+            let changes = changes_since(&book, sheet, before);
+            Written::now(&book, sheet, changes)
+        };
+        let names = ["agent", "Sheet1", "write"].map(str::to_string);
+        let [agent, sheet_name, description] = names;
+        document
+            .review
+            .record(agent, sheet_name, description, written);
+        document.queue(Box::new(move |book| book.insert_rows(sheet, first.row, 1)));
+        let (shared, edits) = document.take_batch().unwrap();
+        run_batch_serving(&shared, edits, None);
+        assert!(document.review.marks(sheet).contains(&first));
+        assert!(document.finish_batch(document.generation()));
+        assert_eq!(document.finish_review().unwrap().lost, 0);
+        let moved = CellPos::parse_a1("A2").unwrap();
+        assert_eq!(
+            document.review.marks(sheet),
+            std::collections::HashSet::from([moved])
+        );
+        assert!(document.take_batch().is_none());
+        assert!(document.finish_review().is_none());
     }
 
     #[test]
@@ -2538,6 +2599,189 @@ mod tests {
         );
         assert!(matches!(replaced, Ok(DocumentSave::Written { .. })));
         assert_eq!(saved_text(&target), "mine");
+    }
+
+    // Saved with a formula filled down on each sheet, whose first cell was then changed: the
+    // rows a save would copy take their formula from it.
+    fn first_of_each_filled_column_changed(target: &Path, sheets: u32) -> RwLock<Workbook> {
+        let mut book = Workbook::new_empty().unwrap();
+        let first = CellPos::parse_a1("H1").unwrap();
+        for sheet in (0..sheets).map(SheetId) {
+            if sheet.0 > 0 {
+                book.add_sheet().unwrap();
+            }
+            book.set_input(sheet, first, "=A1+1").unwrap();
+            book.fill(sheet, Range::parse_a1("H1:H300").unwrap(), true)
+                .unwrap();
+        }
+        zenkai_engine::save_xlsx(book.save_snapshot(target, SaveTarget::Document).unwrap())
+            .unwrap();
+        for sheet in (0..sheets).map(SheetId) {
+            book.set_input(sheet, first, "=A1+2").unwrap();
+        }
+        RwLock::new(book)
+    }
+
+    #[test]
+    fn a_changed_first_formula_of_a_filled_column_is_saved_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        for sheets in [1, 3] {
+            let target = dir.path().join(format!("{sheets}.xlsx"));
+            let shared = first_of_each_filled_column_changed(&target, sheets);
+            let attempts = std::cell::Cell::new(0);
+            let saved =
+                save_document_file(&shared, &target, &[], ChangedFile::Ask, None, |snapshot| {
+                    attempts.set(attempts.get() + 1);
+                    zenkai_engine::save_xlsx(snapshot)
+                });
+            assert!(
+                matches!(saved, Ok(DocumentSave::Written { .. })),
+                "{sheets} sheets: {saved:?}"
+            );
+            assert_eq!(attempts.get(), sheets + 1, "one more for each sheet");
+            assert_changed_first_formulas(&target, sheets);
+        }
+    }
+
+    fn assert_changed_first_formulas(path: &Path, sheets: u32) {
+        let reopened = zenkai_engine::open_xlsx(path).unwrap().workbook;
+        for sheet in (0..sheets).map(SheetId) {
+            let input = |a1: &str| reopened.input(sheet, CellPos::parse_a1(a1).unwrap());
+            assert_eq!(
+                [input("H1"), input("H2"), input("H300")],
+                ["=A1+2", "=A2+1", "=A300+1"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_recovery_copy_is_written_when_no_sheet_can_copy_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("book.xlsx");
+        let recovery = dir.path().join("recovery.xlsx");
+        let shared = first_of_each_filled_column_changed(&target, 3);
+        let (written, attempts) = write_counting(&shared, &recovery, SaveTarget::Copy);
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(attempts, 4);
+        assert_changed_first_formulas(&recovery, 3);
+    }
+
+    // The workbook copies rows from the recovery copy, whose stamp says nothing of its file.
+    #[test]
+    fn a_restored_workbook_asks_when_its_file_changes_before_a_sheet_is_written_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("book.xlsx");
+        let copy = dir.path().join("recovery.xlsx");
+        first_of_each_filled_column_changed(&copy, 1);
+        std::fs::copy(&copy, &target).unwrap();
+        let seen = FileSeen {
+            stamp: Some(Stamp::of(&target).unwrap()),
+            at: std::time::SystemTime::now(),
+        };
+        let mut book = zenkai_engine::open_xlsx(&copy).unwrap().workbook;
+        book.set_input(SheetId(0), CellPos::parse_a1("H1").unwrap(), "=A1+2")
+            .unwrap();
+        let shared = RwLock::new(book);
+        let theirs = b"written by another program meanwhile";
+        let attempts = std::cell::Cell::new(0);
+        let save = |snapshot| {
+            attempts.set(attempts.get() + 1);
+            let saved = zenkai_engine::save_xlsx(snapshot);
+            assert!(matches!(saved, Err(EngineError::RowsNotCopied { .. })));
+            std::fs::write(&target, theirs).unwrap();
+            saved
+        };
+        let asked = save_document_file(&shared, &target, &[], ChangedFile::Ask, Some(seen), save);
+        assert_eq!(asked.unwrap(), DocumentSave::BaseChanged);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(std::fs::read(&target).unwrap(), theirs);
+    }
+
+    // Sparklines stay while the rows of their sheet are copied, and a row without its number
+    // cannot be.
+    fn sparklines_beside_a_row_without_its_number(path: &Path) {
+        use std::io::{Cursor, Read, Write};
+        let mut source = rust_xlsxwriter::Workbook::new();
+        let sheet = source.add_worksheet();
+        // Without a text the file has no shared strings, and every save writes it all.
+        sheet.write_string(0, 1, "text").unwrap();
+        for row in 0..200 {
+            sheet.write_number(row, 0, f64::from(row)).unwrap();
+        }
+        let sparkline = rust_xlsxwriter::Sparkline::new().set_range("Sheet1!$A$1:$A$9");
+        sheet.add_sparkline(0, 4, &sparkline).unwrap();
+        let bytes = source.save_to_buffer().unwrap();
+
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut text = String::new();
+            entry.read_to_string(&mut text).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                assert!(text.contains("<row r=\"100\""));
+                text = text.replacen("<row r=\"100\"", "<row", 1);
+            }
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(text.as_bytes()).unwrap();
+        }
+        std::fs::write(path, writer.finish().unwrap().into_inner()).unwrap();
+    }
+
+    #[test]
+    fn a_sheet_that_would_lose_content_written_whole_waits_for_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("book.xlsx");
+        sparklines_beside_a_row_without_its_number(&target);
+        let before = std::fs::read(&target).unwrap();
+        let mut book = zenkai_engine::open_xlsx(&target).unwrap().workbook;
+        book.set_input(SheetId(0), CellPos::default(), "mine")
+            .unwrap();
+        let shared = RwLock::new(book);
+        let attempts = std::cell::Cell::new(0);
+        let save = |accepted: &[Unsupported]| {
+            save_document_file(
+                &shared,
+                &target,
+                accepted,
+                ChangedFile::Ask,
+                None,
+                |snapshot| {
+                    attempts.set(attempts.get() + 1);
+                    zenkai_engine::save_xlsx(snapshot)
+                },
+            )
+            .unwrap()
+        };
+        let lost = vec![Unsupported::Sparklines];
+        let refused = DocumentSave::Refused {
+            dropped: lost.clone(),
+        };
+        assert_eq!(save(&[]), refused);
+        assert_eq!(attempts.get(), 1, "the rows were tried and nothing else");
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+        assert!(matches!(save(&lost), DocumentSave::Written { .. }));
+        assert_eq!(saved_text(&target), "mine");
+    }
+
+    #[test]
+    fn a_file_changed_before_a_sheet_is_written_whole_still_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("book.xlsx");
+        let shared = first_of_each_filled_column_changed(&target, 1);
+        let theirs = b"written by another program meanwhile";
+        let asked = save_document_file(&shared, &target, &[], ChangedFile::Ask, None, |snapshot| {
+            let saved = zenkai_engine::save_xlsx(snapshot);
+            if saved.is_err() {
+                std::fs::write(&target, theirs).unwrap();
+            }
+            saved
+        });
+        assert_eq!(asked.unwrap(), DocumentSave::BaseChanged);
+        assert_eq!(std::fs::read(&target).unwrap(), theirs);
     }
 
     #[test]

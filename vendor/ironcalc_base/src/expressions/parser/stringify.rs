@@ -158,15 +158,15 @@ fn prefix_bound_variables(node: &mut Node, bound: &mut Vec<String>) {
             args,
         } if args.len() >= 3 && args.len() % 2 == 1 => {
             // LET(name1, value1, [name2, value2, ...], body): each name is in
-            // scope from its own value expression onwards.
+            // scope after its own value expression.
             let depth = bound.len();
             let pair_count = (args.len() - 1) / 2;
             for i in 0..pair_count {
+                prefix_bound_variables(&mut args[2 * i + 1], bound);
                 if let Node::NamedVariableKind { name, .. } = &mut args[2 * i] {
                     bound.push(name.clone());
                     *name = format!("_xlpm.{name}");
                 }
-                prefix_bound_variables(&mut args[2 * i + 1], bound);
             }
             prefix_bound_variables(&mut args[2 * pair_count], bound);
             bound.truncate(depth);

@@ -69,12 +69,12 @@ fn stops(app: &mut Harness<'_>) -> Stops {
     })
 }
 
-fn open_wizard(app: &mut Harness<'_>, range: &str) {
+pub(super) fn open_wizard(app: &mut Harness<'_>, range: &str) {
     app.select(range);
     app.dispatch(actions::TextToColumns);
 }
 
-fn to_step(app: &mut Harness<'_>, step: Step) {
+pub(super) fn to_step(app: &mut Harness<'_>, step: Step) {
     while app.update(|workspace, _| match &workspace.text_columns {
         Session::Open(wizard) => wizard.step != step,
         Session::Idle => panic!("the wizard is not open"),

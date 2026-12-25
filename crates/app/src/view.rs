@@ -34,6 +34,8 @@ mod agent_chip;
 mod agent_files;
 mod agent_review;
 #[cfg(test)]
+mod agent_review_moves;
+#[cfg(test)]
 mod alignment_paths;
 #[cfg(test)]
 mod announced_paths;
@@ -1436,7 +1438,6 @@ impl Workspace {
             }
             GridEvent::Commit { pos, text } => {
                 if let Some(sheet) = self.active_sheet() {
-                    self.forget_review_range(sheet, Range::single(*pos), cx);
                     self.commit_text(sheet, *pos, text.clone(), window, cx);
                 }
             }
@@ -1446,14 +1447,13 @@ impl Workspace {
                 };
                 let (pos, text, ranges) = (*pos, text.clone(), ranges.clone());
                 let previewed = total_cells(&ranges, Budget::Filled) <= MAX_TYPED_PREVIEW_CELLS;
-                for range in &ranges {
-                    self.forget_review_range(sheet, *range, cx);
-                    if previewed {
+                if previewed {
+                    for range in &ranges {
                         self.show_typed(*range, &text, cx);
                     }
                 }
                 let dates = yearless_dates();
-                self.edit(window, cx, move |wb| {
+                self.edit_over(sheet, ranges.clone(), window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
                         wb.fill_typed(sheet, pos, &text, range, dates)
                     })
@@ -1464,10 +1464,7 @@ impl Workspace {
                     return;
                 };
                 let ranges = ranges.clone();
-                for range in &ranges {
-                    self.forget_review_range(sheet, *range, cx);
-                }
-                self.edit(window, cx, move |wb| {
+                self.edit_over(sheet, ranges.clone(), window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Unlimited, |wb, range| {
                         wb.clear(sheet, range)
                     })
@@ -1630,6 +1627,7 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
+        let quiet = quiet || !document.has_queued_edits();
         let Some((shared, edits)) = document.take_batch() else {
             return;
         };
@@ -1696,7 +1694,7 @@ impl Workspace {
                 let lossy_changed = lossy_state(document) != lossy_before;
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();
-                document.revalidate_review();
+                let review = document.finish_review();
                 if let Some(target) = pending_sheet
                     && errors.is_empty()
                 {
@@ -1720,6 +1718,10 @@ impl Workspace {
                 if let Some(error) = errors.first() {
                     this.notify_edit_error(error, cx);
                 }
+                let marks_changed = review.as_ref().is_some_and(|review| review.marks_changed);
+                if let Some(caught_up) = review {
+                    this.review_caught_up(caught_up, cx);
+                }
                 if shown {
                     if sheet_changed {
                         this.check_format_painter_source_sheet(cx);
@@ -1731,7 +1733,9 @@ impl Workspace {
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
                     }
                     this.finish_pending_paints(id, generation, true, cx);
-                    this.sync_review_marks(cx);
+                    if marks_changed {
+                        this.sync_review_marks(cx);
+                    }
                     this.refresh_cells(cx);
                     this.refresh_stats(cx);
                     this.refresh_chart();
@@ -3004,30 +3008,25 @@ impl Workspace {
             self.paste_tiled(clip, target, window, cx);
             return;
         }
-        let cut_source = internal
-            .as_ref()
-            .filter(|clip| clip.cut)
-            .map(|clip| clip.range);
+        let covered = vec![Range::new(origin, end)];
         let written = match (internal, external) {
             (Some(clip), _) => {
                 let kept = Arc::clone(&clip);
-                let written = self.edit(window, cx, move |wb| clip.paste(wb, sheet, origin));
+                let written = self.edit_over(sheet, covered, window, cx, move |wb| {
+                    clip.paste(wb, sheet, origin)
+                });
                 // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
                 // paste that was refused keeps a cut too.
                 self.clipboard_source = (!written || !kept.cut).then_some(kept);
                 written
             }
-            (None, Some(rows)) => {
-                self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows))
-            }
+            (None, Some(rows)) => self.edit_over(sheet, covered, window, cx, move |wb| {
+                wb.set_inputs(sheet, origin, &rows)
+            }),
             (None, None) => false,
         };
         if !written {
             return;
-        }
-        self.forget_review_range(sheet, Range::new(origin, end), cx);
-        if let Some(source) = cut_source {
-            self.forget_review_range(sheet, source, cx);
         }
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(&[], cx);
@@ -3064,32 +3063,34 @@ impl Workspace {
                     .collect()
             });
         let keep = internal.clone();
-        let queued = self.edit(window, cx, move |wb| match (internal, external) {
-            (Some(clip), _) => match targets {
-                Some(targets) => wb.as_one_undo_step_or_nothing(|wb| {
-                    targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
-                }),
-                None => {
-                    let at = clip.shape.first_cell().unwrap_or(clip.range.start);
-                    let input = wb.input(clip.sheet, at);
-                    wb.fill_with(sheet, at, &input, selection)
+        let covered = vec![selection];
+        let queued = self.edit_over(sheet, covered, window, cx, move |wb| {
+            match (internal, external) {
+                (Some(clip), _) => match targets {
+                    Some(targets) => wb.as_one_undo_step_or_nothing(|wb| {
+                        targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
+                    }),
+                    None => {
+                        let at = clip.shape.first_cell().unwrap_or(clip.range.start);
+                        let input = wb.input(clip.sheet, at);
+                        wb.fill_with(sheet, at, &input, selection)
+                    }
+                },
+                (None, Some(rows)) => {
+                    let value = rows
+                        .into_iter()
+                        .next()
+                        .and_then(|row| row.into_iter().next())
+                        .unwrap_or_default();
+                    wb.fill_with(sheet, origin, &value, selection)
                 }
-            },
-            (None, Some(rows)) => {
-                let value = rows
-                    .into_iter()
-                    .next()
-                    .and_then(|row| row.into_iter().next())
-                    .unwrap_or_default();
-                wb.fill_with(sheet, origin, &value, selection)
+                (None, None) => Ok(()),
             }
-            (None, None) => Ok(()),
         });
         self.clipboard_source = keep;
         if !queued {
             return;
         }
-        self.forget_review_range(sheet, selection, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
     }
 
@@ -3152,7 +3153,7 @@ impl Workspace {
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         if route == PasteRoute::FillSelection {
-            let written = self.edit(window, cx, move |wb| {
+            let written = self.edit_over(sheet, vec![selection], window, cx, move |wb| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => clipboard::values_only(&text),
@@ -3168,11 +3169,11 @@ impl Workspace {
                 return;
             }
             self.clipboard_source = keep;
-            self.forget_review_range(sheet, selection, cx);
             self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
             return;
         }
-        let written = self.edit(window, cx, move |wb| {
+        let covered = vec![Range::new(origin, end)];
+        let written = self.edit_over(sheet, covered, window, cx, move |wb| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => clipboard::values_only(&text),
@@ -3183,7 +3184,6 @@ impl Workspace {
             return;
         }
         self.clipboard_source = keep;
-        self.forget_review_range(sheet, Range::new(origin, end), cx);
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(&[], cx);
             grid.select(origin, end, cx);
@@ -3609,7 +3609,6 @@ impl Workspace {
             self.notify(Severity::Info, t!("notice.nothing_to_sort"), cx);
             return;
         }
-        self.forget_review_range(sheet, range, cx);
         self.edit(window, cx, move |wb| wb.sort(sheet, range, key, descending));
     }
 
@@ -3726,7 +3725,7 @@ impl Workspace {
             self.show_typed(Range::single(pos), &text, cx);
         }
         let dates = yearless_dates();
-        self.edit(window, cx, move |wb| {
+        self.edit_over(sheet, vec![Range::single(pos)], window, cx, move |wb| {
             enter_text(wb, sheet, pos, &text, dates)
         })
     }

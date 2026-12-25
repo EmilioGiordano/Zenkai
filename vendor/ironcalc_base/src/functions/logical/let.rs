@@ -98,11 +98,11 @@ impl<'a> Model<'a> {
             self.variable_cells.insert(id, reference);
         }
         let value = self.evaluate_node_in_context(node, cell);
-        self.variable_stack.insert(id, value);
+        self.set_variable(id, value);
     }
 
     pub(super) fn unbind_variable(&mut self, id: usize) {
-        self.variable_stack.remove(&id);
+        self.remove_variable(id);
         self.variable_cells.remove(&id);
     }
 
@@ -168,6 +168,9 @@ impl<'a> Model<'a> {
             };
 
             if !seen_names.insert(name.clone()) {
+                for id in bound_ids {
+                    self.unbind_variable(id);
+                }
                 return CalcResult::new_error(
                     Error::ERROR,
                     cell,
@@ -179,9 +182,9 @@ impl<'a> Model<'a> {
             let id = raw_id as u32;
             bound_ids.push(raw_id);
 
-            // Patch the variable's id into all subsequent nodes (value expr + body and later pairs).
-            // for j in (2 * i + 1)..cloned.len() {
-            for item in cloned.iter_mut().skip(2 * i + 1) {
+            // Patch the variable's id into the later pairs and the body. As in Excel, its own value
+            // does not see it, or `LET(f,LAMBDA(x,f(x)),f(1))` would never end.
+            for item in cloned.iter_mut().skip(2 * i + 2) {
                 assign_variable_ids(item, &name, id);
             }
 

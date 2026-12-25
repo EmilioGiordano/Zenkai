@@ -1,4 +1,4 @@
-use crate::expressions::utils::parse_reference_a1;
+use crate::expressions::{token::get_error_by_english_name, utils::parse_reference_a1};
 use crate::functions::{
     one_value::{area_positions, one_value_rule},
     Function,
@@ -76,6 +76,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
 #[derive(Clone, Copy, PartialEq)]
 enum Names {
     Unknown,
+    /// As `Unknown`, for a formula that is typed or evaluated and not shown: a name that holds a
+    /// formula, which may give several cells, takes an `@` too.
+    Evaluated,
     MaybeVariables,
 }
 
@@ -271,7 +274,9 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
         Node::DefinedNameKind(v) => {
             // Not all defined names deserve the II operator
             // For instance =Sheet1!A1 doesn't need to be intersected
-            let is_intersected = context == Context::Value && is_range_reference(&v.2);
+            let is_intersected = context == Context::Value
+                && (is_range_reference(&v.2)
+                    || names == Names::Evaluated && may_give_several_cells(&v.2));
             if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
@@ -281,7 +286,7 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             is_intersected
         }
         Node::NamedVariableKind { .. } => {
-            let is_intersected = context == Context::Value && names == Names::Unknown;
+            let is_intersected = context == Context::Value && names != Names::MaybeVariables;
             if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
@@ -345,20 +350,20 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
 /// may spill, or it would be read back with an `@` that changes it, as `SUM(ABS(A1:A3))` would.
 /// Any other is a plain cell formula.
 pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
-    result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Unknown)
+    result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Evaluated)
 }
 
-/// `node` with the `@` a plain formula takes, when it has a name of a range that needs one.
+/// `node` with the `@` a plain formula takes, when it has a name that needs one.
 pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
     let has_range_name = any_node(node, &|node| match node {
-        Node::DefinedNameKind((_, _, formula)) => is_range_reference(formula),
+        Node::DefinedNameKind((_, _, formula)) => may_give_several_cells(formula),
         _ => false,
     });
     if !has_range_name {
         return None;
     }
     let mut cut = node.clone();
-    intersect(&mut cut, Context::Value, Names::Unknown).then_some(cut)
+    intersect(&mut cut, Context::Value, Names::Evaluated).then_some(cut)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
@@ -727,6 +732,10 @@ fn shape_of_name(formula: &str) -> StaticResult {
     }
 }
 
+pub(crate) fn may_give_several_cells(name_formula: &str) -> bool {
+    shape_of_name(name_formula).may_spill()
+}
+
 fn is_one_cell(formula: &str) -> bool {
     let (sheet, cell) = formula.rsplit_once('!').unwrap_or(("", formula));
     let is_one_sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
@@ -747,6 +756,7 @@ fn is_constant(formula: &str) -> bool {
         || formula.parse::<f64>().is_ok_and(f64::is_finite)
         || formula.eq_ignore_ascii_case("TRUE")
         || formula.eq_ignore_ascii_case("FALSE")
+        || get_error_by_english_name(formula).is_some()
 }
 
 // The shape of a result with one value for each element of the arguments.

@@ -50,6 +50,9 @@ impl<'a> Model<'a> {
         for j in 0..num_cols {
             let column: Vec<Vec<ArrayNode>> = data.iter().map(|row| vec![row[j].clone()]).collect();
             let result = self.call_lambda(lambda_result.clone(), &[Node::ArrayKind(column)], cell);
+            if let Some(error) = self.refused_lambda_call(cell) {
+                return error;
+            }
             results.push(calc_result_to_array_node(result));
         }
 
@@ -87,6 +90,9 @@ impl<'a> Model<'a> {
                 &[Node::ArrayKind(vec![row.clone()])],
                 cell,
             );
+            if let Some(error) = self.refused_lambda_call(cell) {
+                return error;
+            }
             results.push(vec![calc_result_to_array_node(result)]);
         }
 
@@ -149,6 +155,9 @@ impl<'a> Model<'a> {
                     vec![CalcResult::Number(r as f64), CalcResult::Number(c as f64)],
                     cell,
                 );
+                if let Some(error) = self.refused_lambda_call(cell) {
+                    return error;
+                }
                 row.push(calc_result_to_array_node(cell_result));
             }
             result.push(row);

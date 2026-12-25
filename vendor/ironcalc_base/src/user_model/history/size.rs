@@ -14,6 +14,7 @@ use crate::{
     cut_paste::FormulaChange,
     expressions::parser::structured_reference::TableMoves,
     line_edit::{LineLosses, LostFormula, LostName},
+    name_rename::{RenamedFormula, RenamedTexts},
     sheet_references::{FormulaRun, LostRuleFormula, SheetLosses},
     types::{
         Alignment, ArrayFormulaCell, AutoFilter, Border, BorderItem, CachedValue, Cell, Col, Color,
@@ -599,9 +600,10 @@ impl HeapBytes for TableMoves {
     fn heap_bytes(&self) -> usize {
         let TableMoves {
             references,
+            columns,
             deleted_later,
         } = self;
-        references.heap_bytes() + deleted_later.heap_bytes()
+        references.heap_bytes() + columns.heap_bytes() + deleted_later.heap_bytes()
     }
 }
 
@@ -644,6 +646,24 @@ impl HeapBytes for LostRuleFormula {
             formula,
         } = self;
         formula.heap_bytes()
+    }
+}
+
+impl HeapBytes for RenamedTexts {
+    fn heap_bytes(&self) -> usize {
+        let RenamedTexts { names, formulas } = self;
+        names.heap_bytes() + formulas.heap_bytes()
+    }
+}
+
+impl HeapBytes for RenamedFormula {
+    fn heap_bytes(&self) -> usize {
+        let RenamedFormula {
+            sheet: _,
+            place: _,
+            text,
+        } = self;
+        text.heap_bytes()
     }
 }
 
@@ -898,11 +918,13 @@ impl HeapBytes for Diff {
                 new_name,
                 new_scope: _,
                 new_formula,
+                renamed,
             } => {
                 name.heap_bytes()
                     + old_formula.heap_bytes()
                     + new_name.heap_bytes()
                     + new_formula.heap_bytes()
+                    + renamed.heap_bytes()
             }
             Diff::CreateNamedStyle {
                 name,
@@ -1004,8 +1026,9 @@ impl HeapBytes for Diff {
             } => moves.heap_bytes() + old_cells.heap_bytes() + empty_rows.heap_bytes(),
             Diff::RestoreFormulas {
                 formulas,
+                names,
                 table_moves,
-            } => formulas.heap_bytes() + table_moves.heap_bytes(),
+            } => formulas.heap_bytes() + names.heap_bytes() + table_moves.heap_bytes(),
             Diff::RestoreLineLosses { sheet: _, losses } => losses.heap_bytes(),
             Diff::SetFormulas { sheet: _, changes } => changes.heap_bytes(),
             Diff::SetColumnWidth {

@@ -477,6 +477,19 @@ impl FormulaValue {
         true
     }
 
+    /// Gives a frozen value back to the evaluation, which replaces it.
+    pub(crate) fn thaw(&mut self) {
+        *self = match std::mem::replace(self, FormulaValue::Unevaluated) {
+            FormulaValue::Cached(cached) => match *cached {
+                CachedValue::Boolean(b) => FormulaValue::Boolean(b),
+                CachedValue::Number(n) => FormulaValue::Number(n),
+                CachedValue::Text(s) => FormulaValue::Text(s),
+                CachedValue::Error(error) => FormulaValue::Error(Box::new(error)),
+            },
+            evaluated => evaluated,
+        };
+    }
+
     pub fn number(&self) -> Option<f64> {
         match self {
             FormulaValue::Number(n) => Some(*n),

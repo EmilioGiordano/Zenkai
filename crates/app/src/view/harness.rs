@@ -5,7 +5,7 @@ use gpui_kit::{
     TouchPhase, VisualTestContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
-use zenkai_grid::GridEvent;
+use zenkai_grid::{FillGesture, GridEvent};
 use zenkai_types::{CellPos, Range};
 
 use super::{Severity, Workspace};
@@ -178,6 +178,23 @@ impl<'a> Harness<'a> {
                 pos: grid.selection().active,
                 text: text.to_string(),
                 ranges: grid.selected_areas(),
+            })
+        });
+        self.settle();
+    }
+
+    // What letting go of the fill handle over `target` asks for.
+    pub(super) fn drag_fill_handle(&mut self, source: &str, target: &str) {
+        let [source, target] =
+            [source, target].map(|area| Range::parse_a1(area).expect("a range like A1:A3"));
+        let grid = self
+            .workspace
+            .read_with(self.cx, |workspace, _| workspace.grid.clone());
+        grid.update(self.cx, |_, cx| {
+            cx.emit(GridEvent::FillRequested {
+                source,
+                target,
+                gesture: FillGesture::Plain,
             })
         });
         self.settle();
@@ -426,6 +443,12 @@ impl<'a> Harness<'a> {
                 handle.contains_focused(window, cx)
             })
             .expect("the test window is open")
+    }
+
+    pub(super) fn answer_prompt(&mut self, button: &str) {
+        self.settle();
+        self.cx.simulate_prompt_answer(button);
+        self.settle();
     }
 
     pub(super) fn undo(&mut self) {

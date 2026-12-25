@@ -10,6 +10,7 @@ use zenkai_types::{
     CellPos, ColIdx, ContentSpan, LoggedChange, Range, RowIdx, SheetChange, SheetId,
 };
 
+use crate::cell_moves::{LoggedMove, MAX_LOGGED_AREAS};
 use crate::error::EngineError;
 use crate::undo_limit::UNDO_HISTORY_BYTES;
 use crate::workbook::{col_i32, row_i32};
@@ -24,20 +25,29 @@ pub struct CachedModel {
     line_styles: Mutex<HashMap<SheetId, bool>>,
     hidden_rows: Mutex<HashMap<SheetId, Vec<i32>>>,
     format_edits: FormatEdits,
-    log: ChangeLog,
+    log: ChangeLog<LoggedChange>,
+    moves: ChangeLog<LoggedMove>,
 }
 
 // Changes are numbered from one and the oldest are dropped first.
 const MAX_LOGGED_CHANGES: usize = 1024;
 
-#[derive(Default)]
-struct ChangeLog {
-    kept: VecDeque<LoggedChange>,
+struct ChangeLog<T> {
+    kept: VecDeque<T>,
     last: u64,
 }
 
-impl ChangeLog {
-    fn push(&mut self, change: LoggedChange) {
+impl<T> Default for ChangeLog<T> {
+    fn default() -> ChangeLog<T> {
+        ChangeLog {
+            kept: VecDeque::new(),
+            last: 0,
+        }
+    }
+}
+
+impl<T: Clone> ChangeLog<T> {
+    fn push(&mut self, change: T) {
         self.last += 1;
         self.kept.push_back(change);
         if self.kept.len() > MAX_LOGGED_CHANGES {
@@ -45,7 +55,13 @@ impl ChangeLog {
         }
     }
 
-    fn since(&self, seen: u64) -> Option<Vec<LoggedChange>> {
+    fn forget_after(&mut self, seen: u64) {
+        while self.last > seen && self.kept.pop_back().is_some() {
+            self.last -= 1;
+        }
+    }
+
+    fn since(&self, seen: u64) -> Option<Vec<T>> {
         if seen > self.last {
             return None;
         }
@@ -54,7 +70,7 @@ impl ChangeLog {
             return None;
         }
         let skip = usize::try_from(seen + 1 - oldest).unwrap_or(usize::MAX);
-        Some(self.kept.iter().skip(skip).copied().collect())
+        Some(self.kept.iter().skip(skip).cloned().collect())
     }
 }
 
@@ -86,7 +102,14 @@ pub(crate) enum HistoryStep {
     Redo,
 }
 
-pub(crate) type HistoryTake = fn(&mut UserModel<'static>) -> Result<(), String>;
+// An undo or redo taken and not evaluated yet. `reach` is what it may have changed, or `None`
+// when that may be anything.
+#[must_use]
+pub(crate) struct TakenStep {
+    reach: Option<StepCells>,
+    evaluations: u64,
+    was_paused: bool,
+}
 
 // What an edit may do to the cells inside the areas it reports.
 #[derive(Clone, Copy)]
@@ -228,6 +251,7 @@ impl CachedModel {
             hidden_rows: Mutex::new(HashMap::new()),
             format_edits: FormatEdits::default(),
             log: ChangeLog::default(),
+            moves: ChangeLog::default(),
         }
     }
 
@@ -255,6 +279,29 @@ impl CachedModel {
 
     pub fn changes_since(&self, seen: u64) -> Option<Vec<LoggedChange>> {
         self.log.since(seen)
+    }
+
+    pub(crate) fn record_move(&mut self, moved: LoggedMove) {
+        self.moves.push(moved);
+        let mut areas: usize = self.moves.kept.iter().map(LoggedMove::areas).sum();
+        // The newest stays whatever its size: nothing has followed it yet.
+        while areas > MAX_LOGGED_AREAS && self.moves.kept.len() > 1 {
+            let dropped = self.moves.kept.pop_front();
+            areas -= dropped.map_or(0, |oldest| oldest.areas());
+        }
+    }
+
+    // For a step taken back whole, which leaves every cell where it was.
+    pub(crate) fn forget_moves_after(&mut self, seen: u64) {
+        self.moves.forget_after(seen);
+    }
+
+    pub(crate) fn moves_seen(&self) -> u64 {
+        self.moves.last
+    }
+
+    pub(crate) fn moves_since(&self, seen: u64) -> Option<Vec<LoggedMove>> {
+        self.moves.since(seen)
     }
 
     pub(crate) fn sheet_key(&self, index: u32) -> Option<u32> {
@@ -501,20 +548,17 @@ impl CachedModel {
         self.model.free_dropped_steps();
     }
 
-    // `run` gets the model and the undo or redo to take on it, once, so a caller can wrap
-    // the step, for instance to time it. The cells it changes are read before it is taken;
-    // a step that failed may have applied in part, so it drops every end.
-    pub(crate) fn step<T>(
-        &mut self,
-        step: HistoryStep,
-        run: impl FnOnce(&mut UserModel<'static>, HistoryTake) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let (reach, take) = match step {
-            HistoryStep::Undo => (self.model.undo_cells(), UserModel::undo as HistoryTake),
-            HistoryStep::Redo => (self.model.redo_cells(), UserModel::redo as HistoryTake),
-        };
+    // Takes the next undo or redo and leaves evaluating it to `finish_step`, which must follow
+    // also when it fails, so the caller can put the tables of the parser in place in between.
+    // The cells it changes are read before it is taken.
+    pub(crate) fn take_step(&mut self, step: HistoryStep) -> (TakenStep, Result<(), String>) {
         let evaluations = self.full_evaluations();
-        let result = run(&mut self.model, take);
+        let was_paused = self.model.is_evaluation_paused();
+        self.model.pause_evaluation();
+        let (reach, result) = match step {
+            HistoryStep::Undo => (self.model.undo_cells(), self.model.undo()),
+            HistoryStep::Redo => (self.model.redo_cells(), self.model.redo()),
+        };
         self.line_styles
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
@@ -523,18 +567,34 @@ impl CachedModel {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        match (reach, &result) {
-            (
-                Some(StepCells {
-                    areas,
-                    sheets,
-                    content,
-                }),
-                Ok(_),
-            ) => {
+        let taken = TakenStep {
+            // A step that failed may have applied in part.
+            reach: reach.filter(|_| result.is_ok()),
+            evaluations,
+            was_paused,
+        };
+        (taken, result)
+    }
+
+    pub(crate) fn finish_step(&mut self, taken: TakenStep) {
+        if !taken.was_paused {
+            self.model.resume_evaluation();
+            self.model.evaluate_if_left_out();
+        }
+        match taken.reach {
+            Some(StepCells {
+                areas,
+                sheets,
+                content,
+            }) => {
                 let changed: Vec<(SheetId, Range)> = areas.iter().filter_map(step_area).collect();
                 let rebuilt: Vec<SheetId> = sheets.iter().copied().map(SheetId).collect();
-                self.keep_extents(&changed, CellChange::AddOrRemove, &rebuilt, evaluations);
+                self.keep_extents(
+                    &changed,
+                    CellChange::AddOrRemove,
+                    &rebuilt,
+                    taken.evaluations,
+                );
                 for (sheet, range) in content.iter().filter_map(step_area) {
                     match self.sheet_key(sheet.0) {
                         Some(key) => {
@@ -547,12 +607,11 @@ impl CachedModel {
                     self.record_unknown();
                 }
             }
-            _ => {
+            None => {
                 self.cache_mut().clear();
                 self.record_unknown();
             }
         }
-        result
     }
 
     fn full_evaluations(&self) -> u64 {
@@ -857,16 +916,18 @@ mod tests {
         );
     }
 
+    fn step(model: &mut CachedModel, step: HistoryStep) {
+        let (taken, result) = model.take_step(step);
+        model.finish_step(taken);
+        result.unwrap();
+    }
+
     fn undo(model: &mut CachedModel) {
-        model
-            .step(HistoryStep::Undo, |model, take| take(model))
-            .unwrap();
+        step(model, HistoryStep::Undo);
     }
 
     fn redo(model: &mut CachedModel) {
-        model
-            .step(HistoryStep::Redo, |model, take| take(model))
-            .unwrap();
+        step(model, HistoryStep::Redo);
     }
 
     fn assert_cached_ends_match_a_walk(model: &CachedModel) {

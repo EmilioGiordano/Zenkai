@@ -52,6 +52,7 @@ struct ModelTable {
     c1: u32,
     c2: u32,
     data_filled: Vec<bool>,
+    columns: Vec<String>,
 }
 
 impl ModelTable {
@@ -62,6 +63,7 @@ impl ModelTable {
             c1: 2,
             c2: 4,
             data_filled: vec![true; 4],
+            columns: ["Item", "Qty", "Amt"].map(String::from).to_vec(),
         }
     }
 
@@ -150,24 +152,36 @@ impl ModelTable {
                 if op.at <= self.c1 {
                     next.c1 += op.count;
                     next.c2 += op.count;
-                    Some(next)
-                } else if op.at > self.c2 {
-                    Some(next)
-                } else {
-                    None
+                } else if op.at <= self.c2 {
+                    let at = (op.at - self.c1) as usize;
+                    let free = (1..)
+                        .map(|number| format!("Column{number}"))
+                        .filter(|name| !self.columns.contains(name))
+                        .take(op.count as usize);
+                    next.columns.splice(at..at, free);
+                    next.c2 += op.count;
                 }
+                Some(next)
             }
             (LineAxis::Column, LineChange::Delete) => {
                 let del_last = op.at + op.count - 1;
                 if del_last < self.c1 {
                     next.c1 -= op.count;
                     next.c2 -= op.count;
-                    Some(next)
-                } else if op.at > self.c2 {
-                    Some(next)
-                } else {
-                    None
+                } else if op.at <= self.c2 {
+                    let left: Vec<_> = (self.c1..)
+                        .zip(&self.columns)
+                        .filter(|(column, _)| *column < op.at || *column > del_last)
+                        .map(|(_, name)| name.clone())
+                        .collect();
+                    if left.is_empty() {
+                        return None;
+                    }
+                    next.c1 = self.c1.min(op.at);
+                    next.c2 = next.c1 + u32::try_from(left.len()).unwrap() - 1;
+                    next.columns = left;
                 }
+                Some(next)
             }
         }
     }
@@ -311,7 +325,11 @@ fn verify_saved_matches_model(
                 format_table_range(model_table.sort_range())
             );
             prop_assert!(xml.contains(&expected_filter), "{xml}");
-            prop_assert!(xml.contains(&expected_sort), "{xml}");
+            // The rows were sorted by Qty.
+            let has = |name: &str| model_table.columns.iter().any(|column| column == name);
+            let sorted = has("Qty");
+            prop_assert_eq!(xml.contains(&expected_sort), sorted, "{}", xml);
+            prop_assert_eq!(&parsed.columns, &model_table.columns);
             let sheet_xml = read_part(path, "xl/worksheets/sheet1.xml").unwrap();
             prop_assert!(sheet_xml.contains("<tableParts"), "{sheet_xml}");
             let mut reopened = open_xlsx(path).unwrap().workbook;
@@ -322,8 +340,9 @@ fn verify_saved_matches_model(
             reopened
                 .set_input(sheet, probe, "=COUNTA(Grid[Item])")
                 .unwrap();
-            let expected_filled = model_table.data_filled.iter().filter(|&&f| f).count() as f64;
-            prop_assert_eq!(reopened.cell(sheet, probe).number, Some(expected_filled));
+            let filled = model_table.data_filled.iter().filter(|&&f| f).count() as f64;
+            let expected_filled = has("Item").then_some(filled);
+            prop_assert_eq!(reopened.cell(sheet, probe).number, expected_filled);
         }
         None => {
             prop_assert!(

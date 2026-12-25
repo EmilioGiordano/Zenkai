@@ -172,6 +172,18 @@ impl<'a> UserModel<'a> {
                         self.spill_cells_put_back.push((*sheet, *row, *column));
                     }
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    // What the formula there spills now may reach past what the old one filled.
+                    if let Some((width, height)) = worksheet
+                        .cell(*row, *column)
+                        .filter(|cell| !cell.is_cached_value())
+                        .and_then(Cell::dynamic_range)
+                        .filter(|size| *size != (1, 1))
+                    {
+                        self.spill_cells_put_back
+                            .extend((*row..*row + height).flat_map(|row| {
+                                (*column..*column + width).map(move |column| (*sheet, row, column))
+                            }));
+                    }
                     match old_value.as_ref() {
                         Some(cell) => worksheet.update_cell(*row, *column, cell.clone())?,
                         None => worksheet.remove_cell(*row, *column)?,
@@ -641,6 +653,7 @@ impl<'a> UserModel<'a> {
                     scope,
                     value: _,
                 } => {
+                    needs_evaluation = true;
                     self.model.delete_defined_name(name, *scope)?;
                 }
                 Diff::DeleteDefinedName {
@@ -648,7 +661,8 @@ impl<'a> UserModel<'a> {
                     scope,
                     old_value,
                 } => {
-                    self.model.new_defined_name(name, *scope, old_value)?;
+                    needs_evaluation = true;
+                    self.model.restore_defined_name(name, *scope, old_value)?;
                 }
                 Diff::UpdateDefinedName {
                     name,
@@ -657,13 +671,16 @@ impl<'a> UserModel<'a> {
                     new_name,
                     new_scope,
                     new_formula: _,
+                    renamed,
                 } => {
-                    self.model.update_defined_name(
+                    needs_evaluation = true;
+                    self.model.replace_defined_name(
                         new_name,
                         *new_scope,
                         name,
                         *scope,
-                        old_formula,
+                        old_formula.clone(),
+                        Some(renamed),
                     )?;
                 }
                 Diff::SetSheetState {
@@ -763,9 +780,12 @@ impl<'a> UserModel<'a> {
                     ))?;
                     needs_evaluation = true;
                 }
-                Diff::RestoreFormulas { formulas, .. } => {
+                Diff::RestoreFormulas {
+                    formulas, names, ..
+                } => {
                     needs_evaluation = true;
                     self.restore_formulas(formulas)?;
+                    self.model.restore_names(names)?;
                     self.pending_recalculation.add_cells(
                         formulas
                             .iter()
@@ -1354,13 +1374,17 @@ impl<'a> UserModel<'a> {
                     self.model.workbook.theme = *new_value.clone();
                 }
                 Diff::CreateDefinedName { name, scope, value } => {
-                    self.model.new_defined_name(name, *scope, value)?
+                    needs_evaluation = true;
+                    self.model.restore_defined_name(name, *scope, value)?;
                 }
                 Diff::DeleteDefinedName {
                     name,
                     scope,
                     old_value: _,
-                } => self.model.delete_defined_name(name, *scope)?,
+                } => {
+                    needs_evaluation = true;
+                    self.model.delete_defined_name(name, *scope)?;
+                }
                 Diff::UpdateDefinedName {
                     name,
                     scope,
@@ -1368,13 +1392,18 @@ impl<'a> UserModel<'a> {
                     new_name,
                     new_scope,
                     new_formula,
-                } => self.model.update_defined_name(
-                    name,
-                    *scope,
-                    new_name,
-                    *new_scope,
-                    new_formula,
-                )?,
+                    renamed: _,
+                } => {
+                    needs_evaluation = true;
+                    self.model.replace_defined_name(
+                        name,
+                        *scope,
+                        new_name,
+                        *new_scope,
+                        new_formula.clone(),
+                        None,
+                    )?;
+                }
                 Diff::SetSheetState {
                     index,
                     old_value: _,

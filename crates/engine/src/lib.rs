@@ -3,6 +3,8 @@
 mod alignment;
 mod auto_filter;
 mod carried_moves;
+mod cell_entry;
+mod cell_moves;
 mod column_units;
 mod conditional_format;
 #[cfg(test)]
@@ -21,6 +23,9 @@ mod extended_rules;
 mod external_links;
 mod file;
 mod fill;
+mod fill_moments;
+#[cfg(test)]
+mod filled_table_columns_tests;
 mod filter_criteria;
 mod filtered_clear;
 pub mod find;
@@ -31,8 +36,14 @@ mod held;
 mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
+#[cfg(test)]
+mod inserted_table_columns_tests;
 mod kept_beside;
 mod model;
+#[cfg(test)]
+mod name_fill_tests;
+#[cfg(test)]
+mod name_recalculation_tests;
 mod note_drawing;
 mod number_text;
 #[cfg(test)]
@@ -74,6 +85,9 @@ mod sort_header;
 mod streamed_write;
 mod string_marks;
 mod style_growth;
+#[cfg(test)]
+mod subtotal_tables_tests;
+mod table_columns;
 mod table_fill;
 mod table_formula;
 mod table_formula_scan;
@@ -108,6 +122,8 @@ mod workbook;
 mod xlsx_read;
 mod yearless_date;
 
+pub use cell_entry::CellEntry;
+pub use cell_moves::{Follower, Unfollowed};
 pub use conditional_format::{
     ClearedRules, HighlightRule, MAX_DUPLICATE_PREVIEW_CELLS, MAX_PREVIEW_CELLS, MAX_VALUE_CHARS,
     OtherRule, Preset, Repeats, RuleAdded, RulePreview, ValueField, ValueProblem, ValueRefused,

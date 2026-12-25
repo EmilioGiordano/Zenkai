@@ -57,7 +57,7 @@ fn save(book: &Workbook, path: &Path) {
 // As the app does: a save that cannot copy the rows it kept is made again, with the sheet whole.
 fn save_as_the_app(book: &Workbook, path: &Path) {
     match save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()) {
-        Err(EngineError::BaseUnusable { .. }) => save(book, path),
+        Err(EngineError::RowsNotCopied { .. }) => save(book, path),
         written => written.unwrap(),
     }
 }

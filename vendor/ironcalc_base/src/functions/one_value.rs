@@ -816,10 +816,14 @@ impl Model<'_> {
             }
             reread.add(&value);
             // The function may need the cell itself and not its value.
+            let names_a_cell = matches!(
+                &args[index],
+                Node::DefinedNameKind((name, scope, _)) if !self.is_name_formula(name, *scope)
+            );
             if matches!(
                 args[index].without_parentheses(),
                 Node::ReferenceKind { .. }
-            ) || (matches!(args[index], Node::DefinedNameKind(_)) && !value.is_range_or_array())
+            ) || (names_a_cell && !value.is_range_or_array())
             {
                 continue;
             }

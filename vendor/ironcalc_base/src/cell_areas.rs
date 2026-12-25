@@ -20,6 +20,14 @@ pub(crate) struct CellArea {
 }
 
 impl CellArea {
+    pub(crate) fn of_cell((sheet, row, column): CellKey) -> CellArea {
+        CellArea {
+            sheet,
+            first: (row, column),
+            last: (row, column),
+        }
+    }
+
     /// `None` when `area` holds no cell.
     pub(crate) fn of(area: &Area) -> Option<CellArea> {
         (area.width > 0 && area.height > 0).then(|| CellArea {
@@ -147,6 +155,10 @@ impl CellSet {
     /// Whether the cell was not there.
     pub(crate) fn insert(&mut self, cell: CellKey) -> bool {
         !self.areas.iter().any(|area| area.contains(cell)) && self.cells.insert(cell)
+    }
+
+    pub(crate) fn remove_single(&mut self, cell: CellKey) {
+        self.cells.remove(&cell);
     }
 
     /// The parts of `area` in none of the areas.

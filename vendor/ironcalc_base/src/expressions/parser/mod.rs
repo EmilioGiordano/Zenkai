@@ -53,6 +53,7 @@ use token::OpCompare;
 
 pub(crate) mod cut_range;
 pub(crate) mod displace;
+mod hidden_names;
 mod lambda;
 pub mod move_formula;
 pub mod static_analysis;
@@ -342,6 +343,7 @@ pub struct Parser<'a> {
     trailing_name: Option<(String, usize)>,
     // The minus signs around the operand being parsed.
     nested_minuses: usize,
+    has_met_lambda: bool,
 }
 
 pub fn new_parser_english<'a>(
@@ -379,8 +381,15 @@ impl<'a> Parser<'a> {
             expecting_here: vec![ExpectedTokens::Other],
             trailing_name: None,
             nested_minuses: 0,
+            has_met_lambda: false,
         }
     }
+
+    /// Whether any formula parsed until now has a LAMBDA.
+    pub(crate) fn has_met_lambda(&self) -> bool {
+        self.has_met_lambda
+    }
+
     pub fn set_lexer_mode(&mut self, mode: lexer::LexerMode) {
         self.lexer.set_lexer_mode(mode)
     }
@@ -1021,7 +1030,7 @@ impl<'a> Parser<'a> {
                         .trim_start_matches("_xlfn.")
                         .trim_start_matches("_xlpm.")
                         .to_string();
-                    let args = match self.parse_function_args(&display_name) {
+                    let mut args = match self.parse_function_args(&display_name) {
                         Ok(s) => s,
                         Err(e) => return e,
                     };
@@ -1078,22 +1087,14 @@ impl<'a> Parser<'a> {
                         };
                     }
                     // We should do this *only* importing functions from xlsx
-                    if let Some(function_kind) = self
-                        .language
-                        .functions
+                    let functions = &self.language.functions;
+                    if let Some(function_kind) = functions
                         .lookup(name.trim_start_matches("_xlfn._xlws."))
+                        .or_else(|| functions.lookup(name.trim_start_matches("_xlfn.")))
                     {
-                        return Node::FunctionKind {
-                            kind: function_kind,
-                            args,
-                        };
-                    }
-
-                    if let Some(function_kind) = self
-                        .language
-                        .functions
-                        .lookup(name.trim_start_matches("_xlfn."))
-                    {
+                        if function_kind == Function::Let {
+                            hidden_names::hide_names_in_let(&mut args);
+                        }
                         return Node::FunctionKind {
                             kind: function_kind,
                             args,
