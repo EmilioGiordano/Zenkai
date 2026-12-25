@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
+use zenkai_i18n::t;
 use zenkai_types::{CellPos, SheetId};
 
 use super::harness::Harness;
@@ -45,6 +46,10 @@ fn shown(app: &mut Harness<'_>) -> SheetId {
 
 fn first_a1(app: &mut Harness<'_>) -> String {
     app.with_workbook(|book, _| book.input(FIRST, at("A1")))
+}
+
+fn sheet_count(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|book, _| book.sheets().len())
 }
 
 fn assert_entered(app: &mut Harness<'_>, text: &str) {
@@ -119,6 +124,43 @@ fn hiding_the_sheet_enters_the_text(cx: &mut TestAppContext) {
     app.dispatch(actions::HideSheet);
     assert_eq!(shown(&mut app), SECOND);
     assert_entered(&mut app, "kept");
+}
+
+// Issue 949: the text went with the editor, so undo brought the sheet back without it.
+#[gpui_kit::test]
+fn deleting_the_sheet_enters_the_text_and_undo_brings_it_back(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.dispatch(actions::DeleteSheet);
+    app.answer_prompt(&t!("button.delete"));
+    assert_eq!(edited(&mut app), None);
+    assert_eq!(sheet_count(&mut app), 1);
+    app.undo();
+    assert_eq!(sheet_count(&mut app), 2);
+    assert_eq!(first_a1(&mut app), "kept");
+}
+
+#[gpui_kit::test]
+fn a_sheet_deletion_that_is_cancelled_keeps_the_text(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    app.dispatch(actions::DeleteSheet);
+    app.answer_prompt(&t!("button.cancel"));
+    assert_eq!(sheet_count(&mut app), 2);
+    assert_entered(&mut app, "kept");
+}
+
+#[gpui_kit::test]
+fn a_sheet_is_not_deleted_while_its_text_cannot_be_entered(cx: &mut TestAppContext) {
+    let mut app = typing(cx, two_sheets(), "kept");
+    block_editing(&mut app);
+    app.dispatch(actions::DeleteSheet);
+    assert!(!app.update(|workspace, _| workspace.prompts.blocks_input()));
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.still_calculating").to_string())
+    );
+    unblock_editing(&mut app);
+    assert_eq!(sheet_count(&mut app), 2);
 }
 
 #[gpui_kit::test]
