@@ -202,6 +202,8 @@ pub(crate) fn strings_past_tree<R: Read + Seek>(
 mod tests {
     use std::io::{Cursor, Write};
 
+    use ironcalc::error::XlsxError;
+
     use super::*;
     use crate::limits::{self, CellBudget};
 
@@ -234,13 +236,26 @@ mod tests {
         read_pieces(guard, PART, budgets, piece_bytes)
     }
 
+    // Both read the same strings, or both find the part damaged.
+    fn assert_same(
+        pieces: Result<Vec<String>, ReadError>,
+        whole: &Result<Vec<String>, XlsxError>,
+        case: &str,
+    ) {
+        match (pieces, whole) {
+            (Ok(pieces), Ok(whole)) => assert_eq!(&pieces, whole, "{case}"),
+            (Err(ReadError::Unreadable(_)), Err(_)) => {}
+            (pieces, whole) => panic!("{case}: {pieces:?} in pieces and {whole:?} whole"),
+        }
+    }
+
     fn assert_reads_as_whole(xml: &str) {
-        let whole = read_shared_strings_from_string(xml).ok();
+        let whole = read_shared_strings_from_string(xml);
         let budgets = roomy(u64::MAX);
         for step in [1, 2, 3, 7, 64, xml.len().max(1)] {
             for piece_bytes in [1, 40, 1_000_000] {
-                let pieces = in_pieces(xml.as_bytes(), step, piece_bytes, &budgets).ok();
-                assert_eq!(pieces, whole, "{xml} by {step} in {piece_bytes}");
+                let pieces = in_pieces(xml.as_bytes(), step, piece_bytes, &budgets);
+                assert_same(pieces, &whole, &format!("{xml} by {step} in {piece_bytes}"));
             }
         }
     }
@@ -387,9 +402,9 @@ mod tests {
             ];
             let body: String = tokens.iter().map(|token| TOKENS[*token]).collect();
             let xml = format!("<sst>{body}</sst>");
-            let whole = read_shared_strings_from_string(&xml).ok();
-            let pieces = in_pieces(xml.as_bytes(), step, piece_bytes, &roomy(u64::MAX)).ok();
-            proptest::prop_assert_eq!(pieces, whole);
+            let whole = read_shared_strings_from_string(&xml);
+            let pieces = in_pieces(xml.as_bytes(), step, piece_bytes, &roomy(u64::MAX));
+            assert_same(pieces, &whole, &xml);
         }
     }
 }

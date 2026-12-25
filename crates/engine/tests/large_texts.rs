@@ -139,6 +139,7 @@ fn texts_past_the_whole_part_cap_open_save_and_open_again() {
     large_file(&path, Reader::Streaming);
     let opened = open_xlsx_with(&path, XlsxReader::Fast).unwrap();
     assert_eq!(opened.fallback, None);
+    assert_eq!(opened.unsupported, [Unsupported::Phonetic]);
     let mut book = opened.workbook;
     book.set_input(SHEET, cell(0), "typed later").unwrap();
     save(&book, &path).unwrap();
