@@ -59,33 +59,6 @@ fn assert_holds_the_texts(book: &Workbook, from: usize) {
     }
 }
 
-// The first save writes the file whole and the second copies its texts and adds one.
-#[test]
-fn texts_past_the_whole_part_cap_save_and_open_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("texts.xlsx");
-    let mut book = Workbook::new_empty().unwrap();
-    let rows: Vec<Vec<String>> = (0..TEXTS).map(|row| vec![text(row, TEXT_BYTES)]).collect();
-    book.set_inputs(SHEET, cell(0), &rows).unwrap();
-    drop(rows);
-    save(&book, &path).unwrap();
-    drop(book);
-    assert!(strings_bytes(&path) > WHOLE_PART_BYTES as u64);
-
-    let opened = open_xlsx_with(&path, XlsxReader::Fast).unwrap();
-    assert_eq!(opened.fallback, None);
-    let mut book = opened.workbook;
-    assert_holds_the_texts(&book, 0);
-    book.set_input(SHEET, cell(0), "typed later").unwrap();
-    save(&book, &path).unwrap();
-    drop(book);
-    assert!(strings_bytes(&path) > WHOLE_PART_BYTES as u64);
-
-    let book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
-    assert_eq!(book.input(SHEET, cell(0)), "typed later");
-    assert_holds_the_texts(&book, 1);
-}
-
 fn small_file(path: &Path) {
     let mut source = rust_xlsxwriter::Workbook::new();
     let sheet = source.add_worksheet();
@@ -97,9 +70,16 @@ fn small_file(path: &Path) {
     source.save(path).unwrap();
 }
 
-// The file with every shared string as long as `text` makes them, the first one with a
-// phonetic run, and a comment among its rows, which leaves the file to IronCalc's reader.
-fn fallback_file(path: &Path) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Streaming,
+    // A comment among the rows leaves the file to it.
+    Fallback,
+}
+
+// More text than the whole-part cap, not compressed so that opening it takes less. The first
+// text has a phonetic run.
+fn large_file(path: &Path, reader: Reader) {
     small_file(path);
     let bytes = std::fs::read(path).unwrap();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -125,7 +105,7 @@ fn fallback_file(path: &Path) {
                 "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">{items}</sst>"
             );
             assert!(body.len() > WHOLE_PART_BYTES);
-        } else if name == "xl/worksheets/sheet1.xml" {
+        } else if name == "xl/worksheets/sheet1.xml" && reader == Reader::Fallback {
             body = body.replacen("<sheetData>", "<sheetData><!-- not streamed -->", 1);
         }
         writer.start_file(name, stored).unwrap();
@@ -135,10 +115,46 @@ fn fallback_file(path: &Path) {
 }
 
 #[test]
+fn texts_past_the_whole_part_cap_written_whole_open_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = (0..TEXTS).map(|row| vec![text(row, TEXT_BYTES)]).collect();
+    book.set_inputs(SHEET, cell(0), &rows).unwrap();
+    drop(rows);
+    save(&book, &path).unwrap();
+    drop(book);
+    assert!(strings_bytes(&path) > WHOLE_PART_BYTES as u64);
+
+    let opened = open_xlsx_with(&path, XlsxReader::Fast).unwrap();
+    assert_eq!(opened.fallback, None);
+    assert_holds_the_texts(&opened.workbook, 0);
+}
+
+// The save copies the texts, all of them compressed again, and adds one.
+#[test]
+fn texts_past_the_whole_part_cap_open_save_and_open_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("texts.xlsx");
+    large_file(&path, Reader::Streaming);
+    let opened = open_xlsx_with(&path, XlsxReader::Fast).unwrap();
+    assert_eq!(opened.fallback, None);
+    let mut book = opened.workbook;
+    book.set_input(SHEET, cell(0), "typed later").unwrap();
+    save(&book, &path).unwrap();
+    drop(book);
+    assert!(strings_bytes(&path) > WHOLE_PART_BYTES as u64);
+
+    let book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    assert_eq!(book.input(SHEET, cell(0)), "typed later");
+    assert_holds_the_texts(&book, 1);
+}
+
+#[test]
 fn texts_past_the_whole_part_cap_open_on_the_fallback_reader() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fallback.xlsx");
-    fallback_file(&path);
+    large_file(&path, Reader::Fallback);
     let opened = open_xlsx_with(&path, XlsxReader::Fast).unwrap();
     assert!(opened.fallback.is_some(), "IronCalc's reader opens it");
     assert_eq!(opened.unsupported, [Unsupported::Phonetic]);
