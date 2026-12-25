@@ -1,7 +1,9 @@
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ironcalc::base::Model;
@@ -673,13 +675,69 @@ fn write_plan<W: Write + Seek>(
     })
 }
 
+// A copied part reads the old file and writes the new one in the same call, whose error does
+// not say which of the two failed.
+struct WatchedWriter<W> {
+    inner: W,
+    failure: Rc<Cell<Option<io::Error>>>,
+}
+
+impl<W> WatchedWriter<W> {
+    fn noted<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        result.map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                return error;
+            }
+            let passed_on = io::Error::new(error.kind(), error.to_string());
+            // Dropping an unfinished archive writes again, and fails for less clear reasons.
+            self.failure.set(self.failure.take().or(Some(error)));
+            passed_on
+        })
+    }
+}
+
+impl<W: Write> Write for WatchedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(bytes);
+        self.noted(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let flushed = self.inner.flush();
+        self.noted(flushed)
+    }
+}
+
+impl<W: Seek> Seek for WatchedWriter<W> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        let moved = self.inner.seek(to);
+        self.noted(moved)
+    }
+}
+
+fn watching_writes<W: Write + Seek, T>(
+    inner: W,
+    path: &Path,
+    write: impl FnOnce(WatchedWriter<W>) -> Result<(WatchedWriter<W>, T), EngineError>,
+) -> Result<(W, T), EngineError> {
+    let failure = Rc::new(Cell::new(None));
+    let watched = WatchedWriter {
+        inner,
+        failure: failure.clone(),
+    };
+    match write(watched) {
+        Ok((watched, value)) => Ok((watched.inner, value)),
+        Err(error) => Err(failure.take().map_or(error, write_error(path))),
+    }
+}
+
 fn write_temp(
     plan: Plan,
     file: BufWriter<File>,
     temp: &Path,
     refused: &mut Refused,
 ) -> Result<Vec<(String, Written)>, EngineError> {
-    let (file, written) = write_plan(plan, file, refused)?;
+    let (file, written) = watching_writes(file, temp, |file| write_plan(plan, file, refused))?;
     let file = file
         .into_inner()
         .map_err(|error| write_error(temp)(error.into_error()))?;
@@ -794,8 +852,7 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
     if let Err(error) = checked {
         remove_temp(&temp);
         // A file that cannot be copied from must not keep every later save from working;
-        // a temp file that cannot be created or finished says nothing about it. A failed
-        // part copy reads and writes at once, so it counts as the file's.
+        // a temp file that cannot be created or written says nothing about it.
         let base_failed = matches!(
             error,
             EngineError::ChangedOnDisk(_)
@@ -838,6 +895,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
 
 #[cfg(test)]
 mod corruption;
+
+#[cfg(test)]
+mod failed_writes;
 
 #[cfg(test)]
 mod tests {

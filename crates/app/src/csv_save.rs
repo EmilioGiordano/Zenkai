@@ -514,6 +514,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn times_are_saved_as_the_file_had_them() {
+        let original = "name,time\na,09:00\nb,9:00:00\nc,9:00 am\nd,4:3\ne,25:30\n";
+        assert_unchanged("times.csv", original.as_bytes());
+
+        let dir = tempfile::tempdir().unwrap();
+        let (path, mut load) = opened_csv(dir.path(), "edited.csv", original.as_bytes());
+        let csv = load.csv.take().unwrap();
+        for (row, serial) in [(1, 0.375), (2, 0.375), (3, 0.375)] {
+            assert_eq!(value_at(&load.workbook, at(row, 1)), Some(serial));
+            load.workbook
+                .set_input(SheetId(0), at(row, 0), "edited")
+                .unwrap();
+        }
+        let (saved, bytes) = save(&path, load.workbook, &csv);
+        assert!(matches!(saved, CsvSave::Written(..)));
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "name,time\nedited,09:00\nedited,9:00:00\nedited,9:00 am\nd,4:3\ne,25:30\n"
+        );
+    }
+
+    #[test]
     fn decimal_comma_numbers_are_saved_as_the_file_had_them() {
         assert_unchanged(
             "comas.csv",
