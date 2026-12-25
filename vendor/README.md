@@ -139,8 +139,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
   `test_phonetic_runs_are_not_part_of_the_text` in `src/import/shared_strings.rs`,
   `test_phonetic_runs_are_not_part_of_inline_text` in `tests/test.rs`.
-- The xlsx import gives an inline string with fonts of its own (`<rPr>`) a shared string of its
-  own instead of the one of an equal plain text, so that Zenkai can write those fonts back
+- The xlsx import gives an inline string with fonts of its own (`<rPr>`) a shared string that only
+  those written alike share, not the one of an equal plain text, so that Zenkai can write those
+  fonts back. A plain one follows them in the list: a typed text takes the last string equal to it
   (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Test:
   `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
 - The xlsx import reads a sheet's `<autoFilter>` into `Worksheet::auto_filter`: its range,

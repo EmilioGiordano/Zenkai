@@ -1,5 +1,5 @@
 use std::{
-    collections::{hash_map::RandomState, HashMap},
+    collections::{hash_map::RandomState, HashMap, HashSet},
     hash::BuildHasher,
     io::Read,
 };
@@ -11,7 +11,8 @@ use crate::error::XlsxError;
 /// A text that a cell holds itself
 pub(crate) struct InlineText {
     pub(crate) text: String,
-    pub(crate) has_fonts: bool,
+    /// The XML it is written with, when it has fonts of its own
+    pub(crate) fonts: Option<String>,
 }
 
 /// The shared strings while the sheets are read. A text that a cell holds itself becomes one.
@@ -21,6 +22,10 @@ pub(crate) struct SharedStrings {
     // so it is built for the first one.
     first: Option<HashMap<u64, Vec<usize>>>,
     hasher: RandomState,
+    // The string of each text with fonts of its own, by the XML it is written with.
+    with_fonts: HashMap<String, usize>,
+    // Those texts, in order.
+    twins: Vec<String>,
 }
 
 impl SharedStrings {
@@ -29,18 +34,26 @@ impl SharedStrings {
             strings,
             first: None,
             hasher: RandomState::new(),
+            with_fonts: HashMap::new(),
+            twins: Vec::new(),
         }
     }
 
-    /// The index of a string for the text. One with fonts of its own gets its own, so that a
-    /// caller that keeps them does not give them to an equal plain text.
+    /// The index of a string for the text. One with fonts of its own shares it only with those
+    /// written alike, so that a caller that keeps the fonts does not give them to another text.
     pub(crate) fn index_of_inline(&mut self, inline: &InlineText) -> usize {
-        if !inline.has_fonts {
+        let Some(fonts) = &inline.fonts else {
             return self.index_of(&inline.text);
+        };
+        if let Some(index) = self.with_fonts.get(fonts) {
+            return *index;
         }
         first_strings(&mut self.first, &self.strings, &self.hasher);
+        let index = self.strings.len();
         self.strings.push(inline.text.clone());
-        self.strings.len() - 1
+        self.with_fonts.insert(fonts.clone(), index);
+        self.twins.push(inline.text.clone());
+        index
     }
 
     /// The index of the first string equal to `text`, which is added when there is none
@@ -56,8 +69,17 @@ impl SharedStrings {
         index
     }
 
+    /// The model gives a typed text the last string equal to it, so a plain one follows those
+    /// with fonts
     pub(crate) fn into_strings(self) -> Vec<String> {
-        self.strings
+        let mut strings = self.strings;
+        let mut twinned = HashSet::new();
+        for text in self.twins {
+            if twinned.insert(text.clone()) {
+                strings.push(text);
+            }
+        }
+        strings
     }
 }
 

@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ironcalc::base::types::{Cell, Workbook};
 
 use crate::ReadError;
 use crate::formulas::Converted;
-use crate::sheet_data::{FormulaEvent, SheetCells, TextRuns, unreadable};
+use crate::sheet_data::{FormulaEvent, SheetCells, unreadable};
 
 fn unsupported(what: &str) -> ReadError {
     ReadError::Unsupported(what.to_string())
@@ -39,6 +39,8 @@ pub(crate) fn fill(
     let mut fresh: HashMap<Arc<str>, i32> = HashMap::new();
     let mut fresh_order: Vec<Arc<str>> = Vec::new();
     let mut text_runs = BTreeMap::new();
+    let mut with_fonts: HashMap<Arc<str>, i32> = HashMap::new();
+    let mut plain_twins: Vec<Arc<str>> = Vec::new();
     for ((worksheet, cells), ids) in workbook
         .worksheets
         .iter_mut()
@@ -58,15 +60,21 @@ pub(crate) fn fill(
         let mut local = Vec::with_capacity(cells.strings.len());
         for string in &cells.strings {
             let found: &str = &string.text;
-            if let TextRuns::Fonts(runs) = &string.runs {
+            if let Some(fonts) = &string.fonts {
+                if let Some(global) = with_fonts.get(&fonts.source) {
+                    local.push(*global);
+                    continue;
+                }
                 let global = base
                     .checked_add(index(fresh_order.len())?)
                     .ok_or_else(|| unreadable("too many strings"))?;
-                if let Some(runs) = runs {
+                if let Some(runs) = &fonts.runs {
                     let number = workbook.shared_strings.len() + fresh_order.len();
                     text_runs.insert(number, Arc::clone(runs));
                 }
+                with_fonts.insert(Arc::clone(&fonts.source), global);
                 fresh_order.push(Arc::clone(&string.text));
+                plain_twins.push(Arc::clone(&string.text));
                 local.push(global);
                 continue;
             }
@@ -119,6 +127,12 @@ pub(crate) fn fill(
         worksheet.mark_filtered_rows();
         worksheet.shared_formulas = shared_formulas;
     }
+    // The model gives a typed text the number of the last string equal to it, which must not be
+    // one with fonts.
+    let mut twinned = HashSet::new();
+    plain_twins.retain(|text| twinned.insert(Arc::clone(text)));
+    index(workbook.shared_strings.len() + fresh_order.len() + plain_twins.len())?;
+    fresh_order.append(&mut plain_twins);
     workbook
         .shared_strings
         .extend(fresh_order.into_iter().map(|text| text.to_string()));

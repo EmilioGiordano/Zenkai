@@ -369,6 +369,15 @@ enum CellArrayKind {
 }
 
 // FIXME
+fn inline_fonts(inline: Node) -> Option<String> {
+    if !inline.descendants().any(|n| n.has_tag_name("rPr")) {
+        return None;
+    }
+    let start = inline.first_child()?.range().start;
+    let end = inline.last_child()?.range().end;
+    Some(inline.document().input_text().get(start..end)?.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn get_cell_from_excel(
     cell_value: Option<&str>,
@@ -967,9 +976,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
                 Some(InlineText {
                     text: texts.join(""),
-                    has_fonts: cell_rich_text_nodes[0]
-                        .descendants()
-                        .any(|n| n.has_tag_name("rPr")),
+                    fonts: inline_fonts(cell_rich_text_nodes[0]),
                 })
             };
 

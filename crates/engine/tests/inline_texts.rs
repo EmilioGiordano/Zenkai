@@ -381,6 +381,37 @@ fn a_word_in_bold_stays_when_its_row_is_written() {
     assert_reads_the_same(&book, &path);
 }
 
+// Typed where the only equal text of the file, and where the last one, holds a word in bold.
+#[test]
+fn a_text_typed_like_one_with_a_word_in_bold_is_plain() {
+    for also_plain in ["", "A2"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source_with_a_bold_word(dir.path());
+        let mut listed = parts(&path);
+        let (_, sheet) = listed
+            .iter_mut()
+            .find(|(name, _)| name == EDITED_PART)
+            .unwrap();
+        let xml = String::from_utf8(sheet.clone()).unwrap();
+        let mut xml = xml.replace("<is><t>Edited 2</t></is>", "<is><t>other</t></is>");
+        if also_plain == "A2" {
+            xml = xml.replace("<is><t>Edited 1</t></is>", "<is><t>Edited 2</t></is>");
+        }
+        *sheet = xml.into_bytes();
+        write_parts(&path, &listed);
+
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.set_input(EDITED, at("D1"), "Edited 2").unwrap();
+        assert_eq!(dropped_by_saving(&book, &path), []);
+        let saved = parts(&path);
+        let plain = "<si><t>Edited 2</t></si>";
+        assert_eq!(shared_item(&saved, EDITED_PART, "D1"), plain);
+        let bold = format!("<si>{BOLD_WORD}</si>");
+        assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
+        assert_reads_the_same(&book, &path);
+    }
+}
+
 #[test]
 fn a_word_in_bold_stays_in_a_file_written_whole() {
     let dir = tempfile::tempdir().unwrap();

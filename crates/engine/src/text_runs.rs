@@ -24,8 +24,7 @@ impl TextRuns {
     }
 
     // The <si> elements of `texts`, the first of them number `first`, for a part that holds
-    // `other_bytes` more and may take `limit`. The fonts take many times the letters: where
-    // they do not fit the texts go without them, so that the workbook can still be saved.
+    // `other_bytes` more and may take `limit`: past it they go without the fonts, to be saved.
     pub(crate) fn items_of(
         &self,
         texts: &[String],

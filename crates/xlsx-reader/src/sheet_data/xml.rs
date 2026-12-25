@@ -5,7 +5,7 @@ use quick_xml::events::{BytesStart, Event};
 
 use super::runs::RunsXml;
 use super::{
-    CHECKED_ELEMENTS, CellXml, FormulaXml, InlineText, Scanner, TextRuns, unreadable, unsupported,
+    CHECKED_ELEMENTS, CellXml, FormulaXml, InlineText, Scanner, TextFonts, unreadable, unsupported,
 };
 use crate::ReadError;
 use crate::limits;
@@ -13,6 +13,10 @@ use crate::limits;
 impl<'a> Scanner<'a, '_> {
     pub(super) fn next(&mut self) -> Result<Event<'a>, ReadError> {
         self.reader.read_event().map_err(unreadable)
+    }
+
+    fn position(&self) -> Result<usize, ReadError> {
+        usize::try_from(self.reader.buffer_position()).map_err(unreadable)
     }
 
     pub(super) fn check_name(&self, name: quick_xml::name::QName<'_>) -> Result<(), ReadError> {
@@ -125,7 +129,7 @@ impl<'a> Scanner<'a, '_> {
                     }
                     b"is" => {
                         self.check_element(&start)?;
-                        let text = self.inline_string()?;
+                        let text = self.inline_string(&start)?;
                         if content.inline.is_none() {
                             content.inline = Some(text);
                         }
@@ -152,7 +156,7 @@ impl<'a> Scanner<'a, '_> {
                         if content.inline.is_none() {
                             content.inline = Some(InlineText {
                                 text: String::new(),
-                                runs: TextRuns::Plain,
+                                fonts: None,
                             });
                         }
                     }
@@ -227,12 +231,14 @@ impl<'a> Scanner<'a, '_> {
 
     // All <t> texts under <is>, joined as IronCalc joins them. A phonetic run, whose text
     // IronCalc leaves out, is a checked element and leaves the file to IronCalc first.
-    pub(super) fn inline_string(&mut self) -> Result<InlineText, ReadError> {
+    pub(super) fn inline_string(&mut self, item: &BytesStart<'_>) -> Result<InlineText, ReadError> {
         let mut joined = String::new();
         let mut depth = 0usize;
         let mut has_fonts = false;
-        let mut runs = Some(RunsXml::default());
+        let mut runs = Some(RunsXml::of(item));
+        let content = self.position()?;
         loop {
+            let read = self.position()?;
             match self.next()? {
                 Event::Start(start) => {
                     self.check_element(&start)?;
@@ -260,11 +266,15 @@ impl<'a> Scanner<'a, '_> {
                 }
                 Event::End(end) => {
                     if depth == 0 {
-                        let runs = match has_fonts {
-                            true => TextRuns::Fonts(runs.and_then(RunsXml::finish).map(Arc::from)),
-                            false => TextRuns::Plain,
-                        };
-                        return Ok(InlineText { text: joined, runs });
+                        let source = self.rows.get(content..read).filter(|_| has_fonts);
+                        let fonts = source.map(|source| TextFonts {
+                            source: Arc::from(source),
+                            runs: runs.and_then(RunsXml::finish).map(Arc::from),
+                        });
+                        return Ok(InlineText {
+                            text: joined,
+                            fonts,
+                        });
                     }
                     runs = runs.and_then(|runs| runs.end(&end));
                     depth -= 1;
@@ -323,7 +333,7 @@ fn attributes_run_together(raw: &[u8]) -> bool {
     false
 }
 
-fn is_xml_char(c: char) -> bool {
+pub(super) fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
