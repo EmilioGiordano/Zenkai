@@ -152,3 +152,26 @@ fn undoing_an_insert_over_several_row_areas_selects_the_original_rows(cx: &mut T
     app.undo();
     assert_eq!(areas(&mut app), [range(&rows(2, 3)), range(&rows(6, 6))]);
 }
+
+#[gpui_kit::test]
+fn a_column_inserted_beside_a_text_one_keeps_the_zeros_typed_in_it(cx: &mut TestAppContext) {
+    let mut book = lettered();
+    book.set_number_format(SHEET, range("B1:B3"), "@").unwrap();
+    let mut app = Harness::open(cx, book);
+    let depth = undo_depth(&mut app);
+    app.select(&columns("C", "C"));
+    app.dispatch(actions::InsertColumns);
+    app.select("C2");
+    app.commit_to_selection("007");
+    assert_eq!(undo_depth(&mut app), depth + 2);
+    assert_eq!(app.input("C2"), "007");
+    let format_of = |app: &mut Harness<'_>, cell: &str| {
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, at(cell)).style.num_fmt)
+    };
+    assert_eq!(format_of(&mut app, "C3"), "@");
+    app.undo();
+    app.undo();
+    assert_eq!(app.input("C1"), "c1");
+    assert_ne!(format_of(&mut app, "C3"), "@");
+    assert_eq!(format_of(&mut app, "B3"), "@");
+}

@@ -1,0 +1,348 @@
+// Spec: inserted columns take the format of the column on their left and inserted rows that of
+// the row above, as in Excel: the format alone, in the same undo step, and a saved file keeps it.
+#![allow(clippy::unwrap_used)]
+
+use std::path::Path;
+
+use rust_xlsxwriter::{Format, Table, TableColumn, Workbook as Source};
+use zenkai_engine::{
+    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange, ValueKind};
+
+const SHEET: SheetId = SheetId(0);
+const DATE: &str = "yyyy-mm-dd";
+
+fn at(text: &str) -> CellPos {
+    CellPos::parse_a1(text).unwrap()
+}
+
+fn row(number: u32) -> RowIdx {
+    RowIdx::new(number - 1).unwrap()
+}
+
+fn column(letter: &str) -> ColIdx {
+    at(&format!("{letter}1")).col
+}
+
+fn format(book: &mut Workbook, area: &str, code: &str) {
+    let area = Range::parse_a1(area).unwrap();
+    book.set_number_format(SHEET, area, code).unwrap();
+}
+
+fn bold(book: &mut Workbook, area: &str) {
+    let area = Range::parse_a1(area).unwrap();
+    book.apply_style(SHEET, area, StyleChange::Bold(true))
+        .unwrap();
+}
+
+fn enter(book: &mut Workbook, cell: &str, text: &str) {
+    book.set_input(SHEET, at(cell), text).unwrap();
+}
+
+fn text(book: &Workbook, cell: &str) -> String {
+    book.cell(SHEET, at(cell)).text
+}
+
+fn code(book: &Workbook, cell: &str) -> String {
+    book.cell(SHEET, at(cell)).style.num_fmt
+}
+
+fn codes<const N: usize>(book: &Workbook, cells: [&str; N]) -> [String; N] {
+    cells.map(|cell| code(book, cell))
+}
+
+fn is_bold(book: &Workbook, cell: &str) -> bool {
+    book.cell(SHEET, at(cell)).style.bold
+}
+
+fn plain() -> String {
+    code(&Workbook::new_empty().unwrap(), "A1")
+}
+
+// All that A1:H12 shows, and where the sheet ends.
+fn shown(book: &Workbook) -> (Vec<(String, String, bool)>, CellPos) {
+    let cells = (0..12)
+        .flat_map(|row| (0..8).map(move |col| (row, col)))
+        .map(|(row, col)| {
+            let pos = CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+            let cell = book.cell(SHEET, pos);
+            (book.input(SHEET, pos), cell.style.num_fmt, cell.style.bold)
+        })
+        .collect();
+    (cells, book.used_end(SHEET))
+}
+
+fn saved(book: &Workbook, path: &Path) {
+    save_xlsx(book.save_snapshot(path, SaveTarget::Document).unwrap()).unwrap();
+}
+
+#[test]
+fn zeros_typed_in_a_column_inserted_beside_a_text_one_stay() {
+    for area in ["B1:B3", "B1:B1048576"] {
+        let mut book = Workbook::new_empty().unwrap();
+        format(&mut book, area, "@");
+        enter(&mut book, "B2", "001");
+        book.insert_columns(SHEET, column("C"), 1).unwrap();
+        enter(&mut book, "C2", "007");
+        assert_eq!(text(&book, "C2"), "007", "{area}");
+        assert_eq!(book.cell(SHEET, at("C2")).kind, ValueKind::Text, "{area}");
+        assert_eq!(code(&book, "D2"), plain(), "{area}");
+    }
+}
+
+#[test]
+fn a_date_column_gives_its_format_and_nothing_it_holds() {
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "B1", "45000");
+    enter(&mut book, "B2", "=B1+1");
+    format(&mut book, "B1:B3", DATE);
+    book.insert_columns(SHEET, column("C"), 1).unwrap();
+    for cell in ["C1", "C2", "C3"] {
+        assert_eq!(book.input(SHEET, at(cell)), "");
+        assert_eq!(code(&book, cell), DATE);
+    }
+    assert_eq!(code(&book, "C4"), plain());
+    enter(&mut book, "C1", "45001");
+    assert_eq!(text(&book, "C1"), "2023-03-16");
+}
+
+#[test]
+fn several_lines_all_take_the_format_of_the_one_before_them() {
+    let mut book = Workbook::new_empty().unwrap();
+    format(&mut book, "B2", "@");
+    format(&mut book, "C2", "0.00");
+    let start = shown(&book);
+
+    book.insert_columns(SHEET, column("C"), 3).unwrap();
+    assert_eq!(
+        codes(&book, ["B2", "C2", "D2", "E2", "F2"]),
+        ["@", "@", "@", "@", "0.00"]
+    );
+    book.undo().unwrap();
+    assert_eq!(shown(&book), start);
+
+    book.insert_rows(SHEET, row(3), 3).unwrap();
+    for line in 2..=5 {
+        assert_eq!(code(&book, &format!("B{line}")), "@");
+        assert_eq!(code(&book, &format!("C{line}")), "0.00");
+    }
+    assert_eq!(codes(&book, ["A3", "B6"]), [plain(), plain()]);
+}
+
+#[test]
+fn lines_inserted_first_have_no_format() {
+    let mut book = Workbook::new_empty().unwrap();
+    format(&mut book, "A1:B2", "@");
+    book.insert_columns(SHEET, column("A"), 1).unwrap();
+    assert_eq!(
+        codes(&book, ["A1", "A2", "B1"]),
+        [plain(), plain(), "@".into()]
+    );
+    book.insert_rows(SHEET, row(1), 2).unwrap();
+    assert_eq!(
+        codes(&book, ["B1", "B2", "B3"]),
+        [plain(), plain(), "@".into()]
+    );
+}
+
+#[test]
+fn one_undo_takes_back_the_lines_and_redo_gives_the_same_ones() {
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "A1", "1");
+    enter(&mut book, "B1", "'007");
+    format(&mut book, "C1:C1048576", DATE);
+    format(&mut book, "A3:XFD3", "0%");
+    format(&mut book, "B2", "@");
+    bold(&mut book, "C2:C4");
+    for insert in [
+        |book: &mut Workbook| book.insert_columns(SHEET, column("D"), 2),
+        |book: &mut Workbook| book.insert_columns(SHEET, column("C"), 1),
+        |book: &mut Workbook| book.insert_rows(SHEET, row(4), 2),
+        |book: &mut Workbook| book.insert_rows(SHEET, row(3), 1),
+    ] {
+        let (start, depth) = (shown(&book), book.undo_depth());
+        insert(&mut book).unwrap();
+        assert_eq!(book.undo_depth(), depth + 1);
+        let inserted = shown(&book);
+        for _ in 0..2 {
+            book.undo().unwrap();
+            assert_eq!(shown(&book), start);
+            book.redo().unwrap();
+            assert_eq!(shown(&book), inserted);
+        }
+        book.undo().unwrap();
+    }
+}
+
+// Undoing the deletion of a line puts the line back, not one like the line before it.
+#[test]
+fn undoing_a_deletion_inherits_nothing() {
+    let mut book = Workbook::new_empty().unwrap();
+    format(&mut book, "A1:B2", "@");
+    enter(&mut book, "D4", "1");
+    let start = shown(&book);
+    book.delete_columns(SHEET, column("C"), 1).unwrap();
+    book.undo().unwrap();
+    assert_eq!(shown(&book), start);
+    book.delete_rows(SHEET, row(3), 1).unwrap();
+    book.undo().unwrap();
+    assert_eq!(shown(&book), start);
+}
+
+#[test]
+fn a_cell_keeps_its_own_format_over_the_one_of_its_line() {
+    let mut book = Workbook::new_empty().unwrap();
+    format(&mut book, "B1:B1048576", "@");
+    format(&mut book, "B2", "0.00");
+    book.insert_columns(SHEET, column("C"), 1).unwrap();
+    assert_eq!(codes(&book, ["C1", "C2", "C9000"]), ["@", "0.00", "@"]);
+
+    format(&mut book, "A5:XFD5", "0%");
+    bold(&mut book, "E5");
+    book.insert_rows(SHEET, row(6), 1).unwrap();
+    assert_eq!(codes(&book, ["A6", "E6", "ZZ6"]), ["0%", "0%", "0%"]);
+    assert!(is_bold(&book, "E6") && !is_bold(&book, "F6"));
+    assert_eq!(codes(&book, ["C7", "D7"]), ["@".into(), plain()]);
+}
+
+#[test]
+fn a_whole_column_format_makes_no_cell() {
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "A1", "1");
+    format(&mut book, "C1:C1048576", "@");
+    book.insert_columns(SHEET, column("D"), 2).unwrap();
+    assert_eq!(
+        codes(&book, ["D1048576", "E1", "F1"]),
+        ["@".into(), "@".into(), plain()]
+    );
+    assert_eq!(book.used_end(SHEET), at("A1"));
+}
+
+#[test]
+fn an_apostrophe_is_not_inherited() {
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "A1", "'007");
+    book.insert_columns(SHEET, column("B"), 1).unwrap();
+    assert_eq!(book.used_end(SHEET), at("A1"));
+    enter(&mut book, "B1", "007");
+    assert_eq!(text(&book, "B1"), "7");
+}
+
+#[test]
+fn sizes_hidden_rows_and_merges_are_not_inherited() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("merged.xlsx");
+    let mut source = Source::new();
+    source
+        .add_worksheet()
+        .merge_range(0, 0, 0, 1, "title", &Format::new().set_bold())
+        .unwrap();
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let merged = book.merged(SHEET);
+    let default_row = book.row_sizes(SHEET, &[row(9)]);
+    let default_column = book.column_sizes(SHEET, &[column("H")]);
+
+    book.set_column_width(SHEET, column("B"), 200.0).unwrap();
+    book.insert_columns(SHEET, column("C"), 1).unwrap();
+    assert!(is_bold(&book, "C1"));
+    assert_eq!(book.merged(SHEET), merged);
+    assert_eq!(book.column_sizes(SHEET, &[column("C")]), default_column);
+
+    book.set_row_height(SHEET, row(1), 60.0).unwrap();
+    book.set_rows_hidden(SHEET, Range::single(at("A1")), true)
+        .unwrap();
+    book.insert_rows(SHEET, row(2), 1).unwrap();
+    assert!(is_bold(&book, "A2") && is_bold(&book, "B2"));
+    assert_eq!(book.merged(SHEET), merged);
+    assert_eq!(book.row_sizes(SHEET, &[row(2)]), default_row);
+}
+
+#[test]
+fn an_array_spills_over_the_formatted_cells_inserted_in_it() {
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "A1", "=SEQUENCE(1,3)");
+    format(&mut book, "A1", "0.00");
+    let start = shown(&book);
+    book.insert_columns(SHEET, column("B"), 1).unwrap();
+    assert_eq!(
+        ["A1", "B1", "C1"].map(|cell| text(&book, cell)),
+        ["1.00", "2.00", "3"]
+    );
+    assert_eq!(text(&book, "D1"), "");
+    book.undo().unwrap();
+    assert_eq!(shown(&book), start);
+}
+
+#[test]
+fn a_calculated_column_formatted_as_text_still_calculates_its_new_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for line in 1..=3 {
+        sheet.write_number(line, 0, line * 10).unwrap();
+    }
+    let columns = [
+        TableColumn::new().set_header("Jan"),
+        TableColumn::new()
+            .set_header("Twice")
+            .set_formula("Table1[@Jan]*2"),
+    ];
+    let table = Table::new().set_name("Table1").set_columns(&columns);
+    sheet.add_table(0, 0, 3, 1, &table).unwrap();
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let formula = book.input(SHEET, at("B2"));
+    format(&mut book, "A2:A4", "0.00");
+    format(&mut book, "B2:B4", "@");
+    let (start, depth) = (shown(&book), book.undo_depth());
+
+    book.insert_rows(SHEET, row(3), 2).unwrap();
+    assert_eq!(book.undo_depth(), depth + 1);
+    enter(&mut book, "A4", "4");
+    assert_eq!(text(&book, "A4"), "4.00");
+    assert_eq!(book.input(SHEET, at("B3")), formula);
+    assert_eq!(["B3", "B4"].map(|cell| text(&book, cell)), ["0", "8"]);
+    assert_eq!(codes(&book, ["B3", "B4"]), ["@", "@"]);
+    book.undo().unwrap();
+    let inserted = shown(&book);
+    book.undo().unwrap();
+    assert_eq!(shown(&book), start);
+    book.redo().unwrap();
+    assert_eq!(shown(&book), inserted);
+
+    book.insert_columns(SHEET, column("B"), 1).unwrap();
+    assert_eq!(text(&book, "B1"), "Column1");
+    assert_eq!(code(&book, "B2"), "0.00");
+}
+
+#[test]
+fn a_saved_file_holds_the_formats_of_the_new_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    let date = Format::new().set_num_format(DATE);
+    let whole = Format::new().set_num_format("@");
+    sheet.write_number_with_format(0, 1, 45000, &date).unwrap();
+    sheet.set_column_format(3, &whole).unwrap();
+    sheet.set_row_format(4, &date).unwrap();
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.insert_columns(SHEET, column("E"), 1).unwrap();
+    book.insert_columns(SHEET, column("C"), 1).unwrap();
+    book.insert_rows(SHEET, row(6), 1).unwrap();
+    book.insert_rows(SHEET, row(2), 1).unwrap();
+    enter(&mut book, "F9", "007");
+    saved(&book, &path);
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(shown(&reopened), shown(&book));
+        assert_eq!(codes(&reopened, ["B2", "C1", "C2"]), [DATE, DATE, DATE]);
+        assert_eq!(codes(&reopened, ["A7", "Z7"]), [DATE, DATE]);
+        assert_eq!(codes(&reopened, ["E9", "F20"]), ["@", "@"]);
+        assert_eq!(text(&reopened, "F9"), "007");
+    }
+}
