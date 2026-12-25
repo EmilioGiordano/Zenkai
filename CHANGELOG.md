@@ -66,7 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#692](https://github.com/EmilioGiordano/Zenkai/issues/692))
 - A sheet with a comment that holds the text of a sheet tag no longer loses its zoom, groups and print settings.
   ([#851](https://github.com/EmilioGiordano/Zenkai/issues/851))
-- Saving an edited workbook whose texts are written in the cells, as some programs such as openpyxl do, keeps its notes, pictures, charts and tables.
+- Saving an edited workbook whose texts are written in the cells, as some programs such as openpyxl do, keeps its notes, pictures, charts and tables. The saved file is larger than before: 17 to 30% in three test files.
   ([#521](https://github.com/EmilioGiordano/Zenkai/issues/521), [#546](https://github.com/EmilioGiordano/Zenkai/issues/546))
 - When a save has to leave out extension data of a sheet that Zenkai does not know, the warning names it.
   ([#852](https://github.com/EmilioGiordano/Zenkai/issues/852))
