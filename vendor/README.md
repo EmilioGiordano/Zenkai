@@ -1752,7 +1752,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `sheet_functions_take_a_reference` in `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
   Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
   (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
-  as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
+  as in `SHEETS(CHOOSE(1,INDEX(...)))`, still gives a value.
+- `SHEET` reads every defined name as a reference argument, so a lost one gives `#REF!`, and an array
+  gives `#N/A`; `ISFORMULA` of a value gives `#VALUE!` and of an error that error. Upstream gives
+  `#ERROR!` (`src/functions/information/mod.rs`). Both take the reference IF, IFS, SWITCH,
+  CHOOSE and XLOOKUP give.
+  Depends on the two entries above. Tests:
+  `src/test/test_sheet_and_isformula_of_no_reference.rs`.
 - A typed formula that gives one value through `INDIRECT`, `INDEX`, `CELL` or `INFO` is
   stored, and saved to xlsx, as a plain formula, as Excel saves it, instead of a one-cell
   dynamic array (`cm="1"`, `t="array"`). `INDIRECT` of a bare A1 address such as `"B2"`
