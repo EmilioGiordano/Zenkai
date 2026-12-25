@@ -483,7 +483,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::{Bounds, BOUNDS};
-    use crate::UserModel;
+    use crate::{types::FormulaValue, Model, UserModel};
 
     fn three_level_model() -> UserModel<'static> {
         let mut user_model = UserModel::new_empty("trace", "en", "UTC", "en").unwrap();
@@ -584,6 +584,38 @@ mod tests {
         user_model.set_user_input(0, 1, 1, "=SEQUENCE(3)").unwrap();
         user_model.set_user_input(0, 1, 3, "=SUM(A1#)").unwrap();
         assert_eq!(user_model.direct_precedents(0, 1, 3), vec![(0, 1, 1, 3, 1)]);
+    }
+
+    #[test]
+    fn a_formula_that_keeps_the_value_of_a_link_depends_on_the_cells_it_reads() {
+        let mut seed = Model::new_empty("trace", "en", "UTC", "en").unwrap();
+        for (row, column, text) in [
+            (1, 3, "4"),
+            (2, 3, "=C1*10"),
+            (3, 1, "='[1]My Sheet'!A1*2+C1"),
+        ] {
+            seed.set_user_input(0, row, column, text.to_string())
+                .unwrap();
+        }
+        let mut book = seed.workbook;
+        let link = book.worksheets[0].sheet_data.get_mut(3, 1).unwrap();
+        *link.formula_value_mut().unwrap() = FormulaValue::Number(7.0);
+        let mut opened = Model::from_workbook(book, "en").unwrap();
+        opened.evaluate_opened().unwrap();
+        let mut user_model = UserModel::from_model(opened);
+        user_model.set_user_input(0, 1, 5, "1").unwrap();
+        assert!(user_model.model.dependencies.is_some());
+        let dependents = |model: &UserModel| model.direct_dependents_on_sheet(0, 1, 3).cells;
+        assert_eq!(dependents(&user_model), vec![(2, 3), (3, 1)]);
+
+        // The link comes back by undoing in a model restored without it.
+        user_model.set_user_input(0, 3, 1, "5").unwrap();
+        let bytes = user_model.to_bytes_with_history().unwrap();
+        let mut restored = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+        assert_eq!(dependents(&restored), vec![(2, 3)]);
+        restored.undo().unwrap();
+        assert_eq!(restored.get_formatted_cell_value(0, 3, 1).unwrap(), "7");
+        assert_eq!(dependents(&restored), vec![(2, 3), (3, 1)]);
     }
 
     #[test]
