@@ -35,7 +35,6 @@ use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
-use crate::string_marks::{MARKS_LEFT_OUT, within_limit};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
 use crate::unused_texts::{UnusedTexts, fitting};
@@ -645,11 +644,7 @@ pub(crate) fn write_full<W: Write + Seek>(
             let sheets = plan.sheets.iter().map(|job| &job.sheet);
             let (items, unused) = fitting(items, 0, 0, plan.strings_limit, sheets);
             refused.unused_texts = unused;
-            let marked = items.len();
-            content = within_limit(items, 0, plan.strings_limit).into_bytes();
-            if content.len() < marked {
-                tracing::warn!("{MARKS_LEFT_OUT}");
-            }
+            content = items.into_bytes();
         }
         let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
         parts.start_generated(&name)?;
