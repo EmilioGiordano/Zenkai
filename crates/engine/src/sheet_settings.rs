@@ -6,7 +6,7 @@
 // only into the file they were read from are `sheet_elements`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
 
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
@@ -1190,6 +1190,22 @@ impl Carried {
             || self.dropped_deletions.get(&id) > Some(&deletion)
     }
 
+    // The ids of the sheets deleted after `deletion` was the last one. Nothing once that one was
+    // undone, or when the history does not tell.
+    pub(crate) fn deleted_after(&self, deletion: u64) -> Option<HashSet<u32>> {
+        let in_history = self
+            .deleted
+            .iter()
+            .filter_map(|sheet| Some((sheet.id, sheet.deletion?)));
+        let dropped = self.dropped_deletions.iter().map(|(id, at)| (*id, *at));
+        let known: Vec<(u32, u64)> = in_history.chain(dropped).collect();
+        if deletion != 0 && !known.iter().any(|(_, at)| *at == deletion) {
+            return None;
+        }
+        let after = known.into_iter().filter(|(_, at)| *at > deletion);
+        Some(after.map(|(id, _)| id).collect())
+    }
+
     // Tells apart the workbooks before and after a sheet is deleted, also once another one
     // took its name, its place and its identity. Undoing the deletion gives the number back.
     pub(crate) fn deletion(&self) -> u64 {
@@ -1862,6 +1878,9 @@ mod tests {
         assert!(!carried.deleted_since(3, 0));
         carried.sheet_deleted(3, 2);
         assert_eq!(carried.deletion(), 3);
+        assert_eq!(carried.deleted_after(0), Some(HashSet::from([1, 2, 3])));
+        assert_eq!(carried.deleted_after(2), Some(HashSet::from([3])));
+        assert_eq!(carried.deleted_after(4), None);
         carried.deletes_replayed(HistoryStep::Undo, 2, true);
         assert_eq!(carried.deletion(), 2);
     }

@@ -45,7 +45,7 @@ const WORKSHEET_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 
 // `text` with each range replaced by its text, once they are known to be apart.
-fn edited(text: &str, mut edits: Vec<(Range<usize>, String)>) -> io::Result<String> {
+pub(crate) fn edited(text: &str, mut edits: Vec<(Range<usize>, String)>) -> io::Result<String> {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     if edits.windows(2).any(|pair| pair[1].0.start < pair[0].0.end) {
         return Err(cannot_splice("the places to write in a part overlap"));
@@ -54,7 +54,7 @@ fn edited(text: &str, mut edits: Vec<(Range<usize>, String)>) -> io::Result<Stri
 }
 
 // The names written go in as UTF-8.
-fn parsed(text: &str) -> io::Result<roxmltree::Document<'_>> {
+pub(crate) fn parsed(text: &str) -> io::Result<roxmltree::Document<'_>> {
     let start = text.trim_start_matches('\u{feff}');
     let declaration = start.find("?>").map_or("", |end| &start[..end + 2]);
     if !is_utf8_after(declaration.as_bytes()) {
@@ -348,7 +348,7 @@ fn after_the_name(text: &str, start: usize) -> io::Result<usize> {
         .ok_or_else(|| cannot_splice("an element without an end"))
 }
 
-fn attribute_edit(
+pub(crate) fn attribute_edit(
     text: &str,
     start: usize,
     name: &str,
@@ -455,6 +455,39 @@ impl SheetStates {
     }
 }
 
+type ByPlace<'a, 'input> = Vec<(roxmltree::Node<'a, 'input>, &'static str)>;
+
+// The names and the windows of the workbook part, which tell a sheet by its place in the list, and
+// the attribute that does.
+pub(crate) fn by_place<'a, 'input>(
+    document: &'a roxmltree::Document<'input>,
+) -> io::Result<ByPlace<'a, 'input>> {
+    let mut placed = Vec::new();
+    for (list, element, attribute) in [
+        ("definedNames", "definedName", "localSheetId"),
+        ("bookViews", "workbookView", "activeTab"),
+    ] {
+        let list = main_child(document, list).map_err(cannot_splice)?;
+        let elements = list.into_iter().flat_map(|list| list.children());
+        placed.extend(
+            elements
+                .filter(|node| node.has_tag_name((MAIN_NAMESPACE, element)))
+                .map(|node| (node, attribute)),
+        );
+    }
+    // Any other that tells a sheet by its place, such as one a foreign element wraps, would stay
+    // as it was.
+    let found = document.descendants().filter(|node| {
+        ["definedName", "workbookView"].contains(&node.tag_name().name())
+            || node.has_attribute("localSheetId")
+            || node.has_attribute("activeTab")
+    });
+    if found.count() != placed.len() {
+        return Err(cannot_splice("the order of the sheets is not certain"));
+    }
+    Ok(placed)
+}
+
 // `text`, the workbook part, listing its sheets by the ids of `order`, with what tells a sheet by
 // its place in the list following it.
 pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
@@ -493,30 +526,7 @@ pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
         let place = place.and_then(|place| moved_to.get(place));
         place.copied().ok_or_else(uncertain)
     };
-    let mut placed = Vec::new();
-    for (list, element, attribute) in [
-        ("definedNames", "definedName", "localSheetId"),
-        ("bookViews", "workbookView", "activeTab"),
-    ] {
-        let list = main_child(&document, list).map_err(cannot_splice)?;
-        let elements = list.into_iter().flat_map(|list| list.children());
-        placed.extend(
-            elements
-                .filter(|node| node.has_tag_name((MAIN_NAMESPACE, element)))
-                .map(|node| (node, attribute)),
-        );
-    }
-    // Any other that tells a sheet by its place, such as one a foreign element wraps, would stay
-    // as it was.
-    let by_place = document.descendants().filter(|node| {
-        ["definedName", "workbookView"].contains(&node.tag_name().name())
-            || node.has_attribute("localSheetId")
-            || node.has_attribute("activeTab")
-    });
-    if by_place.count() != placed.len() {
-        return Err(uncertain());
-    }
-    for (node, attribute) in placed {
+    for (node, attribute) in by_place(&document)? {
         let start = node.range().start;
         match (attribute_value(text, start, attribute)?, attribute) {
             (Some(value), _) => {

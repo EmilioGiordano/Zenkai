@@ -20,7 +20,7 @@ use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
 use crate::file::{Unsupported, create_temp, remove_temp};
-use crate::fingerprint::{SheetPrint, book_print, filter_areas, name_formulas};
+use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
@@ -389,7 +389,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
 fn full_contents(
     data: ModelData<'_>,
     carried: &Carried,
-    book: u64,
+    book: BookPrint,
     sheets: Vec<SheetPrint>,
     links: usize,
 ) -> Result<Contents, EngineError> {
@@ -509,7 +509,7 @@ fn choose(
         tracing::info_span!("save_sheet_prints").in_scope(|| sheet_prints(data, carried))?;
     let patched = match base {
         Some(base) => tracing::info_span!("save_patch_plan")
-            .in_scope(|| patch_plan(base, book, &prints, data, target, history, carried))?
+            .in_scope(|| patch_plan(base, &book, &prints, data, target, history, carried))?
             .filter(|patched| {
                 // A patch copies the names whose text is the same, and Excel repairs a file
                 // with a name that reads a table it lacks.
@@ -861,9 +861,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
                 | EngineError::BaseUnusable { .. }
                 | EngineError::VerifyFailed(_)
         );
-        if let (Some(held), Some(part)) = (&held, refused.rows) {
-            tracing::warn!(%error, %part, "a sheet cannot be spliced; the next save writes it whole");
-            slot.refuse_splice(held, part);
+        if let (Some(held), false) = (&held, refused.rows.is_empty()) {
+            tracing::warn!(%error, parts = ?refused.rows, "sheets that cannot be spliced; the next save writes them whole");
+            slot.refuse_splice(held, refused.rows);
         } else if let (Some(held), SheetList::Refused) = (&held, refused.sheet_list) {
             tracing::warn!(%error, "the sheets cannot be changed in place; the next save writes everything");
             slot.refuse_sheet_list(held);

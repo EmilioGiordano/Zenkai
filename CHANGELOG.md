@@ -42,6 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#735](https://github.com/EmilioGiordano/Zenkai/issues/735))
 - Saving after hiding or showing a sheet keeps the charts, images, comments, tables, pivot tables and links of the workbook, which were dropped with a warning. A workbook saved with its active sheet hidden opens on a visible one.
   ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
+- Saving after deleting a sheet keeps the charts, images, comments, tables, pivot tables and links of the other sheets, which were dropped with a warning. That still happens when a chart, a data validation or a conditional format the file keeps apart reads the deleted sheet.
+  ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
 - Saving after adding, deleting, moving or renaming a sheet keeps data validations, which were dropped with a warning. Editing a sheet no longer drops the validations that Excel stores apart because they read another sheet.
   ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
 - Duplicating a sheet copies its data validations, as in Excel, and its page setup, zoom and outline. A validation that reads its own sheet by name reads the copy.
