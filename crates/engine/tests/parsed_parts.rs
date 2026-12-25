@@ -294,6 +294,41 @@ fn a_part_is_read_again_from_the_entry_that_was_checked() {
     }
 }
 
+// The settings of a sheet are parsed without its cells, so what a comment hides in the whole
+// sheet may not be hidden in what is left.
+#[test]
+fn what_is_left_of_a_sheet_without_its_cells_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.xlsx");
+    for (levels, refused) in [(MAX_LEVELS, false), (MAX_LEVELS + 1, true)] {
+        let inner = levels - 1;
+        let mut parts = workbook();
+        let (_, body) = parts
+            .iter_mut()
+            .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+            .unwrap();
+        *body = String::from_utf8(std::mem::take(body))
+            .unwrap()
+            .replace("<sheetData>", "<![CDATA[ > <sheetData> ]]><sheetData>")
+            .replace(
+                "</worksheet>",
+                &format!(
+                    "<!-- ]]>{}{} --></worksheet>",
+                    "<x>".repeat(inner),
+                    "</x>".repeat(inner)
+                ),
+            )
+            .into_bytes();
+        write(&path, &parts);
+        for reader in READERS {
+            let error = open_xlsx_with(&path, reader).err();
+            let nested = matches!(&error, Some(EngineError::Unsafe(reason)) if reason.contains("nests elements deeper"));
+            assert_eq!(nested, refused, "{levels} {reader:?}: {error:?}");
+            assert_eq!(error.is_some(), refused, "{levels} {reader:?}: {error:?}");
+        }
+    }
+}
+
 // A link per cell gives a sheet a relationships part of many megabytes.
 #[test]
 fn a_sheet_with_tens_of_thousands_of_relationships_still_opens() {

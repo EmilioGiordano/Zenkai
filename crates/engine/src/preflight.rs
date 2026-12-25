@@ -292,6 +292,22 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_is_judged_on_a_sheet_without_cells_only_once_its_nesting_is_checked() {
+        let sheet = |levels: usize| {
+            let inner = levels - 1;
+            format!(
+                r#"<worksheet><![CDATA[ > <sheetData> ]]><sheetData></sheetData><autoFilter ref="A1:B2"/><!-- ]]>{}{} --></worksheet>"#,
+                "<a>".repeat(inner),
+                "</a>".repeat(inner)
+            )
+        };
+        assert!(check_part(sheet(256).as_bytes()).is_ok());
+        let error = check_part(sheet(257).as_bytes()).unwrap_err();
+        assert!(matches!(&error, EngineError::Unsafe(_)), "{error}");
+        assert!(error.to_string().contains("nests"), "{error}");
+    }
+
+    #[test]
     fn root_start_tag_skips_prolog_and_strips_prefix() {
         assert_eq!(root_start_tag("<worksheet/>"), Some("worksheet"));
         assert_eq!(
