@@ -2997,9 +2997,12 @@ impl Workspace {
         };
         let origin = self.grid.read(cx).selection().active;
         let internal = self.clipboard_source.take_if(|clip| clip.text == text);
-        let tiled = internal
-            .as_ref()
-            .and_then(|clip| self.tiled_target(clip, selection));
+        let external = internal.is_none().then(|| clipboard::parse_tsv(&text));
+        let outside_value = external.as_deref().and_then(paste_tiled::one_value);
+        let tiled = match &internal {
+            Some(clip) => self.tiled_target(clip, selection),
+            None => outside_value.and_then(|value| self.one_value_target(value, selection)),
+        };
         if tiled.is_none()
             && internal
                 .as_ref()
@@ -3009,7 +3012,6 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.paste_past_sheet_edge"), cx);
             return;
         }
-        let external = internal.is_none().then(|| clipboard::parse_tsv(&text));
         let (height, width) = match (&internal, &external) {
             (Some(clip), _) => (clip.shape.row_count(), clip.shape.col_count()),
             (None, rows) => {
@@ -3045,13 +3047,19 @@ impl Workspace {
                 return;
             }
             PasteRoute::FillSelection => {
-                self.fill_filtered_selection(internal, external, selection, window, cx);
+                let filled = tiled.unwrap_or(selection);
+                self.fill_filtered_selection(internal, external, filled, window, cx);
                 return;
             }
             PasteRoute::Plain => {}
         }
         if let (Some(clip), Some(target)) = (internal.clone(), tiled) {
             self.paste_tiled(clip, target, window, cx);
+            return;
+        }
+        if let (Some(value), Some(target)) = (outside_value, tiled) {
+            let value = value.to_string();
+            self.fill_with_outside_value(sheet, value, target, window, cx);
             return;
         }
         let covered = vec![Range::new(origin, end)];
