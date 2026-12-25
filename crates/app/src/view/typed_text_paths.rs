@@ -140,6 +140,34 @@ fn deleting_the_sheet_enters_the_text_and_undo_brings_it_back(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn deleting_the_sheet_enters_the_text_of_the_formula_bar(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.select("A1");
+    app.update_in_window(|workspace, window, cx| workspace.open_formula_bar(window, cx));
+    app.update_in_window(|workspace, window, cx| {
+        let bar = workspace.formula_bar.as_ref().expect("the bar is open");
+        bar.input
+            .update(cx, |input, cx| input.set_value("kept", window, cx));
+    });
+    app.dispatch(actions::DeleteSheet);
+    app.answer_prompt(t!("button.delete"));
+    assert_eq!(sheet_count(&mut app), 1);
+    app.undo();
+    assert_eq!(first_a1(&mut app), "kept");
+}
+
+#[gpui_kit::test]
+fn a_refused_deletion_of_the_last_visible_sheet_leaves_the_text_open(cx: &mut TestAppContext) {
+    let mut book = two_sheets();
+    book.hide_sheet(SECOND).unwrap();
+    let mut app = typing(cx, book, "kept");
+    app.dispatch(actions::DeleteSheet);
+    assert!(!app.update(|workspace, _| workspace.prompts.blocks_input()));
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    assert_eq!(sheet_count(&mut app), 2);
+}
+
+#[gpui_kit::test]
 fn a_sheet_deletion_that_is_cancelled_keeps_the_text(cx: &mut TestAppContext) {
     let mut app = typing(cx, two_sheets(), "kept");
     app.dispatch(actions::DeleteSheet);
