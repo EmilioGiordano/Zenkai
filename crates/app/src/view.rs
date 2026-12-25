@@ -331,7 +331,7 @@ struct FormulaBarEdit {
     // The edit only lands where it started: same document, same sheet.
     sheet: SheetId,
     generation: u64,
-    original: String,
+    original: SharedString,
     _events: Subscription,
 }
 
@@ -3768,14 +3768,16 @@ impl Workspace {
         let pos = self.grid.read(cx).selection().active;
         // While a recalculation has the workbook the cell's text is unknown; opening
         // with an empty bar would then clear the cell on Enter.
-        let Some(original) = document
+        let Some(text) = document
             .workbook()
             .map(|wb| wb.edit_text(document.sheet, pos, zenkai_i18n::active().language()))
         else {
             return;
         };
         let (sheet, generation) = (document.sheet, document.generation());
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(original.clone()));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        // The input drops the line breaks of the cell: only another text than this one was typed.
+        let original = input.read(cx).value();
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 this.close_formula_bar(true, window, cx)
@@ -3806,9 +3808,9 @@ impl Workspace {
             .active()
             .is_some_and(|document| document.generation() == bar.generation);
         if commit && same_document {
-            let text = bar.input.read(cx).value().to_string();
+            let text = bar.input.read(cx).value();
             if text != bar.original {
-                self.commit_text(bar.sheet, bar.pos, text, window, cx);
+                self.commit_text(bar.sheet, bar.pos, text.to_string(), window, cx);
             }
         }
         let focus = self.grid.focus_handle(cx);
