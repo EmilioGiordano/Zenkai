@@ -194,6 +194,14 @@ fn quoted(name: &str) -> String {
     }
 }
 
+// As a target of a relationship holds it.
+fn percent_coded(name: &str) -> String {
+    name.replace(' ', "%20")
+        .replace('<', "%3C")
+        .replace('>', "%3E")
+        .replace('"', "%22")
+}
+
 // `part` of the source as it must be once its sheets are called `names`.
 fn expected(part: &str, names: [&str; 3]) -> String {
     let mut text = unescaped(&around_rows(part))
@@ -217,7 +225,7 @@ fn expected(part: &str, names: [&str; 3]) -> String {
         text = text
             .replace(
                 &format!("\u{2}{index}"),
-                &format!("{}!", quoted(new).replace(' ', "%20")),
+                &format!("{}!", percent_coded(&quoted(new))),
             )
             .replace(&format!("\u{3}{index}"), &format!("{}!", quoted(new)))
             .replace(&format!("\u{4}{index}"), new);
@@ -679,8 +687,19 @@ fn a_sheet_that_reads_a_moved_one_keeps_its_sparklines() {
     let mut book = open(&path);
     book.move_sheet(DATA, 1).unwrap();
     assert_eq!(save(&book, &path), []);
-    let name = "xl/worksheets/sheet2.xml";
-    assert_eq!(around_rows(&parts(&path)[name]), around_rows(&held[name]));
+    let sparklines = |parts: &Parts| {
+        let sheet = &parts["xl/worksheets/sheet2.xml"];
+        sheet[sheet.find("<extLst>").unwrap()..].to_string()
+    };
+    assert_eq!(sparklines(&parts(&path)), sparklines(&held));
+    assert_same_model(&book, &path);
+
+    book.undo().unwrap();
+    book.set_input(PLOTS, pos("A2"), "8").unwrap();
+    book.add_sheet().unwrap();
+    book.undo().unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(sparklines(&parts(&path)), sparklines(&held));
     assert_same_model(&book, &path);
 }
 
