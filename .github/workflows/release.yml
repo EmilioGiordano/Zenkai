@@ -100,7 +100,8 @@ jobs:
           - os: windows-latest
             target: windows-x64
             launcher: -p zenkai-launcher
-          - os: ubuntu-latest
+          # The oldest Ubuntu GitHub offers: a program built on a newer one does not start on it.
+          - os: ubuntu-22.04
             target: linux-x64
             launcher: ""
           - os: macos-latest
@@ -153,6 +154,10 @@ jobs:
       - name: Build
         shell: bash
         run: cargo build --locked --profile dist $RELEASE_PACKAGES
+
+      - name: Check the C library the programs ask for (Linux)
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/check-glibc.sh 2.35 target/dist/{zenkai,zenkai-mcp,zenkai-pdf-host,zenkai-values-host}
 
       - name: Fetch pdfium (Windows)
         if: runner.os == 'Windows'

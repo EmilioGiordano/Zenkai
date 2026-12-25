@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         system: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "linux"]' || format('["{0}"]', inputs.system)) }}
-    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'windows-latest' }}
     timeout-minutes: 60
     defaults:
       run:
@@ -87,6 +87,10 @@ jobs:
 
       - name: Build
         run: cargo build --locked --release -p zenkai -p zenkai-pdf-host -p zenkai-values-host -p zenkai-mcp
+
+      - name: Check the C library the programs ask for (Linux)
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/check-glibc.sh 2.35 target/release/{zenkai,zenkai-mcp,zenkai-pdf-host,zenkai-values-host}
 
       - name: Gather the files
         run: |
