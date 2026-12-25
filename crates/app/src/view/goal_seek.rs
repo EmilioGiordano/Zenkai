@@ -463,6 +463,22 @@ impl Workspace {
         true
     }
 
+    // The preview can come up while a save waits for another job, a file dialog or a question,
+    // so every step that goes on with a save asks this, and not only its start.
+    pub(super) fn refuse_to_save_a_preview(
+        &mut self,
+        id: WorkbookId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.goal_seek_previews(id) {
+            return false;
+        }
+        self.notify(Severity::Warning, t!("goal.finish_first"), cx);
+        self.save_ended(id, false, window, cx);
+        true
+    }
+
     pub(super) fn goal_seek_is_solving(&self) -> bool {
         match (&self.goal_seek, self.documents.active_id()) {
             (Session::Solving(solving), Some(id)) => solving.origin.document == id,
