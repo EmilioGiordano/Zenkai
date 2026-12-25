@@ -1385,6 +1385,64 @@ mod tests {
         assert_eq!(cells[&CellPos::parse_a1("A1").unwrap()].style.fill, None);
     }
 
+    const LINE_FILL: zenkai_types::Rgb = zenkai_types::Rgb(0xFF_FF_00);
+
+    fn filled_lines(lines: &[&str]) -> Workbook {
+        let mut workbook = Workbook::new_empty().unwrap();
+        for a1 in ["A1", "A2"] {
+            workbook
+                .set_input(SheetId(0), CellPos::parse_a1(a1).unwrap(), "x")
+                .unwrap();
+        }
+        for line in lines {
+            let change = zenkai_types::StyleChange::Fill(Some(LINE_FILL));
+            workbook
+                .apply_style(SheetId(0), Range::parse_a1(line).unwrap(), change)
+                .unwrap();
+        }
+        workbook
+    }
+
+    fn fills(workbook: Workbook, viewport: &str) -> HashMap<String, zenkai_types::Rgb> {
+        let document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+        document
+            .cells(&[Range::parse_a1(viewport).unwrap()], false)
+            .unwrap()
+            .into_iter()
+            .filter_map(|(pos, cell)| Some((pos.to_string(), cell.style.fill?)))
+            .collect()
+    }
+
+    #[test]
+    fn a_filled_column_or_row_shows_its_fill_past_the_used_cells() {
+        let filled = fills(filled_lines(&["E1:E1048576"]), "A1:G30");
+        assert_eq!(filled.len(), 30, "{filled:?}");
+        assert!((1..=30).all(|row| filled.get(&format!("E{row}")) == Some(&LINE_FILL)));
+
+        let filled = fills(filled_lines(&["A9:XFD9"]), "A1:G30");
+        assert_eq!(filled.len(), 7, "{filled:?}");
+        assert!(('A'..='G').all(|col| filled.get(&format!("{col}9")) == Some(&LINE_FILL)));
+    }
+
+    #[test]
+    fn a_rule_wins_over_the_fill_of_its_column_past_the_used_cells() {
+        use zenkai_engine::Preset;
+        let mut workbook = filled_lines(&["E1:E1048576"]);
+        workbook
+            .add_highlight_rule(
+                SheetId(0),
+                &[Range::parse_a1("E20:E1048576").unwrap()],
+                &HighlightRule::LessThan("10".into()),
+                Preset::LightRedFillDarkRedText,
+                || false,
+            )
+            .unwrap();
+        let filled = fills(workbook, "D18:F22");
+        assert_eq!(filled.len(), 5, "{filled:?}");
+        assert_eq!(filled["E19"], LINE_FILL);
+        assert_eq!(Some(filled["E20"]), RULE_FILL);
+    }
+
     #[test]
     fn blank_cells_no_rule_formats_stay_out_of_the_cache() {
         let selection = Range::parse_a1("A1:A2").unwrap();
