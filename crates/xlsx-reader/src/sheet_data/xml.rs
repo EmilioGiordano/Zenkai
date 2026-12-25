@@ -201,6 +201,7 @@ impl<'a> Scanner<'a, '_> {
                     if piece.is_empty() {
                         continue;
                     }
+                    let piece = with_line_feeds(piece);
                     text = Some(match text {
                         None => piece,
                         Some(before) => Cow::Owned(before.into_owned() + &piece),
@@ -298,6 +299,15 @@ fn attributes_run_together(raw: &[u8]) -> bool {
         }
     }
     false
+}
+
+// XML reads a CR LF or a lone CR of the file as one LF; quick-xml leaves that to its caller.
+// One written as a reference (`&#13;`) stays.
+fn with_line_feeds(text: Cow<'_, str>) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return text;
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 fn is_xml_char(c: char) -> bool {
