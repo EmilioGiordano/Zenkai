@@ -11,9 +11,12 @@ use crate::stream::{
 };
 
 // The tree of the part takes many times its bytes, so it is parsed this much at a time and
-// only the texts are kept. A larger piece saves nothing: the root tag parsed again with each
-// one is a few hundred bytes.
+// only the texts are kept. A larger piece saves nothing: what precedes the items, parsed again
+// with each one, is a few hundred bytes, and at most a sixteenth of it.
 const PIECE_BYTES: u64 = 1024 * 1024;
+
+// Writers put a declaration and a root tag with a few namespaces here.
+const MAX_HEAD_BYTES: u64 = PIECE_BYTES / 16;
 
 // Follows the bytes of a part and finds where the children of its root end, which are the
 // places it can be cut. What lies between two of them, the root tag and what leads to it
@@ -49,13 +52,31 @@ impl<'p> ItemEnds<'p> {
             if self.nesting.between_items() {
                 let position = self.read + end as u64;
                 self.check_item(position)?;
-                self.root_end = self.root_end.or(Some(position));
+                if self.root_end.is_none() {
+                    self.check_head(position)?;
+                    self.root_end = Some(position);
+                }
                 self.last = position;
             }
         }
         self.nesting.push(&chunk[start..])?;
         self.read += chunk.len() as u64;
-        self.check_item(self.read)
+        self.check_item(self.read)?;
+        match self.root_end {
+            Some(_) => Ok(()),
+            None => self.check_head(self.read),
+        }
+    }
+
+    fn check_head(&self, end: u64) -> Result<(), ReadError> {
+        if end > MAX_HEAD_BYTES {
+            return Err(ReadError::Unsafe(format!(
+                "part {} holds more than {} KB before its first item",
+                self.part,
+                MAX_HEAD_BYTES / 1024
+            )));
+        }
+        Ok(())
     }
 
     fn check_item(&self, end: u64) -> Result<(), ReadError> {
@@ -134,8 +155,7 @@ fn read_pieces<R: Read>(
             continue;
         };
         let whole = ends.last - parsed;
-        // A long head is parsed again with each piece, so the pieces grow with it.
-        if whole - head < piece_bytes.max(head) {
+        if whole - head < piece_bytes {
             continue;
         }
         let head_bytes = head as usize;
