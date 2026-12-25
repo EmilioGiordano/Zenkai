@@ -549,6 +549,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   while the spills are evaluated (`src/spill_reads.rs`, `src/model.rs`,
   `order_grown_spills`). Upstream has the fault. Tests:
   `src/test/dynamic_evaluation/test_evaluation_order.rs`.
+- A formula that a spill blocked is evaluated again when that spill shrinks later in the same
+  evaluation, instead of keeping `#SPILL!` over empty cells until the next one
+  (`src/spill_reads.rs`, `evaluate_cells` and `set_cells_with_result` in `src/model.rs`).
+  Needs the patch before this one. Tests:
+  `src/test/dynamic_evaluation/test_spill_after_shrink.rs` and
+  `only_a_spill_that_blocked_a_formula_frees_cells` in `src/spill_reads.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is

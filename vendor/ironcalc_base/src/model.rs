@@ -1117,15 +1117,16 @@ impl<'a> Model<'a> {
                             // and must never prevent the formula from re-spilling (this
                             // matters after undo restores a SpillCell while the anchor's
                             // stored `r` is still (1,1) from a prior #SPILL! evaluation).
-                            let blocking = sheet_data
-                                .get(r, c)
-                                .map(|cell| match cell {
-                                    Cell::EmptyCell { .. } => false,
-                                    Cell::SpillCell(spill) if spill.a == (row, column) => false,
-                                    _ => true,
-                                })
-                                .unwrap_or(false);
-                            if blocking {
+                            let blocking = sheet_data.get(r, c).filter(|cell| match cell {
+                                Cell::EmptyCell { .. } => false,
+                                Cell::SpillCell(spill) => spill.a != (row, column),
+                                _ => true,
+                            });
+                            if let Some(blocking) = blocking {
+                                if let Some((anchor_row, anchor_column)) = blocking.spill_anchor() {
+                                    self.spill_reads
+                                        .blocked_by((sheet, anchor_row, anchor_column));
+                                }
                                 return self.set_cells_with_result(
                                     cell_reference,
                                     cell,
@@ -1780,12 +1781,15 @@ impl<'a> Model<'a> {
                     self.keep_opened_value(key, &original_cell);
                 }
 
-                if original_cell.dynamic_range().is_some() {
+                if let Some(old) = original_cell.dynamic_range() {
                     let size = self
                         .fetch_cell(cell_reference)
                         .and_then(Cell::dynamic_range);
                     if size.is_some_and(|(width, height)| width > held.0 || height > held.1) {
                         self.spill_reads.grew(cell_reference);
+                    }
+                    if size.is_some_and(|(width, height)| width < old.0 || height < old.1) {
+                        self.spill_reads.shrank(cell_reference);
                     }
                 }
 
@@ -3648,7 +3652,8 @@ impl<'a> Model<'a> {
     /// Phase 1 evaluates all spill-capable cells first (in dependency order), so their spill
     /// areas are populated before any other cell reads from them.  When a spill cell reaches
     /// a position that an earlier spill cell depends on, directly or through other formulas,
-    /// the two cells are reordered and the phase restarts.  A restart bound of N*N prevents
+    /// the two cells are reordered and the phase restarts.  It also restarts when a spill that
+    /// blocked another cell shrinks.  A restart bound of N*N prevents
     /// infinite loops caused by circular dependencies between spill cells.
     ///
     /// Phase 2 evaluates every remaining cell in natural order.  Because all spill areas have
@@ -3725,6 +3730,11 @@ impl<'a> Model<'a> {
                     restart_count += 1;
                     break;
                 }
+            }
+            // The cells it left stay empty, so whatever it blocked fits in the next round.
+            if !retry && self.spill_reads.freed_cells() {
+                retry = true;
+                restart_count += 1;
             }
         }
         self.spill_reads.finish();
