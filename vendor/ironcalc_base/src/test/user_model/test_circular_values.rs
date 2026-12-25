@@ -234,6 +234,42 @@ fn zeros_of_a_circle_are_no_values_in_a_file_that_asks_for_a_calculation() {
 }
 
 #[test]
+fn a_zero_kept_for_a_function_not_known_is_a_reason_of_its_own_to_ask() {
+    for (value, is_own) in [(Some(0.0), true), (None, true), (Some(7.0), false)] {
+        let (model, asks) = opened_asking(&[
+            (1, 1, "=A2+1", Some(0.0)),
+            (2, 1, "=A1+1", Some(0.0)),
+            (3, 1, "=A1*2", Some(0.0)),
+            (1, 3, "=MYMACRO(1)", value),
+        ]);
+        assert_eq!(column_a(&model), CIRCULAR);
+        assert_eq!(asks, is_own, "{value:?}");
+    }
+}
+
+// Its numbers go with those of the circle it reads, so nothing is left that Excel would keep.
+#[test]
+fn a_circle_with_numbers_that_reads_one_of_zeros_shows_the_error_too() {
+    let zeros = [
+        (1, 5, "=E2", Some(0.0)),
+        (2, 5, "=E1", Some(0.0)),
+        (1, 7, "=G2", Some(3.0)),
+        (2, 7, "=G1", Some(3.0)),
+    ];
+    for from in ["E1", "IFERROR(E2,0)"] {
+        let mut seed = seed_reading(from, &zeros);
+        seed.workbook.settings.calculation.full_calculation_on_load = true;
+        let model = opened(seed);
+        assert_eq!(column_a(&model), CIRCULAR);
+        assert_eq!(text(&model, 1, 5), "#CIRC!");
+        assert_eq!(text(&model, 1, 7), "3");
+        let settings = &model.get_model().workbook.settings;
+        assert!(!settings.calculation.full_calculation_on_load);
+        assert_as_evaluated_whole(&model);
+    }
+}
+
+#[test]
 fn each_circle_is_taken_by_its_own_values() {
     let (model, asks) = opened_asking(&[
         (1, 1, "=A2+1", Some(0.0)),

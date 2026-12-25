@@ -500,6 +500,8 @@ const ZEROS: &str = r#"<c r="C1"><f>D1+1</f><v>0</v></c><c r="D1"><f>C1-1</f><v>
 fn a_file_that_asks_for_itself_keeps_its_request() {
     let own = r#"<calcPr fullCalcOnLoad="1" iterate="1"/>"#;
     let with_another = format!(r#"{ZEROS}<c r="E1"><f>J1+1</f></c>"#);
+    // As a program writes that gives every formula a 0 and leaves the rest to Excel.
+    let with_unknown = format!(r#"{ZEROS}<c r="E1"><f>MYMACRO(1)</f><v>0</v></c>"#);
     for (cells, shown) in [
         (r#"<c r="C1"><f>J1+1</f></c>"#, ["2", ""]),
         (
@@ -507,6 +509,7 @@ fn a_file_that_asks_for_itself_keeps_its_request() {
             ["#CIRC!", ""],
         ),
         (with_another.as_str(), ["#CIRC!", "#CIRC!"]),
+        (with_unknown.as_str(), ["#CIRC!", "#CIRC!"]),
         (
             r#"<c r="C1"><f>D1+1</f><v>5</v></c><c r="D1"><f>C1-1</f><v>4</v></c>"#,
             ["5", "4"],
@@ -554,41 +557,59 @@ fn the_zeros_of_a_file_that_asks_for_nothing_are_its_numbers() {
 // Zenkai keeps what a file holds for a formula that leads to a function it does not know, so a 0
 // there would pass for the value of Excel.
 #[test]
-fn a_circle_through_a_name_is_saved_as_0_unless_the_name_may_call_a_function() {
+fn a_circle_through_a_name_is_saved_as_0_unless_it_leads_to_a_function_not_known() {
+    // Name, its text, the cell of column C that reads it and whether it is saved as 0.
+    let names = [
+        ("spot", "Sheet1!$D$1", "=spot+1", true),
+        ("total", "SUM(Sheet1!$D$2:$D$2)", "=total", true),
+        ("twice", "(Sheet1!$D$3+1)*2", "=twice", true),
+        ("over", "twice+Sheet1!$D$4", "=over", true),
+        ("macro", "Sheet1!$D$5+MYMACRO(1)", "=macro", false),
+        ("later", "macro+Sheet1!$D$6", "=later", false),
+        ("plus", "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)", "=plus(D7)", true),
+    ];
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), BARE);
     edit_part(&path, WORKBOOK_PART, |part| {
         let end = "</definedNames>";
         assert_eq!(part.matches(end).count(), 1);
-        let names = r#"<definedName name="spot">Sheet1!$D$1</definedName><definedName name="macro">Sheet1!$D$2+MYMACRO(1)</definedName>"#;
-        part.replacen(end, &format!("{names}{end}"), 1)
+        let defined: String = names
+            .iter()
+            .map(|(name, text, ..)| format!(r#"<definedName name="{name}">{text}</definedName>"#))
+            .collect();
+        part.replacen(end, &format!("{defined}{end}"), 1)
     });
     let mut book = open(&path, XlsxReader::Fast);
-    type_all(
-        &mut book,
-        &[
-            (MAIN, "C1", "=spot+1"),
-            (MAIN, "D1", "=C1"),
-            (MAIN, "C2", "=macro"),
-            (MAIN, "D2", "=C2*2"),
-        ],
-    );
-    let shown = ["C1", "D1", "C2", "D2"].map(|cell| (MAIN, cell, "#CIRC!"));
-    assert_shown(&book, &shown, "typed");
-    save(&book, &path, SaveTarget::Document);
-    for (cell, written) in [
-        ("C1", r#"<c r="C1"><f>spot+1</f><v>0</v></c>"#),
-        ("D1", r#"<c r="D1"><f>C1</f><v>0</v></c>"#),
-        (
-            "C2",
-            r#"<c r="C2" cm="1"><f t="array" ref="C2:C2">macro</f></c>"#,
-        ),
-        ("D2", r#"<c r="D2"><f>C2*2</f><v>0</v></c>"#),
-    ] {
-        assert_eq!(element(&path, MAIN, cell), written);
+    let mut cells = Vec::new();
+    for (row, (.., typed, is_zero)) in (1..).zip(&names) {
+        let (reader, closing) = (format!("C{row}"), format!("D{row}"));
+        book.set_input(MAIN, at(&reader), typed).unwrap();
+        // Each its own formula, so none is written as shared.
+        let formula = format!("={reader}*{}", row + 1);
+        book.set_input(MAIN, at(&closing), &formula).unwrap();
+        cells.push((reader, *is_zero));
+        cells.push((closing, true));
     }
-    for reader in READERS {
-        assert_shown(&open(&path, reader), &shown, "names");
+    let package = dir.path().join("package.xlsx");
+    std::fs::write(&package, book.to_xlsx().unwrap()).unwrap();
+    save(&book, &path, SaveTarget::Document);
+    for file in [&package, &path] {
+        for (cell, is_zero) in &cells {
+            assert_eq!(book.cell(MAIN, at(cell)).text, "#CIRC!", "{cell}");
+            let written = element(file, MAIN, cell);
+            let end = if *is_zero {
+                "</f><v>0</v></c>"
+            } else {
+                "</f></c>"
+            };
+            assert!(written.ends_with(end), "{written}");
+        }
+        for reader in READERS {
+            let reopened = open(file, reader);
+            for (cell, _) in &cells {
+                assert_eq!(reopened.cell(MAIN, at(cell)).text, "#CIRC!", "{cell}");
+            }
+        }
     }
 }
 
