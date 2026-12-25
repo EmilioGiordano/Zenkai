@@ -163,6 +163,11 @@ fn names_lose_the_tables_of_a_deleted_sheet() {
     let before = book.defined_names();
     for target in [SaveTarget::Copy, SaveTarget::Document] {
         book.delete_sheet(SALES).unwrap();
+        for (name, _, after) in cases {
+            let held = book.defined_names();
+            let held = held.iter().find(|held| held.name == name).unwrap();
+            assert_eq!(held.refers_to, after, "{name}");
+        }
         expect(&book, SaveTarget::Copy, true);
         book.undo().unwrap();
         assert_eq!(book.defined_names(), before);
