@@ -281,6 +281,7 @@ fn verify_file(path: &Path, cap: u64) -> Result<(), EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file::Leftovers;
     use crate::workbook::Engine;
     use zenkai_types::{CellPos, SheetId};
 
@@ -384,13 +385,21 @@ mod tests {
     }
 
     #[test]
-    fn a_temp_file_left_by_this_process_does_not_block_the_next_dump() {
+    fn a_dump_skips_the_temp_files_it_did_not_create_and_leaves_them() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.zkh");
-        fs::write(temp_path(&path), b"left behind").unwrap();
+        let of_this_process = dir
+            .path()
+            .join(format!("~$book.zkh.{}.tmp", std::process::id()));
+        fs::write(&of_this_process, b"theirs").unwrap();
+        let leftovers = Leftovers::plant(dir.path(), "book.zkh");
+        let before = fs::read_dir(dir.path()).unwrap().count();
         write_bytes(&path, b"cells", MAX_DUMP_BYTES).unwrap();
         assert_eq!(read_dump(&path, MAX_DUMP_BYTES).unwrap(), b"cells");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(&of_this_process).unwrap(), b"theirs");
+        assert!(leftovers.skipped_all());
+        leftovers.assert_untouched();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before + 1);
     }
 
     #[test]

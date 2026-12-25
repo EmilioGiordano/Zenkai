@@ -315,26 +315,44 @@ mod tests {
     }
 
     #[test]
-    fn the_temp_file_of_a_dump_goes_with_the_dump() {
+    fn the_temp_files_of_a_dump_go_with_the_dump() {
         let dir = tempfile::tempdir().unwrap();
         let _lock = lock_session(dir.path()).unwrap();
         let own = dump_file(dir.path(), WorkbookId(1));
         let own_name = own.file_name().unwrap().to_string_lossy().into_owned();
-        let own_temp = dir.path().join(format!("~${own_name}.4242.tmp"));
-        let dead_temp = dir.path().join("~$autosave-1-1-0.zkh.99.tmp");
-        let live_temp = dir.path().join("~$autosave-2-2-0.zkh.99.tmp");
-        let stranger = dir.path().join("~$report.xlsx.99.tmp");
-        for file in [&own_temp, &dead_temp, &live_temp, &stranger] {
-            std::fs::write(file, b"x").unwrap();
-        }
+        let file = |name: String| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        // With the count of the attempt, and without it as 0.1.4 named them.
+        let temps_of =
+            |dump: &str| ["99.7", "99"].map(|attempt| file(format!("~${dump}.{attempt}.tmp")));
+        let own_temps = temps_of(&own_name);
+        let dead_temps = temps_of("autosave-1-1-0.zkh");
+        let live_temps = temps_of("autosave-2-2-0.zkh");
+        let strangers = [
+            "~$report.xlsx.99.7.tmp",
+            "~$report.zkh.99.7.tmp",
+            "~$autosave-1-1-0.zkh.99.7.3.tmp",
+            "~$autosave-1-1-0.zkh.99.x.tmp",
+            "~$autosave-1-1-0.zkh..7.tmp",
+            "~$autosave-1-1-0.zkh.tmp",
+        ]
+        .map(|name| file(name.to_string()));
         let live_lock = std::fs::File::create(dir.path().join("autosave-2-2.lock")).unwrap();
         live_lock.lock().unwrap();
         remove_dead_dumps(dir.path());
-        assert!(!dead_temp.exists());
-        assert!(own_temp.exists() && live_temp.exists() && stranger.exists());
+        assert!(dead_temps.iter().all(|temp| !temp.exists()));
+        assert!(own_temps.iter().all(|temp| temp.exists()));
         remove_own_dumps(dir.path());
-        assert!(!own_temp.exists());
-        assert!(live_temp.exists() && stranger.exists());
+        assert!(own_temps.iter().all(|temp| !temp.exists()));
+        assert!(
+            live_temps
+                .iter()
+                .chain(&strangers)
+                .all(|kept| kept.exists())
+        );
     }
 
     #[test]
