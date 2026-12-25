@@ -447,6 +447,56 @@ fn a_renamed_sheet_is_written_whole_when_the_file_lacks_its_values() {
 }
 
 #[test]
+fn a_rename_leaves_an_error_only_the_file_holds_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("field.xlsx");
+    all_rows_read_data(&path, "8", |reader| {
+        reader.write_number(500, 0, 7.0).unwrap();
+    });
+    let field = r##"<c r="A501" t="e"><v>#FIELD!</v></c>"##;
+    let part = "xl/worksheets/sheet2.xml";
+    edit_part(&path, part, r#"<c r="A501"><v>7</v></c>"#, field);
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "New data").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let sheet = unescaped(&parts(&path)[part]);
+    assert!(sheet.contains(field), "{sheet}");
+    assert_eq!(sheet.matches("'New data'!$A$1*2").count(), 40, "{sheet}");
+}
+
+// The deletion takes one table out of the file, and its undo does not bring it back there.
+#[test]
+fn a_rename_does_not_tell_again_of_a_table_the_file_lost_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tables.xlsx");
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    data.write_number(0, 0, 4.0).unwrap();
+    let reader = source.add_worksheet().set_name("Reader").unwrap();
+    for row in 0..40 {
+        let formula = Formula::new("=Data!$A$1*2").set_result("8");
+        reader.write_formula(row, 0, formula).unwrap();
+    }
+    for (first, name) in [(2, "First"), (10, "Second")] {
+        let table = Table::new().set_name(name);
+        reader.add_table(first, 3, first + 3, 4, &table).unwrap();
+    }
+    source.save(&path).unwrap();
+    let mut book = open(&path);
+    let reader = SheetId(1);
+    book.delete_rows(reader, RowIdx::clamped(2), 4).unwrap();
+    save(&book, &path);
+    book.undo().unwrap();
+    assert_eq!(save(&book, &path), [Unsupported::Tables]);
+    book.rename_sheet(DATA, "New data").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let sheet = unescaped(&parts(&path)["xl/worksheets/sheet2.xml"]);
+    assert_eq!(sheet.matches("'New data'!$A$1*2").count(), 40, "{sheet}");
+    assert_eq!(sheet.matches("<tablePart ").count(), 1, "{sheet}");
+    assert_relationships_resolve(&parts(&path));
+}
+
+#[test]
 fn an_ordinary_edit_of_every_row_writes_the_sheet_whole_and_says_what_it_loses() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("edited.xlsx");
