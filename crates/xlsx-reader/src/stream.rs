@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -10,7 +11,7 @@ use crate::limits::{
     self, BYTES_PER_UNIQUE_STRING, CellBudget, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES,
     MAX_WHOLE_PART_BYTES, Route, Usage,
 };
-use crate::nesting::{NestingCheck, is_xml_part};
+use crate::nesting::NestingCheck;
 
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
 
@@ -777,7 +778,8 @@ enum WholeLimit {
     Peek,
 }
 
-// `nest_checked` is false for a part another pass over it has already counted.
+// Whoever reads a part whole parses it, so its nesting is always checked: here, or, when
+// `nest_checked` is false, by another pass that has already counted it.
 fn read_part_with<R: Read>(
     mut guard: Guard<'_, R>,
     part: &str,
@@ -786,7 +788,7 @@ fn read_part_with<R: Read>(
 ) -> Result<Vec<u8>, ReadError> {
     let mut bytes = Vec::with_capacity(CHUNK_BYTES);
     let mut chunk = [0u8; CHUNK_BYTES];
-    let mut nesting = (nest_checked && is_xml_part(part)).then(|| NestingCheck::new(part));
+    let mut nesting = nest_checked.then(|| NestingCheck::new(part));
     loop {
         match guard.read_chunk(&mut chunk)? {
             0 => {
@@ -814,12 +816,28 @@ fn read_part_with<R: Read>(
 // What becomes of a part once this walk is past it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartUse {
-    // IronCalc holds it as one tree.
+    // IronCalc holds it as one tree, or its name says that it is XML.
     Whole,
+    // Nothing is known to parse it, so it may be anything: an image, macros, a drawing with
+    // unclosed tags. It is never refused for its nesting, only kept from being parsed.
+    Unclaimed,
     // IronCalc's importer reads its cells, which are counted here.
     ImportedWorksheet,
     // Read again a piece at a time, so only its items have to fit in memory.
     SharedStrings,
+}
+
+impl PartUse {
+    // For a part that is neither a worksheet nor the shared strings. `importer_parts` holds
+    // the entries the importer parses, whatever their names.
+    pub(crate) fn of(name: &str, importer_parts: &HashMap<String, NonZeroU64>) -> PartUse {
+        let lower = name.to_ascii_lowercase();
+        let named_xml = lower.ends_with(".xml") || lower.ends_with(".rels");
+        match named_xml || importer_parts.contains_key(name) {
+            true => PartUse::Whole,
+            false => PartUse::Unclaimed,
+        }
+    }
 }
 
 // Streams one part through the budgets and inflates it whole only when it may hold
@@ -846,10 +864,11 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
         let mut guard = budgets.stream(entry, meter, &name);
         let mut filter = match part_use {
             PartUse::SharedStrings => Prefilter::watching(&[PHONETIC_RUN]),
-            PartUse::Whole | PartUse::ImportedWorksheet => Prefilter::new(),
+            PartUse::Whole | PartUse::Unclaimed | PartUse::ImportedWorksheet => Prefilter::new(),
         };
         let mut counter = CellCounter::new();
-        let mut nesting = is_xml_part(&name).then(|| NestingCheck::new(&name));
+        let mut nesting = NestingCheck::new(&name);
+        let mut nested = Ok(());
         let mut chunk = [0u8; CHUNK_BYTES];
         let mut inflated = 0u64;
         loop {
@@ -857,11 +876,14 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
                 0 => break,
                 read => {
                     inflated += read as u64;
-                    if part_use == PartUse::Whole {
+                    if matches!(part_use, PartUse::Whole | PartUse::Unclaimed) {
                         guard.whole_fits(inflated)?;
                     }
-                    if let Some(nesting) = &mut nesting {
-                        nesting.push(&chunk[..read])?;
+                    if nested.is_ok() {
+                        match nesting.push(&chunk[..read]) {
+                            Err(error) if part_use == PartUse::Unclaimed => nested = Err(error),
+                            checked => checked?,
+                        }
                     }
                     filter.push(&chunk[..read]);
                     if part_use == PartUse::ImportedWorksheet {
@@ -875,7 +897,10 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
             budgets.check_tree(&name, inflated.saturating_mul(dom_loads.get()))?;
         }
         let usage = counter.usage();
-        if !filter.hit() {
+        if let Err(error) = &nested {
+            tracing::debug!(%error, part = %name, "a part nothing else parses is not inspected");
+        }
+        if !filter.hit() || nested.is_err() {
             return Ok((name, Vec::new(), usage));
         }
         (name, usage)
@@ -883,7 +908,7 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
     let limit = match part_use {
         PartUse::SharedStrings => return Ok((name, PHONETIC_RUN_TAG.to_vec(), usage)),
         PartUse::ImportedWorksheet => WholeLimit::DomCharged,
-        PartUse::Whole => WholeLimit::KeptWhole,
+        PartUse::Whole | PartUse::Unclaimed => WholeLimit::KeptWhole,
     };
     let entry = archive
         .by_name(&name)
@@ -1260,6 +1285,37 @@ mod tests {
         let mut archive = zip::ZipArchive::new(meter.wrap(std::io::Cursor::new(bytes))).unwrap();
         read_part_if_checked(&mut archive, 0, &meter, budgets, part_use, NonZeroU64::MIN)
             .map(|(_, part, _)| part.len())
+    }
+
+    #[test]
+    fn a_part_nothing_parses_is_never_refused_nor_handed_over_nested_too_deep() {
+        let deep = |levels: usize| format!("<f>{}</f>", "<a>".repeat(levels - 1));
+        let read = |levels: usize, part_use: PartUse| {
+            let bytes = stored_zip("xl/part.bin", deep(levels).as_bytes());
+            read_checked(&bytes, &budgets(), part_use)
+        };
+        let cap = crate::nesting::MAX_XML_DEPTH;
+        for part_use in [PartUse::Unclaimed, PartUse::Whole] {
+            assert_eq!(read(cap, part_use).unwrap(), deep(cap).len());
+        }
+        assert_eq!(read(cap + 1, PartUse::Unclaimed).unwrap(), 0);
+        for part_use in [PartUse::Whole, PartUse::ImportedWorksheet] {
+            let error = read(cap + 1, part_use).unwrap_err();
+            assert!(error.to_string().contains("nests"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_part_is_the_importers_by_its_list_or_by_its_name() {
+        let importer_parts = HashMap::from([("xl/theme/a.dat".to_string(), NonZeroU64::MIN)]);
+        for (name, part_use) in [
+            ("xl/theme/a.dat", PartUse::Whole),
+            ("xl/other.XML", PartUse::Whole),
+            ("xl/_rels/a.dat.rels", PartUse::Whole),
+            ("xl/media/a.png", PartUse::Unclaimed),
+        ] {
+            assert_eq!(PartUse::of(name, &importer_parts), part_use, "{name}");
+        }
     }
 
     #[test]

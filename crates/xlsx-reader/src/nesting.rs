@@ -15,11 +15,6 @@ pub const MAX_XML_DEPTH: usize = 256;
 // definition of a pivot table.
 const MAX_ATTRIBUTES_IN_SCOPE: usize = 256;
 
-pub(crate) fn is_xml_part(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.ends_with(".xml") || name.ends_with(".rels")
-}
-
 #[derive(Clone, Copy)]
 enum State {
     Text,
@@ -167,9 +162,6 @@ impl<'p> NestingCheck<'p> {
 }
 
 pub(crate) fn check_nesting(part: &str, bytes: &[u8]) -> Result<(), ReadError> {
-    if !is_xml_part(part) {
-        return Ok(());
-    }
     NestingCheck::new(part).push(bytes)
 }
 
@@ -222,13 +214,6 @@ mod tests {
     #[test]
     fn a_hundred_thousand_levels_are_refused_without_nesting() {
         assert!(refused(&nested(100_000)));
-    }
-
-    #[test]
-    fn only_xml_parts_are_counted() {
-        let deep = nested(MAX_XML_DEPTH + 1);
-        assert!(check_nesting("xl/media/image1.png", deep.as_bytes()).is_ok());
-        assert!(check_nesting("xl/_rels/workbook.xml.RELS", deep.as_bytes()).is_err());
     }
 
     #[test]

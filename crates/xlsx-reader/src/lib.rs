@@ -295,6 +295,14 @@ fn read_phases<R: Read + Seek>(
     let known = KnownParts {
         worksheets: positions,
         shared_strings: &strings_name,
+        importer_parts: importer_part_loads(
+            &mut archive,
+            &mut entries,
+            meter,
+            &budgets,
+            &package.importer_sheets,
+            budgets.whole_cap(),
+        )?,
     };
     budgets.expect_sheet_bytes(declared);
     let job = Job::new(open, &package, &budgets, &tasks, plan);
@@ -450,6 +458,7 @@ struct KnownParts<'a> {
     // Each worksheet's position in the workbook.
     worksheets: std::collections::HashMap<&'a str, usize>,
     shared_strings: &'a str,
+    importer_parts: std::collections::HashMap<String, NonZeroU64>,
 }
 
 // Every archive entry in order: worksheets from their thread or streamed here, the other
@@ -499,13 +508,13 @@ fn stream_entries<R: Read + Seek>(
             sheets[position] = Some(streamed);
             continue;
         }
-        if skipped_part(&entry_name) {
+        if skipped_part(&entry_name) && !known.importer_parts.contains_key(&entry_name) {
             inspect(&entry_name, &[])?;
             continue;
         }
         let part_use = match entry_name == known.shared_strings {
             true => PartUse::SharedStrings,
-            false => PartUse::Whole,
+            false => PartUse::of(&entry_name, &known.importer_parts),
         };
         let (_, part, _) =
             read_part_if_checked(archive, index, meter, budgets, part_use, NonZeroU64::MIN)?;
@@ -516,13 +525,15 @@ fn stream_entries<R: Read + Seek>(
 
 // Every part of the archive, streamed once with the budgets enforced and handed to
 // `inspect`; parts the model never uses arrive without their bytes. Worksheets are
-// read whole here, so this is for readers that parse the rows themselves.
+// read whole here, so this is for readers that parse the rows themselves. Only `inspect`
+// parses anything here, so no part is the importer's.
 pub fn scan_parts(bytes: &[u8], inspect: &Inspect<'_>) -> Result<(), ReadError> {
     let meter = CompressedMeter::new();
     let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
     limits::check_archive(&mut archive)?;
     let budgets = Budgets::production();
+    let importer_parts = std::collections::HashMap::new();
     for index in 0..archive.len() {
         let entry_name = {
             let entry = archive
@@ -539,7 +550,7 @@ pub fn scan_parts(bytes: &[u8], inspect: &Inspect<'_>) -> Result<(), ReadError> 
             index,
             &meter,
             &budgets,
-            PartUse::Whole,
+            PartUse::of(&entry_name, &importer_parts),
             NonZeroU64::MIN,
         )?;
         inspect(&entry_name, &part)?;
@@ -574,7 +585,14 @@ fn scan_archive<R: Read + Seek>(
     let mut entries = PartEntries::default();
     let package_sheets = importer_worksheet_paths(archive, &mut entries, meter, budgets)?;
     let part_loads = match &package_sheets {
-        Some(sheets) => importer_part_loads(archive, &mut entries, meter, budgets, sheets)?,
+        Some(sheets) => importer_part_loads(
+            archive,
+            &mut entries,
+            meter,
+            budgets,
+            sheets,
+            package::PEEK_CAP_BYTES,
+        )?,
         None => std::collections::HashMap::new(),
     };
     let strings_name = entries.entry_name(archive, SHARED_STRINGS_PART)?;
@@ -611,7 +629,7 @@ fn scan_archive<R: Read + Seek>(
         } else if entry_name == strings_name && !part_loads.contains_key(&entry_name) {
             PartUse::SharedStrings
         } else {
-            PartUse::Whole
+            PartUse::of(&entry_name, &part_loads)
         };
         let (_, part, usage) = read_part_if_checked(
             archive,
