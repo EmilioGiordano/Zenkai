@@ -29,7 +29,7 @@ use ironcalc_base::{
 
 use crate::error::XlsxError;
 
-use shared_strings::read_shared_strings;
+use shared_strings::{read_shared_strings, SharedStrings};
 
 pub use shared_strings::read_shared_strings_from_string;
 
@@ -138,7 +138,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     let core_path = entries.entry_name(&mut archive, "docProps/core.xml")?;
 
     let budget = ironcalc_base::open_budget::production_budget_bytes();
-    let mut shared_strings = match shared_strings {
+    let shared_strings = match shared_strings {
         Some(shared_strings) => shared_strings,
         None => {
             oversized_part(
@@ -150,6 +150,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             read_shared_strings(&mut archive, &shared_strings_path)?
         }
     };
+    let mut shared_strings = SharedStrings::new(shared_strings);
     let mut workbook = load_workbook(&mut archive, &workbook_path)?;
     let rels = load_relationships(&mut archive, &rels_path)?;
     let theme_path = resolve_theme_path(&rels)
@@ -231,7 +232,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         },
     );
     Ok(Workbook {
-        shared_strings,
+        shared_strings: shared_strings.into_strings(),
         defined_names: workbook.defined_names,
         worksheets,
         styles,

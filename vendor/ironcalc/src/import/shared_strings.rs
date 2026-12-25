@@ -1,8 +1,65 @@
-use std::io::Read;
+use std::{
+    collections::{hash_map::RandomState, HashMap},
+    hash::BuildHasher,
+    io::Read,
+};
 
 use roxmltree::Node;
 
 use crate::error::XlsxError;
+
+/// The shared strings while the sheets are read. A text that a cell holds itself becomes one.
+pub(crate) struct SharedStrings {
+    strings: Vec<String>,
+    // The first string of each text, by the hash of the text. Most files have no such cell,
+    // so it is built for the first one.
+    first: Option<HashMap<u64, Vec<usize>>>,
+    hasher: RandomState,
+}
+
+impl SharedStrings {
+    pub(crate) fn new(strings: Vec<String>) -> SharedStrings {
+        SharedStrings {
+            strings,
+            first: None,
+            hasher: RandomState::new(),
+        }
+    }
+
+    /// The index of the first string equal to `text`, which is added when there is none
+    pub(crate) fn index_of(&mut self, text: &str) -> usize {
+        let strings = &self.strings;
+        let hasher = &self.hasher;
+        let find = |indexes: &[usize], text: &str| {
+            indexes
+                .iter()
+                .copied()
+                .find(|index| strings.get(*index).is_some_and(|string| string == text))
+        };
+        let first = self.first.get_or_insert_with(|| {
+            let mut first: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
+            for (index, string) in strings.iter().enumerate() {
+                let indexes = first.entry(hasher.hash_one(string.as_str())).or_default();
+                if find(indexes, string).is_none() {
+                    indexes.push(index);
+                }
+            }
+            first
+        });
+        let indexes = first.entry(hasher.hash_one(text)).or_default();
+        if let Some(index) = find(indexes, text) {
+            return index;
+        }
+        let index = strings.len();
+        indexes.push(index);
+        self.strings.push(text.to_string());
+        index
+    }
+
+    pub(crate) fn into_strings(self) -> Vec<String> {
+        self.strings
+    }
+}
 
 /// Reads the list of shared strings in an Excel workbook
 /// Note than in IronCalc we lose _internal_ styling of a string
