@@ -225,7 +225,7 @@ use crate::calm::{Calm, Rule, SHELL_RADIUS};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
-use crate::clipboard;
+use crate::clipboard::{self, PastedValue};
 use crate::close_prompt::{CloseGoal, Departure};
 use crate::csv_export_size::ExportSize;
 use crate::csv_io;
@@ -3127,8 +3127,11 @@ impl Workspace {
                     }
                     None => {
                         let at = clip.shape.first_cell().unwrap_or(clip.range.start);
-                        let input = wb.input(clip.sheet, at);
-                        wb.fill_with(sheet, at, &input, selection)?;
+                        let value = match wb.constant_text(clip.sheet, at) {
+                            Some(text) => PastedValue::Text(text),
+                            None => PastedValue::Typed(wb.input(clip.sheet, at)),
+                        };
+                        value.fill(wb, sheet, at, selection)?;
                     }
                 },
                 (None, Some(rows)) => {
@@ -3214,12 +3217,9 @@ impl Workspace {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => clipboard::values_only(&text),
                 };
-                let value = rows
-                    .into_iter()
-                    .next()
-                    .and_then(|row| row.into_iter().next())
-                    .unwrap_or_default();
-                wb.fill_with(sheet, origin, &value, selection)?;
+                let value = rows.into_iter().flatten().next();
+                let value = value.unwrap_or_else(|| PastedValue::Typed(String::new()));
+                value.fill(wb, sheet, origin, selection)?;
                 wb.areas_around_skipped(sheet, &[selection])
             });
             if !written {
@@ -3235,7 +3235,7 @@ impl Workspace {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => clipboard::values_only(&text),
             };
-            wb.set_inputs(sheet, origin, &rows).map(|()| covered)
+            clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
         });
         if !written {
             return;

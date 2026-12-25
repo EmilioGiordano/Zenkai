@@ -2827,6 +2827,19 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// What `set_user_input` needs for a cell to hold exactly `text`: a leading `'` when it
+    /// would be stored as something else, and none under `@`, which keeps it verbatim.
+    pub fn input_for_text(&self, sheet: u32, row: i32, column: i32, text: &str) -> String {
+        let is_text_format = self
+            .get_cell_style_index(sheet, row, column)
+            .is_ok_and(|style| self.workbook.styles.style_is_text_format(style));
+        if !is_text_format && self.text_would_retype(text) {
+            format!("'{text}")
+        } else {
+            text.to_string()
+        }
+    }
+
     // Whether `set_user_input` would store `value` as something other than that exact string.
     pub(crate) fn text_would_retype(&self, value: &str) -> bool {
         if value.is_empty() {

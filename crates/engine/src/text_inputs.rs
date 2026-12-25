@@ -1,0 +1,57 @@
+use ironcalc::base::cell::CellValue;
+use ironcalc::base::types::Cell;
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+
+use crate::EngineError;
+use crate::workbook::{MAX_FILL_CELLS, Workbook, col_i32, row_i32};
+
+impl Workbook {
+    // What to enter in `target` for it to hold `text` and nothing else, whatever it reads as.
+    pub fn input_for_text(&self, sheet: SheetId, target: CellPos, text: &str) -> String {
+        self.model.get_model().input_for_text(
+            sheet.0,
+            row_i32(target.row),
+            col_i32(target.col),
+            text,
+        )
+    }
+
+    // The text a cell holds, when it is not what a formula gives.
+    pub fn constant_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let model = self.model.get_model();
+        let cell = model.workbook.worksheet(sheet.0).ok()?.cell(row, col)?;
+        if !matches!(cell, Cell::SharedString { .. }) {
+            return None;
+        }
+        match model.get_cell_value_by_index(sheet.0, row, col) {
+            Ok(CellValue::String(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    // `fill_with` for a text that must stay one.
+    pub fn fill_with_text(
+        &mut self,
+        sheet: SheetId,
+        text: &str,
+        range: Range,
+    ) -> Result<(), EngineError> {
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        let rows: Vec<Vec<String>> = (range.start.row.get()..=range.end.row.get())
+            .map(|row| {
+                (range.start.col.get()..=range.end.col.get())
+                    .map(|col| {
+                        let target =
+                            CellPos::new(RowIdx::clamped(row.into()), ColIdx::clamped(col.into()));
+                        self.input_for_text(sheet, target, text)
+                    })
+                    .collect()
+            })
+            .collect();
+        let skipped = self.skipped_rows(sheet, range)?;
+        self.fill_rows(sheet, range, &rows, &skipped)
+    }
+}
