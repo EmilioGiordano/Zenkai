@@ -178,12 +178,21 @@ impl<'a> Model<'a> {
         self.is_parity(args, cell, 0)
     }
 
+    // The reference a function such as IF gives too, which `evaluate_reference_operand` reads as the
+    // value of its cell.
+    fn reference_or_value(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node.without_parentheses() {
+            node @ Node::FunctionKind { .. } => self.evaluate_argument(node, cell),
+            node => self.evaluate_reference_operand(node, cell),
+        }
+    }
+
     // ISFORMULA arg needs to be a reference or something that evaluates to a reference
     pub(crate) fn fn_isformula(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let operand = self.evaluate_reference_operand(&args[0], cell);
+        let operand = self.reference_or_value(&args[0], cell);
         if operand.is_error() {
             return operand;
         }
@@ -295,11 +304,11 @@ impl<'a> Model<'a> {
                     message: format!("Name not found: {name}"),
                 }
             }
-            arg => match self.evaluate_reference_operand(arg, cell) {
+            arg => match self.reference_or_value(arg, cell) {
                 CalcResult::Range { left, .. } => {
                     return CalcResult::Number(left.sheet as f64 + 1.0);
                 }
-                CalcResult::Array(_) => {}
+                CalcResult::Array(_) | CalcResult::Lambda(_) => {}
                 value => {
                     let sheet_name = match self.cast_to_string(value, cell) {
                         Ok(s) => s,

@@ -33,6 +33,7 @@ mod test_fn_count;
 mod test_fn_depreciation;
 mod test_fn_financial_simple;
 mod test_forecast;
+mod test_sheet_and_isformula_of_no_reference;
 mod test_statistical_functions;
 // FIXME: These tests are failing
 // mod test_fn_datevalue_datedif;
@@ -101,7 +102,6 @@ mod lookup_and_reference;
 mod test_arrays;
 mod test_arrays_in_one_value_arguments;
 mod test_cell_info_n_sheets;
-mod test_sheet_and_isformula_of_no_reference;
 mod test_combin_combina;
 mod test_criteria_index;
 mod test_criteria_over_one_cell;

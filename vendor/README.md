@@ -1689,10 +1689,6 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Stands on its own. Tests: `arguments`, `sheet`, `sheets_reference`,
   `sheets_defined_name_and_table` and `hidden_sheets_are_counted` in
   `src/test/test_cell_info_n_sheets.rs`.
-- `SHEET` reads every defined name as a reference argument, so a lost one gives `#REF!`, and an array
-  gives `#N/A`; `ISFORMULA` of a value gives `#VALUE!` and of an error that error. Upstream gives
-  `#ERROR!` (`src/functions/information/mod.rs`). Depends on the entry above. Tests:
-  `src/test/test_sheet_and_isformula_of_no_reference.rs`.
 - `SHEET` and `SHEETS` take their argument as a reference (Vector signature, scalar
   result), so an xlsx import no longer adds `@` to it, both read through a typed
   `@`, and both take the reference an `INDEX` argument gives instead of its
@@ -1704,6 +1700,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
   (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
   as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
+- `SHEET` reads every defined name as a reference argument, so a lost one gives `#REF!`, and an array
+  gives `#N/A`; `ISFORMULA` of a value gives `#VALUE!` and of an error that error. Upstream gives
+  `#ERROR!` (`src/functions/information/mod.rs`). Both take the reference IF, IFS and SWITCH give.
+  Depends on the two entries above. Tests:
+  `src/test/test_sheet_and_isformula_of_no_reference.rs`.
 - A typed formula that gives one value through `INDIRECT`, `INDEX`, `CELL` or `INFO` is
   stored, and saved to xlsx, as a plain formula, as Excel saves it, instead of a one-cell
   dynamic array (`cm="1"`, `t="array"`). `INDIRECT` of a bare A1 address such as `"B2"`
