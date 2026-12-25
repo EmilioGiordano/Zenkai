@@ -138,10 +138,12 @@ pub(crate) fn check_workbook_follows(text: &str, renames: &SheetRenames) -> io::
 }
 
 // The sheets each defined name reads, in order, by the name and the sheet it belongs to.
+type SheetsRead = HashMap<(String, Option<String>), Vec<String>>;
+
 fn sheets_read_by_names(
     document: &roxmltree::Document<'_>,
     renames: &SheetRenames,
-) -> io::Result<HashMap<(String, Option<String>), Vec<String>>> {
+) -> io::Result<SheetsRead> {
     let children = |list: &str, element: &'static str| {
         let list = main_child(document, list).map_err(cannot_splice)?;
         let nodes = list.into_iter().flat_map(|list| list.children());
