@@ -385,3 +385,51 @@ fn a_save_of_some_rows_leaves_out_the_texts_no_cell_holds() {
         assert_eq!(read.input(SheetId(0), cell), expected(row));
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Packed {
+    Smaller,
+    AsItIs,
+}
+
+fn packed_within(book: &Workbook, path: &Path, limits: TextLimits) -> Packed {
+    let snapshot = book.save_snapshot_within(path, SaveTarget::Document, limits);
+    save_xlsx(snapshot.unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let part = archive.by_name("xl/sharedStrings.xml").unwrap();
+    match part.compressed_size() < part.size() {
+        true => Packed::Smaller,
+        false => Packed::AsItIs,
+    }
+}
+
+#[test]
+fn a_save_stores_the_texts_past_so_many_empty_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let repeated = "text ".repeat(100);
+    let one_empty = EMPTY.len() as u64;
+    let cases = [
+        (one_empty, Packed::Smaller),
+        (one_empty - 1, Packed::AsItIs),
+    ];
+    for (empty, expected) in cases {
+        // A full write that leaves one text out.
+        let mut book = Workbook::new_empty().unwrap();
+        type_in(&mut book, "A1", &repeated);
+        type_and_replace(&mut book);
+        let packed = packed_within(&book, &path, TextLimits { part: 1, empty });
+        assert_eq!(packed, expected, "full, {empty}");
+        assert_eq!(strings_part(&path).matches(EMPTY).count(), 1);
+
+        // A patch of the file, which holds that text as an empty one.
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        type_in(&mut book, "A1", "typed");
+        let part = u64::MAX;
+        let packed = packed_within(&book, &path, TextLimits { part, empty });
+        assert_eq!(packed, expected, "patched, {empty}");
+        let written = strings_part(&path);
+        assert!(!written.contains("uniqueCount"), "not a patch: {written}");
+        assert_reads(&path, ["typed", "last", "a < b"]);
+    }
+}
