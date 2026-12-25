@@ -31,6 +31,8 @@ use zenkai_types::{
 mod agent_access;
 mod agent_calls;
 mod agent_chip;
+#[cfg(test)]
+mod agent_copy_mode_paths;
 mod agent_files;
 mod agent_review;
 #[cfg(test)]
@@ -1582,15 +1584,19 @@ impl Workspace {
             return false;
         }
         self.cancel_filter_for_edit(cx);
-        // Any edit ends copy mode, as in Excel, so a later paste never reads cells or
-        // sheets that changed since the copy.
-        if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
-        }
+        self.end_copy_mode(cx);
         let Some(id) = self.documents.active_id() else {
             return false;
         };
         self.edit_document(id, window, cx, edit)
+    }
+
+    // Any edit ends copy mode, as in Excel, so a later paste never reads cells or sheets that
+    // changed since the copy. `edit_document` does not: it may write to a workbook off screen.
+    fn end_copy_mode(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard_source.take().is_some() {
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
+        }
     }
 
     fn edit_document(
