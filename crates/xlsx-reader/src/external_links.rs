@@ -403,6 +403,35 @@ mod tests {
     }
 
     #[test]
+    fn a_link_nested_past_the_cap_is_not_kept_whatever_its_name() {
+        let kept = |levels: usize| {
+            let link = format!("{}{}", "<a>".repeat(levels), "</a>".repeat(levels));
+            let workbook = format!(
+                r#"<workbook xmlns="{MAIN_NAMESPACE}" xmlns:r="{OFFICE_RELATIONSHIPS}"><externalReferences><externalReference r:id="rId1"/></externalReferences></workbook>"#
+            );
+            let relationships = format!(
+                r#"<Relationships xmlns="{PACKAGE_RELATIONSHIPS}"><Relationship Id="rId1" Target="other/link1.dat"/></Relationships>"#
+            );
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::FileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, body) in [
+                (WORKBOOK_PART, workbook),
+                (WORKBOOK_RELS_PART, relationships),
+                ("xl/other/link1.dat", link),
+            ] {
+                writer.start_file(name, options).unwrap();
+                std::io::Write::write_all(&mut writer, body.as_bytes()).unwrap();
+            }
+            let links = external_links(writer.finish().unwrap()).unwrap();
+            assert_eq!(links.listed, 1);
+            links.parts[0].is_some()
+        };
+        assert!(kept(crate::nesting::MAX_XML_DEPTH));
+        assert!(!kept(crate::nesting::MAX_XML_DEPTH + 1));
+    }
+
+    #[test]
     fn a_link_that_points_into_its_package_does_not_leave_it() {
         let internal = br#"<Relationships><Relationship Target="a.xml"/></Relationships>"#;
         let external =
