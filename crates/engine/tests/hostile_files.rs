@@ -399,7 +399,7 @@ fn large_sheet_elements_save_and_reopen() {
 fn deeply_nested_elements_are_refused_not_a_stack_overflow() {
     let deep = format!(
         r#"<autoFilter ref="A1:B2">{}{}</autoFilter>"#,
-        r#"<filterColumn colId="0">"#.repeat(100_000),
+        "<filterColumn>".repeat(100_000),
         "</filterColumn>".repeat(100_000)
     );
     let sheet_xml = format!(
