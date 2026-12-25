@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::{SheetState, Workbook};
-use ironcalc::export::{ValueMetadata, names_a_sheet};
+use ironcalc::export::{LoadCalculation, ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
 
@@ -164,6 +164,8 @@ pub(crate) struct Contents {
     pub(crate) stored_errors: Vec<StoredErrors>,
     // How many links to other workbooks its workbook part lists.
     pub(crate) links: usize,
+    // `AsSet` for a file just read, whatever it asks for: that is part of the settings read.
+    pub(crate) load: LoadCalculation,
 }
 
 impl Contents {
@@ -361,7 +363,8 @@ pub(crate) fn sheet_states(book: &Workbook) -> Vec<SheetState> {
 pub(crate) enum SheetList {
     #[default]
     Editable,
-    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs.
+    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs,
+    // or the workbook part does not say where its calculation options are.
     Refused,
 }
 
@@ -603,6 +606,7 @@ pub(crate) fn opened(
                 deletion: carried.deletion(),
                 refused_by_excel,
                 links: carried.links().listed(),
+                load: LoadCalculation::AsSet,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,

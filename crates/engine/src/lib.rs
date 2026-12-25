@@ -5,6 +5,7 @@ mod auto_filter;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;
+mod circular_errors;
 mod column_units;
 mod conditional_format;
 #[cfg(test)]

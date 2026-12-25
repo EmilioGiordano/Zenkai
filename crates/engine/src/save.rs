@@ -10,13 +10,14 @@ use ironcalc::base::Model;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
-use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
+use ironcalc::export::{LoadCalculation, ValueMetadata, get_package_parts, write_worksheet_xml};
 use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
 };
 
 use crate::carried_moves::{Counts, Restored};
+use crate::circular_errors::{CircularErrors, load_calculation};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
 use crate::file::{Unsupported, create_temp, remove_temp};
@@ -58,6 +59,7 @@ pub(crate) struct SheetJob {
     pub(crate) settings: Option<SheetSettings>,
     pub(crate) selected: bool,
     pub(crate) replaced_errors: ReplacedErrors,
+    circular_errors: CircularErrors,
 }
 
 impl SheetJob {
@@ -226,6 +228,7 @@ pub(crate) fn sheet_job(
         sheet,
         formulas,
         replaced_errors,
+        circular_errors,
     } = copied_sheet(sheet, formulas)?;
     Ok(SheetJob {
         part,
@@ -234,6 +237,7 @@ pub(crate) fn sheet_job(
         settings,
         selected,
         replaced_errors,
+        circular_errors,
     })
 }
 
@@ -315,9 +319,14 @@ fn full_links(
     Ok(links)
 }
 
+fn load_of(sheets: &[SheetJob]) -> LoadCalculation {
+    load_calculation(sheets.iter().map(|job| job.circular_errors))
+}
+
 fn package_parts(
     model: &Model<'_>,
     links: Vec<ExternalLink>,
+    load: LoadCalculation,
 ) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
     let sheets: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
     let left_out = model
@@ -332,7 +341,7 @@ fn package_parts(
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let parts = get_package_parts(model).map_err(|e| rejected(format!("{e:?}")))?;
+    let parts = get_package_parts(model, load).map_err(|e| rejected(format!("{e:?}")))?;
     match links.is_empty() {
         true => Ok(parts
             .into_iter()
@@ -379,7 +388,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
     let links = full_links(&sheets, data.book, carried, SaveTarget::Document)?;
     Ok(FullPlan {
-        parts: package_parts(model, links)?,
+        parts: package_parts(model, links, load_of(&sheets))?,
         sheets,
         strings_limit: MAX_WHOLE_PART_BYTES,
     })
@@ -393,6 +402,7 @@ fn full_contents(
     links: usize,
 ) -> Result<Contents, EngineError> {
     let held = Held::written_whole(written_whole(data, carried));
+    let load = load_calculation(sheets.iter().map(SheetPrint::circular_errors));
     let stored_errors = sheets
         .iter()
         .map(|print| StoredErrors::Replaced(print.replaced_errors()))
@@ -425,6 +435,7 @@ fn full_contents(
         refused_by_excel: vec![false; data.book.worksheets.len()],
         stored_errors,
         links,
+        load,
     })
 }
 
@@ -589,7 +600,7 @@ pub(crate) fn snapshot(
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets, links) => Plan::Full(FullPlan {
             parts: tracing::info_span!("save_package_parts")
-                .in_scope(|| package_parts(model, links))?,
+                .in_scope(|| package_parts(model, links, load_of(&sheets)))?,
             sheets,
             strings_limit: MAX_WHOLE_PART_BYTES,
         }),
