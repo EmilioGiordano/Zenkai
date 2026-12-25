@@ -289,6 +289,14 @@ fn a_sheet_called_with_a_symbol_is_followed_without_quotes() {
 }
 
 #[test]
+fn a_bracket_after_a_followed_reference_is_escaped() {
+    assert_eq!(
+        renamed("<a><f>Data!A1\"\"?></f></a>", &[("Data", "New")]).unwrap(),
+        Some("<a><f>New!A1&quot;&quot;?&gt;</f></a>".to_string())
+    );
+}
+
+#[test]
 fn two_sheets_swap_their_names() {
     let xml = "<a><f>One!A1+Two!B1</f><dataRef sheet=\"Two\"/></a>";
     assert_eq!(
@@ -313,7 +321,7 @@ proptest! {
         let renames = [("Data", "New")];
         let plain = |xml: &str| {
             let quotes = xml.replace("&apos;", "'").replace("&quot;", "\"");
-            quotes.replace("&#33;", "!")
+            quotes.replace("&#33;", "!").replace("&gt;", ">")
         };
         if let Ok(Some(copy)) = renamed(&xml, &renames) {
             prop_assert_eq!(plain(&copy.replace("New", "Data")), plain(&xml));
