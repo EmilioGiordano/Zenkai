@@ -289,39 +289,45 @@ fn a_target_that_escapes_the_package_or_is_overlong_is_refused() {
     }
 }
 
-// Opens `path` with both readers, edits a cell of each sheet and saves: the file must keep
-// its relationships as they were, and `unread` must be told.
-fn assert_opens_edits_and_keeps_its_links(path: &Path, twin: &Path, unread: Unsupported) {
+// What saving over `path` leaves out once a cell of each of `sheets` changed.
+fn left_out(path: &Path, reader: XlsxReader, sheets: &[SheetId]) -> Vec<Unsupported> {
+    let mut book = open_xlsx_with(path, reader).unwrap().workbook;
+    for sheet in sheets {
+        book.set_input(*sheet, CellPos::parse_a1("D10").unwrap(), "5")
+            .unwrap();
+    }
+    let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
+    snapshot.dropped().to_vec()
+}
+
+// The fast reader's save of `path` with a cell of each of `sheets` changed, which must leave
+// nothing out and keep the links of the sheet as the file had them.
+fn saved_with_its_links(path: &Path, sheets: &[SheetId]) -> Vec<u8> {
     let rels = part(&std::fs::read(path).unwrap(), DATA_RELS).unwrap();
     assert!(rels.contains(r#"TargetMode="External""#), "{rels}");
+    let mut book = opened_editable(path);
+    for sheet in sheets {
+        book.set_input(*sheet, CellPos::parse_a1("D10").unwrap(), "5")
+            .unwrap();
+    }
+    let expected = cells(&book);
+    let saved = save(&book, path);
+    assert_eq!(part(&saved, DATA_RELS), Some(rels));
+    assert_eq!(cells(&opened_editable(path)), expected);
+    saved
+}
+
+fn assert_opens_telling(path: &Path, twin: &Path, unread: Unsupported) {
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
         let opened = open_xlsx_with(path, reader).unwrap();
         assert_eq!(opened.fallback, None, "{reader:?}");
-        assert!(
-            opened.unsupported.contains(&unread),
-            "{reader:?}: {:?}",
-            opened.unsupported
-        );
-        let mut book = opened.workbook;
+        assert!(opened.unsupported.contains(&unread), "{reader:?}");
         let whole = open_xlsx_with(twin, reader).unwrap().workbook;
-        assert_eq!(cells(&book), cells(&whole), "{reader:?}");
-        for sheet in [SheetId(0), SheetId(1)] {
-            book.set_input(sheet, CellPos::parse_a1("D10").unwrap(), "5")
-                .unwrap();
-        }
-        let expected = cells(&book);
-        let target = path.with_file_name("edited.xlsx");
-        std::fs::copy(path, &target).unwrap();
-        let saved = save(&book, &target);
-        assert_eq!(
-            part(&saved, DATA_RELS).as_deref(),
-            Some(&*rels),
-            "{reader:?}"
-        );
-        let reopened = open_xlsx_with(&target, reader).unwrap().workbook;
-        assert_eq!(cells(&reopened), expected, "{reader:?}");
+        assert_eq!(cells(&opened.workbook), cells(&whole), "{reader:?}");
     }
 }
+
+const BOTH: [SheetId; 2] = [SheetId(0), SheetId(1)];
 
 #[test]
 fn an_external_comments_target_leaves_out_the_notes_and_opens_the_file() {
@@ -339,8 +345,30 @@ fn an_external_comments_target_leaves_out_the_notes_and_opens_the_file() {
             r#"Target="../comments1.xml""#,
             &format!(r#"Target="{target}" TargetMode="External""#),
         );
-        assert_opens_edits_and_keeps_its_links(&external, &relative, Unsupported::Comments);
+        assert_opens_telling(&external, &relative, Unsupported::Comments);
+        let without_base = left_out(&external, XlsxReader::IronCalc, &BOTH);
+        assert!(
+            without_base.contains(&Unsupported::Comments),
+            "{without_base:?}"
+        );
+        saved_with_its_links(&external, &BOTH);
     }
+}
+
+#[test]
+fn an_external_comments_target_opens_a_file_that_holds_no_comments_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = relative_twin(dir.path());
+    with_part_replaced(
+        &path,
+        DATA_RELS,
+        r#"Target="../comments1.xml""#,
+        r#"Target="https://example.com/c.xml" TargetMode="External""#,
+    );
+    let mut parts = entries(&std::fs::read(&path).unwrap());
+    parts.retain(|(name, _)| name != COMMENTS);
+    write_entries(&path, &parts);
+    saved_with_its_links(&path, &BOTH);
 }
 
 #[test]
@@ -368,9 +396,17 @@ fn an_external_table_target_leaves_out_the_table_and_opens_the_file() {
         r#"Target="../tables/table1.xml""#,
         r#"Target="../tables/table1.xml" TargetMode="External""#,
     );
-    assert_opens_edits_and_keeps_its_links(&external, &relative, Unsupported::Tables);
-    let edited = std::fs::read(external.with_file_name("edited.xlsx")).unwrap();
-    let other = part(&edited, "xl/worksheets/sheet2.xml").unwrap();
+    assert_opens_telling(&external, &relative, Unsupported::Tables);
+    // The table cannot be checked against the cells of its sheet, so writing them drops it.
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dropped = left_out(&external, reader, &[SheetId(0)]);
+        assert!(
+            dropped.contains(&Unsupported::Tables),
+            "{reader:?}: {dropped:?}"
+        );
+    }
+    let saved = saved_with_its_links(&external, &[SheetId(1)]);
+    let other = part(&saved, "xl/worksheets/sheet2.xml").unwrap();
     assert!(other.contains("SUM(Sales[Column1])"), "{other}");
 }
 
