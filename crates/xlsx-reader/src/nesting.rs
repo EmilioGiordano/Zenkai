@@ -171,6 +171,31 @@ mod tests {
         assert!(refused(&nested(MAX_XML_DEPTH + 1)));
     }
 
+    fn attributes(count: usize) -> String {
+        (0..count)
+            .map(|n| match n % 2 {
+                0 => format!(" a{n}='\"='"),
+                _ => format!(" xmlns:a{n}=\"'='\""),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn attributes_are_capped_on_an_element_with_those_around_it() {
+        const CAP: usize = 256;
+        assert!(!refused(&format!("<a{}/>", attributes(CAP))));
+        assert!(refused(&format!("<a{}/>", attributes(CAP + 1))));
+        let half = attributes(CAP / 2);
+        let sibling = format!("<b{half}></b><c{half}/>");
+        assert!(!refused(&format!("<a{half}>{}</a>", sibling.repeat(3))));
+        assert!(!refused(&format!("<a{half}></a><b{}/>", attributes(CAP))));
+        assert!(refused(&format!("<a{half}><b{half}><c d=''/>")));
+        assert!(refused(&format!(
+            "<a{half}><b><c{}/>",
+            attributes(CAP / 2 + 1)
+        )));
+    }
+
     #[test]
     fn a_hundred_thousand_levels_are_refused_without_nesting() {
         assert!(refused(&nested(100_000)));
