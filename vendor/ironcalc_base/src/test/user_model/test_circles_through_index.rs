@@ -5,7 +5,7 @@
 
 use super::test_circular_values::{assert_as_evaluated_whole, opened, stored, text, Entry};
 use crate::expressions::token::Error;
-use crate::types::FormulaValue;
+use crate::types::{ArrayKind, Cell, FormulaValue, SpillValue};
 use crate::{Model, UserModel};
 
 // A1 and D1 are a circle through `read`, which covers cells of A1:C3. B2 holds an error and B3 no
@@ -118,21 +118,40 @@ fn a_range_to_the_last_cell_of_its_own_column_keeps_the_values() {
 // reads the circle through it.
 #[test]
 fn an_end_that_an_array_moves_with_the_circle_counts_every_cell_it_could_cover() {
+    // Its cells as the import gives them, H2 being one of the array.
+    let with_array = |mut seed: Model<'static>, formula: &str, kind: ArrayKind, value: f64| {
+        seed.set_user_array_formula(0, 1, 8, 1, 2, formula).unwrap();
+        let data = &mut seed.workbook.worksheets[0].sheet_data;
+        let Some(Cell::ArrayFormula(anchor)) = data.get_mut(1, 8) else {
+            panic!("H1 is no array");
+        };
+        anchor.kind = kind;
+        anchor.v = FormulaValue::Number(value);
+        let filled = Cell::new_spill_cell(0, (1, 8), SpillValue::Number(value));
+        data.insert(2, 8, filled);
+        opened(seed)
+    };
     let read = "SUM(A1:INDEX(C1:C3,G1))";
-    let through = [(1, 7, "=H2", Some(3.0))];
-    let array = "=IF(ISERROR(A1:A2),1,3)";
+    let array = "=IF(ISERROR(A1),{1;1},{3;3})";
+    for kind in [ArrayKind::Cse, ArrayKind::Dynamic] {
+        let seed = seed_with(read, &[(1, 7, "=H2", Some(3.0))]);
+        let model = with_array(seed, array, kind, 3.0);
+        assert_eq!(shown(&model), CIRCULAR);
+        assert_eq!(text(&model, 1, 8), "1");
+        assert_eq!(text(&model, 2, 8), "1");
+    }
+    let numbers = stored(&[
+        (1, 1, "=D1", Some(5.0)),
+        (1, 4, "=SUM(A1:INDEX(C1:C3,G1))", Some(5.0)),
+        (1, 7, "=H2", Some(3.0)),
+    ]);
+    let model = with_array(numbers, array, ArrayKind::Cse, 3.0);
+    assert_eq!(text(&model, 1, 4), "5");
+    assert_eq!(text(&model, 2, 8), "3");
 
-    let mut seed = seed_with(read, &through);
-    seed.set_user_array_formula(0, 1, 8, 1, 2, array).unwrap();
-    assert_eq!(shown(&opened(seed)), CIRCULAR);
-
-    let dynamic = [through[0], (1, 8, array, None)];
-    assert_eq!(shown(&opened(seed_with(read, &dynamic))), CIRCULAR);
-
-    let mut seed = seed_with(read, &through);
-    seed.set_user_array_formula(0, 1, 8, 1, 2, "={1;1}")
-        .unwrap();
-    assert_eq!(shown(&opened(seed)), KEPT);
+    let seed = seed_with(read, &[(1, 7, "=H2", Some(1.0))]);
+    let model = with_array(seed, "={1;1}", ArrayKind::Cse, 1.0);
+    assert_eq!(shown(&model), KEPT);
 }
 
 #[test]
