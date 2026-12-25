@@ -9,7 +9,7 @@ use crate::{
     },
     model::{KnownFormulas, StoredFormula, UnitsStyles},
     types::{ArrayKind, Cell},
-    user_model::history::{CellStyleChange, Diff, EnteredCells},
+    user_model::history::{Diff, EnteredCells},
     UserModel,
 };
 
@@ -103,8 +103,7 @@ impl UserModel<'_> {
         num_fmt: &str,
     ) -> Result<(), String> {
         let mut formatted: HashMap<i32, i32> = HashMap::new();
-        let mut cell_changes = Vec::with_capacity(cells.len());
-        let (mut first, mut last) = ((i32::MAX, i32::MAX), (0, 0));
+        let mut styled = Vec::with_capacity(cells.len());
         for &(row, column) in cells {
             let style = self.model.get_cell_style_index(sheet, row, column)?;
             let new = match formatted.get(&style) {
@@ -116,36 +115,9 @@ impl UserModel<'_> {
                     new
                 }
             };
-            let worksheet = self.model.workbook.worksheet(sheet)?;
-            let old = worksheet.cell(row, column).map(Cell::get_style);
-            if old == Some(new) {
-                continue;
-            }
-            cell_changes.push(CellStyleChange {
-                row,
-                column,
-                old,
-                new: Some(new),
-            });
-            first = (row.min(first.0), column.min(first.1));
-            last = (row.max(last.0), column.max(last.1));
+            styled.push((row, column, new));
         }
-        if cell_changes.is_empty() {
-            return Ok(());
-        }
-        self.apply_paint_format(sheet, None, &[], &cell_changes, false)?;
-        self.push_diff_list(vec![Diff::PaintFormat {
-            sheet,
-            row: first.0,
-            column: first.1,
-            width: last.1 - first.1 + 1,
-            height: last.0 - first.0 + 1,
-            old_cols: None,
-            new_cols: None,
-            row_changes: Vec::new(),
-            cell_changes,
-        }]);
-        Ok(())
+        self.set_cells_style_index(sheet, styled)
     }
 
     // Returns whether the input was entered.

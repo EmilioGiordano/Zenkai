@@ -265,6 +265,37 @@ fn a_typed_time_fills_by_the_hour(cx: &mut TestAppContext) {
     assert_eq!(number_at(&mut app, "B4"), None);
 }
 
+// Issue 797: the same two ways of filling, from a typed percent and a typed dollar amount.
+#[gpui_kit::test]
+fn typed_percents_and_dollars_fill_with_their_format(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    for (a1, text) in [("A1", "10%"), ("A2", "20%"), ("B1", "$10")] {
+        app.select(a1);
+        app.type_text(text);
+        app.press("enter");
+    }
+    let shown = |app: &mut Harness<'_>, a1: &str| {
+        let pos = CellPos::parse_a1(a1).unwrap();
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, pos).text)
+    };
+    app.drag_fill_handle("A1:A2", "A1:A4");
+    assert_eq!(["A3", "A4"].map(|a1| shown(&mut app, a1)), ["30%", "40%"]);
+
+    app.select("B1");
+    app.dispatch(actions::FillDownToData);
+    let filled = ["B2", "B3", "B4", "B5"].map(|a1| shown(&mut app, a1));
+    assert_eq!(filled, ["$11", "$12", "$13", ""]);
+    app.undo();
+    assert_eq!(shown(&mut app, "B2"), "");
+    app.undo();
+    assert_eq!(shown(&mut app, "A3"), "");
+
+    app.ctrl_drag_fill_handle("A1:A2", "A1:A4");
+    assert_eq!(["A3", "A4"].map(|a1| shown(&mut app, a1)), ["10%", "20%"]);
+    app.ctrl_drag_fill_handle("B1", "B1:B3");
+    assert_eq!(["B2", "B3"].map(|a1| shown(&mut app, a1)), ["$10", "$10"]);
+}
+
 #[gpui_kit::test]
 fn a_time_after_a_sign_pasted_from_outside_is_text(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());

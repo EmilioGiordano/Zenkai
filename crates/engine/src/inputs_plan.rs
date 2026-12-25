@@ -110,7 +110,7 @@ pub(crate) fn array_split_by(sheet_data: &CellStore, area: Range) -> Option<Rang
     split
 }
 
-fn splits_an_array() -> EngineError {
+pub(crate) fn splits_an_array() -> EngineError {
     EngineError::Rejected("the block would change part of an array formula".to_string())
 }
 

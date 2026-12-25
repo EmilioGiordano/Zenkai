@@ -25,8 +25,8 @@ use crate::{
     locale::{get_default_locale, get_locale},
     model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
     types::{
-        DateSystem, DefinedName, Metadata, SheetState, Workbook, WorkbookSettings, WorkbookView,
-        Worksheet, WorksheetView,
+        CalculationSettings, DateSystem, DefinedName, Metadata, SheetState, Workbook,
+        WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
     },
     utils::ParsedReference,
 };
@@ -794,6 +794,7 @@ impl<'a> Model<'a> {
                 tz: timezone.to_string(),
                 locale: locale_id.to_string(),
                 date_system: DateSystem::Date1900,
+                calculation: CalculationSettings::default(),
             },
             metadata: Metadata {
                 application: APPLICATION.to_string(),
@@ -842,6 +843,9 @@ impl<'a> Model<'a> {
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
+            opened_values: None,
+            keeps_circles: false,
+            history_keeps_circles: false,
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
@@ -854,6 +858,7 @@ impl<'a> Model<'a> {
             open_allowance: None,
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            keeps_file_values: false,
             table_moves: None,
         };
         model.parse_formulas();

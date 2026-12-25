@@ -7,7 +7,7 @@ use std::thread::{Builder, Scope, ScopedJoinHandle};
 
 use crate::ReadError;
 use crate::formulas::WORKER_STACK_BYTES;
-use crate::limits::CellBudget;
+use crate::limits::{CellBudget, MAX_WHOLE_PART_BYTES};
 use crate::package::Package;
 use crate::sheet_stream::{StreamedSheet, Tuning, stream_worksheet};
 use crate::stream::{Budgets, CompressedMeter, Counted};
@@ -23,6 +23,7 @@ pub(crate) struct ReadPlan {
     pub(crate) threads: usize,
     pub(crate) min_sheet_bytes: u64,
     pub(crate) cells: CellBudget,
+    pub(crate) whole_cap: u64,
     pub(crate) tuning: Tuning,
 }
 
@@ -54,6 +55,7 @@ impl ReadPlan {
             threads: if threads >= 2 { threads } else { 0 },
             min_sheet_bytes: MIN_THREAD_SHEET_BYTES,
             cells: CellBudget::production(),
+            whole_cap: MAX_WHOLE_PART_BYTES,
             tuning: Tuning::production(0),
         }
     }
@@ -280,6 +282,7 @@ mod tests {
             tuning: Tuning::production(0),
             min_sheet_bytes: 0,
             cells: CellBudget::production(),
+            whole_cap: MAX_WHOLE_PART_BYTES,
         }
     }
 

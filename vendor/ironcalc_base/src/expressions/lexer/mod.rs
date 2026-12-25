@@ -233,7 +233,10 @@ impl<'a> Lexer<'a> {
                     '=' => TokenType::Compare(OpCompare::Equal),
                     '{' => TokenType::LeftBrace,
                     '}' => TokenType::RightBrace,
-                    '[' => TokenType::LeftBracket,
+                    '[' => match self.consume_linked_sheet() {
+                        Some(sheet) => self.consume_range(Some(sheet)),
+                        None => TokenType::LeftBracket,
+                    },
                     ']' => TokenType::RightBracket,
                     ':' => TokenType::Colon,
                     ';' => TokenType::Semicolon,
@@ -798,6 +801,27 @@ impl<'a> Lexer<'a> {
             return TokenType::Illegal(self.set_error("Expected '!'", self.position));
         }
         self.consume_range(Some(sheet_name))
+    }
+
+    // The sheet of another workbook a reference starts with, once its '[' is read: `[1]Sheet1!`,
+    // with the number of the link as files write it. Nothing is consumed if there is none.
+    fn consume_linked_sheet(&mut self) -> Option<String> {
+        let rest = &self.chars[self.position..];
+        let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 || rest.get(digits) != Some(&']') {
+            return None;
+        }
+        let name = rest[digits + 1..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+            .count();
+        let end = digits + 1 + name;
+        if name == 0 || rest.get(end) != Some(&'!') {
+            return None;
+        }
+        let sheet = std::iter::once(&'[').chain(&rest[..end]).collect();
+        self.position += end + 1;
+        Some(sheet)
     }
 
     fn consume_range(&mut self, sheet: Option<String>) -> TokenType {

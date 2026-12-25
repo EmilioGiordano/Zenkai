@@ -20,12 +20,14 @@ mod sheet_data;
 mod sheet_stream;
 mod splice;
 mod stream;
+mod string_items;
 mod styles_part;
 #[cfg(test)]
 mod test_sheets;
 mod text;
 mod unit_pool;
 mod verify;
+mod written_limits;
 
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek};
@@ -60,7 +62,9 @@ use crate::formulas::Names;
 use crate::package::{importer_part_loads, importer_worksheet_paths, read_package, stub_archive};
 use crate::parallel::{Job, Open, ReadPlan, SheetStreams, SheetTask};
 use crate::sheet_stream::{StreamedSheet, Tuning, stream_config, stream_worksheet};
-use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part_if_checked};
+use crate::stream::{
+    Budgets, CHUNK_BYTES, CompressedMeter, Counted, PartUse, read_part_if_checked,
+};
 
 pub use stream::{has_checked_element, start_tag_names};
 
@@ -254,7 +258,7 @@ fn read_phases<R: Read + Seek>(
     let (mut archive, meter) = open()?;
     let meter = &meter;
     tracing::info_span!("open_check_archive").in_scope(|| limits::check_archive(&mut archive))?;
-    let budgets = Budgets::with_cells(plan.cells).with_stop(cancel.clone());
+    let budgets = Budgets::with_whole_cap(plan.cells, plan.whole_cap).with_stop(cancel.clone());
     let package = tracing::info_span!("open_read_package")
         .in_scope(|| read_package(&mut archive, meter, &budgets))?;
 
@@ -279,6 +283,19 @@ fn read_phases<R: Read + Seek>(
         }
     }
     drop(declared_span);
+    // The importer reads these two by name, under whatever spelling the archive keeps them.
+    let mut entries = PartEntries::default();
+    let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
+    let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
+    if positions.contains_key(strings_name.as_str()) {
+        return Err(ReadError::Unsupported(
+            "a worksheet is also the shared strings".to_string(),
+        ));
+    }
+    let known = KnownParts {
+        worksheets: positions,
+        shared_strings: &strings_name,
+    };
     budgets.expect_sheet_bytes(declared);
     let job = Job::new(open, &package, &budgets, &tasks, plan);
     let entries_span = tracing::info_span!("open_entries").entered();
@@ -288,7 +305,7 @@ fn read_phases<R: Read + Seek>(
             &mut archive,
             meter,
             &package,
-            &positions,
+            &known,
             &budgets,
             inspect,
             &mut streams,
@@ -304,7 +321,14 @@ fn read_phases<R: Read + Seek>(
     drop(entries_span);
     check_not_cancelled(cancel)?;
 
-    let mut replaced = std::collections::HashMap::new();
+    let strings = tracing::info_span!("open_shared_strings").in_scope(|| {
+        guarded(|| string_items::shared_strings(&mut archive, &strings_name, meter, &budgets))
+    })?;
+    check_not_cancelled(cancel)?;
+
+    // The importer is given the strings, so the stub need not hold them.
+    let mut replaced =
+        std::collections::HashMap::from([(strings_name.clone(), b"<sst/>".to_vec())]);
     let mut cells = Vec::with_capacity(sheets.len());
     let mut configs = Vec::with_capacity(sheets.len());
     for (part, sheet) in package.worksheets.iter().zip(sheets) {
@@ -327,8 +351,10 @@ fn read_phases<R: Read + Seek>(
 
     let mut workbook = tracing::info_span!("open_ironcalc_load").in_scope(|| {
         guarded(|| {
-            ironcalc::import::load_from_xlsx_bytes(&stub, name, locale, timezone)
-                .map_err(|e| ReadError::Unreadable(format!("{e:?}")))
+            ironcalc::import::load_from_xlsx_bytes_with_strings(
+                &stub, strings, name, locale, timezone,
+            )
+            .map_err(|e| ReadError::Unreadable(format!("{e:?}")))
         })
     })?;
     let same_sheets = workbook.worksheets.len() == package.worksheets.len()
@@ -363,10 +389,6 @@ fn read_phases<R: Read + Seek>(
             &sheet_links,
         )
     })?;
-    // The importer read these two by name, under whatever spelling the archive keeps them.
-    let mut entries = PartEntries::default();
-    let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
-    let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
     let shared_strings = tracing::info_span!("open_shared_strings_layout").in_scope(|| {
         layout::shared_strings_layout(
             &mut archive,
@@ -423,13 +445,20 @@ fn read_phases<R: Read + Seek>(
         })
 }
 
+// The archive entries the walk reads in their own way.
+struct KnownParts<'a> {
+    // Each worksheet's position in the workbook.
+    worksheets: std::collections::HashMap<&'a str, usize>,
+    shared_strings: &'a str,
+}
+
 // Every archive entry in order: worksheets from their thread or streamed here, the other
 // parts read here and handed to `inspect`. A sheet streamed here is small, so no workers.
 fn stream_entries<R: Read + Seek>(
     archive: &mut zip::ZipArchive<Counted<R>>,
     meter: &CompressedMeter,
     package: &package::Package,
-    positions: &std::collections::HashMap<&str, usize>,
+    known: &KnownParts<'_>,
     budgets: &Budgets,
     inspect: &Inspect<'_>,
     streams: &mut Option<SheetStreams<'_>>,
@@ -443,7 +472,7 @@ fn stream_entries<R: Read + Seek>(
                 .map_err(|e| ReadError::Unreadable(e.to_string()))?;
             entry.name().to_string()
         };
-        if let Some(&position) = positions.get(entry_name.as_str()) {
+        if let Some(&position) = known.worksheets.get(entry_name.as_str()) {
             let streamed = match streams.as_mut().and_then(|streams| streams.take(index)) {
                 Some(streamed) => streamed?,
                 None => {
@@ -474,8 +503,12 @@ fn stream_entries<R: Read + Seek>(
             inspect(&entry_name, &[])?;
             continue;
         }
+        let part_use = match entry_name == known.shared_strings {
+            true => PartUse::SharedStrings,
+            false => PartUse::Whole,
+        };
         let (_, part, _) =
-            read_part_if_checked(archive, index, meter, budgets, false, NonZeroU64::MIN)?;
+            read_part_if_checked(archive, index, meter, budgets, part_use, NonZeroU64::MIN)?;
         inspect(&entry_name, &part)?;
     }
     Ok(sheets)
@@ -506,7 +539,7 @@ pub fn scan_parts(bytes: &[u8], inspect: &Inspect<'_>) -> Result<(), ReadError> 
             index,
             &meter,
             &budgets,
-            false,
+            PartUse::Whole,
             NonZeroU64::MIN,
         )?;
         inspect(&entry_name, &part)?;
@@ -544,6 +577,7 @@ fn scan_archive<R: Read + Seek>(
         Some(sheets) => importer_part_loads(archive, &mut entries, meter, budgets, sheets)?,
         None => std::collections::HashMap::new(),
     };
+    let strings_name = entries.entry_name(archive, SHARED_STRINGS_PART)?;
     for index in 0..archive.len() {
         let entry_name = {
             let entry = archive
@@ -570,12 +604,21 @@ fn scan_archive<R: Read + Seek>(
             inspect(&entry_name, &[])?;
             continue;
         }
+        // `importer_strings` bounds how the shared strings are held, unless the importer
+        // parses the part as something else too.
+        let part_use = if count_cells {
+            PartUse::ImportedWorksheet
+        } else if entry_name == strings_name && !part_loads.contains_key(&entry_name) {
+            PartUse::SharedStrings
+        } else {
+            PartUse::Whole
+        };
         let (_, part, usage) = read_part_if_checked(
             archive,
             index,
             meter,
             budgets,
-            count_cells,
+            part_use,
             part_loads
                 .get(&entry_name)
                 .copied()
@@ -587,6 +630,15 @@ fn scan_archive<R: Read + Seek>(
         inspect(&entry_name, &part)?;
     }
     Ok(())
+}
+
+// The shared strings to give IronCalc's importer when the part is too large for it to
+// read; None when it reads them itself.
+pub fn importer_strings(bytes: &[u8]) -> Result<Option<Vec<String>>, ReadError> {
+    let meter = CompressedMeter::new();
+    let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
+        .map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    string_items::strings_past_tree(&mut archive, &meter, &Budgets::production())
 }
 
 // The worksheet configurations for a reader that parses the rows itself, without
@@ -904,6 +956,37 @@ mod tests {
         let meter = CompressedMeter::new();
         let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes.as_slice()))).unwrap();
         scan_archive(&mut archive, &meter, &roomy, &|_, _| Ok(())).unwrap();
+    }
+
+    // A theme, a table or comments the importer parses whole.
+    #[test]
+    fn the_fallback_walk_caps_strings_whole_only_when_the_importer_parses_them_as_more() {
+        let strings = format!("<sst>{}</sst>", "<si><t>a</t></si>".repeat(200));
+        let walk = |theme: &str| {
+            let workbook = format!(
+                "<workbook xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\"><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+            );
+            let rels = format!(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{REL_NS}/theme\" Target=\"{theme}\"/></Relationships>"
+            );
+            let bytes = zipped(
+                &[
+                    ("xl/workbook.xml", workbook.as_bytes()),
+                    ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+                    ("xl/worksheets/sheet1.xml", sheet_with_cells(1).as_bytes()),
+                    (SHARED_STRINGS_PART, strings.as_bytes()),
+                ],
+                true,
+            );
+            let cells = CellBudget::max_cells_for_test(u64::MAX);
+            let budgets = Budgets::with_whole_cap(cells, 1_000);
+            let meter = CompressedMeter::new();
+            let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
+            scan_archive(&mut archive, &meter, &budgets, &|_, _| Ok(()))
+        };
+        walk("theme/theme1.xml").unwrap();
+        let error = walk("sharedStrings.xml").unwrap_err();
+        assert!(error.to_string().contains("kept whole"), "{error}");
     }
 
     #[test]

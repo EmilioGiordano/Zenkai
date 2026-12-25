@@ -365,7 +365,7 @@ fn any_history_of_edits_leaves_what_a_full_evaluation_gives() {
 }
 
 // A formula for each function that is not evaluated again where the edit does not reach it.
-const TEMPLATES: [&str; 71] = [
+const TEMPLATES: [&str; 72] = [
     "=ABS(A3)",
     "=CEILING(A3,2)",
     "=CONCATENATE(A3,B3)",
@@ -401,6 +401,7 @@ const TEMPLATES: [&str; 71] = [
     "=MINUTE(A3+0.37)",
     "=MOD(A3,2)",
     "=MONTH(A3)",
+    "=N(A3)&T(B3)",
     "=NOT(A3)",
     "=PI()*A3",
     "=POWER(A3,2)",

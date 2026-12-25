@@ -36,7 +36,7 @@ use ironcalc_base::{
         types::CellReferenceRC,
         utils::number_to_column,
     },
-    may_keep_stored_value,
+    may_keep_stored_value, reads_a_link, reads_a_name_over_names,
     types::{
         ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
         StoredValue, Worksheet,
@@ -128,19 +128,70 @@ fn exported_error<'a>(error: &Error, formula: &Node) -> ExportedFormulaValue<'a>
     ExportedFormulaValue::Error(written_code(error))
 }
 
+#[derive(Clone, Copy)]
+enum LinkRead {
+    Never,
+    // Through a name that reads other names, whose text is not known here.
+    MaybeByName,
+    Always,
+}
+
+fn link_read_of(formula: &Node) -> LinkRead {
+    if reads_a_link(formula) {
+        LinkRead::Always
+    } else if reads_a_name_over_names(formula) {
+        LinkRead::MaybeByName
+    } else {
+        LinkRead::Never
+    }
+}
+
+// The formulas of a sheet, each walked for links once and not in every cell that holds it.
+struct SheetFormulas<'a> {
+    parsed: &'a [(Node, StaticResult)],
+    link_reads: HashMap<i32, LinkRead>,
+}
+
+impl<'a> SheetFormulas<'a> {
+    fn new(parsed: &'a [(Node, StaticResult)]) -> Self {
+        SheetFormulas {
+            parsed,
+            link_reads: HashMap::new(),
+        }
+    }
+
+    fn link_read(&mut self, index: i32, formula: &Node) -> LinkRead {
+        *self
+            .link_reads
+            .entry(index)
+            .or_insert_with(|| link_read_of(formula))
+    }
+}
+
+// Without the other workbook a link evaluates to `#REF!` or `#NAME?`, and what reads it to a value
+// that is not its own. Saved, the next open would keep that value as if it were the link's. Under
+// a name over other names only those two errors tell that there may be a link.
+fn may_be_of_an_unread_link(value: &FormulaValue, link_read: LinkRead) -> bool {
+    match link_read {
+        LinkRead::Never => false,
+        LinkRead::MaybeByName => matches!(
+            value,
+            FormulaValue::Error(error) if matches!(error.ei, Error::REF | Error::NAME)
+        ),
+        LinkRead::Always => true,
+    }
+}
+
 fn exported_formula_value<'a>(
     value: &'a FormulaValue,
     formula: &Node,
+    link_read: impl FnOnce() -> LinkRead,
 ) -> io::Result<ExportedFormulaValue<'a>> {
     match value {
         FormulaValue::Unevaluated => Err(io::Error::other(
             "Model needs to be evaluated before saving!",
         )),
-        FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
-        FormulaValue::Number(v) => Ok(exported_number(*v)),
-        FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
-        FormulaValue::Error(error) => Ok(exported_error(&error.ei, formula)),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
             CachedValue::Number(v) => Ok(exported_number(*v)),
             CachedValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
@@ -154,6 +205,11 @@ fn exported_formula_value<'a>(
                 None => exported_error(&error.ei, formula),
             }),
         },
+        value if may_be_of_an_unread_link(value, link_read()) => Ok(ExportedFormulaValue::Missing),
+        FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
+        FormulaValue::Number(v) => Ok(exported_number(*v)),
+        FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
+        FormulaValue::Error(error) => Ok(exported_error(&error.ei, formula)),
     }
 }
 
@@ -429,13 +485,14 @@ pub fn write_worksheet_xml<W: Write>(
         .iter()
         .map(|(node, _)| written_in_full(node))
         .collect();
+    let mut formulas = SheetFormulas::new(parsed_formulas);
     let mut shared_runs = HashMap::new();
     let mut next_si = 0;
     for row_index in &worksheet.sheet_data.rows_sorted() {
         write_row(
             writer,
             worksheet,
-            parsed_formulas,
+            &mut formulas,
             &sheet_name,
             *row_index,
             row_style_dict.get(row_index),
@@ -494,7 +551,7 @@ fn row_style_attributes(row_style: Option<&Row>) -> String {
 fn write_row<W: Write>(
     writer: &mut W,
     worksheet: &Worksheet,
-    parsed_formulas: &[(Node, StaticResult)],
+    formulas: &mut SheetFormulas,
     sheet_name: &str,
     row_index: i32,
     row_style: Option<&Row>,
@@ -511,7 +568,7 @@ fn write_row<W: Write>(
             row_index,
             column_index,
             cell,
-            parsed_formulas,
+            formulas,
             shared,
             value_metadata,
         )?;
@@ -540,11 +597,12 @@ pub fn write_rows_xml<W: Write>(
     value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let sheet_name = worksheet.get_name();
+    let mut formulas = SheetFormulas::new(parsed_formulas);
     for &row_index in rows {
         write_row(
             writer,
             worksheet,
-            parsed_formulas,
+            &mut formulas,
             &sheet_name,
             row_index,
             row_styles.get(&row_index).copied(),
@@ -561,10 +619,11 @@ fn write_cell<W: Write>(
     row_index: i32,
     column_index: i32,
     cell: &Cell,
-    parsed_formulas: &[(Node, StaticResult)],
+    formulas: &mut SheetFormulas,
     shared: SharedFormula,
     value_metadata: ValueMetadata,
 ) -> io::Result<()> {
+    let parsed_formulas = formulas.parsed;
     let column_name = number_to_column(column_index).unwrap();
     let cell_name = format!("{column_name}{row_index}");
     let node_of = |f: &i32| {
@@ -665,7 +724,8 @@ fn write_cell<W: Write>(
             )
         }
         Cell::CellFormula { f, v, s } => {
-            let value = exported_formula_value(v, node_of(f)?)?;
+            let node = node_of(f)?;
+            let value = exported_formula_value(v, node, || formulas.link_read(*f, node))?;
             let formula = formula_xml(f)?;
             let style = get_cell_style_attribute(*s);
             match value {
@@ -737,7 +797,8 @@ fn write_cell<W: Write>(
         }
         Cell::ArrayFormula(array) => {
             let ArrayFormulaCell { f, s, r, kind, v } = &**array;
-            let value = exported_formula_value(v, node_of(f)?)?;
+            let node = node_of(f)?;
+            let value = exported_formula_value(v, node, || formulas.link_read(*f, node))?;
             let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
                 return Ok(());
             };
