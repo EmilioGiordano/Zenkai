@@ -775,7 +775,7 @@ mod tests {
             let mut model = new_empty_model();
             model._set("A1", "=D1+D9");
             model._set("D1", total);
-            model._set("D9", &total.replace("C1:C3", "$C$1:$C$3"));
+            model._set("D9", total);
             model._set("F1", "1");
             model.evaluate_indexed();
             let circle = [vec![(0, 1, 1), (0, 1, 4), (0, 9, 4)]];
