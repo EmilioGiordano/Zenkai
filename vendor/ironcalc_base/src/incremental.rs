@@ -64,9 +64,10 @@ pub(crate) fn circular_cells_fit(count: usize) -> bool {
 // starts the set again, so a workbook whose cycle readers shrink gets incremental edits back.
 pub(crate) const MAX_TAINTED_CELLS: usize = 250_000;
 
-// The most checks made to find what the changed cells change in the conditional formats. A check
-// takes about 2 ns, so this is 0.1 s, a quarter of applying rules over 900,000 cells whole. Past
-// it they are applied whole, as looking at each rule could take minutes.
+// The most checks made to find what the cells an edit changed, or those evaluated again over the
+// circles of an opened file, change in the conditional formats. A check takes about 2 ns, so this
+// is 0.1 s, a quarter of applying rules over 900,000 cells whole. Past it they are applied whole,
+// as looking at each rule could take minutes.
 pub(crate) const MAX_FORMATS_CHECKS: usize = 50_000_000;
 
 enum Taint {
