@@ -13,16 +13,16 @@ use ironcalc::export::{
 use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
-    NamesPlace, PackageLists, ReadError, RenamedSheet, RowFormulas, SHARED_STRINGS_PART,
-    STYLES_PART, SheetStates, StyleAppendix, TabMark, ViewEdit, WORKBOOK_PART, Written,
-    active_sheet, cannot_splice, is_cannot_splice, normalized_part_name, relationships_part,
-    with_sheets_in_order,
+    NamesPlace, PackageLists, ReadError, RemovedSheet, RenamedSheet, RowFormulas,
+    SHARED_STRINGS_PART, STYLES_PART, SheetStates, StyleAppendix, TabMark, ViewEdit, WORKBOOK_PART,
+    Written, active_sheet, cannot_splice, is_cannot_splice, normalized_part_name,
+    relationships_part, with_sheets_in_order,
 };
 
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
-use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas, name_formulas};
+use crate::fingerprint::{BookPrint, DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::save::{
     History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job, write_sheet,
@@ -99,6 +99,8 @@ pub(crate) struct PatchPlan {
     links: Vec<ExternalLink>,
     // The sheets the file holds under another name.
     renamed: Vec<RenamedSheet>,
+    // The sheets it holds and the workbook does not.
+    removed: Vec<RemovedSheet>,
     // The sheets it lacks.
     added: Vec<AddedSheet>,
     states: SheetStates,
@@ -203,7 +205,7 @@ pub(crate) struct Patched {
 // that may lack the metadata part.
 pub(crate) fn patch_plan(
     base: Arc<SavedFile>,
-    book: u64,
+    book: &BookPrint,
     prints: &[SheetPrint],
     data: ModelData<'_>,
     target: SaveTarget,
@@ -211,7 +213,13 @@ pub(crate) fn patch_plan(
     carried: &Carried,
 ) -> Result<Option<Patched>, EngineError> {
     let on_disk = &base.contents;
-    let origins = on_disk.origins(data.book).filter(|_| on_disk.book == book);
+    let Some(deleted) = carried.deleted_after(on_disk.deletion) else {
+        tracing::info!("the deletion of a sheet was undone; the save writes everything");
+        return Ok(None);
+    };
+    let origins = on_disk
+        .origins(data.book, &deleted)
+        .filter(|_| on_disk.book.without_sheets(&deleted) == *book);
     let Some(origins) = origins else {
         tracing::info!("the sheet list or the names changed; the save writes everything");
         return Ok(None);
@@ -221,10 +229,28 @@ pub(crate) fn patch_plan(
         .iter()
         .copied()
         .eq((0..on_disk.sheet_ids.len()).map(Some));
-    let arranged = (!in_place).then(|| on_disk.arranged(&origins, data, prints));
+    let arranged = (!in_place).then(|| on_disk.arranged(&origins, data, prints, &deleted));
     let saved = arranged.as_ref().unwrap_or(on_disk);
-    if saved.deletion != carried.deletion() {
-        tracing::info!("a sheet was deleted; the save writes everything");
+    let removed: Vec<RemovedSheet> = on_disk
+        .sheet_ids
+        .iter()
+        .zip(on_disk.sheet_names.iter().zip(&on_disk.worksheets))
+        .filter(|(id, _)| deleted.contains(id))
+        .map(|(id, (name, part))| RemovedSheet {
+            sheet_id: *id,
+            name: name.clone(),
+            part: part.clone(),
+        })
+        .collect();
+    // The formulas still name the table, and Excel repairs a file that lacks it.
+    let deleted_tables = on_disk.book.tables_of(&deleted);
+    if !deleted_tables.is_empty()
+        && data
+            .formulas
+            .iter()
+            .any(|formulas| names_any_table(formulas, &deleted_tables))
+    {
+        tracing::info!("a formula reads a table of a deleted sheet; the save writes everything");
         return Ok(None);
     }
     let names_now = sheet_names(data.book);
@@ -341,7 +367,7 @@ pub(crate) fn patch_plan(
     let moved = !origins.iter().flatten().is_sorted()
         || !origins.iter().is_sorted_by_key(|origin| origin.is_none());
     // A parsed formula holds the place of the sheet it reads, so a move changes it too.
-    let edits_other_sheets = moved || !renamed.is_empty();
+    let edits_other_sheets = moved || !renamed.is_empty() || !removed.is_empty();
     let mut written_whole = BTreeSet::new();
     let mut written_errors = Vec::new();
     let mut pending = changed;
@@ -581,7 +607,7 @@ pub(crate) fn patch_plan(
         worksheets: saved.worksheets.clone(),
         strings: written_strings,
         styles,
-        book,
+        book: book.clone(),
         filters,
         names: name_prints,
         names_place: saved.names_place,
@@ -598,7 +624,7 @@ pub(crate) fn patch_plan(
         table_digests,
         kept_table_rels,
         losses_through: carried.losses(),
-        deletion: saved.deletion,
+        deletion: carried.deletion(),
         refused_by_excel: vec![false; prints.len()],
         stored_errors,
         links: saved.links.saturating_add(links.len()),
@@ -619,6 +645,7 @@ pub(crate) fn patch_plan(
             notes,
             links,
             renamed,
+            removed,
             added,
             states,
             order,
@@ -786,11 +813,11 @@ impl Tabs {
         base: &mut BasePackage,
         parts: &HashMap<u32, String>,
         states: &SheetStates,
-        before: &str,
+        was_active: Option<u32>,
         written: &str,
     ) -> std::io::Result<Tabs> {
         let active = active_sheet(written)?;
-        let moved = active != active_sheet(before)?;
+        let moved = active != was_active;
         let mut marks = HashMap::new();
         for (id, part) in parts {
             let changed = states.changed.iter().any(|(changed, _)| changed == id);
@@ -834,7 +861,8 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     let facts = check_facts(saved, &mut base)?;
     let renames = !plan.renamed.is_empty();
-    let relists = renames || !plan.added.is_empty() || plan.order.is_some();
+    let relists =
+        renames || !plan.removed.is_empty() || !plan.added.is_empty() || plan.order.is_some();
     // A name of a filter tells its sheet by its place in the list, which the model does not know
     // when the file lists chart sheets too.
     if relists && plan.filter_names.is_some() && facts.listed_sheets != facts.worksheets.len() {
@@ -884,15 +912,26 @@ pub(crate) fn write_patch<W: Write + Seek>(
             );
         }
     }
-    let chain = if !writes_cells && plan.tables.is_empty() && plan.order.is_none() {
+    let chain = if !writes_cells
+        && plan.tables.is_empty()
+        && plan.order.is_none()
+        && plan.removed.is_empty()
+    {
         None
     } else {
         base.calc_chain().map_err(read_failed)?
     };
-    let (dropped, mut rewritten): (Vec<String>, HashMap<String, Vec<u8>>) = match chain {
+    let (mut dropped, mut rewritten): (Vec<String>, HashMap<String, Vec<u8>>) = match chain {
         Some(chain) => (chain.dropped, chain.rewritten.into_iter().collect()),
         None => (Vec::new(), HashMap::new()),
     };
+    if !plan.removed.is_empty() {
+        let removal = base
+            .without_sheets(&plan.removed, &worksheets, &rewritten)
+            .map_err(|error| list_failed(saved, refused, &error))?;
+        dropped.extend(removal.dropped);
+        rewritten.extend(removal.rewritten);
+    }
     if renames {
         let (name, workbook) = base
             .workbook_with_renamed_sheets(&rewritten)
@@ -914,18 +953,23 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map_err(|error| list_failed(saved, refused, &error))?;
         rewritten.insert(name, workbook.into_bytes());
     }
+    let removed_ids: HashSet<u32> = plan.removed.iter().map(|sheet| sheet.sheet_id).collect();
     let in_file: HashMap<u32, String> = saved
         .contents
         .sheet_ids
         .iter()
         .copied()
         .zip(saved.contents.worksheets.iter().cloned())
+        .filter(|(id, _)| !removed_ids.contains(id))
         .collect();
     let mut tabs = Tabs {
         active: None,
         marks: HashMap::new(),
     };
-    if !plan.states.is_empty() {
+    if !plan.states.is_empty() || !plan.removed.is_empty() {
+        let (_, before) = base
+            .text_of(WORKBOOK_PART, &HashMap::new())
+            .map_err(read_failed)?;
         let (name, workbook) = base
             .text_of(WORKBOOK_PART, &rewritten)
             .map_err(read_failed)?;
@@ -933,7 +977,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .states
             .written_in(&workbook)
             .map_err(|error| list_failed(saved, refused, &error))?;
-        tabs = Tabs::of(&mut base, &in_file, &plan.states, &workbook, &written)
+        let was_active =
+            active_sheet(&before).map_err(|error| list_failed(saved, refused, &error))?;
+        let was_active = was_active.filter(|id| !removed_ids.contains(id));
+        tabs = Tabs::of(&mut base, &in_file, &plan.states, was_active, &written)
             .map_err(|error| list_failed(saved, refused, &error))?;
         rewritten.insert(name, written.into_bytes());
     } else if plan
@@ -965,6 +1012,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
     }
     base.check_renamed_names(&rewritten)
         .map_err(|error| list_failed(saved, refused, &error))?;
+    if !plan.removed.is_empty() {
+        base.check_names_without_sheets(&plan.removed, &rewritten)
+            .map_err(|error| list_failed(saved, refused, &error))?;
+    }
     let mut linked = Vec::new();
     if !plan.links.is_empty() {
         let (part_names, mut lists) = package_lists(&mut base, &rewritten).map_err(read_failed)?;
@@ -1215,7 +1266,7 @@ mod tests {
                 worksheets: Vec::new(),
                 strings: Strings::Aligned(data.book.shared_strings.len(), EndSpaces::Marked),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
-                book,
+                book: book.clone(),
                 filters: filter_areas(data.book),
                 names: name_formulas(data.book),
                 names_place: zenkai_xlsx_reader::NamesPlace::Found,
@@ -1243,7 +1294,7 @@ mod tests {
         let prints = sheet_prints(data, &carried).unwrap();
         let Err(EngineError::Rejected(reason)) = patch_plan(
             Arc::new(base),
-            book,
+            &book,
             &prints,
             data,
             SaveTarget::Document,
