@@ -79,6 +79,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `get_shared_string_item_xml` writes one `<si>` element of the shared
   strings part, so a caller can append strings to an existing part
   (`src/export/shared_strings.rs`). Tests: `src/export/test/test_export.rs`.
+- The xlsx export writes the parts of a `<dxf>` in the order of the schema (number format,
+  fill, alignment, border); Excel refuses a file with them in another
+  (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
+  in that file.
+- A conditional formatting rule with no format reads as one with an empty format, instead of
+  the first of the file (`src/import/conditional_formatting.rs`). Tests:
+  `rules_with_no_format_share_an_empty_one` and `a_color_scale_adds_no_format` in that file.
 - `get_style_items_xml` writes the font, fill, border, number format, cell format and dxf
   elements a styles part lacks past the first N of each list, so a caller can append
   styles to an existing part and keep every existing style index and byte
@@ -535,6 +542,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/undo_redo.rs`). Needs the map lookup `Model::store_formula_known`. Test:
   `redoing_many_formulas_around_sheet_edits_gives_each_cell_its_own` in
   `src/test/user_model/test_set_user_inputs.rs`.
+- A long paste, of text or of copied cells, finds its formulas in that index too, instead of
+  comparing each with all the shared formulas of the sheet, which made pasting n distinct
+  formulas quadratic (`src/user_model/clipboard.rs`, `KnownFormulas::worth_for` in
+  `src/model.rs`). Needs the patch before this one. Tests:
+  `pasting_many_formulas_does_not_compare_each_with_all_the_others`,
+  `pasting_many_copied_formulas_does_not_compare_each_with_all_the_others`,
+  `a_long_paste_stores_what_typing_each_cell_does` and
+  `a_long_paste_of_copied_cells_stores_what_short_ones_do` in
+  `src/test/user_model/test_paste_csv.rs`.
 - `Model::entered_number` gives the number and format an input would be stored as
   (`src/model.rs`). Stands on its own.
 - A workbook with circular references keeps its dependency index, and an edit is
@@ -1435,6 +1451,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
+  it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
+  of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a
+  conditional format too long is refused too, and taken back (`check_formula_length` in
+  `src/cut_paste.rs`, `src/user_model/clipboard.rs`). Needs the cut and cached array patches
+  above. Tests: `crates/engine/tests/paste_formula_limit.rs`,
+  `src/test/user_model/test_cut_n_paste.rs` and `src/test/user_model/test_cached_arrays.rs`.
 - A formula value a file wrote that the model reads as an error keeps what the file wrote
   (`ErrorValue::stored`: its `t` of `e`, `s` or `d`, the text of its `<v>` and its `vm`)
   whenever the error would not write it back: an error with no name in the model, such as
@@ -2154,6 +2177,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
   `src/expressions/parser/static_analysis.rs`, `src/user_model/fill_formula.rs`). Needs the array
   formula patches above. Test: `src/test/test_names_redefined.rs`.
+- In a plain formula the values and the result of LET keep a range whole, and what computes on it, or
+  on a variable that may hold one, takes the cell of the row through an `@`, as Excel reads it; upstream
+  took the first cell (`intersect_let` and `may_give_several` in
+  `src/expressions/parser/static_analysis.rs`). Needs the array argument patches. Tests:
+  `a_let_keeps_a_range_whole_and_takes_one_cell_of_it_to_compute` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
   choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
   its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
@@ -2368,6 +2397,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
   (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
   own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
+- A time held as text, or a date with a time, is a number where one is needed, as in Excel:
+  `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
+  criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:
+  `src/test/test_time_text.rs`.
 
 Zenkai-only, not for upstream:
 

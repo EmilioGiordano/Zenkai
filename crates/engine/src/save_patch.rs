@@ -618,7 +618,13 @@ pub(crate) fn patch_plan(
             let written = written_whole
                 .iter()
                 .filter_map(|&index| data.book.worksheets.get(index));
-            saved.styles.grown(&data.book.styles, written)?
+            let Some(grown) = saved.styles.grown(&data.book.styles, written)? else {
+                tracing::info!(
+                    "a written sheet needs the format of a rule and the styles part takes none; the save writes everything"
+                );
+                return Ok(None);
+            };
+            grown
         }
         false => (saved.styles, None),
     };

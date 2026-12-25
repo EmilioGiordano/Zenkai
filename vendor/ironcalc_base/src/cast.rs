@@ -6,6 +6,7 @@ use crate::{
         types::CellReferenceIndex,
     },
     formatter::format::parse_formatted_number,
+    functions::util::criterion_number,
     model::Model,
     number_format::to_excel_precision,
 };
@@ -62,7 +63,20 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 }
 
 impl<'a> Model<'a> {
+    /// The number a text is worth where one is needed: also a time, or a date with a time.
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
+        self.cast_number_or_date(s).or_else(|| {
+            // Excel takes the spaces after a date or a time and nothing else around it, where a
+            // criterion takes any.
+            let text = s.trim_end_matches(' ');
+            if text.trim() != text {
+                return None;
+            }
+            criterion_number(text, self.locale, self.workbook.settings.date_system)
+        })
+    }
+
+    pub(crate) fn cast_number_or_date(&self, s: &str) -> Option<f64> {
         // `inf` and `nan`, which Rust reads as numbers, are text.
         if !s.bytes().any(|byte| byte.is_ascii_digit()) {
             return None;

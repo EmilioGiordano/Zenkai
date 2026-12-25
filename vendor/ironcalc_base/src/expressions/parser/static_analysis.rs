@@ -68,28 +68,22 @@ pub(crate) fn is_range_reference(s: &str) -> bool {
 ///
 /// Assumes formula return a scalar
 pub fn add_implicit_intersection(node: &mut Node, add: bool) {
-    intersect(node, Context::of_root(add), Names::Unknown);
+    intersect(node, Context::of_root(add), Names::Unknown, &mut Vec::new());
 }
 
 /// What a name that no defined name has stands for. One a file does not define may turn out to be
-/// a range, and Excel writes a formula where a LET variable may hold one as an array formula.
+/// a range.
 #[derive(Clone, Copy, PartialEq)]
 enum Names {
     Unknown,
     /// As `Unknown`, for a formula that is typed or evaluated and not shown: a name that holds a
     /// formula, which may give several cells, takes an `@` too.
     Evaluated,
-    MaybeVariables,
 }
 
-impl Names {
-    fn inside(self, kind: &Function) -> Self {
-        match kind {
-            Function::Let | Function::Lambda => Names::MaybeVariables,
-            _ => self,
-        }
-    }
-}
+/// The variables of the LETs around a node, the innermost last, and whether each may hold a range or
+/// an array: Excel gives an `@` to those alone.
+type Variables = Vec<(String, bool)>;
 
 /// How Excel reads a node of a plain formula, which depends on the arguments it is in.
 #[derive(Clone, Copy, PartialEq)]
@@ -121,6 +115,11 @@ impl Context {
     fn of_argument(self, kind: &Function, index: usize, signatures: &[Signature]) -> Self {
         match (self, signatures.get(index)) {
             _ if is_array_argument(kind, index) => Context::Array,
+            // Deliberate Excel quirk: inside SUMPRODUCT too, `SUMPRODUCT(LET(x,A1:A3,@x*2))`.
+            _ if matches!(kind, Function::Let) => match self {
+                Context::Vector => Context::Vector,
+                _ => Context::Reference,
+            },
             // Deliberate Excel quirk: these take one cell of a range to decide even inside
             // SUMPRODUCT, and give what they would outside of it.
             _ if gives_an_argument(kind) => match self {
@@ -176,7 +175,7 @@ impl Context {
 
 // Returns whether an `@` was added where more than one cell could be read, so that the formula
 // means something else without it. INDIRECT("A1") takes one that changes nothing.
-fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
+fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Variables) -> bool {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -194,17 +193,17 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
         Node::ImplicitIntersection { child, .. } => {
             if matches!(child.as_ref(), Node::ImplicitIntersection { .. }) {
                 let mut inner = std::mem::replace(child.as_mut(), Node::EmptyArgKind);
-                let changed = intersect(&mut inner, context, names);
+                let changed = intersect(&mut inner, context, names, variables);
                 *node = inner;
                 return changed;
             }
-            intersect(child, context.of_kept_intersection(), names)
+            intersect(child, context.of_kept_intersection(), names, variables)
         }
         // The operator goes inside the parentheses, where removing it again looks for it.
-        Node::ParenthesesKind { child } => intersect(child, context, names),
+        Node::ParenthesesKind { child } => intersect(child, context, names, variables),
         Node::SpillRangeOperator { child } => {
             if context != Context::Value {
-                return intersect(child, context, names);
+                return intersect(child, context, names, variables);
             }
             *node = Node::ImplicitIntersection {
                 automatic: true,
@@ -261,14 +260,14 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
         }
 
         // operations
-        Node::UnaryKind { right, .. } => intersect(right, context.of_operand(), names),
+        Node::UnaryKind { right, .. } => intersect(right, context.of_operand(), names, variables),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            let left_changed = intersect(left, context.of_operand(), names);
-            intersect(right, context.of_operand(), names) || left_changed
+            let left_changed = intersect(left, context.of_operand(), names, variables);
+            intersect(right, context.of_operand(), names, variables) || left_changed
         }
 
         Node::DefinedNameKind(v) => {
@@ -285,8 +284,10 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             }
             is_intersected
         }
-        Node::NamedVariableKind { .. } => {
-            let is_intersected = context == Context::Value && names != Names::MaybeVariables;
+        Node::NamedVariableKind { name, .. } => {
+            // One that no LET around it has is a name the workbook does not define.
+            let is_intersected =
+                context == Context::Value && may_hold_several(name, variables).unwrap_or(true);
             if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
@@ -299,14 +300,27 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
             // noop for now
             false
         }
+        Node::FunctionKind {
+            kind: Function::Let,
+            args,
+        } => {
+            let (changed, gives_several) = intersect_let(args, context, names, variables);
+            if context != Context::Value || !gives_several {
+                return changed;
+            }
+            *node = Node::ImplicitIntersection {
+                automatic: true,
+                child: Box::new(node.clone()),
+            };
+            true
+        }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
-            let names = names.inside(kind);
             let mut changed = false;
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
-                changed |= intersect(&mut args[index], argument, names);
+                changed |= intersect(&mut args[index], argument, names, variables);
                 changed |=
                     visit_cut_constants(kind, index, argument, &mut args[index], cut_constant);
             }
@@ -323,8 +337,7 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
                 return true;
             }
             // There are some function that will never add an automatic II:
-            let new_function = matches!(kind, Function::Let | Function::Lambda);
-            if new_function || context != Context::Value {
+            if matches!(kind, Function::Lambda) || context != Context::Value {
                 return changed;
             }
             let result = run_static_analysis_on_node(node);
@@ -346,11 +359,91 @@ fn intersect(node: &mut Node, context: Context, names: Names) -> bool {
     }
 }
 
+fn may_hold_several(name: &str, variables: &Variables) -> Option<bool> {
+    let bound = variables.iter().rev().find(|(bound, _)| bound == name);
+    bound.map(|(_, is_several)| *is_several)
+}
+
+// The name a LET binds to the value at `index`, None for the names themselves and the result.
+fn name_of_value(args: &[Node], index: usize) -> Option<&str> {
+    match args.get(index.checked_sub(1)?)? {
+        Node::NamedVariableKind { name, .. } if index % 2 == 1 => Some(name),
+        _ => None,
+    }
+}
+
+fn is_name_in_let(index: usize, arg_count: usize) -> bool {
+    index.is_multiple_of(2) && index + 1 < arg_count
+}
+
+// Whether an `@` was added, as `intersect` tells, and whether the result may be several cells.
+fn intersect_let(
+    args: &mut [Node],
+    context: Context,
+    names: Names,
+    variables: &mut Variables,
+) -> (bool, bool) {
+    let arg_count = args.len();
+    let argument = context.of_argument(&Function::Let, 0, &[]);
+    let outer = variables.len();
+    let mut changed = false;
+    let mut gives_several = false;
+    for index in (0..arg_count).filter(|index| !is_name_in_let(*index, arg_count)) {
+        changed |= intersect(&mut args[index], argument, names, variables);
+        gives_several = may_give_several(&args[index], variables);
+        if let Some(name) = name_of_value(args, index) {
+            variables.push((name.to_string(), gives_several));
+        }
+    }
+    variables.truncate(outer);
+    (changed, gives_several)
+}
+
+// Whether a value or the result of a LET, with its `@` in place, may be a range or an array.
+fn may_give_several(node: &Node, variables: &mut Variables) -> bool {
+    match node.without_parentheses() {
+        Node::RangeKind { .. } | Node::OpRangeKind { .. } | Node::SpillRangeOperator { .. } => true,
+        Node::DefinedNameKind((_, _, formula)) => may_give_several_cells(formula),
+        Node::NamedVariableKind { name, .. } => may_hold_several(name, variables).unwrap_or(true),
+        Node::FunctionKind {
+            kind: Function::Let,
+            args,
+        } => {
+            let outer = variables.len();
+            let mut gives_several = false;
+            for index in (0..args.len()).filter(|index| !is_name_in_let(*index, args.len())) {
+                gives_several = may_give_several(&args[index], variables);
+                if let Some(name) = name_of_value(args, index) {
+                    variables.push((name.to_string(), gives_several));
+                }
+            }
+            variables.truncate(outer);
+            gives_several
+        }
+        Node::FunctionKind { kind, args } if gives_an_argument(kind) => (0..args.len())
+            .filter(|index| !is_deciding_argument(kind, *index, args.len()))
+            .any(|index| may_give_several(&args[index], variables)),
+        Node::FunctionKind {
+            kind: Function::Index,
+            args,
+        } if args.iter().skip(1).all(is_position) => false,
+        Node::FunctionKind { kind, args } => static_analysis_on_function(kind, args).may_spill(),
+        node => matches!(
+            run_static_analysis_on_node(node),
+            StaticResult::Range(_, _) | StaticResult::Array(_, _)
+        ),
+    }
+}
+
 /// Whether a typed formula, with this static result, is stored and saved as a dynamic array: it
 /// may spill, or it would be read back with an `@` that changes it, as `SUM(ABS(A1:A3))` would.
 /// Any other is a plain cell formula.
 pub(crate) fn is_dynamic_when_typed(node: &Node, result: &StaticResult) -> bool {
-    result.may_spill() || intersect(&mut node.clone(), Context::Value, Names::Evaluated)
+    result.may_spill() || is_changed_when_plain(&mut node.clone())
+}
+
+fn is_changed_when_plain(node: &mut Node) -> bool {
+    intersect(node, Context::Value, Names::Evaluated, &mut Vec::new())
 }
 
 /// `node` with the `@` a plain formula takes, when it has a name that needs one.
@@ -363,7 +456,7 @@ pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
         return None;
     }
     let mut cut = node.clone();
-    intersect(&mut cut, Context::Value, Names::Evaluated).then_some(cut)
+    is_changed_when_plain(&mut cut).then_some(cut)
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
@@ -386,10 +479,10 @@ pub(crate) fn cut_range_names(node: &Node) -> Option<Node> {
 /// `add` mirrors the flag in `add_implicit_intersection` and must start `true`
 /// (a formula is evaluated in a scalar context).
 pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
-    remove_redundant(node, Context::of_root(add), Names::Unknown);
+    remove_redundant(node, Context::of_root(add), Names::Unknown, &mut Vec::new());
 }
 
-fn remove_redundant(node: &mut Node, context: Context, names: Names) {
+fn remove_redundant(node: &mut Node, context: Context, names: Names, variables: &mut Variables) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -415,40 +508,62 @@ fn remove_redundant(node: &mut Node, context: Context, names: Names) {
                 // Would `add_implicit_intersection` re-insert this operator on
                 // import? Probe the child in the same context to find out.
                 let mut probe = child.as_ref().clone();
-                intersect(&mut probe, context, names);
+                intersect(&mut probe, context, names, variables);
                 if matches!(probe, Node::ImplicitIntersection { .. }) {
                     // Redundant: drop the operator and keep cleaning the child.
                     // The child is still in the same context, so recurse
                     // with `context` to also remove any nested redundant operators.
                     let mut inner = child.as_ref().clone();
-                    remove_redundant(&mut inner, context, names);
+                    remove_redundant(&mut inner, context, names, variables);
                     *node = inner;
                     return;
                 }
             }
             // Meaningful operator: keep it, but still clean any nested ones.
-            remove_redundant(child, context.of_kept_intersection(), names);
+            remove_redundant(child, context.of_kept_intersection(), names, variables);
         }
         Node::SpillRangeOperator { child } | Node::ParenthesesKind { child } => {
-            remove_redundant(child, context, names);
+            remove_redundant(child, context, names, variables);
         }
-        Node::UnaryKind { right, .. } => remove_redundant(right, context.of_operand(), names),
+        Node::UnaryKind { right, .. } => {
+            remove_redundant(right, context.of_operand(), names, variables)
+        }
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            remove_redundant(left, context.of_operand(), names);
-            remove_redundant(right, context.of_operand(), names);
+            remove_redundant(left, context.of_operand(), names, variables);
+            remove_redundant(right, context.of_operand(), names, variables);
+        }
+        Node::FunctionKind {
+            kind: Function::Let,
+            args,
+        } => {
+            let arg_count = args.len();
+            let argument = context.of_argument(&Function::Let, 0, &[]);
+            let outer = variables.len();
+            for index in (0..arg_count).filter(|index| !is_name_in_let(*index, arg_count)) {
+                if let Some(name) = name_of_value(args, index) {
+                    // What it holds once the import has read the value again.
+                    let mut value = args[index].clone();
+                    intersect(&mut value, argument, names, variables);
+                    let bound = (name.to_string(), may_give_several(&value, variables));
+                    remove_redundant(&mut args[index], argument, names, variables);
+                    variables.push(bound);
+                } else {
+                    remove_redundant(&mut args[index], argument, names, variables);
+                }
+            }
+            variables.truncate(outer);
         }
         Node::FunctionKind { kind, args } => {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
-            let names = names.inside(kind);
             for index in 0..arg_count {
                 let argument = context.of_argument(kind, index, &signature);
                 visit_cut_constants(kind, index, argument, &mut args[index], remove_constant_cut);
-                remove_redundant(&mut args[index], argument, names);
+                remove_redundant(&mut args[index], argument, names, variables);
             }
         }
     };

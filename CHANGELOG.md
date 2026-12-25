@@ -76,6 +76,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#672](https://github.com/EmilioGiordano/Zenkai/issues/672))
 - Applying, changing and clearing a filter is much faster on a sheet with a million rows, and so is opening the list of a column's values.
   ([#460](https://github.com/EmilioGiordano/Zenkai/issues/460))
+- A column or row with a fill or borders shows them past the last used cell, as in Excel.
+  ([#756](https://github.com/EmilioGiordano/Zenkai/issues/756))
+- A row hidden by hand shows again when a filter that matches it is applied or cleared, as in Excel.
+  ([#749](https://github.com/EmilioGiordano/Zenkai/issues/749))
+- Sorting more than 1,000,000 cells is refused with a notice in the language of the app that says the limit.
+  ([#464](https://github.com/EmilioGiordano/Zenkai/issues/464))
 
 ### Editing and fill
 
@@ -109,6 +115,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
 - While the workbook is calculating, Keep, Keep all and the Reject of one cell say so and change nothing, as the marks may be about to move. Reject all waits its turn. Before, a change shown as kept could still be put back by an earlier Reject.
   ([#795](https://github.com/EmilioGiordano/Zenkai/issues/795))
+- F2 and then Enter, with nothing changed, on a cell that an array formula fills no longer writes over it and breaks the formula with `#SPILL!`.
+  ([#857](https://github.com/EmilioGiordano/Zenkai/pull/857))
+- Pasting after an agent changed the workbook no longer clears what the agent wrote or brings back the old formulas.
+  ([#725](https://github.com/EmilioGiordano/Zenkai/issues/725))
+- Rejecting an agent's change gives back array formulas written over more than once, and the values a file stored for formulas Zenkai cannot calculate.
+  ([#800](https://github.com/EmilioGiordano/Zenkai/issues/800))
+- With a filter on, deleting, pasting or filling over filtered rows no longer takes the agent changes in the hidden rows out of the review; they can still be rejected.
+  ([#804](https://github.com/EmilioGiordano/Zenkai/issues/804))
+- Filling or pasting a very long formula is refused when a copy would pass the 8,192 characters Excel allows, and no cell changes. Before, the saved workbook could not be opened again.
+  ([#827](https://github.com/EmilioGiordano/Zenkai/issues/827), [#842](https://github.com/EmilioGiordano/Zenkai/issues/842))
+- While a range on another sheet, such as `Sheet2!B2:C3`, is edited, no cell of the current sheet is framed for its second half.
+  ([#850](https://github.com/EmilioGiordano/Zenkai/issues/850))
+- F4 with the caret inside a quoted sheet name no longer changes the name, and cells named inside the quotes are no longer framed on the grid.
+  ([#841](https://github.com/EmilioGiordano/Zenkai/issues/841))
+- While a cell is edited, Home and End go to the ends of the line, and cells with Windows line ends no longer show a stray character.
+  ([#609](https://github.com/EmilioGiordano/Zenkai/issues/609))
+- Pasting many different formulas no longer takes a time that grows with the square of their number.
+  ([#798](https://github.com/EmilioGiordano/Zenkai/issues/798))
 
 ### Formulas and functions
 
@@ -227,9 +251,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 - A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- Array formulas in files made by libraries such as openpyxl show all their values, instead of only the first.
+  ([#746](https://github.com/EmilioGiordano/Zenkai/issues/746))
+- A formula finds a sheet whatever the case its name is typed in, so `=sales!A1` reads the sheet Sales instead of giving `#REF!`.
+  ([#715](https://github.com/EmilioGiordano/Zenkai/issues/715))
+- A number read as text has at most 15 digits, as in Excel: `LEN(0.1+0.2)` is 3 and `(0.1+0.2)&"x"` is `0.3x`. TYPE of a range of one cell gives the type of the cell.
+  ([#731](https://github.com/EmilioGiordano/Zenkai/issues/731))
+- A number under the Text format is shown with its decimals, and formats with a currency code such as `[$ARS]` or the year `e` no longer show `#VALUE!`. A currency written after the number is shown after it.
+  ([#765](https://github.com/EmilioGiordano/Zenkai/issues/765))
+- Renaming a name that holds a LAMBDA now renames its calls too, which gave `#NAME?` after it.
+  ([#870](https://github.com/EmilioGiordano/Zenkai/pull/870))
+- A time held as text, such as `12:30`, works as a number in a formula, as in Excel, instead of giving `#VALUE!`.
+  ([#764](https://github.com/EmilioGiordano/Zenkai/issues/764))
+- A LET or LAMBDA variable set to a cell through IF, IFS, SWITCH, INDEX or XLOOKUP works as that cell in COUNTIF, SUMIF, NPV and the like, as in Excel.
+  ([#876](https://github.com/EmilioGiordano/Zenkai/pull/876))
+- A plain LET formula over a range takes the cell of its row, as Excel does, instead of the first cell.
+  ([#730](https://github.com/EmilioGiordano/Zenkai/issues/730))
 
 ### Files and saving
 
+- Excel opens the files Zenkai saves with a conditional format that sets a fill and a number format, or a border and an alignment, or with a rule that has no format. Before, it said that the file had a problem. A rule with no format no longer shows the format of another one.
+  ([#911](https://github.com/EmilioGiordano/Zenkai/issues/911))
 - Saving after adding a highlight rule keeps the charts, images, comments, tables and pivot tables of the workbook, which were dropped with a warning. The same for any save of a workbook that has a conditional format reading another sheet.
   ([#907](https://github.com/EmilioGiordano/Zenkai/issues/907))
 - A workbook with an exclamation mark in a sheet name, such as `hey!`, opens and saves as in Excel, with the formulas and names that read that sheet. Before, Zenkai could not open such a file as a workbook, and saving failed after giving a sheet that name.
@@ -264,6 +306,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#821](https://github.com/EmilioGiordano/Zenkai/issues/821))
 - Zenkai checks every part of a workbook that it parses before opening it, whatever the part is called.
 - A workbook with hundreds of grouped rows always opens. Before, if it also held something the fast reader does not support, Zenkai refused it as a file that could harm it.
+- Workbooks that store their theme, or a sheet, in a folder such as `xl/media/` open with their own colors, and formulas over the tables of that sheet work.
+  ([#573](https://github.com/EmilioGiordano/Zenkai/issues/573))
+- Putting an idle workbook to rest on disk no longer deletes a file it did not create that has the name of its temp file.
+  ([#207](https://github.com/EmilioGiordano/Zenkai/issues/207))
+- Saved workbooks spell `DAYS`, `FORECAST.LINEAR`, `GAMMA.DIST`, `GAUSS`, `IMSECH`, `PERCENTOF`, `CEILING`, `GAMMALN` and `ISO.CEILING` as Excel expects, instead of in a form it shows as `#NAME?`.
+  ([#718](https://github.com/EmilioGiordano/Zenkai/issues/718))
+- Saving stops, and says which link is the problem, when a defined name uses a link to another workbook that the saved file would not have. Before, Excel refused or repaired that file.
+  ([#779](https://github.com/EmilioGiordano/Zenkai/issues/779))
+- A file can no longer hide a formula that is too long or too deeply nested by splitting it with an XML comment; it is refused on opening.
+  ([#738](https://github.com/EmilioGiordano/Zenkai/issues/738))
+- A workbook with an empty comment, or saved with a text that holds U+FFFE or U+FFFF, opens as usual instead of read-only without formulas or formatting.
+  ([#769](https://github.com/EmilioGiordano/Zenkai/issues/769))
+- A defined name whose formula holds an XML comment opens with its whole formula, instead of cut at the comment.
+  ([#692](https://github.com/EmilioGiordano/Zenkai/issues/692))
+- A sheet with a comment that holds the text of a sheet tag no longer loses its zoom, groups and print settings.
+  ([#851](https://github.com/EmilioGiordano/Zenkai/issues/851))
+- Saving an edited workbook whose texts are written in the cells, as some programs such as openpyxl do, keeps its notes, pictures, charts and tables.
+  ([#521](https://github.com/EmilioGiordano/Zenkai/issues/521), [#546](https://github.com/EmilioGiordano/Zenkai/issues/546))
+- When a save has to leave out extension data of a sheet that Zenkai does not know, the warning names it.
+  ([#852](https://github.com/EmilioGiordano/Zenkai/issues/852))
+- Saving now also warns about data validations lost from a sheet whose settings could not be read, when other sheets could be, and from a copy of such a sheet.
+  ([#739](https://github.com/EmilioGiordano/Zenkai/issues/739))
 
 ### Window and appearance
 
@@ -275,6 +339,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
 - In the command palette, a name too long for its row ends in an ellipsis before its shortcut instead of pushing it out of sight.
   ([#663](https://github.com/EmilioGiordano/Zenkai/issues/663))
+- The tooltip of the Cancel button no longer stays on screen when a file finishes opening.
+  ([#634](https://github.com/EmilioGiordano/Zenkai/issues/634))
 
 ### Files, saving and large files
 

@@ -1586,10 +1586,7 @@ impl Workbook {
 
     pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
         if range.cell_count() > MAX_FILL_CELLS {
-            return Err(rejected(format!(
-                "sorting {} cells at once is not supported",
-                range.cell_count()
-            )));
+            return Err(EngineError::SortTooManyCells);
         }
         // Excel refuses too: merged areas would stay put while their contents move.
         if self

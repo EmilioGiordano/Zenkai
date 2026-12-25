@@ -107,11 +107,6 @@ impl StylesBase {
             (true, StylesShape::Appendable, true) => StyleGrowth::Appends,
             _ => StyleGrowth::Never,
         };
-        // A rule in the extension list of a sheet holds its own format, which the import adds
-        // after those of the part.
-        if growth == StyleGrowth::Never && file.dxfs != model.dxfs {
-            return Ok(None);
-        }
         Ok(Some(StylesBase {
             counts: file,
             growth,
@@ -127,11 +122,12 @@ impl StylesBase {
     // What the file holds once the styles added since are in it, and those styles. The
     // formats of rules go in only when `written`, the sheets this save writes from the model,
     // point at one: a copied sheet that holds its own would add them again on every open.
+    // None when they do and the part takes no new styles.
     pub(crate) fn grown<'a>(
         &self,
         styles: &Styles,
         written: impl IntoIterator<Item = &'a Worksheet>,
-    ) -> Result<(StylesBase, Option<StyleAppendix>), EngineError> {
+    ) -> Result<Option<(StylesBase, Option<StyleAppendix>)>, EngineError> {
         let file = self.counts;
         let mut model = model_counts(styles);
         let points_past_the_file = written
@@ -139,6 +135,9 @@ impl StylesBase {
             .flat_map(|sheet| &sheet.conditional_formatting)
             .filter_map(|formatting| formatting.cf_rule.dxf_id())
             .any(|id| id as usize >= file.dxfs);
+        if points_past_the_file && self.growth == StyleGrowth::Never {
+            return Ok(None);
+        }
         if !points_past_the_file {
             model.dxfs = file.dxfs;
         }
@@ -158,7 +157,7 @@ impl StylesBase {
             file.dxfs,
         );
         if self.growth == StyleGrowth::Never || !added {
-            return Ok((*self, None));
+            return Ok(Some((*self, None)));
         }
         let items = get_style_items_xml(
             styles,
@@ -192,7 +191,7 @@ impl StylesBase {
             growth: self.growth,
             print: print(styles, self.growth, &after)?,
         };
-        Ok((base, Some(appendix)))
+        Ok(Some((base, Some(appendix))))
     }
 }
 
@@ -218,13 +217,13 @@ mod tests {
         model.set_cell_style(0, 1, 1, &style).unwrap();
         let styles = &model.workbook.styles;
         assert!(base.unchanged(styles).unwrap());
-        let (grown, appendix) = base.grown(styles, []).unwrap();
+        let (grown, appendix) = base.grown(styles, []).unwrap().unwrap();
         let appendix = appendix.unwrap();
         assert_eq!(appendix.after.cell_xfs, base.counts.cell_xfs + 1);
         assert_eq!(appendix.after.fonts, base.counts.fonts + 1);
         assert!(appendix.fonts.contains("<b/>"));
         assert!(grown.unchanged(styles).unwrap());
-        assert!(grown.grown(styles, []).unwrap().1.is_none());
+        assert!(grown.grown(styles, []).unwrap().unwrap().1.is_none());
     }
 
     #[test]
