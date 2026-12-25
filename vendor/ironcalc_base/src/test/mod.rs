@@ -101,6 +101,7 @@ mod lookup_and_reference;
 mod test_arrays;
 mod test_arrays_in_one_value_arguments;
 mod test_cell_info_n_sheets;
+mod test_sheet_and_isformula_of_no_reference;
 mod test_combin_combina;
 mod test_criteria_index;
 mod test_criteria_over_one_cell;
