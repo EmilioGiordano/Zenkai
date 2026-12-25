@@ -700,7 +700,7 @@ mod tests {
         );
         let cells = scan(&rows).unwrap();
         let read = "a\nb\nc\nd\r\ne\n\nf";
-        let strings: Vec<&str> = cells.strings.iter().map(|text| &**text).collect();
+        let strings: Vec<&str> = cells.strings.iter().map(|string| &*string.text).collect();
         assert_eq!(strings, [format!("{read}_x000D_\n"), format!("{read}\r\n")]);
     }
 
