@@ -39,8 +39,7 @@ pub fn with_full_calculation(text: &str, asked: bool) -> io::Result<String> {
         None if asked => {
             let before = root
                 .children()
-                .filter(|node| BEFORE_OPTIONS.iter().any(|name| is_named(node, name)))
-                .next_back()
+                .rfind(|node| BEFORE_OPTIONS.iter().any(|name| is_named(node, name)))
                 .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
             // A wrapper such as mc:AlternateContent may hold what goes before the options too.
             let wrapped = before.next_siblings().skip(1).any(|node| {
