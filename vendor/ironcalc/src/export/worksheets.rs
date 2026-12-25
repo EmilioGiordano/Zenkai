@@ -150,7 +150,7 @@ fn exported_formula_value<'a>(
         FormulaValue::Unevaluated => Err(io::Error::other(
             "Model needs to be evaluated before saving!",
         )),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
             CachedValue::Number(v) => Ok(exported_number(*v)),
             CachedValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),

@@ -330,7 +330,7 @@ fn formula_text_len(value: &FormulaValue) -> usize {
     match value {
         FormulaValue::Text(text) => text.len(),
         FormulaValue::Error(error) => error_text_len(error),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Text(text) => text.len(),
             CachedValue::Error(error) => error_text_len(error),
             CachedValue::Boolean(_) | CachedValue::Number(_) => 0,

@@ -346,7 +346,7 @@ impl Model<'_> {
             let kept: Vec<(i32, i32, i32)> = worksheet
                 .sheet_data
                 .iter()
-                .filter(|(_, _, cell)| cell.is_cached_value())
+                .filter(|(_, _, cell)| cell.is_cached_value() && !cell.is_circular_value())
                 .filter_map(|(row, column, cell)| Some((row, column, cell.get_formula()?)))
                 .collect();
             if kept.is_empty() {

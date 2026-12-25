@@ -188,7 +188,7 @@ fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
         FormulaValue::Number(n) => SpillValue::Number(*n),
         FormulaValue::Text(s) => SpillValue::Text(s.clone()),
         FormulaValue::Error(error) => SpillValue::Error(error.ei.clone()),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Boolean(b) => SpillValue::Boolean(*b),
             CachedValue::Number(n) => SpillValue::Number(*n),
             CachedValue::Text(s) => SpillValue::Text(s.clone()),
@@ -1461,7 +1461,7 @@ impl<'a> Model<'a> {
             FormulaValue::Number(v) => CalcResult::Number(*v),
             FormulaValue::Text(v) => CalcResult::String(v.clone()),
             FormulaValue::Error(error) => self.error_value_result(error, cell_reference),
-            FormulaValue::Cached(cached) => match &**cached {
+            FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
                 CachedValue::Boolean(v) => CalcResult::Boolean(*v),
                 CachedValue::Number(v) => CalcResult::Number(*v),
                 CachedValue::Text(v) => CalcResult::String(v.clone()),
