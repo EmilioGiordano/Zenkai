@@ -1044,3 +1044,23 @@ fn the_values_of_a_text_stay_a_text_over_a_selection_and_with_skip_blanks() {
         }
     }
 }
+
+#[test]
+fn a_logical_value_stays_one_in_a_paste_of_values() {
+    for target in ["C1", "C1:C3"] {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, cell("A1"), "TRUE").unwrap();
+        let expected = book.cell(SHEET, cell("A1"));
+        assert_ne!(expected.kind, ValueKind::Text);
+        let clip = copy(&mut book, "A1", &[], false);
+        written(
+            &clip,
+            &mut book,
+            target,
+            operation_choice(Content::Values, Operation::None, Blanks::Paste),
+        );
+        for pos in range(target).positions() {
+            assert_eq!(book.cell(SHEET, pos).kind, expected.kind, "{pos}");
+        }
+    }
+}

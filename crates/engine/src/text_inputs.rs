@@ -16,16 +16,16 @@ impl Workbook {
         )
     }
 
-    // The text a cell holds, when it is not what a formula gives.
+    // The text a cell holds, when it has no formula of its own.
     pub fn constant_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
         let model = self.model.get_model();
         let cell = model.workbook.worksheet(sheet.0).ok()?.cell(row, col)?;
-        if !matches!(cell, Cell::SharedString { .. }) {
+        if !matches!(cell, Cell::SharedString { .. } | Cell::SpillCell(_)) {
             return None;
         }
         match model.get_cell_value_by_index(sheet.0, row, col) {
-            Ok(CellValue::String(text)) => Some(text),
+            Ok(CellValue::String(text)) if !text.is_empty() => Some(text),
             _ => None,
         }
     }
