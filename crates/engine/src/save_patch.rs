@@ -13,7 +13,7 @@ use ironcalc::export::{
 use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
-    NamesPlace, PackageLists, ReadError, RemovedSheet, RenamedSheet, RowFormulas,
+    NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet, RowFormulas,
     SHARED_STRINGS_PART, STYLES_PART, SheetStates, StyleAppendix, TabMark, ViewEdit, WORKBOOK_PART,
     Written, active_sheet, cannot_splice, is_cannot_splice, normalized_part_name,
     relationships_part, with_sheets_in_order,
@@ -224,6 +224,10 @@ pub(crate) fn patch_plan(
         tracing::info!("the sheet list or the names changed; the save writes everything");
         return Ok(None);
     };
+    if origins.iter().all(Option::is_none) {
+        tracing::info!("no sheet of the file is left; the save writes everything");
+        return Ok(None);
+    }
     let is_new = |index: usize| origins.get(index) == Some(&None);
     let in_place = origins
         .iter()
@@ -266,9 +270,17 @@ pub(crate) fn patch_plan(
         return Ok(None);
     }
     let refused = |index: usize| saved.refused_by_excel.get(index) == Some(&true);
+    // One that an earlier try found to read a deleted sheet cannot be copied as it is either.
+    let reads_deleted = |index: usize| {
+        let part = saved.worksheets.get(index);
+        !removed.is_empty() && part.is_some_and(|part| base.unspliceable.contains(part))
+    };
     let changed: Vec<usize> = (0..prints.len())
         .filter(|&index| {
-            is_new(index) || prints[index].changed_since(&saved.sheets[index]) || refused(index)
+            is_new(index)
+                || prints[index].changed_since(&saved.sheets[index])
+                || refused(index)
+                || reads_deleted(index)
         })
         .collect();
     let new_arrays = changed
@@ -925,12 +937,34 @@ pub(crate) fn write_patch<W: Write + Seek>(
         Some(chain) => (chain.dropped, chain.rewritten.into_iter().collect()),
         None => (Vec::new(), HashMap::new()),
     };
+    let mut left_out = Vec::new();
     if !plan.removed.is_empty() {
+        let written_whole: HashSet<&str> = plan
+            .sheets
+            .iter()
+            .filter(|sheet| matches!(sheet, SheetPatch::Whole(_)))
+            .map(SheetPatch::part)
+            .collect();
         let removal = base
-            .without_sheets(&plan.removed, &worksheets, &rewritten)
+            .without_sheets(&plan.removed, &worksheets, &written_whole, &rewritten)
             .map_err(|error| list_failed(saved, refused, &error))?;
-        dropped.extend(removal.dropped);
-        rewritten.extend(removal.rewritten);
+        match removal {
+            Removal::Done {
+                rewritten: lists,
+                dropped: gone,
+            } => {
+                rewritten.extend(lists);
+                left_out.clone_from(&gone);
+                dropped.extend(gone);
+            }
+            Removal::ReadBy(part) => {
+                refused.rows = Some(part);
+                return Err(EngineError::RowsNotCopied {
+                    path: saved.path.clone(),
+                    reason: "the sheet reads a deleted one".to_string(),
+                });
+            }
+        }
     }
     if renames {
         let (name, workbook) = base
@@ -1224,7 +1258,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         parts.start_generated(&name)?;
         parts.write_all(&bytes).map_err(rejected)?;
     }
-    tracing::info_span!("save_zip_finish").in_scope(|| parts.finish())
+    let (writer, mut written) =
+        tracing::info_span!("save_zip_finish").in_scope(|| parts.finish())?;
+    written.extend(left_out.into_iter().map(|part| (part, Written::LeftOut)));
+    Ok((writer, written))
 }
 
 #[cfg(test)]

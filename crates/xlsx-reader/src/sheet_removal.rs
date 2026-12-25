@@ -7,14 +7,15 @@ use std::ops::Range;
 
 use crate::base::{
     BasePackage, CONTENT_TYPES_PART, MAIN_NAMESPACE, WORKBOOK_PART, WORKBOOK_RELS_PART, main_child,
-    relationships_source,
 };
 use crate::external_links::OFFICE_RELATIONSHIPS;
-use crate::links::resolve;
+use crate::links::{MAX_RELATIONSHIPS_BYTES, resolve};
+use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::sheet_list::{
     attribute_edit, by_place, check_names_follow, check_workbook_follows, edited, parsed,
 };
-use crate::splice::{RowFormulas, SheetRenames, cannot_splice};
+use crate::splice::{RowFormulas, SheetRenames, cannot_splice, is_cannot_splice};
+use crate::styles_part::STYLES_PART;
 
 // A sheet of the file, by its `sheetId`, that the workbook does not have any more.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,12 +25,16 @@ pub struct RemovedSheet {
     pub part: String,
 }
 
-#[derive(Debug, Default)]
-pub struct Removal {
-    // The lists of the package without the sheets.
-    pub rewritten: Vec<(String, Vec<u8>)>,
-    // The entries that go with them.
-    pub dropped: Vec<String>,
+#[derive(Debug)]
+pub enum Removal {
+    Done {
+        // The lists of the package without the sheets.
+        rewritten: Vec<(String, Vec<u8>)>,
+        // The entries that go with them.
+        dropped: Vec<String>,
+    },
+    // This worksheet reads one of them outside its rows, so only the model can write it.
+    ReadBy(String),
 }
 
 // What tells a sheet by its number, or a table of it, where this does not look.
@@ -41,14 +46,23 @@ const UNFOLLOWED_RELATIONSHIPS: [&str; 5] = [
     "powerpivotdata",
 ];
 
-struct Relationship {
+struct Relationship<T> {
     id: String,
-    target: String,
+    target: Option<T>,
     range: Range<usize>,
 }
 
-// The parts of the package the relationships in `text`, of the part `source`, point at.
-fn relationships(source: &str, text: &str) -> io::Result<Vec<Relationship>> {
+// The relationships in `text`, of the part `source`, to a part of the package, each with what
+// `known` makes of that part. Their paths are not kept: a file can repeat a long one millions of
+// times.
+fn relationships<T>(
+    source: &str,
+    text: &str,
+    known: impl Fn(&str) -> Option<T>,
+) -> io::Result<Vec<Relationship<T>>> {
+    if text.len() > MAX_RELATIONSHIPS_BYTES {
+        return Err(cannot_splice("too many relationships"));
+    }
     let document = parsed(text)?;
     let mut found = Vec::new();
     for node in document
@@ -76,22 +90,113 @@ fn relationships(source: &str, text: &str) -> io::Result<Vec<Relationship>> {
         if target.starts_with('#') {
             continue;
         }
+        let part = resolve(source, target)
+            .ok_or_else(|| cannot_splice("a relationship that cannot be resolved"))?;
         found.push(Relationship {
             id: node.attribute("Id").unwrap_or_default().to_string(),
-            target: resolve(source, target)
-                .ok_or_else(|| cannot_splice("a relationship that cannot be resolved"))?,
+            target: known(&part),
             range: node.range(),
         });
     }
     Ok(found)
 }
 
+// The part whose relationships `rels_part`, as `resolve` spells it, holds; empty for the package.
+fn source_of(rels_part: &str) -> io::Result<String> {
+    let source = rels_part.rsplit_once('/').and_then(|(folder, file)| {
+        let folder = match folder {
+            "_rels" => "",
+            folder => folder
+                .strip_suffix("_rels")
+                .filter(|of| of.ends_with('/'))?,
+        };
+        Some(format!("{folder}{}", file.strip_suffix(".rels")?))
+    });
+    source.ok_or_else(|| cannot_splice("relationships of no part"))
+}
+
+// One of `parts` that the relationships in `text`, the part `rels_part`, lead to.
+pub(crate) fn leads_to(
+    rels_part: &str,
+    text: &str,
+    parts: &HashSet<String>,
+) -> io::Result<Option<String>> {
+    let known = |part: &str| parts.get(part).cloned();
+    let found = relationships(&source_of(rels_part)?, text, known)?;
+    Ok(found
+        .into_iter()
+        .find_map(|relationship| relationship.target))
+}
+
+// The entries of the package, and the place of each by the part it holds.
+struct Entries {
+    names: Vec<String>,
+    by_part: HashMap<String, usize>,
+}
+
+impl Entries {
+    fn new(names: Vec<String>) -> io::Result<Entries> {
+        let mut by_part = HashMap::with_capacity(names.len());
+        for (at, name) in names.iter().enumerate() {
+            if name.ends_with(['/', '\\']) {
+                continue;
+            }
+            let part = resolve("", name)
+                .ok_or_else(|| cannot_splice("an entry that is no part of the package"))?;
+            // The checks of a part before it is parsed go by the name of its entry.
+            if part.ends_with(".rels") && !name.to_ascii_lowercase().ends_with(".rels") {
+                return Err(cannot_splice("relationships under an odd name"));
+            }
+            if by_part.insert(part, at).is_some() {
+                return Err(cannot_splice("two entries for one part"));
+            }
+        }
+        Ok(Entries { names, by_part })
+    }
+
+    fn at(&self, name: &str) -> Option<usize> {
+        self.by_part.get(&resolve("", name)?).copied()
+    }
+}
+
+// What a save needs whatever leads to it: a file can point a relationship of the sheet at any part.
+fn is_needed(part: &str) -> bool {
+    let fixed = [
+        CONTENT_TYPES_PART,
+        WORKBOOK_PART,
+        SHARED_STRINGS_PART,
+        STYLES_PART,
+    ];
+    part.ends_with(".rels")
+        || part.starts_with("docprops/")
+        || fixed.iter().any(|fixed| part.eq_ignore_ascii_case(fixed))
+}
+
 fn without(text: &str, ranges: impl Iterator<Item = Range<usize>>) -> io::Result<String> {
     edited(text, ranges.map(|range| (range, String::new())).collect())
 }
 
+// The sheet a window opens on, by the place of the one it opened on: the same or, as in Excel, the
+// next visible one, or else the one before. `left` tells which of the sheets left are visible.
+fn opened_after(place_now: &[Option<usize>], left: &[bool]) -> Vec<usize> {
+    let visible = |place: Option<usize>| place.filter(|&at| left[at]);
+    let mut opened = place_now.to_vec();
+    let mut near = None;
+    for (opened, &place) in opened.iter_mut().zip(place_now).rev() {
+        near = visible(place).or(near);
+        *opened = opened.or(near);
+    }
+    near = None;
+    for (opened, &place) in opened.iter_mut().zip(place_now) {
+        near = visible(place).or(near);
+        *opened = opened.or(near);
+    }
+    let first = |opened: Option<usize>| opened.unwrap_or(0);
+    opened.into_iter().map(first).collect()
+}
+
 // The workbook part without the sheets of `ids`, and the relationships that led to them.
-fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, Vec<String>)> {
+fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet<String>)> {
     let document = parsed(text)?;
     let sheets = main_child(&document, "sheets")
         .map_err(cannot_splice)?
@@ -102,7 +207,8 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, Vec<Str
         .collect();
     let mut left = Vec::new();
     let mut place_now = Vec::with_capacity(listed.len());
-    let mut led_by = Vec::new();
+    let mut led_by = HashSet::new();
+    let mut kept_by = HashSet::new();
     let mut edits = Vec::new();
     for sheet in &listed {
         let id = sheet
@@ -111,19 +217,24 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, Vec<Str
         let Some(Ok(id)) = id else {
             return Err(cannot_splice("a sheet without a number"));
         };
+        let relationship = sheet
+            .attribute((OFFICE_RELATIONSHIPS, "id"))
+            .ok_or_else(|| cannot_splice("a sheet without a relationship"))?;
         if !ids.contains(&id) {
+            kept_by.insert(relationship.to_string());
             place_now.push(Some(left.len()));
             left.push(matches!(sheet.attribute("state"), None | Some("visible")));
             continue;
         }
         place_now.push(None);
-        let relationship = sheet
-            .attribute((OFFICE_RELATIONSHIPS, "id"))
-            .ok_or_else(|| cannot_splice("a deleted sheet without a relationship"))?;
-        led_by.push(relationship.to_string());
+        led_by.insert(relationship.to_string());
         edits.push((sheet.range(), String::new()));
     }
-    if led_by.len() != ids.len() || left.is_empty() {
+    if edits.len() != ids.len()
+        || led_by.len() != ids.len()
+        || left.is_empty()
+        || !led_by.is_disjoint(&kept_by)
+    {
         return Err(cannot_splice("a deleted sheet is not listed once"));
     }
     let numbered = document
@@ -133,6 +244,13 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, Vec<Str
         if id.trim().parse::<u32>().is_ok_and(|id| ids.contains(&id)) {
             return Err(cannot_splice("a view of the workbook opens on it"));
         }
+    }
+    let opened_after = opened_after(&place_now, &left);
+    let mut left_before = Vec::with_capacity(place_now.len());
+    let mut count = 0;
+    for place in &place_now {
+        left_before.push(count);
+        count += usize::from(place.is_some());
     }
     let names = main_child(&document, "definedNames").map_err(cannot_splice)?;
     let mut names_left = 0;
@@ -157,21 +275,14 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, Vec<Str
             continue;
         }
         let place = place.unwrap_or(Ok(0)).unwrap_or(usize::MAX);
-        let active = match place_now.get(place) {
-            Some(Some(place)) => *place,
-            // As in Excel, the next sheet, or else the one before.
-            _ => {
-                let next = place_now.iter().skip(place).flatten().copied();
-                let before = place_now.iter().take(place).rev().flatten().copied();
-                next.chain(before).find(|&at| left[at]).unwrap_or(0)
-            }
-        };
+        let active = opened_after.get(place).or(opened_after.last());
+        let active = active.copied().unwrap_or(0);
         edits.push(attribute_edit(text, start, attribute, &active.to_string())?);
         if let Some(Ok(first)) = node
             .attribute("firstSheet")
             .map(|first| first.trim().parse::<usize>())
         {
-            let before = place_now.iter().take(first).flatten().count();
+            let before = left_before.get(first).copied().unwrap_or(left.len());
             let first = before.min(left.len() - 1);
             edits.push(attribute_edit(
                 text,
@@ -193,11 +304,13 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, Vec<Str
 impl BasePackage {
     // Takes `removed` out of the lists, as `rewritten` holds them or as they are. An error
     // `is_cannot_splice` tells means what the sheets leave behind is not certain, or that a part
-    // that stays reads one of them. `worksheets` are the parts whose rows the model writes.
+    // that stays reads one of them. The model writes the rows of `worksheets`, and all of
+    // `written_whole`.
     pub fn without_sheets(
         &mut self,
         removed: &[RemovedSheet],
         worksheets: &HashSet<&str>,
+        written_whole: &HashSet<&str>,
         rewritten: &HashMap<String, Vec<u8>>,
     ) -> io::Result<Removal> {
         let ids: HashSet<u32> = removed.iter().map(|sheet| sheet.sheet_id).collect();
@@ -215,56 +328,95 @@ impl BasePackage {
         let (relationships_name, lists) = self
             .text_of(WORKBOOK_RELS_PART, rewritten)
             .map_err(io::Error::other)?;
-        let of_the_workbook = relationships(WORKBOOK_PART, &lists)?;
-        let (led, others): (Vec<_>, Vec<_>) = of_the_workbook
+        let entries = Entries::new(self.part_names().map_err(io::Error::other)?)?;
+        let workbook_at = entries
+            .at(WORKBOOK_PART)
+            .ok_or_else(|| cannot_splice("the workbook part is not certain"))?;
+        let known = |part: &str| entries.by_part.get(part).copied();
+        let (led, others): (Vec<_>, Vec<_>) = relationships(WORKBOOK_PART, &lists, known)?
             .into_iter()
             .partition(|relationship| led_by.contains(&relationship.id));
-        let parts: HashSet<String> = led.iter().map(|led| led.target.clone()).collect();
-        let expected: Option<HashSet<String>> = removed
+        let parts: HashSet<Option<usize>> = led.iter().map(|led| led.target).collect();
+        let expected: HashSet<Option<usize>> = removed
             .iter()
-            .map(|sheet| resolve("", &sheet.part))
+            .map(|sheet| entries.at(&sheet.part))
             .collect();
-        if led.len() != removed.len() || expected.as_ref() != Some(&parts) {
+        if led.len() != removed.len() || expected != parts {
             return Err(cannot_splice("the part of a deleted sheet is not certain"));
         }
+        let parts: HashSet<usize> = parts
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or_else(|| cannot_splice("the part of a deleted sheet is missing"))?;
         let lists = without(&lists, led.into_iter().map(|led| led.range))?;
 
-        let entries = self.part_names().map_err(io::Error::other)?;
-        let mut points_at: HashMap<String, Vec<String>> = HashMap::new();
-        for name in &entries {
-            let source = match resolve("", name) {
-                Some(part) if part.ends_with(".rels") => relationships_source(&part),
-                _ => continue,
-            };
+        let mut package = Links::default();
+        let targets = others.into_iter().filter_map(|to| to.target).collect();
+        package.points_at.insert(workbook_at, targets);
+        // The entries that hold the relationships of a part, with that part.
+        let mut held_by: HashMap<usize, usize> = HashMap::new();
+        for (part, &at) in entries
+            .by_part
+            .iter()
+            .filter(|(part, _)| part.ends_with(".rels"))
+        {
+            let source = source_of(part)?;
             if source == WORKBOOK_PART {
                 continue;
             }
-            let (_, text) = self.text_of(name, &in_file).map_err(io::Error::other)?;
-            let targets = relationships(&source, &text)?;
-            points_at.insert(source, targets.into_iter().map(|to| to.target).collect());
+            let (_, text) = self
+                .text_of(&entries.names[at], &in_file)
+                .map_err(io::Error::other)?;
+            let targets = relationships(&source, &text, known)?;
+            let targets = targets.into_iter().filter_map(|to| to.target);
+            match known(&source) {
+                Some(source) => {
+                    held_by.insert(at, source);
+                    package.points_at.insert(source, targets.collect());
+                }
+                None => package.from_no_entry.extend(targets),
+            }
         }
-        points_at.insert(
-            WORKBOOK_PART.to_string(),
-            others.into_iter().map(|to| to.target).collect(),
-        );
-        let left_alone = left_alone(&parts, &points_at)?;
-        let goes = |name: &str| {
-            resolve("", name).is_some_and(|part| {
-                left_alone.contains(&part)
-                    || (part.ends_with(".rels")
-                        && left_alone.contains(&relationships_source(&part)))
-            })
+        let left_alone = package.left_alone(&parts, workbook_at)?;
+        let goes = |at: usize| {
+            left_alone.contains(&at)
+                || held_by
+                    .get(&at)
+                    .is_some_and(|source| left_alone.contains(source))
         };
-        let (dropped, stay): (Vec<String>, Vec<String>) =
-            entries.into_iter().partition(|name| goes(name));
+        if entries
+            .by_part
+            .iter()
+            .any(|(part, at)| left_alone.contains(at) && is_needed(part))
+        {
+            return Err(cannot_splice(
+                "a deleted sheet leads to a part the file needs",
+            ));
+        }
+        let name_of = |(at, name): (usize, &String)| (goes(at), name.clone());
+        let (dropped, stay): (Vec<_>, Vec<_>) = entries
+            .names
+            .iter()
+            .enumerate()
+            .map(name_of)
+            .partition(|(goes, _)| *goes);
+        let names = |parts: Vec<(bool, String)>| parts.into_iter().map(|(_, name)| name);
+        let (dropped, stay) = (names(dropped).collect(), names(stay));
 
-        for name in stay.iter().filter(|name| **name != workbook_name) {
-            let rows = match worksheets.contains(name.as_str()) {
-                true => RowFormulas::OfTheModel,
-                false => RowFormulas::OfThePart,
-            };
-            if self.names_any_sheet_of(&gone, name, rows)? {
-                return Err(cannot_splice("a part reads a deleted sheet"));
+        for name in stay {
+            if name == workbook_name || written_whole.contains(name.as_str()) {
+                continue;
+            }
+            if !worksheets.contains(name.as_str()) {
+                if self.names_any_sheet_of(&gone, &name, RowFormulas::OfThePart)? {
+                    return Err(cannot_splice("a part reads a deleted sheet"));
+                }
+                continue;
+            }
+            match self.names_any_sheet_of(&gone, &name, RowFormulas::OfTheModel) {
+                Ok(false) => {}
+                Err(error) if !is_cannot_splice(&error) => return Err(error),
+                Ok(true) | Err(_) => return Ok(Removal::ReadBy(name)),
             }
         }
 
@@ -274,10 +426,14 @@ impl BasePackage {
         let document = parsed(&types)?;
         let overrides = document
             .descendants()
-            .filter(|node| node.attribute("PartName").is_some_and(goes))
+            .filter(|node| {
+                node.attribute("PartName")
+                    .and_then(|name| entries.at(name))
+                    .is_some_and(goes)
+            })
             .map(|node| node.range());
         let types = without(&types, overrides)?;
-        Ok(Removal {
+        Ok(Removal::Done {
             rewritten: vec![
                 (workbook_name, workbook.into_bytes()),
                 (relationships_name, lists.into_bytes()),
@@ -305,48 +461,52 @@ impl BasePackage {
     }
 }
 
-// The parts `pending` leads to, with them.
-fn reached<'a>(
-    mut pending: Vec<&'a String>,
-    points_at: &'a HashMap<String, Vec<String>>,
-) -> HashSet<String> {
-    let mut reached = HashSet::new();
-    while let Some(part) = pending.pop() {
-        if reached.insert(part.clone()) {
-            pending.extend(points_at.get(part).into_iter().flatten());
-        }
-    }
-    reached
+// What the relationships of each entry lead to, by its place in the package.
+#[derive(Default)]
+struct Links {
+    points_at: HashMap<usize, HashSet<usize>>,
+    // Of the package itself and of parts it does not hold.
+    from_no_entry: HashSet<usize>,
 }
 
-// The parts `removed` leads to that no other part does, and `removed`.
-fn left_alone(
-    removed: &HashSet<String>,
-    points_at: &HashMap<String, Vec<String>>,
-) -> io::Result<HashSet<String>> {
-    let mut alone = reached(removed.iter().collect(), points_at);
-    let from_others = points_at
-        .iter()
-        .filter(|(source, _)| !alone.contains(*source))
-        .flat_map(|(_, targets)| targets);
-    let shared = reached(from_others.collect(), points_at);
-    // A link may lead from the sheet back to the workbook, which then is not among the others.
-    let workbook = WORKBOOK_PART.to_string();
-    let listed = reached(vec![&workbook], points_at);
-    if removed
-        .iter()
-        .any(|part| shared.contains(part) || listed.contains(part))
-    {
-        return Err(cannot_splice("another part points at a deleted sheet"));
+impl Links {
+    // The parts `pending` leads to, with them.
+    fn reached(&self, mut pending: Vec<usize>) -> HashSet<usize> {
+        let mut reached = HashSet::new();
+        while let Some(part) = pending.pop() {
+            if reached.insert(part) {
+                pending.extend(self.points_at.get(&part).into_iter().flatten());
+            }
+        }
+        reached
     }
-    alone.retain(|part| !shared.contains(part) && !listed.contains(part));
-    Ok(alone)
+
+    // The parts `removed` leads to that no other part does, and `removed`.
+    fn left_alone(&self, removed: &HashSet<usize>, workbook: usize) -> io::Result<HashSet<usize>> {
+        let mut alone = self.reached(removed.iter().copied().collect());
+        let from_others = self
+            .points_at
+            .iter()
+            .filter(|(source, _)| !alone.contains(*source))
+            .flat_map(|(_, targets)| targets)
+            .chain(&self.from_no_entry);
+        let shared = self.reached(from_others.copied().collect());
+        // A link may lead from the sheet back to the workbook, which then is not among the others.
+        let listed = self.reached(vec![workbook]);
+        if removed
+            .iter()
+            .any(|part| shared.contains(part) || listed.contains(part))
+        {
+            return Err(cannot_splice("another part points at a deleted sheet"));
+        }
+        alone.retain(|part| !shared.contains(part) && !listed.contains(part));
+        Ok(alone)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::is_cannot_splice;
 
     fn workbook(views: &str, sheets: &str, names: &str) -> String {
         format!(
@@ -380,7 +540,7 @@ mod tests {
             &names("", 1),
         );
         assert_eq!(after, expected);
-        assert_eq!(led_by, ["b"]);
+        assert_eq!(led_by, HashSet::from(["b".to_string()]));
     }
 
     #[test]
@@ -417,6 +577,8 @@ mod tests {
             (THREE.concat(), view, vec![7]),
             (THREE.concat(), far, vec![7]),
             (THREE.concat().replace(r#" r:id="b""#, ""), "", vec![7]),
+            // The sheet that stays would lose its part.
+            (THREE.concat().replace(r#""b""#, r#""a""#), "", vec![7]),
         ] {
             let text = workbook("", &sheets, more);
             let error = without_listed(&text, &ids.into_iter().collect()).unwrap_err();
@@ -426,31 +588,152 @@ mod tests {
 
     #[test]
     fn only_the_parts_nothing_else_points_at_go() {
-        let part = |name: &str| name.to_string();
-        let points_at = HashMap::from([
-            (part(WORKBOOK_PART), vec![part("two"), part("cache")]),
-            (
-                part("one"),
-                vec![part("drawing"), part("pivot"), part("two")],
-            ),
-            (part("drawing"), vec![part("chart"), part("image")]),
-            (part("pivot"), vec![part("cache")]),
-            (part("cache"), vec![part("records")]),
-            (part("two"), vec![part("other")]),
-            (part("other"), vec![part("image")]),
-        ]);
-        let gone = left_alone(&HashSet::from([part("one")]), &points_at).unwrap();
-        let expected = ["one", "drawing", "chart", "pivot"].map(part);
-        assert_eq!(gone, HashSet::from(expected));
-
-        let error = left_alone(&HashSet::from([part("two")]), &points_at).unwrap_err();
+        const PARTS: [&str; 10] = [
+            "workbook", "one", "two", "drawing", "chart", "image", "pivot", "cache", "records",
+            "other",
+        ];
+        let at = |name: &str| PARTS.iter().position(|part| *part == name).unwrap();
+        let of = |names: &[&str]| names.iter().map(|name| at(name)).collect::<HashSet<_>>();
+        let points_at = [
+            ("workbook", of(&["two", "cache"])),
+            ("one", of(&["drawing", "pivot", "two"])),
+            ("drawing", of(&["chart", "image"])),
+            ("pivot", of(&["cache"])),
+            ("cache", of(&["records"])),
+            ("two", of(&["other"])),
+            ("other", of(&["image"])),
+        ];
+        let mut links = Links {
+            points_at: points_at.map(|(from, to)| (at(from), to)).into(),
+            from_no_entry: HashSet::new(),
+        };
+        let workbook = at("workbook");
+        let gone = links.left_alone(&of(&["one"]), workbook).unwrap();
+        assert_eq!(gone, of(&["one", "drawing", "chart", "pivot"]));
+        let error = links.left_alone(&of(&["two"]), workbook).unwrap_err();
         assert!(is_cannot_splice(&error), "{error}");
+
+        links.from_no_entry = of(&["chart"]);
+        let gone = links.left_alone(&of(&["one"]), workbook).unwrap();
+        assert_eq!(gone, of(&["one", "drawing", "pivot"]));
     }
 
     #[test]
     fn a_part_that_tells_a_sheet_by_its_number_is_refused() {
         let text = r#"<Relationships><Relationship Id="a" Type="http://schemas.microsoft.com/office/2007/relationships/slicerCache" Target="slicerCaches/slicerCache1.xml"/></Relationships>"#;
-        let error = relationships(WORKBOOK_PART, text).err().unwrap();
+        let error = relationships(WORKBOOK_PART, text, |_| Some(()))
+            .err()
+            .unwrap();
         assert!(is_cannot_splice(&error), "{error}");
+    }
+
+    #[test]
+    fn relationships_past_the_cap_are_refused() {
+        let text = " ".repeat(MAX_RELATIONSHIPS_BYTES + 1);
+        let error = relationships("a", &text, |_| Some(())).err().unwrap();
+        assert!(is_cannot_splice(&error), "{error}");
+    }
+
+    #[test]
+    fn two_entries_of_one_part_and_relationships_no_check_saw_are_refused() {
+        let entries = |names: &[&str]| Entries::new(names.iter().map(|n| n.to_string()).collect());
+        let sheet = "xl/worksheets/_rels/sheet1.xml.rels";
+        let sound = entries(&["xl/", "xl/worksheets/Sheet1.xml", sheet]).unwrap();
+        assert_eq!(sound.at("/xl/worksheets/sheet1.xml"), Some(1));
+        for odd in [
+            "xl/worksheets/./_rels/sheet1.xml.rels",
+            "xl/worksheets/_rels/SHEET1.xml.rels",
+            "xl/worksheets/_rels/z%2Erels",
+            "xl/worksheets/_rels/z.rels#x",
+        ] {
+            let error = entries(&[sheet, odd]).err().unwrap();
+            assert!(is_cannot_splice(&error), "{odd}: {error}");
+        }
+    }
+
+    #[test]
+    fn relationships_belong_to_the_part_their_name_tells() {
+        assert_eq!(source_of("_rels/.rels").unwrap(), "");
+        let sheet = "xl/worksheets/_rels/sheet1.xml.rels";
+        assert_eq!(source_of(sheet).unwrap(), "xl/worksheets/sheet1.xml");
+        for odd in ["a.rels", "xl/a_rels/b.rels", "xl/sheet1.xml.rels"] {
+            assert!(is_cannot_splice(&source_of(odd).unwrap_err()), "{odd}");
+        }
+    }
+
+    // A save of `sheet2` deleted, whose relationships are `of_two`.
+    fn removal(of_two: &str) -> io::Result<Removal> {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let link = |id: &str, to: &str| format!(r#"<Relationship Id="{id}" Target="{to}"/>"#);
+        let list = |links: &str| format!("<Relationships>{links}</Relationships>");
+        let listed = list(&format!(
+            "{}{}",
+            link("a", "worksheets/sheet1.xml"),
+            link("b", "worksheets/sheet2.xml")
+        ));
+        let sheet = format!(r#"<worksheet xmlns="{MAIN_NAMESPACE}"><sheetData/></worksheet>"#);
+        let entries = [
+            (CONTENT_TYPES_PART, "<Types/>".to_string()),
+            ("_rels/.rels", list(&link("a", "xl/workbook.xml"))),
+            (WORKBOOK_PART, workbook("", &THREE[..2].concat(), "")),
+            (WORKBOOK_RELS_PART, listed),
+            (STYLES_PART, "<styleSheet/>".to_string()),
+            ("docProps/custom.xml", "<Properties/>".to_string()),
+            ("xl/worksheets/sheet1.xml", sheet.clone()),
+            ("xl/worksheets/_rels/sheet1.xml.rels", list("")),
+            ("xl/worksheets/sheet2.xml", sheet),
+            (
+                "xl/worksheets/_rels/sheet2.xml.rels",
+                list(&link("a", of_two)),
+            ),
+            ("xl/charts/chart1.xml", "<chart/>".to_string()),
+        ];
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (name, text) in entries {
+            zip.start_file(name, zip::write::FileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let removed = RemovedSheet {
+            sheet_id: 7,
+            name: "Two".to_string(),
+            part: "xl/worksheets/sheet2.xml".to_string(),
+        };
+        let worksheets = HashSet::from(["xl/worksheets/sheet1.xml"]);
+        BasePackage::open(&path).unwrap().without_sheets(
+            &[removed],
+            &worksheets,
+            &HashSet::new(),
+            &HashMap::new(),
+        )
+    }
+
+    #[test]
+    fn a_sheet_takes_its_chart_but_never_a_part_the_file_needs() {
+        let Removal::Done { mut dropped, .. } = removal("../charts/chart1.xml").unwrap() else {
+            panic!("no sheet reads the deleted one");
+        };
+        dropped.sort();
+        let expected = [
+            "xl/charts/chart1.xml",
+            "xl/worksheets/_rels/sheet2.xml.rels",
+            "xl/worksheets/sheet2.xml",
+        ];
+        assert_eq!(dropped, expected);
+        for needed in [
+            "/[Content_Types].xml",
+            "/_rels/.rels",
+            "/xl/_rels/workbook.xml.rels",
+            "_rels/sheet1.xml.rels",
+            "/xl/styles.xml",
+            "/docProps/custom.xml",
+        ] {
+            let error = removal(needed).unwrap_err();
+            assert!(is_cannot_splice(&error), "{needed}: {error}");
+        }
     }
 }

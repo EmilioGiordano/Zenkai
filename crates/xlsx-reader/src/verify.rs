@@ -11,11 +11,12 @@ use crate::ReadError;
 use crate::base::peeks_calc_chain;
 use crate::layout::{PartNames, names_in_order, part_names_of};
 use crate::limits;
-use crate::links::relationships_part;
+use crate::links::{relationships_part, resolve};
 use crate::package::read_package;
 use crate::shared_strings::SHARED_STRINGS_PART;
+use crate::sheet_removal::leads_to;
 use crate::skipped_part;
-use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted};
+use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part_to_peek};
 use crate::written_limits::{OpenLimits, WrittenPart};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub enum Written {
     // Copied from the base file without inflating it.
     Copied,
     Generated(PartDigest),
+    // A part of the base file only a deleted sheet led to; the file has no entry for it.
+    LeftOut,
 }
 
 // What the writer saw of a generated part: its XML, which it checked as it went, and the
@@ -78,6 +81,9 @@ fn check_written_within(
     if part_names_of(&names) == PartNames::Duplicated {
         return Err(unreadable("the written file holds a part twice"));
     }
+    let (left_out, parts): (Vec<_>, Vec<_>) = parts
+        .iter()
+        .partition(|(_, kind)| *kind == Written::LeftOut);
     if !names.iter().eq(parts.iter().map(|(name, _)| name)) {
         return Err(unreadable(
             "the written file holds other parts than planned",
@@ -93,6 +99,8 @@ fn check_written_within(
     {
         return Err(unreadable(format!("{} is missing", missing.path)));
     }
+    let deleted: HashSet<&str> = left_out.iter().map(|(name, _)| name.as_str()).collect();
+    check_unreferenced(&deleted, &names, &mut archive, &meter, budgets)?;
     let base_meter = CompressedMeter::new();
     let mut base = match base {
         Some(path) => {
@@ -110,9 +118,9 @@ fn check_written_within(
         }
         None => None,
     };
-    // A save leaves out of its base only a calculation chain and the relationships of a
-    // sheet it wrote again, under whatever spelling the base keeps them; any other part the
-    // base holds and the file lacks is lost.
+    // A save leaves out of its base only what goes with a deleted sheet, a calculation chain and
+    // the relationships of a sheet it wrote again, under whatever spelling the base keeps them;
+    // any other part the base holds and the file lacks is lost.
     if let Some((archive, indexes)) = base.as_mut() {
         let mut entries = PartEntries::default();
         let rewritten_relationships: HashSet<String> = package
@@ -129,7 +137,9 @@ fn check_written_within(
         let mut left_out: Vec<(&str, usize)> = indexes
             .iter()
             .filter(|(name, _)| {
-                !written.contains(name.as_str()) && !rewritten_relationships.contains(*name)
+                !written.contains(name.as_str())
+                    && !deleted.contains(name.as_str())
+                    && !rewritten_relationships.contains(*name)
             })
             .map(|(name, &index)| (name.as_str(), index))
             .collect();
@@ -173,6 +183,7 @@ fn check_written_within(
                     .map_err(|e| unreadable(format!("{name}: {e}")))?;
                 open_limits.finish(name, budgets)?;
             }
+            Written::LeftOut => {}
         }
     }
     Ok(())
@@ -221,6 +232,35 @@ fn as_recorded<R: Read + Seek>(
     let entry = archive.by_index(index).map_err(|e| e.to_string())?;
     inflates_to(entry, digest, open_limits)
         .map_err(|e| format!("it does not inflate to the XML written: {e}"))
+}
+
+// Nothing in the file may point at a part it was written without.
+fn check_unreferenced<R: Read + Seek>(
+    left_out: &HashSet<&str>,
+    names: &[String],
+    archive: &mut zip::ZipArchive<R>,
+    meter: &CompressedMeter,
+    budgets: &Budgets,
+) -> Result<(), ReadError> {
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    let left_out: HashSet<String> = left_out
+        .iter()
+        .filter_map(|name| resolve("", name))
+        .collect();
+    for name in names {
+        let Some(part) = resolve("", name).filter(|part| part.ends_with(".rels")) else {
+            continue;
+        };
+        let entry = archive.by_name(name).map_err(unreadable)?;
+        let text = String::from_utf8(read_part_to_peek(entry, meter, name, budgets)?)
+            .map_err(unreadable)?;
+        if let Some(target) = leads_to(&part, &text, &left_out).map_err(unreadable)? {
+            return Err(unreadable(format!("{target} is missing")));
+        }
+    }
+    Ok(())
 }
 
 // The encoder is not trusted: the compressed bytes must inflate to exactly the XML the
@@ -377,6 +417,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, parts) = sound(dir.path());
         check_written(&path, None, &parts).unwrap();
+    }
+
+    #[test]
+    fn a_part_left_out_with_a_deleted_sheet_is_not_missing_unless_something_leads_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, mut parts) = sound(dir.path());
+        let base = dir.path().join("base.xlsx");
+        let chart: (&str, &[u8]) = ("xl/charts/chart1.xml", b"<chart/>");
+        write_zip(&base, &[SOUND[0], SOUND[1], SOUND[2], chart]);
+        assert!(check_written(&path, Some(&base), &parts).is_err());
+        parts.push((chart.0.to_string(), Written::LeftOut));
+        check_written(&path, Some(&base), &parts).unwrap();
+
+        let rels = b"<Relationships><Relationship Id=\"a\" Target=\"../Charts/chart1.xml\"/></Relationships>";
+        let leads: (&str, &[u8]) = ("xl/worksheets/_rels/sheet1.xml.rels", rels);
+        write_zip(&path, &[SOUND[0], SOUND[1], SOUND[2], leads]);
+        let mut parts = recorded(&path, &[]);
+        parts.push((chart.0.to_string(), Written::LeftOut));
+        let error = check_written(&path, Some(&base), &parts).unwrap_err();
+        assert!(
+            error.to_string().contains("chart1.xml is missing"),
+            "{error}"
+        );
     }
 
     #[test]

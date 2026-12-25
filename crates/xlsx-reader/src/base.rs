@@ -125,7 +125,7 @@ fn entry_part(name: &str) -> Option<String> {
 
 // The part, in lowercase, whose relationships `rels_part` holds: `xl/_rels/workbook.xml.rels`
 // belongs to `xl/workbook.xml`, `_rels/.rels` to the package root.
-pub(crate) fn relationships_source(rels_part: &str) -> String {
+fn relationships_source(rels_part: &str) -> String {
     let rels_part = rels_part.to_ascii_lowercase();
     match rels_part.rsplit_once("_rels/") {
         Some((folder, file)) => format!("{folder}{}", file.strip_suffix(".rels").unwrap_or(file)),
