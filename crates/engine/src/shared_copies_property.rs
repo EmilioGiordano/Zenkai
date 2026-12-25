@@ -778,6 +778,32 @@ fn an_array_blocked_by_one_that_shrinks_is_compared_with_a_whole_evaluation() {
     assert_eq!(counts.evaluated.left_out.get(), 0);
 }
 
+// D3 reads G3, which is empty and past its spill. The spill C3 had until D3 was written must not
+// keep D3 from its cells.
+#[test]
+fn a_spill_written_over_one_that_ends_blocked_is_the_same_as_written_at_once() {
+    let source = "=SEQUENCE(1,MAX(1,MIN(3,E$3)))".to_string();
+    let writes = [
+        (Written::Typed(at("B1"), source), area("D4:D5")),
+        (Written::Pasted(SHEET, at("D4")), area("A3:D3")),
+    ];
+    let counts = Counts::default();
+    check(&[], &writes, Steps::OfEachWrite, &counts).unwrap();
+    for compared in [&counts.each, &counts.evaluated] {
+        assert!(compared.whole.get() > 0);
+        assert_eq!(compared.left_out.get(), 0);
+    }
+
+    let mut each = prepared(&[]);
+    for (written, target) in &writes {
+        write_each(&mut each, written, *target).unwrap();
+    }
+    let row: Vec<String> = cells_of(area("A3:G3"))
+        .map(|at| each.cell(SHEET, at).text)
+        .collect();
+    assert_eq!(row, ["1", "#SPILL!", "#SPILL!", "1", "2", "3", ""]);
+}
+
 // Writing each cell shows C4 as #REF! and D2 as 1 until the paste is redone, and as #CIRC! after.
 #[test]
 fn a_shared_formula_in_a_cycle_with_an_array_is_compared_by_what_was_entered() {
