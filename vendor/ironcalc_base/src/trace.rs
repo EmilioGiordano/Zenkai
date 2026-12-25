@@ -98,9 +98,9 @@ impl Model<'_> {
         if !self.valid_cell(sheet, row, column) {
             return Dependents::default();
         }
-        // Unknown-function formulas are excluded from the dependency index so their cached
-        // values are not overwritten; fall back to scanning formulas when any are present.
-        if self.unknown_functions.is_empty() {
+        // Formulas that keep the value of the file are excluded from the dependency index so it
+        // is not overwritten; fall back to scanning formulas when any are present.
+        if !self.keeps_file_values {
             if let Some(dependencies) = self.dependencies.as_deref() {
                 let target = (sheet, row, column);
                 let mut candidates = Vec::new();

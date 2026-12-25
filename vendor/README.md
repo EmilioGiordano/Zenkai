@@ -1217,6 +1217,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- The direct dependents of a cell include the formulas that keep the value of the file because
+  they read another workbook or do not parse, which the dependency index leaves out as it does
+  those that call an unknown function (`Model::keeps_file_values` in `src/model.rs`, set in
+  `src/unknown_functions.rs` and read in `src/trace.rs`, `src/new_empty.rs`). Needs the three
+  patches that keep those values. Test:
+  `a_formula_that_keeps_the_value_of_a_link_depends_on_the_cells_it_reads` in `src/trace.rs`.
 - `any_node`, `Function` and `may_keep_stored_value`, which tells whether opening a file may keep
   the value it stores for a formula, are public, so the export can judge a formula
   (`src/expressions/parser/structured_reference.rs`, `src/unknown_functions.rs`, `src/lib.rs`).

@@ -443,6 +443,7 @@ impl Model<'_> {
 
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
+        let mut keeps_file_values = false;
         let names = &self.parsed_defined_names;
         for (sheet_index, (worksheet, parsed)) in self
             .workbook
@@ -459,6 +460,7 @@ impl Model<'_> {
             if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
                 continue;
             }
+            keeps_file_values = true;
             let mut kept_roots: HashSet<&NameKey> = HashSet::new();
             for (_, _, cell) in worksheet.sheet_data.iter_mut() {
                 let Some(formula_index) = cell.get_formula() else {
@@ -487,6 +489,7 @@ impl Model<'_> {
             reach.unknown_reached_from(kept_roots.into_iter(), &mut reported);
         }
         self.unknown_functions = reported.into_iter().collect();
+        self.keeps_file_values = keeps_file_values;
     }
 }
 
