@@ -3469,7 +3469,11 @@ impl Workspace {
                             .shadow(calm.flush_focus())
                     })
                     .child("+")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_sheet(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.add_sheet(window, cx);
+                        // The press gave the button the focus, and Enter would press it again.
+                        this.leave_pane(window, cx);
+                    })),
             )
     }
 
