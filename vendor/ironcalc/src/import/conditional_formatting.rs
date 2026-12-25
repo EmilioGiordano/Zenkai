@@ -71,6 +71,11 @@ fn rule_text_bytes(rule: &CfRule) -> usize {
             .iter()
             .map(|t| cfvo(&t.cfvo) + color(&t.color))
             .sum(),
+        CfRule::IconRating {
+            thresholds,
+            color: icon_color,
+            ..
+        } => thresholds.iter().map(|(t, _)| cfvo(t)).sum::<usize>() + color(icon_color),
         CfRule::DataBar {
             min,
             max,
@@ -1049,7 +1054,7 @@ mod tests {
             rule("containsErrors")
         );
         let doc = parse_ws(&xml);
-        // Each range takes two bytes, and the formula of the last rule four.
+        // Each range takes two bytes, and the formula of the last rule, `=TRUE`, five.
         for (rules, text_bytes, read) in [
             (0, 100, 0),
             (1, 100, 1),
@@ -1057,8 +1062,8 @@ mod tests {
             (3, 100, 3),
             (100, 0, 0),
             (100, 3, 1),
-            (100, 9, 2),
-            (100, 10, 3),
+            (100, 10, 2),
+            (100, 11, 3),
         ] {
             let loaded = load_conditional_formatting(
                 doc.root_element(),
