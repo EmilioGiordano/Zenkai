@@ -47,6 +47,8 @@ mod areas;
 #[cfg(test)]
 mod autofit_paths;
 #[cfg(test)]
+mod busy_pill_paths;
+#[cfg(test)]
 mod calm_panels_paths;
 #[cfg(test)]
 mod calm_panels_strips;
@@ -337,6 +339,15 @@ struct FormulaBarEdit {
 enum StructureEdit {
     Lines(LineAxis, LineChange),
     FreezePanes,
+}
+
+// The window keeps the tooltip of a component `Button` until the pointer leaves it, so it stays
+// when the pill goes away first. This one goes with its element.
+fn pill_tip(name: &'static str, tip: String) -> Stateful<Div> {
+    div()
+        .id(name)
+        .debug_selector(move || name.into())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
 }
 
 // Excel asks with a dialog for a plain cell range; without one, only whole rows or columns act.
@@ -4212,30 +4223,34 @@ impl Workspace {
                         .child(busy)
                         .when(self.open_loads.newest_cancellable(), |pill| {
                             pill.child(
-                                Button::new("cancel-open")
-                                    .small()
-                                    .label(t!("button.cancel"))
-                                    .tooltip(keymap::labeled(
-                                        cx,
-                                        t!("palette.cancel_open"),
-                                        &CancelOpen,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.cancel_open(window, cx);
-                                    })),
+                                pill_tip(
+                                    "cancel-open",
+                                    keymap::labeled(cx, t!("palette.cancel_open"), &CancelOpen),
+                                )
+                                .child(
+                                    Button::new("cancel-open")
+                                        .small()
+                                        .label(t!("button.cancel"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_open(window, cx);
+                                        })),
+                                ),
                             )
                         })
                         .when(filtering, |pill| {
                             pill.child(
-                                Button::new("cancel-filter")
-                                    .small()
-                                    .label(t!("button.cancel"))
-                                    .tooltip(keymap::labeled(
-                                        cx,
-                                        t!("palette.cancel_filter"),
-                                        &CancelFilter,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_filter(cx))),
+                                pill_tip(
+                                    "cancel-filter",
+                                    keymap::labeled(cx, t!("palette.cancel_filter"), &CancelFilter),
+                                )
+                                .child(
+                                    Button::new("cancel-filter")
+                                        .small()
+                                        .label(t!("button.cancel"))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.cancel_filter(cx)),
+                                        ),
+                                ),
                             )
                         }),
                 ),
@@ -5724,7 +5739,7 @@ fn widen_for_numbers(
     let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
         let view = wb.cell(sheet, pos);
-        if columns[&pos.col].own || view.number.is_none() || view.style.num_fmt == "general" {
+        if columns[&pos.col].own || view.number.is_none() || view.style.shows_numbers_as_general() {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
@@ -5992,6 +6007,16 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "5").unwrap();
         wb.set_number_format(SHEET, Range::single(a1()), "0.0")
+            .unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        assert!(!column_is_widened(&wb));
+    }
+
+    #[test]
+    fn a_number_under_text_does_not_widen_its_column() {
+        let mut wb = Workbook::new_empty().unwrap();
+        wb.set_input(SHEET, a1(), "123456.789123456").unwrap();
+        wb.set_number_format(SHEET, Range::single(a1()), "@")
             .unwrap();
         widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert!(!column_is_widened(&wb));

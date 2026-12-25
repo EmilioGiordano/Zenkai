@@ -321,3 +321,26 @@ fn a_long_text_read_for_every_element_does_not_count_toward_the_cap() {
     model.evaluate();
     assert_eq!(model._get_text("A1"), "16000");
 }
+
+// Excel gives a number at most 15 digits wherever it is read as a text.
+#[test]
+fn a_number_read_as_a_text_has_fifteen_digits() {
+    check(&[
+        ("LEN(0.1+0.2)", "3"),
+        ("LEN(-0.1-0.2)", "4"),
+        ("LEN(1/3)", "17"),
+        ("LEN({0.1,0.2}+0.2)", "{3,3}"),
+        ("LEN(\"\"&(0.1+0.2))", "3"),
+        ("(0.1+0.2)&\"\"", "\"0.3\""),
+        ("({0.1,0.2}+0.2)&\"x\"", "{\"0.3x\",\"0.4x\"}"),
+        ("LEFT(0.1+0.2,9)", "\"0.3\""),
+        ("RIGHT(0.1+0.2,2)", "\".3\""),
+        ("UPPER(0.1+0.2)", "\"0.3\""),
+        ("CONCAT(0.1+0.2,\"x\")", "\"0.3x\""),
+        ("CONCATENATE(0.1+0.2,\"x\")", "\"0.3x\""),
+        ("TEXTJOIN(\"-\",TRUE,0.1+0.2,1)", "\"0.3-1\""),
+        ("TEXTSPLIT(\"a0.3b\",0.1+0.2)", "{\"a\",\"b\"}"),
+        ("LEN(123456.789)", "10"),
+        ("LEN(100000)", "6"),
+    ]);
+}
