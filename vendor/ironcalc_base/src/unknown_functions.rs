@@ -1,10 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
-    expressions::parser::{static_analysis::StaticResult, NamedVariable, Node},
+    expressions::parser::{
+        static_analysis::StaticResult, structured_reference::any_node, NamedVariable, Node,
+    },
     functions::Function,
     language::get_default_language,
-    line_edit::{is_of_another_workbook, reads_another_workbook},
+    line_edit::{is_of_another_workbook, may_read_a_name, reads_another_workbook},
     model::{Model, ParsedDefinedName},
     name_formulas::NameKey,
     types::FormulaValue,
@@ -55,9 +57,18 @@ pub fn may_keep_stored_value(root: &Node) -> bool {
 }
 
 /// Whether the formula reads another workbook, itself or through a name that is a link: what it
-/// evaluates to here is never its value.
+/// evaluates to here is never its value. See also [reads_a_name_over_names].
 pub fn reads_a_link(root: &Node) -> bool {
     calls_in(root, &[], 0, &HashMap::new()).reads_link
+}
+
+/// Whether the formula reads a name that may read other names. A formula holds the text of the
+/// names it reads and not of those under them, so any of these may be a link.
+pub fn reads_a_name_over_names(root: &Node) -> bool {
+    any_node(
+        root,
+        &|node| matches!(node, Node::DefinedNameKind((_, _, formula)) if may_read_a_name(formula)),
+    )
 }
 
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as

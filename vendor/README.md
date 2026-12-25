@@ -169,9 +169,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `cached_unknown_function_values_export_with_their_formula_and_type` in
   `src/export/test/test_export.rs`.
 - The xlsx export writes no value for a formula that reads another workbook and has none kept
-  from a file, instead of the `#REF!` or `#NAME?` it evaluates to here, which the import would
-  then keep as if the other workbook had it (`src/export/worksheets.rs`). Needs `reads_a_link`
-  from the `ironcalc_base` patches. Test: `a_typed_link_is_saved_without_a_value` in
+  from a file, instead of what it evaluates to here, which the import would then keep as if it
+  came from the other workbook. The same goes for a `#REF!` or `#NAME?` of a formula with a name
+  that reads other names, as those may be links (`src/export/worksheets.rs`). Needs
+  `reads_a_link` and `reads_a_name_over_names` from the `ironcalc_base` patches. Test: `a_typed_link_is_saved_without_a_value` in
   `crates/engine/tests/external_link_values.rs`.
 - The xlsx import keeps what a formula cell of type `e`, `s` or `d` wrote, with its `vm`,
   through `FormulaValue::read_as_error`, and the export writes a cached value kept that way
@@ -1210,7 +1211,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A formula from an opened file that reads another workbook, itself or through a name that is a
   link, keeps its cached value like an unknown function instead of evaluating to `#REF!` or
   `#NAME?`, and dependents read the kept value; no name is reported for it. A reference to a
-  sheet this workbook lacks is still `#REF!`. `reads_a_link` tells such a formula
+  sheet this workbook lacks is still `#REF!`. `reads_a_link` tells such a formula, and
+  `reads_a_name_over_names` one whose names may be links further down
   (`src/unknown_functions.rs`, `reads_another_workbook` in `src/line_edit/name_text.rs`,
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`

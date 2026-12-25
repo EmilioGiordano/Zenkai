@@ -228,6 +228,35 @@ pub(crate) fn reads_another_workbook(formula: &str) -> bool {
     false
 }
 
+/// Whether the text of a name may read another name, as `Rate*2` and `Sheet1!Rate` do.
+pub(crate) fn may_read_a_name(formula: &str) -> bool {
+    let mut at = 0;
+    while let Some(c) = formula[at..].chars().next() {
+        let rest = &formula[at..];
+        let length = match c {
+            '"' | '\'' => quoted(rest, c),
+            '[' => bracketed(rest),
+            '#' => Some(1 + word(&rest[1..]).len()),
+            _ => Some(word(rest).len().max(c.len_utf8())),
+        };
+        let Some(length) = length else {
+            return false;
+        };
+        let read = &rest[..length];
+        let is_cell = read.contains('$') || is_end(read) && read.contains(char::is_numeric);
+        let is_line = formula[..at].ends_with(':') || rest[length..].starts_with(':');
+        let is_name = (c.is_alphabetic() || matches!(c, '_' | '\\'))
+            && !is_cell
+            && !is_line
+            && !rest[length..].starts_with(['(', '!', '[']);
+        if is_name {
+            return true;
+        }
+        at += length;
+    }
+    false
+}
+
 fn names_sheet(reference: &Written, sheet: &str) -> bool {
     let named = reference.sheet.as_ref();
     named.is_some_and(|named| named.to_uppercase() == sheet.to_uppercase())
@@ -311,6 +340,28 @@ mod tests {
             "",
         ] {
             assert!(!reads_another_workbook(own), "{own}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_may_read_another_is_told_from_one_that_reads_cells() {
+        for reads in ["Rate", "Rate*2", "SUM(Sheet1!$A$1,Tax)", "'My Sheet'!Rate"] {
+            assert!(may_read_a_name(reads), "{reads}");
+        }
+        for own in [
+            "Sheet1!$A$1",
+            "Sheet1!A1*2",
+            "'My Sheet'!$A:$B",
+            "Sheet1!A:B",
+            "Sheet1!#REF!",
+            "#REF!",
+            "#NAME?",
+            "SUM(Sales[Qty])*1E5",
+            "\"Rate\"",
+            "'Rate",
+            "",
+        ] {
+            assert!(!may_read_a_name(own), "{own}");
         }
     }
 
