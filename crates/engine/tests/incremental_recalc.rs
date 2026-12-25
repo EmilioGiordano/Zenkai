@@ -79,6 +79,9 @@ enum Op {
         area: (i32, i32, i32, i32),
         with_style: bool,
     },
+    AddSheet,
+    RenameSheet(u32, &'static str),
+    MoveSheet(u32, u32),
     Undo,
     Redo,
 }
@@ -556,6 +559,17 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+// With the edits of the sheets themselves, which a circle can read.
+fn op_with_sheets() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        20 => op(),
+        1 => Just(Op::AddSheet),
+        1 => (0..SHEETS, prop::sample::select(vec!["Sheet2", "Other"]))
+            .prop_map(|(sheet, name)| Op::RenameSheet(sheet, name)),
+        1 => (0..SHEETS).prop_map(|sheet| Op::MoveSheet(sheet, SHEETS - 1 - sheet)),
+    ]
+}
+
 // Each row of `area` that does not stay, paired with the row its key sends it to.
 fn row_moves(area: &Area, keys: &[u8], stay: &[bool]) -> Vec<(i32, i32)> {
     let rows: Vec<i32> = (area.row..area.row + area.height)
@@ -986,6 +1000,9 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
             };
             filled.map(|_| ())
         }
+        Op::AddSheet => model.new_sheet(),
+        Op::RenameSheet(sheet, name) => model.rename_sheet(*sheet, name),
+        Op::MoveSheet(sheet, to) => model.move_sheet(*sheet, *to),
         Op::Undo => model.undo(),
         Op::Redo => model.redo(),
     };
@@ -1072,7 +1089,7 @@ fn two_sheets_with_links(date_system: DateSystem) -> UserModel<'static> {
 const CIRCLES: [(u32, i32, i32, &str, f64); 4] = [
     (0, 1, 1, "=Sheet2!B2*0.5+SUM(D:D)", 5.0),
     (1, 2, 2, "=N(Sheet1!A1)+Sheet2!D3", 6.0),
-    (0, 3, 2, "=B4*0.5+base+C2", 8.0),
+    (0, 3, 2, "=B4*0.5+base+C2+tabs-2", 8.0),
     (0, 4, 2, "=B3", 8.0),
 ];
 
@@ -1081,6 +1098,7 @@ fn two_sheets_with_circles(date_system: DateSystem) -> UserModel<'static> {
     seed.workbook.settings.date_system = date_system;
     seed.new_sheet();
     seed.new_defined_name("base", None, "=Sheet1!$C$5").unwrap();
+    seed.new_defined_name("tabs", None, "=SHEETS()").unwrap();
     for (sheet, row, column, input) in [
         (0, 4, 4, "2"),
         (0, 5, 3, "4"),
@@ -1292,7 +1310,7 @@ fn the_values_kept_for_circles_match_a_full_evaluation_and_come_back_with_undo()
     let kept = std::cell::Cell::new(0u32);
     let ended = std::cell::Cell::new(0u32);
     let date_system = prop::sample::select(vec![DateSystem::Date1900, DateSystem::Date1904]);
-    let cases = (prop::collection::vec(op(), 1..12), date_system);
+    let cases = (prop::collection::vec(op_with_sheets(), 1..12), date_system);
     let result = runner.run(&cases, |(ops, date_system)| {
         let mut model = two_sheets_with_circles(date_system);
         let before = values(&model);
