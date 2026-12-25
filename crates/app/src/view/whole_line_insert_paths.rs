@@ -1,7 +1,7 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::Selection;
-use zenkai_types::{CellPos, Range, SheetId, StyleChange};
+use zenkai_types::{CellPos, LineSize, Range, SheetId, StyleChange};
 
 use super::harness::Harness;
 use crate::actions;
@@ -237,4 +237,31 @@ fn each_area_takes_the_format_beside_it_and_undoes_and_redoes_in_one_step(cx: &m
     app.dispatch(actions::Redo);
     assert_eq!(look(&mut app), inserted);
     assert_eq!(undo_depth(&mut app), depth + 1);
+}
+
+#[gpui_kit::test]
+fn a_date_typed_in_a_column_inserted_beside_a_formatted_one_widens_it(cx: &mut TestAppContext) {
+    for default in [None, Some(70.0)] {
+        let mut book = lettered();
+        if let Some(width) = default {
+            book.set_default_column_width(SHEET, width).unwrap();
+        }
+        book.set_number_format(SHEET, range(&columns("B", "B")), "yyyy-mm-dd")
+            .unwrap();
+        let mut app = Harness::open(cx, book);
+        let size = |app: &mut Harness<'_>, cell: &str| -> LineSize {
+            app.with_workbook(|workbook, sheet| workbook.column_sizes(sheet, &[at(cell).col])[0])
+        };
+        app.select(&columns("C", "C"));
+        app.dispatch(actions::InsertColumns);
+        let inserted = size(&mut app, "C1");
+        assert_eq!(inserted, size(&mut app, "H1"));
+        app.select("C2");
+        app.type_text("2024-01-02");
+        app.press("enter");
+        assert_eq!(app.input("C2"), "2024-01-02");
+        assert!(size(&mut app, "C1").pixels > inserted.pixels);
+        app.undo();
+        assert_eq!(size(&mut app, "C1"), inserted);
+    }
 }

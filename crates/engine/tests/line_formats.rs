@@ -494,3 +494,31 @@ fn deleting_the_line_the_format_came_from_undoes_and_redoes_with_the_insert() {
         }
     }
 }
+
+// A column with no width of its own is the one that widens for a date typed in it.
+#[test]
+fn an_inserted_column_with_a_style_has_no_width_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("styled.xlsx");
+    for default in [None, Some(145.0)] {
+        let mut book = Workbook::new_empty().unwrap();
+        if let Some(width) = default {
+            book.set_default_column_width(SHEET, width).unwrap();
+        }
+        format(&mut book, "B1:B1048576", DATE);
+        book.insert_columns(SHEET, column("C"), 1).unwrap();
+        let by_default = book.column_sizes(SHEET, &[column("H")]);
+        assert!(!by_default[0].own);
+        assert_eq!(book.column_sizes(SHEET, &[column("C")]), by_default);
+        assert!(book.sizes(SHEET).columns.is_empty());
+
+        saved(&book, &path);
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+            assert_eq!(reopened.column_sizes(SHEET, &[column("C")]), by_default);
+        }
+        book.set_column_width(SHEET, column("C"), by_default[0].pixels)
+            .unwrap();
+        assert!(book.column_sizes(SHEET, &[column("C")])[0].own);
+    }
+}

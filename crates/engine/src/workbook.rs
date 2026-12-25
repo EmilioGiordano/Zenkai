@@ -612,13 +612,17 @@ fn height_of(pixels: f32) -> f64 {
 
 const MAX_COL_NUMBER: i32 = zenkai_types::MAX_COLS as i32;
 
-// IronCalc's own entries (a whole-column style) carry its default width without customWidth
-// and draw at the sheet's width; any other stored width is the file's. `None` is no size
-// of its own.
-fn own_width(col: &ironcalc::base::types::Col) -> Option<f32> {
+// An entry kept for its style alone carries IronCalc's default width or `by_default`, the
+// stored default of the sheet, without customWidth, and draws at the sheet's width.
+fn follows_default(col: &ironcalc::base::types::Col, by_default: f64) -> bool {
+    col.has_default_width() || !col.custom_width && col.width == by_default
+}
+
+// Any other stored width is the file's or the user's. `None` is no size of its own.
+fn own_width(col: &ironcalc::base::types::Col, by_default: f64) -> Option<f32> {
     if col.hidden {
         Some(0.0)
-    } else if col.has_default_width() {
+    } else if follows_default(col, by_default) {
         None
     } else {
         Some(column_units::pixels_of(col.width))
@@ -3459,12 +3463,19 @@ impl Engine for Workbook {
         let Ok(ws) = self.model.get_model().workbook.worksheet(sheet.0) else {
             return SheetSizes::default();
         };
+        let width_by_default = self.stored_default_width(ws);
         // Inserting columns keeps the ranges it pushes past the sheet, so undo restores them.
         let entries = ws
             .cols
             .iter()
             .filter(|c| c.min <= i32::from(zenkai_types::MAX_COLS))
-            .map(|c| (c.min.max(1), c.max.min(MAX_COL_NUMBER), own_width(c)));
+            .map(|c| {
+                (
+                    c.min.max(1),
+                    c.max.min(MAX_COL_NUMBER),
+                    own_width(c, width_by_default),
+                )
+            });
         let mut columns: Vec<ColumnSpan> = column_units::first_wins(entries)
             .into_iter()
             .filter_map(|(first, last, width)| {
@@ -3542,8 +3553,7 @@ impl Engine for Workbook {
             .map_err(rejected)?;
         let by_default = self.stored_default_width(ws);
         // Where entries overlap the first decides, and one pushed past the sheet by an
-        // insert names no column of it. An inserted column with a style has an entry of the
-        // default width, which nobody set by hand.
+        // insert names no column of it.
         let entries = ws
             .cols
             .iter()
@@ -3552,9 +3562,7 @@ impl Engine for Workbook {
                 (
                     col.min.max(1),
                     col.max.min(MAX_COL_NUMBER),
-                    !col.hidden
-                        && (col.has_default_width()
-                            || !col.custom_width && col.width == by_default),
+                    !col.hidden && follows_default(col, by_default),
                 )
             });
         let styled: Vec<(ColIdx, ColIdx, f32)> = column_units::first_wins(entries)
@@ -3677,11 +3685,18 @@ impl Engine for Workbook {
                 .unwrap_or(zenkai_types::DEFAULT_COL_WIDTH),
             own: false,
         };
+        let width_by_default = self.stored_default_width(ws);
         let entries = ws
             .cols
             .iter()
             .filter(|col| col.min <= MAX_COL_NUMBER)
-            .map(|col| (col.min.max(1), col.max.min(MAX_COL_NUMBER), own_width(col)));
+            .map(|col| {
+                (
+                    col.min.max(1),
+                    col.max.min(MAX_COL_NUMBER),
+                    own_width(col, width_by_default),
+                )
+            });
         let mut pieces = column_units::first_wins(entries);
         pieces.sort_by_key(|(first, _, _)| *first);
         cols.iter()
