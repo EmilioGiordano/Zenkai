@@ -368,7 +368,7 @@ impl Model<'_> {
             return Vec::new();
         }
         let built;
-        let dependencies = match &self.dependencies {
+        let dependencies = match self.dependencies.as_deref() {
             Some(dependencies) => dependencies,
             None => {
                 built = self.build_dependencies();
