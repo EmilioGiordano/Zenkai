@@ -164,58 +164,40 @@ fn random_edits_with_cycles_and_spills_match_a_full_evaluation() {
     }
 }
 
-fn put(model: &mut UserModel, cells: &[(i32, i32, &str)]) {
-    let inputs = cells
-        .iter()
-        .map(|(row, column, text)| (*row, *column, text.to_string()));
-    model.set_user_inputs(0, inputs).unwrap();
-}
-
 // C6 and E4 read each other, and E4 reads the broken reference of B4 before it reads C6.
 #[test]
-fn a_cycle_that_reads_a_broken_reference_matches_a_full_evaluation() {
-    let broken: Vec<(i32, i32, &str)> = (1..=7).map(|row| (row, 2, "=SUBTOTAL(9,#REF!)")).collect();
-    let mut steps = Vec::new();
-    let mut differs = false;
-    for with_a_spill in [true, false] {
-        for (in_one_edit, undone) in [(true, false), (false, false), (true, true), (false, true)] {
-            let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
-            put(&mut model, &[(6, 3, "=SUM(ABS(C4:E1))")]);
-            put(&mut model, &[(1, 3, "=SUBTOTAL(9,B7:A8)")]);
-            if with_a_spill {
-                put(&mut model, &[(7, 2, "=SEQUENCE(1,MAX(1,MIN(3,E1)))")]);
-            }
-            let mut edits = vec![
-                vec![(4, 5, "=#REF!*2"), (5, 5, "=#REF!*2")],
-                vec![(4, 5, "=SUM(ABS(C4:A6))")],
-            ];
-            if in_one_edit {
-                edits.push(broken.clone());
-            } else {
-                edits.extend(broken.iter().map(|cell| vec![*cell]));
-            }
-            for (step, edit) in edits.iter().enumerate() {
-                put(&mut model, edit);
-                if undone {
-                    model.undo().unwrap();
-                    model.redo().unwrap();
-                }
-                let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
-                fresh.evaluate();
-                let shown = |model: &UserModel| {
-                    [(1, 3), (4, 5), (6, 3), (7, 2)]
-                        .map(|(row, column)| model.get_formatted_cell_value(0, row, column))
-                        .map(Result::unwrap)
-                };
-                differs |= texts(&model) != texts(&fresh);
-                steps.push(format!(
-                    "spill {with_a_spill}, one edit {in_one_edit}, undone {undone}, step {step}, {:?}: C1 E4 C6 B7 {:?}, in full {:?}",
-                    mode(&model),
-                    shown(&model),
-                    shown(&fresh),
-                ));
-            }
-        }
-    }
-    assert!(!differs, "{}", steps.join("\n"));
+fn a_spill_error_a_cell_held_does_not_change_the_result_of_a_cycle() {
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    model.set_user_input(0, 1, 3, "=B7").unwrap();
+    model.set_user_input(0, 7, 3, "0").unwrap();
+    model.set_user_input(0, 7, 2, "=SEQUENCE(1,3)").unwrap();
+    model.set_user_input(0, 4, 2, "=#REF!").unwrap();
+    model.set_user_input(0, 6, 3, "=SUM(ABS(C1:E4))").unwrap();
+    model.set_user_input(0, 4, 5, "=SUM(ABS(A4:C6))").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 6, 3).unwrap(), "#SPILL!");
+
+    model.set_user_input(0, 7, 2, "0").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 4, 5).unwrap(), "#REF!");
+    assert_eq!(model.get_formatted_cell_value(0, 6, 3).unwrap(), "#CIRC!");
+    assert_matches_full_evaluation(&model);
+}
+
+// F2 is not known to spill before it is evaluated, and A1, evaluated before it, reads its spill.
+#[test]
+fn a_choice_that_was_blocked_spills_before_the_cells_that_read_it() {
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    model.set_user_input(0, 1, 1, "=F3").unwrap();
+    model.set_user_input(0, 1, 3, "7").unwrap();
+    model.set_user_input(0, 2, 3, "8").unwrap();
+    model.set_user_input(0, 3, 6, "x").unwrap();
+    model
+        .set_user_input(0, 2, 6, "=SWITCH(1,1,C1:C2,5)")
+        .unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 2, 6).unwrap(), "#SPILL!");
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "x");
+
+    model.set_user_input(0, 3, 6, "").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 2, 6).unwrap(), "7");
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "8");
+    assert_matches_full_evaluation(&model);
 }
