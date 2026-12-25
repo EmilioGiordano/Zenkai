@@ -218,6 +218,29 @@ fn a_save_that_cannot_copy_the_texts_of_the_file_tells_what_it_loses_before_it()
 }
 
 #[test]
+fn the_text_a_formula_keeps_from_its_file_is_not_left_out() {
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    const TEXT: &str = r#"<c r="A1" t="s"><v>0</v></c>"#;
+    const FORMULA: &str = r#"<c r="A1" t="s"><f>BDP(1)</f><v>0</v></c>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    with_long_text_replaced(&path);
+    edit_part(&path, SHEET, |part| {
+        assert!(part.contains(TEXT), "{part}");
+        part.replace(TEXT, FORMULA)
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    type_in(&mut book, "A2", "short");
+    let written = save_within(&book, &path, BELOW_THE_LONG_TEXT);
+    assert!(!written.contains("long "), "{written}");
+    assert!(written.contains("<si><t>first</t></si>"), "{written}");
+    edit_part(&path, SHEET, |part| {
+        assert!(part.contains(FORMULA), "{part}");
+        part
+    });
+}
+
+#[test]
 fn a_save_that_cannot_mark_the_texts_of_the_file_tells_what_it_loses_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
