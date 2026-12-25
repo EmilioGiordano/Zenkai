@@ -1,5 +1,5 @@
-// Spec (#340): a sheet's AutoFilter hides the data rows its criteria reject, apart from rows
-// hidden by hand, lists each column's values as Excel does, sorts only the visible rows,
+// Spec (#340): a sheet's AutoFilter hides the data rows its criteria reject, listed apart from
+// rows hidden by hand, lists each column's values as Excel does, sorts only the visible rows,
 // keeps edits off the rows it hides, and goes through undo, moves and open and save intact.
 #![allow(clippy::unwrap_used)]
 
@@ -139,10 +139,11 @@ fn criteria_on_two_columns_must_both_pass() {
     assert_eq!(hidden_rows(&book), [4, 5]);
 }
 
+// Measured in Excel 2021 (#749).
 #[test]
-fn rows_hidden_by_hand_stay_hidden_whatever_the_filter_does() {
+fn applying_or_clearing_a_filter_shows_the_rows_of_its_range_hidden_by_hand() {
     let mut book = people();
-    book.set_rows_hidden(SHEET, range("A4:A4"), true).unwrap();
+    book.set_rows_hidden(SHEET, range("A3:A3"), true).unwrap();
     book.set_rows_hidden(SHEET, range("A9:A9"), true).unwrap();
     book.set_column_filter(SHEET, col('A'), shown(&["y"], false))
         .unwrap();
@@ -150,19 +151,51 @@ fn rows_hidden_by_hand_stay_hidden_whatever_the_filter_does() {
     let view = book.auto_filter(SHEET).unwrap();
     assert_eq!(
         view.filtered_out,
-        [(row(2), row(2)), (row(5), row(5)), (row(7), row(7))]
+        [(row(2), row(2)), (row(4), row(5)), (row(7), row(7))]
     );
     assert_eq!(view.found, 2);
 
+    book.set_rows_hidden(SHEET, range("A6:A6"), true).unwrap();
+    assert_eq!(hidden_rows(&book), [2, 4, 5, 6, 7, 9]);
     book.clear_filters(SHEET).unwrap();
-    assert_eq!(hidden_rows(&book), [4, 9]);
-    assert!(book.auto_filter(SHEET).is_some());
+    assert_eq!(hidden_rows(&book), [9]);
 
-    book.set_column_filter(SHEET, col('A'), shown(&["z"], false))
+    book.undo().unwrap();
+    assert_eq!(hidden_rows(&book), [2, 4, 5, 6, 7, 9]);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(hidden_rows(&book), [3, 9]);
+}
+
+#[test]
+fn removing_the_last_criterion_shows_the_rows_hidden_by_hand_as_clearing_does() {
+    let mut book = people();
+    book.set_column_filter(SHEET, col('A'), shown(&["y"], false))
         .unwrap();
+    book.set_rows_hidden(SHEET, range("A6:A6"), true).unwrap();
+    book.set_column_filter(SHEET, col('A'), None).unwrap();
+    assert!(hidden_rows(&book).is_empty());
+}
+
+#[test]
+fn rows_hidden_by_hand_stay_hidden_when_no_filter_starts_or_ends() {
+    let mut book = people();
+    book.set_rows_hidden(SHEET, range("A3:A3"), true).unwrap();
+    book.clear_filters(SHEET).unwrap();
+    book.set_column_filter(SHEET, col('A'), None).unwrap();
+    assert_eq!(hidden_rows(&book), [3]);
+
+    book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
+        .unwrap();
+    book.set_rows_hidden(SHEET, range("A4:A4"), true).unwrap();
+    book.set_column_filter(SHEET, col('B'), shown(&["1", "3"], false))
+        .unwrap();
+    assert_eq!(hidden_rows(&book), [3, 4, 5, 6, 7]);
+    book.set_column_filter(SHEET, col('B'), None).unwrap();
+    assert_eq!(hidden_rows(&book), [3, 4, 5, 6, 7]);
     book.toggle_auto_filter(SHEET, range("A1:B7")).unwrap();
     assert!(book.auto_filter(SHEET).is_none());
-    assert_eq!(hidden_rows(&book), [4, 9]);
+    assert_eq!(hidden_rows(&book), [4]);
 }
 
 #[test]
@@ -340,7 +373,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
     #[test]
-    fn clearing_or_undoing_a_filter_gives_back_every_rows_hidden_state(
+    fn a_filter_decides_every_row_of_its_range_and_undo_gives_back_the_ones_hidden_by_hand(
         values in prop::collection::vec(
             prop::sample::select(vec!["a", "A", "b", "1", "TRUE", ""]),
             1..16,
@@ -369,7 +402,8 @@ proptest! {
         prop_assert_eq!(hidden_rows(&book), before.clone());
 
         book.set_column_filter(SHEET, col('A'), shown(&shown_values, blanks)).unwrap();
-        let mut expected: Vec<u32> = before.clone();
+        let outside: Vec<u32> = before.iter().copied().filter(|number| *number > last).collect();
+        let mut expected = outside.clone();
         expected.extend(
             (2..)
                 .zip(&values)
@@ -377,7 +411,6 @@ proptest! {
                 .map(|(number, _)| number),
         );
         expected.sort_unstable();
-        expected.dedup();
         let filtered = hidden_rows(&book);
         prop_assert_eq!(&filtered, &expected);
         let view = book.auto_filter(SHEET).unwrap();
@@ -385,16 +418,16 @@ proptest! {
         prop_assert_eq!(view.found + u32::try_from(hidden_data).unwrap(), view.total);
 
         book.clear_filters(SHEET).unwrap();
-        prop_assert_eq!(hidden_rows(&book), before.clone());
+        prop_assert_eq!(hidden_rows(&book), outside.clone());
         book.undo().unwrap();
         prop_assert_eq!(hidden_rows(&book), filtered.clone());
         book.undo().unwrap();
-        prop_assert_eq!(hidden_rows(&book), before.clone());
+        prop_assert_eq!(hidden_rows(&book), before);
         book.redo().unwrap();
         prop_assert_eq!(hidden_rows(&book), filtered);
         book.toggle_auto_filter(SHEET, range("A1:A1")).unwrap();
         prop_assert!(book.auto_filter(SHEET).is_none());
-        prop_assert_eq!(hidden_rows(&book), before);
+        prop_assert_eq!(hidden_rows(&book), outside);
     }
 }
 
@@ -915,6 +948,8 @@ fn subtotal_leaves_filtered_rows_out_and_rows_hidden_by_hand_only_from_101_on() 
     assert_eq!(book.cell(SHEET, pos("E1")).text, "20");
     book.set_column_filter(SHEET, col('A'), shown(&["x", "y"], false))
         .unwrap();
+    assert_eq!(book.cell(SHEET, pos("E1")).text, "11");
+    book.set_rows_hidden(SHEET, range("A2:A2"), true).unwrap();
     // Excel: SUBTOTAL 1 to 11 still counts rows hidden by hand, never filtered ones.
     assert_eq!(book.cell(SHEET, pos("D1")).text, "11");
     assert_eq!(book.cell(SHEET, pos("E1")).text, "10");
