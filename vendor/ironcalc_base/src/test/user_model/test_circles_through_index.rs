@@ -20,7 +20,6 @@ fn seed_with(read: &str, others: &[Entry]) -> Model<'static> {
         (1, 6, "=F2*1", Some(1.0)),
         (2, 6, "1", None),
         (3, 6, "=IF(D1>0,1,1)", Some(1.0)),
-        (4, 6, "=IFERROR(OFFSET(D1,0,0)*0+1,1)", Some(1.0)),
     ];
     cells.extend_from_slice(others);
     let mut seed = stored(&cells);
@@ -48,9 +47,10 @@ fn a_cell_the_range_does_not_reach_is_no_part_of_the_circle() {
         "SUM(A1:INDEX(C1:C3,F1))",
         "SUM(A1:INDEX(C1:C3,MATCH(1,F1:F2,0)))",
         "SUM(A1:INDEX(C1:C3,1),A1:INDEX(B1:B3,F2))",
+        "SUM(A1:INDEX(C:C,COUNTA(H:H)))",
         "COUNTIFS(A1:INDEX(C1:C3,1),\">0\",A1:INDEX(C1:C3,1),\"<9\")",
     ] {
-        let model = opened(seed_with(read, &[]));
+        let model = opened(seed_with(read, &[(1, 8, "1", None)]));
         assert_eq!(shown(&model), KEPT, "{read}");
         assert_as_evaluated_whole(&model);
     }
@@ -79,8 +79,13 @@ fn an_end_that_moves_with_the_circle_counts_every_cell_it_could_cover() {
         "SUM(A1:INDEX(C1:C3,IFERROR(F3,1)))",
         "SUM(A1:INDEX(C1:C3,1+0*RAND()))",
         "SUM(A1:INDEX(C1:C3,F4))",
+        "SUM(A1:INDEX(C1:C3,F5))",
     ] {
-        let model = opened(seed_with(read, &[]));
+        let volatile = [
+            (4, 6, "=IFERROR(OFFSET(D1,0,0)*0+1,1)", Some(1.0)),
+            (5, 6, "=1+0*RAND()", Some(1.0)),
+        ];
+        let model = opened(seed_with(read, &volatile));
         assert_eq!(shown(&model), CIRCULAR, "{read}");
     }
     let model = opened(stored(&[
@@ -92,6 +97,42 @@ fn an_end_that_moves_with_the_circle_counts_every_cell_it_could_cover() {
     assert_eq!(text(&model, 1, 4), "5");
     assert_eq!(text(&model, 2, 2), "6");
     assert_as_evaluated_whole(&model);
+}
+
+// The usual way to write a list that grows. Its end counts the circle, so all of column A does.
+#[test]
+fn a_range_to_the_last_cell_of_its_own_column_keeps_the_values() {
+    let model = opened(stored(&[
+        (1, 1, "=D1", Some(5.0)),
+        (2, 1, "7", None),
+        (1, 4, "=SUM(A1:INDEX(A:A,COUNTA(A:A)))", Some(5.0)),
+        (2, 2, "=D1+1", None),
+    ]));
+    assert_eq!(text(&model, 1, 1), "5");
+    assert_eq!(text(&model, 1, 4), "5");
+    assert_eq!(text(&model, 2, 2), "6");
+    assert_as_evaluated_whole(&model);
+}
+
+// H2 is 1 while the circle shows the error and 3 once it has its numbers. Nothing tells that G1
+// reads the circle through it.
+#[test]
+fn an_end_that_an_array_moves_with_the_circle_counts_every_cell_it_could_cover() {
+    let read = "SUM(A1:INDEX(C1:C3,G1))";
+    let through = [(1, 7, "=H2", Some(3.0))];
+    let array = "=IF(ISERROR(A1:A2),1,3)";
+
+    let mut seed = seed_with(read, &through);
+    seed.set_user_array_formula(0, 1, 8, 1, 2, array).unwrap();
+    assert_eq!(shown(&opened(seed)), CIRCULAR);
+
+    let dynamic = [through[0], (1, 8, array, None)];
+    assert_eq!(shown(&opened(seed_with(read, &dynamic))), CIRCULAR);
+
+    let mut seed = seed_with(read, &through);
+    seed.set_user_array_formula(0, 1, 8, 1, 2, "={1;1}")
+        .unwrap();
+    assert_eq!(shown(&opened(seed)), KEPT);
 }
 
 #[test]

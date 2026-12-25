@@ -747,20 +747,30 @@ mod tests {
         assert!(others.unwrap().is_empty());
     }
 
-    // One range and the cell its position reads take two.
+    // Each range, each cell its position could read, stored or not, and each area kept.
     #[test]
     fn the_ranges_to_index_are_told_up_to_their_room() {
-        let mut model = new_empty_model();
-        model._set("A1", "=D1");
-        model._set("D1", "=SUM(A1:INDEX(C1:C3,F1))");
-        model._set("F1", "1");
-        model.evaluate_indexed();
-        let circle = [vec![(0, 1, 1), (0, 1, 4)]];
-        assert!(model.read_through_index(&circle, 1).is_empty());
-        let read = model.read_through_index(&circle, 2);
-        let areas = &read[&(0, 1, 4)];
-        assert!(areas.iter().any(|area| area.contains((0, 1, 3))));
-        assert!(!areas.iter().any(|area| area.contains((0, 2, 3))));
+        let whole_column = LAST_ROW as usize;
+        for (total, cost) in [
+            ("=SUM(A1:INDEX(C1:C3,F1))", 1 + 1 + 2),
+            ("=SUM(A1:INDEX(C1:C3,1+SUM(Z:Z)*0))", 1 + whole_column + 2),
+            ("=SUM(A1:INDEX(C1:C3,1),E1,E2,E3)", 1 + 4),
+        ] {
+            let mut model = new_empty_model();
+            model._set("A1", "=D1+D9");
+            model._set("D1", total);
+            model._set("D9", &total.replace("C1:C3", "$C$1:$C$3"));
+            model._set("F1", "1");
+            model.evaluate_indexed();
+            let circle = [vec![(0, 1, 1), (0, 1, 4), (0, 9, 4)]];
+            assert!(model.read_through_index(&circle, cost - 1).is_empty());
+            let read = model.read_through_index(&circle, 2 * cost - 1);
+            assert_eq!(read.len(), 1, "{total}");
+            let areas = &read[&(0, 1, 4)];
+            assert!(areas.iter().any(|area| area.contains((0, 1, 3))));
+            assert!(!areas.iter().any(|area| area.contains((0, 2, 3))));
+            assert_eq!(model.read_through_index(&circle, 2 * cost).len(), 2);
+        }
     }
 
     fn text_cell(length: usize) -> Cell {
