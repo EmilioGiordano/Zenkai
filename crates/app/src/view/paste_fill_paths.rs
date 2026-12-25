@@ -383,7 +383,8 @@ fn many_filtered_rows() -> Workbook {
         cells.push(vec![city.to_string()]);
     }
     book.set_inputs(SHEET, CellPos::default(), &cells).unwrap();
-    let last = CellPos::new(RowIdx::clamped(ROWS.into()), ColIdx::default());
+    // The rows a filter hides are left out of a paste inside its range only.
+    let last = CellPos::new(RowIdx::clamped(ROWS.into()), at("F1").col);
     book.toggle_auto_filter(SHEET, Range::new(CellPos::default(), last))
         .unwrap();
     let shown = ShownValues {
