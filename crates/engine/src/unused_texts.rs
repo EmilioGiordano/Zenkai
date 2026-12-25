@@ -67,3 +67,25 @@ fn used_in<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> HashSet<usize> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Write};
+
+    use super::*;
+    use crate::save_parts::PartWriter;
+
+    // An open refuses a large part that compresses too well.
+    #[test]
+    fn millions_of_texts_left_out_are_written_within_the_ratio_an_open_takes() {
+        const TEXTS: usize = 4_300_000;
+        let items = "<si><t>a</t></si>".repeat(TEXTS);
+        let (written, _) = fitting(items, 0, 0, 1, std::iter::empty());
+        let mut parts = PartWriter::new(Cursor::new(Vec::new())).unwrap();
+        parts.start_generated("xl/sharedStrings.xml").unwrap();
+        parts
+            .write_all(format!("<sst>{written}</sst>").as_bytes())
+            .unwrap();
+        parts.finish().unwrap();
+    }
+}
