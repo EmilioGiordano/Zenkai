@@ -570,7 +570,7 @@ fn a_circle_through_a_name_is_saved_as_0_unless_the_name_may_call_a_function() {
             (MAIN, "C1", "=spot+1"),
             (MAIN, "D1", "=C1"),
             (MAIN, "C2", "=macro"),
-            (MAIN, "D2", "=C2"),
+            (MAIN, "D2", "=C2*2"),
         ],
     );
     let shown = ["C1", "D1", "C2", "D2"].map(|cell| (MAIN, cell, "#CIRC!"));
@@ -580,7 +580,7 @@ fn a_circle_through_a_name_is_saved_as_0_unless_the_name_may_call_a_function() {
         ("C1", r#"<c r="C1"><f>spot+1</f><v>0</v></c>"#),
         ("D1", r#"<c r="D1"><f>C1</f><v>0</v></c>"#),
         ("C2", r#"<c r="C2"><f>macro</f></c>"#),
-        ("D2", r#"<c r="D2"><f>C2</f><v>0</v></c>"#),
+        ("D2", r#"<c r="D2"><f>C2*2</f><v>0</v></c>"#),
     ] {
         assert_eq!(element(&path, MAIN, cell), written);
     }
