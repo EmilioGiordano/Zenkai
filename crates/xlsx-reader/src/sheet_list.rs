@@ -4,12 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
-use crate::base::{MAIN_NAMESPACE, main_child, spliced, tag_prefix};
+use ironcalc::import::relationship_part_name;
+
+use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART, main_child, spliced, tag_prefix};
 use crate::external_links::{
     CONTENT_TYPES, OFFICE_RELATIONSHIPS, PACKAGE_RELATIONSHIPS, PackageLists, before_the_end,
 };
-use crate::links::relationships_part;
-use crate::splice::{attributes, cannot_splice, escaped};
+use crate::links::{normalized_part_name, relationships_part};
+use crate::splice::{attributes, cannot_splice, escaped, is_utf8_after};
 
 // A sheet of the file, by its `sheetId`, that a save writes under another name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +31,25 @@ pub struct AddedSheet {
 
 const WORKSHEET_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+// `text` with each range replaced by its text, once they are known to be apart.
+fn edited(text: &str, mut edits: Vec<(Range<usize>, String)>) -> io::Result<String> {
+    edits.sort_by_key(|(range, _)| (range.start, range.end));
+    if edits.windows(2).any(|pair| pair[1].0.start < pair[0].0.end) {
+        return Err(cannot_splice("the places to write in a part overlap"));
+    }
+    String::from_utf8(spliced(text, edits)).map_err(cannot_splice)
+}
+
+// The names written go in as UTF-8.
+fn parsed(text: &str) -> io::Result<roxmltree::Document<'_>> {
+    let start = text.trim_start_matches('\u{feff}');
+    let declaration = start.find("?>").map_or("", |end| &start[..end + 2]);
+    if !is_utf8_after(declaration.as_bytes()) {
+        return Err(cannot_splice("a part in an encoding other than UTF-8"));
+    }
+    roxmltree::Document::parse(text).map_err(cannot_splice)
+}
 
 // Where the value of the attribute `name`, written without a prefix, is in the text whose
 // start tag starts at `at`.
@@ -55,7 +76,7 @@ fn is_plain(name: &str) -> bool {
 }
 
 pub(crate) fn with_sheet_names(text: &str, renamed: &[RenamedSheet]) -> io::Result<String> {
-    let document = roxmltree::Document::parse(text).map_err(cannot_splice)?;
+    let document = parsed(text)?;
     let sheets = main_child(&document, "sheets")
         .map_err(cannot_splice)?
         .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
@@ -93,14 +114,14 @@ pub(crate) fn with_sheet_names(text: &str, renamed: &[RenamedSheet]) -> io::Resu
     if distinct.len() != names.len() {
         return Err(cannot_splice("two sheets would have one name"));
     }
-    String::from_utf8(spliced(text, edits)).map_err(cannot_splice)
+    edited(text, edits)
 }
 
 impl PackageLists {
     // Lists `added` after the sheets the workbook has. `taken` holds the parts of the package.
     pub fn add_sheets(&mut self, added: &[AddedSheet], taken: &[String]) -> io::Result<()> {
-        let taken: HashSet<String> = taken.iter().map(|name| name.to_ascii_lowercase()).collect();
-        let is_taken = |part: &str| taken.contains(&part.to_ascii_lowercase());
+        let taken = self.known_parts(taken)?;
+        let is_taken = |part: &str| taken.contains(&normalized_part_name(part));
         if added
             .iter()
             .any(|sheet| is_taken(&sheet.part) || is_taken(&relationships_part(&sheet.part)))
@@ -128,8 +149,28 @@ impl PackageLists {
         Ok(())
     }
 
+    // `held`, the parts of the package, and the ones its lists name, which it may lack.
+    fn known_parts(&self, held: &[String]) -> io::Result<HashSet<String>> {
+        let types = parsed(&self.content_types)?;
+        let relationships = parsed(&self.relationships)?;
+        let overridden = types
+            .descendants()
+            .filter_map(|node| node.attribute("PartName"))
+            .map(normalized_part_name);
+        let targets = relationships.descendants().filter_map(|node| {
+            let target = relationship_part_name(
+                WORKBOOK_PART,
+                node.attribute("Target")?,
+                node.attribute("TargetMode"),
+            )?;
+            Some(normalized_part_name(&target))
+        });
+        let held = held.iter().map(|name| normalized_part_name(name));
+        Ok(held.chain(overridden).chain(targets).collect())
+    }
+
     fn free_ids(&self, count: usize) -> io::Result<Vec<String>> {
-        let document = roxmltree::Document::parse(&self.relationships).map_err(cannot_splice)?;
+        let document = parsed(&self.relationships)?;
         let held: HashSet<&str> = document
             .descendants()
             .filter_map(|node| node.attribute("Id"))
@@ -142,7 +183,7 @@ impl PackageLists {
 }
 
 fn with_sheets_added(text: &str, added: &[AddedSheet], ids: &[String]) -> io::Result<String> {
-    let document = roxmltree::Document::parse(text).map_err(cannot_splice)?;
+    let document = parsed(text)?;
     let sheets = main_child(&document, "sheets")
         .map_err(cannot_splice)?
         .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
@@ -182,13 +223,13 @@ fn with_sheets_added(text: &str, added: &[AddedSheet], ids: &[String]) -> io::Re
         ));
     }
     let at = last.range().end;
-    String::from_utf8(spliced(text, vec![(at..at, written)])).map_err(cannot_splice)
+    edited(text, vec![(at..at, written)])
 }
 
 // `text`, the workbook part, listing its sheets by the ids of `order`, with what tells a sheet by
 // its place in the list following it.
 pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
-    let document = roxmltree::Document::parse(text).map_err(cannot_splice)?;
+    let document = parsed(text)?;
     let sheets = main_child(&document, "sheets")
         .map_err(cannot_splice)?
         .ok_or_else(|| cannot_splice("the workbook part lists no sheets"))?;
@@ -223,12 +264,30 @@ pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
         let place = place.and_then(|place| moved_to.get(place));
         place.copied().ok_or_else(uncertain)
     };
-    for node in document.descendants().filter(roxmltree::Node::is_element) {
-        let attribute = match node.tag_name().name() {
-            "definedName" => "localSheetId",
-            "workbookView" => "activeTab",
-            _ => continue,
-        };
+    let mut placed = Vec::new();
+    for (list, element, attribute) in [
+        ("definedNames", "definedName", "localSheetId"),
+        ("bookViews", "workbookView", "activeTab"),
+    ] {
+        let list = main_child(&document, list).map_err(cannot_splice)?;
+        let elements = list.into_iter().flat_map(|list| list.children());
+        placed.extend(
+            elements
+                .filter(|node| node.has_tag_name((MAIN_NAMESPACE, element)))
+                .map(|node| (node, attribute)),
+        );
+    }
+    // Any other that tells a sheet by its place, such as one a foreign element wraps, would stay
+    // as it was.
+    let by_place = document.descendants().filter(|node| {
+        ["definedName", "workbookView"].contains(&node.tag_name().name())
+            || node.has_attribute("localSheetId")
+            || node.has_attribute("activeTab")
+    });
+    if by_place.count() != placed.len() {
+        return Err(uncertain());
+    }
+    for (node, attribute) in placed {
         let start = node.range().start;
         match (attribute_value(text, start, attribute)?, attribute) {
             (Some(value), _) => {
@@ -246,8 +305,7 @@ pub fn with_sheets_in_order(text: &str, order: &[u32]) -> io::Result<String> {
             (None, _) => {}
         }
     }
-    edits.sort_by_key(|(range, _)| range.start);
-    String::from_utf8(spliced(text, edits)).map_err(cannot_splice)
+    edited(text, edits)
 }
 
 // `text`, the extended properties, without the count and the names of the sheets, which say
@@ -357,6 +415,55 @@ mod tests {
     }
 
     #[test]
+    fn a_new_part_the_package_already_names_is_refused() {
+        let refused = |lists: &mut PackageLists, taken: &[String]| {
+            let error = lists.add_sheets(&[added(8, "New")], taken).unwrap_err();
+            assert!(is_cannot_splice(&error), "{error}");
+        };
+        for held in [
+            "xl\\worksheets\\Sheet3.xml",
+            "/xl/worksheets/sheet3.xml",
+            "xl//./worksheets/sheet3.xml",
+            "xl/worksheets\\_rels/sheet3.xml.rels",
+        ] {
+            refused(&mut lists(), &[held.to_string()]);
+        }
+        for name in ["/xl/worksheets/sheet3.xml", "xl/worksheets/SHEET3.xml"] {
+            let mut lists = lists();
+            lists.content_types = lists
+                .content_types
+                .replace("</", &format!(r#"<Override PartName="{name}"/></"#));
+            refused(&mut lists, &[]);
+        }
+        for target in ["worksheets/sheet3.xml", "/xl/x/../worksheets/Sheet3.xml"] {
+            let mut lists = lists();
+            lists.relationships = lists.relationships.replace(
+                "</",
+                &format!(r#"<Relationship Id="a" Target="{target}"/></"#),
+            );
+            refused(&mut lists, &[]);
+        }
+        lists().add_sheets(&[added(8, "New")], &[]).unwrap();
+    }
+
+    #[test]
+    fn a_workbook_part_in_another_encoding_is_refused() {
+        let declared = |sheets: &str| {
+            let part = workbook(sheets);
+            format!(r#"<?xml version="1.0" encoding="windows-1252"?>{part}"#)
+        };
+        let mut added_to = lists();
+        added_to.workbook = declared(TWO);
+        for error in [
+            with_sheet_names(&declared(TWO), &[rename(1, "One", "Año")]).unwrap_err(),
+            with_sheets_in_order(&declared(TWO), &[7, 1]).unwrap_err(),
+            added_to.add_sheets(&[added(8, "Año")], &[]).unwrap_err(),
+        ] {
+            assert!(is_cannot_splice(&error), "{error}");
+        }
+    }
+
+    #[test]
     fn a_new_sheet_that_meets_what_the_package_has_is_refused() {
         let rels = "xl/worksheets/_rels/SHEET3.xml.rels".to_string();
         for (sheet, taken) in [
@@ -408,6 +515,35 @@ mod tests {
         ] {
             let error = with_sheets_in_order(&text, &order).unwrap_err();
             assert!(is_cannot_splice(&error), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_place_told_where_a_save_does_not_expect_it_is_refused() {
+        let nested = r#"<sheet name="A" sheetId="1"><workbookView activeTab="0"/></sheet>"#;
+        let named = r#"<sheet name="A" sheetId="1"><definedName localSheetId="0"/></sheet>"#;
+        let foreign = r#"<x:sheet xmlns:x="x" localSheetId="0"/>"#;
+        for sheets in [
+            format!("{nested}{B}{C}"),
+            format!("{named}{B}{C}"),
+            format!("{A}{B}{C}{foreign}"),
+        ] {
+            let text = listing(&sheets, "", 0, [0, 1]);
+            let error = with_sheets_in_order(&text, &[7, 1, 3]).unwrap_err();
+            assert!(is_cannot_splice(&error), "{error}");
+        }
+    }
+
+    #[test]
+    fn edits_that_overlap_are_refused() {
+        let edit = |range: Range<usize>| (range, "x".to_string());
+        assert_eq!(edited("abcd", vec![edit(2..3), edit(0..2)]).unwrap(), "xxd");
+        assert_eq!(
+            edited("abcd", vec![edit(2..3), edit(2..2)]).unwrap(),
+            "abxxd"
+        );
+        for overlapping in [vec![edit(0..3), edit(1..2)], vec![edit(0..2), edit(1..3)]] {
+            assert!(is_cannot_splice(&edited("abcd", overlapping).unwrap_err()));
         }
     }
 
