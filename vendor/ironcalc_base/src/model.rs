@@ -2826,7 +2826,7 @@ impl<'a> Model<'a> {
     }
 
     // Whether `set_user_input` would store `value` as something other than that exact string.
-    fn text_would_retype(&self, value: &str) -> bool {
+    pub(crate) fn text_would_retype(&self, value: &str) -> bool {
         if value.is_empty() {
             return false;
         }

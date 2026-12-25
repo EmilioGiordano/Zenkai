@@ -128,6 +128,18 @@ impl<'a> UserModel<'a> {
                     CellValue::String(text) if is_string_cell => CellInput::Literal(text),
                     _ => CellInput::Typed,
                 };
+                // `text` is typed again where it lands. A quoted text already has its `'`, and
+                // one under `@` is written as it is.
+                let content = match &input {
+                    CellInput::Literal(text)
+                        if !style.quote_prefix
+                            && style.num_fmt != "@"
+                            && self.model.text_would_retype(text) =>
+                    {
+                        format!("'{text}")
+                    }
+                    _ => content,
+                };
                 data_row.insert(
                     column,
                     ClipboardCell {
