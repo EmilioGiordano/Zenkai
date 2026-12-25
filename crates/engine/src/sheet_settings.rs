@@ -2091,6 +2091,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_without_its_cells_is_checked_before_it_is_parsed() {
+        let nested = |levels: usize| {
+            let inner = levels - 1;
+            let part = format!(
+                r#"<worksheet><sheetData><row r="1"/></sheetData>{}{}</worksheet>"#,
+                "<x>".repeat(inner),
+                "</x>".repeat(inner)
+            );
+            read_checked(&part, &mut ElementBudget::workbook())
+        };
+        assert!(nested(256).is_ok());
+        assert!(matches!(nested(257), Err(ReadError::Unsafe(_))));
+    }
+
+    #[test]
     fn a_sheet_tag_inside_a_comment_loses_no_settings() {
         let settings = r#"<sheetPr><tabColor rgb="FFFF0000"/></sheetPr><cols><col min="2" max="3" width="9" outlineLevel="1"/></cols>"#;
         let rest =
