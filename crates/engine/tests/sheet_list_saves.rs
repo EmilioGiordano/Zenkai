@@ -1,6 +1,6 @@
-// Spec: renaming, adding, copying or moving a sheet keeps the charts, links, tables, pivot sources
-// and everything else the file holds, and gives each the new name, in the next save, after an undo
-// and in any path.
+// Spec: renaming, adding, copying, moving or deleting a sheet keeps the charts, links, tables,
+// pivot sources and everything else the file holds of the others, and gives each the new name, in
+// the next save, after an undo and in any path.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
@@ -1440,6 +1440,12 @@ fn sheets_in(formula: &str) -> Vec<String> {
 }
 
 fn assert_names_only_its_sheets(saved: &Path, names: &[String]) {
+    assert_reads_only(saved, names, names);
+}
+
+// Excel leaves the links and the pivot sources that lead to a deleted sheet, so those may name one
+// of `linked` too.
+fn assert_reads_only(saved: &Path, names: &[String], linked: &[String]) {
     const FORMULAS: [&str; 6] = [
         "f",
         "formula",
@@ -1456,30 +1462,202 @@ fn assert_names_only_its_sheets(saved: &Path, names: &[String]) {
             let formula = FORMULAS
                 .contains(&node.tag_name().name())
                 .then(|| node.text().unwrap_or_default().to_string());
-            let linked = node.attributes().any(|held| held.name() == "id");
+            let has_target = node.attributes().any(|held| held.name() == "id");
             let link = node.attribute("Target").and_then(|to| to.strip_prefix('#'));
             let decoded = |to: &str| {
                 to.replace("%20", " ")
                     .replace("%3C", "<")
                     .replace("%3E", ">")
             };
-            let held = [
-                formula,
-                node.attribute("textlink").map(str::to_string),
-                node.attribute("location")
-                    .filter(|_| !linked)
-                    .map(str::to_string),
-                link.map(decoded),
-            ];
-            for sheet in held.into_iter().flatten().flat_map(|text| sheets_in(&text)) {
+            let read = [formula, node.attribute("textlink").map(str::to_string)];
+            for sheet in read.into_iter().flatten().flat_map(|text| sheets_in(&text)) {
                 assert!(names.contains(&sheet), "{part}: {sheet:?} in {names:?}");
+            }
+            let location = node.attribute("location").filter(|_| !has_target);
+            let links = [location.map(str::to_string), link.map(decoded)];
+            for sheet in links
+                .into_iter()
+                .flatten()
+                .flat_map(|text| sheets_in(&text))
+            {
+                assert!(linked.contains(&sheet), "{part}: {sheet:?} in {linked:?}");
             }
             if node.tag_name().name() == "worksheetSource" {
                 let sheet = node.attribute("sheet").unwrap().to_string();
-                assert!(names.contains(&sheet), "{part}: {sheet:?} in {names:?}");
+                assert!(linked.contains(&sheet), "{part}: {sheet:?} in {linked:?}");
             }
         }
     }
+}
+
+// The file holds what `held` does but for the parts in `gone`.
+fn assert_only_lost(held: &Parts, saved: &Path, gone: &[&str]) {
+    let written = parts(saved);
+    let lost: Vec<&str> = held
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !written.contains_key(*name) && *name != "xl/calcChain.xml")
+        .collect();
+    assert_eq!(lost, gone);
+    assert_relationships_resolve(&written);
+    for name in gone {
+        assert!(!written["[Content_Types].xml"].contains(&format!("\"/{name}\"")));
+    }
+    for (name, part) in &written {
+        let follows = PARTS_OF_THE_MODEL
+            .iter()
+            .chain(&LISTS_OF_PARTS)
+            .any(|part| part == name);
+        if !follows && let Some(before) = held.get(name) {
+            let unselected = |part: &str| {
+                let part = around_rows(part);
+                part.replace(" tabSelected=\"1\"", "")
+                    .replace(" tabSelected=\"0\"", "")
+            };
+            assert_eq!(unselected(part), unselected(before), "{name}");
+        }
+    }
+}
+
+const PARTS_OF_PLOTS: [&str; 7] = [
+    "xl/charts/chart1.xml",
+    "xl/comments1.xml",
+    "xl/drawings/_rels/drawing1.xml.rels",
+    "xl/drawings/drawing1.xml",
+    "xl/drawings/vmlDrawing1.vml",
+    "xl/worksheets/_rels/sheet2.xml.rels",
+    "xl/worksheets/sheet2.xml",
+];
+
+#[test]
+fn a_deleted_sheet_takes_only_its_own_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.delete_sheet(PLOTS).unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_only_lost(&held, &path, &PARTS_OF_PLOTS);
+    assert_names_only_its_sheets(&path, &names_of(&book));
+    assert_same_model(&book, &path);
+    assert_eq!(open(&path).defined_names(), book.defined_names());
+
+    book.set_input(DATA, pos("A2"), "9").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_same_model(&book, &path);
+
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(names_of(&book), NAMES);
+    save(&book, &path);
+    assert_same_model(&book, &path);
+}
+
+#[test]
+fn an_undone_deletion_leaves_the_file_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.delete_sheet(PLOTS).unwrap();
+    book.undo().unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_follows_with_titles(&held, &path);
+    book.redo().unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_only_lost(&held, &path, &PARTS_OF_PLOTS);
+    assert_same_model(&book, &path);
+}
+
+// The new sheet gets the number the deleted one had.
+#[test]
+fn another_sheet_takes_the_place_the_number_and_the_name_of_a_deleted_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let mut book = open(&path);
+    book.move_sheet(PLOTS, 2).unwrap();
+    assert_eq!(save(&book, &path), []);
+    let held = parts(&path);
+    book.delete_sheet(SheetId(2)).unwrap();
+    let added = book.add_sheet().unwrap();
+    book.rename_sheet(added, "Plots").unwrap();
+    book.set_input(added, pos("A1"), "=Data!A2").unwrap();
+    book.move_sheet(added, 0).unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_only_lost(&held, &path, &PARTS_OF_PLOTS);
+    assert_names_only_its_sheets(&path, &names_of(&book));
+    assert_same_model(&book, &path);
+}
+
+#[test]
+fn a_deletion_leaves_every_window_on_a_visible_sheet_that_is_not_grouped() {
+    for (active, selected, hidden) in [
+        (1, vec![0, 1], None),
+        (1, vec![1, 2], Some(2)),
+        (0, vec![0, 1, 2], Some(0)),
+        (2, vec![1, 2], None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        let mut held = parts(&path);
+        let workbook = held.get_mut("xl/workbook.xml").unwrap();
+        *workbook = workbook.replace(
+            "<workbookView ",
+            &format!("<workbookView activeTab=\"{active}\" "),
+        );
+        for index in 0..NAMES.len() {
+            let sheet = held
+                .get_mut(&format!("xl/worksheets/sheet{}.xml", index + 1))
+                .unwrap();
+            *sheet = sheet.replace(" tabSelected=\"1\"", "");
+            if selected.contains(&index) {
+                *sheet = sheet.replace("<sheetView ", "<sheetView tabSelected=\"1\" ");
+            }
+        }
+        write_parts(&path, &held);
+        let mut book = open(&path);
+        if let Some(hidden) = hidden {
+            book.hide_sheet(SheetId(hidden)).unwrap();
+        }
+        book.delete_sheet(PLOTS).unwrap();
+        assert_eq!(save(&book, &path), [], "{active} {selected:?} {hidden:?}");
+        assert_only_lost(&held, &path, &PARTS_OF_PLOTS);
+        assert_same_model(&book, &path);
+    }
+}
+
+#[test]
+fn a_chart_that_reads_a_deleted_sheet_leaves_the_deletion_to_a_whole_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let mut book = open(&path);
+    book.delete_sheet(SheetId(2)).unwrap();
+    let dropped = assert_left_to_a_whole_save(&book, &path);
+    assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
+}
+
+#[test]
+fn a_formula_that_reads_a_table_of_a_deleted_sheet_leaves_the_deletion_to_a_whole_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    data.write_number(1, 0, 3.0).unwrap();
+    let columns = [TableColumn::new().set_header("Item")];
+    let table = Table::new().set_name("Sales").set_columns(&columns);
+    data.add_table(0, 0, 1, 0, &table).unwrap();
+    let reader = source.add_worksheet().set_name("Reader").unwrap();
+    reader
+        .write_formula(0, 0, Formula::new("=SUM(Sales[Item])").set_result("3"))
+        .unwrap();
+    source.save(&path).unwrap();
+    let mut book = open(&path);
+    book.delete_sheet(DATA).unwrap();
+    save(&book, &path);
+    for (name, part) in parts(&path) {
+        assert!(!part.contains("Sales"), "{name}: {part}");
+    }
+    assert_eq!(open(&path).cell(DATA, pos("A1")).text, "#REF!");
 }
 
 // The model does not read `[@Item]` without its table, and keeps the text of the formula.
@@ -1581,6 +1759,19 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
+#[derive(Clone, Debug)]
+enum DeletionStep {
+    Delete(u32),
+    Other(Step),
+}
+
+fn deletion_step() -> impl Strategy<Value = DeletionStep> {
+    prop_oneof![
+        1 => (0u32..3).prop_map(DeletionStep::Delete),
+        4 => step().prop_map(DeletionStep::Other),
+    ]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
@@ -1647,6 +1838,68 @@ proptest! {
                 }
             };
             // An edit may be refused, as a name another sheet has or a row of a table's header.
+            drop(edited);
+        }
+    }
+
+    // What a deletion drops is said by the save, so here only what the file holds counts.
+    #[test]
+    fn deletions_among_other_edits_leave_the_file_with_the_sheets_of_the_model(
+        steps in prop::collection::vec(deletion_step(), 1..12),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        let mut book = open(&path);
+        let mut names_had = names_of(&book);
+        for (at, step) in steps.into_iter().chain([DeletionStep::Other(Step::Save)]).enumerate() {
+            names_had.extend(names_of(&book));
+            let sheet_of = |book: &Workbook, sheet: u32| {
+                SheetId(sheet % names_of(book).len() as u32)
+            };
+            let edited = match step {
+                DeletionStep::Delete(sheet) => book.delete_sheet(sheet_of(&book, sheet)),
+                DeletionStep::Other(step) => match step {
+                    Step::Add => book.add_sheet().map(|_| ()),
+                    Step::Move(from, to) => {
+                        let (from, to) = (sheet_of(&book, from), sheet_of(&book, to));
+                        book.move_sheet(from, to.0)
+                    }
+                    Step::Rename(sheet, name) => book.rename_sheet(sheet_of(&book, sheet), name),
+                    Step::Hide(sheet) => book.hide_sheet(sheet_of(&book, sheet)),
+                    Step::Show(sheet) => book.unhide_sheets(&[sheet_of(&book, sheet)]),
+                    Step::Select(sheet) => {
+                        book.select_sheet(sheet_of(&book, sheet));
+                        Ok(())
+                    }
+                    Step::Set(sheet, value) => {
+                        book.set_input(sheet_of(&book, sheet), pos("A2"), &value.to_string())
+                    }
+                    Step::Undo => book.undo(),
+                    Step::Redo => book.redo(),
+                    Step::Save | Step::SaveElsewhere => {
+                        let saved = match step {
+                            Step::Save => path.clone(),
+                            _ => dir.path().join(format!("copy{at}.xlsx")),
+                        };
+                        let mut attempts = 0;
+                        while let Err(error) =
+                            save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap())
+                        {
+                            attempts += 1;
+                            let again = matches!(
+                                error,
+                                EngineError::RowsNotCopied { .. }
+                                    | EngineError::SheetListNotCopied { .. }
+                            );
+                            prop_assert!(again && attempts < 9, "{}", error);
+                        }
+                        assert_reads_only(&saved, &names_of(&book), &names_had);
+                        assert_same_model(&book, &saved);
+                        Ok(())
+                    }
+                },
+            };
+            // An edit may be refused, as deleting the last visible sheet or a name another has.
             drop(edited);
         }
     }
