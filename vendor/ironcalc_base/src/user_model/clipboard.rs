@@ -56,6 +56,14 @@ enum CellInput {
 }
 
 impl ClipboardCell {
+    // The string of a cell without a quote prefix, which `text` has when there is one.
+    fn unquoted_text(&self) -> Option<&str> {
+        match &self.input {
+            CellInput::Literal(text) if !self.style.quote_prefix => Some(text),
+            _ => None,
+        }
+    }
+
     // The text to write as is when the cell has the `@` format.
     fn verbatim_text(&self) -> Option<&str> {
         if self.style.num_fmt != "@" {
@@ -127,18 +135,6 @@ impl<'a> UserModel<'a> {
                 let input = match self.model.get_cell_value_by_index(sheet, row, column)? {
                     CellValue::String(text) if is_string_cell => CellInput::Literal(text),
                     _ => CellInput::Typed,
-                };
-                // `text` is typed again where it lands. A quoted text already has its `'`, and
-                // one under `@` is written as it is.
-                let content = match &input {
-                    CellInput::Literal(text)
-                        if !style.quote_prefix
-                            && style.num_fmt != "@"
-                            && self.model.text_would_retype(text) =>
-                    {
-                        format!("'{text}")
-                    }
-                    _ => content,
                 };
                 data_row.insert(
                     column,
@@ -378,6 +374,13 @@ impl<'a> UserModel<'a> {
                 };
                 let (new_value, input) = if let Some(text) = value.verbatim_text() {
                     (text.to_string(), PastedInput::TextVerbatim)
+                } else if let Some(text) = value.unquoted_text() {
+                    let quote = if self.model.text_would_retype(text) {
+                        "'"
+                    } else {
+                        ""
+                    };
+                    (format!("{quote}{text}"), PastedInput::Typed)
                 } else if is_cut {
                     (
                         self.model.move_cell_value_to_area(

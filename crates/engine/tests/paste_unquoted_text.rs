@@ -91,3 +91,24 @@ fn a_text_pasted_over_a_selection_fills_it_with_the_text() {
         assert_texts(&book, "C1:D3", &[text; 6], source);
     }
 }
+
+#[test]
+fn the_formulas_of_a_cell_formatted_as_text_are_pasted_as_text() {
+    for text in TEXTS {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_number_format(SHEET, range("A1"), "@").unwrap();
+        book.set_input(SHEET, at("A1"), text).unwrap();
+        let copied = book.copy(SHEET, range("A1")).unwrap();
+        book.paste_special(
+            SHEET,
+            range("C1:C2"),
+            &copied,
+            PasteContent::Formulas,
+            Orientation::AsCopied,
+            Blanks::Paste,
+        )
+        .unwrap();
+        assert_texts(&book, "C1:C2", &[text; 2], text);
+        assert_eq!(book.cell(SHEET, at("C1")).style.num_fmt, "general");
+    }
+}

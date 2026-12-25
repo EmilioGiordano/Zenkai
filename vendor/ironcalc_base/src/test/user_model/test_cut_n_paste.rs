@@ -885,6 +885,8 @@ fn pasting_an_unquoted_text_that_would_be_typed_as_something_else_stays_text() {
                 assert_eq!(value_at(&model, TARGET), CellValue::None, "{case}");
                 model.redo().unwrap();
                 assert_eq!(value_at(&model, TARGET), text, "{case}");
+                let redone = model.get_cell_style(0, TARGET.0, TARGET.1).unwrap();
+                assert_eq!(redone, style, "{case}");
             }
         }
     }
