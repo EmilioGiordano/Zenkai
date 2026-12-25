@@ -416,7 +416,7 @@ fn everything(book: &Workbook, cells: &str) -> Vec<(String, CellView)> {
 
 #[test]
 fn a_refused_fill_changes_neither_the_cells_nor_the_undo_list() {
-    // As long as Excel allows: the copy in row 10 reads C10, one character more.
+    // As long as Excel allows: the copy in row 11 reads C11, one character more.
     let longest = format!("=\"{}\"&C9", "x".repeat(8_192 - 6));
     let mut book = typed(&[("A8", "10%"), ("A9", "20%"), ("B8", "x"), ("B11", "old")]);
     book.set_input(SHEET, at("B9"), &longest).unwrap();
