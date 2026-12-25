@@ -818,7 +818,7 @@ impl Model<'_> {
             // The function may need the cell itself and not its value.
             let names_a_cell = matches!(
                 &args[index],
-                Node::DefinedNameKind((name, scope, _)) if !self.is_name_formula(name, *scope)
+                Node::DefinedNameKind(_)
             );
             if matches!(
                 args[index].without_parentheses(),

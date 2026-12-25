@@ -465,9 +465,7 @@ impl Model<'_> {
     }
 
     pub(crate) fn remove_variable(&mut self, id: usize) {
-        if let Some(value) = self.variable_stack.remove(&id) {
-            self.lambda_use.formula.held_bytes -= held_by(&value);
-        }
+        self.variable_stack.remove(&id);
     }
 
     pub(crate) fn remove_every_variable(&mut self) {

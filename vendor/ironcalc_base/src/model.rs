@@ -658,7 +658,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        Some(self.evaluate_formula_node(&node, context_index))
+        Some(self.evaluate_node_in_context(&node, context_index))
     }
 
     pub(crate) fn reference_range(
