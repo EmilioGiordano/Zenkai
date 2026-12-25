@@ -239,7 +239,7 @@ pub trait Engine: Send {
     // turned over when `orientation` says so. Formulas keep the target's own formats, and
     // formats keep the target's own content. A `target` that holds the block a whole number
     // of times is filled with it; any other takes it once from its first cell. Refuses a
-    // block past the sheet edge.
+    // block past the sheet edge. Returns the cells whose content it wrote.
     fn paste_special(
         &mut self,
         sheet: SheetId,
@@ -248,7 +248,7 @@ pub trait Engine: Send {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError>;
+    ) -> Result<Vec<Range>, EngineError>;
     // What a Paste Special with an operation would lose in `target`, before it writes.
     fn math_losses(
         &self,
@@ -2145,17 +2145,25 @@ impl Workbook {
     }
 
     // The ids of the sheets a replayed step moves rows or columns on, read before the
-    // replay while the step's sheet indices still hold; every sheet when the step also
-    // changes the sheets themselves.
+    // replay while the step's sheet indices still hold; every sheet when the step both moves
+    // some and changes the sheets themselves.
     fn replay_moves(&mut self, step: HistoryStep) -> Option<Vec<u32>> {
         if !self.model.can_redo() {
             self.carried.redo_emptied();
         }
-        let moved = match step {
-            HistoryStep::Undo => self.model.sheets_moved_by_undo(),
-            HistoryStep::Redo => self.model.sheets_moved_by_redo(),
+        let (moved, lines) = match step {
+            HistoryStep::Undo => (
+                self.model.sheets_moved_by_undo(),
+                self.model.lines_moved_by_undo(),
+            ),
+            HistoryStep::Redo => (
+                self.model.sheets_moved_by_redo(),
+                self.model.lines_moved_by_redo(),
+            ),
         };
-        moved?
+        let none = lines.filter(Vec::is_empty).map(|_| Vec::new());
+        moved
+            .or(none)?
             .into_iter()
             .map(|index| self.model.sheet_key(index))
             .collect()
@@ -2992,7 +3000,7 @@ impl Engine for Workbook {
         content: PasteContent,
         orientation: Orientation,
         blanks: Blanks,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         let pasted =
             paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks);
         self.settled(pasted)

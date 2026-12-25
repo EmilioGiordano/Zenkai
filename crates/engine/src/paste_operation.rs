@@ -4,6 +4,7 @@ use zenkai_types::{CellPos, Contents, Range, SheetId, ValueKind};
 
 use crate::error::EngineError;
 use crate::paste_special::{Blanks, Orientation};
+use crate::range_set::RangeSet;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
 
 pub const NAMED_CELLS: usize = 4;
@@ -66,7 +67,12 @@ pub struct Loss {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MathPasted {
-    Written { text_left: u64, cells: u64 },
+    // `cells` counts those that changed; `settled` has also the blanks pasted over blanks.
+    Written {
+        text_left: u64,
+        cells: u64,
+        settled: Vec<Range>,
+    },
     Changed(Vec<Loss>),
 }
 
@@ -86,6 +92,7 @@ enum Settled {
 
 pub(crate) struct Plan {
     writes: Vec<(CellPos, String)>,
+    settled: Vec<CellPos>,
     pub(crate) losses: Vec<Loss>,
     text_left: u64,
 }
@@ -219,6 +226,7 @@ pub(crate) fn plan(
 ) -> Result<Plan, EngineError> {
     let mut plan = Plan {
         writes: Vec::new(),
+        settled: Vec::new(),
         losses: Vec::new(),
         text_left: 0,
     };
@@ -254,6 +262,7 @@ pub(crate) fn plan(
             Settled::Unchanged => {}
             Settled::TextLeft => plan.text_left += 1,
             Settled::Write { input, lost } => {
+                plan.settled.push(pos);
                 if matches!(held, Held::Blank) && input.is_empty() {
                     continue;
                 }
@@ -289,5 +298,8 @@ pub(crate) fn paste_math(
     Ok(MathPasted::Written {
         text_left: plan.text_left,
         cells: plan.writes.len() as u64,
+        settled: RangeSet::of(plan.settled.into_iter().map(Range::single))
+            .iter()
+            .collect(),
     })
 }

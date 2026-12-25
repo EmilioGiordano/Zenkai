@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use ironcalc::base::types::{ArrayKind, Cell};
+use ironcalc::base::types::{ArrayKind, CachedValue, Cell, FormulaValue, SpillValue};
 use zenkai_types::{CellPos, Range, SheetId};
 
 use crate::error::EngineError;
@@ -16,7 +16,7 @@ use crate::workbook::{Engine, Workbook, area, col_i32, rejected, row_i32};
 
 const GENERAL: &str = "general";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CellEntry {
     content: EntryContent,
     // The format the content is written under: General over a number or a formula with the format
@@ -25,7 +25,7 @@ pub struct CellEntry {
     shown_under: EntryFormat,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum EntryContent {
     Input(String),
     // The formula of another cell spills here, so there is nothing to write back.
@@ -34,6 +34,38 @@ enum EntryContent {
     Array { formula: String, size: (i32, i32) },
     // Another cell of the array formula that starts there.
     ArrayPart(CellPos),
+    Stored(Box<StoredFormula>),
+    // Another cell of the array with stored values that starts there.
+    StoredPart { start: CellPos, value: SpillValue },
+}
+
+// A formula that is never evaluated, as it calls a function that is not known or reads another
+// workbook, with the value its file has for it. Entered again it would lose that value.
+#[derive(Clone, Debug, PartialEq)]
+struct StoredFormula {
+    formula: String,
+    value: CachedValue,
+    // Its columns and rows, when it is the first cell of an array.
+    array: Option<(ArrayKind, (i32, i32))>,
+}
+
+// The value of a circular reference is stored too, but only until what it reads changes.
+fn stored_value(cell: &Cell) -> Option<&CachedValue> {
+    match cell.formula_value()? {
+        FormulaValue::Cached(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn stored_text_bytes(value: &CachedValue) -> usize {
+    match value {
+        CachedValue::Text(text) => text.len(),
+        CachedValue::Error(error) => {
+            let stored = error.stored.as_ref().map_or(0, |stored| stored.text.len());
+            error.o.len() + error.m.len() + stored
+        }
+        CachedValue::Number(_) | CachedValue::Boolean(_) => 0,
+    }
 }
 
 // Where the formula that spills over a cell is, and its text, which the cells of one read share.
@@ -83,9 +115,17 @@ impl EntryFormat {
 }
 
 impl CellEntry {
-    // The bytes of its number formats, which a file can make long.
-    pub fn format_bytes(&self) -> usize {
-        self.written_under.bytes() + self.shown_under.bytes()
+    // The bytes of its number formats and stored values, which a file can make long.
+    pub fn bytes_besides_input(&self) -> usize {
+        let stored = match &self.content {
+            EntryContent::Stored(stored) => stored_text_bytes(&stored.value),
+            EntryContent::StoredPart {
+                value: SpillValue::Text(text),
+                ..
+            } => text.len(),
+            _ => 0,
+        };
+        self.written_under.bytes() + self.shown_under.bytes() + stored
     }
 
     pub fn has_format_of(&self, other: &CellEntry) -> bool {
@@ -104,6 +144,7 @@ impl CellEntry {
             // Under the format of texts it would be entered as a text.
             EntryContent::Input(input) if self.written_under.code() != "@" => Some(input.as_str()),
             EntryContent::Array { formula, .. } => Some(formula.as_str()),
+            EntryContent::Stored(stored) => Some(stored.formula.as_str()),
             _ => None,
         }
         .filter(|text| text.starts_with('='))
@@ -112,6 +153,9 @@ impl CellEntry {
     pub(crate) fn with_formula(self, formula: String) -> CellEntry {
         let content = match self.content {
             EntryContent::Array { size, .. } => EntryContent::Array { formula, size },
+            EntryContent::Stored(stored) => {
+                EntryContent::Stored(Box::new(StoredFormula { formula, ..*stored }))
+            }
             _ => EntryContent::Input(formula),
         };
         CellEntry { content, ..self }
@@ -133,7 +177,7 @@ impl CellEntry {
     }
 
     // A cell under a spill holds nothing of its own, so another formula there is no change.
-    fn has_content_of(&self, other: &CellEntry) -> bool {
+    pub fn has_content_of(&self, other: &CellEntry) -> bool {
         let both_spilled = self.spill().is_some() && other.spill().is_some();
         both_spilled || self.content == other.content
     }
@@ -143,8 +187,10 @@ impl CellEntry {
     pub fn waits_for_a_write(&self, before: &CellEntry) -> bool {
         let has_own = match &self.content {
             EntryContent::Input(input) => !input.is_empty(),
-            EntryContent::Array { .. } => true,
-            EntryContent::Spilled(_) | EntryContent::ArrayPart(_) => false,
+            EntryContent::Array { .. } | EntryContent::Stored(_) => true,
+            EntryContent::Spilled(_)
+            | EntryContent::ArrayPart(_)
+            | EntryContent::StoredPart { .. } => false,
         };
         // Else a format, which no log of what was written tells of, is what it left.
         has_own && !self.has_content_of(before)
@@ -159,20 +205,80 @@ impl CellEntry {
     // The first cell of the array formula that the entry, read at `pos`, shares with other cells.
     // Those can only be written back together.
     pub fn shared_array(&self, pos: CellPos) -> Option<CellPos> {
+        match self.array_size() {
+            Some(size) if size != (1, 1) => Some(pos),
+            Some(_) => None,
+            None => self.content.array_start(),
+        }
+    }
+
+    // How many cells the array formula has, for the first of them.
+    pub fn array_cells(&self) -> Option<usize> {
+        let (width, height) = self.array_size()?;
+        usize::try_from(i64::from(width) * i64::from(height)).ok()
+    }
+
+    fn array_size(&self) -> Option<(i32, i32)> {
         match &self.content {
-            EntryContent::Array { size, .. } if *size != (1, 1) => Some(pos),
-            EntryContent::ArrayPart(start) => Some(*start),
+            EntryContent::Array { size, .. } => Some(*size),
+            EntryContent::Stored(stored) => stored.array.as_ref().map(|(_, size)| *size),
             _ => None,
         }
     }
 
-    // An empty string for a cell of a spill or of an array formula, which its first cell gives.
+    // An empty string for what no input enters, and for a cell that the first one of a spill or
+    // of an array formula gives.
     fn input(&self) -> &str {
         match &self.content {
             EntryContent::Input(input) => input,
-            EntryContent::Spilled(_) | EntryContent::Array { .. } | EntryContent::ArrayPart(_) => {
-                ""
+            EntryContent::Spilled(_)
+            | EntryContent::Array { .. }
+            | EntryContent::ArrayPart(_)
+            | EntryContent::Stored(_)
+            | EntryContent::StoredPart { .. } => "",
+        }
+    }
+}
+
+impl EntryContent {
+    // The first cell of the array formula, for the others.
+    fn array_start(&self) -> Option<CellPos> {
+        match self {
+            EntryContent::ArrayPart(start) | EntryContent::StoredPart { start, .. } => Some(*start),
+            _ => None,
+        }
+    }
+
+    fn is_stored(&self) -> bool {
+        matches!(
+            self,
+            EntryContent::Stored(_) | EntryContent::StoredPart { .. }
+        )
+    }
+
+    // The formula and the cell to write as they are, for one that no input enters. The formula of
+    // the cell is set when it is written.
+    fn kept_cell(&self, style: i32) -> Option<(Option<String>, Cell)> {
+        match self {
+            EntryContent::Stored(stored) => {
+                let value = FormulaValue::Cached(Box::new(stored.value.clone()));
+                let cell = match &stored.array {
+                    Some((kind, size)) => {
+                        Cell::new_array_formula(0, style, *size, kind.clone(), value)
+                    }
+                    None => Cell::CellFormula {
+                        f: 0,
+                        s: style,
+                        v: value,
+                    },
+                };
+                Some((Some(stored.formula.clone()), cell))
             }
+            EntryContent::StoredPart { start, value } => {
+                let start = (row_i32(start.row), col_i32(start.col));
+                Some((None, Cell::new_spill_cell(style, start, value.clone())))
+            }
+            _ => None,
         }
     }
 }
@@ -267,6 +373,7 @@ impl Workbook {
             book.give_formats(sheet, origin, rows, |entry| entry.written_under.code())?;
             book.set_inputs(sheet, origin, &inputs)?;
             book.enter_arrays(sheet, block, &arrays)?;
+            book.write_stored(sheet, origin, block, rows)?;
             // Entering a formula can give the cell the format of what it reads.
             book.give_formats(sheet, origin, rows, |entry| entry.shown_under.code())
         })
@@ -296,7 +403,18 @@ impl Workbook {
         pos: CellPos,
         spills: &mut SpillFormulas,
     ) -> EntryContent {
-        match self.stored_cell(sheet, pos) {
+        let cell = self.stored_cell(sheet, pos);
+        if let Some(value) = cell.and_then(stored_value) {
+            return EntryContent::Stored(Box::new(StoredFormula {
+                formula: self.same_input(sheet, pos),
+                value: value.clone(),
+                array: match cell {
+                    Some(Cell::ArrayFormula(array)) => Some((array.kind.clone(), array.r)),
+                    _ => None,
+                },
+            }));
+        }
+        match cell {
             Some(Cell::NumberCell { v, .. }) => EntryContent::Input(exact_input(*v)),
             Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse => {
                 EntryContent::Array {
@@ -307,6 +425,10 @@ impl Workbook {
             Some(Cell::SpillCell(spill)) => {
                 let start = position(spill.a.0, spill.a.1);
                 match self.stored_cell(sheet, start) {
+                    Some(first) if stored_value(first).is_some() => EntryContent::StoredPart {
+                        start,
+                        value: spill.v.clone(),
+                    },
                     Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse => {
                         EntryContent::ArrayPart(start)
                     }
@@ -357,6 +479,38 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    // Writes the cells that no input enters, all of them before anything is evaluated.
+    fn write_stored(
+        &mut self,
+        sheet: SheetId,
+        origin: CellPos,
+        block: Range,
+        rows: &[Vec<CellEntry>],
+    ) -> Result<(), EngineError> {
+        let mut cells = Vec::new();
+        for (down, row) in (0..).zip(rows) {
+            for (across, entry) in (0..).zip(row) {
+                if !entry.content.is_stored() {
+                    continue;
+                }
+                let pos = CellPos::new(origin.row.offset(down), origin.col.offset(across));
+                let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+                let style = self
+                    .model
+                    .get_model()
+                    .get_cell_style_index(sheet.0, row, col);
+                let stored = entry.content.kept_cell(style.map_err(rejected)?);
+                cells.extend(stored.map(|(formula, cell)| (row, col, formula, cell)));
+            }
+        }
+        if cells.is_empty() {
+            return Ok(());
+        }
+        self.model
+            .write_within(sheet, block, |model| model.set_kept_cells(sheet.0, cells))
+            .map_err(rejected)
+    }
+
     fn give_formats(
         &mut self,
         sheet: SheetId,
@@ -393,7 +547,8 @@ impl Workbook {
     }
 }
 
-// The range and formula of each array formula of a block, refused when the block has only a part.
+// The range and formula of each array formula of a block that has to be entered, refused when the
+// block has only a part of one, or of one with stored values.
 fn whole_arrays(
     origin: CellPos,
     rows: &[Vec<CellEntry>],
@@ -408,25 +563,25 @@ fn whole_arrays(
     let (mut parts, mut parts_of_arrays) = (0_u64, 0_u64);
     for (down, row) in (0..).zip(rows) {
         for (across, entry) in (0..).zip(row) {
-            match &entry.content {
-                EntryContent::Input(_) | EntryContent::Spilled(_) => {}
-                EntryContent::ArrayPart(_) => parts += 1,
-                EntryContent::Array { formula, size } => {
-                    let start = CellPos::new(origin.row.offset(down), origin.col.offset(across));
-                    let (width, height) = (i64::from(size.0), i64::from(size.1));
-                    let end =
-                        CellPos::new(start.row.offset(height - 1), start.col.offset(width - 1));
-                    let range = Range::new(start, end);
-                    let part = EntryContent::ArrayPart(start);
-                    if !range
-                        .positions()
-                        .all(|pos| pos == start || content_at(pos) == Some(&part))
-                    {
-                        return Err(EngineError::PartOfArray);
-                    }
-                    parts_of_arrays += range.cell_count() - 1;
-                    arrays.push((range, formula.as_str()));
-                }
+            if entry.content.array_start().is_some() {
+                parts += 1;
+            }
+            let Some((width, height)) = entry.array_size() else {
+                continue;
+            };
+            let start = CellPos::new(origin.row.offset(down), origin.col.offset(across));
+            let end = CellPos::new(
+                start.row.offset(i64::from(height) - 1),
+                start.col.offset(i64::from(width) - 1),
+            );
+            let range = Range::new(start, end);
+            let is_part = |pos| content_at(pos).and_then(EntryContent::array_start) == Some(start);
+            if !range.positions().all(|pos| pos == start || is_part(pos)) {
+                return Err(EngineError::PartOfArray);
+            }
+            parts_of_arrays += range.cell_count() - 1;
+            if let EntryContent::Array { formula, .. } = &entry.content {
+                arrays.push((range, formula.as_str()));
             }
         }
     }
