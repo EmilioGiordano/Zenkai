@@ -2348,6 +2348,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   cell is the type of the cell (`src/functions/information/mod.rs`). Stands on its own. Tests:
   `src/test/test_one_value_functions_over_arrays.rs`, `src/test/test_fn_type.rs`,
   `src/test/test_database.rs` and `src/test/conditional_formatting/text.rs`.
+- A number under Text (`@`) is written as under General instead of rounded; `[$ARS]` and other
+  currencies of several letters are read, and a currency is written where the format has it, not
+  always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
+  (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
+  own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -54,6 +54,28 @@ fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str)
     false
 }
 
+fn general_text(value: f64, locale: &Locale) -> String {
+    let value_abs = value.abs();
+    if value_abs == 0.0 {
+        return "0".to_string();
+    }
+    let text = if (1.0e-8..1.0e+11).contains(&value_abs) {
+        let text = format!("{value:.9}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        let exponent = value_abs.log10().floor();
+        let mantissa = format!("{:.5}", value / 10.0_f64.powf(exponent));
+        let sign = if exponent < 0.0 { '-' } else { '+' };
+        format!(
+            "{}E{}{:02}",
+            mantissa.trim_end_matches('0').trim_end_matches('.'),
+            sign,
+            exponent.abs()
+        )
+    };
+    text.replace('.', &locale.numbers.symbols.decimal)
+}
+
 pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Formatted {
     format_number_with_date_system(value_original, format, locale, DateSystem::Date1900)
 }
@@ -129,49 +151,11 @@ pub fn format_number_with_date_system(
             color: None,
             error: Some("Problem parsing format string".to_owned()),
         },
-        ParsePart::General(..) => {
-            // FIXME: This is "General formatting"
-            // We should have different codepaths for general formatting and errors
-            let value_abs = value.abs();
-            if (1.0e-8..1.0e+11).contains(&value_abs) {
-                let mut text = format!("{value:.9}");
-                text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-                if locale.numbers.symbols.decimal != "." {
-                    text = text.replace('.', &locale.numbers.symbols.decimal.to_string());
-                }
-                Formatted {
-                    text,
-                    color: None,
-                    error: None,
-                }
-            } else {
-                if value_abs == 0.0 {
-                    return Formatted {
-                        text: "0".to_string(),
-                        color: None,
-                        error: None,
-                    };
-                }
-                let exponent = value_abs.log10().floor();
-                value /= 10.0_f64.powf(exponent);
-                let sign = if exponent < 0.0 { '-' } else { '+' };
-                let s = format!("{value:.5}");
-                let mut text = format!(
-                    "{}E{}{:02}",
-                    s.trim_end_matches('0').trim_end_matches('.'),
-                    sign,
-                    exponent.abs()
-                );
-                if locale.numbers.symbols.decimal != "." {
-                    text = text.replace('.', &locale.numbers.symbols.decimal.to_string());
-                }
-                Formatted {
-                    text,
-                    color: None,
-                    error: None,
-                }
-            }
-        }
+        ParsePart::General(..) => Formatted {
+            text: general_text(value, locale),
+            color: None,
+            error: None,
+        },
         ParsePart::Date(p) => {
             // Excel shows a negative date or time of the 1904 system as its size after a
             // minus sign; the 1900 system has no date for it.
@@ -470,10 +454,8 @@ pub fn format_number_with_date_system(
         }
         ParsePart::Number(p) => {
             let mut text = "".to_string();
-            if let Some(c) = p.currency {
-                text = format!("{c}");
-            }
             let tokens = &p.tokens;
+            let shown_value = value;
             value = value * 100.0_f64.powi(p.percent) / (1000.0_f64.powi(p.comma));
             // p.precision is the number of significant digits _after_ the decimal point
             value = to_precision(
@@ -541,7 +523,7 @@ pub fn format_number_with_date_system(
                         text = format!("{text} ");
                     }
                     TextToken::Raw => {
-                        text = format!("{text}{value}");
+                        text = format!("{text}{}", general_text(shown_value, locale));
                     }
                     TextToken::Period => {
                         // if !fract_part.is_empty() &&  {
