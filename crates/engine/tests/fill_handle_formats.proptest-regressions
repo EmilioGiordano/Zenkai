@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b1c6952b0bc905063bd8b948076f5edba4a7b213d23820f91fe4e2e2a414d46c # shrinks to cells = [("'007", Some("@"), false)], targets = [("", None), ("", None), ("", None), ("", None), ("", None), ("", None)], side = 0, extra = 1, mode = Copy

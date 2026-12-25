@@ -851,6 +851,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/fill_style.rs`). Tests: `fill_style_index_puts_back_a_format_read_before_it_was_cleared`
   and `fill_style_index_rejects_a_style_the_workbook_lacks` in
   `src/test/user_model/test_fill_style.rs`.
+- `UserModel::set_cells_style_index` gives scattered cells a style index each, as one undo step of
+  the cells it changes; a cell that already shows its format is neither written nor created
+  (`src/user_model/fill_style.rs`). `set_cells_number_format` works out its styles and calls it.
+  Needs `UserModel::paint_format` and the `set_cells_number_format` patch above. Tests:
+  `scattered_cells_take_styles_and_only_those_that_change_are_written` and
+  `a_style_the_workbook_lacks_or_a_cell_outside_the_sheet_changes_nothing` in
+  `src/test/user_model/test_fill_style.rs`.
 - `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
   `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
   entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
