@@ -402,24 +402,33 @@ fn text_typed_while_its_sheet_is_hidden_is_named_in_a_notice(cx: &mut TestAppCon
 }
 
 // The bar kept the place of its sheet, where another sheet is now.
+fn bar_text_on_a_deleted_sheet<'a>(cx: &'a mut TestAppContext, typed: &str) -> Harness<'a> {
+    let mut app = Harness::open(cx, two_sheets());
+    app.select("A1");
+    app.update_in(|workspace, window, cx| {
+        workspace.edit(window, cx, |book| book.delete_sheet(FIRST));
+        workspace.open_formula_bar(window, cx);
+        let bar = workspace.formula_bar.as_ref().expect("the bar opens");
+        let input = bar.input.clone();
+        input.update(cx, |input, cx| {
+            input.set_value(typed.to_string(), window, cx)
+        });
+    });
+    app.settle();
+    assert_eq!(sheets(&mut app), 1);
+    assert!(app.update(|workspace, _| workspace.formula_bar.is_none()));
+    assert_eq!(first_a1(&mut app), "");
+    app
+}
+
 #[gpui_kit::test]
 fn formula_bar_text_of_a_deleted_sheet_goes_to_no_other(cx: &mut TestAppContext) {
-    for typed in ["lost", ""] {
-        let mut app = Harness::open(cx, two_sheets());
-        app.select("A1");
-        app.update_in(|workspace, window, cx| {
-            workspace.edit(window, cx, |book| book.delete_sheet(FIRST));
-            workspace.open_formula_bar(window, cx);
-            let bar = workspace.formula_bar.as_ref().expect("the bar opens");
-            let input = bar.input.clone();
-            input.update(cx, |input, cx| input.set_value(typed, window, cx));
-        });
-        app.settle();
-        assert_eq!(sheets(&mut app), 1);
-        assert!(app.update(|workspace, _| workspace.formula_bar.is_none()));
-        assert_eq!(first_a1(&mut app), "");
-        // An empty bar over an empty cell is a text nobody typed.
-        let is_told = app.notice_texts().contains(&gone_notice());
-        assert_eq!(is_told, !typed.is_empty());
-    }
+    let mut app = bar_text_on_a_deleted_sheet(cx, "lost");
+    assert!(app.notice_texts().contains(&gone_notice()));
+}
+
+#[gpui_kit::test]
+fn a_formula_bar_with_nothing_typed_closes_without_a_notice(cx: &mut TestAppContext) {
+    let mut app = bar_text_on_a_deleted_sheet(cx, "");
+    assert!(!app.notice_texts().contains(&gone_notice()));
 }
