@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{Chart, ChartType, Image, Note, Workbook as Source};
+use rust_xlsxwriter::{Chart, ChartType, Image, Note, Table, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
@@ -213,6 +213,36 @@ fn a_deleted_sheet_an_undo_brings_back_is_told_once() {
         assert_tells(&save(&book, &whole), drawn, "after the undo");
         let dropped = save(&book, &whole);
         assert!(dropped.is_empty(), "{drawn:?} told twice: {dropped:?}");
+    }
+}
+
+#[test]
+fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet().set_name("Drawn").unwrap();
+    for row in 1..4 {
+        sheet.write_number(row, 0, f64::from(row)).unwrap();
+    }
+    sheet.add_table(0, 0, 3, 1, &Table::new()).unwrap();
+    source.add_worksheet().set_name("Other").unwrap();
+    source.save(&path).unwrap();
+
+    for extension in ["xlsx", "xlsm"] {
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        let saved = dir.path().join("saved").with_extension(extension);
+        std::fs::copy(&path, &saved).unwrap();
+        book.delete_sheet(DRAWN).unwrap();
+        save(&book, &saved);
+        book.undo().unwrap();
+        let dropped = save(&book, &saved);
+        assert!(
+            dropped.contains(&Unsupported::Tables),
+            "{extension}: {dropped:?}"
+        );
+        let dropped = save(&book, &saved);
+        assert!(dropped.is_empty(), "{extension} told twice: {dropped:?}");
     }
 }
 
