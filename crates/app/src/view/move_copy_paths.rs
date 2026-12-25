@@ -63,7 +63,7 @@ fn choose(app: &mut Harness<'_>, row: usize, copy: bool) {
 }
 
 // A running numbers job, which blocks every edit until it ends.
-fn block_editing(app: &mut Harness<'_>) {
+pub(super) fn block_editing(app: &mut Harness<'_>) {
     app.update(|workspace, _| {
         let id = workspace.documents.active_id().unwrap();
         let sheet = workspace.documents.active().unwrap().sheet;
@@ -81,7 +81,7 @@ fn block_editing(app: &mut Harness<'_>) {
     });
 }
 
-fn unblock_editing(app: &mut Harness<'_>) {
+pub(super) fn unblock_editing(app: &mut Harness<'_>) {
     app.update(|workspace, _| workspace.conversion = None);
 }
 

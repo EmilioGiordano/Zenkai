@@ -31,7 +31,11 @@ const MAX_OPENED_BYTES: usize = 64 << 20;
 // The most cells followed to find the circles, at about 100 bytes each while they are.
 const MAX_WALKED_CELLS: usize = 1_000_000;
 
-// A circle can come to light once the values of another are back, and each round evaluates the
+// The most cells evaluated again apart from the rest, about 40 bytes each while they are, so less
+// than finding the circles takes.
+pub(crate) const MAX_EVALUATED_AGAIN: usize = MAX_WALKED_CELLS;
+
+// A circle can come to light once the values of another are back, and each round may evaluate the
 // whole workbook.
 const MAX_ROUNDS: usize = 4;
 
@@ -277,10 +281,15 @@ impl Model<'_> {
     }
 
     /// After the first evaluation of an opened file: gives the cells of each circle the values
-    /// the file held and evaluates again, now that no circle is left to evaluate. In a file that
-    /// asks for a calculation the zeros of a circle are what a save writes for `#CIRC!`, so they
-    /// are left out. `without_value` comes from [Model::without_value_if_asked].
-    pub(crate) fn restore_circles(&mut self, without_value: Option<Vec<CellKey>>) {
+    /// the file held and evaluates again, now that no circle is left to evaluate: only what reads
+    /// them when that is `max_again` cells or fewer. In a file that asks for a calculation the
+    /// zeros of a circle are what a save writes for `#CIRC!`, so they are left out.
+    /// `without_value` comes from [Model::without_value_if_asked].
+    pub(crate) fn restore_circles(
+        &mut self,
+        without_value: Option<Vec<CellKey>>,
+        max_again: usize,
+    ) {
         let mut are_left_out = false;
         for _ in 0..MAX_ROUNDS {
             if self.circular_hits == 0 || self.result_text.is_spent() {
@@ -298,6 +307,7 @@ impl Model<'_> {
             if cells.is_empty() {
                 break;
             }
+            let restored: Vec<CellKey> = cells.iter().map(|(key, _)| *key).collect();
             for ((sheet, row, column), cell) in cells {
                 let worksheet = self.workbook.worksheets.get_mut(sheet as usize);
                 let place =
@@ -309,7 +319,7 @@ impl Model<'_> {
                     self.history_keeps_circles = true;
                 }
             }
-            self.evaluate_indexed();
+            self.with_room_for_lambdas(|model| model.evaluate_over_circles(&restored, max_again));
         }
         self.opened_values = None;
         // What the file holds for a circle that reads one without its values goes with values that

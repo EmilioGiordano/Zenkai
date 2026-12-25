@@ -393,6 +393,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   first, so a workbook with a formula on a sheet such as `hey!` opens (`parse_reference` in
   `src/import/worksheets.rs`). Stands on its own. Test:
   `parse_reference_splits_at_the_last_exclamation_mark` in the same file.
+- The import reads at most `MAX_RULES` conditional formatting rules, holding at most
+  `MAX_TEXT_BYTES` of ranges, formulas, values and colors, over all the sheets of a workbook; a
+  small part can hold hundreds of thousands, and each one costs memory and time at every
+  calculation (`src/import/conditional_formatting.rs`, `src/import/worksheets.rs`).
+  `load_from_xlsx_bytes_reporting` tells which sheets lack rules (`src/import/mod.rs`). Stands on
+  its own. Tests: `rules_past_the_room_left_are_not_read_and_the_sheet_says_so` and those after it
+  in `src/import/conditional_formatting.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -627,10 +634,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
   is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
   whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
-  above: both diffs recalculate the formulas calling SUBTOTAL
-  (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
-- SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
-  rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
+  above: rows shown or hidden, and a filter that starts or ends, recalculate the formulas
+  calling SUBTOTAL (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
+- SUBTOTAL 1 to 11 leave out every hidden row of a sheet while a filter with criteria, the
+  AutoFilter or that of a table, is on it, and count the rows hidden by hand otherwise, as
+  Excel does (`is_filtering` in `src/functions/subtotal.rs`) (#884). A step that starts or ends
+  a filter evaluates the SUBTOTAL over the sheet even when it hides or shows no row
+  (`FilterFrames::start_or_end_filtering` in `src/auto_filter.rs`,
+  `src/user_model/recalculation.rs`). The importer only says that a table has filters when a
+  column of its filter holds a rule (`ironcalc/src/import/tables.rs`). Needs the AutoFilter
+  model above. Tests: `crates/engine/src/subtotal_tables_tests.rs` in Zenkai and
   `src/test/user_model/test_filtered_subtotal.rs`.
 - SUBTOTAL 110 and 111 leave out the rows hidden by hand, as 101 to 109 do
   (`src/functions/subtotal.rs`). Tests in the same file.
@@ -1062,7 +1075,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - SUBTOTAL works out once per range which rows it counts, as runs, instead of asking for
   every cell whether its row is hidden and by what (`src/functions/subtotal.rs`), and jumps
   over the repeated entries of a row (`EntriesInForce` in `src/worksheet.rs`). Needs
-  `AutoFilter::filtered_rows` of the AutoFilter patch and the sorted row entries. Tests:
+  the sorted row entries. Tests:
   `subtotal_counts_the_rows_each_looked_up_on_its_own_would_give` and
   `subtotal_jumps_over_the_repeated_entries_of_a_row`.
 - `Model::get_formatted_value_of` gives the text of a cell the caller already has, and
@@ -1370,6 +1383,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   recalculation patches and the patch below. Tests: `src/circles.rs`,
   `src/test/user_model/test_circular_values.rs`, `crates/engine/tests/circular_values.rs` and
   `crates/engine/tests/incremental_recalc.rs`.
+- Once the circles of an opened file have their values back, only what reads them and the
+  volatile formulas, with what reads those, are evaluated again, and the dependency index is
+  kept. The whole workbook is evaluated again, as before, when it holds a formula that spills or
+  one of the cells to evaluate is an array, when a circle was left without its values or another
+  comes to light, and past `MAX_EVALUATED_AGAIN` (1,000,000 cells) or `MAX_DEPENDENT_VISITS`
+  readers looked at. The conditional formats are applied whole when finding the ones those cells
+  change would look at cells more than `MAX_FORMATS_CHECKS` (50,000,000) times. In any
+  incremental recalculation the cells of a formula rule that read the changed ones are listed
+  once for all the changed cells they read through an absolute reference, and the rule is
+  evaluated over its whole range past `MAX_LISTED_READERS` (16,777,216) readers listed, which
+  only several long references that move with the cell reach
+  (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
+  `src/dependency_index.rs`, `formats_checks` and `cells_reading` in `src/cf_runs.rs`). Needs
+  the patch above and the conditional formatting one of the incremental recalculation.
+  Tests: `src/test/test_circle_evaluation.rs`, `src/cf_runs.rs`.
 - `N` and `T` count as functions that give the same value wherever their formula is, so a row or
   column edit does not evaluate them again (`src/line_plan.rs`). Needs the patch that works out
   which formulas such an edit may change. Test: `src/test/test_line_recalculation.rs`.
@@ -1905,17 +1933,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
   `src/test/test_structured_references.rs`, and Zenkai's
   `crates/engine/src/deleted_table_columns_tests.rs`.
-- SUBTOTAL looks for the rows the filter of a table hides in the tables of the parser instead
+- SUBTOTAL looks for the filters of tables in the tables of the parser instead
   of in `workbook.tables`, so it follows a table a row or column edit moved
   (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
   dropped reads evaluate the SUBTOTAL over a sheet whose filtered tables changed, as if rows
   had been hidden or shown on it (`sheets_filtered_otherwise` in `src/user_model/common.rs`)
-  (#793). The tables over the column are looked for once per range, not once per hidden row,
-  and where a file gives two that overlap the first by name decides (`tables_over_column`).
+  (#793). The tables are looked through once per range, not once per hidden row.
   Needs the parser tables patch above. Tests:
-  `subtotal_follows_the_filtered_tables_of_the_parser`,
-  `subtotal_reads_the_tables_once_for_all_the_rows_they_hide` and
-  `the_first_table_by_name_decides_for_a_row_in_several` in
+  `subtotal_follows_the_filtered_tables_of_the_parser` in
   `src/test/user_model/test_scattered_rows.rs`, and Zenkai's
   `crates/engine/src/subtotal_tables_tests.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
@@ -2204,6 +2229,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the patches above on incremental recalculation, lookup indexes and filling by sharing.
   Tests: `src/test/test_incremental.rs`, `src/test/test_typed_formula_kind.rs` and
   `src/test/user_model/test_fill_formula.rs`.
+- A `#SPILL!` that such a formula read from another cell no longer puts it before the plain ones
+  (`Model::is_evaluated_first` in `src/model.rs`), which gave a circle another error until the next
+  full evaluation. Needs the patch above. Tests: `src/test/test_incremental_cycles.rs`.
 - ROW and COLUMN give one number per row or column of a range, so `SUM(LARGE(A1:A9,ROW(1:3)))` adds
   three values; they gave only the first. A plain formula takes the first one unless an array
   argument reads it, as `SUMPRODUCT(LARGE(A1:A9,ROW(1:3)))` does, and `@ROW(A:A)` never builds the
@@ -2455,6 +2483,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `only_the_functions_excel_writes_bare_lack_the_prefix` in that file and
   `functions_are_saved_with_the_prefix_excel_expects` in `ironcalc`'s
   `src/export/test/test_export.rs`.
+- The xlsx export writes the formulas of conditional formats with those prefixes too, and an `@` as
+  `_xlfn.SINGLE` (`get_rules_for_excel` in `ironcalc`'s `src/export/conditional_formatting.rs`,
+  which `write_worksheet_xml` now takes the rules from). They were written as stored. A formula the
+  prefixes do not change keeps its text. Needs the patch above. Tests: the last five in
+  `src/export/test/test_cf.rs`.
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.

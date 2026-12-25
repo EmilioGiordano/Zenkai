@@ -238,6 +238,19 @@ impl FilterFrames {
         }
     }
 
+    /// Whether the step applies a filter where none was, or leaves none applied.
+    pub(crate) fn start_or_end_filtering(&self) -> bool {
+        let filtering =
+            |side: &Option<Box<AutoFilter>>| side.as_deref().is_some_and(AutoFilter::has_criteria);
+        match self {
+            FilterFrames::Same => false,
+            FilterFrames::Changed {
+                old_value,
+                new_value,
+            } => filtering(old_value) != filtering(new_value),
+        }
+    }
+
     pub(crate) fn are_valid(&self) -> bool {
         match self {
             FilterFrames::Same => true,
