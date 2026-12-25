@@ -164,55 +164,83 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
-    // Whether the sheets of `book` are those of the file, with no more than new visible ones
-    // after them.
-    pub(crate) fn starts_the_sheets_of(&self, book: &Workbook) -> bool {
-        let states = sheet_states(book);
-        sheet_ids(book).starts_with(&self.sheet_ids)
-            && states
-                .strip_prefix(self.sheet_states.as_slice())
-                .is_some_and(|added| added.iter().all(|state| *state == SheetState::Visible))
+    // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
+    // a sheet the book does not, or one that was hidden or shown since.
+    pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
+        let places: HashMap<u32, usize> = self
+            .sheet_ids
+            .iter()
+            .enumerate()
+            .map(|(place, id)| (*id, place))
+            .collect();
+        let mut origins = Vec::with_capacity(book.worksheets.len());
+        for sheet in &book.worksheets {
+            let origin = places.get(&sheet.sheet_id).copied();
+            let in_file = origin.and_then(|place| self.sheet_states.get(place));
+            if *in_file.unwrap_or(&SheetState::Visible) != sheet.state {
+                return None;
+            }
+            origins.push(origin);
+        }
+        let found = origins.iter().flatten().collect::<HashSet<_>>().len();
+        (found == self.sheet_ids.len()).then_some(origins)
     }
 
-    // As if the file held the sheets of `data` it lacks, empty, in the parts a save writes them
-    // to. `sheets` are the prints of the sheets of `data`.
-    pub(crate) fn with_new_sheets(&self, data: ModelData<'_>, sheets: &[SheetPrint]) -> Contents {
-        let mut grown = self.clone();
-        let count = sheets.len();
-        let first_free = 1 + self
+    // As if the file held the sheets of `data` where they are now, the new ones empty and in the
+    // parts a save writes them to. `prints` are those of the sheets of `data`.
+    pub(crate) fn arranged(
+        &self,
+        origins: &[Option<usize>],
+        data: ModelData<'_>,
+        prints: &[SheetPrint],
+    ) -> Contents {
+        let last_number = self
             .worksheets
             .iter()
             .filter_map(|part| {
-                let digits = part.strip_suffix(".xml")?;
-                let stem = digits.trim_end_matches(|c: char| c.is_ascii_digit());
-                digits[stem.len()..].parse::<u32>().ok()
+                let stem = part.strip_suffix(".xml")?;
+                let digits = stem.trim_start_matches(|c: char| !c.is_ascii_digit());
+                digits.parse::<u32>().ok()
             })
             .fold(0u64, |last, number| last.max(u64::from(number)));
-        let added = count.saturating_sub(self.worksheets.len());
-        grown.worksheets.extend(
-            (first_free..)
-                .take(added)
-                .map(|number| format!("xl/worksheets/sheet{number}.xml")),
-        );
-        let prints = sheets.iter().skip(self.sheets.len());
-        grown.sheets.extend(prints.cloned());
-        grown.sheet_ids = sheet_ids(data.book);
-        grown.sheet_names.extend(
-            sheet_names(data.book)
-                .into_iter()
-                .skip(self.sheet_names.len()),
-        );
-        grown.sheet_states = sheet_states(data.book);
-        grown.filters.resize(count, None);
-        grown.zooms.resize(count, SheetZoom::default());
-        grown.held.add_sheets(added);
-        grown.remains.resize(count, Remains::Nothing);
-        grown.kept_table_rels.resize(count, None);
-        grown.refused_by_excel.resize(count, false);
-        grown
-            .stored_errors
-            .resize(count, StoredErrors::Replaced(ReplacedErrors::default()));
-        grown
+        let mut new_parts =
+            (last_number + 1..).map(|number| format!("xl/worksheets/sheet{number}.xml"));
+        let mut worksheets = arranged(&self.worksheets, origins, String::new());
+        for part in worksheets.iter_mut().filter(|part| part.is_empty()) {
+            *part = new_parts.next().unwrap_or_default();
+        }
+        let names_now = sheet_names(data.book);
+        let sheets = origins.iter().zip(prints).map(|(origin, now)| {
+            let in_file = origin.and_then(|place| self.sheets.get(place));
+            in_file.unwrap_or(now).clone()
+        });
+        let sheet_names = origins.iter().zip(names_now).map(|(origin, now)| {
+            let in_file = origin.and_then(|place| self.sheet_names.get(place));
+            in_file.cloned().unwrap_or(now)
+        });
+        let selected = origins
+            .iter()
+            .position(|origin| *origin == Some(self.selected));
+        Contents {
+            worksheets,
+            sheets: sheets.collect(),
+            sheet_ids: sheet_ids(data.book),
+            sheet_names: sheet_names.collect(),
+            sheet_states: sheet_states(data.book),
+            filters: arranged(&self.filters, origins, None),
+            zooms: arranged(&self.zooms, origins, SheetZoom::default()),
+            selected: selected.unwrap_or(self.selected),
+            held: self.held.arranged(origins),
+            remains: arranged(&self.remains, origins, Remains::Nothing),
+            kept_table_rels: arranged(&self.kept_table_rels, origins, None),
+            refused_by_excel: arranged(&self.refused_by_excel, origins, false),
+            stored_errors: arranged(
+                &self.stored_errors,
+                origins,
+                StoredErrors::Replaced(ReplacedErrors::default()),
+            ),
+            ..self.clone()
+        }
     }
 
     // By the sheet's own id, as the sheets may have moved. A sheet the file lacks has none.
@@ -295,6 +323,13 @@ impl Contents {
 pub(crate) fn sheet_names(book: &Workbook) -> Vec<String> {
     let names = book.worksheets.iter().map(|sheet| sheet.name.clone());
     names.collect()
+}
+
+// What the file keeps by sheet, with each one where `origins` puts it and `new` for a new one.
+pub(crate) fn arranged<T: Clone>(by_sheet: &[T], origins: &[Option<usize>], new: T) -> Vec<T> {
+    let in_file = |origin: &Option<usize>| origin.and_then(|place| by_sheet.get(place));
+    let placed = origins.iter().map(in_file);
+    placed.map(|held| held.unwrap_or(&new).clone()).collect()
 }
 
 pub(crate) fn sheet_states(book: &Workbook) -> Vec<SheetState> {

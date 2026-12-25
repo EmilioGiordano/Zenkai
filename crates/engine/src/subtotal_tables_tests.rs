@@ -131,14 +131,10 @@ fn shown_without_filters(book: &Workbook) -> Vec<String> {
         .collect()
 }
 
-// A save after the list of sheets or their names changed writes no table and says so (#735).
-// Any other holds the table where the workbook has it.
+// The saved file holds the table where the workbook has it. Without it, the save says so.
 fn assert_reopens(book: &Workbook, path: &Path, step: &str) -> Workbook {
     let model = book.model.get_model();
-    let table = model.parser_tables().get("Sales");
-    let sheets = model.workbook.worksheets.iter();
-    let as_in_file = sheets.map(|sheet| &sheet.name).eq(["Readers", "Data"]);
-    let kept = table.filter(|_| as_in_file);
+    let kept = model.parser_tables().get("Sales");
     let snapshot = book.save_snapshot(path, SaveTarget::Copy).unwrap();
     let says_so = snapshot.dropped().contains(&Unsupported::Tables);
     assert_eq!(says_so, kept.is_none(), "{step}");
@@ -359,10 +355,7 @@ fn subtotal_follows_the_table_of_a_renamed_copied_or_deleted_sheet() {
         book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
         assert_eq!(shown(&book), before, "{step}");
         assert_as_a_full_evaluation(&book, step);
-        let reopened = assert_reopens(&book, &saved, step);
-        assert_eq!(reader(&reopened, 8, 0), "131", "{step}");
-        assert_eq!(reader(&reopened, 19, 0), "11", "{step}");
-        assert_eq!(reader(&reopened, 0, 3), "310", "{step}");
+        assert_eq!(shown(&assert_reopens(&book, &saved, step)), before);
         let steps = book.undo_depth() - depth;
         for _ in 0..steps {
             book.undo().unwrap();

@@ -15,7 +15,7 @@ use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, RenamedSheet, RowFormulas, SHARED_STRINGS_PART,
     STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written, cannot_splice, is_cannot_splice,
-    normalized_part_name, relationships_part,
+    normalized_part_name, relationships_part, with_sheets_in_order,
 };
 
 use crate::error::EngineError;
@@ -98,8 +98,10 @@ pub(crate) struct PatchPlan {
     links: Vec<ExternalLink>,
     // The sheets the file holds under another name.
     renamed: Vec<RenamedSheet>,
-    // The sheets it lacks, in the order they go after its own.
+    // The sheets it lacks.
     added: Vec<AddedSheet>,
+    // The ids of all of them, once they are not the ones of the file with the new ones after.
+    order: Option<Vec<u32>>,
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -170,9 +172,9 @@ pub(crate) struct Patched {
     pub(crate) dropped: BTreeSet<Unsupported>,
 }
 
-// None when the workbook changed in a way only a full save writes: a sheet that is gone, moved
-// or put between others, which names there are, a style the file already holds, or a dynamic
-// array in a file that may lack the metadata part.
+// None when the workbook changed in a way only a full save writes: a sheet that is gone, hidden
+// or shown, which names there are, a style the file already holds, or a dynamic array in a file
+// that may lack the metadata part.
 pub(crate) fn patch_plan(
     base: Arc<SavedFile>,
     book: u64,
@@ -183,14 +185,18 @@ pub(crate) fn patch_plan(
     carried: &Carried,
 ) -> Result<Option<Patched>, EngineError> {
     let on_disk = &base.contents;
-    if on_disk.book != book || !on_disk.starts_the_sheets_of(data.book) {
+    let origins = on_disk.origins(data.book).filter(|_| on_disk.book == book);
+    let Some(origins) = origins else {
         tracing::info!("the sheet list or the names changed; the save writes everything");
         return Ok(None);
-    }
-    let sheets_on_disk = on_disk.sheet_ids.len();
-    let is_new = |index: usize| index >= sheets_on_disk;
-    let grown = (prints.len() > sheets_on_disk).then(|| on_disk.with_new_sheets(data, prints));
-    let saved = grown.as_ref().unwrap_or(on_disk);
+    };
+    let is_new = |index: usize| origins.get(index) == Some(&None);
+    let in_place = origins
+        .iter()
+        .copied()
+        .eq((0..on_disk.sheet_ids.len()).map(Some));
+    let arranged = (!in_place).then(|| on_disk.arranged(&origins, data, prints));
+    let saved = arranged.as_ref().unwrap_or(on_disk);
     if saved.deletion != carried.deletion() {
         tracing::info!("a sheet was deleted; the save writes everything");
         return Ok(None);
@@ -198,7 +204,7 @@ pub(crate) fn patch_plan(
     let names_now = sheet_names(data.book);
     let renamed = renamed_sheets(saved, &names_now);
     let certain = base.sheet_list == SheetList::Editable && saved.names_place == NamesPlace::Found;
-    if (!renamed.is_empty() || grown.is_some()) && !certain {
+    if (!renamed.is_empty() || arranged.is_some()) && !certain {
         tracing::info!("the list of sheets cannot be edited in place; the save writes everything");
         return Ok(None);
     }
@@ -516,7 +522,12 @@ pub(crate) fn patch_plan(
         );
         return Ok(None);
     }
-    let added = (sheets_on_disk..prints.len())
+    let ids_now = sheet_ids(data.book);
+    let moved = !origins.iter().flatten().is_sorted()
+        || !origins.iter().is_sorted_by_key(|origin| origin.is_none());
+    let order = moved.then(|| ids_now.clone());
+    let added = (0..prints.len())
+        .filter(|&index| is_new(index))
         .filter_map(|index| {
             Some(AddedSheet {
                 sheet_id: *saved.sheet_ids.get(index)?,
@@ -539,7 +550,7 @@ pub(crate) fn patch_plan(
         metadata: saved.metadata,
         held,
         remains,
-        sheet_ids: sheet_ids(data.book),
+        sheet_ids: ids_now,
         sheet_names: names_now,
         sheet_states: sheet_states(data.book),
         table_digests,
@@ -567,6 +578,7 @@ pub(crate) fn patch_plan(
             links,
             renamed,
             added,
+            order,
         },
         contents,
         dropped,
@@ -652,11 +664,11 @@ pub(crate) struct Refused {
     pub(crate) rows: Option<String>,
     // Their zoom alone: the save went on, and the file keeps the zoom it has.
     pub(crate) zooms: Vec<String>,
-    // The new or renamed sheets: the save failed, and the next one writes everything.
+    // The new, moved or renamed sheets: the save failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
 }
 
-// `error` stopped a part from following the renamed or the new sheets.
+// `error` stopped a part from following the renamed, new or moved sheets.
 fn list_failed(base: &SavedFile, refused: &mut Refused, error: &std::io::Error) -> EngineError {
     if !is_cannot_splice(error) {
         return base_unusable(base)(error);
@@ -708,7 +720,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     let facts = check_facts(saved, &mut base)?;
     let renames = !plan.renamed.is_empty();
-    let relists = renames || !plan.added.is_empty();
+    let relists = renames || !plan.added.is_empty() || plan.order.is_some();
     // A name of a filter tells its sheet by its place in the list, which the model does not know
     // when the file lists chart sheets too.
     if relists && plan.filter_names.is_some() && facts.listed_sheets != facts.worksheets.len() {
@@ -758,7 +770,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
             );
         }
     }
-    let chain = if !writes_cells && plan.tables.is_empty() {
+    let chain = if !writes_cells && plan.tables.is_empty() && plan.order.is_none() {
         None
     } else {
         base.calc_chain().map_err(read_failed)?
@@ -767,25 +779,6 @@ pub(crate) fn write_patch<W: Write + Seek>(
         Some(chain) => (chain.dropped, chain.rewritten.into_iter().collect()),
         None => (Vec::new(), HashMap::new()),
     };
-    if plan.filter_names.is_some() || !plan.names.is_empty() {
-        let filters = plan
-            .filter_names
-            .as_ref()
-            .map(|names| (names.replaced.as_slice(), names.xml.as_str()));
-        let workbook = base
-            .workbook_with_names(&plan.names, filters)
-            .map_err(read_failed)?;
-        rewritten.insert(
-            base.entry_name(WORKBOOK_PART).map_err(read_failed)?,
-            workbook,
-        );
-    }
-    let mut linked = Vec::new();
-    if !plan.links.is_empty() {
-        let (part_names, mut lists) = package_lists(&mut base, &rewritten).map_err(read_failed)?;
-        linked = lists.add_links(plan.links, &names).map_err(read_failed)?;
-        rewritten.extend(part_names.into_iter().zip(lists.into_parts()));
-    }
     if renames {
         let (name, workbook) = base
             .workbook_with_renamed_sheets(&rewritten)
@@ -797,6 +790,34 @@ pub(crate) fn write_patch<W: Write + Seek>(
         lists
             .add_sheets(&plan.added, &names)
             .map_err(|error| list_failed(saved, refused, &error))?;
+        rewritten.extend(part_names.into_iter().zip(lists.into_parts()));
+    }
+    if let Some(order) = &plan.order {
+        let (name, workbook) = base
+            .text_of(WORKBOOK_PART, &rewritten)
+            .map_err(read_failed)?;
+        let workbook = with_sheets_in_order(&workbook, order)
+            .map_err(|error| list_failed(saved, refused, &error))?;
+        rewritten.insert(name, workbook.into_bytes());
+    }
+    // The names tell their sheets by their places in the list, which has to be the new one.
+    if plan.filter_names.is_some() || !plan.names.is_empty() {
+        let filters = plan
+            .filter_names
+            .as_ref()
+            .map(|names| (names.replaced.as_slice(), names.xml.as_str()));
+        let workbook = base
+            .workbook_with_names(&plan.names, filters, &rewritten)
+            .map_err(read_failed)?;
+        rewritten.insert(
+            base.entry_name(WORKBOOK_PART).map_err(read_failed)?,
+            workbook,
+        );
+    }
+    let mut linked = Vec::new();
+    if !plan.links.is_empty() {
+        let (part_names, mut lists) = package_lists(&mut base, &rewritten).map_err(read_failed)?;
+        linked = lists.add_links(plan.links, &names).map_err(read_failed)?;
         rewritten.extend(part_names.into_iter().zip(lists.into_parts()));
     }
     if relists {

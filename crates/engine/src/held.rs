@@ -9,6 +9,7 @@ use zenkai_xlsx_reader::{PackageLayout, SheetLink, SheetLinks};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::save::rejected;
+use crate::saved::arranged;
 use crate::sheet_elements::Relationships;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,10 +139,12 @@ impl Held {
         }
     }
 
-    // New sheets after the others, which hold nothing yet.
-    pub(crate) fn add_sheets(&mut self, count: usize) {
-        self.sheets
-            .extend(std::iter::repeat_with(Owned::default).take(count));
+    // With each sheet where `origins` puts the one it was. A new one holds nothing yet.
+    pub(crate) fn arranged(&self, origins: &[Option<usize>]) -> Held {
+        Held {
+            book: self.book.clone(),
+            sheets: arranged(&self.sheets, origins, Owned::default()),
+        }
     }
 
     pub(crate) fn with_external_links(mut self) -> Held {
