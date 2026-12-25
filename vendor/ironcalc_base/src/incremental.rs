@@ -108,7 +108,8 @@ impl Model<'_> {
         if circular_cells_fit(self.circular_cells.len()) {
             let dependencies = self.build_dependencies();
             // The copy of a workbook, as goal seek takes, brings kept values with it.
-            self.keeps_circles |= dependencies.holds_circular_values;
+            self.keeps_circles = dependencies.holds_circular_values;
+            self.history_keeps_circles |= self.keeps_circles;
             self.dependencies = Some(Box::new(dependencies));
         }
     }

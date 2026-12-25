@@ -466,8 +466,11 @@ impl<'a> UserModel<'a> {
             put(bitcode::encode(worksheet))?;
         }
         // The history can hold values of circles that no cell does.
-        let steps = (self.history.dropped() as u64, self.model.keeps_circles);
-        put(bitcode::encode(&steps))?;
+        let dropped = self.history.dropped() as u64;
+        put(bitcode::encode(&(
+            dropped,
+            self.model.history_keeps_circles,
+        )))?;
         put(bitcode::encode(&self.history.undo_stack))?;
         put(bitcode::encode(&self.history.redo_stack))
     }
@@ -549,6 +552,7 @@ impl<'a> UserModel<'a> {
         };
         let mut model = Model::from_workbook_restored(workbook, language_id)?;
         model.keeps_circles = keeps_circles;
+        model.history_keeps_circles = keeps_circles;
         Ok(UserModel {
             model,
             history: History::restored(undo_stack, redo_stack, dropped as usize),

@@ -273,8 +273,11 @@ pub struct Model<'a> {
     /// What the file being opened held in the cells that may be in a circular reference, until
     /// its first evaluation ends.
     pub(crate) opened_values: Option<Box<OpenedValues>>,
-    /// Whether any cell may hold a [FormulaValue::Circular]. Once true it stays so.
+    /// Whether any cell may hold a [FormulaValue::Circular].
     pub(crate) keeps_circles: bool,
+    /// Whether the undo history may hold one, which undo or redo then gives back to its cell.
+    /// Once true it stays so.
+    pub(crate) history_keeps_circles: bool,
     pub(crate) last_recalculation: Recalculation,
     pub(crate) criteria_ranges: CriteriaRanges,
     pub(crate) lookup_indexes: LookupIndexes,
@@ -2007,6 +2010,7 @@ impl<'a> Model<'a> {
             opened_values: matches!(open, crate::unknown_functions::UnknownFunctionOpen::Freeze)
                 .then(Box::default),
             keeps_circles: false,
+            history_keeps_circles: false,
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),

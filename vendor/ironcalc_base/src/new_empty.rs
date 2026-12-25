@@ -844,6 +844,7 @@ impl<'a> Model<'a> {
             circular_cells: HashSet::new(),
             opened_values: None,
             keeps_circles: false,
+            history_keeps_circles: false,
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
