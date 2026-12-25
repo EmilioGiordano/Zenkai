@@ -549,7 +549,11 @@ mod tests {
                 read.err().map(|e| e.to_string())
             );
             if let Err(error) = checked {
-                assert!(error.to_string().contains("kept whole"), "{case}: {error}");
+                let error = error.to_string();
+                assert!(
+                    error.contains("kept whole") || error.contains("shorten it"),
+                    "{case}: {error}"
+                );
             }
         }
     }

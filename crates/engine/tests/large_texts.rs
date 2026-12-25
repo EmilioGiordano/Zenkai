@@ -178,6 +178,10 @@ fn a_save_that_would_not_open_again_leaves_the_file_as_it_was() {
     let message = error.to_string();
     assert!(message.contains(STRINGS_PART), "{message}");
     assert!(message.contains("left untouched"), "{message}");
+    assert!(
+        message.contains("a cell holds a text larger than 64 MB; shorten it"),
+        "{message}"
+    );
     assert!(std::fs::read(&path).unwrap() == before, "the file changed");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

@@ -161,7 +161,8 @@ mod tests {
         let long = format!("<sst><si/><si><t>{}</t></si></sst>", "a".repeat(100));
         for step in [1, 7, 64, 1_000] {
             accepted(part, kind, &many, step).unwrap();
-            assert_refused(accepted(part, kind, &long, step));
+            let error = accepted(part, kind, &long, step).unwrap_err();
+            assert!(error.to_string().contains("shorten it"), "{error}");
         }
     }
 

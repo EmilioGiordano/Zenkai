@@ -354,7 +354,7 @@ mod tests {
             assert_eq!(read.len(), 50, "by {step}");
             let error = in_pieces(xml.as_bytes(), step, 1, &roomy(cap - 1)).unwrap_err();
             assert!(matches!(error, ReadError::Unsafe(_)), "{error}");
-            assert!(error.to_string().contains("kept whole"), "{error}");
+            assert!(error.to_string().contains("shorten it"), "{error}");
         }
         for (before, after) in [(150, 0), (0, 150)] {
             let xml = format!(
@@ -363,7 +363,7 @@ mod tests {
                 " ".repeat(after)
             );
             let error = in_pieces(xml.as_bytes(), 64, 1, &roomy(cap)).unwrap_err();
-            assert!(error.to_string().contains("kept whole"), "{error}");
+            assert!(error.to_string().contains("shorten it"), "{error}");
         }
     }
 
