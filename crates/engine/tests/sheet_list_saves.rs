@@ -83,6 +83,10 @@ fn source(dir: &Path) -> PathBuf {
     .unwrap();
     let plots = book.add_worksheet().set_name(NAMES[1]).unwrap();
     plots.write_number(0, 0, 7.0).unwrap();
+    // An edit of the rows above leaves most of the sheet as it was, so a save copies around them.
+    for row in [500, 1000, 1500] {
+        plots.write_number(row, 0, 1.0).unwrap();
+    }
     plots
         .write_formula(1, 0, Formula::new("=Data!A2+'Q&A''s'!A1").set_result("6"))
         .unwrap();
@@ -314,6 +318,31 @@ fn every_part_that_names_a_renamed_sheet_follows_it() {
             .unwrap();
         assert_eq!(items.text().unwrap(), format!("{}!$A$2:$A$4", quoted(new)));
     }
+}
+
+#[test]
+fn a_sheet_whose_every_row_reads_the_renamed_one_keeps_its_sparklines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.xlsx");
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    data.write_number(0, 0, 4.0).unwrap();
+    let reader = source.add_worksheet().set_name("Reader").unwrap();
+    let formula = Formula::new("=Data!A1*2").set_result("8");
+    reader.write_formula(0, 0, formula).unwrap();
+    let line = Sparkline::new().set_range("Data!A1:A3");
+    reader.add_sparkline(0, 1, &line).unwrap();
+    source.save(&path).unwrap();
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "New data").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let written = unescaped(&parts(&path)["xl/worksheets/sheet2.xml"]);
+    assert!(written.contains("<f>'New data'!A1*2</f>"), "{written}");
+    assert!(
+        written.contains("<xm:f>'New data'!A1:A3</xm:f>"),
+        "{written}"
+    );
+    assert_same_model(&book, &path);
 }
 
 #[test]

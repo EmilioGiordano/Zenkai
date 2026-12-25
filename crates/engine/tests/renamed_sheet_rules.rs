@@ -367,7 +367,7 @@ fn a_copy_of_a_sheet_takes_its_validations_along() {
     let path = source_naming_itself(dir.path());
     let mut book = open_xlsx(&path).unwrap().workbook;
     book.duplicate_sheet(READER).unwrap();
-    let copy_part = "xl/worksheets/sheet2.xml";
+    let copy_part = "xl/worksheets/sheet3.xml";
     for _ in 0..2 {
         assert_eq!(book.sheets()[1].name, "Reader (1)");
         assert_copied(&book, copy_part, "'Reader (1)'", "Data");
@@ -393,7 +393,7 @@ fn a_copy_of_a_sheet_takes_its_validations_along() {
     book.move_sheet(added, 1).unwrap();
     let copy = dir.path().join("added.xlsx");
     save(&book, &copy, SaveTarget::Copy);
-    assert!(!part(&copy, copy_part).contains("dataValidation"));
+    assert!(!part(&copy, "xl/worksheets/sheet2.xml").contains("dataValidation"));
 }
 
 #[test]
@@ -407,7 +407,7 @@ fn a_copy_keeps_the_print_settings_of_its_sheet() {
     let mut book = open_xlsx(&path).unwrap().workbook;
     book.duplicate_sheet(READER).unwrap();
     assert_eq!(save(&book, &path, SaveTarget::Document), []);
-    let copy = part(&path, "xl/worksheets/sheet2.xml");
+    let copy = part(&path, "xl/worksheets/sheet3.xml");
     assert!(copy.contains(r#"orientation="landscape""#), "{copy}");
 }
 

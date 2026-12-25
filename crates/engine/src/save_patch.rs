@@ -27,7 +27,7 @@ use crate::save::{
     History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job, write_sheet,
 };
 use crate::save_parts::PartWriter;
-use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
+use crate::save_rows::{RowCopy, RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{
     Contents, Metadata, Remains, SavedFile, SheetList, Strings, sheet_ids, sheet_names,
     sheet_states,
@@ -310,6 +310,10 @@ pub(crate) fn patch_plan(
     let mut whole: BTreeSet<usize> = (0..prints.len())
         .filter(|&index| is_new(index) || refused(index))
         .collect();
+    let copy = match renamed.is_empty() {
+        true => RowCopy::WhenCheaper,
+        false => RowCopy::WhenPossible,
+    };
     let mut written_whole = BTreeSet::new();
     let mut written_errors = Vec::new();
     let mut pending = changed;
@@ -327,7 +331,7 @@ pub(crate) fn patch_plan(
             // is only right while its tables still match their headers.
             let blocks = if intact && !whole.contains(&index) && !base.unspliceable.contains(&part)
             {
-                dirty_blocks(&saved.sheets[index], &prints[index])
+                dirty_blocks(&saved.sheets[index], &prints[index], copy)
             } else {
                 None
             };
