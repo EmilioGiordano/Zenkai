@@ -214,6 +214,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- A save that cannot write the new file, for example because the disk is full, gives that reason. Before, it could say that the file had changed on disk and offer to replace it.
+  ([#809](https://github.com/EmilioGiordano/Zenkai/issues/809))
 - Saving after changing the first formula of a filled column no longer says that the file changed on disk when nothing else changed it. The same goes for files of other programs that hold rows Zenkai cannot copy as they are. The warning stays for a file that did change.
   ([#781](https://github.com/EmilioGiordano/Zenkai/issues/781))
 - Excel opens every workbook with a formula that reads another sheet filled down a column. Before, Zenkai saved those cells as one shared formula, which Excel refuses. A file saved that way by an earlier version is put in order the next time it is saved.
