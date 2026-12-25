@@ -63,9 +63,10 @@ impl CarriedLinks {
 
 #[derive(Debug, Default)]
 pub(crate) struct NamedLinks {
-    // The links the formulas name, by number, with the sheets they read of each.
+    // The links that formulas and defined names use, by number, with the sheets they read of
+    // each.
     sheets: BTreeMap<usize, BTreeSet<String>>,
-    // The largest number past the limit that a formula names.
+    // The largest number past the limit that any of them names.
     past_limit: Option<usize>,
 }
 
@@ -104,9 +105,6 @@ impl NamedLinks {
             false
         });
         for (number, sheet) in found.into_inner() {
-            if number > MAX_EXTERNAL_LINKS {
-                self.past_limit = self.past_limit.max(Some(number));
-            }
             self.add(number, &sheet);
         }
     }
@@ -122,7 +120,11 @@ impl NamedLinks {
     fn add(&mut self, number: usize, sheet: &str) {
         // Excel numbers links from 1. A part for each up to a number past the limit could fill
         // the disk; `check_listed` stops the save instead.
-        if number == 0 || number > MAX_EXTERNAL_LINKS {
+        if number > MAX_EXTERNAL_LINKS {
+            self.past_limit = self.past_limit.max(Some(number));
+            return;
+        }
+        if number == 0 {
             return;
         }
         let sheets = self.sheets.entry(number).or_default();
@@ -146,17 +148,17 @@ impl NamedLinks {
     }
 
     // `listed` is how many links the written file has. A sheet keeps the formulas an undo may
-    // bring back, which the file does not get, so `in_cells` gives the links of the ones that
-    // are written; it walks their cells, only once a formula names a link past the limit.
+    // bring back, which the file does not get, so `written` gives the links of the ones that are
+    // written and of the names; it walks the cells, only once a link past the limit is named.
     pub(crate) fn check_listed(
         &self,
         listed: usize,
-        in_cells: impl FnOnce() -> NamedLinks,
+        written: impl FnOnce() -> NamedLinks,
     ) -> Result<(), EngineError> {
         if self.unlisted(listed).is_none() {
             return Ok(());
         }
-        match in_cells().unlisted(listed) {
+        match written().unlisted(listed) {
             Some(number) => Err(EngineError::UnlistedLink(number)),
             None => Ok(()),
         }
