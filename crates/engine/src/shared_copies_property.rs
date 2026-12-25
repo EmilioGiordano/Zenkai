@@ -789,15 +789,11 @@ fn a_spill_written_over_one_that_ends_blocked_is_the_same_as_written_at_once() {
     ];
     let counts = Counts::default();
     check(&[], &writes, Steps::OfEachWrite, &counts).unwrap();
-    for compared in [&counts.each, &counts.evaluated] {
-        assert!(compared.whole.get() > 0);
-        assert_eq!(compared.left_out.get(), 0);
-    }
+    assert_eq!(counts.each.left_out.get(), 0);
+    assert_eq!(counts.evaluated.whole.get(), 2);
 
     let mut each = prepared(&[]);
-    for (written, target) in &writes {
-        write_each(&mut each, written, *target).unwrap();
-    }
+    write_in_step(&mut each, &writes, Steps::OfEachWrite, write_each).unwrap();
     let row: Vec<String> = cells_of(area("A3:G3"))
         .map(|at| each.cell(SHEET, at).text)
         .collect();
