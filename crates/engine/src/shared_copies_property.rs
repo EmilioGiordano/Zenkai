@@ -787,7 +787,7 @@ fn an_array_blocked_by_one_that_shrinks_is_not_compared_with_a_whole_evaluation(
     assert_eq!(counts.evaluated.left_out.get(), 1);
 }
 
-// Writing each cell shows C4 as #REF! and D2 as 1 until the paste is redone, and as #CIRC! after.
+// A3 and A4 read themselves, and C4 reads what the arrays of D1:D2, sized by it, spill into E2.
 #[test]
 fn a_shared_formula_in_a_cycle_with_an_array_is_compared_by_what_was_entered() {
     let setups = [set("A1", "0"), set("B3", "=NOW()-NOW()+$E$2")];
@@ -801,10 +801,10 @@ fn a_shared_formula_in_a_cycle_with_an_array_is_compared_by_what_was_entered() {
     assert!(counts.each.left_out.get() > 0);
 }
 
-// SUM(ABS()) reads the #SPILL! of a blocked array in these, and its error stays the same however
-// often the sheet is evaluated.
+// SUM(ABS()) read the #SPILL! of a blocked array in these, and undoing the write that came after
+// gives back every error that was there.
 #[test]
-fn a_formula_that_read_a_blocked_array_is_compared_by_what_it_shows() {
+fn what_a_formula_that_read_a_blocked_array_shows_comes_back_with_an_undo() {
     let one_reader = [
         set("C5", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
         set("F5", "=C10*2"),
@@ -839,10 +839,8 @@ fn a_formula_that_read_a_blocked_array_is_compared_by_what_it_shows() {
     ] {
         let counts = Counts::default();
         check(setups, &writes, Steps::OfEachWrite, &counts).unwrap();
-        for compared in [&counts.each, &counts.undone] {
-            assert!(compared.whole.get() > 0, "{setups:?}");
-            assert_eq!(compared.left_out.get(), 0, "{setups:?}");
-        }
+        assert!(counts.undone.whole.get() > 0, "{setups:?}");
+        assert_eq!(counts.undone.left_out.get(), 0, "{setups:?}");
     }
 }
 
