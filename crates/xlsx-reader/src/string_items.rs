@@ -406,6 +406,26 @@ mod tests {
         assert!(error.to_string().contains("needs about"), "{error}");
     }
 
+    #[test]
+    fn the_strings_are_charged_on_top_of_the_cells_already_read() {
+        let xml = format!("<sst>{}</sst>", "<si/>".repeat(1_000));
+        let per_string = limits::BYTES_PER_UNIQUE_STRING;
+        let read_after = |strings: u64| {
+            let cells = CellBudget::max_cells_for_test(1_600 * per_string / limits::BYTES_PER_CELL);
+            let budgets = Budgets::with_whole_cap(cells, u64::MAX);
+            budgets
+                .check_usage(limits::Usage {
+                    bytes: strings * per_string,
+                    ..limits::Usage::default()
+                })
+                .unwrap();
+            in_pieces(xml.as_bytes(), 64, 1, &budgets)
+        };
+        assert_eq!(read_after(500).unwrap().len(), 1_000);
+        let error = read_after(700).unwrap_err();
+        assert!(matches!(error, ReadError::Unsafe(_)), "{error}");
+    }
+
     fn zipped(name: &str, xml: &str) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         writer
