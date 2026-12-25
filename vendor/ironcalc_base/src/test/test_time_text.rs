@@ -22,7 +22,6 @@ fn value_of(model: &mut Model, formula: &str) -> String {
 fn arithmetic_reads_a_time_held_as_text() {
     for (text, days) in [
         ("12:30", 12.5 / 24.0),
-        (" 12:30 ", 12.5 / 24.0),
         ("9:05:30", 32_730.0 / 86_400.0),
         ("6:45 PM", 0.78125),
         ("24:00", 1.0),
@@ -73,6 +72,8 @@ fn a_text_that_is_no_time_is_still_no_number() {
         ":30",
         "1:2:3:4",
         "32/13/2020 10:30",
+        // Excel refuses it, as the workbooks of `calc_tests` hold.
+        " 2024-01-10 ",
     ] {
         let mut model = with_text(text);
         assert_eq!(value_of(&mut model, "=A1*24"), "#VALUE!", "{text}");

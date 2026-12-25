@@ -59,8 +59,13 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 impl<'a> Model<'a> {
     /// The number a text is worth where one is needed: also a time, or a date with a time.
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
-        self.cast_number_or_date(s)
-            .or_else(|| criterion_number(s, self.locale, self.workbook.settings.date_system))
+        self.cast_number_or_date(s).or_else(|| {
+            // Excel refuses a date with spaces around it here, which a criterion takes.
+            if s.trim().len() != s.len() {
+                return None;
+            }
+            criterion_number(s, self.locale, self.workbook.settings.date_system)
+        })
     }
 
     pub(crate) fn cast_number_or_date(&self, s: &str) -> Option<f64> {
