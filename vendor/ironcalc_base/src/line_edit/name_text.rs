@@ -36,8 +36,25 @@ enum Before {
 
 pub(super) const LOST: &str = "#REF!";
 
+// Excel quotes a sheet name with a symbol such as an emoji, other writers do not, and no
+// operator is outside ASCII.
 pub(super) fn is_in_word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?' | '$')
+    match c.is_ascii() {
+        true => c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?' | '$'),
+        false => !hides_an_edge(c),
+    }
+}
+
+// Beside a sheet name without quotes, these leave in doubt where the name starts or ends.
+fn hides_an_edge(c: char) -> bool {
+    matches!(c, '~' | '`' | '|')
+        || !c.is_ascii()
+            && (c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '\u{AD}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{FEFF}'
+                ))
 }
 
 pub(super) fn word(text: &str) -> &str {
@@ -109,8 +126,9 @@ fn cells(text: &str) -> usize {
 }
 
 impl NameText {
-    /// `None` for a text that cannot be read for sure: one that leaves something open, or
-    /// that names several sheets as `Sheet1:Sheet3!$A$1` does.
+    /// `None` for a text that cannot be read for sure: one that leaves something open, that
+    /// names several sheets as `Sheet1:Sheet3!$A$1` does, or where a sheet name has no clear
+    /// start or end.
     pub(super) fn read(text: &str) -> Option<NameText> {
         let mut read = NameText::default();
         let mut before = Before::Other;
@@ -132,6 +150,7 @@ impl NameText {
                         read.calls |= text[..at].ends_with(is_in_word);
                         (at + 1, Before::Other)
                     }
+                    '!' if before != Before::Bracket => return None,
                     _ => (at + c.len_utf8(), Before::Other),
                 };
                 continue;
@@ -142,6 +161,9 @@ impl NameText {
                 false => word(rest),
             };
             if rest[name.len()..].starts_with('!') {
+                if !is_quoted && text[..at].ends_with(hides_an_edge) {
+                    return None;
+                }
                 let sheet = match is_quoted {
                     true => name[1..name.len() - 1].replace("''", "'"),
                     false => name.to_string(),
@@ -280,6 +302,43 @@ mod tests {
             Some(Cow::Borrowed("Other!A1"))
         ));
         assert_eq!(with_sheets_renamed("Data:Other!A1", swapped), None);
+    }
+
+    #[test]
+    fn a_name_without_quotes_takes_the_symbols_beside_it() {
+        for name in ["Data😀", "Cafe\u{301}", "Año👩\u{200D}💻2", "a€b"] {
+            let renamed = with_sheet_renamed(&format!("SUM({name}!$A$1)*2"), name, "New");
+            assert_eq!(renamed.as_deref(), Some("SUM(New!$A$1)*2"), "{name}");
+        }
+        let to_new = |sheet: &str| (sheet == "Data").then_some("New");
+        for other in [
+            "Data😀!$A$1",
+            "Sales📈Data!A1",
+            "Data\u{301}!A1",
+            "€Data!A1",
+        ] {
+            let read = with_sheets_renamed(other, to_new);
+            assert!(matches!(read, Some(Cow::Borrowed(_))), "{other}");
+            assert_eq!(with_sheet_lost(other, "Data"), None, "{other}");
+        }
+        let quoted = with_sheets_renamed("1+\u{A0}'Data'!A1", to_new);
+        assert_eq!(quoted.as_deref(), Some("1+\u{A0}New!A1"));
+    }
+
+    #[test]
+    fn a_name_without_a_clear_edge_is_not_read() {
+        for text in [
+            "My\u{A0}Data!A1",
+            "\u{200B}Data!A1",
+            "Data\u{FEFF}!$A$1",
+            "Data !$A$1",
+            "A~Data!A1",
+            "Excel|Data!A1",
+        ] {
+            assert_eq!(with_sheets_renamed(text, |_| None), None, "{text}");
+        }
+        let external = with_sheets_renamed("[1]!Total+Data!A1", |_| Some("New"));
+        assert_eq!(external.as_deref(), Some("[1]!Total+New!A1"));
     }
 
     #[test]

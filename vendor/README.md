@@ -1786,6 +1786,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `with_sheets_renamed` renames several sheets in a formula at once, so two can swap their names, and
   tells a formula that cannot be read from one that does not change (`src/line_edit/name_text.rs`).
   Needs the patch above. Test: `two_sheets_swap_their_names_at_once` in the same file.
+- A sheet name without quotes in the text of a defined name takes the symbols beside it, as
+  `Sales📈!$A$1`, which Excel quotes and other writers do not. Read as another sheet and cells before,
+  it was renamed or moved by the edits of the wrong sheet. A name beside an invisible character is not
+  read (`src/line_edit/name_text.rs`). Needs the patch that moves the names a row or column edit
+  touches. Tests: `a_name_without_quotes_takes_the_symbols_beside_it`,
+  `a_name_without_a_clear_edge_is_not_read` and, in `names.rs`,
+  `the_symbols_beside_a_sheet_name_belong_to_it`.
 - The tables of a deleted sheet are left without a sheet until the deletion is undone, so a sheet that
   takes the name later, and is renamed or undone, no longer takes them along (`tables` in
   `SheetLosses`, so the bitcode encoding of the history changes). Needs the patch that turns the
