@@ -20,6 +20,39 @@ pub fn reference_text(anchor: CellPos, corner: CellPos) -> String {
     range.to_string()
 }
 
+// Byte after the string literal or quoted sheet name that opens at `open`, where a doubled
+// quote does not close it. None while it is still open.
+fn quoted_end(text: &str, open: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let quote = bytes[open];
+    let mut i = open + 1;
+    while i < bytes.len() {
+        if bytes[i] != quote {
+            i += 1;
+        } else if bytes.get(i + 1) == Some(&quote) {
+            i += 2;
+        } else {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+fn is_quoted_at(text: &str, caret: usize) -> bool {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(['"', '\'']) {
+        let open = from + at;
+        if caret <= open {
+            return false;
+        }
+        match quoted_end(text, open) {
+            Some(end) if end <= caret => from = end,
+            _ => return true,
+        }
+    }
+    false
+}
+
 // Same-sheet A1 references in a formula, in order, for colouring them on the grid.
 // Text inside string literals and sheet-qualified references are skipped.
 pub fn references(formula: &str) -> Vec<Range> {
@@ -29,18 +62,19 @@ pub fn references(formula: &str) -> Vec<Range> {
     let bytes = formula.as_bytes();
     let mut found = Vec::new();
     let mut i = 1;
-    let mut in_string = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'"' {
-            in_string = !in_string;
-            i += 1;
+        if matches!(b, b'"' | b'\'') {
+            match quoted_end(formula, i) {
+                Some(end) => i = end,
+                None => break,
+            }
             continue;
         }
         let previous = bytes[i - 1];
         let starts_token = !(previous.is_ascii_alphanumeric()
             || matches!(previous, b'_' | b'.' | b'!' | b'$' | b'\''));
-        if in_string || !starts_token || !(b == b'$' || b.is_ascii_alphabetic()) {
+        if !starts_token || !(b == b'$' || b.is_ascii_alphabetic()) {
             i += 1;
             continue;
         }
@@ -64,8 +98,7 @@ pub fn cycle_reference(text: &str, caret: usize) -> Option<(String, usize)> {
     if !text.starts_with('=') || caret > text.len() || !text.is_char_boundary(caret) {
         return None;
     }
-    // Inside a string literal nothing is a reference.
-    if text[..caret].matches('"').count() % 2 == 1 {
+    if is_quoted_at(text, caret) {
         return None;
     }
     let is_ref_char = |c: char| c.is_ascii_alphanumeric() || c == '$';
