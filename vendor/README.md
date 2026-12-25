@@ -1258,6 +1258,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of a file stays text (`src/user_model/clipboard.rs`). Needs `text_would_retype` above.
   Test: `pasting_an_unquoted_text_that_would_be_typed_as_something_else_stays_text` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- `Model::input_for_text` gives what `set_user_input` needs for a cell to hold a text as it
+  is, for callers that enter texts of other cells (`src/model.rs`). Needs
+  `text_would_retype` above. Tested by the Paste Values tests of `crates/app`.
 - `Model::get_localized_cell_content` returns the empty string for an empty cell with the quote
   prefix style instead of a lone `'`, so a cell whose contents were cleared (the style stays)
   reads back empty to the formula bar, Find and the fill handle; a cell holding an empty string
