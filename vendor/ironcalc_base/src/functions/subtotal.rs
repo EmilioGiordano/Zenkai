@@ -1,111 +1,56 @@
 use std::ops::RangeInclusive;
 
 use crate::{
-    auto_filter::ListedRows,
     calc_result::CalcResult,
-    expressions::{
-        parser::{parse_range, Node},
-        token::Error,
-        types::CellReferenceIndex,
-    },
+    expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     functions::Function,
     model::Model,
+    types::{AutoFilter, Worksheet},
 };
 
-/// Excel has a complicated way of filtering + hidden rows
-/// As a first a approximation a table can either have filtered rows or hidden rows, but not both.
-/// Internally hey both will be marked as hidden rows. Hidden rows
-/// The behaviour is the same for SUBTOTAL(100s,) => ignore those
-/// But changes for the SUBTOTAL(1-11, ) those ignore filtered but take hidden into account.
-/// In Excel filters are non-dynamic. Once you apply filters in a table (say value in column 1 should > 20) they
-/// stay that way, even if you change the value of the values in the table after the fact.
-/// If you try to hide rows in a table with filtered rows they will behave as if filtered
-/// // Also subtotals ignore subtotals
-///
+/// SUBTOTAL 101 to 111 leave out every hidden row. 1 to 11 count the rows hidden by hand, but
+/// as in Excel only while no filter of the sheet is applied: then they leave out every hidden
+/// row of the sheet, also those outside the range of the filter.
+/// A filter is not dynamic: the rows it hides stay so when their values change.
+/// SUBTOTAL also skips the cells holding another SUBTOTAL.
 #[derive(PartialEq)]
 enum SubTotalMode {
     Full,
     SkipHidden,
 }
 
-#[cfg(test)]
-thread_local! {
-    // The ranges of tables parsed in this thread.
-    pub(crate) static TABLE_RANGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 impl<'a> Model<'a> {
-    // The rows of each table of `sheet_name` over `column` and whether it has filters. The first
-    // that holds a row decides for it: by name, as a file can give tables that overlap and the
-    // parser keeps them in no order.
-    fn tables_over_column(
-        &self,
-        sheet_name: &str,
-        column: i32,
-    ) -> Vec<(RangeInclusive<i32>, bool)> {
+    // Whether a filter of the sheet, its own or that of a table, has criteria, even if they hide
+    // no row.
+    fn is_filtering(&self, worksheet: &Worksheet) -> bool {
         // Row and column edits move the tables of the parser, not those of the workbook.
-        let mut tables: Vec<(&String, RangeInclusive<i32>, bool)> = self
-            .parser
-            .tables()
-            .iter()
-            .filter(|(_, table)| table.sheet_name == sheet_name)
-            .filter_map(|(name, table)| {
-                #[cfg(test)]
-                TABLE_RANGES_READ.with(|read| read.set(read.get() + 1));
-                let (column1, row1, column2, row2) = parse_range(&table.reference).ok()?;
-                (column1..=column2).contains(&column).then_some((
-                    name,
-                    row1..=row2,
-                    table.has_filters,
-                ))
-            })
-            .collect();
-        tables.sort_unstable_by_key(|(name, _, _)| *name);
-        tables
-            .into_iter()
-            .map(|(_, rows, has_filters)| (rows, has_filters))
-            .collect()
+        worksheet
+            .auto_filter
+            .as_ref()
+            .is_some_and(AutoFilter::has_criteria)
+            || self
+                .parser
+                .tables()
+                .values()
+                .any(|table| table.has_filters && table.sheet_name == worksheet.name)
     }
 
-    // The rows of `rows` a SUBTOTAL counts for a range starting at `column`, as runs in order,
-    // so a formula over a large filter does not look up every row the filter hides.
+    // The rows of `rows` a SUBTOTAL counts, as runs in order, so a formula over a large filter
+    // does not look up every row the filter hides.
     fn subtotal_rows(
         &self,
         sheet_index: u32,
         rows: RangeInclusive<i32>,
-        column: i32,
         mode: &SubTotalMode,
     ) -> Result<Vec<RangeInclusive<i32>>, String> {
         let worksheet = self.workbook.worksheet(sheet_index)?;
+        if *mode == SubTotalMode::Full && !self.is_filtering(worksheet) {
+            return Ok(vec![rows]);
+        }
         let (mut next, last) = rows.into_inner();
-        // Only the filtered rows inside the range, so a formula over a few rows costs no more
-        // on a sheet with a large filter.
-        let mut filtered =
-            ListedRows::of(worksheet.auto_filter.as_ref().map_or(&[][..], |filter| {
-                let rows = &filter.filtered_rows;
-                let start = rows.partition_point(|row| *row < next);
-                let end = rows.partition_point(|row| *row <= last);
-                &rows[start..end.max(start)]
-            }));
-        let mut tables = None;
-        let mut in_filtered_table = |row: i32| {
-            tables
-                .get_or_insert_with(|| self.tables_over_column(&worksheet.name, column))
-                .iter()
-                .find(|(rows, _)| rows.contains(&row))
-                .is_some_and(|(_, has_filters)| *has_filters)
-        };
         let mut runs = Vec::new();
         for entry in worksheet.row_entries_in_force(next, last) {
             if !entry.hidden {
-                continue;
-            }
-            // A filter hides whole rows, so they are filtered out in every column. Any other
-            // hidden row counts as filtered inside a table with filters.
-            let left_out = *mode == SubTotalMode::SkipHidden
-                || filtered.contains(entry.r)
-                || in_filtered_table(entry.r);
-            if !left_out {
                 continue;
             }
             if next < entry.r {
@@ -182,11 +127,9 @@ impl<'a> Model<'a> {
                             let column1 = left.column;
                             let column2 = right.column;
 
-                            let rows = self
-                                .subtotal_rows(left.sheet, row1..=row2, column1, &mode)
-                                .map_err(|message| {
-                                    CalcResult::new_error(Error::ERROR, cell, message)
-                                })?;
+                            let rows = self.subtotal_rows(left.sheet, row1..=row2, &mode).map_err(
+                                |message| CalcResult::new_error(Error::ERROR, cell, message),
+                            )?;
                             for row in rows.into_iter().flatten() {
                                 for column in column1..=column2 {
                                     if self.cell_is_subtotal(left.sheet, row, column) {
@@ -434,13 +377,12 @@ impl<'a> Model<'a> {
                             let column1 = left.column;
                             let column2 = right.column;
 
-                            let rows =
-                                match self.subtotal_rows(left.sheet, row1..=row2, column1, &mode) {
-                                    Ok(rows) => rows,
-                                    Err(message) => {
-                                        return CalcResult::new_error(Error::ERROR, cell, message);
-                                    }
-                                };
+                            let rows = match self.subtotal_rows(left.sheet, row1..=row2, &mode) {
+                                Ok(rows) => rows,
+                                Err(message) => {
+                                    return CalcResult::new_error(Error::ERROR, cell, message);
+                                }
+                            };
                             for row in rows.into_iter().flatten() {
                                 for column in column1..=column2 {
                                     if self.cell_is_subtotal(left.sheet, row, column) {
@@ -508,13 +450,12 @@ impl<'a> Model<'a> {
                             let column1 = left.column;
                             let column2 = right.column;
 
-                            let rows =
-                                match self.subtotal_rows(left.sheet, row1..=row2, column1, &mode) {
-                                    Ok(rows) => rows,
-                                    Err(message) => {
-                                        return CalcResult::new_error(Error::ERROR, cell, message);
-                                    }
-                                };
+                            let rows = match self.subtotal_rows(left.sheet, row1..=row2, &mode) {
+                                Ok(rows) => rows,
+                                Err(message) => {
+                                    return CalcResult::new_error(Error::ERROR, cell, message);
+                                }
+                            };
                             for row in rows.into_iter().flatten() {
                                 for column in column1..=column2 {
                                     if self.cell_is_subtotal(left.sheet, row, column) {
