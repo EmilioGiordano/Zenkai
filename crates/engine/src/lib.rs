@@ -40,6 +40,7 @@ mod inputs_plan;
 #[cfg(test)]
 mod inserted_table_columns_tests;
 mod kept_beside;
+mod line_styles;
 mod model;
 #[cfg(test)]
 mod name_fill_tests;

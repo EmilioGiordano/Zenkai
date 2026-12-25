@@ -287,8 +287,8 @@ fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Res
     Ok(())
 }
 
-// The engine calls `read_cells` and `add_rule_blanks` in crates/app/src/document.rs make for
-// every cell of the cached ranges: cells past the used range only ask for a rule style.
+// The engine calls `read_cells` and `add_formatted_blanks` in crates/app/src/document.rs make for
+// every cell of the cached ranges: cells past the used range only ask for line and rule styles.
 fn read_like_the_app(
     workbook: &Workbook,
     ranges: &[Range],
@@ -297,6 +297,12 @@ fn read_like_the_app(
     let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
     let mut read = 0;
     let mut fresh = HashMap::new();
+    let beyond: Vec<CellPos> = ranges
+        .iter()
+        .flat_map(Range::positions)
+        .filter(|pos| pos.row > limit.row || pos.col > limit.col)
+        .collect();
+    black_box(workbook.line_styles(SHEET, &beyond)?);
     for pos in ranges.iter().flat_map(Range::positions) {
         black_box(workbook.rule_style(SHEET, pos)?);
         if pos.row > limit.row || pos.col > limit.col {

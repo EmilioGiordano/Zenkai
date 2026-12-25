@@ -440,6 +440,9 @@ impl Workspace {
             call.respond(Err(ToolError::ReadOnly(ReadOnlyReason::ValuesOnlyFile)));
             return;
         }
+        if self.documents.active_id() == Some(id) {
+            self.end_copy_mode(cx);
+        }
         self.notify(
             Severity::Info,
             t!("notice.agent_wrote", name = name, description = description),

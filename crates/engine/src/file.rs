@@ -262,10 +262,6 @@ pub(crate) fn remove_temp(temp: &Path) {
     }
 }
 
-pub(crate) fn temp_path(path: &Path) -> PathBuf {
-    sibling_temp(path, &std::process::id().to_string())
-}
-
 fn sibling_temp(path: &Path, suffix: &str) -> PathBuf {
     let name = path
         .file_name()

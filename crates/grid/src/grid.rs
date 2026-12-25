@@ -134,6 +134,8 @@ pub struct Editor {
     pub point: Option<PointRef>,
     // The text of the cell when its line ends are not the ones being edited.
     stored: Option<String>,
+    // Leaving the cell with this text enters nothing.
+    left_as: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +168,10 @@ impl Editor {
             Some(stored) if stored.replace("\r\n", "\n") == self.text => stored,
             _ => self.text,
         }
+    }
+
+    fn is_unchanged(&self) -> bool {
+        self.left_as.as_ref() == Some(&self.text)
     }
 
     fn can_point(&self) -> bool {
@@ -875,9 +881,18 @@ impl Grid {
             mode,
             point: None,
             stored,
+            left_as: None,
         });
         cx.emit(GridEvent::EditChanged);
         cx.notify();
+    }
+
+    // For a cell that shows what a formula elsewhere fills in: entering its value as it is would
+    // write over the fill.
+    pub fn enter_only_if_changed(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.left_as = Some(editor.text.clone());
+        }
     }
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
@@ -892,16 +907,18 @@ impl Grid {
         let editor = self.editor.take()?;
         self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
-        Some((editor.pos, editor.into_text()))
+        (!editor.is_unchanged()).then_some((editor.pos, editor.into_text()))
     }
 
     fn commit_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.take() {
             self.suggestion.reset();
-            cx.emit(GridEvent::Commit {
-                pos: editor.pos,
-                text: editor.into_text(),
-            });
+            if !editor.is_unchanged() {
+                cx.emit(GridEvent::Commit {
+                    pos: editor.pos,
+                    text: editor.into_text(),
+                });
+            }
             cx.emit(GridEvent::EditChanged);
         }
     }
@@ -1762,6 +1779,7 @@ impl Grid {
                     mode: EditMode::Enter,
                     point: None,
                     stored: None,
+                    left_as: None,
                 });
             }
         }
@@ -2350,11 +2368,14 @@ impl Render for Grid {
                 };
                 g.tab_start = None;
                 g.suggestion.reset();
-                cx.emit(GridEvent::CommitToSelection {
-                    pos: editor.pos,
-                    text: editor.into_text(),
-                    ranges: g.selected_areas(),
-                });
+                let ranges = g.selected_areas();
+                if !editor.is_unchanged() || ranges != [Range::single(editor.pos)] {
+                    cx.emit(GridEvent::CommitToSelection {
+                        pos: editor.pos,
+                        text: editor.into_text(),
+                        ranges,
+                    });
+                }
                 cx.emit(GridEvent::EditChanged);
                 cx.notify();
             }))
@@ -2422,6 +2443,7 @@ impl Render for Grid {
                             mode: EditMode::Enter,
                             point: None,
                             stored: None,
+                            left_as: None,
                         });
                     }
                 }

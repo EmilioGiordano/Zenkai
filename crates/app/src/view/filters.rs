@@ -312,9 +312,7 @@ impl Workspace {
         let Some(id) = self.documents.active_id() else {
             return;
         };
-        if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
-        }
+        self.end_copy_mode(cx);
         let cancel = Arc::new(AtomicBool::new(false));
         let outcome = Arc::new(JobOutcome::default());
         let (job_cancel, job_outcome) = (cancel.clone(), outcome.clone());
