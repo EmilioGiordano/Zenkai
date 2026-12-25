@@ -1413,8 +1413,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as they are, with formulas rewritten for where they land; a cut that would split a cached
   array or drop it onto its own cells is refused. A copy stays a new formula that is
   evaluated. `Diff::SetCell` records a cell written as it is, and
-  `UserModel::set_kept_cells` lets a caller such as a sort write such cells as one undo
-  step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
+  `UserModel::set_kept_cells` lets a caller write such cells, the spill cells of a cached
+  array among them, as one undo step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
