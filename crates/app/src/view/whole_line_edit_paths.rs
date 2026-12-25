@@ -439,14 +439,16 @@ fn the_insert_and_delete_keys_say_only_that_a_workbook_is_read_only(cx: &mut Tes
         vec![columns("B", "B"), rows(3, 3)],
         vec![columns("B", "B")],
     ];
+    let mut presses = 0;
     for areas in &selections {
         let areas: Vec<&str> = areas.iter().map(String::as_str).collect();
         app.select_areas(&areas);
         for keys in ["ctrl--", "ctrl-shift-="] {
             app.press(keys);
+            presses += 1;
             assert_eq!(
                 app.notice_texts(),
-                [t!("notice.read_only_refused")],
+                vec![t!("notice.read_only_refused"); presses],
                 "{keys} {areas:?}"
             );
         }
