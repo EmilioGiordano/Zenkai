@@ -228,6 +228,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- Excel opens the files Zenkai saves with a conditional format that sets a fill and a number format, or a border and an alignment, or with a rule that has no format. Before, it said that the file had a problem. A rule with no format no longer shows the format of another one.
+  ([#911](https://github.com/EmilioGiordano/Zenkai/issues/911))
 - Saving after adding a highlight rule keeps the charts, images, comments, tables and pivot tables of the workbook, which were dropped with a warning. The same for any save of a workbook that has a conditional format reading another sheet.
   ([#907](https://github.com/EmilioGiordano/Zenkai/issues/907))
 - A workbook with an exclamation mark in a sheet name, such as `hey!`, opens and saves as in Excel, with the formulas and names that read that sheet. Before, Zenkai could not open such a file as a workbook, and saving failed after giving a sheet that name.
