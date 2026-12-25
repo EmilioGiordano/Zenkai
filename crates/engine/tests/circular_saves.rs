@@ -579,7 +579,10 @@ fn a_circle_through_a_name_is_saved_as_0_unless_the_name_may_call_a_function() {
     for (cell, written) in [
         ("C1", r#"<c r="C1"><f>spot+1</f><v>0</v></c>"#),
         ("D1", r#"<c r="D1"><f>C1</f><v>0</v></c>"#),
-        ("C2", r#"<c r="C2"><f>macro</f></c>"#),
+        (
+            "C2",
+            r#"<c r="C2" cm="1"><f t="array" ref="C2:C2">macro</f></c>"#,
+        ),
         ("D2", r#"<c r="D2"><f>C2*2</f><v>0</v></c>"#),
     ] {
         assert_eq!(element(&path, MAIN, cell), written);
