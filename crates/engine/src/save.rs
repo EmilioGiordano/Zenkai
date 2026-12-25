@@ -939,42 +939,118 @@ mod tests {
     const MARKED: &str = "<si><t xml:space=\"preserve\">";
 
     #[test]
-    fn a_save_leaves_the_marks_out_when_only_they_pass_the_limit() {
+    fn a_save_marks_the_spaces_at_the_ends_of_texts_past_any_limit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         // A workbook never saved, so its save writes every part.
         let typed = || {
             let mut book = Workbook::new_empty().unwrap();
-            let a1 = CellPos::parse_a1("A1").unwrap();
-            book.set_input(SheetId(0), a1, "  first  ").unwrap();
+            type_in(&mut book, "A1", "  first  ");
             book
         };
 
         // A full write.
         let marked = save_within(&typed(), &path, u64::MAX);
-        let limit = marked.len() as u64;
+        assert!(marked.contains(MARKED), "{marked}");
+        let limit = marked.len() as u64 - 1;
         assert_eq!(save_within(&typed(), &path, limit), marked);
-        let unmarked = save_within(&typed(), &path, limit - 1);
-        assert_eq!(unmarked, marked.replace(MARKED, "<si><t>"));
 
-        // A patch: the marks of the older text are not repaired past the limit.
+        // A patch marks the older text of a file without marks, and the one it appends.
+        edit_part(&path, "xl/sharedStrings.xml", |part| {
+            part.replace(MARKED, "<si><t>")
+        });
         let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
-        let b1 = CellPos::parse_a1("B1").unwrap();
-        book.set_input(SheetId(0), b1, "7").unwrap();
-        let kept = save_within(&book, &path, unmarked.len() as u64);
-        assert_eq!(kept, unmarked);
+        type_in(&mut book, "B1", "  second  ");
+        let patched = save_within(&book, &path, limit);
+        for text in ["first", "second"] {
+            let item = format!("{MARKED}  {text}  </t></si>");
+            assert!(patched.contains(&item), "{patched}");
+        }
+        assert!(!patched.contains("uniqueCount"), "not a patch: {patched}");
+    }
 
-        // A patch: an appended text goes in without its mark.
-        let added = format!("{MARKED}  second  </t></si>");
-        let c1 = CellPos::parse_a1("C1").unwrap();
-        book.set_input(SheetId(0), c1, "  second  ").unwrap();
-        let limit = (unmarked.len() + added.len() - 1) as u64;
-        let appended = save_within(&book, &path, limit);
-        assert!(
-            appended.contains("<si><t>  second  </t></si>"),
-            "{appended}"
-        );
-        assert!(!appended.contains("uniqueCount"), "{appended}");
+    fn type_in(book: &mut Workbook, cell: &str, text: &str) {
+        let cell = CellPos::parse_a1(cell).unwrap();
+        book.set_input(SheetId(0), cell, text).unwrap();
+    }
+
+    fn assert_reads(path: &std::path::Path, expected: [&str; 3]) {
+        let book = crate::file::open_xlsx(path).unwrap().workbook;
+        let read =
+            ["A1", "A2", "A3"].map(|cell| book.input(SheetId(0), CellPos::parse_a1(cell).unwrap()));
+        assert_eq!(read, expected);
+    }
+
+    // The history keeps the text replaced in A2, between two others the cells hold.
+    fn type_and_replace(book: &mut Workbook) {
+        type_in(book, "A2", "replaced");
+        type_in(book, "A3", "a < b");
+        type_in(book, "A2", "last");
+    }
+
+    const REPLACED: &str = "<si><t>replaced</t></si>";
+    const EMPTY: &str = "<si><t></t></si>";
+
+    // After a save without the replaced text: it comes back with an undo, and goes again.
+    fn assert_undone_and_saved_again(book: &mut Workbook, path: &std::path::Path, limit: u64) {
+        book.undo().unwrap();
+        let undone = save_within(book, path, limit);
+        assert!(undone.contains(REPLACED), "{undone}");
+        assert_reads(path, ["first", "replaced", "a < b"]);
+        book.redo().unwrap();
+        type_in(book, "A1", "other");
+        let again = save_within(book, path, limit);
+        assert!(!again.contains(REPLACED), "{again}");
+        assert_reads(path, ["other", "last", "a < b"]);
+    }
+
+    #[test]
+    fn a_full_save_past_the_limit_leaves_out_the_texts_no_cell_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let typed = || {
+            let mut book = Workbook::new_empty().unwrap();
+            type_in(&mut book, "A1", "first");
+            type_and_replace(&mut book);
+            book
+        };
+        let whole = save_within(&typed(), &path, u64::MAX);
+        assert!(whole.contains(REPLACED), "{whole}");
+        let limit = whole.len() as u64;
+        assert_eq!(save_within(&typed(), &path, limit), whole);
+
+        let mut book = typed();
+        let used = save_within(&book, &path, limit - 1);
+        assert_eq!(used, whole.replace(REPLACED, EMPTY));
+        assert_reads(&path, ["first", "last", "a < b"]);
+        assert_undone_and_saved_again(&mut book, &path, limit - 1);
+    }
+
+    #[test]
+    fn a_patched_save_past_the_limit_leaves_out_the_texts_no_cell_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let opened = || {
+            let mut book = Workbook::new_empty().unwrap();
+            type_in(&mut book, "A1", "first");
+            save_within(&book, &path, u64::MAX);
+            let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
+            type_and_replace(&mut book);
+            book
+        };
+        let whole = save_within(&opened(), &path, u64::MAX);
+        assert!(whole.contains(REPLACED), "{whole}");
+        assert!(!whole.contains("uniqueCount"), "not a patch: {whole}");
+        // The limit counts the list as it was before the patch took its counts out.
+        let roomy = whole.len() as u64 + 1_000;
+        assert_eq!(save_within(&opened(), &path, roomy), whole);
+
+        let mut book = opened();
+        let limit = whole.len() as u64 - 1;
+        let used = save_within(&book, &path, limit);
+        assert_eq!(used, whole.replace(REPLACED, EMPTY));
+        assert_reads(&path, ["first", "last", "a < b"]);
+        assert_undone_and_saved_again(&mut book, &path, limit);
     }
 
     #[test]
@@ -995,8 +1071,7 @@ mod tests {
         leftovers.assert_untouched();
     }
 
-    // Zenkai writes no such list of views; other tools' files may hold one.
-    fn with_unknown_views(path: &std::path::Path) {
+    fn edit_part(path: &std::path::Path, part: &str, edit: impl Fn(String) -> String) {
         use std::io::{Read, Write};
         let file = std::fs::File::open(path).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
@@ -1006,9 +1081,8 @@ mod tests {
             let name = entry.name().to_string();
             let mut text = String::new();
             entry.read_to_string(&mut text).unwrap();
-            if name == "xl/worksheets/sheet1.xml" {
-                let data = text.find("<sheetData").unwrap();
-                text.insert_str(data, "<sheetViews/>");
+            if name == part {
+                text = edit(text);
             }
             out.start_file(name, zip::write::FileOptions::default())
                 .unwrap();
@@ -1024,7 +1098,10 @@ mod tests {
         let path = dir.path().join("book.xlsx");
         let document = super::SaveTarget::Document;
         super::save_xlsx(book().save_snapshot(&path, document).unwrap()).unwrap();
-        with_unknown_views(&path);
+        // Zenkai writes no such list of views; other tools' files may hold one.
+        edit_part(&path, "xl/worksheets/sheet1.xml", |part| {
+            part.replacen("<sheetData", "<sheetViews/><sheetData", 1)
+        });
         let mut book = crate::file::open_xlsx(&path).unwrap().workbook;
         let key = book.sheet_key(SheetId(0)).unwrap();
         let zoom = zenkai_types::SheetZoom::new(150).unwrap();

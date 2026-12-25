@@ -184,4 +184,11 @@ fn a_save_that_would_not_open_again_leaves_the_file_as_it_was() {
     );
     assert!(std::fs::read(&path).unwrap() == before, "the file changed");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    // The history still holds the long text.
+    book.set_input(SHEET, cell(1), "shorter").unwrap();
+    save(&book, &path).unwrap();
+    let reopened = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    assert_eq!(reopened.input(SHEET, cell(0)), "kept");
+    assert_eq!(reopened.input(SHEET, cell(1)), "shorter");
 }
