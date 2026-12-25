@@ -551,11 +551,13 @@ fn build_cf_rule_xml(
                 .as_ref()
                 .map(cfvo_x14_xml)
                 .unwrap_or_else(|| r#"<x14:cfvo type="autoMax"/>"#.to_string());
-            let neg_color_xml = format!(
-                r#"<x14:negativeFillColor {} />"#,
-                color_to_hex(negative_color)
-            );
             let look = look.clone().unwrap_or_else(plain_bar);
+            // The format has this colour only when the attribute does not say it is the same.
+            let neg_color_xml = if look.is_negative_color_same {
+                String::new()
+            } else {
+                x14_color("negativeFillColor", negative_color)
+            };
             let look_attributes = look_attributes(&look);
             let border = x14_color("borderColor", &look.border_color);
             let negative_border = x14_color("negativeBorderColor", &look.negative_border_color);

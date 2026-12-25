@@ -44,6 +44,25 @@ fn with_bar(dir: &Path, attributes: &str, colors: &str) -> PathBuf {
     path
 }
 
+// Excel leaves out what has the default of the format, 10 and 90 for the lengths.
+#[test]
+fn a_data_bar_without_lengths_keeps_the_default_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = with_bar(
+        dir.path(),
+        "",
+        r#"<x14:negativeFillColor rgb="FF00FF00"/><x14:axisColor rgb="FF000000"/>"#,
+    );
+    let saved = saved_after(&path, Edit::SameSheet);
+    let (attributes, _) = look_of_the_bar(&held_sheet(&saved.bytes));
+    let expected = [("maxLength", "90"), ("minLength", "10")];
+    let written: Vec<(&str, &str)> = attributes
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(written, expected);
+}
+
 type Look = (BTreeMap<String, String>, Vec<(String, String)>);
 
 // The attributes of the extended bar, and its elements in file order with their colour.
@@ -90,7 +109,7 @@ fn a_data_bar_keeps_its_borders_axis_and_lengths() {
                 r#" minLength="5" maxLength="80" gradient="0" direction="rightToLeft" "#,
                 r#"negativeBarColorSameAsPositive="1" axisPosition="none""#
             ),
-            r#"<x14:negativeFillColor rgb="FF00FF00"/>"#,
+            "",
         ),
         (
             r#" minLength="0" maxLength="100" axisPosition="middle""#,
