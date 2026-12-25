@@ -4,9 +4,9 @@ use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
-use super::Overwrite;
 use super::goal_seek::Session;
 use super::harness::Harness;
+use super::{Overwrite, SAVE_AGAIN_POLL};
 use crate::actions;
 use crate::csv_options::CsvBinding;
 use crate::document::{ChangedFile, FileJob};
@@ -319,6 +319,30 @@ fn assert_save_refused(app: &mut Harness<'_>, case: &str) {
 }
 
 #[gpui_kit::test]
+fn a_solution_found_while_a_save_runs_waits_for_its_end(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, tripled());
+    let generation = app.update(|workspace, _| {
+        let document = workspace.documents.active_mut().unwrap();
+        assert!(document.begin_file_job(FileJob::Saving).is_some());
+        document.generation()
+    });
+    app.select("B1");
+    app.dispatch(actions::GoalSeek);
+    type_into_entry(&mut app, "12", "A1");
+    app.dispatch(actions::ApplyGoalSeek);
+    app.advance(SAVE_AGAIN_POLL * 2);
+    assert!(!in_status(&mut app));
+    assert_eq!(app.input("A1"), "2", "the running save reads no preview");
+    app.update(|workspace, _| {
+        let document = workspace.documents.active_mut().unwrap();
+        document.end_file_job(generation);
+    });
+    app.advance(SAVE_AGAIN_POLL * 2);
+    assert!(in_status(&mut app));
+    assert!(solved(&mut app));
+}
+
+#[gpui_kit::test]
 fn a_file_dialog_answered_over_the_preview_writes_no_file(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let (mut app, path) = open_saved_book(cx, directory.path());
@@ -373,7 +397,9 @@ fn saving_a_csv_over_the_preview_is_refused(cx: &mut TestAppContext) {
     let target = path.clone();
     app.update_in_window(|workspace, window, cx| {
         let id = workspace.documents.active_id().unwrap();
-        let binding = CsvBinding::unresolved();
+        let mut binding = CsvBinding::unresolved();
+        // With nothing left to ask, only the preview stops this save.
+        binding.accepted.formulas = true;
         workspace.save_csv(id, target, binding, ChangedFile::Replace, window, cx);
     });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "2,6\n");
