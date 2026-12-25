@@ -71,7 +71,7 @@ fn cell() -> impl Strategy<Value = String> {
 }
 
 fn formula() -> impl Strategy<Value = String> {
-    (cell(), cell(), 0..30u8).prop_map(|(a, b, kind)| match kind {
+    (cell(), cell(), 0..32u8).prop_map(|(a, b, kind)| match kind {
         0..=5 => format!("={a}*2"),
         6..=8 => format!("={a}+{b}"),
         9 => format!("=IF({a}>3,{b},1)"),
@@ -96,6 +96,8 @@ fn formula() -> impl Strategy<Value = String> {
         25 => format!("=COUNTIF($A$1:$A$60,\">\"&SUM($D$1:{a}))"),
         26 => format!("=SUMIFS($B$1:$B$60,$A$1:$A$60,\"<\"&SUM({a}:$D$90))"),
         27 => format!("=MINIFS($B$1:$B$60,$A$1:$A$60,\">\"&COUNT({a}:$D$1))"),
+        28 => format!("=SUM({a}:INDEX($A$1:$D$90,ROW(),2))"),
+        29 => format!("=SUM(Sheet2!{a}:INDEX(Sheet2!$A$1:$D$90,COUNT({b})+1,2))"),
         // Each cell reads the one above it, whatever column it is filled in.
         _ => "above".to_string(),
     })
