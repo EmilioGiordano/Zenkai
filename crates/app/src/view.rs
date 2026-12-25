@@ -3609,7 +3609,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.grid.read(cx).editor().is_some() {
+        if self.grid.read(cx).editor().is_some() || self.refuse_read_only(cx) {
             return;
         }
         let areas = self.selected_areas(cx);
