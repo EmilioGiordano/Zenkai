@@ -29,6 +29,7 @@ use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES,
 use crate::sheet_zoom::zoom_of;
 use crate::table_columns::lost_columns;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
+use crate::text_runs::TextRuns;
 
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
@@ -514,9 +515,18 @@ pub struct Carried {
     losses: u64,
     moves: HashMap<u32, u64>,
     links: CarriedLinks,
+    text_runs: TextRuns,
 }
 
 impl Carried {
+    pub(crate) fn with_text_runs(self, text_runs: TextRuns) -> Carried {
+        Carried { text_runs, ..self }
+    }
+
+    pub(crate) fn text_runs(&self) -> &TextRuns {
+        &self.text_runs
+    }
+
     pub(crate) fn with_links(self, links: CarriedLinks) -> Carried {
         Carried { links, ..self }
     }
@@ -552,6 +562,7 @@ impl Carried {
             losses: 0,
             moves: HashMap::new(),
             links: CarriedLinks::default(),
+            text_runs: TextRuns::default(),
         }
     }
 

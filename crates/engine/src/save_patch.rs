@@ -8,9 +8,7 @@ use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
 
 use ironcalc::base::types::{DefinedName, SheetState, Workbook, Worksheet};
-use ironcalc::export::{
-    LoadCalculation, get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
-};
+use ironcalc::export::{LoadCalculation, get_defined_name_formulas, get_filter_database_xml};
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet, RowFormulas,
@@ -44,8 +42,9 @@ use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::SheetTables;
+use crate::text_runs::TextRuns;
 use crate::unused_texts::{
-    EMPTY_ITEM, TextLimits, fits, named_among, packing, unused_in, without_unused,
+    EMPTY_ITEM, TextLimits, fits, named_among, packing, unused_in, with_equal_texts, without_unused,
 };
 
 enum SheetPatch {
@@ -151,6 +150,7 @@ fn strings_plan(
     sheets: &[SheetPatch],
     removed: &[RemovedSheet],
     asked: Asked<'_>,
+    runs: &TextRuns,
 ) -> Option<StringsPlan> {
     let texts = &book.shared_strings;
     let writes_cells = sheets.iter().any(SheetPatch::writes_cells);
@@ -167,7 +167,7 @@ fn strings_plan(
             );
             return None;
         }
-        Strings::Absent => return added_strings(book, asked.text_limits),
+        Strings::Absent => return added_strings(book, asked.text_limits, runs),
     };
     let added = match writes_cells {
         true => texts.get(file.count..),
@@ -178,7 +178,7 @@ fn strings_plan(
         return None;
     };
     let cells = || sheets.iter().filter_map(SheetPatch::cells);
-    let back = named_among(cells(), &file.emptied);
+    let back = with_equal_texts(named_among(cells(), &file.emptied), &file.emptied, texts);
     // Only the texts of the file: a new one that no cell holds never gets into it.
     let left_out: Vec<usize> = match file.users {
         TextUsers::Worksheets if !removed.is_empty() => unused_in(texts, 0, book.worksheets.iter())
@@ -199,20 +199,21 @@ fn strings_plan(
         .iter()
         .map(|number| (*number, EMPTY_ITEM.into()))
         .collect();
-    let mut back_bytes = 0;
+    let limit = asked.text_limits.part;
+    let mut copied = file.bytes + spaces.marking_bytes();
     for number in &back {
-        let item = get_shared_string_item_xml(texts.get(*number)?);
-        back_bytes += item.len() as u64;
+        let text = std::slice::from_ref(texts.get(*number)?);
+        let item = runs.items_of(text, *number, copied, limit);
+        copied += item.len() as u64;
         replaced.push((*number, item.into()));
     }
     replaced.sort_unstable_by_key(|(number, _)| *number);
     if added.is_empty() && replaced.is_empty() && spaces == EndSpaces::Marked {
         return Some(as_it_is);
     }
-    let items = items_of(added);
-    let copied = file.bytes + spaces.marking_bytes() + back_bytes;
+    let items = runs.items_of(added, file.count, copied, limit);
     let (items, emptied) = without_unused(items, added, file.count, cells());
-    if !fits(&items, copied, asked.text_limits.part) {
+    if !fits(&items, copied, limit) {
         tracing::info!("the texts do not fit after those of the file; the save writes everything");
         return None;
     }
@@ -247,9 +248,9 @@ fn strings_plan(
 
 // The part a file without one gets. The sheets that are copied keep their texts in the cells,
 // and an open takes the part as the list of the file only when it holds those too.
-fn added_strings(book: &Workbook, limits: TextLimits) -> Option<StringsPlan> {
+fn added_strings(book: &Workbook, limits: TextLimits, runs: &TextRuns) -> Option<StringsPlan> {
     let texts = &book.shared_strings;
-    let part = shared_strings_part(&items_of(texts));
+    let part = shared_strings_part(&runs.items_of(texts, 0, 0, limits.part));
     let (part, emptied) = without_unused(part, texts, 0, book.worksheets.iter());
     if !fits(&part, 0, limits.part) {
         tracing::info!("the texts do not fit in a new part; the save writes everything");
@@ -267,13 +268,6 @@ fn added_strings(book: &Workbook, limits: TextLimits) -> Option<StringsPlan> {
         patch: Some(StringsPatch::Add { part, packing }),
         written,
     })
-}
-
-fn items_of(texts: &[String]) -> String {
-    texts
-        .iter()
-        .map(|text| get_shared_string_item_xml(text))
-        .collect()
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -693,6 +687,7 @@ pub(crate) fn patch_plan(
         &sheets,
         &removed,
         asked,
+        carried.text_runs(),
     ) else {
         return Ok(None);
     };

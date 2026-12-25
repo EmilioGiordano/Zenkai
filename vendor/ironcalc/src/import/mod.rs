@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it() {
+    fn a_text_in_a_cell_takes_the_number_of_the_last_string_equal_to_it() {
         let model = Model::new_empty("b", "en", "UTC", "en").unwrap();
         let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
             .unwrap()
@@ -391,6 +391,13 @@ mod tests {
             r#"<c r="D1" t="str"><v>b</v></c>"#,
             r#"<c r="E1" t="str"><v>last</v></c>"#,
             r#"<c r="F1" t="inlineStr"><is><t>last</t></is></c>"#,
+            // One with a font of its own is apart from the plain ones, and a plain one follows it.
+            r#"<c r="G1" t="inlineStr"><is><r><rPr><b/></rPr><t>b</t></r></is></c>"#,
+            r#"<c r="H1" t="inlineStr"><is><t>b</t></is></c>"#,
+            r#"<c r="I1" t="inlineStr"><is><r><rPr><b/></rPr><t>bold</t></r></is></c>"#,
+            r#"<c r="J1" t="inlineStr"><is><t>bold</t></is></c>"#,
+            r#"<c r="K1" t="inlineStr"><is><r><rPr><b/></rPr><t>b</t></r></is></c>"#,
+            r#"<c r="L1" t="inlineStr"><is><r><rPr><i/></rPr><t>b</t></r></is></c>"#,
             r#"</row></sheetData></worksheet>"#
         );
         let mut archive = archived(&bytes);
@@ -411,7 +418,10 @@ mod tests {
         let given = ["a", "b", "a"].map(str::to_string).to_vec();
         let read =
             load_from_xlsx_bytes_with_strings(&zipped(&entries), given, "b", "en", "UTC").unwrap();
-        assert_eq!(read.shared_strings, ["a", "b", "a", "new", "last"]);
+        assert_eq!(
+            read.shared_strings,
+            ["a", "b", "a", "new", "last", "b", "bold", "bold", "b", "b", "bold"]
+        );
         let numbers: Vec<i32> = read.worksheets[0]
             .sheet_data
             .iter()
@@ -420,7 +430,7 @@ mod tests {
                 other => panic!("{other:?} is not a shared string"),
             })
             .collect();
-        assert_eq!(numbers, [0, 3, 3, 1, 4, 4]);
+        assert_eq!(numbers, [2, 3, 3, 1, 4, 4, 5, 1, 6, 7, 5, 8]);
     }
 
     #[test]

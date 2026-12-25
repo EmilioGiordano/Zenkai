@@ -16,6 +16,7 @@ use ironcalc::export::{
 };
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, TextUsers, Written,
+    shared_strings_part,
 };
 
 use crate::carried_moves::{Counts, Restored};
@@ -40,6 +41,7 @@ use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
+use crate::text_runs::TextRuns;
 use crate::unused_texts::{TextLimits, packing, without_unused};
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
@@ -346,6 +348,7 @@ fn package_plan(
     sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
     limits: TextLimits,
+    runs: &TextRuns,
 ) -> Result<(FullPlan, Strings), EngineError> {
     let listed: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
     let left_out = model
@@ -369,6 +372,9 @@ fn package_plan(
         .iter_mut()
         .find(|(name, _)| name == SHARED_STRINGS_PART)
     {
+        if runs.any_from(0) {
+            *xml = shared_strings_part(&runs.items_of(texts, 0, 0, limits.part));
+        }
         let cells = sheets.iter().map(|job| &job.sheet);
         let (written, emptied) = without_unused(std::mem::take(xml), texts, 0, cells);
         strings_packing = packing(texts, &emptied, limits.empty);
@@ -432,7 +438,13 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     let data = ModelData::of(model);
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
     let links = full_links(&sheets, data.book, carried, SaveTarget::Document)?;
-    let (plan, _) = package_plan(model, sheets, links, TextLimits::OF_AN_OPEN)?;
+    let (plan, _) = package_plan(
+        model,
+        sheets,
+        links,
+        TextLimits::OF_AN_OPEN,
+        carried.text_runs(),
+    )?;
     Ok(plan)
 }
 
@@ -641,8 +653,9 @@ pub(crate) fn snapshot(
     let plan = match chosen {
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets, links) => {
-            let (plan, strings) = tracing::info_span!("save_package_parts")
-                .in_scope(|| package_plan(model, sheets, links, asked.text_limits))?;
+            let (plan, strings) = tracing::info_span!("save_package_parts").in_scope(|| {
+                package_plan(model, sheets, links, asked.text_limits, carried.text_runs())
+            })?;
             if let Some(contents) = &mut adoption {
                 contents.strings = strings;
             }

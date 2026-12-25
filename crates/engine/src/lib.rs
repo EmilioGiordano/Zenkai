@@ -107,6 +107,7 @@ mod text_convert;
 mod text_losses;
 mod text_numbers;
 mod text_preview;
+mod text_runs;
 mod text_source;
 mod text_split;
 mod text_to_columns;

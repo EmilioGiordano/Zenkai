@@ -139,6 +139,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
   `test_phonetic_runs_are_not_part_of_the_text` in `src/import/shared_strings.rs`,
   `test_phonetic_runs_are_not_part_of_inline_text` in `tests/test.rs`.
+- The xlsx import gives an inline string with fonts of its own (`<rPr>`) a shared string that only
+  those written alike share, not the one of an equal plain text, so that Zenkai can write those
+  fonts back. A plain one follows them in the list, as a plain cell and a typed
+  text both take the last string equal to them
+  (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Test:
+  `a_text_in_a_cell_takes_the_number_of_the_last_string_equal_to_it` in `src/import/mod.rs`.
 - The xlsx import reads a sheet's `<autoFilter>` into `Worksheet::auto_filter`: its range,
   each `<filterColumn>` with its value list (`<filters>`, with `blank`) or, for any other
   rule (custom, dynamic, colour, top 10, icon), the rule's XML rebuilt as text and kept,
@@ -386,9 +392,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A text a cell holds itself (`inlineStr` or `str`) finds its shared string in an index
   instead of being compared with every string, which grew with the square of their number
   (`SharedStrings` in `src/import/shared_strings.rs`, `src/import/worksheets.rs`,
-  `src/import/mod.rs`). The strings and their numbers are the same. Stands on its own; its
+  `src/import/mod.rs`). Of equal strings it takes the last, as the model does. Stands on its own; its
   test loads with `load_from_xlsx_bytes_with_strings`. Test:
-  `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
+  `a_text_in_a_cell_takes_the_number_of_the_last_string_equal_to_it` in `src/import/mod.rs`.
 - The import splits the cell a formula is in, `<sheet>!<cell>`, at the last `!` instead of the
   first, so a workbook with a formula on a sheet such as `hey!` opens (`parse_reference` in
   `src/import/worksheets.rs`). Stands on its own. Test:
