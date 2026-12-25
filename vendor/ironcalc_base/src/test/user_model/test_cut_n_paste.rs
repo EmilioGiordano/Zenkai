@@ -1033,6 +1033,17 @@ fn copy_within_stops_at_the_given_last_row_and_column() {
     assert_eq!(copied.csv, "a");
 }
 
+#[test]
+fn the_text_of_a_copy_keeps_the_blank_cells_before_the_first_value() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 2, 2, "5").unwrap();
+    for (first_row, csv) in [(1, "\t\n\t5"), (2, "\t5")] {
+        model.set_selected_cell(first_row, 1).unwrap();
+        model.set_selected_range(first_row, 1, 2, 2).unwrap();
+        assert_eq!(model.copy_to_clipboard().unwrap().csv, csv);
+    }
+}
+
 // Each reads A9 in a formula as long as Excel allows, so moving A9 to A10 makes it too long.
 fn cut_a9_to_a10(model: &mut UserModel) -> Result<(), String> {
     model.set_user_input(0, 9, 1, "7").unwrap();

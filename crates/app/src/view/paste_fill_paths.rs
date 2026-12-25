@@ -421,3 +421,28 @@ enum PasteWay {
     Paste,
     Values,
 }
+
+// A row with a blank, a quoted text, a number and a text from a formula.
+fn mixed_row() -> Workbook {
+    book_with(&[("B1", "'00123"), ("C1", "5"), ("D1", "=\"00\"&\"7\"")])
+}
+
+#[gpui_kit::test]
+fn a_text_pasted_in_another_workbook_stays_text(cx: &mut TestAppContext) {
+    for paste in [PasteWay::Paste, PasteWay::Values] {
+        let mut app = Harness::open(cx, mixed_row());
+        app.select("A1:D1");
+        app.dispatch(actions::Copy);
+        app.dispatch(actions::NewWorkbook);
+        assert_eq!(app.input("B1"), "");
+        app.select("A3");
+        match paste {
+            PasteWay::Paste => app.dispatch(actions::Paste),
+            PasteWay::Values => app.dispatch(actions::PasteValues),
+        }
+        assert_eq!(app.input("A3"), "");
+        assert_text(&mut app, "B3", "00123");
+        assert_eq!(app.input("C3"), "5");
+        assert_text(&mut app, "D3", "007");
+    }
+}
