@@ -1329,9 +1329,7 @@ impl Workbook {
             .iter()
             .filter(|line| {
                 let index = line_and_step(line.start).0 as usize;
-                formats[index]
-                    .iter()
-                    .any(SourceFormat::may_change_once_entered)
+                formats[index].iter().any(|format| format.given_back)
             })
             .copied()
             .collect();

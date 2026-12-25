@@ -17,14 +17,8 @@ pub(crate) struct SourceFormat {
     // later would be entered as text, so it goes in as General and gets `style` once written.
     pub entered_under: i32,
     pub is_formula: bool,
-}
-
-impl SourceFormat {
-    // A formula entered under General takes the format of the cells it reads, so it changes even
-    // when `style` is General too.
-    pub(crate) fn may_change_once_entered(&self) -> bool {
-        self.is_formula || self.entered_under != self.style
-    }
+    // Whether the cell may show another style than `style` once its contents are entered.
+    pub given_back: bool,
 }
 
 impl Workbook {
@@ -36,11 +30,10 @@ impl Workbook {
         let model = self.model.get_model();
         let ws = worksheet(model, sheet)?;
         let styles = &model.workbook.styles;
-        let is_text_format = |style: i32| {
+        let format = |style: i32| {
             usize::try_from(style)
                 .ok()
                 .and_then(|index| styles.cell_xfs.get(index))
-                .is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@")
         };
         Ok(line
             .map(|pos| {
@@ -53,11 +46,18 @@ impl Workbook {
                         Cell::NumberCell { .. } | Cell::BooleanCell { .. } | Cell::ErrorCell { .. }
                     )
                 );
-                let as_general = is_formula || (is_value && is_text_format(style));
+                let xf = format(style);
+                let is_text_format =
+                    xf.is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@");
+                let as_general = is_formula || (is_value && is_text_format);
+                // Text entered under the Text format loses the apostrophe it was typed with.
+                let loses_apostrophe = is_text_format && xf.is_some_and(|xf| xf.quote_prefix);
                 SourceFormat {
                     style,
                     entered_under: if as_general { 0 } else { style },
                     is_formula,
+                    // A formula takes the number format of the cells it reads.
+                    given_back: as_general || loses_apostrophe,
                 }
             })
             .collect())
