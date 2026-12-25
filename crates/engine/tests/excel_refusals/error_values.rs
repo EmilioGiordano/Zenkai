@@ -125,9 +125,11 @@ fn a_value_the_file_already_holds_changed_is_told_once() {
     assert_eq!(told(&book, &file, "rows"), [], "its row");
     book.set_frozen(MAIN, 1, 0).unwrap();
     assert_eq!(told(&book, &file, "sheet"), [], "its sheet");
-    book.set_input(MAIN, at("D2"), "texto").unwrap();
+    book.hide_sheet(DATA).unwrap();
     assert_eq!(told(&book, &file, "package"), [], "every part");
     assert_eq!(told(&book, &file, "recovery copy"), [], "a copy");
+    book.unhide_sheets(&[DATA]).unwrap();
+    assert_eq!(told(&book, &file, "package"), [], "every part again");
 
     book.set_input(DATA, at("D1"), "#CALC!").unwrap();
     assert_eq!(told(&book, &file, "rows"), LOST, "a new one");
@@ -232,7 +234,7 @@ fn a_value_only_the_file_holds_is_told_by_the_save_that_writes_its_cell() {
             let mut book = open_xlsx(&file).unwrap().workbook;
             match way {
                 "rows" => book.set_input(MAIN, at("C150"), "5").unwrap(),
-                "package" => book.set_input(MAIN, at("C150"), "texto").unwrap(),
+                "package" => book.hide_sheet(DATA).unwrap(),
                 _ => book.set_frozen(MAIN, 1, 0).unwrap(),
             }
             assert_eq!(told(&book, &file, way), LOST, "{stored} {way}");

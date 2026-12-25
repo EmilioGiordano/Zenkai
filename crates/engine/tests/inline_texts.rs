@@ -238,6 +238,30 @@ fn rows_copied_with_their_texts_stand_beside_the_ones_written() {
     assert_reads_the_same(&book, &path);
 }
 
+// Both lists of the package get the new sheet and the part in the same save.
+#[test]
+fn a_sheet_added_with_the_first_text_is_listed_beside_the_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |sheet| {
+        sheet.insert_note(1, 1, &Note::new("checked")).unwrap();
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let added = book.add_sheet().unwrap();
+    book.set_input(added, at("A1"), "first").unwrap();
+    book.set_input(EDITED, at("A2"), "undone").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    assert_reads_the_same(&book, &path);
+
+    book.undo().unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    assert_eq!(book.input(EDITED, at("A2")), "Edited 1");
+    assert_reads_the_same(&book, &path);
+    assert_eq!(
+        open_xlsx(&path).unwrap().workbook.input(added, at("A1")),
+        "first"
+    );
+}
+
 // The file is as it was, and the next save, which the app makes at once, says what it drops.
 #[test]
 fn a_file_the_part_does_not_fit_in_is_written_whole_by_the_next_save() {
