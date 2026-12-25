@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -26,7 +26,8 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
-use crate::fill_moments::{Moments, is_moment};
+use crate::fill_formats::SourceFormat;
+use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
@@ -1146,26 +1147,24 @@ impl Workbook {
         Ok(prepared)
     }
 
-    // Fills each line of `rest` as one undo step. A line whose source holds a plain formula
-    // is filled by sharing it, so no text is built or parsed per cell; any other line gets
-    // the texts `prepare_lines` built.
+    // Fills each line of `rest` with its source's contents and format, as one undo step. A line
+    // whose source holds a plain formula is filled by sharing it, so no text is built or parsed
+    // per cell; any other line gets the texts `prepare_lines` built.
     fn fill_lines(
         &mut self,
         sheet: SheetId,
         rest: Range,
         lines: Vec<PreparedLine>,
-        number_formats: &[(Range, String)],
-        cell_formats: &BTreeMap<String, Vec<(i32, i32)>>,
-        format: FilledFormat,
     ) -> Result<(), EngineError> {
+        let unformatted: Vec<(CellPos, Range)> = lines
+            .iter()
+            .filter_map(|prepared| match prepared {
+                PreparedLine::Texts { source, line, .. } => source.map(|source| (source, *line)),
+                PreparedLine::Shared { .. } => None,
+            })
+            .collect();
         self.in_fill_group(sheet, rest, |book| {
-            let unformatted = book.fill_lines_in_group(sheet, lines, format)?;
-            book.write_number_formats(sheet, number_formats)?;
-            cell_formats.iter().try_for_each(|(code, cells)| {
-                book.model
-                    .edit_keeping_cells(|model| model.set_cells_number_format(sheet.0, cells, code))
-                    .map_err(rejected)
-            })?;
+            book.write_lines(sheet, lines)?;
             unformatted.iter().try_for_each(|(source, line)| {
                 let _span = tracing::info_span!("fill_styles").entered();
                 book.model
@@ -1256,31 +1255,9 @@ impl Workbook {
                 (shared, line)
             })
             .collect();
-        let number_formats = lines
-            .iter()
-            .enumerate()
-            .filter_map(|(index, series)| {
-                let index = index as u32;
-                let line = rest_line(index);
-                if let Some(Series::Moments { format, .. }) = series {
-                    return Some((line, format.clone()));
-                }
-                source_line(source, direction, index)
-                    .all(|pos| self.cell(sheet, pos).style.num_fmt == "@")
-                    .then(|| (line, "@".to_string()))
-            })
-            .collect::<Vec<_>>();
         // As `fill`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, rest)?;
         let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
-        let mut number_formats: Vec<(Range, String)> = number_formats
-            .into_iter()
-            .flat_map(|(line, format)| {
-                crate::auto_filter::lines_around(vec![(None, line)], &skipped)
-                    .into_iter()
-                    .map(move |(_, run)| (run, format.clone()))
-            })
-            .collect();
         let styled = self.range_has_style(sheet, source);
         let line_length = i64::from(line_length);
         let (first_row, first_col) = (
@@ -1295,32 +1272,13 @@ impl Workbook {
                 (row - first_row, col - first_col)
             }
         };
-        let mut cell_formats: BTreeMap<String, Vec<(i32, i32)>> = BTreeMap::new();
-        for (index, _) in (0..).zip(&lines).filter(|(_, series)| series.is_none()) {
-            let formats: Vec<Option<String>> = source_line(source, direction, index)
-                .map(|pos| self.moment_format(sheet, pos))
-                .collect();
-            if formats.iter().all(Option::is_none) {
-                continue;
-            }
-            if let Some(Some(code)) = formats.first()
-                && formats.iter().all(|format| format.as_ref() == Some(code))
-            {
-                let runs =
-                    crate::auto_filter::lines_around(vec![(None, rest_line(index))], &skipped);
-                number_formats.extend(runs.into_iter().map(|(_, run)| (run, code.clone())));
-                continue;
-            }
-            for pos in rest_line(index).positions() {
-                let offset = line_and_step(pos).1.rem_euclid(line_length) as usize;
-                if let Some(code) = &formats[offset]
-                    && !skipped.contains(&pos.row.get())
-                {
-                    let cells = cell_formats.entry(code.clone()).or_default();
-                    cells.push((row_i32(pos.row), col_i32(pos.col)));
-                }
-            }
-        }
+        let formats: Vec<Vec<SourceFormat>> = (0..source_line_count(source, direction))
+            .map(|index| self.source_formats(sheet, source_line(source, direction, index)))
+            .collect::<Result<_, _>>()?;
+        let format_at = |pos: CellPos| {
+            let (line, step) = line_and_step(pos);
+            formats[line as usize][step.rem_euclid(line_length) as usize]
+        };
         let text_at: &TextAt = &|model, pos| {
             let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
             let (line, step) = line_and_step(pos);
@@ -1337,27 +1295,44 @@ impl Workbook {
             } else {
                 (row, first_col + offset)
             };
+            let from = (from_row as i32 + 1, from_col as i32 + 1);
+            // The cell no longer has its own format when a value is entered, so the text is the one
+            // that enters that value in the source.
+            let to = if format_at(pos).is_formula {
+                (row_i32(pos.row), col_i32(pos.col))
+            } else {
+                from
+            };
             model
-                .extend_to(
-                    sheet.0,
-                    from_row as i32 + 1,
-                    from_col as i32 + 1,
-                    row_i32(pos.row),
-                    col_i32(pos.col),
-                )
+                .extend_to(sheet.0, from.0, from.1, to.0, to.1)
                 .map_err(rejected)
         };
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
+        let texts: Vec<Range> = prepared
+            .iter()
+            .filter_map(|prepared| match prepared {
+                PreparedLine::Texts { line, .. } => Some(*line),
+                PreparedLine::Shared { .. } => None,
+            })
+            .collect();
+        let formatted_after: Vec<Range> = texts
+            .iter()
+            .filter(|line| {
+                let index = line_and_step(line.start).0 as usize;
+                formats[index]
+                    .iter()
+                    .any(|format| format.entered_under != format.style)
+            })
+            .copied()
+            .collect();
+        self.check_whole_arrays(sheet, &texts)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(
-            sheet,
-            rest,
-            prepared,
-            &number_formats,
-            &cell_formats,
-            FilledFormat::OfEachCell,
-        );
+        let filled = self.in_fill_group(sheet, rest, |book| {
+            book.give_styles(sheet, rest, &texts, |pos| format_at(pos).entered_under)?;
+            book.write_lines(sheet, prepared)?;
+            book.give_styles(sheet, rest, &formatted_after, |pos| format_at(pos).style)
+        });
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -1386,30 +1361,16 @@ impl Workbook {
         self.log_overwritten(sheet, written.into_iter().map(|(_, area)| area));
     }
 
-    // The lines still to be given the format of their source.
-    fn fill_lines_in_group(
-        &mut self,
-        sheet: SheetId,
-        lines: Vec<PreparedLine>,
-        format: FilledFormat,
-    ) -> Result<Vec<(CellPos, Range)>, EngineError> {
-        let mut unformatted = Vec::new();
-        for prepared in lines {
-            match prepared {
-                PreparedLine::Texts { source, line, rows } => {
-                    self.set_inputs(sheet, line.start, &rows)?;
-                    if format == FilledFormat::OfSource {
-                        unformatted.extend(source.map(|source| (source, line)));
-                    }
-                }
-                // `prepare_lines` asked before the group opened; the lines do not overlap and
-                // the group pauses evaluation, so no spill can appear since.
-                PreparedLine::Shared { source, line } => {
-                    self.fill_shared(sheet, source, line, format)?;
-                }
+    // A line written as texts is left with the format of its cells.
+    fn write_lines(&mut self, sheet: SheetId, lines: Vec<PreparedLine>) -> Result<(), EngineError> {
+        lines.into_iter().try_for_each(|prepared| match prepared {
+            PreparedLine::Texts { line, rows, .. } => self.set_inputs(sheet, line.start, &rows),
+            // `prepare_lines` asked before the group opened; the lines do not overlap and the
+            // group pauses evaluation, so no spill can appear since.
+            PreparedLine::Shared { source, line } => {
+                self.fill_shared(sheet, source, line, FilledFormat::OfSource)
             }
-        }
-        Ok(unformatted)
+        })
     }
 
     // Up to MAX_STYLED_CELLS the range is styled as selected, so a cell typed into later
@@ -1531,10 +1492,7 @@ impl Workbook {
         // Dates first: a date loaded from a file may read back as its bare serial.
         let views: Vec<&CellView> = cells.iter().map(|(_, view)| view).collect();
         if let Some(moments) = Moments::of(&views, self.date_system().last_serial()) {
-            return Some(Series::Moments {
-                moments,
-                format: cells[0].1.style.num_fmt.clone(),
-            });
+            return Some(Series::Moments(moments));
         }
         if let Some(values) = cells
             .iter()
@@ -1575,13 +1533,6 @@ impl Workbook {
             width,
             trend: Trend::fit_or_step(&numbers, 1.0),
         })
-    }
-
-    // A copied date or time keeps its format, which the copied serial alone would lose.
-    fn moment_format(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
-        let view = self.cell(sheet, pos);
-        let is_formula = || self.input(sheet, pos).starts_with('=');
-        (view.number.is_some() && is_moment(&view) && !is_formula()).then_some(view.style.num_fmt)
     }
 
     pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -3105,14 +3056,7 @@ impl Engine for Workbook {
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(
-            sheet,
-            rest,
-            prepared,
-            &[],
-            &BTreeMap::new(),
-            FilledFormat::OfSource,
-        );
+        let filled = self.fill_lines(sheet, rest, prepared);
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -4499,10 +4443,7 @@ fn source_line(
 #[derive(Clone, Debug)]
 enum Series {
     Numbers(Trend),
-    Moments {
-        moments: Moments,
-        format: String,
-    },
+    Moments(Moments),
     Text {
         prefix: String,
         width: usize,
@@ -4518,9 +4459,9 @@ impl Series {
                 let rounded = (trend.at(step) * 1e12).round() / 1e12;
                 format!("{rounded}")
             }
-            // Written as the serial and given the source's format afterwards: no typed text
-            // reads back as serial 0, which Excel shows as 1/0/1900.
-            Series::Moments { moments, .. } => moments.at(step).to_string(),
+            // Written as the serial, in a cell that has the source's format: no typed text reads
+            // back as serial 0, which Excel shows as 1/0/1900.
+            Series::Moments(moments) => moments.at(step).to_string(),
             Series::Text {
                 prefix,
                 width,
