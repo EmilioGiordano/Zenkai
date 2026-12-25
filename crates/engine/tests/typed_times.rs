@@ -376,10 +376,10 @@ fn a_time_after_a_sign_is_text_however_it_is_entered() {
     assert_eq!(cell, "=-10:30");
 }
 
-// The reading of typed times is not shared with formulas or with cells written as a block,
-// which is how a csv and pasted text come in.
+// Cells written as a block, which is how a csv and pasted text come in, keep a time as text. A
+// formula takes it as a number where it needs one, as Excel does.
 #[test]
-fn formulas_and_written_blocks_read_a_time_text_as_before() {
+fn a_time_written_in_a_block_is_text_that_arithmetic_reads() {
     let mut book = Workbook::new_empty().unwrap();
     let rows: Vec<Vec<String>> = [
         "10:30",
@@ -393,7 +393,7 @@ fn formulas_and_written_blocks_read_a_time_text_as_before() {
     .collect();
     book.set_inputs(SHEET, at("A1"), &rows).unwrap();
     let shown = ["A1", "A2", "A3", "A4", "A5"].map(|a1| book.cell(SHEET, at(a1)).text);
-    assert_eq!(shown, ["10:30", "#VALUE!", "#VALUE!", "0.4375", "TRUE"]);
+    assert_eq!(shown, ["10:30", "0.4375", "#VALUE!", "0.4375", "TRUE"]);
     assert_eq!(book.cell(SHEET, at("A1")).kind, ValueKind::Text);
 }
 

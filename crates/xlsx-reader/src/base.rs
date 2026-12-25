@@ -514,7 +514,19 @@ impl BasePackage {
     // Whether `copy_renamed` writes the part otherwise than it is. An error `is_cannot_splice`
     // tells means the part may name a renamed sheet where no save can follow it.
     pub fn names_renamed_sheet(&mut self, part: &str, rows: RowFormulas) -> io::Result<bool> {
-        if self.renames.is_empty() || holds_no_references(part) {
+        let renames = std::mem::take(&mut self.renames);
+        let named = self.names_any_sheet_of(&renames, part, rows);
+        self.renames = renames;
+        named
+    }
+
+    pub(crate) fn names_any_sheet_of(
+        &mut self,
+        renames: &SheetRenames,
+        part: &str,
+        rows: RowFormulas,
+    ) -> io::Result<bool> {
+        if renames.is_empty() || holds_no_references(part) {
             return Ok(false);
         }
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
@@ -523,7 +535,7 @@ impl BasePackage {
             inner: GuardRead(&mut guard),
             left: &mut self.scan_left,
         };
-        names_renamed_sheet(part, &self.renames, rows)
+        names_renamed_sheet(part, renames, rows)
     }
 
     pub fn copy_renamed(

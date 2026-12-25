@@ -6,7 +6,9 @@ use crate::{
         types::CellReferenceIndex,
     },
     formatter::format::parse_formatted_number,
+    functions::util::criterion_number,
     model::Model,
+    number_format::to_excel_precision,
 };
 
 pub(crate) enum NumberOrArray {
@@ -39,11 +41,16 @@ pub(crate) fn calc_result_to_array_node(result: CalcResult) -> ArrayNode {
     }
 }
 
+// Excel gives the text of a number at most 15 digits.
+pub(crate) fn number_text(value: f64) -> String {
+    to_excel_precision(value, 15).to_string()
+}
+
 /// Converts a single array element to a string using the same rules as
 /// [`Model::cast_to_string`]. Errors propagate.
 pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
     match node {
-        ArrayNode::Number(f) => Ok(format!("{f}")),
+        ArrayNode::Number(f) => Ok(number_text(*f)),
         ArrayNode::String(s) => Ok(s.clone()),
         ArrayNode::Boolean(b) => Ok(if *b {
             "TRUE".to_string()
@@ -56,7 +63,20 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 }
 
 impl<'a> Model<'a> {
+    /// The number a text is worth where one is needed: also a time, or a date with a time.
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
+        self.cast_number_or_date(s).or_else(|| {
+            // Excel takes the spaces after a date or a time and nothing else around it, where a
+            // criterion takes any.
+            let text = s.trim_end_matches(' ');
+            if text.trim() != text {
+                return None;
+            }
+            criterion_number(text, self.locale, self.workbook.settings.date_system)
+        })
+    }
+
+    pub(crate) fn cast_number_or_date(&self, s: &str) -> Option<f64> {
         // `inf` and `nan`, which Rust reads as numbers, are text.
         if !s.bytes().any(|byte| byte.is_ascii_digit()) {
             return None;
@@ -293,10 +313,8 @@ impl<'a> Model<'a> {
         result: CalcResult,
         cell: CellReferenceIndex,
     ) -> Result<String, CalcResult> {
-        // FIXME: I think when casting a number we should convert it to_precision(x, 15)
-        // See function Exact
         match result {
-            CalcResult::Number(f) => Ok(format!("{f}")),
+            CalcResult::Number(f) => Ok(number_text(f)),
             CalcResult::String(s) => Ok(s),
             CalcResult::Boolean(f) => {
                 if f {

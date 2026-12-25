@@ -71,6 +71,27 @@ fn sparklines_are_reported_when_their_sheet_is_written() {
     dropped_when_its_sheet_is_written(&path, Unsupported::Sparklines, "sparklineGroups");
 }
 
+#[test]
+fn an_unknown_extension_list_is_reported_when_its_sheet_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = concat!(
+        r#"<extLst><ext uri="{F7C9EE02-42E1-4005-9D12-6889AFFD525C}" "#,
+        r#"xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main">"#,
+        r#"<x15:webExtensions/></ext></extLst>"#
+    );
+    let path = at_the_end(dir.path(), list);
+    dropped_when_its_sheet_is_written(&path, Unsupported::UnknownExtensions, "webExtensions");
+}
+
+#[test]
+fn an_attribute_of_another_namespace_is_reported_when_its_sheet_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |_| {});
+    let root = r#"<worksheet xmlns:other="urn:other" other:note="1" "#;
+    with_held_sheet_replaced(&path, &[("<worksheet ", root)]);
+    dropped_when_its_sheet_is_written(&path, Unsupported::UnknownExtensions, "other:note");
+}
+
 // Excel writes a rule comparing with another sheet into the extension list, where IronCalc
 // reads only data bars, icon sets and expressions.
 #[test]

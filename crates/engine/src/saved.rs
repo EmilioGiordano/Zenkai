@@ -13,8 +13,8 @@ use crate::error::EngineError;
 use crate::external_links::names_unlisted;
 use crate::file::Unsupported;
 use crate::fingerprint::{
-    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, name_formulas,
-    sheet_print,
+    BookPrint, FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas,
+    name_formulas, sheet_print,
 };
 use crate::held::Held;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
@@ -122,7 +122,7 @@ pub(crate) struct Contents {
     pub(crate) worksheets: Vec<String>,
     pub(crate) strings: Strings,
     pub(crate) styles: StylesBase,
-    pub(crate) book: u64,
+    pub(crate) book: BookPrint,
     // The filter ranges the workbook part names, by sheet position.
     pub(crate) filters: Vec<Option<FilterArea>>,
     // The formulas of the defined names it holds, as `name_formulas` tells them.
@@ -167,30 +167,37 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
-    // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
-    // a sheet the book does not.
-    pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
+    // Where each sheet of `book` is in the file, None for a new one, which may have the id of one
+    // of `deleted`. Nothing when the file holds another sheet the book does not.
+    pub(crate) fn origins(
+        &self,
+        book: &Workbook,
+        deleted: &HashSet<u32>,
+    ) -> Option<Vec<Option<usize>>> {
         let places: HashMap<u32, usize> = self
             .sheet_ids
             .iter()
             .enumerate()
             .map(|(place, id)| (*id, place))
+            .filter(|(id, _)| !deleted.contains(id))
             .collect();
         let mut origins = Vec::with_capacity(book.worksheets.len());
         for sheet in &book.worksheets {
             origins.push(places.get(&sheet.sheet_id).copied());
         }
         let found = origins.iter().flatten().collect::<HashSet<_>>().len();
-        (found == self.sheet_ids.len()).then_some(origins)
+        (found == places.len()).then_some(origins)
     }
 
     // As if the file held the sheets of `data` where they are now, the new ones visible, empty and
-    // in the parts a save writes them to. `prints` are those of the sheets of `data`.
+    // in the parts a save writes them to, and none of `deleted`. `prints` are those of the sheets
+    // of `data`.
     pub(crate) fn arranged(
         &self,
         origins: &[Option<usize>],
         data: ModelData<'_>,
         prints: &[SheetPrint],
+        deleted: &HashSet<u32>,
     ) -> Contents {
         let last_number = self
             .worksheets
@@ -228,6 +235,8 @@ impl Contents {
             filters: arranged(&self.filters, origins, None),
             zooms: arranged(&self.zooms, origins, SheetZoom::default()),
             selected: selected.unwrap_or(self.selected),
+            book: self.book.without_sheets(deleted),
+            names: self.book.left_of(&self.names, deleted),
             held: self.held.arranged(origins),
             remains: arranged(&self.remains, origins, Remains::Nothing),
             kept_table_rels: arranged(&self.kept_table_rels, origins, None),
@@ -439,9 +448,9 @@ impl SavedSlot {
 
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
     // another file by now is left alone.
-    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, part: String) {
+    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, parts: Vec<String>) {
         let mut unspliceable = base.unspliceable.clone();
-        unspliceable.push(part);
+        unspliceable.extend(parts);
         self.refuse(base, unspliceable, base.sheet_list);
     }
 

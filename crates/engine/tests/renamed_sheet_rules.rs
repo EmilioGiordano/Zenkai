@@ -384,7 +384,7 @@ fn a_copy_of_a_sheet_takes_its_validations_along() {
     book.rename_sheet(SheetId(1), "Copy").unwrap();
     assert_copied(&book, copy_part, "Copy", "Sales");
     book.delete_sheet(READER).unwrap();
-    assert_copied(&book, READER_PART, "Copy", "Sales");
+    assert_copied(&book, copy_part, "Copy", "Sales");
     assert_eq!(save(&book, &path, SaveTarget::Document), []);
     for _ in 0..4 {
         book.undo().unwrap();

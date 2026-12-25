@@ -30,9 +30,9 @@ fn escape_char(c: char) -> Value {
 /// must be encoded using Excel's `_xXXXX_` convention.
 fn needs_xlsx_escape(c: char) -> bool {
     let cp = c as u32;
-    // XML 1.0 forbidden: 0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F
+    // XML 1.0 forbidden: 0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F, 0xFFFE, 0xFFFF
     // (0x09=TAB, 0x0A=LF, 0x0D=CR are valid in XML and handled above)
-    matches!(cp, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F)
+    matches!(cp, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F | 0xFFFE | 0xFFFF)
 }
 
 /// Returns true if `bytes` starts with `_xHHHH_` (7 bytes, 4 hex digits).
@@ -51,7 +51,8 @@ fn starts_xlsx_escape_pattern(bytes: &[u8]) -> bool {
 
 /// Performs escaping of common XML characters inside an attribute value.
 ///
-/// Also encodes control characters (U+0001-U+0008, U+000B, U+000C, U+000E-U+001F)
+/// Also encodes the characters XML forbids (U+0000-U+0008, U+000B, U+000C, U+000E-U+001F,
+/// U+FFFE, U+FFFF)
 /// using Excel's `_xXXXX_` convention so the output is valid XML 1.0.
 ///
 /// Literal underscores that begin a `_xHHHH_` look-alike are written as `_x005F_`
@@ -135,6 +136,16 @@ mod tests {
         assert_eq!(escape_xml("\x0B").as_ref(), "_x000B_");
         assert_eq!(escape_xml("\x1F").as_ref(), "_x001F_");
         assert_eq!(escape_xml("\x00").as_ref(), "_x0000_");
+    }
+
+    #[test]
+    fn test_noncharacters_xml_forbids_are_encoded() {
+        assert_eq!(
+            escape_xml("a\u{FFFE}b\u{FFFF}").as_ref(),
+            "a_xFFFE_b_xFFFF_"
+        );
+        assert_eq!(roundtrip("\u{FFFE}\u{FFFF}"), "\u{FFFE}\u{FFFF}");
+        assert_eq!(escape_xml("\u{FFFD}\u{E000}").as_ref(), "\u{FFFD}\u{E000}");
     }
 
     #[test]

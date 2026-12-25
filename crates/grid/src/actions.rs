@@ -20,6 +20,7 @@ actions!(
         JumpSelectLeft,
         JumpSelectRight,
         RowStart,
+        EditorLineEnd,
         SelectRowStart,
         SelectSheetStart,
         SelectSheetEnd,
