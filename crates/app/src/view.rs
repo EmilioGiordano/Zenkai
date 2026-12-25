@@ -204,6 +204,7 @@ mod trace_select;
 mod typed_dates_paths;
 #[cfg(test)]
 mod typed_text_paths;
+mod typing_kept;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
@@ -215,6 +216,7 @@ use agent_calls::{AgentLink, Decision};
 use areas::{Budget, in_areas_step, in_every_area, total_cells};
 use chat_dock::ChatDock;
 use region_scan::{Verdict, any_time};
+use typing_kept::Typing;
 use zenkai_agent::settings::{HeldChange, PermissionMode};
 
 use crate::actions::*;
@@ -1052,6 +1054,7 @@ impl Workspace {
 
     fn retry_missed(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         let shown = self.documents.active_id() == Some(id);
+        let typed_on = self.sheet_typed_on(id, cx);
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
@@ -1059,6 +1062,7 @@ impl Workspace {
         if document.sheets_stale() {
             let sheet_before = document.sheet;
             document.sync_sheets();
+            let typing = Typing::after_change(typed_on, document);
             let sheets_version = document.sheets_version();
             let left_hidden = document.take_left_hidden();
             if document.sheets_stale() {
@@ -1072,8 +1076,9 @@ impl Workspace {
                         cx,
                     );
                 }
-                if shown && self.active_sheet() != Some(sheet_before) {
-                    self.load_sheet_view(cx);
+                let moved = self.active_sheet() != Some(sheet_before);
+                if shown && (moved || typing == Typing::SheetGone) {
+                    self.show_changed_sheets(typing, cx);
                 }
             }
             cx.notify();
@@ -1683,6 +1688,7 @@ impl Workspace {
                 let shown = this.documents.active_id() == Some(id);
                 this.finish_filter_job(id, cx);
                 this.finish_rotation_job(id, cx);
+                let typed_on = this.sheet_typed_on(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
@@ -1724,8 +1730,10 @@ impl Workspace {
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();
                 let review = document.finish_review();
+                let typing = Typing::after_change(typed_on, document);
                 if let Some(target) = sheet_after_batch
                     && errors.is_empty()
+                    && typing != Typing::OnItsSheet
                 {
                     document.sheet = target;
                     document.keep_sheet_shown();
@@ -1752,9 +1760,9 @@ impl Workspace {
                     this.review_caught_up(caught_up, cx);
                 }
                 if shown {
-                    if sheet_changed {
+                    if sheet_changed || typing == Typing::SheetGone {
                         this.check_format_painter_source_sheet(cx);
-                        this.load_sheet_view(cx);
+                        this.show_changed_sheets(typing, cx);
                     } else {
                         // Edits can insert rows, resize, merge or freeze; refresh the
                         // layout without moving the selection.
