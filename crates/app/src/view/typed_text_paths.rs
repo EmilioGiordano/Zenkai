@@ -219,3 +219,52 @@ fn the_same_text_typed_over_a_cell_is_entered(cx: &mut TestAppContext) {
     let sum = app.with_workbook(|book, _| book.cell(FIRST, at("C1")).text);
     assert_eq!(sum, "123");
 }
+
+fn sheets(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|book, _| book.sheets().len())
+}
+
+// A sheet was just added, and a text is being typed on the first one.
+fn typing_after_a_new_sheet(cx: &mut TestAppContext) -> Harness<'_> {
+    let mut app = Harness::open(cx, two_sheets());
+    app.dispatch(actions::NewSheet);
+    app.update_in(|workspace, window, cx| workspace.switch_sheet(FIRST, window, cx));
+    app.settle();
+    app.select("A1");
+    app.type_text("kept");
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    app
+}
+
+// Issue 930: the step took the new sheet back and the text went with the editor.
+#[gpui_kit::test]
+fn an_undo_while_typing_keeps_the_text(cx: &mut TestAppContext) {
+    let mut app = typing_after_a_new_sheet(cx);
+    app.undo();
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    assert_eq!(sheets(&mut app), 3);
+    app.press("enter");
+    assert_entered(&mut app, "kept");
+    app.undo();
+    app.undo();
+    assert_eq!(first_a1(&mut app), "");
+    assert_eq!(sheets(&mut app), 2);
+}
+
+#[gpui_kit::test]
+fn a_redo_while_typing_keeps_the_text(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.dispatch(actions::NewSheet);
+    app.undo();
+    assert_eq!(sheets(&mut app), 2);
+    app.update_in(|workspace, window, cx| workspace.switch_sheet(FIRST, window, cx));
+    app.settle();
+    app.select("A1");
+    app.type_text("kept");
+    app.dispatch(actions::Redo);
+    assert_eq!(edited(&mut app).as_deref(), Some("kept"));
+    assert_eq!(sheets(&mut app), 2);
+    app.press("escape");
+    app.dispatch(actions::Redo);
+    assert_eq!(sheets(&mut app), 3);
+}
