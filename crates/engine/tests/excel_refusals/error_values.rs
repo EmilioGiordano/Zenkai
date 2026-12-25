@@ -234,7 +234,7 @@ fn a_value_only_the_file_holds_is_told_by_the_save_that_writes_its_cell() {
             let mut book = open_xlsx(&file).unwrap().workbook;
             match way {
                 "rows" => book.set_input(MAIN, at("C150"), "5").unwrap(),
-                "package" => file.set_extension("xlsm"),
+                "package" => file = file.with_extension("xlsm"),
                 _ => book.set_frozen(MAIN, 1, 0).unwrap(),
             }
             assert_eq!(told(&book, &file, way), LOST, "{stored} {way}");
