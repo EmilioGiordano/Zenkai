@@ -5,6 +5,7 @@ use quick_xml::events::{BytesStart, Event};
 use super::{CHECKED_ELEMENTS, CellXml, FormulaXml, Scanner, unreadable, unsupported};
 use crate::ReadError;
 use crate::limits;
+use crate::text::with_line_feeds;
 
 impl<'a> Scanner<'a, '_> {
     pub(super) fn next(&mut self) -> Result<Event<'a>, ReadError> {
@@ -201,6 +202,7 @@ impl<'a> Scanner<'a, '_> {
                     if piece.is_empty() {
                         continue;
                     }
+                    let piece = with_line_feeds(piece);
                     text = Some(match text {
                         None => piece,
                         Some(before) => Cow::Owned(before.into_owned() + &piece),

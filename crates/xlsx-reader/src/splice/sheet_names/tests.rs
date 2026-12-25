@@ -340,3 +340,12 @@ proptest! {
         prop_assert_eq!(renamed(&copy, &[(&new, "Data")]).unwrap(), Some(xml.to_string()));
     }
 }
+
+#[test]
+fn a_renamed_formula_keeps_the_line_ends_xml_reads() {
+    let xml = "<a><f>Data!A1&amp;\"x\r\ny&#13;\"</f></a>";
+    assert_eq!(
+        renamed(xml, &[("Data", "New")]).unwrap().as_deref(),
+        Some("<a><f>New!A1&amp;&quot;x&#10;y&#13;&quot;</f></a>")
+    );
+}

@@ -627,6 +627,19 @@ mod tests {
     }
 
     #[test]
+    fn a_line_end_written_in_a_cell_is_one_line_feed_and_a_referenced_one_stays() {
+        let texts = "a\r\nb\rc\nd&#13;&#10;e\r&#10;f_x000D_\n";
+        let rows = format!(
+            "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>{texts}</t></is></c>\
+             <c r=\"B1\" t=\"str\"><v>{texts}</v></c></row>"
+        );
+        let cells = scan(&rows).unwrap();
+        let read = "a\nb\nc\nd\r\ne\n\nf";
+        let strings: Vec<&str> = cells.strings.iter().map(|text| &**text).collect();
+        assert_eq!(strings, [format!("{read}_x000D_\n"), format!("{read}\r\n")]);
+    }
+
+    #[test]
     fn a_filled_formula_is_one_shape_and_distinct_ones_are_one_each() {
         let rows = |formula: &dyn Fn(u32) -> String| -> String {
             (1..=50)
