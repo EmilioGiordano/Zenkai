@@ -27,8 +27,8 @@ const MAX_PARTIAL_CELLS: usize = 4096;
 // the rule. Past it the rule is evaluated over its whole range.
 const MAX_PARTIAL_VISITS: usize = 16_384;
 // The changed cells may be read by the same cells of a rule, listed again for each of them. Past
-// this many the rule is evaluated over its whole range, which may be long, so it is well above
-// what an ordinary paste lists.
+// this many, or the cells of its ranges when they are more, the rule is evaluated over its whole
+// range: that evaluates it once per cell, which takes longer than listing one.
 const MAX_LISTED_READERS: usize = 64 * MAX_PARTIAL_CELLS;
 // Checking a cell against every range of a rule is skipped past this many ranges, for the
 // box around them: a cell outside it is outside every range, one inside it only makes the
@@ -251,9 +251,21 @@ impl CfRun {
             .collect()
     }
 
+    fn cell_count(&self) -> usize {
+        self.ranges
+            .iter()
+            .map(|&(row1, column1, row2, column2)| {
+                let cells = (i64::from(row2) - i64::from(row1) + 1)
+                    .saturating_mul(i64::from(column2) - i64::from(column1) + 1);
+                usize::try_from(cells).unwrap_or(0)
+            })
+            .fold(0, usize::saturating_add)
+    }
+
     // The cells of the range whose formula reads one of the `changed` cells.
     fn cells_reading(&self, readers: &Readers, changed: &CellSet) -> Refresh {
         let mut cells: HashSet<(i32, i32)> = HashSet::new();
+        let most_listed = MAX_LISTED_READERS.max(self.cell_count());
         let mut listed = 0;
         for cell in changed.iter() {
             for precedent in &readers.precedents {
@@ -271,7 +283,7 @@ impl CfRun {
                         return Refresh::Whole;
                     };
                     listed += size;
-                    if listed > MAX_LISTED_READERS {
+                    if listed > most_listed {
                         return Refresh::Whole;
                     }
                     #[cfg(test)]
