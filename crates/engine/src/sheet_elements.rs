@@ -2190,6 +2190,7 @@ mod tests {
             ),
             drawing_id: drawing_id.to_string(),
             threaded: None,
+            note_ids: vec![drawing_id.to_string(), "rId9".to_string()],
             table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
         }
     }

@@ -375,6 +375,7 @@ mod tests {
             drawing: part("xl/drawings/vmldrawing1.vml", vml),
             drawing_id: "rId1".to_string(),
             threaded: threaded.map(|text| part("xl/threadedcomments/threadedcomment1.xml", text)),
+            note_ids: vec!["rId1".to_string(), "rId2".to_string()],
             table_ids: Vec::new(),
         }
     }
