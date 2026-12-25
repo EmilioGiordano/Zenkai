@@ -143,16 +143,16 @@ struct StringsPlan {
 }
 
 // None when only a save that writes everything can write the texts. `sheets` are all those
-// written: only they can hold a text the file lacks. `after_deletion` are all the sheets of the
-// workbook, once one of the file was deleted.
+// written: only they can hold a text a list of the file lacks.
 fn strings_plan(
     in_file: &Strings,
     sheet_list: SheetList,
-    texts: &[String],
+    book: &Workbook,
     sheets: &[SheetPatch],
-    after_deletion: Option<&[Worksheet]>,
+    removed: &[RemovedSheet],
     asked: Asked<'_>,
 ) -> Option<StringsPlan> {
+    let texts = &book.shared_strings;
     let writes_cells = sheets.iter().any(SheetPatch::writes_cells);
     let as_it_is = StringsPlan {
         patch: None,
@@ -167,7 +167,7 @@ fn strings_plan(
             );
             return None;
         }
-        Strings::Absent => return added_strings(texts, sheets, asked.text_limits),
+        Strings::Absent => return added_strings(book, asked.text_limits),
     };
     let added = match writes_cells {
         true => texts.get(file.count..),
@@ -180,8 +180,8 @@ fn strings_plan(
     let cells = || sheets.iter().filter_map(SheetPatch::cells);
     let back = named_among(cells(), &file.emptied);
     // Only the texts of the file: a new one that no cell holds never gets into it.
-    let left_out: Vec<usize> = match after_deletion {
-        Some(sheets) if file.users == TextUsers::Worksheets => unused_in(texts, sheets.iter())
+    let left_out: Vec<usize> = match file.users {
+        TextUsers::Worksheets if !removed.is_empty() => unused_in(texts, book.worksheets.iter())
             .into_iter()
             .filter(|number| *number < file.count && file.emptied.binary_search(number).is_err())
             .collect(),
@@ -245,15 +245,12 @@ fn strings_plan(
     })
 }
 
-// The part a file without one gets. The sheets that are copied keep their texts in the cells.
-fn added_strings(
-    texts: &[String],
-    sheets: &[SheetPatch],
-    limits: TextLimits,
-) -> Option<StringsPlan> {
-    let cells = sheets.iter().filter_map(SheetPatch::cells);
+// The part a file without one gets. The sheets that are copied keep their texts in the cells,
+// and an open takes the part as the list of the file only when it holds those too.
+fn added_strings(book: &Workbook, limits: TextLimits) -> Option<StringsPlan> {
+    let texts = &book.shared_strings;
     let part = shared_strings_part(&items_of(texts));
-    let (part, emptied) = without_unused(part, 0, cells);
+    let (part, emptied) = without_unused(part, 0, book.worksheets.iter());
     if !fits(&part, 0, limits.part) {
         tracing::info!("the texts do not fit in a new part; the save writes everything");
         return None;
@@ -689,14 +686,12 @@ pub(crate) fn patch_plan(
             });
         }
     }
-    let texts = &data.book.shared_strings;
-    let after_deletion = (!removed.is_empty()).then_some(data.book.worksheets.as_slice());
     let Some(strings) = strings_plan(
         &saved.strings,
         base.sheet_list,
-        texts,
+        data.book,
         &sheets,
-        after_deletion,
+        &removed,
         asked,
     ) else {
         return Ok(None);

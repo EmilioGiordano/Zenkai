@@ -231,6 +231,37 @@ fn a_text_of_a_deleted_sheet_that_was_never_saved_is_in_no_later_file() {
     }
 }
 
+#[test]
+fn a_file_that_got_a_strings_part_is_still_copied_once_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let texts = ["first", "second", "third"];
+    let mut book = opened_with_picture(&path, texts);
+    let other = book.add_sheet().unwrap();
+    save_xlsx(snapshot_within(
+        &book,
+        &path,
+        SaveTarget::Document,
+        u64::MAX,
+    ))
+    .unwrap();
+    keep_texts_in_the_cells(&path, texts);
+
+    // The first sheet is copied, with its texts in the cells.
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(other, CellPos::default(), "new").unwrap();
+    save_within(&book, &path, u64::MAX);
+    assert_reads(&path, texts);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    type_in(&mut book, "A1", "edited");
+    let snapshot = snapshot_within(&book, &path, SaveTarget::Document, u64::MAX);
+    assert!(!snapshot.dropped().contains(&Unsupported::Images));
+    save_xlsx(snapshot).unwrap();
+    assert!(has_picture(&path));
+    assert_reads(&path, ["edited", "second", "third"]);
+}
+
 // The model has no macro sheets, so it cannot tell which texts are theirs.
 #[test]
 fn the_texts_of_the_file_stay_when_it_has_a_macro_sheet() {
