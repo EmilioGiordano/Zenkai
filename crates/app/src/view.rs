@@ -36,6 +36,8 @@ mod agent_review;
 #[cfg(test)]
 mod agent_review_moves;
 #[cfg(test)]
+mod agent_review_written;
+#[cfg(test)]
 mod alignment_paths;
 #[cfg(test)]
 mod announced_paths;
@@ -1453,10 +1455,11 @@ impl Workspace {
                     }
                 }
                 let dates = yearless_dates();
-                self.edit_over(sheet, ranges.clone(), window, cx, move |wb| {
+                self.edit_over(sheet, window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
                         wb.fill_typed(sheet, pos, &text, range, dates)
-                    })
+                    })?;
+                    wb.areas_around_skipped(sheet, &ranges)
                 });
             }
             GridEvent::ClearRequested(ranges) => {
@@ -1464,10 +1467,11 @@ impl Workspace {
                     return;
                 };
                 let ranges = ranges.clone();
-                self.edit_over(sheet, ranges.clone(), window, cx, move |wb| {
+                self.edit_over(sheet, window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Unlimited, |wb, range| {
                         wb.clear(sheet, range)
-                    })
+                    })?;
+                    wb.areas_around_skipped(sheet, &ranges)
                 });
             }
             GridEvent::Jump { direction, extend } => self.jump(*direction, *extend, cx),
@@ -3012,16 +3016,15 @@ impl Workspace {
         let written = match (internal, external) {
             (Some(clip), _) => {
                 let kept = Arc::clone(&clip);
-                let written = self.edit_over(sheet, covered, window, cx, move |wb| {
-                    clip.paste(wb, sheet, origin)
-                });
+                let written =
+                    self.edit_over(sheet, window, cx, move |wb| clip.paste(wb, sheet, origin));
                 // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
                 // paste that was refused keeps a cut too.
                 self.clipboard_source = (!written || !kept.cut).then_some(kept);
                 written
             }
-            (None, Some(rows)) => self.edit_over(sheet, covered, window, cx, move |wb| {
-                wb.set_inputs(sheet, origin, &rows)
+            (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb| {
+                wb.set_inputs(sheet, origin, &rows).map(|()| covered)
             }),
             (None, None) => false,
         };
@@ -3063,17 +3066,22 @@ impl Workspace {
                     .collect()
             });
         let keep = internal.clone();
-        let covered = vec![selection];
-        let queued = self.edit_over(sheet, covered, window, cx, move |wb| {
+        let queued = self.edit_over(sheet, window, cx, move |wb| {
             match (internal, external) {
                 (Some(clip), _) => match targets {
-                    Some(targets) => wb.as_one_undo_step_or_nothing(|wb| {
-                        targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
-                    }),
+                    Some(targets) => {
+                        return wb.as_one_undo_step_or_nothing(|wb| {
+                            let mut written = Vec::new();
+                            for at in targets {
+                                written.extend(clip.paste(wb, sheet, at)?);
+                            }
+                            Ok(written)
+                        });
+                    }
                     None => {
                         let at = clip.shape.first_cell().unwrap_or(clip.range.start);
                         let input = wb.input(clip.sheet, at);
-                        wb.fill_with(sheet, at, &input, selection)
+                        wb.fill_with(sheet, at, &input, selection)?;
                     }
                 },
                 (None, Some(rows)) => {
@@ -3082,10 +3090,11 @@ impl Workspace {
                         .next()
                         .and_then(|row| row.into_iter().next())
                         .unwrap_or_default();
-                    wb.fill_with(sheet, origin, &value, selection)
+                    wb.fill_with(sheet, origin, &value, selection)?;
                 }
-                (None, None) => Ok(()),
+                (None, None) => return Ok(Vec::new()),
             }
+            wb.areas_around_skipped(sheet, &[selection])
         });
         self.clipboard_source = keep;
         if !queued {
@@ -3153,7 +3162,7 @@ impl Workspace {
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         if route == PasteRoute::FillSelection {
-            let written = self.edit_over(sheet, vec![selection], window, cx, move |wb| {
+            let written = self.edit_over(sheet, window, cx, move |wb| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => clipboard::values_only(&text),
@@ -3163,7 +3172,8 @@ impl Workspace {
                     .next()
                     .and_then(|row| row.into_iter().next())
                     .unwrap_or_default();
-                wb.fill_with(sheet, origin, &value, selection)
+                wb.fill_with(sheet, origin, &value, selection)?;
+                wb.areas_around_skipped(sheet, &[selection])
             });
             if !written {
                 return;
@@ -3173,12 +3183,12 @@ impl Workspace {
             return;
         }
         let covered = vec![Range::new(origin, end)];
-        let written = self.edit_over(sheet, covered, window, cx, move |wb| {
+        let written = self.edit_over(sheet, window, cx, move |wb| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => clipboard::values_only(&text),
             };
-            wb.set_inputs(sheet, origin, &rows)
+            wb.set_inputs(sheet, origin, &rows).map(|()| covered)
         });
         if !written {
             return;
@@ -3725,8 +3735,8 @@ impl Workspace {
             self.show_typed(Range::single(pos), &text, cx);
         }
         let dates = yearless_dates();
-        self.edit_over(sheet, vec![Range::single(pos)], window, cx, move |wb| {
-            enter_text(wb, sheet, pos, &text, dates)
+        self.edit_over(sheet, window, cx, move |wb| {
+            enter_text(wb, sheet, pos, &text, dates).map(|()| vec![Range::single(pos)])
         })
     }
 
@@ -3847,8 +3857,10 @@ impl Workspace {
             match found {
                 Ok(totals) if totals.is_empty() => {}
                 Ok(totals) => {
-                    self.edit(window, cx, move |wb| {
-                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)
+                    self.edit_over(sheet, window, cx, move |wb| {
+                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)?;
+                        let targets = totals.iter().map(|total| Range::single(total.target));
+                        Ok(targets.collect())
                     });
                 }
                 Err(auto_sum::TooLarge) => {
@@ -3877,8 +3889,8 @@ impl Workspace {
             // An ISO date is recognised and formatted by the engine in one undo step.
             let text = now.format("%Y-%m-%d").to_string();
             let dates = yearless_dates();
-            self.edit(window, cx, move |wb| {
-                enter_text(wb, sheet, active, &text, dates)
+            self.edit_over(sheet, window, cx, move |wb| {
+                enter_text(wb, sheet, active, &text, dates).map(|()| vec![Range::single(active)])
             });
             return;
         }
@@ -3886,15 +3898,13 @@ impl Workspace {
         // Excel stores a time of day as the fraction of a day.
         let fraction = (now - midnight).num_milliseconds() as f64 / 86_400_000.0;
         let text = fraction.to_string();
-        self.edit(window, cx, move |wb| {
+        self.edit_over(sheet, window, cx, move |wb| {
+            let cell = Range::single(active);
             wb.as_one_undo_step(|wb| {
                 wb.set_input(sheet, active, &text)?;
-                wb.apply_style(
-                    sheet,
-                    Range::single(active),
-                    StyleChange::NumberFormat(NumberFormat::Time),
-                )
-            })
+                wb.apply_style(sheet, cell, StyleChange::NumberFormat(NumberFormat::Time))
+            })?;
+            Ok(vec![cell])
         });
     }
 

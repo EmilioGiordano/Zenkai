@@ -157,6 +157,7 @@ mod tests {
             "\"Sales[Unit Price]\"",
             "'Sales[1]'!A1",
             "Sales[Unit Price",
+            "📈Sales[Unit Price]",
             "SUM($A$1:$B$2)",
         ] {
             assert_eq!(lost.taken_out(kept, Some("Sales")), None, "{kept}");

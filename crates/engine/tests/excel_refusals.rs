@@ -743,7 +743,9 @@ fn links_to_other_workbooks_go_with_every_save() {
         if way == "saved twice" {
             book.set_input(MAIN, at("D2"), "7").unwrap();
             save(&book, &target);
-            book.add_sheet().unwrap();
+            let added = book.add_sheet().unwrap();
+            save(&book, &target);
+            book.hide_sheet(added).unwrap();
             save(&book, &target);
         }
         assert_linked(&target, way);

@@ -339,6 +339,26 @@ fn sheets_added_renamed_and_moved_keep_the_values_of_the_circle() {
 }
 
 #[test]
+fn each_save_of_a_sheet_renamed_added_or_moved_keeps_the_values_of_the_circle() {
+    with_each_reader(|path, mut book, reader| {
+        book.rename_sheet(DATA, "Datos").unwrap();
+        save(&book, path, SaveTarget::Document);
+        assert_all_kept(path, reader);
+        book.add_sheet().unwrap();
+        save(&book, path, SaveTarget::Document);
+        assert_all_kept(path, reader);
+        book.move_sheet(DATA, 0).unwrap();
+        save(&book, path, SaveTarget::Document);
+        // Each sheet stays in its part, and only their order changes.
+        for (sheet, cell, value) in SHOWN {
+            assert_eq!(saved_value(path, sheet, cell), value, "{sheet:?} {cell}");
+        }
+        let swapped = SHOWN.map(|(sheet, cell, text)| (SheetId(1 - sheet.0), cell, text));
+        assert_shown(&open(path, reader), &swapped);
+    });
+}
+
+#[test]
 fn deleting_the_sheet_of_the_circle_and_undoing_it_gives_its_values_back() {
     with_each_reader(|path, mut book, reader| {
         book.delete_sheet(DATA).unwrap();

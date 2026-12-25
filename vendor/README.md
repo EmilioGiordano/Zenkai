@@ -352,6 +352,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/import/mod.rs`). The strings and their numbers are the same. Stands on its own; its
   test loads with `load_from_xlsx_bytes_with_strings`. Test:
   `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
+- The import splits the cell a formula is in, `<sheet>!<cell>`, at the last `!` instead of the
+  first, so a workbook with a formula on a sheet such as `hey!` opens (`parse_reference` in
+  `src/import/worksheets.rs`). Stands on its own. Test:
+  `parse_reference_splits_at_the_last_exclamation_mark` in the same file.
 
 Zenkai-only, not for upstream:
 
@@ -1409,8 +1413,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as they are, with formulas rewritten for where they land; a cut that would split a cached
   array or drop it onto its own cells is refused. A copy stays a new formula that is
   evaluated. `Diff::SetCell` records a cell written as it is, and
-  `UserModel::set_kept_cells` lets a caller such as a sort write such cells as one undo
-  step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
+  `UserModel::set_kept_cells` lets a caller write such cells, the spill cells of a cached
+  array among them, as one undo step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
@@ -1891,6 +1895,30 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   does not hold, as Zenkai keeps data validations, rewrites them in the same way
   (`src/line_edit.rs`, `src/lib.rs`). Needs the two sheet patches above. Test:
   `crates/engine/src/data_validations.rs` in Zenkai.
+- `with_sheets_renamed` renames several sheets in a formula at once, so two can swap their names, and
+  tells a formula that cannot be read from one that does not change (`src/line_edit/name_text.rs`).
+  Needs the patch above. Test: `two_sheets_swap_their_names_at_once` in the same file.
+- A sheet name without quotes in the text of a defined name takes the symbols beside it, as
+  `Sales📈!$A$1`, which Excel quotes and other writers do not. Read as another sheet and cells before,
+  it was renamed or moved by the edits of the wrong sheet. A name beside an invisible character is not
+  read (`src/line_edit/name_text.rs`). Needs the patch that moves the names a row or column edit
+  touches. Tests: `a_name_without_quotes_takes_the_symbols_beside_it`,
+  `a_name_without_a_clear_edge_is_not_read` and, in `names.rs`,
+  `the_symbols_beside_a_sheet_name_belong_to_it`.
+- An error in the text of a defined name is read whole, as `#REF!` was, so `#VALUE!` is not taken for a
+  reference to a sheet called Value (`src/line_edit/name_text.rs`, `src/language/mod.rs`). Needs the
+  patch that moves the names a row or column edit touches. Test: `no_error_is_read_as_a_sheet` in the
+  first file.
+- A formula of a cell that does not parse follows a renamed sheet in its text, as a defined name does,
+  and comes back with the undo (`src/sheet_references.rs`). Needs the patch that gives a rename back.
+  Test: `a_formula_that_does_not_parse_follows_a_renamed_sheet` in
+  `src/test/user_model/test_sheet_references.rs`.
+- The tables of a deleted sheet are left without a sheet until the deletion is undone, so a sheet that
+  takes the name later, and is renamed or undone, no longer takes them along (`tables` in
+  `SheetLosses`, so the bitcode encoding of the history changes). Needs the patch that turns the
+  references to a deleted sheet into `#REF!`. Test:
+  `the_tables_of_a_deleted_sheet_do_not_follow_another_that_takes_its_name` in
+  `src/test/user_model/test_sheet_references.rs`.
 - MROUND rounds up a quotient less than 5E-15 below a tie, as the values Excel computes show, so
   `MROUND(0.285,0.01)` is 0.29 while `MROUND(1.005,0.01)` stays 1
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Test:
@@ -1934,6 +1962,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   read back as a cell of Sheet2 (`src/expressions/parser/stringify.rs`). Needs the `:` patch above.
   Tests: `test_ranges.rs` in `src/expressions/lexer/test` and `src/expressions/parser/tests`,
   `src/test/test_rows_columns.rs` and `crates/engine/tests/ranges_to_functions.rs`.
+- A range between two references, each written there or in INDEX, such as `A$1:INDEX(A:A,ROW())`, is
+  followed as the smallest range that holds both, since what INDEX gives lies inside its first
+  argument. It was evaluated after every edit. OFFSET, INDIRECT, a name or a computed argument at an end, two sheets, LET,
+  LAMBDA, SUMIF and AVERAGEIF with a range to add, and a name that holds such a range inside COUNTIF
+  and the like are still evaluated after every edit (`visit_range_between` in
+  `src/dependency_index.rs`). Needs the incremental recalculation patches. Tests:
+  `src/test/test_bounded_ranges.rs` and `crates/engine/tests/bounded_ranges_recalc.rs`.
 - Every minus of a formula is kept, so `--x` turns text and booleans into numbers and is written
   back; the parser dropped them in pairs, and `SUMPRODUCT(--(A1:A3>0))` gave 0
   (`src/expressions/parser/mod.rs`). Past 64 nested signs a run is read as the one or two that give
@@ -2281,6 +2316,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   behaviour (`is_signed_time_or_rows` in `src/formatter/clock.rs`, `formula_without_prefix` in
   `src/model.rs`). A formula written with `=` is read as before. Needs the patch above that reads
   times. Tests: `src/test/test_signed_times.rs`.
+- `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
+  the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
+  (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
 
 Zenkai-only, not for upstream:
 

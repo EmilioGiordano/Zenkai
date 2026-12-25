@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#673](https://github.com/EmilioGiordano/Zenkai/issues/673))
 - Renaming a sheet renames it in the conditional formats and data validations that read it, as in Excel, and deleting it turns them into `#REF!`. Before, conditional formats kept the old name and stopped working. Undo gives them back.
   ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
+- Saving after renaming, adding, duplicating or moving a sheet keeps the charts, images, comments, tables, pivot tables and links of the workbook, which were dropped with a warning, and those that read a renamed sheet follow its new name. A duplicated sheet still does not get those of its source, and the first save says which. When a part of the file cannot follow with certainty, and after deleting or hiding a sheet, the save still warns and writes the whole file.
+  ([#735](https://github.com/EmilioGiordano/Zenkai/issues/735))
 - Saving after adding, deleting, moving or renaming a sheet keeps data validations, which were dropped with a warning. Editing a sheet no longer drops the validations that Excel stores apart because they read another sheet.
   ([#728](https://github.com/EmilioGiordano/Zenkai/issues/728))
 - Duplicating a sheet copies its data validations, as in Excel, and its page setup, zoom and outline. A validation that reads its own sheet by name reads the copy.
@@ -108,6 +110,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A range that starts with a cell written with its sheet or with `$` and ends in a function or a name, such as `=SUM(Sheet1!B1:INDEX(Sheet1!B:B,3))`, `=SUM($A$1:INDEX(A:A,5))` or a name like `=Data!$A$1:INDEX(Data!$A:$A,COUNTA(Data!$A:$A))`, is calculated, as in Excel. Before, typing one gave `#ERROR!`, and one from a file kept its old value and did not follow edits.
   ([#776](https://github.com/EmilioGiordano/Zenkai/issues/776), [#788](https://github.com/EmilioGiordano/Zenkai/issues/788))
+- An edit no longer recalculates every formula with a range that ends in INDEX, such as `=SUM(A1:INDEX(A:A,ROW()))`, only those that can read the edited cell. Ranges that end in OFFSET, INDIRECT or a name are still recalculated after each edit.
+  ([#788](https://github.com/EmilioGiordano/Zenkai/issues/788))
 - Filling a formula down or right with Ctrl+D, Ctrl+R or the fill handle is faster on large sheets and uses less memory: each cell is written once, and undo keeps nothing for cells that were empty. Entering a formula in a whole selection with Ctrl+Enter and pasting one copied formula over a range take the same path. Pasting many values into cells that formulas read is faster too.
   ([#744](https://github.com/EmilioGiordano/Zenkai/issues/744))
 - Redo of Ctrl+Enter over several areas, or of a paste in several pieces, no longer loses a cell written over the results of an array formula such as SEQUENCE.
@@ -222,6 +226,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- A workbook with an exclamation mark in a sheet name, such as `hey!`, opens and saves as in Excel, with the formulas and names that read that sheet. Before, Zenkai could not open such a file as a workbook, and saving failed after giving a sheet that name.
+  ([#711](https://github.com/EmilioGiordano/Zenkai/issues/711))
 - A save that cannot write the new file, for example because the disk is full, gives that reason. Before, it could say that the file had changed on disk and offer to replace it.
   ([#809](https://github.com/EmilioGiordano/Zenkai/issues/809))
 - Saving after changing the first formula of a filled column no longer says that the file changed on disk when nothing else changed it. The same goes for files of other programs that hold rows Zenkai cannot copy as they are. The warning stays for a file that did change.
@@ -246,6 +252,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#813](https://github.com/EmilioGiordano/Zenkai/issues/813))
 - A workbook with more than 64 MB of text opens. Before, Zenkai saved it without a word and then refused to open it, recovery copies included. A save that would write a file past Zenkai's size limits stops with an error and leaves the one on disk as it was.
   ([#772](https://github.com/EmilioGiordano/Zenkai/issues/772))
+- Zenkai checks every part of a workbook that it parses before opening it, whatever the part is called.
+- A workbook with hundreds of grouped rows always opens. Before, if it also held something the fast reader does not support, Zenkai refused it as a file that could harm it.
 
 ### Window and appearance
 

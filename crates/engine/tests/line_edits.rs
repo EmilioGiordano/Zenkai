@@ -873,48 +873,6 @@ proptest! {
         }
     }
 
-    #[test]
-    fn undo_and_redo_restore_each_sheet_exactly(
-        sheet in sheet(),
-        steps in prop::collection::vec(step(), 1..10),
-        stops in prop::collection::vec(any::<Index>(), 1..4),
-    ) {
-        let mut model = built(&sheet);
-        // The history does not hold what built the workbook.
-        let start = model.undo_depth();
-        let mut states = vec![whole(&model)];
-        for step in steps {
-            if matches!(step, Step::Undo) && states.len() == 1 {
-                continue;
-            }
-            // A refused step, or a move by nothing, is no step of the history.
-            let done = step.apply(&mut model);
-            let depth = model.undo_depth() - start;
-            prop_assert!(done.is_ok() || depth + 1 == states.len(), "{:?}: {:?}", step, done);
-            if depth == states.len() {
-                states.push(whole(&model));
-            } else {
-                states.truncate(depth + 1);
-                prop_assert_eq!(&whole(&model), &states[depth], "{:?}", step);
-            }
-        }
-        let last = states.len() - 1;
-        let mut at = last;
-        let walk = stops.iter().map(|stop| stop.index(states.len()));
-        for stop in walk.chain([0, last, 0]) {
-            while at != stop {
-                if at > stop {
-                    model.undo().unwrap();
-                    at -= 1;
-                } else {
-                    model.redo().unwrap();
-                    at += 1;
-                }
-                prop_assert_eq!(&whole(&model), &states[at], "at {} of {}", at, last);
-            }
-        }
-    }
-
     // What the edit leaves is what a workbook evaluated from nothing holds.
     #[test]
     fn an_edited_sheet_holds_the_values_a_full_evaluation_gives(
@@ -930,6 +888,98 @@ proptest! {
         fresh.evaluate();
         let fresh = UserModel::from_model(fresh);
         prop_assert_eq!(cells(&model), cells(&fresh));
+    }
+}
+
+fn check_undo_and_redo(
+    sheet: &Sheet,
+    steps: Vec<Step>,
+    stops: &[Index],
+) -> Result<(), TestCaseError> {
+    let mut model = built(sheet);
+    // The history does not hold what built the workbook.
+    let start = model.undo_depth();
+    let mut states = vec![whole(&model)];
+    for step in steps {
+        if matches!(step, Step::Undo) && states.len() == 1 {
+            continue;
+        }
+        // A refused step, or a move by nothing, is no step of the history.
+        let done = step.apply(&mut model);
+        let depth = model.undo_depth() - start;
+        prop_assert!(
+            done.is_ok() || depth + 1 == states.len(),
+            "{:?}: {:?}",
+            step,
+            done
+        );
+        if depth == states.len() {
+            states.push(whole(&model));
+        } else {
+            states.truncate(depth + 1);
+            prop_assert_eq!(&whole(&model), &states[depth], "{:?}", step);
+        }
+    }
+    let last = states.len() - 1;
+    let mut at = last;
+    let walk = stops.iter().map(|stop| stop.index(states.len()));
+    for stop in walk.chain([0, last, 0]) {
+        while at != stop {
+            if at > stop {
+                model.undo().unwrap();
+                at -= 1;
+            } else {
+                model.redo().unwrap();
+                at += 1;
+            }
+            prop_assert_eq!(&whole(&model), &states[at], "at {} of {}", at, last);
+        }
+    }
+    Ok(())
+}
+
+// The 512 cases in four tests, so that they run at the same time.
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 128,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn undo_and_redo_restore_each_sheet_exactly_1(
+        sheet in sheet(),
+        steps in prop::collection::vec(step(), 1..10),
+        stops in prop::collection::vec(any::<Index>(), 1..4),
+    ) {
+        check_undo_and_redo(&sheet, steps, &stops)?;
+    }
+
+    #[test]
+    fn undo_and_redo_restore_each_sheet_exactly_2(
+        sheet in sheet(),
+        steps in prop::collection::vec(step(), 1..10),
+        stops in prop::collection::vec(any::<Index>(), 1..4),
+    ) {
+        check_undo_and_redo(&sheet, steps, &stops)?;
+    }
+
+    #[test]
+    fn undo_and_redo_restore_each_sheet_exactly_3(
+        sheet in sheet(),
+        steps in prop::collection::vec(step(), 1..10),
+        stops in prop::collection::vec(any::<Index>(), 1..4),
+    ) {
+        check_undo_and_redo(&sheet, steps, &stops)?;
+    }
+
+    #[test]
+    fn undo_and_redo_restore_each_sheet_exactly_4(
+        sheet in sheet(),
+        steps in prop::collection::vec(step(), 1..10),
+        stops in prop::collection::vec(any::<Index>(), 1..4),
+    ) {
+        check_undo_and_redo(&sheet, steps, &stops)?;
     }
 }
 
