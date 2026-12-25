@@ -9,6 +9,7 @@ use ironcalc::base::expressions::types::Area;
 use ironcalc::base::{Model, Recalculation, UserModel};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+use zenkai_engine::run_with_engine_stack;
 
 const ROWS: i32 = 12;
 const VALUE_COLUMNS: i32 = 3;
@@ -235,8 +236,18 @@ fn compare(model: &UserModel, op: &Op) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+// Formulas that read one another nest deeper than the stack of a test holds in an unoptimized
+// build.
 #[test]
 fn ranges_to_index_match_a_full_evaluation() {
+    run_with_engine_stack(|| {
+        check_random_edits();
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn check_random_edits() {
     let config = Config {
         cases: 1500,
         failure_persistence: None,
