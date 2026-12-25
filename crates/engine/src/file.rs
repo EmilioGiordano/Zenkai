@@ -39,6 +39,7 @@ pub enum Unsupported {
     PrinterSettings,
     DamagedFilter,
     ErrorValues,
+    ExcessConditionalFormats,
 }
 
 impl Unsupported {
@@ -71,6 +72,7 @@ impl Unsupported {
             Unsupported::PrinterSettings => "printer settings",
             Unsupported::DamagedFilter => "a damaged filter",
             Unsupported::ErrorValues => "error values a file cannot hold",
+            Unsupported::ExcessConditionalFormats => "conditional formatting rules past the limit",
         }
     }
 }

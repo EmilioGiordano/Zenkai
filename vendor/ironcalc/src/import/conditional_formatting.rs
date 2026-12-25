@@ -15,6 +15,18 @@ use ironcalc_base::types::{Color, Dxf, Theme};
 use super::styles::parse_dxf;
 use super::util::{get_attribute, get_color};
 
+/// The rules read from a workbook, over all its sheets. Each one costs memory and time at
+/// every calculation, and a small part can hold hundreds of thousands.
+pub(super) const MAX_RULES: usize = 262_144;
+
+/// What a sheet's rules are read into.
+#[derive(Debug)]
+pub(super) struct LoadedRules {
+    pub(super) rules: Vec<ConditionalFormatting>,
+    /// The sheet holds more rules than `room` had place for.
+    pub(super) cut: bool,
+}
+
 fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
     let val = node.attribute("val").unwrap_or("0");
     match node.attribute("type").unwrap_or("num") {
@@ -195,7 +207,8 @@ fn parse_x14_standalone_rules(
     ws: Node,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
-) -> Result<Vec<ConditionalFormatting>, XlsxError> {
+    room: usize,
+) -> Result<LoadedRules, XlsxError> {
     let mut result = Vec::new();
     for ext_lst in ws.children().filter(|n| n.has_tag_name("extLst")) {
         for ext in ext_lst.children().filter(|n| n.has_tag_name("ext")) {
@@ -217,6 +230,15 @@ fn parse_x14_standalone_rules(
                     };
 
                     for rule in cf.children().filter(|n| n.has_tag_name("cfRule")) {
+                        if !matches!(rule.attribute("type"), Some("iconSet" | "expression")) {
+                            continue;
+                        }
+                        if result.len() == room {
+                            return Ok(LoadedRules {
+                                rules: result,
+                                cut: true,
+                            });
+                        }
                         let priority = rule
                             .attribute("priority")
                             .unwrap_or("0")
@@ -242,7 +264,10 @@ fn parse_x14_standalone_rules(
             }
         }
     }
-    Ok(result)
+    Ok(LoadedRules {
+        rules: result,
+        cut: false,
+    })
 }
 
 /// Builds a [`CfRule`] from an x14 `iconSet` cfRule node, or `None` if the node
@@ -420,17 +445,23 @@ pub(super) fn load_conditional_formatting(
     ws: Node,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
-) -> Result<Vec<ConditionalFormatting>, XlsxError> {
+    room: usize,
+) -> Result<LoadedRules, XlsxError> {
     let x14_data_bars = parse_x14_data_bars(ws, theme);
     let mut result = Vec::new();
+    let mut cut = false;
 
-    for cf in ws
+    'sheet: for cf in ws
         .children()
         .filter(|n| n.has_tag_name("conditionalFormatting"))
     {
         let range = get_attribute(&cf, "sqref")?.to_string();
 
         for cf_rule in cf.children().filter(|n| n.has_tag_name("cfRule")) {
+            if result.len() == room {
+                cut = true;
+                break 'sheet;
+            }
             let priority = cf_rule
                 .attribute("priority")
                 .unwrap_or("0")
@@ -722,7 +753,9 @@ pub(super) fn load_conditional_formatting(
         }
     }
 
-    result.extend(parse_x14_standalone_rules(ws, theme, dxfs)?);
+    let extended = parse_x14_standalone_rules(ws, theme, dxfs, room - result.len())?;
+    cut |= extended.cut;
+    result.extend(extended.rules);
 
     // Excel: priority=1 is the most important rule (lowest number wins).
     // IronCalc: the highest priority number wins (new rules get max+1 and override old ones).
@@ -734,7 +767,7 @@ pub(super) fn load_conditional_formatting(
         }
     }
 
-    Ok(result)
+    Ok(LoadedRules { rules: result, cut })
 }
 
 #[cfg(test)]
@@ -783,7 +816,9 @@ mod tests {
         let doc = parse_ws(xml);
         let ws = doc.root_element();
         let mut dxfs: Vec<Dxf> = Vec::new();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut dxfs).unwrap();
+        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut dxfs, MAX_RULES)
+            .unwrap()
+            .rules;
 
         // Both expression rules are imported.
         assert_eq!(rules.len(), 2);
@@ -832,7 +867,9 @@ mod tests {
         </worksheet>"#;
         let doc = parse_ws(xml);
         let ws = doc.root_element();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new()).unwrap();
+        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new(), MAX_RULES)
+            .unwrap()
+            .rules;
         assert_eq!(rules.len(), 3);
         // Excel priority=1 (most important) must map to the highest IronCalc number (3).
         let p: Vec<u32> = rules.iter().map(|r| r.priority).collect();
@@ -866,7 +903,9 @@ mod tests {
         </worksheet>"#;
         let doc = parse_ws(xml);
         let ws = doc.root_element();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new()).unwrap();
+        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new(), MAX_RULES)
+            .unwrap()
+            .rules;
         assert_eq!(rules.len(), 1);
         // Single rule: max+1-priority = 5+1-5 = 1
         assert_eq!(rules[0].priority, 1);
@@ -883,7 +922,9 @@ mod tests {
         </worksheet>"#;
         let doc = parse_ws(xml);
         let ws = doc.root_element();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new()).unwrap();
+        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new(), MAX_RULES)
+            .unwrap()
+            .rules;
         assert_eq!(rules.len(), 2);
         let above = rules
             .iter()
@@ -895,5 +936,34 @@ mod tests {
             .unwrap();
         // Excel priority=1 should be highest in IronCalc.
         assert!(above.priority > dup.priority);
+    }
+
+    #[test]
+    fn rules_past_the_room_left_are_not_read_and_the_sheet_says_so() {
+        let rule = |kind: &str| format!(r#"<cfRule type="{kind}" priority="1"/>"#);
+        let xml = format!(
+            r#"<worksheet xmlns:x14="x" xmlns:xm="y">
+            <conditionalFormatting sqref="A1">{}{}</conditionalFormatting>
+            <extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting>
+              <x14:cfRule type="dataBar" id="1"/>
+              <x14:cfRule type="expression" priority="1"><xm:f>TRUE</xm:f></x14:cfRule>
+              <xm:sqref>A1</xm:sqref>
+            </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>
+        </worksheet>"#,
+            rule("containsBlanks"),
+            rule("containsErrors")
+        );
+        let doc = parse_ws(&xml);
+        for (room, read, cut) in [(0, 0, true), (1, 1, true), (2, 2, true), (3, 3, false)] {
+            let loaded = load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut Vec::new(),
+                room,
+            )
+            .unwrap();
+            assert_eq!(loaded.rules.len(), read, "room for {room}");
+            assert_eq!(loaded.cut, cut, "room for {room}");
+        }
     }
 }

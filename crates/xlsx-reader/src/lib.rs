@@ -101,6 +101,8 @@ pub struct OpenedBook {
     pub layout: PackageLayout,
     // By position, as the layout's worksheets.
     pub notes: Vec<Option<NoteParts>>,
+    // The positions of the sheets read without all their conditional formatting rules.
+    pub sheets_with_rules_cut: Vec<usize>,
 }
 
 // Parts the model never uses and IronCalc's importer never parses are never
@@ -364,10 +366,17 @@ fn read_phases<R: Read + Seek>(
     drop(replaced);
     check_not_cancelled(cancel)?;
 
-    let mut workbook = tracing::info_span!("open_ironcalc_load").in_scope(|| {
+    let ironcalc::import::LoadedWorkbook {
+        mut workbook,
+        sheets_with_rules_cut,
+    } = tracing::info_span!("open_ironcalc_load").in_scope(|| {
         guarded(|| {
-            ironcalc::import::load_from_xlsx_bytes_with_strings(
-                &stub, strings, name, locale, timezone,
+            ironcalc::import::load_from_xlsx_bytes_reporting(
+                &stub,
+                Some(strings),
+                name,
+                locale,
+                timezone,
             )
             .map_err(|e| ReadError::Unreadable(format!("{e:?}")))
         })
@@ -457,6 +466,7 @@ fn read_phases<R: Read + Seek>(
             sheet_tables,
             layout,
             notes,
+            sheets_with_rules_cut,
         })
 }
 
