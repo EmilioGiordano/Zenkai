@@ -9,6 +9,12 @@ use crate::ReadError;
 // any thread; a 100,000-level part overflowed the 256 MB engine stack.
 pub const MAX_XML_DEPTH: usize = 256;
 
+// roxmltree compares each attribute of an element with the ones before it, and copies the
+// namespaces in scope to each element that declares one, so an element is charged for its own
+// attributes and those of the elements around it. Excel writes fewer than 100, on the
+// definition of a pivot table.
+const MAX_ATTRIBUTES_IN_SCOPE: usize = 256;
+
 pub(crate) fn is_xml_part(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.ends_with(".xml") || name.ends_with(".rels")
@@ -34,7 +40,10 @@ enum State {
 // Malformed input is left to the parser, which refuses it before it nests any deeper.
 pub(crate) struct NestingCheck<'p> {
     part: &'p str,
-    depth: usize,
+    // The attributes in scope in each open element, the innermost last.
+    open: Vec<usize>,
+    // The same for the tag being read.
+    in_tag: usize,
     state: State,
 }
 
@@ -42,7 +51,8 @@ impl<'p> NestingCheck<'p> {
     pub(crate) fn new(part: &'p str) -> NestingCheck<'p> {
         NestingCheck {
             part,
-            depth: 0,
+            open: Vec::new(),
+            in_tag: 0,
             state: State::Text,
         }
     }
@@ -56,11 +66,14 @@ impl<'p> NestingCheck<'p> {
                     b'/' => State::Close,
                     b'?' => State::Instruction { question: false },
                     b'!' => State::Declaration,
-                    _ => self.in_open_tag(byte, 0, false)?,
+                    _ => {
+                        self.in_tag = self.open.last().copied().unwrap_or(0);
+                        self.in_open_tag(byte, 0, false)?
+                    }
                 },
                 State::Open { quote, slash } => self.in_open_tag(byte, quote, slash)?,
                 State::Close if byte == b'>' => {
-                    self.depth = self.depth.saturating_sub(1);
+                    self.open.pop();
                     State::Text
                 }
                 State::Close => State::Close,
@@ -103,7 +116,7 @@ impl<'p> NestingCheck<'p> {
 
     // Whether what comes next is a child of the root, or what follows the last one.
     pub(crate) fn between_items(&self) -> bool {
-        self.depth == 1 && matches!(self.state, State::Text)
+        self.open.len() == 1 && matches!(self.state, State::Text)
     }
 
     fn in_open_tag(&mut self, byte: u8, quote: u8, slash: bool) -> Result<State, ReadError> {
@@ -115,18 +128,28 @@ impl<'p> NestingCheck<'p> {
             });
         }
         match byte {
-            b'"' | b'\'' => Ok(State::Open {
-                quote: byte,
-                slash: false,
-            }),
+            b'"' | b'\'' => {
+                self.in_tag += 1;
+                if self.in_tag > MAX_ATTRIBUTES_IN_SCOPE {
+                    return Err(ReadError::Unsafe(format!(
+                        "part {} holds an element with more than {MAX_ATTRIBUTES_IN_SCOPE} \
+                         attributes, counting those around it",
+                        self.part
+                    )));
+                }
+                Ok(State::Open {
+                    quote: byte,
+                    slash: false,
+                })
+            }
             b'/' => Ok(State::Open {
                 quote: 0,
                 slash: true,
             }),
             b'>' => {
                 if !slash {
-                    self.depth += 1;
-                    if self.depth > MAX_XML_DEPTH {
+                    self.open.push(self.in_tag);
+                    if self.open.len() > MAX_XML_DEPTH {
                         return Err(ReadError::Unsafe(format!(
                             "part {} nests elements deeper than {MAX_XML_DEPTH} levels",
                             self.part
