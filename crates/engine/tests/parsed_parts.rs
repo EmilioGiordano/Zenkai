@@ -2,10 +2,10 @@
 // part nothing parses is left alone.
 #![allow(clippy::unwrap_used)]
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
-use zenkai_engine::{Engine, EngineError, XlsxReader, open_xlsx_with};
+use zenkai_engine::{Engine, EngineError, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx};
 use zenkai_types::{CellPos, SheetId};
 
 const READERS: [XlsxReader; 3] = [XlsxReader::Fast, XlsxReader::IronCalc, XlsxReader::Shadow];
@@ -371,6 +371,74 @@ fn what_is_left_of_a_sheet_without_its_cells_is_checked() {
             let nested = matches!(&error, Some(EngineError::Unsafe(reason)) if reason.contains("nests elements deeper"));
             assert_eq!(nested, refused, "{levels} {reader:?}: {error:?}");
             assert_eq!(error.is_some(), refused, "{levels} {reader:?}: {error:?}");
+        }
+    }
+}
+
+// More grouped rows than the levels a part may nest, with the attributes Excel gives them.
+fn with_grouped_rows(count: usize) -> Parts {
+    let rows: String = (2..2 + count)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}" spans="1:1" outlineLevel="1" x14ac:dyDescent="0.25"><c r="A{row}"><v>{row}</v></c></row>"#
+            )
+        })
+        .collect();
+    let mut parts = workbook();
+    let (_, body) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *body = String::from_utf8(std::mem::take(body))
+        .unwrap()
+        .replace(
+            "<worksheet ",
+            r#"<worksheet xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac" "#,
+        )
+        .replace("</sheetData>", &format!("{rows}</sheetData>"))
+        .into_bytes();
+    parts
+}
+
+fn saved_sheet(path: &Path) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet)
+        .unwrap();
+    sheet
+}
+
+#[test]
+fn a_sheet_with_hundreds_of_grouped_rows_opens_and_keeps_their_levels() {
+    const ROWS: usize = 300;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grouped.xlsx");
+    let copy = dir.path().join("copy.xlsx");
+    let grouped = with_grouped_rows(ROWS);
+    // The fast reader leaves a file with a part stored twice to the fallback.
+    let mut left_to_fallback = grouped.clone();
+    left_to_fallback.push(left_to_fallback[0].clone());
+    for (parts, falls_back) in [(grouped, false), (left_to_fallback, true)] {
+        write(&path, &parts);
+        for reader in READERS {
+            let mut opened = open_xlsx_with(&path, reader)
+                .unwrap_or_else(|error| panic!("{reader:?}, falls back {falls_back}: {error}"));
+            assert_eq!(
+                opened.fallback.is_some(),
+                falls_back && reader == XlsxReader::Fast,
+                "{reader:?}"
+            );
+            opened
+                .workbook
+                .set_input(SheetId(0), CellPos::parse_a1("B1").unwrap(), "edited")
+                .unwrap();
+            let snapshot = opened.workbook.save_snapshot(&copy, SaveTarget::Copy);
+            save_xlsx(snapshot.unwrap()).unwrap();
+            let levels = saved_sheet(&copy).matches(r#"outlineLevel="1""#).count();
+            assert_eq!(levels, ROWS, "{reader:?}, falls back {falls_back}");
         }
     }
 }
