@@ -850,17 +850,17 @@ impl Document {
         let workbook = self.workbook()?;
         let mut unread = None;
         let mut cells = read_cells_noting(&workbook, self.sheet, ranges, formulas, &mut unread);
-        add_rule_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
+        add_formatted_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
         note_unread_styles(self.sheet, unread);
         Some(cells)
     }
 }
 
-// The first rule style the engine could not read in one refresh, logged once per sheet and
+// The first style the engine could not read in one refresh, logged once per sheet and
 // refresh instead of once per cell.
 fn note_unread_styles(sheet: SheetId, unread: Option<EngineError>) {
     if let Some(error) = unread {
-        tracing::warn!(%error, sheet = sheet.0, "conditional styles unread; showing the cells' own styles");
+        tracing::warn!(%error, sheet = sheet.0, "styles unread; showing the cells without them");
     }
 }
 
@@ -901,10 +901,10 @@ fn read_cells_noting(
         .collect()
 }
 
-// A rule over a whole column formats the blank cells below the used range too, and
+// A column, a row or a rule over them formats the blank cells past the used range too, and
 // `read_cells` stops one row and column past it. Only the cells of the ranges asked for are
 // asked, so the work follows what is on screen.
-fn add_rule_blanks(
+fn add_formatted_blanks(
     workbook: &Workbook,
     sheet: SheetId,
     ranges: &[Range],
@@ -913,24 +913,34 @@ fn add_rule_blanks(
 ) {
     let end = workbook.used_end(sheet);
     let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
-    let beyond = ranges
+    let beyond: Vec<CellPos> = ranges
         .iter()
         .flat_map(Range::positions)
-        .filter(|pos| pos.row > limit.row || pos.col > limit.col);
+        .filter(|pos| pos.row > limit.row || pos.col > limit.col)
+        .collect();
+    let mut show = |pos, style| {
+        if draws_nothing(&style) {
+            cells.remove(&pos);
+        } else {
+            let blank = GridCell {
+                text: "".into(),
+                kind: zenkai_types::ValueKind::Empty,
+                style,
+                number_as_text: false,
+            };
+            cells.insert(pos, blank);
+        }
+    };
+    match workbook.line_styles(sheet, &beyond) {
+        Ok(styles) => styles.into_iter().for_each(|(pos, style)| show(pos, style)),
+        Err(error) => {
+            unread.get_or_insert(error);
+        }
+    }
     for pos in beyond {
         match workbook.rule_style(sheet, pos) {
-            Ok(Some(style)) if !draws_nothing(&style) => {
-                cells.insert(
-                    pos,
-                    GridCell {
-                        text: "".into(),
-                        kind: zenkai_types::ValueKind::Empty,
-                        style,
-                        number_as_text: false,
-                    },
-                );
-            }
-            Ok(_) => {}
+            Ok(Some(style)) => show(pos, style),
+            Ok(None) => {}
             Err(error) => {
                 unread.get_or_insert(error);
             }
