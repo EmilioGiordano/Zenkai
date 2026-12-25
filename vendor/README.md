@@ -1281,6 +1281,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   recalculation patches and the patch below. Tests: `src/circles.rs`,
   `src/test/user_model/test_circular_values.rs`, `crates/engine/tests/circular_values.rs` and
   `crates/engine/tests/incremental_recalc.rs`.
+- Once the circles of an opened file have their values back, only what reads them and the
+  volatile formulas, with what reads those, are evaluated again, and the dependency index is
+  kept. The whole workbook is evaluated again, as before, when it holds a formula that spills or
+  one of the cells to evaluate is an array, when a circle was left without its values or another
+  comes to light, and past `MAX_EVALUATED_AGAIN` (1,000,000 cells) or `MAX_DEPENDENT_VISITS`
+  (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
+  `src/dependency_index.rs`). Needs the patch above. Tests: `src/test/test_circle_evaluation.rs`.
 - `N` and `T` count as functions that give the same value wherever their formula is, so a row or
   column edit does not evaluate them again (`src/line_plan.rs`). Needs the patch that works out
   which formulas such an edit may change. Test: `src/test/test_line_recalculation.rs`.
