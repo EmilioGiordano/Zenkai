@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use zenkai_engine::{Engine, MAX_FILL_CELLS};
-use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range};
+use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range, SheetId};
 
 use super::Workspace;
 use super::paste_special_run::{CancelPaste, PasteKind, Pasting};
@@ -19,6 +19,8 @@ struct Block {
 }
 
 impl Block {
+    const ONE: Block = Block { size: 1, held: 1 };
+
     // Excel's rule: one selected line takes the whole block, an exact multiple repeats it, and
     // anything else (`None`) pastes once. Excel fills the sheet to its end; this stops at `used`.
     fn lines_over(self, start: u32, selected: u32, used: u32, sheet: u32) -> Option<u32> {
@@ -59,6 +61,16 @@ fn filled_area(selection: Range, rows: Block, cols: Block, used_end: CellPos) ->
     Some(Range::new(start, end))
 }
 
+pub(super) fn one_value(rows: &[Vec<String>]) -> Option<&str> {
+    match rows {
+        [row] => match row.as_slice() {
+            [value] => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Workspace {
     // Fill is only ever an addition: whatever cannot be filled (a cut, a selection that is not
     // a multiple, merged cells, a fill past the limit, a busy workbook) is pasted once.
@@ -77,6 +89,15 @@ impl Workspace {
         let target = self.fill_target(selection, rows, cols)?;
         let once = (target.rows(), u32::from(target.cols())) == (rows.held, cols.held);
         (!once || !is_whole_line(clip.range)).then_some(target)
+    }
+
+    // A formula in the text is pasted once: which cell Excel reads it from is not known.
+    pub(super) fn one_value_target(&self, value: &str, selection: Range) -> Option<Range> {
+        let document = self.documents.active()?;
+        if document.workbook()?.is_formula(value) {
+            return None;
+        }
+        self.fill_target(selection, Block::ONE, Block::ONE)
     }
 
     fn fill_target(&self, selection: Range, rows: Block, cols: Block) -> Option<Range> {
@@ -116,5 +137,26 @@ impl Workspace {
             cancel: CancelPaste::default(),
         };
         self.begin_paste_special(pasting, window, cx);
+    }
+
+    pub(super) fn fill_with_outside_value(
+        &mut self,
+        sheet: SheetId,
+        value: String,
+        target: Range,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let written = self.edit_over(sheet, window, cx, move |workbook| {
+            workbook.fill_with(sheet, target.start, &value, target)?;
+            workbook.areas_around_skipped(sheet, &[target])
+        });
+        if !written {
+            return;
+        }
+        self.grid.update(cx, |grid, cx| {
+            grid.set_marquee(&[], cx);
+            grid.select(target.start, target.end, cx);
+        });
     }
 }
