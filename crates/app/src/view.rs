@@ -45,6 +45,8 @@ mod areas;
 #[cfg(test)]
 mod autofit_paths;
 #[cfg(test)]
+mod busy_pill_paths;
+#[cfg(test)]
 mod calm_panels_paths;
 #[cfg(test)]
 mod calm_panels_strips;
@@ -4199,6 +4201,7 @@ impl Workspace {
                         .when(self.open_loads.newest_cancellable(), |pill| {
                             pill.child(
                                 Button::new("cancel-open")
+                                    .debug_selector(|| "cancel-open".into())
                                     .small()
                                     .label(t!("button.cancel"))
                                     .tooltip(keymap::labeled(
