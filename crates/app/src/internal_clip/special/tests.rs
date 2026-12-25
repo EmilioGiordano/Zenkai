@@ -2,7 +2,7 @@ use proptest::prelude::*;
 use zenkai_engine::{Blanks, Engine, EngineError, Operation, Orientation, Workbook};
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, LineAxis, NumberFormat, Range, Rgb, RowIdx, SheetId,
-    StyleChange,
+    StyleChange, ValueKind,
 };
 
 use super::{Choice, Content, Merges, Paste, Refusal, Written};
@@ -986,5 +986,81 @@ fn a_block_tiled_over_a_target_that_contains_it_repeats_the_copied_block() {
         );
         book.undo().unwrap();
         assert_eq!(snapshot(&book), before, "{content:?} {operation:?}");
+    }
+}
+
+#[test]
+fn the_values_of_texts_stay_the_same_texts_under_any_format_of_the_target() {
+    const TEXTS: [&str; 6] = ["00123", "+5", "TRUE", "=1+1", "'x", "007"];
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = ["'00123", "'+5", "'TRUE", "'=1+1", "''x", "=\"00\"&\"7\""]
+        .iter()
+        .map(|input| vec![(*input).to_string()])
+        .collect();
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    book.set_number_format(SHEET, range("D1:D6"), "@").unwrap();
+    book.set_number_format(SHEET, range("F3"), "@").unwrap();
+    let clip = copy(&mut book, "A1:A6", &[], false);
+    for (target, orientation) in [
+        ("C1:C6", Orientation::AsCopied),
+        ("D1:D6", Orientation::AsCopied),
+        ("E3:J3", Orientation::Transposed),
+    ] {
+        clip.paste_special(
+            &mut book,
+            SHEET,
+            range(target),
+            choice(Content::Values, orientation),
+        )
+        .unwrap();
+        for (pos, text) in range(target).positions().zip(TEXTS) {
+            let pasted = book.cell(SHEET, pos);
+            assert_eq!(pasted.kind, ValueKind::Text, "{target}: {text}");
+            assert_eq!(pasted.text, text, "{target}");
+        }
+    }
+}
+
+#[test]
+fn the_values_of_a_text_stay_a_text_over_a_selection_and_with_skip_blanks() {
+    for (blanks, target) in [(Blanks::Paste, "C1:C3"), (Blanks::Skip, "C1")] {
+        for text in ["00123", "+5", "TRUE", "=1+1", "'x"] {
+            let mut book = Workbook::new_empty().unwrap();
+            book.set_input(SHEET, cell("A1"), &format!("'{text}"))
+                .unwrap();
+            book.set_number_format(SHEET, range("C2"), "@").unwrap();
+            let clip = copy(&mut book, "A1", &[], false);
+            written(
+                &clip,
+                &mut book,
+                target,
+                operation_choice(Content::Values, Operation::None, blanks),
+            );
+            for pos in range(target).positions() {
+                let pasted = book.cell(SHEET, pos);
+                assert_eq!(pasted.kind, ValueKind::Text, "{pos}: {text}");
+                assert_eq!(pasted.text, text, "{pos}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_logical_value_stays_one_in_a_paste_of_values() {
+    for target in ["C1", "C1:C3"] {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, cell("A1"), "TRUE").unwrap();
+        let expected = book.cell(SHEET, cell("A1"));
+        assert_ne!(expected.kind, ValueKind::Text);
+        let clip = copy(&mut book, "A1", &[], false);
+        written(
+            &clip,
+            &mut book,
+            target,
+            operation_choice(Content::Values, Operation::None, Blanks::Paste),
+        );
+        for pos in range(target).positions() {
+            assert_eq!(book.cell(SHEET, pos).kind, expected.kind, "{pos}");
+        }
     }
 }

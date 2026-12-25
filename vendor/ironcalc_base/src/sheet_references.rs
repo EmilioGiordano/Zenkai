@@ -13,7 +13,7 @@ use crate::expressions::parser::stringify::{rename_sheet_in_node, to_rc_format};
 use crate::expressions::parser::structured_reference::{any_node, change_leaves};
 use crate::expressions::parser::Node;
 use crate::expressions::token::Error;
-use crate::line_edit::{rule_formulas, with_sheet_lost, with_sheet_renamed, LostName};
+use crate::line_edit::{rule_formulas, with_sheet_lost, with_sheet_renamed, LostColumns, LostName};
 use crate::model::Model;
 use crate::types::Worksheet;
 
@@ -139,6 +139,7 @@ impl Model<'_> {
         });
         let losses = SheetLosses {
             formulas,
+            // Before the tables lose their sheet, which tells whose they are.
             names: self.lose_sheet_in_names(&deleted.name),
             rules: self.rewrite_rules(&|formula| with_sheet_lost(formula, &deleted.name)),
             tables: self.lose_tables_of(&deleted.name),
@@ -260,9 +261,17 @@ impl Model<'_> {
     }
 
     fn lose_sheet_in_names(&mut self, sheet: &str) -> Vec<LostName> {
+        let mut tables = LostColumns::default();
+        for table in self.workbook.tables.values() {
+            if table.sheet_name == sheet {
+                tables.insert_table(&table.name);
+            }
+        }
         let mut lost = Vec::new();
         for (place, name) in (0u32..).zip(&mut self.workbook.defined_names) {
-            if let Some(formula) = with_sheet_lost(&name.formula, sheet) {
+            let left = with_sheet_lost(&name.formula, sheet);
+            let read = left.as_deref().unwrap_or(&name.formula);
+            if let Some(formula) = tables.taken_out(read, None).or(left) {
                 lost.push(LostName::new(place, name));
                 name.formula = formula;
             }

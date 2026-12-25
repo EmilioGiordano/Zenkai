@@ -71,6 +71,8 @@ mod condfmt_paths;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
+#[cfg(test)]
+mod delete_sheet_paths;
 pub(crate) mod dialog_button;
 pub(crate) mod dialog_controls;
 #[cfg(test)]
@@ -204,6 +206,7 @@ mod trace_select;
 mod typed_dates_paths;
 #[cfg(test)]
 mod typed_text_paths;
+mod typing_kept;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
@@ -215,6 +218,7 @@ use agent_calls::{AgentLink, Decision};
 use areas::{Budget, in_areas_step, in_every_area, total_cells};
 use chat_dock::ChatDock;
 use region_scan::{Verdict, any_time};
+use typing_kept::Typing;
 use zenkai_agent::settings::{HeldChange, PermissionMode};
 
 use crate::actions::*;
@@ -225,7 +229,7 @@ use crate::calm::{Calm, Rule, SHELL_RADIUS};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
-use crate::clipboard;
+use crate::clipboard::{self, LeftCopy, PastedValue};
 use crate::close_prompt::{CloseGoal, Departure};
 use crate::csv_export_size::ExportSize;
 use crate::csv_io;
@@ -345,6 +349,11 @@ enum StructureEdit {
     FreezePanes,
 }
 
+fn first_value(rows: Vec<Vec<PastedValue>>) -> PastedValue {
+    let first = rows.into_iter().flatten().next();
+    first.unwrap_or_else(|| PastedValue::Typed(String::new()))
+}
+
 // The window keeps the tooltip of a component `Button` until the pointer leaves it, so it stays
 // when the pill goes away first. This one goes with its element.
 fn pill_tip(name: &'static str, tip: String) -> Stateful<Div> {
@@ -422,6 +431,7 @@ pub struct Workspace {
     last_recalc: Option<Duration>,
     diagnostics: bool,
     clipboard_source: Option<Arc<InternalClip>>,
+    left_copy: Option<LeftCopy>,
     format_painter: crate::format_painter::FormatPainter,
     pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
@@ -736,6 +746,7 @@ impl Workspace {
             last_recalc: None,
             diagnostics: false,
             clipboard_source: None,
+            left_copy: None,
             format_painter: crate::format_painter::FormatPainter::Off,
             pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
@@ -1052,6 +1063,7 @@ impl Workspace {
 
     fn retry_missed(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         let shown = self.documents.active_id() == Some(id);
+        let typed_on = self.sheet_typed_on(id, cx);
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
@@ -1059,6 +1071,7 @@ impl Workspace {
         if document.sheets_stale() {
             let sheet_before = document.sheet;
             document.sync_sheets();
+            let typing = Typing::after_change(typed_on, document);
             let sheets_version = document.sheets_version();
             let left_hidden = document.take_left_hidden();
             if document.sheets_stale() {
@@ -1072,8 +1085,9 @@ impl Workspace {
                         cx,
                     );
                 }
-                if shown && self.active_sheet() != Some(sheet_before) {
-                    self.load_sheet_view(cx);
+                let moved = self.active_sheet() != Some(sheet_before);
+                if shown && (moved || typing == Typing::SheetGone) {
+                    self.show_changed_sheets(typing, cx);
                 }
             }
             cx.notify();
@@ -1454,15 +1468,10 @@ impl Workspace {
                     self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
                     return;
                 };
-                let pos = *pos;
-                self.grid.update(cx, |grid, cx| {
-                    let caret = text.len();
-                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
-                    grid.opened_on_the_cell_text();
-                    if filled {
-                        grid.enter_only_if_changed();
-                    }
-                });
+                self.edit_in_cell(*pos, text, cx);
+                if filled {
+                    self.grid.update(cx, |grid, _| grid.enter_only_if_changed());
+                }
             }
             GridEvent::Commit { pos, text } => {
                 if let Some(sheet) = self.active_sheet() {
@@ -1688,6 +1697,7 @@ impl Workspace {
                 let shown = this.documents.active_id() == Some(id);
                 this.finish_filter_job(id, cx);
                 this.finish_rotation_job(id, cx);
+                let typed_on = this.sheet_typed_on(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
@@ -1729,8 +1739,10 @@ impl Workspace {
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();
                 let review = document.finish_review();
+                let typing = Typing::after_change(typed_on, document);
                 if let Some(target) = sheet_after_batch
                     && errors.is_empty()
+                    && typing != Typing::OnItsSheet
                 {
                     document.sheet = target;
                     document.keep_sheet_shown();
@@ -1757,9 +1769,9 @@ impl Workspace {
                     this.review_caught_up(caught_up, cx);
                 }
                 if shown {
-                    if sheet_changed {
+                    if sheet_changed || typing == Typing::SheetGone {
                         this.check_format_painter_source_sheet(cx);
-                        this.load_sheet_view(cx);
+                        this.show_changed_sheets(typing, cx);
                     } else {
                         // Edits can insert rows, resize, merge or freeze; refresh the
                         // layout without moving the selection.
@@ -2962,6 +2974,7 @@ impl Workspace {
             Some(Ok(CopyOutcome::Copied(clip))) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
                 self.clipboard_source = Some(Arc::new(clip));
+                self.left_copy = None;
                 if self.active_sheet() == Some(sheet) {
                     self.grid
                         .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
@@ -3002,9 +3015,14 @@ impl Workspace {
         };
         let origin = self.grid.read(cx).selection().active;
         let internal = self.clipboard_source.take_if(|clip| clip.text == text);
-        let tiled = internal
-            .as_ref()
-            .and_then(|clip| self.tiled_target(clip, selection));
+        let external = internal
+            .is_none()
+            .then(|| clipboard::fields(&text, self.left_copy.as_ref()));
+        let outside_value = external.as_deref().and_then(paste_tiled::one_value);
+        let tiled = match &internal {
+            Some(clip) => self.tiled_target(clip, selection),
+            None => outside_value.and_then(|value| self.one_value_target(value, selection)),
+        };
         if tiled.is_none()
             && internal
                 .as_ref()
@@ -3014,7 +3032,6 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.paste_past_sheet_edge"), cx);
             return;
         }
-        let external = internal.is_none().then(|| clipboard::parse_tsv(&text));
         let (height, width) = match (&internal, &external) {
             (Some(clip), _) => (clip.shape.row_count(), clip.shape.col_count()),
             (None, rows) => {
@@ -3050,13 +3067,19 @@ impl Workspace {
                 return;
             }
             PasteRoute::FillSelection => {
-                self.fill_filtered_selection(internal, external, selection, window, cx);
+                let filled = tiled.unwrap_or(selection);
+                self.fill_filtered_selection(internal, external, filled, window, cx);
                 return;
             }
             PasteRoute::Plain => {}
         }
         if let (Some(clip), Some(target)) = (internal.clone(), tiled) {
             self.paste_tiled(clip, target, window, cx);
+            return;
+        }
+        if let (Some(value), Some(target)) = (outside_value, tiled) {
+            let value = value.clone();
+            self.fill_with_outside_value(sheet, value, target, window, cx);
             return;
         }
         let covered = vec![Range::new(origin, end)];
@@ -3071,7 +3094,7 @@ impl Workspace {
                 written
             }
             (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb| {
-                wb.set_inputs(sheet, origin, &rows).map(|()| covered)
+                clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
             }),
             (None, None) => false,
         };
@@ -3090,7 +3113,7 @@ impl Workspace {
     fn fill_filtered_selection(
         &mut self,
         internal: Option<Arc<InternalClip>>,
-        external: Option<Vec<Vec<String>>>,
+        external: Option<Vec<Vec<PastedValue>>>,
         selection: Range,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3127,17 +3150,15 @@ impl Workspace {
                     }
                     None => {
                         let at = clip.shape.first_cell().unwrap_or(clip.range.start);
-                        let input = wb.input(clip.sheet, at);
-                        wb.fill_with(sheet, at, &input, selection)?;
+                        let value = match wb.constant_text(clip.sheet, at) {
+                            Some(text) => PastedValue::Text(text),
+                            None => PastedValue::Typed(wb.input(clip.sheet, at)),
+                        };
+                        value.fill(wb, sheet, at, selection)?;
                     }
                 },
                 (None, Some(rows)) => {
-                    let value = rows
-                        .into_iter()
-                        .next()
-                        .and_then(|row| row.into_iter().next())
-                        .unwrap_or_default();
-                    wb.fill_with(sheet, origin, &value, selection)?;
+                    first_value(rows).fill(wb, sheet, origin, selection)?;
                 }
                 (None, None) => return Ok(Vec::new()),
             }
@@ -3173,13 +3194,17 @@ impl Workspace {
             .as_ref()
             .filter(|clip| clip.text == text)
             .cloned();
+        let external = match &source {
+            Some(_) => Vec::new(),
+            None => clipboard::values_only(&text, self.left_copy.as_ref()),
+        };
         let (height, width) = match &source {
             Some(clip) => (
                 i64::from(clip.cells.row_count()),
                 i64::from(clip.cells.col_count()),
             ),
             None => {
-                let rows = clipboard::values_only(&text);
+                let rows = &external;
                 (
                     i64::try_from(rows.len()).unwrap_or(i64::MAX),
                     i64::try_from(rows.iter().map(Vec::len).max().unwrap_or(0)).unwrap_or(i64::MAX),
@@ -3212,14 +3237,9 @@ impl Workspace {
             let written = self.edit_over(sheet, window, cx, move |wb| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
-                    None => clipboard::values_only(&text),
+                    None => external,
                 };
-                let value = rows
-                    .into_iter()
-                    .next()
-                    .and_then(|row| row.into_iter().next())
-                    .unwrap_or_default();
-                wb.fill_with(sheet, origin, &value, selection)?;
+                first_value(rows).fill(wb, sheet, origin, selection)?;
                 wb.areas_around_skipped(sheet, &[selection])
             });
             if !written {
@@ -3233,9 +3253,9 @@ impl Workspace {
         let written = self.edit_over(sheet, window, cx, move |wb| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
-                None => clipboard::values_only(&text),
+                None => external,
             };
-            wb.set_inputs(sheet, origin, &rows).map(|()| covered)
+            clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
         });
         if !written {
             return;
@@ -3355,6 +3375,7 @@ impl Workspace {
                 row.child(
                     div()
                         .id("formula-content")
+                        .debug_selector(|| "formula-content".into())
                         .key_context("PaneStop")
                         .track_focus(&self.panes.formula_input)
                         .role(Role::TextInput)
@@ -3381,13 +3402,6 @@ impl Workspace {
                             this.formula_stop_key(event, window, cx)
                         }))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            // While the cell is being edited the bar shows that text; a click
-                            // then keeps editing in the cell.
-                            if this.grid.read(cx).editor().is_some() {
-                                let focus = this.grid.focus_handle(cx);
-                                window.focus(&focus, cx);
-                                return;
-                            }
                             this.open_formula_bar(window, cx);
                         }))
                         .child(content),
@@ -3798,9 +3812,24 @@ impl Workspace {
         })
     }
 
+    fn edit_in_cell(&mut self, pos: CellPos, text: String, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            let caret = text.len();
+            grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
+            grid.opened_on_the_cell_text();
+        });
+    }
+
     // Editing in the formula bar: Enter or leaving the bar enters the text in the
     // cell, Esc leaves it unchanged (Excel's behaviour without point mode).
     fn open_formula_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // While the cell is being edited the bar shows that text; using it then keeps
+        // editing in the cell.
+        if self.grid.read(cx).editor().is_some() {
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+            return;
+        }
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -3816,9 +3845,17 @@ impl Workspace {
         else {
             return;
         };
+        // The bar is an input of one line, which would join those of the cell.
+        if text.contains(['\n', '\r']) {
+            self.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
+            self.edit_in_cell(pos, text, cx);
+            self.grid.update(cx, |grid, _| grid.enter_only_if_changed());
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+            return;
+        }
         let (sheet, generation) = (document.sheet, document.generation());
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        // The input drops the line breaks of the cell: only another text than this one was typed.
         let original = input.read(cx).value();
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
@@ -4155,11 +4192,15 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
+        let asked = document.id;
         let name = document
             .sheets
             .get(sheet.0 as usize)
             .map(|s| s.name.clone())
             .unwrap_or_default();
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         let answer = self.ask(
             PromptLevel::Warning,
             &t!("sheet.delete_title", name = name),
@@ -4171,17 +4212,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Some(1)
                 && let Err(error) = this.update_in(cx, |this, window, cx| {
-                    // Excel shows the sheet that takes the deleted one's place.
-                    let Some(document) = this.documents.active() else {
-                        return;
-                    };
-                    let last_after =
-                        u32::try_from(document.sheets.len().saturating_sub(2)).unwrap_or(0);
-                    if this.edit(window, cx, move |wb| wb.delete_sheet(sheet))
-                        && let Some(document) = this.documents.active_mut()
-                    {
-                        document.show_sheet_after_edit(SheetId(sheet.0.min(last_after)));
-                    }
+                    this.delete_confirmed_sheet(asked, name, window, cx)
                 })
             {
                 tracing::debug!(%error, "workspace closed during delete prompt");

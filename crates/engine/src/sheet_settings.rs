@@ -9,11 +9,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
 
+use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{Language, LineAxis, LineOp, SheetZoom};
-use zenkai_xlsx_reader::ReadError;
+use zenkai_types::{CellPos, Language, LineAxis, LineOp, SheetZoom};
+use zenkai_xlsx_reader::{ReadError, SheetRenames};
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
@@ -25,7 +26,9 @@ use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML};
+use crate::sheet_elements::{
+    ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML, holder_after_rules,
+};
 use crate::sheet_zoom::zoom_of;
 use crate::table_columns::lost_columns;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
@@ -46,6 +49,7 @@ enum Value {
     Choice(&'static [&'static str]),
     Hex,
     Measure,
+    Cell,
 }
 
 const TAB_COLOR: &[(&str, Value)] = &[
@@ -81,6 +85,18 @@ const SHEET_VIEW: &[(&str, Value)] = &[
     ("zoomScaleSheetLayoutView", Value::Int(10, 400)),
     ("zoomScalePageLayoutView", Value::Int(10, 400)),
 ];
+// A split may be anywhere in the window; its place is in twentieths of a point.
+const PANE: &[(&str, Value)] = &[
+    ("xSplit", Value::Real(0.0, MAX_SPLIT)),
+    ("ySplit", Value::Real(0.0, MAX_SPLIT)),
+    ("topLeftCell", Value::Cell),
+    (
+        "activePane",
+        Value::Choice(&["bottomRight", "topRight", "bottomLeft", "topLeft"]),
+    ),
+    ("state", Value::Choice(&["split", "frozenSplit"])),
+];
+const MAX_SPLIT: f64 = 1_000_000.0;
 const SHEET_FORMAT: &[(&str, Value)] = &[
     ("baseColWidth", Value::Int(0, 255)),
     (
@@ -251,11 +267,16 @@ pub struct SheetSettings {
     // save keeps the file's own tabColor element for as long as the model still says that.
     pub tab_color_read: String,
     pub view: String,
+    // The attributes of a <pane> the model does not hold: any that is not "frozen".
+    pub split: String,
     pub format: Option<String>,
     pub print: String,
     pub rows: Indexed,
     pub columns: Indexed,
     pub elements: Elements,
+    // The part holds them inside a rule, so a save that keeps what is around the rows of the
+    // sheet would keep them there.
+    pub misplaced: bool,
 }
 
 impl SheetSettings {
@@ -264,6 +285,7 @@ impl SheetSettings {
             &self.properties,
             &self.tab_color_read,
             &self.view,
+            &self.split,
             &self.print,
         ];
         for text in texts.into_iter().chain(&self.format) {
@@ -404,11 +426,13 @@ impl SheetSettings {
             properties: self.properties.clone(),
             tab_color_read: self.tab_color_read.clone(),
             view: self.view.clone(),
+            split: self.split.clone(),
             format: self.format.clone(),
             print: self.print.clone(),
             rows: self.rows.clone(),
             columns: self.columns.clone(),
             elements: self.elements.left_in(remains),
+            misplaced: self.misplaced,
         }
     }
 }
@@ -967,7 +991,7 @@ impl Carried {
         };
         if pending.contains(&Unsupported::Tables)
             && self.has_surviving_tables(sheet.sheet_id)
-            && matches!(remains, Remains::Unlinked | Remains::Nothing)
+            && !remains.links_tables()
         {
             lost.insert(Unsupported::Tables);
         }
@@ -1008,19 +1032,35 @@ impl Carried {
                 held: Some(held),
             }));
         }
-        let tables = match change.renames() {
-            Some(renames) => self
-                .tables
-                .iter_mut()
-                .filter_map(|(id, tables)| Some((*id, tables.rename_sheets(&renames)?)))
-                .collect(),
-            None => Vec::new(),
+        let tables = match change {
+            SheetEdit::Renamed { old, new } => {
+                let renames = SheetRenames::new([(old, new)]);
+                self.change_tables(|tables| tables.rename_sheets(&renames))
+            }
+            SheetEdit::Deleted { name, tables } => {
+                let mut lost = LostColumns::default();
+                for table in tables {
+                    lost.insert_table(table);
+                }
+                self.change_tables(|tables| tables.lose_sheet(name, &lost))
+            }
         };
         self.changes.push(SheetChange {
             from: model_depth,
             elements,
             tables,
         });
+    }
+
+    // The tables `change` changes, by their sheet, as it returns them.
+    fn change_tables(
+        &mut self,
+        change: impl Fn(&mut SheetTables) -> Option<SheetTables>,
+    ) -> Vec<(u32, SheetTables)> {
+        self.tables
+            .iter_mut()
+            .filter_map(|(id, tables)| Some((*id, change(tables)?)))
+            .collect()
     }
 
     // After `deletes_replayed`, which gives a deleted sheet its settings back.
@@ -1320,6 +1360,7 @@ fn valid(kind: Value, raw: &str) -> Option<String> {
         Value::Hex => (matches!(raw.len(), 6 | 8) && raw.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| raw.to_string()),
         Value::Measure => is_measure(raw).then(|| raw.to_string()),
+        Value::Cell => CellPos::parse_a1(raw).map(|cell| cell.to_string()),
     }
 }
 
@@ -1398,20 +1439,27 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
     if sheet.tag_name().name() != "worksheet" {
         return unread(part);
     }
+    let view = child(sheet, "sheetViews").and_then(main_view);
+    let after_rules = holder_after_rules(sheet);
     let mut settings = SheetSettings {
         properties: properties(sheet),
-        view: child(sheet, "sheetViews")
-            .and_then(main_view)
+        view: view
             .map(|view| attributes(view, SHEET_VIEW))
             .unwrap_or_default(),
+        split: view
+            .and_then(|view| child(view, "pane"))
+            .filter(|pane| pane.attribute("state") != Some("frozen"))
+            .map(|pane| attributes(pane, PANE))
+            .unwrap_or_default(),
         format: child(sheet, "sheetFormatPr").map(|format| attributes(format, SHEET_FORMAT)),
-        print: print(sheet),
-        elements: Elements::read(sheet, budget),
+        print: print(after_rules),
+        elements: Elements::read(sheet, after_rules, budget),
+        misplaced: after_rules != sheet,
         ..SheetSettings::default()
     };
     read_column_outline(sheet, &mut settings.columns);
-    read_breaks(sheet, "rowBreaks", MAX_ROW, &mut settings.rows);
-    read_breaks(sheet, "colBreaks", MAX_COLUMN, &mut settings.columns);
+    read_breaks(after_rules, "rowBreaks", MAX_ROW, &mut settings.rows);
+    read_breaks(after_rules, "colBreaks", MAX_COLUMN, &mut settings.columns);
     if data.contains("outlineLevel") || data.contains("collapsed") {
         read_row_outline(data, &mut settings.rows);
     }

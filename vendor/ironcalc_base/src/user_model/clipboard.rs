@@ -56,6 +56,14 @@ enum CellInput {
 }
 
 impl ClipboardCell {
+    // The string of a cell without a quote prefix, which `text` has when there is one.
+    fn unquoted_text(&self) -> Option<&str> {
+        match &self.input {
+            CellInput::Literal(text) if !self.style.quote_prefix => Some(text),
+            _ => None,
+        }
+    }
+
     // The text to write as is when the cell has the `@` format.
     fn verbatim_text(&self) -> Option<&str> {
         if self.style.num_fmt != "@" {
@@ -151,7 +159,8 @@ impl<'a> UserModel<'a> {
         .map_err(|e| format!("Error converting from utf8: '{e}'"))?;
 
         Ok(Clipboard {
-            csv: csv.trim().to_string(),
+            // The blank cells before the first value say in which column it is.
+            csv: csv.trim_end().to_string(),
             data,
             sheet,
             range: (row_start, column_start, row_end, column_end),
@@ -366,6 +375,13 @@ impl<'a> UserModel<'a> {
                 };
                 let (new_value, input) = if let Some(text) = value.verbatim_text() {
                     (text.to_string(), PastedInput::TextVerbatim)
+                } else if let Some(text) = value.unquoted_text() {
+                    let quote = if self.model.text_would_retype(text) {
+                        "'"
+                    } else {
+                        ""
+                    };
+                    (format!("{quote}{text}"), PastedInput::Typed)
                 } else if is_cut {
                     (
                         self.model.move_cell_value_to_area(

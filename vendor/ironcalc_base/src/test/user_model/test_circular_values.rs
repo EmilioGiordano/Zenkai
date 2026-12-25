@@ -12,9 +12,9 @@ use crate::types::{Cell, DefinedName, FormulaValue, Table, TableColumn, TableSty
 use crate::{Model, UserModel};
 
 // (row, column, formula or value, value stored for the formula)
-type Entry<'e> = (i32, i32, &'e str, Option<f64>);
+pub(super) type Entry<'e> = (i32, i32, &'e str, Option<f64>);
 
-fn stored(cells: &[Entry]) -> Model<'static> {
+pub(super) fn stored(cells: &[Entry]) -> Model<'static> {
     let mut seed = Model::new_empty("circles", "en", "UTC", "en").unwrap();
     for (row, column, input, value) in cells {
         seed.set_user_input(0, *row, *column, input.to_string())
@@ -29,13 +29,13 @@ fn stored(cells: &[Entry]) -> Model<'static> {
 }
 
 // As a file gives the book of `seed`.
-fn opened(seed: Model) -> UserModel<'static> {
+pub(super) fn opened(seed: Model) -> UserModel<'static> {
     let mut model = Model::from_workbook(seed.workbook, "en").unwrap();
     model.evaluate_opened().unwrap();
     UserModel::from_model(model)
 }
 
-fn text(model: &UserModel, row: i32, column: i32) -> String {
+pub(super) fn text(model: &UserModel, row: i32, column: i32) -> String {
     model.get_formatted_cell_value(0, row, column).unwrap()
 }
 
@@ -44,7 +44,7 @@ fn column_a(model: &UserModel) -> [String; 3] {
 }
 
 #[track_caller]
-fn assert_as_evaluated_whole(model: &UserModel) {
+pub(super) fn assert_as_evaluated_whole(model: &UserModel) {
     let mut whole = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
     whole.evaluate();
     assert_eq!(cells(model), cells(&whole));

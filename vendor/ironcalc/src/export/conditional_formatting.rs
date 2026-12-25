@@ -1,7 +1,7 @@
 use super::{escape::escape_xml, number_text::NumberText};
 use ironcalc_base::cf_types::{
-    icon_set_icons, CfRule, Cfvo, ConditionalFormatting, Icon, IconThreshold, PeriodType,
-    TextOperator, ValueOperator,
+    icon_set_icons, CfRule, Cfvo, ConditionalFormatting, DataBarAxisPosition, DataBarDirection,
+    DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
 };
 use ironcalc_base::expressions::parser::{
     new_parser_english,
@@ -58,6 +58,15 @@ fn cfvo_x14_xml(cfvo: &Cfvo) -> String {
             r#"<x14:cfvo type="formula"><xm:f>{}</xm:f></x14:cfvo>"#,
             escape_xml(f)
         ),
+    }
+}
+
+fn cfvo_x14_with_gte_xml(cfvo: &Cfvo, is_strict: bool) -> String {
+    let xml = cfvo_x14_xml(cfvo);
+    if is_strict {
+        xml
+    } else {
+        xml.replacen("<x14:cfvo", r#"<x14:cfvo gte="0""#, 1)
     }
 }
 
@@ -197,6 +206,57 @@ fn text_formula_str(anchor: &str, op: &TextOperator, value: &str) -> String {
     }
 }
 
+// How a bar made here is written.
+fn plain_bar() -> DataBarLook {
+    DataBarLook {
+        min_length: 0,
+        max_length: 100,
+        has_border: false,
+        direction: DataBarDirection::Context,
+        axis_position: DataBarAxisPosition::Automatic,
+        is_negative_color_same: false,
+        is_negative_border_color_same: true,
+        border_color: Color::None,
+        negative_border_color: Color::None,
+        axis_color: Color::Rgb("#000000".to_string()),
+    }
+}
+
+// An attribute with the default of CT_DataBar is left out, as Excel does, but the lengths.
+fn look_attributes(look: &DataBarLook) -> String {
+    let mut out = format!(
+        r#" minLength="{}" maxLength="{}""#,
+        look.min_length, look.max_length
+    );
+    if look.has_border {
+        out.push_str(r#" border="1""#);
+    }
+    match look.direction {
+        DataBarDirection::Context => {}
+        DataBarDirection::LeftToRight => out.push_str(r#" direction="leftToRight""#),
+        DataBarDirection::RightToLeft => out.push_str(r#" direction="rightToLeft""#),
+    }
+    if look.is_negative_color_same {
+        out.push_str(r#" negativeBarColorSameAsPositive="1""#);
+    }
+    if !look.is_negative_border_color_same {
+        out.push_str(r#" negativeBarBorderColorSameAsPositive="0""#);
+    }
+    match look.axis_position {
+        DataBarAxisPosition::Automatic => {}
+        DataBarAxisPosition::Middle => out.push_str(r#" axisPosition="middle""#),
+        DataBarAxisPosition::None => out.push_str(r#" axisPosition="none""#),
+    }
+    out
+}
+
+fn x14_color(name: &str, color: &Color) -> String {
+    match color {
+        Color::None => String::new(),
+        color => format!("<x14:{name} {}/>", color_to_hex(color)),
+    }
+}
+
 const KNOWN_ICON_SETS: &[&str] = &[
     "3Arrows",
     "3ArrowsGray",
@@ -216,36 +276,93 @@ const KNOWN_ICON_SETS: &[&str] = &[
 
 // Tries to get Excel's built-in icon set name for this set of thresholds.
 // we could do better with x14 custom sets. Similarly to what we do for DataBars.
-fn icon_set_name_from_thresholds(thresholds: &[IconThreshold]) -> Option<&'static str> {
+// The second value says whether the icons are in the reverse order of the set.
+fn icon_set_name_from_thresholds(thresholds: &[IconThreshold]) -> Option<(&'static str, bool)> {
     // We first try to see if it is one of the standard sets by comparing the (icon, color) pairs of the thresholds to the known sets.
-    let pairs: Vec<(Icon, Color)> = thresholds
+    let mut pairs: Vec<(Icon, Color)> = thresholds
         .iter()
         .map(|t| (t.icon.clone(), t.color.clone()))
         .collect();
-    for &name in KNOWN_ICON_SETS {
-        if let Some(set_pairs) = icon_set_icons(name) {
-            if set_pairs == pairs {
-                return Some(name);
+    for reversed in [false, true] {
+        for &name in KNOWN_ICON_SETS {
+            if icon_set_icons(name).is_some_and(|set| set == pairs) {
+                return Some((name, reversed));
             }
         }
+        pairs.reverse();
     }
     // Then take a wild guess
     match thresholds.len() {
-        3 => Some("3Arrows"),
-        4 => Some("4Arrows"),
-        5 => Some("5Arrows"),
+        3 => Some(("3Arrows", false)),
+        4 => Some(("4Arrows", false)),
+        5 => Some(("5Arrows", false)),
         _ => None,
     }
 }
 
-fn icon_rating_set_name(icon: &Icon, count: usize) -> Option<&'static str> {
+fn icon_rating_set_name(icon: &Icon, count: usize, is_boxes: bool) -> Option<&'static str> {
     match (icon, count) {
-        (Icon::Star, 3) => Some("3Stars"),
-        (Icon::Circle, 5) => Some("5Quarters"),
-        (_, 3) => Some("3Rating"),
+        // The only rating of three icons in the format.
+        (_, 3) => Some("3Stars"),
         (_, 4) => Some("4Rating"),
+        (_, 5) if is_boxes => Some("5Boxes"),
+        (Icon::Circle, 5) => Some("5Quarters"),
         (_, 5) => Some("5Rating"),
         _ => None,
+    }
+}
+
+// `ST_IconSetType` of the main schema does not have these: Excel repairs a file with them there.
+const EXTENDED_ICON_SETS: [&str; 3] = ["3Stars", "3Triangles", "5Boxes"];
+
+struct IconSetXml<'a> {
+    name: &'static str,
+    reversed: bool,
+    show_value: bool,
+    thresholds: Vec<(&'a Cfvo, bool)>,
+}
+
+impl IconSetXml<'_> {
+    // The element with its names under `prefix`, and each threshold as `cfvo` writes it.
+    fn element(&self, prefix: &str, cfvo: fn(&Cfvo, bool) -> String) -> String {
+        let name = self.name;
+        let reverse = if self.reversed { r#" reverse="1""# } else { "" };
+        let show_value = if self.show_value {
+            ""
+        } else {
+            r#" showValue="0""#
+        };
+        let thresholds: String = self
+            .thresholds
+            .iter()
+            .map(|(value, is_strict)| cfvo(value, *is_strict))
+            .collect();
+        format!(
+            r#"<{prefix}iconSet iconSet="{name}"{reverse}{show_value}>{thresholds}</{prefix}iconSet>"#
+        )
+    }
+
+    // The rule for the main part of the sheet, `None` once it went to `x14_parts`.
+    fn rule(
+        &self,
+        range: &str,
+        priority: u32,
+        x14_parts: &mut Vec<String>,
+        guid_idx: &mut usize,
+    ) -> Option<String> {
+        if !EXTENDED_ICON_SETS.contains(&self.name) {
+            let icons = self.element("", cfvo_with_gte_xml);
+            return Some(format!(
+                r#"<conditionalFormatting sqref="{range}"><cfRule type="iconSet" priority="{priority}">{icons}</cfRule></conditionalFormatting>"#
+            ));
+        }
+        let guid = make_guid(*guid_idx);
+        *guid_idx += 1;
+        let icons = self.element("x14:", cfvo_x14_with_gte_xml);
+        x14_parts.push(format!(
+            r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="iconSet" priority="{priority}" id="{guid}">{icons}</x14:cfRule><xm:sqref>{range}</xm:sqref></x14:conditionalFormatting>"#
+        ));
+        None
     }
 }
 
@@ -265,7 +382,7 @@ fn build_cf_rule_xml(
     cf: &ConditionalFormatting,
     excel_priority: u32,
     x14_parts: &mut Vec<String>,
-    databar_guid_idx: &mut usize,
+    guid_idx: &mut usize,
 ) -> Option<String> {
     // remove $ from range for XML output
     let range = &cf.range.replace('$', "");
@@ -472,9 +589,10 @@ fn build_cf_rule_xml(
             negative_color,
             is_gradient,
             show_value,
+            look,
         } => {
-            let guid = make_guid(*databar_guid_idx);
-            *databar_guid_idx += 1;
+            let guid = make_guid(*guid_idx);
+            *guid_idx += 1;
 
             let min_cfvo = min
                 .as_ref()
@@ -503,12 +621,19 @@ fn build_cf_rule_xml(
                 .as_ref()
                 .map(cfvo_x14_xml)
                 .unwrap_or_else(|| r#"<x14:cfvo type="autoMax"/>"#.to_string());
-            let neg_color_xml = format!(
-                r#"<x14:negativeFillColor {} />"#,
-                color_to_hex(negative_color)
-            );
+            let look = look.clone().unwrap_or_else(plain_bar);
+            // The format has this colour only when the attribute does not say it is the same.
+            let neg_color_xml = if look.is_negative_color_same {
+                String::new()
+            } else {
+                x14_color("negativeFillColor", negative_color)
+            };
+            let look_attributes = look_attributes(&look);
+            let border = x14_color("borderColor", &look.border_color);
+            let negative_border = x14_color("negativeBorderColor", &look.negative_border_color);
+            let axis = x14_color("axisColor", &look.axis_color);
             let x14_entry = format!(
-                r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{guid}"><x14:dataBar minLength="0" maxLength="100"{gradient_attr}>{x14_min}{x14_max}{neg_color_xml}<x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule><xm:sqref>{range}</xm:sqref></x14:conditionalFormatting>"#
+                r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{guid}"><x14:dataBar{look_attributes}{gradient_attr}>{x14_min}{x14_max}{border}{neg_color_xml}{negative_border}{axis}</x14:dataBar></x14:cfRule><xm:sqref>{range}</xm:sqref></x14:conditionalFormatting>"#
             );
             x14_parts.push(x14_entry);
             main
@@ -517,33 +642,30 @@ fn build_cf_rule_xml(
             thresholds,
             show_value,
         } => {
-            let set_name = icon_set_name_from_thresholds(thresholds)?;
-            // Known named set → standard conditionalFormatting element.
-            let show_val = if !show_value { r#" showValue="0""# } else { "" };
-            let cfvos: String = thresholds
-                .iter()
-                .map(|t| cfvo_with_gte_xml(&t.cfvo, t.is_strict))
-                .collect();
-            format!(
-                r#"<conditionalFormatting sqref="{range}"><cfRule type="iconSet" priority="{excel_priority}"><iconSet iconSet="{set_name}"{show_val}>{cfvos}</iconSet></cfRule></conditionalFormatting>"#
-            )
+            let (name, reversed) = icon_set_name_from_thresholds(thresholds)?;
+            let icons = IconSetXml {
+                name,
+                reversed,
+                show_value: *show_value,
+                thresholds: thresholds.iter().map(|t| (&t.cfvo, t.is_strict)).collect(),
+            };
+            icons.rule(range, excel_priority, x14_parts, guid_idx)?
         }
         CfRule::IconRating {
             icon,
             thresholds,
             show_value,
+            reversed,
+            is_boxes,
             ..
         } => {
-            let set_name = icon_rating_set_name(icon, thresholds.len())?;
-            // Known rating set → standard conditionalFormatting element.
-            let show_val = if !show_value { r#" showValue="0""# } else { "" };
-            let cfvos: String = thresholds
-                .iter()
-                .map(|(cfvo, is_strict)| cfvo_with_gte_xml(cfvo, *is_strict))
-                .collect();
-            format!(
-                r#"<conditionalFormatting sqref="{range}"><cfRule type="iconSet" priority="{excel_priority}"><iconSet iconSet="{set_name}"{show_val}>{cfvos}</iconSet></cfRule></conditionalFormatting>"#
-            )
+            let icons = IconSetXml {
+                name: icon_rating_set_name(icon, thresholds.len(), *is_boxes)?,
+                reversed: *reversed,
+                show_value: *show_value,
+                thresholds: thresholds.iter().map(|(cfvo, s)| (cfvo, *s)).collect(),
+            };
+            icons.rule(range, excel_priority, x14_parts, guid_idx)?
         }
     };
     Some(rule)
@@ -646,7 +768,7 @@ pub fn get_rules_for_excel(
 
 /// Returns `(cf_sections_xml, ext_lst_xml)`.
 /// `cf_sections_xml` contains all the `<conditionalFormatting>` blocks.
-/// `ext_lst_xml` contains the `<extLst>` block for x14 DataBar extensions (may be empty).
+/// `ext_lst_xml` contains the `<extLst>` block for the rules only the x14 extension has (may be empty).
 pub(crate) fn get_conditional_formatting_xml(cfs: &[ConditionalFormatting]) -> (String, String) {
     if cfs.is_empty() {
         return (String::new(), String::new());
@@ -654,13 +776,11 @@ pub(crate) fn get_conditional_formatting_xml(cfs: &[ConditionalFormatting]) -> (
     let max_p = cfs.iter().map(|cf| cf.priority).max().unwrap_or(1);
     let mut main_parts = Vec::new();
     let mut x14_parts = Vec::new();
-    let mut databar_guid_idx: usize = 0;
+    let mut guid_idx: usize = 0;
 
     for cf in cfs {
         let excel_priority = max_p + 1 - cf.priority;
-        if let Some(xml) =
-            build_cf_rule_xml(cf, excel_priority, &mut x14_parts, &mut databar_guid_idx)
-        {
+        if let Some(xml) = build_cf_rule_xml(cf, excel_priority, &mut x14_parts, &mut guid_idx) {
             main_parts.push(xml);
         }
     }

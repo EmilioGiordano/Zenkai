@@ -83,6 +83,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   fill, alignment, border); Excel refuses a file with them in another
   (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
   in that file.
+- A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
+  written with them (`src/import/conditional_formatting.rs`,
+  `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
+  (`src/cf_types.rs`). Tests: `crates/engine/tests/save_drops/details.rs`.
+- An icon set read with `reverse` has its icons in that order, and is written with it (the same
+  two files); a rating fills in the most icons for the lowest values (`src/cf_types.rs`,
+  `src/conditional_formatting.rs` of `ironcalc_base`). Tests: the same file.
+- `3Stars`, `3Triangles` and `5Boxes` are written in the extension list, as the main schema does
+  not have them, and `5Boxes` keeps its name (`src/export/conditional_formatting.rs`,
+  `src/import/conditional_formatting.rs`, `is_boxes` in `src/cf_types.rs` of `ironcalc_base`).
+  Tests: `crates/engine/tests/save_drops/details.rs`.
 - A conditional formatting rule with no format reads as one with an empty format, instead of
   the first of the file (`src/import/conditional_formatting.rs`). Tests:
   `rules_with_no_format_share_an_empty_one` and `a_color_scale_adds_no_format` in that file.
@@ -311,6 +322,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   first value was shown and summed
   (`src/array_cells.rs`, `Model::evaluate_opened` in `src/open_budget.rs`). Needs the open
   budget. Tests: `src/array_cells.rs` and `crates/engine/tests/array_missing_cells.rs`.
+- The other cells of an array formula that is entered are cells of the array from the start, not
+  an empty text, so a formula evaluated before the array that reads one evaluates the array first
+  instead of keeping `#VALUE!` (`Model::set_user_array_formula` in `src/model.rs`). Stands on its
+  own. Tests: `a_formula_above_an_array_reads_its_other_cells_at_once` in
+  `src/test/user_model/test_array_formulas.rs` and
+  `a_formula_above_an_array_that_comes_back_is_right_and_saved_so` in
+  `crates/engine/src/cell_entry.rs`.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
   cells beyond their own, instead of inserting one map entry per cell, which a whole-sheet
@@ -1253,6 +1271,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_extending_a_text_cell_gives_text_to_type_again` and
   `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
   `src/test/test_actions.rs`.
+- Pasting a copied string cell without the quote prefix types it as `'text` when
+  `set_user_input` would retype it, and the style of the source follows, so `=1+1` or `00123`
+  of a file stays text (`src/user_model/clipboard.rs`). Needs `text_would_retype` above.
+  Test: `pasting_an_unquoted_text_that_would_be_typed_as_something_else_stays_text` in
+  `src/test/user_model/test_cut_n_paste.rs`.
+- The text of a copy keeps the blank cells before its first value, which `trim` dropped, so
+  the rest moved to the left or up in the program that pasted it
+  (`src/user_model/clipboard.rs`). Stands on its own. Test:
+  `the_text_of_a_copy_keeps_the_blank_cells_before_the_first_value` in
+  `src/test/user_model/test_cut_n_paste.rs`.
+- `Model::input_for_text` gives what `set_user_input` needs for a cell to hold a text as it
+  is, for callers that enter texts of other cells (`src/model.rs`). Needs
+  `text_would_retype` above. Tested by the Paste Values tests of `crates/app`.
 - `Model::get_localized_cell_content` returns the empty string for an empty cell with the quote
   prefix style instead of a lone `'`, so a cell whose contents were cleared (the style stays)
   reads back empty to the formula bar, Find and the fill handle; a cell holding an empty string
@@ -1378,6 +1409,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   recalculation patches and the patch below. Tests: `src/circles.rs`,
   `src/test/user_model/test_circular_values.rs`, `crates/engine/tests/circular_values.rs` and
   `crates/engine/tests/incremental_recalc.rs`.
+- A circle through a range with an end in `INDEX`, such as `A1:INDEX(C1:C3,1)`, is made of the
+  cells the range covers in the evaluation that met it, not of every cell it could cover, so an
+  error in one it never reads does not cost the circle its values. The end is worked out again
+  from the settled cells, and only where its positions read no name and
+  nothing volatile or that reads a circle, themselves or through other cells, and where no array
+  reads any of that; elsewhere, and past `MAX_POSITION_CELLS` (4,000,000 cells the positions may
+  read and areas kept), the range counts as the widest it can be. The dependency index does not change, so an edit of any cell the range could cover still ends the
+  values (`Model::read_through_index` in `src/circles.rs`, `ranges_to_index` and `areas_read` in
+  `src/dependency_index.rs`). Needs the patch above and the one that follows ranges to `INDEX`.
+  Tests: `src/test/user_model/test_circles_through_index.rs`, `src/circles.rs` and
+  `crates/engine/tests/circular_values.rs`.
 - Once the circles of an opened file have their values back, only what reads them and the
   volatile formulas, with what reads those, are evaluated again, and the dependency index is
   kept. The whole workbook is evaluated again, as before, when it holds a formula that spills or
@@ -1933,6 +1975,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and `a_reference_to_missing_totals_is_lost_with_the_column_it_names` in
   `src/test/test_structured_references.rs`, and Zenkai's
   `crates/engine/src/deleted_table_columns_tests.rs`.
+- `LostColumns::insert_table` takes a whole table out of a formula kept as text, also where it is
+  named without brackets, and a table of another workbook, as in `[1]!Sales[Price]`, is no longer
+  taken for one of this one (`src/line_edit/lost_columns.rs`). Needs the patch above. Tests:
+  `references_to_a_lost_table_become_errors` in that file and Zenkai's
+  `crates/engine/tests/deleted_sheet_tables.rs`.
+- Deleting a sheet also turns its tables into `#REF!` in the defined names that read them, and undo
+  gives the names back (`lose_sheet_in_names` in `src/sheet_references.rs`). Needs the patch above.
+  Test: Zenkai's `names_lose_the_tables_of_a_deleted_sheet` in
+  `crates/engine/tests/deleted_sheet_names.rs`.
 - SUBTOTAL looks for the filters of tables in the tables of the parser instead
   of in `workbook.tables`, so it follows a table a row or column edit moved
   (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps

@@ -981,3 +981,39 @@ fn test_icon_rating_count() {
     // A5=5 (max) is above all thresholds → 3 filled stars.
     assert_eq!(rating(5).count, 3, "A5 (value=5) should have 3 stars");
 }
+
+// The same rule in reverse order, with a first threshold that 1 and 2 do not reach.
+#[test]
+fn a_reversed_rating_fills_in_the_most_icons_for_the_lowest_values() {
+    let mut model = model_with_values();
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:A5",
+            CfRuleInput::IconRating {
+                icon: Icon::Star,
+                color: Color::Rgb("#FFD700".to_string()),
+                thresholds: vec![
+                    (Cfvo::Number(3.0), true),
+                    (Cfvo::Number(4.0), true),
+                    (Cfvo::Number(5.0), true),
+                ],
+                show_value: true,
+            },
+        )
+        .unwrap();
+    let rule = &mut model.workbook.worksheets[0].conditional_formatting[0].cf_rule;
+    let CfRule::IconRating { reversed, .. } = rule else {
+        panic!("not a rating: {rule:?}");
+    };
+    *reversed = true;
+    model.evaluate();
+
+    let counts: Vec<u32> = (1..=5)
+        .map(|row| {
+            let style = model.get_extended_style_for_cell(0, row, 1).unwrap();
+            style.rating.expect("a rating").count
+        })
+        .collect();
+    assert_eq!(counts, [3, 3, 3, 2, 1]);
+}

@@ -32,7 +32,8 @@ fn set_simple_formula() {
     let mut model = new_empty_model();
     // set a 2x2 array formula with value "=1+1" in A5:B6
     model.set_user_array_formula(0, 5, 1, 2, 2, "=1+1").unwrap();
-    assert_eq!(model._get_text_at(0, 5, 2), "");
+    // As the cells an import adds, until the array is evaluated.
+    assert_eq!(model._get_text_at(0, 5, 2), "0");
     model.evaluate();
 
     // check that the value is correctly set in the 4 cells

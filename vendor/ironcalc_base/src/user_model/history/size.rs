@@ -10,7 +10,9 @@ use super::{
 use crate::{
     auto_filter::{FilterFrames, FlippedRows},
     cell_store::CellStore,
-    cf_types::{CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, Icon, IconThreshold},
+    cf_types::{
+        CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, DataBarLook, Icon, IconThreshold,
+    },
     cut_paste::FormulaChange,
     expressions::parser::structured_reference::TableMoves,
     line_edit::{LineLosses, LostFormula, LostName},
@@ -548,11 +550,13 @@ impl HeapBytes for CfRule {
                 negative_color,
                 is_gradient: _,
                 show_value: _,
+                look,
             } => {
                 min.heap_bytes()
                     + max.heap_bytes()
                     + positive_color.heap_bytes()
                     + negative_color.heap_bytes()
+                    + look.heap_bytes()
             }
             CfRule::IconSet {
                 thresholds,
@@ -563,8 +567,28 @@ impl HeapBytes for CfRule {
                 color,
                 thresholds,
                 show_value: _,
+                reversed: _,
+                is_boxes: _,
             } => color.heap_bytes() + thresholds.heap_bytes(),
         }
+    }
+}
+
+impl HeapBytes for DataBarLook {
+    fn heap_bytes(&self) -> usize {
+        let DataBarLook {
+            min_length: _,
+            max_length: _,
+            has_border: _,
+            direction: _,
+            axis_position: _,
+            is_negative_color_same: _,
+            is_negative_border_color_same: _,
+            border_color,
+            negative_border_color,
+            axis_color,
+        } = self;
+        border_color.heap_bytes() + negative_border_color.heap_bytes() + axis_color.heap_bytes()
     }
 }
 

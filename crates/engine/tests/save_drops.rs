@@ -18,6 +18,10 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
+#[path = "save_drops/after_rules.rs"]
+mod after_rules;
+#[path = "save_drops/details.rs"]
+mod details;
 #[path = "save_drops/kinds.rs"]
 mod kinds;
 

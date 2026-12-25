@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Linux
+
+- The Linux app starts on Ubuntu 22.04 and later, and on other systems with glibc 2.35 or later. The 0.1.4 one asked for a newer C library than most of them have, and closed at once.
+  ([#978](https://github.com/EmilioGiordano/Zenkai/issues/978))
+
 ### Find and replace
 
 - Replace All changes every match, however many, with one undo step, instead of refusing more than 100,000 cells. Cancel stops it while it writes a large sheet and leaves the workbook, its undo and its redo as they were. A replacement too large for memory is refused before anything changes.
@@ -257,6 +262,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
 - A damaged file whose table gives a range that cannot be read opens and keeps the formulas naming that table, instead of closing the app.
   ([#763](https://github.com/EmilioGiordano/Zenkai/issues/763))
+- Rejecting an agent's change over an array formula, or a redo that writes one again, gives the right value at once to the formulas above it that read its other cells. Before, they could show `#VALUE!`, and be saved with it, until the next calculation.
+  ([#972](https://github.com/EmilioGiordano/Zenkai/issues/972))
 - Array formulas in files made by libraries such as openpyxl show all their values, instead of only the first.
   ([#746](https://github.com/EmilioGiordano/Zenkai/issues/746))
 - A formula finds a sheet whatever the case its name is typed in, so `=sales!A1` reads the sheet Sales instead of giving `#REF!`.
@@ -296,6 +303,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#759](https://github.com/EmilioGiordano/Zenkai/issues/759))
 - Cells in a circular reference keep the last number the file holds, as Excel does, and the cells that read them calculate with it. Before, opening and saving such a file replaced those numbers with `#VALUE!`. The number is lost when an edit reaches the circle, by changing something its cells read: they show `#CIRC!`, as a circular formula typed in Zenkai does. Undo gives the number back. A circle that only an `OFFSET` or an `INDIRECT` closes, or that reads one without numbers in the file, still opens as `#CIRC!`.
   ([#777](https://github.com/EmilioGiordano/Zenkai/issues/777))
+- A circular reference that goes through a range ending in INDEX, such as `=SUM(A1:INDEX(C1:C3,1))`, keeps the numbers of the file when a cell the range does not reach holds an error. Before, its cells opened as `#CIRC!`.
+  ([#834](https://github.com/EmilioGiordano/Zenkai/issues/834))
 - A large workbook with a circular reference opens almost as fast as one without: only the cells that read the circle are calculated a second time, not the whole workbook. A workbook with a formula that spills into other cells is still calculated twice.
   ([#836](https://github.com/EmilioGiordano/Zenkai/issues/836))
 - Very large and very small numbers, such as `1E-307` or `9.99E+307`, are saved with an exponent, as Excel does, instead of hundreds of digits that Excel refuses.

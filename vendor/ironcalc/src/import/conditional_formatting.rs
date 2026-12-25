@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use ironcalc_base::cf_types::{
-    icon_set_icons, CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, Icon, IconThreshold,
-    PeriodType, TextOperator, ValueOperator,
+    icon_set_icons, CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, DataBarAxisPosition,
+    DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
 };
 use roxmltree::Node;
 
@@ -170,6 +170,67 @@ struct DataBarExt {
     max: Option<Cfvo>,
     negative_color: Color,
     is_gradient: bool,
+    look: DataBarLook,
+}
+
+fn flag(node: Node, name: &str) -> Option<bool> {
+    match node.attribute(name)?.trim() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+// An attribute left out has the default of CT_DataBar in [MS-XLSX].
+fn data_bar_look(bar: Node, theme: &Theme) -> DataBarLook {
+    let length = |name: &str, default: u32| {
+        bar.attribute(name)
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .filter(|length| *length <= 100)
+            .unwrap_or(default)
+    };
+    let color = |name: &str| {
+        bar.children()
+            .find(|n| n.has_tag_name(name))
+            .and_then(|n| get_color(n, theme).ok())
+            .unwrap_or(Color::None)
+    };
+    DataBarLook {
+        min_length: length("minLength", 10),
+        max_length: length("maxLength", 90),
+        has_border: flag(bar, "border").unwrap_or(false),
+        direction: match bar.attribute("direction") {
+            Some("leftToRight") => DataBarDirection::LeftToRight,
+            Some("rightToLeft") => DataBarDirection::RightToLeft,
+            _ => DataBarDirection::Context,
+        },
+        axis_position: match bar.attribute("axisPosition") {
+            Some("middle") => DataBarAxisPosition::Middle,
+            Some("none") => DataBarAxisPosition::None,
+            _ => DataBarAxisPosition::Automatic,
+        },
+        is_negative_color_same: flag(bar, "negativeBarColorSameAsPositive").unwrap_or(false),
+        is_negative_border_color_same: flag(bar, "negativeBarBorderColorSameAsPositive")
+            .unwrap_or(true),
+        border_color: color("borderColor"),
+        negative_border_color: color("negativeBorderColor"),
+        axis_color: color("axisColor"),
+    }
+}
+
+const BOXES: &str = "5Boxes";
+
+fn is_reversed(icon_set: Node) -> bool {
+    flag(icon_set, "reverse") == Some(true)
+}
+
+// From the lowest value to the highest, as the rule shows them.
+fn icons_of(icon_set: Node, name: &str) -> Option<Vec<(Icon, Color)>> {
+    let mut icons = icon_set_icons(name)?;
+    if is_reversed(icon_set) {
+        icons.reverse();
+    }
+    Some(icons)
 }
 
 /// Pre-parses the worksheet-level `<extLst>` for x14 extended data bar rules.
@@ -215,6 +276,7 @@ fn parse_x14_data_bars(ws: Node, theme: &Theme) -> HashMap<String, DataBarExt> {
                                 max,
                                 negative_color,
                                 is_gradient,
+                                look: data_bar_look(db_node, theme),
                             },
                         );
                     }
@@ -432,9 +494,11 @@ fn parse_x14_icon_set_rule(rule: Node) -> Option<CfRule> {
             color,
             thresholds: cfvo_with_strict,
             show_value,
+            reversed: is_reversed(is_node),
+            is_boxes: icon_set_attr == BOXES,
         })
     } else {
-        let icon_colors = icon_set_icons(icon_set_attr)?;
+        let icon_colors = icons_of(is_node, icon_set_attr)?;
         let thresholds: Vec<IconThreshold> = icon_colors
             .into_iter()
             .zip(cfvo_with_strict)
@@ -711,19 +775,21 @@ pub(super) fn load_conditional_formatting(
                         .and_then(|ex| ex.children().find(|n| n.has_tag_name("id")))
                         .and_then(|id| id.text())
                         .map(|s| s.to_string());
-                    let (min, max, negative_color, is_gradient) =
+                    let (min, max, negative_color, is_gradient, look) =
                         match x14_id.as_deref().and_then(|id| x14_data_bars.get(id)) {
                             Some(ext) => (
                                 ext.min.clone(),
                                 ext.max.clone(),
                                 ext.negative_color.clone(),
                                 ext.is_gradient,
+                                Some(ext.look.clone()),
                             ),
                             None => (
                                 simple_cfvos.first().cloned(),
                                 simple_cfvos.get(1).cloned(),
                                 Color::Rgb("#FF0000".to_string()),
                                 true,
+                                None,
                             ),
                         };
                     CfRule::DataBar {
@@ -733,6 +799,7 @@ pub(super) fn load_conditional_formatting(
                         negative_color,
                         is_gradient,
                         show_value,
+                        look,
                     }
                 }
                 "iconSet" => {
@@ -771,9 +838,11 @@ pub(super) fn load_conditional_formatting(
                             color,
                             thresholds,
                             show_value,
+                            reversed: is_reversed(is_node),
+                            is_boxes: icon_set_attr == BOXES,
                         }
                     } else {
-                        let icon_colors = match icon_set_icons(icon_set_attr) {
+                        let icon_colors = match icons_of(is_node, icon_set_attr) {
                             Some(v) => v,
                             None => continue,
                         };

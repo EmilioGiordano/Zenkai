@@ -36,7 +36,7 @@ use crate::saved::{
     Contents, FileStrings, Metadata, Remains, SavedFile, SheetList, Strings, selected_sheet,
     sheet_ids, sheet_names, sheet_states,
 };
-use crate::sheet_elements::Relationships;
+use crate::sheet_elements::{Elements, Relationships};
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
@@ -98,7 +98,8 @@ pub(crate) struct PatchPlan {
     names: Vec<NameFormula>,
     // Shifted table XML parts whose contents differ from what the saved file holds.
     tables: Vec<(String, Vec<u8>)>,
-    // Worksheet `.rels` parts pruned to keep only the listed table relationship IDs.
+    // Worksheet `.rels` parts pruned to keep only the listed relationship IDs, of the tables
+    // and the notes the sheet is written with.
     kept_rels: Vec<(String, Vec<String>)>,
     // The notes of the rewritten sheets that moved since the file was written, whose parts
     // are written again with them.
@@ -496,7 +497,7 @@ pub(crate) fn patch_plan(
         dropped.extend(carried.unwritable_restored(sheet, in_file));
     }
     dropped.extend(on_disk.left_out_of_copies(carried));
-    let linked_in_file = kept_tables(data.book, &saved.held);
+    let held_in_file = kept_tables(data.book, carried, &saved.held, &saved.kept_table_rels);
     let mut sheets = Vec::with_capacity(changed.len());
     let mut notes = Vec::new();
     let mut whole: BTreeSet<usize> = (0..prints.len())
@@ -582,20 +583,22 @@ pub(crate) fn patch_plan(
             if let Some(sheet) = data.book.worksheets.get(index) {
                 dropped.extend(carried.unwritable_restored(sheet, in_file));
             }
-            if relationships == Relationships::TablesOnly {
-                let keep_ids = job
-                    .settings
-                    .as_ref()
-                    .map(|settings| settings.elements.table_part_rel_ids())
+            if relationships != Relationships::Kept {
+                let elements = job.settings.as_ref().map(|settings| &settings.elements);
+                let tables = elements
+                    .map(Elements::table_part_rel_ids)
                     .unwrap_or_default();
-                kept_rels.push((relationships_part(&job.part), keep_ids.clone()));
-                if let Some(slot) = kept_table_rels.get_mut(index) {
-                    *slot = Some(keep_ids.into_iter().collect());
+                if relationships != Relationships::Dropped {
+                    let of_notes = elements
+                        .and_then(Elements::notes)
+                        .map(Notes::rel_ids)
+                        .unwrap_or_default();
+                    let keep_ids = tables.iter().chain(of_notes).cloned().collect();
+                    kept_rels.push((relationships_part(&job.part), keep_ids));
                 }
-            } else if relationships == Relationships::Dropped
-                && let Some(slot) = kept_table_rels.get_mut(index)
-            {
-                *slot = Some(BTreeSet::new());
+                if let Some(slot) = kept_table_rels.get_mut(index) {
+                    *slot = Some(tables.into_iter().collect());
+                }
             }
             *remains
                 .get_mut(index)
@@ -605,8 +608,8 @@ pub(crate) fn patch_plan(
             sheets.push(SheetPatch::Whole(Box::new(job)));
             written_whole.insert(index);
         }
-        let kept = kept_tables(data.book, &held);
-        let unlinked: BTreeSet<String> = linked_in_file.difference(&kept).cloned().collect();
+        let kept = kept_tables(data.book, carried, &held, &kept_table_rels);
+        let unlinked: BTreeSet<String> = held_in_file.difference(&kept).cloned().collect();
         if unlinked.is_empty() {
             break kept;
         }
@@ -699,7 +702,7 @@ pub(crate) fn patch_plan(
     let mut tables = Vec::new();
     for (index, sheet) in data.book.worksheets.iter().enumerate() {
         let in_file = remains.get(index).copied().unwrap_or(Remains::Nothing);
-        if !matches!(in_file, Remains::All | Remains::TablesOnly) {
+        if !in_file.links_tables() {
             continue;
         }
         let Some(SheetTables::Tracked(list)) = carried.sheet_tables(sheet.sheet_id) else {
@@ -870,7 +873,7 @@ fn tables_intact(data: ModelData<'_>, carried: &Carried, held: &Held, index: usi
                 if held.links_to(index, Unsupported::Tables) {
                     return carried
                         .get(sheet.sheet_id)
-                        .is_some_and(|s| s.elements.relationships() == Relationships::Dropped);
+                        .is_some_and(|settings| settings.elements.left_every_table_out());
                 }
                 return true;
             }
@@ -1084,6 +1087,17 @@ pub(crate) fn write_patch<W: Write + Seek>(
         Some(chain) => (chain.dropped, chain.rewritten.into_iter().collect()),
         None => (Vec::new(), HashMap::new()),
     };
+    // Before the deleted sheets are taken out: a table the file has reading one no longer does.
+    let mut tables = HashSet::with_capacity(plan.tables.len());
+    for (part, bytes) in plan.tables {
+        let exact = names
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&part))
+            .ok_or_else(|| base_unusable(saved)(&"a table part is missing from it"))?
+            .clone();
+        tables.insert(exact.clone());
+        rewritten.insert(exact, bytes);
+    }
     let mut left_out = Vec::new();
     if !plan.removed.is_empty() {
         let written_whole: HashSet<&str> = plan
@@ -1229,24 +1243,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         Err(error) => tracing::warn!(%error, "the core properties are copied as they are"),
     }
     for (rels_part, keep_ids) in &plan.kept_rels {
-        let exact = names
-            .iter()
-            .find(|name| name.eq_ignore_ascii_case(rels_part))
-            .ok_or_else(|| base_unusable(saved)(&"a sheet relationships part is missing from it"))?
-            .clone();
+        let exact = base.entry_name(rels_part).map_err(read_failed)?;
         let bytes = base
             .relationships_keeping_ids(&exact, keep_ids)
             .map_err(read_failed)?;
-        rewritten.insert(exact, bytes);
-    }
-    let mut tables = HashSet::with_capacity(plan.tables.len());
-    for (part, bytes) in plan.tables {
-        let exact = names
-            .iter()
-            .find(|name| name.eq_ignore_ascii_case(&part))
-            .ok_or_else(|| base_unusable(saved)(&"a table part is missing from it"))?
-            .clone();
-        tables.insert(exact.clone());
         rewritten.insert(exact, bytes);
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
