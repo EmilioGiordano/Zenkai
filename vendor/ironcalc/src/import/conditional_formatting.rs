@@ -18,35 +18,86 @@ use super::util::{get_attribute, get_color};
 /// The rules read from a workbook, over all its sheets. Each one costs memory and time at
 /// every calculation, and a small part can hold hundreds of thousands.
 const MAX_RULES: usize = 262_144;
-/// The text of the ranges those rules hold. Every rule of a block holds the ranges of the
-/// block, so a long list with many rules grows far past the bytes of its part.
-const MAX_RANGE_BYTES: usize = 64 * 1024 * 1024;
+/// The text those rules hold: ranges, formulas, values and colors. Every rule of a block holds
+/// the ranges of the block, and every data bar the thresholds of the extension it names, so
+/// many rules grow far past the bytes of their part.
+const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
 /// What a workbook can still hold of its rules.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RuleRoom {
     rules: usize,
-    range_bytes: usize,
+    text_bytes: usize,
 }
 
 impl RuleRoom {
     pub(super) fn workbook() -> RuleRoom {
         RuleRoom {
             rules: MAX_RULES,
-            range_bytes: MAX_RANGE_BYTES,
+            text_bytes: MAX_TEXT_BYTES,
         }
     }
 
-    /// Whether one more rule over `range` fits; it is charged when it does.
-    fn take(&mut self, range: &str) -> bool {
-        let (Some(rules), Some(range_bytes)) = (
+    /// Whether `rule` over `range` fits; it is charged when it does.
+    fn take(&mut self, range: &str, rule: &CfRule) -> bool {
+        let (Some(rules), Some(text_bytes)) = (
             self.rules.checked_sub(1),
-            self.range_bytes.checked_sub(range.len()),
+            self.text_bytes
+                .checked_sub(range.len() + rule_text_bytes(rule)),
         ) else {
             return false;
         };
-        *self = RuleRoom { rules, range_bytes };
+        *self = RuleRoom { rules, text_bytes };
         true
+    }
+}
+
+fn rule_text_bytes(rule: &CfRule) -> usize {
+    let cfvo = |cfvo: &Cfvo| match cfvo {
+        Cfvo::Formula(formula) => formula.len(),
+        Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => 0,
+    };
+    let color = |color: &Color| match color {
+        Color::Rgb(rgb) => rgb.len(),
+        Color::Theme(..) | Color::None => 0,
+    };
+    let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+    match rule {
+        CfRule::ColorScale { thresholds } => thresholds
+            .iter()
+            .map(|t| cfvo(&t.cfvo) + color(&t.color))
+            .sum(),
+        CfRule::IconSet { thresholds, .. } => thresholds
+            .iter()
+            .map(|t| cfvo(&t.cfvo) + color(&t.color))
+            .sum(),
+        CfRule::DataBar {
+            min,
+            max,
+            positive_color,
+            negative_color,
+            ..
+        } => {
+            min.iter().chain(max).map(cfvo).sum::<usize>()
+                + color(positive_color)
+                + color(negative_color)
+        }
+        CfRule::CellIs {
+            formula, formula2, ..
+        } => formula.len() + text(formula2),
+        CfRule::Formula { formula, .. } => formula.len(),
+        CfRule::Text { value, .. } => value.len(),
+        CfRule::TimePeriod { date1, date2, .. } => text(date1) + text(date2),
+        CfRule::DuplicateValues { .. }
+        | CfRule::UniqueValues { .. }
+        | CfRule::Blanks { .. }
+        | CfRule::NotBlanks { .. }
+        | CfRule::Errors { .. }
+        | CfRule::NoErrors { .. }
+        | CfRule::AboveAverage { .. }
+        | CfRule::BelowAverage { .. }
+        | CfRule::Top10 { .. }
+        | CfRule::Bottom10 { .. } => 0,
     }
 }
 
@@ -276,7 +327,7 @@ fn parse_x14_standalone_rules(
                             _ => continue,
                         };
 
-                        if !room.take(&range) {
+                        if !room.take(&range, &cf_rule) {
                             return Ok(LoadedRules {
                                 rules: result,
                                 cut: true,
@@ -769,7 +820,7 @@ pub(super) fn load_conditional_formatting(
                 _ => continue,
             };
 
-            if !room.take(&range) {
+            if !room.take(&range, &rule) {
                 cut = true;
                 break 'sheet;
             }
@@ -998,30 +1049,30 @@ mod tests {
             rule("containsErrors")
         );
         let doc = parse_ws(&xml);
-        // Each range takes two bytes.
-        for (rules, range_bytes, read) in [
+        // Each range takes two bytes, and the formula of the last rule four.
+        for (rules, text_bytes, read) in [
             (0, 100, 0),
             (1, 100, 1),
             (2, 100, 2),
             (3, 100, 3),
             (100, 0, 0),
             (100, 3, 1),
-            (100, 5, 2),
-            (100, 6, 3),
+            (100, 9, 2),
+            (100, 10, 3),
         ] {
             let loaded = load_conditional_formatting(
                 doc.root_element(),
                 &dummy_theme(),
                 &mut Vec::new(),
-                &mut RuleRoom { rules, range_bytes },
+                &mut RuleRoom { rules, text_bytes },
             )
             .unwrap();
             assert_eq!(
                 loaded.rules.len(),
                 read,
-                "{rules} rules, {range_bytes} bytes"
+                "{rules} rules, {text_bytes} bytes"
             );
-            assert_eq!(loaded.cut, read < 3, "{rules} rules, {range_bytes} bytes");
+            assert_eq!(loaded.cut, read < 3, "{rules} rules, {text_bytes} bytes");
         }
     }
 
@@ -1034,7 +1085,7 @@ mod tests {
         );
         let mut room = RuleRoom {
             rules: 1,
-            range_bytes: 100,
+            text_bytes: 100,
         };
         let loaded = load_conditional_formatting(
             doc.root_element(),
@@ -1045,5 +1096,80 @@ mod tests {
         .unwrap();
         assert_eq!(loaded.rules.len(), 1);
         assert!(!loaded.cut);
+    }
+
+    #[test]
+    fn the_thresholds_data_bars_share_are_charged_to_each_of_them() {
+        let bar = r#"<cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext><x14:id>a</x14:id></ext></extLst></cfRule>"#;
+        let xml = |formula: &str| {
+            format!(
+                r#"<worksheet xmlns:x14="x" xmlns:xm="y">
+                <conditionalFormatting sqref="A1">{}</conditionalFormatting>
+                <extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting>
+                  <x14:cfRule type="dataBar" id="a"><x14:dataBar>
+                    <x14:cfvo type="formula"><xm:f>{formula}</xm:f></x14:cfvo>
+                    <x14:cfvo type="formula"><xm:f>{formula}</xm:f></x14:cfvo>
+                  </x14:dataBar></x14:cfRule>
+                </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>
+            </worksheet>"#,
+                bar.repeat(4)
+            )
+        };
+        let load = |formula: &str| {
+            let xml = xml(formula);
+            let doc = parse_ws(&xml);
+            load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut Vec::new(),
+                &mut RuleRoom {
+                    rules: 100,
+                    text_bytes: 5_000,
+                },
+            )
+            .unwrap()
+        };
+        let short = load("1");
+        assert_eq!((short.rules.len(), short.cut), (4, false));
+        // Two thresholds of 1,000 bytes for each bar.
+        let long = load(&"1".repeat(1_000));
+        assert_eq!((long.rules.len(), long.cut), (2, true));
+    }
+
+    #[test]
+    fn a_sheet_whose_rules_still_fit_after_one_cut_is_read_whole() {
+        let mut room = RuleRoom {
+            rules: 100,
+            text_bytes: 10,
+        };
+        let mut load = |sqref: &str| {
+            let xml = format!(
+                r#"<worksheet><conditionalFormatting sqref="{sqref}"><cfRule type="containsBlanks" priority="1"/></conditionalFormatting></worksheet>"#
+            );
+            let doc = parse_ws(&xml);
+            load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut Vec::new(),
+                &mut room,
+            )
+            .unwrap()
+        };
+        let long = load("A1:A10 C1:C10");
+        assert_eq!((long.rules.len(), long.cut), (0, true));
+        let short = load("A1");
+        assert_eq!((short.rules.len(), short.cut), (1, false));
+    }
+
+    #[test]
+    fn a_workbook_holds_64_mb_of_the_text_of_its_rules() {
+        let mut room = RuleRoom::workbook();
+        let megabyte = "A".repeat(1024 * 1024);
+        let blanks = CfRule::Blanks {
+            dxf_id: 0,
+            stop_if_true: false,
+        };
+        let held = (0..100).filter(|_| room.take(&megabyte, &blanks)).count();
+        assert_eq!(held, 64);
     }
 }

@@ -113,7 +113,6 @@ fn a_copy_of_a_sheet_read_in_part_tells_of_the_rules_it_lacks() {
     let path = workbook_with_rules(dir.path(), LIMIT, 1);
     let mut book = opened(&path, XlsxReader::Fast).workbook;
     book.duplicate_sheet(LAST).unwrap();
-    book.delete_sheet(LAST).unwrap();
     let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(tells(snapshot.dropped().iter().copied()));
 }
