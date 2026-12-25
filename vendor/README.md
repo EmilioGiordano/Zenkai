@@ -1968,6 +1968,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   taken for one of this one (`src/line_edit/lost_columns.rs`). Needs the patch above. Tests:
   `references_to_a_lost_table_become_errors` in that file and Zenkai's
   `crates/engine/tests/deleted_sheet_tables.rs`.
+- Deleting a sheet also turns its tables into `#REF!` in the defined names that read them, and undo
+  gives the names back (`lose_sheet_in_names` in `src/sheet_references.rs`). Needs the patch above.
+  Test: Zenkai's `names_lose_the_tables_of_a_deleted_sheet` in
+  `crates/engine/tests/deleted_sheet_names.rs`.
 - SUBTOTAL looks for the filters of tables in the tables of the parser instead
   of in `workbook.tables`, so it follows a table a row or column edit moved
   (`src/functions/subtotal.rs`). `UserModel::set_parser_tables` and its variant that keeps
