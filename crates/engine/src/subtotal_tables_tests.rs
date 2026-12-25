@@ -257,6 +257,20 @@ fn a_table_filter_without_criteria_leaves_the_rows_hidden_by_hand_counted() {
     }
 }
 
+// The column that stays holds only its hidden button, which is no criterion.
+#[test]
+fn deleting_the_only_column_with_criteria_ends_the_filter_of_a_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let filter = format!(r#"<filterColumn colId="0" hiddenButton="1"/>{FILTER_ON_KIND}"#);
+    let mut book = book_with_filter(&dir.path().join("sales.xlsx"), &filter);
+    assert_eq!(reader(&book, 8, 0), "11");
+    book.delete_columns(DATA, cell(0, 4).col, 1).unwrap();
+    assert_eq!(reader(&book, 8, 0), "131");
+    assert_as_a_full_evaluation(&book, "deleted");
+    book.undo().unwrap();
+    assert_eq!(reader(&book, 8, 0), "11");
+}
+
 fn assert_reads_the_same_with_either_reader(book: &Workbook, path: &Path, filter: &str) {
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
         let mut opened = open_xlsx_with(path, reader).unwrap().workbook;
