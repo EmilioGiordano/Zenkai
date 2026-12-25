@@ -411,19 +411,6 @@ impl<'a> Lexer<'a> {
                                             }
                                         }
                                         Err(error) => {
-                                            // This could be the range operator: ":"
-                                            if let Some(r) = parsed_reference {
-                                                if next_char_is_colon {
-                                                    self.position = position_indent;
-                                                    return TokenType::Reference {
-                                                        sheet: None,
-                                                        row: r.row,
-                                                        column: r.column,
-                                                        absolute_column: r.absolute_column,
-                                                        absolute_row: r.absolute_row,
-                                                    };
-                                                }
-                                            }
                                             self.position = self.len;
                                             return TokenType::Illegal(error);
                                         }
@@ -492,18 +479,6 @@ impl<'a> Lexer<'a> {
                                         }
                                     }
                                     Err(error) => {
-                                        self.position = position - 1;
-                                        if let Ok(r) = self.consume_reference_r1c1() {
-                                            if self.peek_char() == Some(':') {
-                                                return TokenType::Reference {
-                                                    sheet: None,
-                                                    row: r.row,
-                                                    column: r.column,
-                                                    absolute_column: r.absolute_column,
-                                                    absolute_row: r.absolute_row,
-                                                };
-                                            }
-                                        }
                                         self.position = pos;
 
                                         if is_valid_r1c1_identifier(&name, self.peek_char()) {

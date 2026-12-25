@@ -1926,6 +1926,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   INDEX and a name the same way (`src/reference_operand.rs`, called from `src/model.rs` and
   `src/functions`). Needs the ROWS patch above. Tests: `src/test/test_rows_columns.rs` and
   `crates/engine/tests/range_arguments_excel.rs`.
+- A range that starts with any cell can end in a function, a name or a cell with its sheet, such as
+  `Sheet1!B1:INDEX(Sheet1!B:B,3)` or `A$1:INDEX(A:A,5)`. The lexer gives the cell and leaves the `:` to
+  the parser, in A1 and in R1C1; before, only a cell without sheet or `$` did, and the rest was a parse
+  error (`consume_last_cell` in `src/expressions/lexer/ranges.rs`). A right side of the sheet of the
+  formula after a left side with its sheet is written in parentheses, `Sheet2!A1:(B2)`, so it is not
+  read back as a cell of Sheet2 (`src/expressions/parser/stringify.rs`). Needs the `:` patch above.
+  Tests: `test_ranges.rs` in `src/expressions/lexer/test` and `src/expressions/parser/tests`,
+  `src/test/test_rows_columns.rs` and `crates/engine/tests/ranges_to_functions.rs`.
 - Every minus of a formula is kept, so `--x` turns text and booleans into numbers and is written
   back; the parser dropped them in pairs, and `SUMPRODUCT(--(A1:A3>0))` gave 0
   (`src/expressions/parser/mod.rs`). Past 64 nested signs a run is read as the one or two that give

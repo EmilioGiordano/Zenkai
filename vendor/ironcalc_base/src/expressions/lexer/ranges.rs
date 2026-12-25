@@ -77,26 +77,10 @@ impl<'a> Lexer<'a> {
         // first let's try to parse a cell
         let mut position = self.position;
         match self.consume_reference_a1() {
-            Ok(cell) => {
-                if self.peek_char() == Some(':') {
-                    // It's a range
-                    self.position += 1;
-                    if let Ok(cell2) = self.consume_reference_a1() {
-                        Ok(ParsedRange {
-                            left: cell,
-                            right: Some(cell2),
-                        })
-                    } else {
-                        Err(self.set_error("Expecting reference in range", self.position))
-                    }
-                } else {
-                    // just a reference
-                    Ok(ParsedRange {
-                        left: cell,
-                        right: None,
-                    })
-                }
-            }
+            Ok(left) => Ok(ParsedRange {
+                left,
+                right: self.consume_last_cell(Self::consume_reference_a1),
+            }),
             Err(_) => {
                 self.position = position;
                 // It's either a row range or a column range (or not a range at all)
@@ -207,6 +191,29 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    // The `:` and the cell that end a range. Before anything else, such as the function in
+    // `A1:INDEX(...)` or a name, the `:` is left for the parser, which joins two references.
+    fn consume_last_cell(
+        &mut self,
+        consume_cell: fn(&mut Self) -> Result<ParsedReference>,
+    ) -> Option<ParsedReference> {
+        let position = self.position;
+        if self.peek_char() != Some(':') {
+            return None;
+        }
+        self.position += 1;
+        let cell = consume_cell(self).ok();
+        // `B2.x`, `LOG10(` and `Tbl1[` only start as a cell does.
+        let is_longer = self
+            .peek_char()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '(' | '['));
+        if cell.is_none() || is_longer {
+            self.position = position;
+            return None;
+        }
+        cell
+    }
+
     // Excel writes `#REF!A1` for a cell of a deleted sheet. No sheet is read there again, so
     // the cells mean nothing.
     pub(super) fn skip_cells_of_lost_sheet(&mut self) {
@@ -217,12 +224,7 @@ impl<'a> Lexer<'a> {
             return;
         }
         let position = self.position;
-        if self.consume_range_a1().is_ok() {
-            return;
-        }
-        // `#REF!A1:INDEX(...)` joins two references.
-        self.position = position;
-        if self.consume_reference_a1().is_err() {
+        if self.consume_range_a1().is_err() {
             self.position = position;
         }
     }
@@ -230,30 +232,11 @@ impl<'a> Lexer<'a> {
     /// Consumes a range of references in R1C1 style like:
     /// R12C3:R23C4, R[2]C[-2]:R[3]C[6], R3C[6]:R[-3]C4, R[-2]C:R[-2]C
     pub(super) fn consume_range_r1c1(&mut self) -> Result<ParsedRange> {
-        // first let's try to parse a cell
-        match self.consume_reference_r1c1() {
-            Ok(cell) => {
-                if self.peek_char() == Some(':') {
-                    // It's a range
-                    self.position += 1;
-                    if let Ok(cell2) = self.consume_reference_r1c1() {
-                        Ok(ParsedRange {
-                            left: cell,
-                            right: Some(cell2),
-                        })
-                    } else {
-                        Err(self.set_error("Expecting reference in range", self.position))
-                    }
-                } else {
-                    // just a reference
-                    Ok(ParsedRange {
-                        left: cell,
-                        right: None,
-                    })
-                }
-            }
-            Err(s) => Err(s),
-        }
+        let left = self.consume_reference_r1c1()?;
+        Ok(ParsedRange {
+            left,
+            right: self.consume_last_cell(Self::consume_reference_r1c1),
+        })
     }
 
     /// Consumes a reference in R1C1 style like:

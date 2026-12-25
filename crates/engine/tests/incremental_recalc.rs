@@ -308,10 +308,11 @@ fn several_positions() -> impl Strategy<Value = String> {
 // Ranges that end where INDEX or a name points, and signs over whole ranges.
 fn range_operands() -> impl Strategy<Value = String> {
     prop_oneof![
-        (cell(), cell()).prop_map(|(a, b)| format!(
-            "=SUM({}:INDEX($A$1:$D$6,MAX(1,MIN(6,{b})),2))",
-            a.trim_start_matches("Sheet2!")
-        )),
+        (cell(), cell()).prop_map(|(a, b)| {
+            let sheet = a.split_inclusive('!').next().filter(|sheet| *sheet != a);
+            let sheet = sheet.unwrap_or_default();
+            format!("=SUM({a}:INDEX({sheet}$A$1:$D$6,MAX(1,MIN(6,{b})),2))")
+        }),
         range().prop_map(|r| format!("=SUM(-{r})")),
         range().prop_map(|r| format!("=SUM({r}%)")),
         range().prop_map(|r| format!("=SUMPRODUCT(--({r}>2))")),
@@ -818,6 +819,8 @@ fn name_formula() -> impl Strategy<Value = String> {
         "=SUM(Sheet1!$A$1:$A$3*Sheet2!$B$1:$B$3)",
         "=SUBTOTAL(109,Sheet1!$A$1:$C$6)",
         "=OFFSET(Sheet1!$A$1,1,0,2,1)",
+        "=SUM(Sheet2!$A$1:INDEX(Sheet2!$A$1:$B$6,3,2))",
+        "=Sheet1!A1:INDEX(Sheet1!$A$1:$D$6,2,2)",
         "=IF(Sheet2!$B$2>1,Sheet1!$C$2,total)",
         "=Sheet1!A1048576*2",
         "=IF(Sheet1!A1048576>1,Sheet1!$A$1:$A$2,near)",
