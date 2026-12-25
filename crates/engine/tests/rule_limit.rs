@@ -106,3 +106,14 @@ fn a_sheet_read_whole_is_saved_without_a_word_beside_one_read_in_part() {
     assert!(tells(opened.unsupported.iter().copied()));
     assert!(!dropped_when_edited(&mut opened, FIRST, &path));
 }
+
+#[test]
+fn a_copy_of_a_sheet_read_in_part_tells_of_the_rules_it_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = workbook_with_rules(dir.path(), LIMIT, 1);
+    let mut book = opened(&path, XlsxReader::Fast).workbook;
+    book.duplicate_sheet(LAST).unwrap();
+    book.delete_sheet(LAST).unwrap();
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(tells(snapshot.dropped().iter().copied()));
+}
