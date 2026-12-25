@@ -36,7 +36,7 @@ use ironcalc_base::{
         types::CellReferenceRC,
         utils::number_to_column,
     },
-    may_keep_stored_value,
+    may_keep_stored_value, reads_a_link,
     types::{
         ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
         StoredValue, Worksheet,
@@ -139,6 +139,8 @@ fn exported_formula_value<'a>(
         FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
         FormulaValue::Number(v) => Ok(exported_number(*v)),
         FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
+        // The error is of the link not being read here, not a value of the other workbook.
+        FormulaValue::Error(_) if reads_a_link(formula) => Ok(ExportedFormulaValue::Missing),
         FormulaValue::Error(error) => Ok(exported_error(&error.ei, formula)),
         FormulaValue::Cached(cached) => match &**cached {
             CachedValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),

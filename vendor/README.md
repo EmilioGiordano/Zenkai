@@ -168,6 +168,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   function cached values patch in `ironcalc_base`. Test:
   `cached_unknown_function_values_export_with_their_formula_and_type` in
   `src/export/test/test_export.rs`.
+- The xlsx export writes no value for a formula that reads another workbook and has none kept
+  from a file, instead of the `#REF!` or `#NAME?` it evaluates to here, which the import would
+  then keep as if the other workbook had it (`src/export/worksheets.rs`). Needs `reads_a_link`
+  from the `ironcalc_base` patches. Test: `a_typed_link_is_saved_without_a_value` in
+  `crates/engine/tests/external_link_values.rs`.
 - The xlsx import keeps what a formula cell of type `e`, `s` or `d` wrote, with its `vm`,
   through `FormulaValue::read_as_error`, and the export writes a cached value kept that way
   with its original `t`, text and, when the package written holds the file's metadata part
