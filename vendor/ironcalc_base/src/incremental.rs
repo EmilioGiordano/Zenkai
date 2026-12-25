@@ -485,6 +485,19 @@ impl Model<'_> {
         }
     }
 
+    /// Whether `edited`, that reach `formulas` and those of `areas`, may change what a spill
+    /// covers or holds.
+    pub(crate) fn may_change_spills(
+        &self,
+        dependencies: &Dependencies,
+        edited: &Edits,
+        formulas: &[CellKey],
+        areas: &[CellArea],
+    ) -> bool {
+        self.edits_touch_spills(&dependencies.spills, edited)
+            || self.computes_array(formulas, areas)
+    }
+
     // Whether the edits may grow, shrink, block or unblock a spill.
     fn edits_touch_spills(&self, spills: &[Spill], edited: &Edits) -> bool {
         let blocked = |anchor: CellKey| {

@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
+    cell_areas::CellArea,
     cf_types::ExtendedStyle,
     constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
+    dependency_index::CellKey,
     expressions::{
         parser::{
             structured_reference::{names_table, TableMoves},
@@ -35,7 +37,7 @@ use crate::user_model::history::{
 };
 
 use super::border_utils::is_max_border;
-use super::recalculation::PendingRecalculation;
+use super::recalculation::{Edits, PendingRecalculation};
 use super::set_inputs::entered_height;
 
 #[derive(Serialize, Deserialize)]
@@ -1391,6 +1393,100 @@ impl<'a> UserModel<'a> {
             losses: Box::new(losses),
         });
         Ok(structured.into_iter().chain(losses).collect())
+    }
+
+    // Leaves to the evaluation the values a file held for the cells of circles, where they are
+    // now. An edit that moves cells or sheets does it first, so that undoing it does it last.
+    fn release_circles(&mut self, cells: Vec<CellKey>) -> DiffList {
+        let released: DiffList = self
+            .model
+            .release_circular_values(cells)
+            .into_iter()
+            .map(|((sheet, row, column), old, new)| Diff::SetCell {
+                sheet,
+                row,
+                column,
+                new_value: Box::new(new),
+                old_value: Box::new(Some(old)),
+            })
+            .collect();
+        self.pending_recalculation.add(&released);
+        released
+    }
+
+    // The values of circles that an edit already done changes. Undo gives them back with it.
+    fn release_circles_reached_by(&mut self, diff_list: &[Diff]) -> DiffList {
+        if !self.model.keeps_circles {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        let mut areas = Vec::new();
+        let mut reads_the_time_again = false;
+        let mut changed = PendingRecalculation::nothing();
+        for diff in diff_list {
+            match diff {
+                Diff::NewSheet { .. }
+                | Diff::DuplicateSheet { .. }
+                | Diff::DeleteSheet { .. }
+                | Diff::RenameSheet { .. }
+                | Diff::MoveSheet { .. } => {
+                    // What it changes was released before, and the index has the old places.
+                    self.model.dependencies = None;
+                }
+                // What `release_circles` left, whose readers it left too.
+                Diff::SetCell {
+                    old_value,
+                    new_value,
+                    ..
+                } if (**old_value).as_ref().is_some_and(|old| {
+                    old.is_circular_value()
+                        && old.get_formula() == new_value.get_formula()
+                        && !new_value.is_cached_value()
+                }) => {}
+                Diff::SetArrayValue {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    ..
+                } => areas.extend(CellArea::of(&Area {
+                    sheet: *sheet,
+                    row: *row,
+                    column: *column,
+                    width: *width,
+                    height: *height,
+                })),
+                Diff::CreateDefinedName { name, .. } | Diff::DeleteDefinedName { name, .. } => {
+                    names.push(name.to_lowercase());
+                }
+                Diff::UpdateDefinedName { name, new_name, .. } => {
+                    names.extend([name.to_lowercase(), new_name.to_lowercase()]);
+                }
+                Diff::SetTimezone { .. } => reads_the_time_again = true,
+                _ => changed.add(std::slice::from_ref(diff)),
+            }
+        }
+        let reached = match changed {
+            PendingRecalculation::Cells(mut edits)
+            | PendingRecalculation::CellsAndRules(mut edits) => {
+                edits.areas.extend(areas);
+                if !names.is_empty() {
+                    edits.cells.extend(self.model.cells_reading_names(&names));
+                }
+                if edits.has_no_cell()
+                    && edits.sheets_with_rows_shown_or_hidden.is_empty()
+                    && names.is_empty()
+                    && !reads_the_time_again
+                {
+                    return Vec::new();
+                }
+                self.model.circular_values_reached(&edits)
+            }
+            // Too many cells to follow, or a locale, which every text turned into a number reads.
+            PendingRecalculation::Workbook => self.model.circular_values(),
+        };
+        self.release_circles(reached)
     }
 
     // Does the edit, or does it again, and leaves pending what it asks to evaluate. What was
@@ -3446,6 +3542,23 @@ impl<'a> UserModel<'a> {
         if reparsed.is_empty() && filtered.is_empty() {
             return;
         }
+        // An undo or a redo changes tables too, and the cells it gives back go with them.
+        if self.model.keeps_circles && (self.edit_group.is_some() || self.history.ends_in_an_edit())
+        {
+            let edits = Edits {
+                cells: self.model.cells_with_formulas(reparsed),
+                sheets_with_rows_shown_or_hidden: filtered.clone(),
+                ..Edits::default()
+            };
+            let reached = self.model.circular_values_reached(&edits);
+            let released = self.release_circles(reached);
+            if let Some(group) = &mut self.edit_group {
+                group.diffs.extend(released);
+            } else if !released.is_empty() {
+                self.queue_diff_list(DiffType::Redo, &released);
+                self.history.extend_newest(released);
+            }
+        }
         for sheet in filtered {
             self.pending_recalculation.add_rows_shown_or_hidden(sheet);
         }
@@ -3493,7 +3606,8 @@ impl<'a> UserModel<'a> {
 
     // **** Private methods ****** //
 
-    pub(crate) fn push_diff_list(&mut self, diff_list: DiffList) {
+    pub(crate) fn push_diff_list(&mut self, mut diff_list: DiffList) {
+        diff_list.extend(self.release_circles_reached_by(&diff_list));
         self.pending_recalculation.add(&diff_list);
         if let Some(group) = &mut self.edit_group {
             group.diffs.extend(diff_list);

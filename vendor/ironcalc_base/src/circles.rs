@@ -8,11 +8,16 @@ use crate::{
     cell_areas::CellArea,
     cell_hash::CellHashMap,
     dependency_index::{CellKey, DependencyIndex, Reader, MAX_DEPENDENT_VISITS},
-    expressions::token::Error,
+    expressions::{
+        parser::{structured_reference::any_node, Node},
+        token::Error,
+    },
+    line_edit::may_read_a_name,
     model::Model,
     name_dependencies::NAMES_SHEET,
     open_budget::cell_text_bytes,
     types::{Cell, FormulaValue},
+    user_model::recalculation::Edits,
 };
 
 // An entry of the map with the room a hash map leaves free.
@@ -316,6 +321,119 @@ impl Model<'_> {
         let value = opened.value_of(key, &cell)?.into_circular()?;
         *cell.formula_value_mut()? = value;
         Some(cell)
+    }
+
+    pub(crate) fn holds_circular_value(&self, (sheet, row, column): CellKey) -> bool {
+        self.workbook
+            .worksheets
+            .get(sheet as usize)
+            .and_then(|worksheet| worksheet.sheet_data.get(row, column))
+            .is_some_and(Cell::is_circular_value)
+    }
+
+    /// Every cell that keeps its value as part of a circle.
+    pub(crate) fn circular_values(&self) -> Vec<CellKey> {
+        (0u32..)
+            .zip(&self.workbook.worksheets)
+            .flat_map(|(sheet, worksheet)| {
+                let cells = worksheet.sheet_data.iter();
+                cells
+                    .filter(|(_, _, cell)| cell.is_circular_value())
+                    .map(move |(row, column, _)| (sheet, row, column))
+            })
+            .collect()
+    }
+
+    /// The cells that keep their value as part of a circle and are among `edits` or read any of
+    /// them, or a volatile formula, through any others.
+    pub(crate) fn circular_values_reached(&self, edits: &Edits) -> Vec<CellKey> {
+        if !self.keeps_circles {
+            return Vec::new();
+        }
+        let built;
+        let dependencies = match &self.dependencies {
+            Some(dependencies) => dependencies,
+            None => {
+                built = self.build_dependencies();
+                &built
+            }
+        };
+        let Some(reached) = dependencies.index.affected_by(
+            &edits.cells,
+            &edits.areas,
+            &edits.sheets_with_rows_shown_or_hidden,
+        ) else {
+            return self.circular_values();
+        };
+        let mut cells: Vec<CellKey> = reached.single_cells().iter().copied().collect();
+        // Only the evaluation tells the cells an array will spill into, and what reads them.
+        if self.may_change_spills(dependencies, edits, &cells, reached.areas()) {
+            return self.circular_values();
+        }
+        cells.extend(
+            reached
+                .areas()
+                .iter()
+                .flat_map(|area| self.formulas_in(area)),
+        );
+        cells.retain(|cell| self.holds_circular_value(*cell));
+        cells.sort_unstable();
+        cells
+    }
+
+    /// The cells whose formula reads any of the names, given in lower case, or a name that may
+    /// read others.
+    pub(crate) fn cells_reading_names(&self, names: &[String]) -> Vec<CellKey> {
+        let is_named = |name: &str| names.contains(&name.to_lowercase());
+        self.cells_whose_formula(&|node| {
+            any_node(node, &|node| match node {
+                Node::DefinedNameKind((name, _, formula)) => {
+                    is_named(name) || may_read_a_name(formula)
+                }
+                Node::NamedVariableKind { name, .. } => is_named(name),
+                Node::NamedFunctionKind { .. } => true,
+                _ => false,
+            })
+        })
+    }
+
+    // Without those that keep the value of a file for another reason, which nothing changes.
+    fn cells_whose_formula(&self, is_one: &dyn Fn(&Node) -> bool) -> Vec<CellKey> {
+        let formulas: Vec<(u32, Vec<i32>)> = (0u32..)
+            .zip(&self.parsed_formulas)
+            .map(|(sheet, parsed)| {
+                let found = (0..)
+                    .zip(parsed.iter())
+                    .filter(|(_, (node, _))| is_one(node))
+                    .map(|(index, _)| index)
+                    .collect();
+                (sheet, found)
+            })
+            .collect();
+        let mut cells = self.cells_with_formulas(&formulas);
+        cells.retain(|cell| self.formula_node(*cell).is_some());
+        cells
+    }
+
+    /// Leaves the cells that keep their value as part of a circle to the evaluation, giving each
+    /// as it was and as it is.
+    pub(crate) fn release_circular_values(
+        &mut self,
+        cells: Vec<CellKey>,
+    ) -> Vec<(CellKey, Cell, Cell)> {
+        let mut released = Vec::with_capacity(cells.len());
+        for (sheet, row, column) in cells {
+            let worksheet = self.workbook.worksheets.get_mut(sheet as usize);
+            let cell = worksheet.and_then(|worksheet| worksheet.sheet_data.get_mut(row, column));
+            if let Some(cell) = cell {
+                let old = cell.clone();
+                if let Some(value) = cell.formula_value_mut() {
+                    value.thaw();
+                }
+                released.push(((sheet, row, column), old, cell.clone()));
+            }
+        }
+        released
     }
 }
 
