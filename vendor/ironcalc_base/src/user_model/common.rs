@@ -1413,7 +1413,13 @@ impl<'a> UserModel<'a> {
         structured: Option<Diff>,
     ) -> Result<DiffList, String> {
         let mut diff_list = self.release_circles(self.model.circular_values_lines_reach(edit));
-        let losses = self.or_keep(&diff_list, |book| book.shift_lines(edit))?;
+        let losses = self.or_keep(&diff_list, |book| {
+            if edit.is_insert() {
+                book.insert_lines(edit)
+            } else {
+                book.shift_lines(edit)
+            }
+        })?;
         let losses = (!losses.is_empty()).then(|| Diff::RestoreLineLosses {
             sheet: edit.sheet,
             losses: Box::new(losses),
@@ -1538,6 +1544,15 @@ impl<'a> UserModel<'a> {
     pub(super) fn shift_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
         let EditedLines { losses, stale } = self.model.edit_lines(edit)?;
         self.pending_recalculation.lines_moved(edit, stale);
+        Ok(losses)
+    }
+
+    // Unlike undoing a deletion, which is `shift_lines` alone, inserting lines gives them the
+    // format of the line before them.
+    pub(super) fn insert_lines(&mut self, edit: &LineEdit) -> Result<LineLosses, String> {
+        self.model.check_inherited_formats(edit)?;
+        let losses = self.shift_lines(edit)?;
+        self.model.inherit_formats(edit)?;
         Ok(losses)
     }
 
@@ -1946,7 +1961,8 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    /// Inserts `row_count` blank rows starting at `row` (both 0-based).
+    /// Inserts `row_count` blank rows starting at `row` (both 0-based), in the format of the
+    /// row above. [`Model::insert_rows`] leaves them without one.
     ///
     /// Parameters
     /// * `sheet` – worksheet index.
@@ -1983,7 +1999,8 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    /// Inserts `column_count` blank columns starting at `column` (0-based).
+    /// Inserts `column_count` blank columns starting at `column` (0-based), in the format of
+    /// the column on the left. [`Model::insert_columns`] leaves them without one.
     ///
     /// Parameters
     /// * `sheet` – worksheet index.

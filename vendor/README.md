@@ -1362,6 +1362,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   row or column when an insert leaves them as they were, which the opposite edit would shrink.
   Needs the patch above that moves cells as they are stored. Test:
   `crates/engine/tests/line_edits.rs`.
+- `UserModel::insert_rows` and `insert_columns` give the new lines the format of the row above
+  or of the column on the left, as Excel does (#778), where IronCalc left them without one:
+  the style of the row or column, and an empty cell where a cell has another one
+  (`src/line_edit/formats.rs`, `CellStore::insert_empty_run` in `src/cell_store.rs`). The
+  quote prefix is left out, as it belongs to the text. `Diff::InsertRows` and
+  `Diff::InsertColumns` did not change: redo reads the same line again, and undo deletes the
+  new ones with what they hold. An insert that would make more than 16 columns of such cells
+  is refused before it changes anything. `Model::insert_rows` and `insert_columns`, and undoing
+  a deletion, give no format. Needs the patch above that moves cells as they are stored. Tests:
+  in the module, `crates/engine/tests/line_formats.rs` and `crates/engine/tests/line_edits.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:

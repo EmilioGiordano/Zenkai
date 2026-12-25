@@ -1222,7 +1222,7 @@ impl<'a> UserModel<'a> {
                     )?;
                 }
                 Diff::InsertRows { sheet, row, count } => {
-                    self.shift_lines(&LineEdit::insert(*sheet, Axis::Row, *row, *count))?;
+                    self.insert_lines(&LineEdit::insert(*sheet, Axis::Row, *row, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteRows {
@@ -1239,7 +1239,7 @@ impl<'a> UserModel<'a> {
                     column,
                     count,
                 } => {
-                    self.shift_lines(&LineEdit::insert(*sheet, Axis::Column, *column, *count))?;
+                    self.insert_lines(&LineEdit::insert(*sheet, Axis::Column, *column, *count))?;
                     needs_evaluation = true;
                 }
                 Diff::DeleteColumns {

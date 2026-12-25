@@ -25,6 +25,7 @@ use crate::locale::get_default_locale;
 use crate::model::Model;
 use crate::types::{ArrayFormulaCell, ArrayKind, Cell, Col, Row, Worksheet};
 
+mod formats;
 mod lost_columns;
 mod merges;
 mod name_text;
