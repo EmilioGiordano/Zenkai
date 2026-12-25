@@ -2,6 +2,7 @@
 // the row above, as in Excel: the format alone, in the same undo step, and a saved file keeps it.
 #![allow(clippy::unwrap_used)]
 
+use std::io::Read;
 use std::path::Path;
 
 use rust_xlsxwriter::{Format, Table, TableColumn, Workbook as Source};
@@ -344,5 +345,81 @@ fn a_saved_file_holds_the_formats_of_the_new_lines() {
         assert_eq!(codes(&reopened, ["A7", "Z7"]), [DATE, DATE]);
         assert_eq!(codes(&reopened, ["E9", "F20"]), ["@", "@"]);
         assert_eq!(text(&reopened, "F9"), "007");
+    }
+}
+
+// The `<col>` elements of the first sheet of a file.
+fn column_elements(path: &Path) -> Vec<String> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml.split("<col ")
+        .skip(1)
+        .map(|rest| rest.split("/>").next().unwrap().to_string())
+        .collect()
+}
+
+fn pixels(book: &Workbook, letter: &str) -> f32 {
+    book.column_sizes(SHEET, &[column(letter)])[0].pixels
+}
+
+// Another program draws a column at the width of its `<col>`, marked as set by hand or not.
+#[test]
+fn an_inserted_column_with_a_style_is_written_at_the_default_width_of_the_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    enter(&mut book, "A1", "1");
+    book.set_default_column_width(SHEET, 145.0).unwrap();
+    format(&mut book, "B1:B1048576", "@");
+    let start = book.sizes(SHEET);
+    book.insert_columns(SHEET, column("C"), 2).unwrap();
+    let inserted = book.sizes(SHEET);
+    assert_eq!([pixels(&book, "C"), pixels(&book, "D")], [145.0, 145.0]);
+    book.undo().unwrap();
+    assert_eq!(book.sizes(SHEET), start);
+    book.redo().unwrap();
+    assert_eq!(book.sizes(SHEET), inserted);
+
+    // Once with the width set here and once with the one the file gives.
+    for (added, end) in [("C", 4), ("E", 5)] {
+        if added == "E" {
+            book = open_xlsx(&path).unwrap().workbook;
+            book.insert_columns(SHEET, column(added), 1).unwrap();
+        }
+        saved(&book, &path);
+        let columns = column_elements(&path);
+        let written = columns
+            .iter()
+            .find(|col| col.contains(&format!(r#" max="{end}""#)));
+        let written = written.unwrap();
+        assert!(
+            written.contains(r#" width="20.7109375" customWidth="0" style="#),
+            "{columns:?}"
+        );
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+            assert_eq!(pixels(&reopened, added), 145.0);
+            assert_eq!(code(&reopened, &format!("{added}9")), "@");
+        }
+    }
+}
+
+#[test]
+fn an_inserted_column_with_a_style_follows_the_default_width() {
+    let mut book = Workbook::new_empty().unwrap();
+    let plain = pixels(&book, "C");
+    format(&mut book, "B1:B1048576", "@");
+    book.insert_columns(SHEET, column("C"), 1).unwrap();
+    assert_eq!(pixels(&book, "C"), plain);
+    for width in [145.0, 201.0] {
+        book.set_default_column_width(SHEET, width).unwrap();
+        assert_eq!([pixels(&book, "C"), pixels(&book, "H")], [width, width]);
+        book.undo().unwrap();
+        assert_eq!([pixels(&book, "C"), pixels(&book, "H")], [plain, plain]);
     }
 }

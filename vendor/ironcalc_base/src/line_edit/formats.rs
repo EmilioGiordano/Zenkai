@@ -111,6 +111,18 @@ impl Worksheet {
         Ok(())
     }
 
+    /// The column entries once the one an insert at `column` made has `width`, in the unit of
+    /// [Col::width] and still not set by hand. `None` when it made no entry.
+    pub(crate) fn plan_inserted_width(&self, column: i32, width: f64) -> Option<Vec<Col>> {
+        let made = self
+            .cols
+            .iter()
+            .position(|col| col.min == column && col.has_default_width())?;
+        let mut cols = self.cols.clone();
+        cols[made].width = width;
+        Some(cols)
+    }
+
     fn inherit_column_format(
         &mut self,
         left: i32,
@@ -126,6 +138,9 @@ impl Worksheet {
         // Columns inserted inside a run of columns with one entry are already in it.
         if self.column_style_in_force(min) != style {
             let style = without_quote_prefix(style, styles)?;
+            if style == 0 {
+                return Ok(());
+            }
             let place = self.cols.iter().position(|col| col.max >= min);
             self.cols.insert(
                 place.unwrap_or(self.cols.len()),

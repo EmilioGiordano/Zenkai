@@ -301,7 +301,7 @@ impl SheetSettings {
         let base: f64 = self
             .format_attribute("baseColWidth")
             .and_then(|base| base.parse().ok())
-            .unwrap_or(8.0);
+            .unwrap_or(column_units::DEFAULT_BASE_CHARACTERS);
         NumberText(column_units::default_stored_width(base)).to_string()
     }
 

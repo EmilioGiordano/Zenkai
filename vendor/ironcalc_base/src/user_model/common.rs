@@ -12,7 +12,10 @@ use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
     cell_areas::CellArea,
     cf_types::ExtendedStyle,
-    constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
+    constants::{
+        COLUMN_WIDTH_FACTOR, DEFAULT_COLUMN_WIDTH, LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE,
+        MIN_FONT_SIZE,
+    },
     dependency_index::CellKey,
     expressions::{
         parser::{
@@ -2038,6 +2041,20 @@ impl<'a> UserModel<'a> {
         column: i32,
         column_count: i32,
     ) -> Result<(), String> {
+        let width = DEFAULT_COLUMN_WIDTH / COLUMN_WIDTH_FACTOR;
+        self.insert_columns_of_width(sheet, column, column_count, width)
+    }
+
+    /// As [UserModel::insert_columns], for a sheet whose columns without an entry are `width`
+    /// wide, in the unit of [Col::width]. Columns that get an entry for their style get that
+    /// width with it, as a file gives every entry one.
+    pub fn insert_columns_of_width(
+        &mut self,
+        sheet: u32,
+        column: i32,
+        column_count: i32,
+        width: f64,
+    ) -> Result<(), String> {
         let restored = self.structured_formulas()?;
         let edit = LineEdit::insert(sheet, Axis::Column, column, column_count);
         let mut diff_list = self.edit_lines(&edit, restored)?;
@@ -2046,6 +2063,11 @@ impl<'a> UserModel<'a> {
             column,
             count: column_count,
         });
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        if let Some(new) = worksheet.plan_inserted_width(column, width) {
+            let old = std::mem::replace(&mut worksheet.cols, new.clone());
+            diff_list.push(Diff::SetColumnEntries { sheet, old, new });
+        }
         self.move_auto_filter(
             sheet,
             &mut diff_list,

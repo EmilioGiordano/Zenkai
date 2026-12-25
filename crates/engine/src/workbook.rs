@@ -726,6 +726,20 @@ impl Workbook {
         (column, row)
     }
 
+    // The width, as a file stores it, of a column with no entry of its own.
+    fn stored_default_width(&self, ws: &ironcalc::base::types::Worksheet) -> f64 {
+        ws.default_sizes
+            .column_width
+            .or_else(|| {
+                self.carried
+                    .get(ws.sheet_id)
+                    .and_then(SheetSettings::file_column_width)
+            })
+            .unwrap_or_else(|| {
+                column_units::default_stored_width(column_units::DEFAULT_BASE_CHARACTERS)
+            })
+    }
+
     fn change_default_sizes(
         &mut self,
         sheet: SheetId,
@@ -3526,8 +3540,10 @@ impl Engine for Workbook {
             .workbook
             .worksheet(sheet.0)
             .map_err(rejected)?;
+        let by_default = self.stored_default_width(ws);
         // Where entries overlap the first decides, and one pushed past the sheet by an
-        // insert names no column of it.
+        // insert names no column of it. An inserted column with a style has an entry of the
+        // default width, which nobody set by hand.
         let entries = ws
             .cols
             .iter()
@@ -3536,7 +3552,9 @@ impl Engine for Workbook {
                 (
                     col.min.max(1),
                     col.max.min(MAX_COL_NUMBER),
-                    !col.hidden && col.has_default_width(),
+                    !col.hidden
+                        && (col.has_default_width()
+                            || !col.custom_width && col.width == by_default),
                 )
             });
         let styled: Vec<(ColIdx, ColIdx, f32)> = column_units::first_wins(entries)
@@ -3812,9 +3830,16 @@ impl Engine for Workbook {
             at: u32::from(at.get()),
             count: u32::from(count),
         };
+        let ws = self
+            .model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(rejected)?;
+        let width = self.stored_default_width(ws);
         self.insert_columns_into_tables(sheet, op, |book| {
             book.model
-                .insert_columns(sheet.0, col_i32(at), i32::from(count))
+                .insert_columns_of_width(sheet.0, col_i32(at), i32::from(count), width)
                 .map_err(rejected)
         })
     }
