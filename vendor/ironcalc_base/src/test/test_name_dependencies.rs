@@ -8,28 +8,28 @@ use crate::expressions::types::Area;
 use crate::types::FormulaValue;
 use crate::{Recalculation, UserModel};
 
-fn set(model: &mut UserModel, row: i32, column: i32, input: &str) {
+pub(super) fn set(model: &mut UserModel, row: i32, column: i32, input: &str) {
     model.set_user_input(0, row, column, input).unwrap();
 }
 
-fn shown(model: &UserModel, row: i32, column: i32) -> String {
+pub(super) fn shown(model: &UserModel, row: i32, column: i32) -> String {
     model.get_formatted_cell_value(0, row, column).unwrap()
 }
 
-fn plant(model: &mut UserModel, row: i32, column: i32) {
+pub(super) fn plant(model: &mut UserModel, row: i32, column: i32) {
     let cells = &mut model.model.workbook.worksheets[0].sheet_data;
     let cell = cells.get_mut(row, column).unwrap();
     *cell.formula_value_mut().unwrap() = FormulaValue::Number(99.0);
 }
 
 #[track_caller]
-fn assert_incremental(model: &UserModel) {
+pub(super) fn assert_incremental(model: &UserModel) {
     let model = model.get_model();
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     assert_eq!(model.missing_dependencies(), Some(Vec::new()));
 }
 
-fn assert_as_evaluated_in_full(model: &UserModel, context: &str) {
+pub(super) fn assert_as_evaluated_in_full(model: &UserModel, context: &str) {
     let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
     fresh.evaluate();
     let sheets = model.get_model().workbook.worksheets.iter();
@@ -39,7 +39,7 @@ fn assert_as_evaluated_in_full(model: &UserModel, context: &str) {
 }
 
 // A1:A4 hold 1 to 4 and B1:B40 hold 10.
-fn with_names(names: &[(&str, &str)]) -> UserModel<'static> {
+pub(super) fn with_names(names: &[(&str, &str)]) -> UserModel<'static> {
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     model.pause_evaluation();
     for row in 1..=4 {
@@ -94,7 +94,7 @@ fn an_edit_evaluates_only_the_cells_whose_names_read_it() {
     }
 }
 
-fn fill(model: &mut UserModel, formula: &str, first: i32, last: i32) {
+pub(super) fn fill(model: &mut UserModel, formula: &str, first: i32, last: i32) {
     set(model, first, 3, formula);
     let below = Area {
         sheet: 0,
@@ -106,7 +106,7 @@ fn fill(model: &mut UserModel, formula: &str, first: i32, last: i32) {
     assert!(model.fill_formula((first, 3), &below).unwrap());
 }
 
-fn runs(model: &UserModel) -> usize {
+pub(super) fn runs(model: &UserModel) -> usize {
     let dependencies = model.get_model().dependencies.as_ref().unwrap();
     dependencies.index.run_areas().len()
 }
