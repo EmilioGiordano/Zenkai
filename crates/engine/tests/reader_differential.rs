@@ -329,9 +329,9 @@ fn the_longest_allowed_formula_opens_with_the_fast_reader() {
     );
 }
 
-// Past a few megabytes a sheet is read in pieces; strings, shared formulas, formulas that
-// repeat one shape and row order must come out as if it were read in one go.
 const RELATIONSHIP: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+const COMMENTS: &str = r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>a</author></authors><commentList><comment ref="A1" authorId="0"><text><t>kept</t></text></comment></commentList></comments>"#;
 
 fn relationships(items: &str) -> String {
     format!(
@@ -390,7 +390,6 @@ fn the_relationships_of_a_sheet_in_a_skipped_folder_are_not_lost() {
     let sheet_relationships = relationships(&format!(
         r#"<Relationship Id="rId1" Type="{RELATIONSHIP}/comments" Target="/xl/comments1.xml"/>"#
     ));
-    let comments = r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>a</author></authors><commentList><comment ref="A1" authorId="0"><text><t>kept</t></text></comment></commentList></comments>"#;
     let bytes = one_number_and(
         &workbook_relationships,
         &[
@@ -399,12 +398,32 @@ fn the_relationships_of_a_sheet_in_a_skipped_folder_are_not_lost() {
                 "xl/media/worksheets/_rels/sheet1.xml.rels",
                 &sheet_relationships,
             ),
-            ("xl/comments1.xml", comments),
+            ("xl/comments1.xml", COMMENTS),
         ],
     );
     assert_left_to_ironcalc("a sheet in xl/media", &bytes);
 }
 
+#[test]
+fn comments_in_a_skipped_folder_are_not_lost() {
+    let workbook_relationships = format!(
+        r#"<Relationship Id="rId1" Type="{RELATIONSHIP}/worksheet" Target="worksheets/sheet1.xml"/>"#
+    );
+    let sheet_relationships = relationships(&format!(
+        r#"<Relationship Id="rId1" Type="{RELATIONSHIP}/comments" Target="../media/comments1.xml"/>"#
+    ));
+    let bytes = one_number_and(
+        &workbook_relationships,
+        &[
+            ("xl/worksheets/_rels/sheet1.xml.rels", &sheet_relationships),
+            ("xl/media/comments1.xml", COMMENTS),
+        ],
+    );
+    assert_left_to_ironcalc("comments in xl/media", &bytes);
+}
+
+// Past a few megabytes a sheet is read in pieces; strings, shared formulas, formulas that
+// repeat one shape and row order must come out as if it were read in one go.
 fn large_sheet_data(rows: usize, with_array: bool) -> String {
     let mut data = String::new();
     for row in 1..=rows {
