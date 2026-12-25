@@ -125,6 +125,10 @@ impl Held {
             .collect()
     }
 
+    pub(crate) fn of_sheet(&self, index: usize) -> BTreeSet<Unsupported> {
+        self.sheets.get(index).map(Owned::all).unwrap_or_default()
+    }
+
     // A file a full save wrote holds only the elements it wrote, by sheet.
     pub(crate) fn written_whole(elements: Vec<BTreeSet<Unsupported>>) -> Held {
         Held {

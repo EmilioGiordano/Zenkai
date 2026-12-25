@@ -484,6 +484,7 @@ struct DeletedSheet {
     from: usize,
     held: Option<SheetSettings>,
     zoom: Option<SheetZoom>,
+    source: Option<u32>,
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -494,6 +495,8 @@ pub struct Carried {
     tables: HashMap<u32, SheetTables>,
     // The zoom of the sheets shown at another one than their settings hold.
     zooms: HashMap<u32, SheetZoom>,
+    // The sheet each copy was made from.
+    copy_sources: HashMap<u32, u32>,
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
@@ -534,6 +537,7 @@ impl Carried {
             sheets,
             tables,
             zooms: HashMap::new(),
+            copy_sources: HashMap::new(),
             deleted: Vec::new(),
             undeleted: Vec::new(),
             deletions: 0,
@@ -605,6 +609,10 @@ impl Carried {
     fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
         self.get(sheet_id)
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
+    }
+
+    pub(crate) fn copy_source(&self, sheet_id: u32) -> Option<u32> {
+        self.copy_sources.get(&sheet_id).copied()
     }
 
     pub(crate) fn zoom(&self, sheet_id: u32) -> SheetZoom {
@@ -1070,6 +1078,7 @@ impl Carried {
             from: model_depth,
             held,
             zoom: self.zooms.remove(&id),
+            source: self.copy_sources.insert(id, source),
         });
     }
 
@@ -1167,6 +1176,7 @@ impl Carried {
             from: model_depth,
             held: self.sheets.remove(&id),
             zoom: self.zooms.remove(&id),
+            source: self.copy_sources.remove(&id),
         });
     }
 
@@ -1213,6 +1223,10 @@ impl Carried {
             sheet.zoom = match sheet.zoom.take() {
                 Some(zoom) => self.zooms.insert(sheet.id, zoom),
                 None => self.zooms.remove(&sheet.id),
+            };
+            sheet.source = match sheet.source.take() {
+                Some(source) => self.copy_sources.insert(sheet.id, source),
+                None => self.copy_sources.remove(&sheet.id),
             };
             match step {
                 HistoryStep::Undo => self.undeleted.push(sheet),
