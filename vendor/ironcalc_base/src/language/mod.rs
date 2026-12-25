@@ -24,6 +24,25 @@ pub struct Errors {
     pub null: String,
 }
 
+impl Errors {
+    pub(crate) fn texts(&self) -> [&str; 12] {
+        [
+            &self.r#ref,
+            &self.name,
+            &self.value,
+            &self.div,
+            &self.na,
+            &self.num,
+            &self.nimpl,
+            &self.spill,
+            &self.calc,
+            &self.circ,
+            &self.error,
+            &self.null,
+        ]
+    }
+}
+
 #[derive(Encode, Decode)]
 pub struct Functions {
     pub and: String,
@@ -549,6 +568,10 @@ pub fn get_language(id: &str) -> Result<&'static Language, String> {
     get_languages()
         .get(id)
         .ok_or_else(|| format!("Language is not supported: '{id}'"))
+}
+
+pub(crate) fn errors_of_every_language() -> impl Iterator<Item = &'static Errors> {
+    get_languages().values().map(|language| &language.errors)
 }
 
 #[cfg(test)]

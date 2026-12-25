@@ -1901,6 +1901,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   touches. Tests: `a_name_without_quotes_takes_the_symbols_beside_it`,
   `a_name_without_a_clear_edge_is_not_read` and, in `names.rs`,
   `the_symbols_beside_a_sheet_name_belong_to_it`.
+- An error in the text of a defined name is read whole, as `#REF!` was, so `#VALUE!` is not taken for a
+  reference to a sheet called Value (`src/line_edit/name_text.rs`, `src/language/mod.rs`). Needs the
+  patch that moves the names a row or column edit touches. Test: `no_error_is_read_as_a_sheet` in the
+  first file.
 - A formula of a cell that does not parse follows a renamed sheet in its text, as a defined name does,
   and comes back with the undo (`src/sheet_references.rs`). Needs the patch that gives a rename back.
   Test: `a_formula_that_does_not_parse_follows_a_renamed_sheet` in

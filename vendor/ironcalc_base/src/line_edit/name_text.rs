@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use crate::expressions::utils::quote_name;
+use crate::language::{errors_of_every_language, Errors};
 
 /// A reference as the name writes it, by its place in the text.
 pub(super) struct Written {
@@ -96,6 +97,30 @@ pub(super) fn bracketed(text: &str) -> Option<usize> {
     None
 }
 
+// The length of the error at the start of `text`, 0 if there is none. No sheet follows a `#`, so a
+// word there with a `!` is an error too, as the `#FIELD!` no language here has.
+fn error_literal(text: &str) -> usize {
+    let known = errors_of_every_language()
+        .flat_map(Errors::texts)
+        .filter(|error| text.starts_with(error))
+        .map(str::len)
+        .max();
+    known.unwrap_or_else(|| {
+        let Some(after) = text.strip_prefix('#') else {
+            return 0;
+        };
+        let name = word(after).len();
+        match name > 0 && after[name..].starts_with('!') {
+            true => 1 + name + 1,
+            false => 0,
+        }
+    })
+}
+
+fn is_lost(error: &str) -> bool {
+    errors_of_every_language().any(|errors| errors.r#ref == error)
+}
+
 // Whether a word reads as `$A$1`, or as the `$A` or `$1` a range of whole lines ends with.
 fn is_end(word: &str) -> bool {
     let word = word.strip_prefix('$').unwrap_or(word);
@@ -140,11 +165,18 @@ impl NameText {
                     '"' => (at + quoted(rest, c)?, Before::Other),
                     '[' => (at + bracketed(rest)?, Before::Bracket),
                     ':' if before == Before::Word => (at + 1, Before::WordAndColon),
-                    '#' if rest.starts_with(LOST) => {
-                        read.lost = true;
+                    '#' => {
+                        let error = error_literal(rest);
+                        let after = at + error.max(1);
                         // `#REF!$A$1` names cells of a deleted sheet, so none that move.
-                        let after = at + LOST.len();
-                        (after + cells(&text[after..]), Before::Other)
+                        let gone = match is_lost(&rest[..error]) {
+                            true => {
+                                read.lost = true;
+                                cells(&text[after..])
+                            }
+                            false => 0,
+                        };
+                        (after + gone, Before::Other)
                     }
                     '(' => {
                         read.calls |= text[..at].ends_with(is_in_word);
@@ -391,6 +423,30 @@ mod tests {
         }
         let quoted = with_sheets_renamed("1+\u{A0}'Data'!A1", to_new);
         assert_eq!(quoted.as_deref(), Some("1+\u{A0}New!A1"));
+    }
+
+    #[test]
+    fn no_error_is_read_as_a_sheet() {
+        let to_new = |_: &str| Some("New");
+        let of_languages = errors_of_every_language().flat_map(Errors::texts);
+        for error in of_languages.chain(["#FIELD!", "#BLOCKED!"]) {
+            let text = format!("IF(Data!$A$1,{error},{error}/Data!B2)");
+            let expected = format!("IF(New!$A$1,{error},{error}/New!B2)");
+            let renamed = with_sheets_renamed(&text, to_new);
+            assert_eq!(renamed.as_deref(), Some(expected.as_str()), "{error}");
+        }
+        for (text, expected) in [
+            ("#REF!A1+Data!A1", "#REF!A1+New!A1"),
+            ("#REF!$A$1:$B$2+Data!A1", "#REF!$A$1:$B$2+New!A1"),
+            ("Data!A1#/Data!B1", "New!A1#/New!B1"),
+        ] {
+            let renamed = with_sheets_renamed(text, to_new);
+            assert_eq!(renamed.as_deref(), Some(expected));
+        }
+        assert_eq!(with_sheet_lost("#VALUE!+1", "Value"), None);
+        assert!(NameText::read("#REF!A1").unwrap().references.is_empty());
+        assert!(reads_lost_cells("#REF!A1"));
+        assert!(!reads_lost_cells("#VALUE!"));
     }
 
     #[test]

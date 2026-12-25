@@ -1163,6 +1163,26 @@ fn a_cell_formula_the_model_does_not_read_follows_the_rename() {
     assert_same_model(&book, &path);
 }
 
+#[test]
+fn an_error_in_a_formula_the_model_does_not_read_is_no_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("errors.xlsx");
+    let mut source = Source::new();
+    let formula = "[[#This Row],Item]*Value!$A$1+IFERROR(#VALUE!,#REF!A1)";
+    let reader = source.add_worksheet().set_name("Reader").unwrap();
+    reader.write_formula(0, 0, Formula::new(formula)).unwrap();
+    source.add_worksheet().set_name("Value").unwrap();
+    source.save(&path).unwrap();
+    let mut book = open(&path);
+    assert_eq!(book.input(DATA, pos("A1")), format!("={formula}"));
+    book.rename_sheet(SheetId(1), "Totals").unwrap();
+    let renamed = formula.replace("Value!", "Totals!");
+    assert_eq!(book.input(DATA, pos("A1")), format!("={renamed}"));
+    assert_eq!(save(&book, &path), []);
+    let sheet = unescaped(&parts(&path)["xl/worksheets/sheet1.xml"]);
+    assert!(sheet.contains(&format!("<f>{renamed}</f>")), "{sheet}");
+}
+
 #[derive(Clone, Debug)]
 enum LineStep {
     InsertRows(u32, u32),
