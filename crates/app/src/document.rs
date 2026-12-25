@@ -87,6 +87,8 @@ pub struct Document {
     pub dirty: bool,
     pub sheet: SheetId,
     pub sheets: Vec<SheetInfo>,
+    // One for each of `sheets`: a sheet that takes another place keeps its key.
+    sheet_keys: Vec<Option<u32>>,
     zooms: SheetZooms,
     // What the last Unhide commands did, so undoing one goes back to the sheet it left.
     unhidden: Vec<UnhideOrigin>,
@@ -227,6 +229,7 @@ impl Document {
         workbook.set_display_language(language);
         let steps_left = StepsLeft::of(&workbook);
         let sheets = workbook.sheets();
+        let sheet_keys = keys_of(&workbook, &sheets);
         let zooms = SheetZooms::read(&workbook);
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
@@ -253,6 +256,7 @@ impl Document {
             dirty: false,
             sheet,
             sheets,
+            sheet_keys,
             zooms,
             unhidden: Vec::new(),
             strip,
@@ -741,18 +745,24 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some((sheets, last_change, steps_left, zooms)) = self.workbook().map(|workbook| {
-            (
-                workbook.sheets(),
-                workbook.last_sheet_change(),
-                StepsLeft::of(&workbook),
-                self.zooms.reread(&workbook),
-            )
-        }) else {
+        let Some((sheets, sheet_keys, last_change, steps_left, zooms)) =
+            self.workbook().map(|workbook| {
+                let sheets = workbook.sheets();
+                let sheet_keys = keys_of(&workbook, &sheets);
+                (
+                    sheets,
+                    sheet_keys,
+                    workbook.last_sheet_change(),
+                    StepsLeft::of(&workbook),
+                    self.zooms.reread(&workbook),
+                )
+            })
+        else {
             self.sheets_stale = true;
             return;
         };
         self.steps_left = steps_left;
+        self.sheet_keys = sheet_keys;
         self.sheets_stale = false;
         self.zooms = zooms;
         self.settle_zooms();
@@ -858,6 +868,26 @@ impl Document {
         sheet_tabs::remember(&mut self.unhidden, origin);
     }
 
+    pub fn shown_sheet_key(&self) -> Option<u32> {
+        *self.sheet_keys.get(self.sheet.0 as usize)?
+    }
+
+    // False when the sheet of that key is gone or hidden, and then the sheet shown is as it was.
+    pub fn stay_on_sheet(&mut self, key: u32) -> bool {
+        let found = self
+            .strip_ids
+            .iter()
+            .find(|id| self.sheet_keys.get(id.0 as usize) == Some(&Some(key)));
+        let Some(&sheet) = found else {
+            return false;
+        };
+        if self.sheet != sheet {
+            self.sheet = sheet;
+            self.select_in_engine();
+        }
+        true
+    }
+
     // The sheet after an edit that named one: it may be a sheet the strip does not list.
     pub fn keep_sheet_shown(&mut self) {
         if let Some(nearest) = sheet_tabs::nearest(&self.strip_ids, self.sheet) {
@@ -874,6 +904,13 @@ impl Document {
         note_unread_styles(self.sheet, unread);
         Some(cells)
     }
+}
+
+fn keys_of(workbook: &Workbook, sheets: &[SheetInfo]) -> Vec<Option<u32>> {
+    sheets
+        .iter()
+        .map(|sheet| workbook.sheet_key(sheet.id))
+        .collect()
 }
 
 // The first style the engine could not read in one refresh, logged once per sheet and
