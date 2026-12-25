@@ -1367,12 +1367,12 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         Ok(document) => document,
         Err(error) => {
             tracing::debug!(%error, "sheet settings not readable; the engine reads cells only");
-            return SheetSettings::default();
+            return unread(part);
         }
     };
     let sheet = document.root_element();
     if sheet.tag_name().name() != "worksheet" {
-        return SheetSettings::default();
+        return unread(part);
     }
     let mut settings = SheetSettings {
         properties: properties(sheet),
@@ -1392,6 +1392,13 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         read_row_outline(data, &mut settings.rows);
     }
     settings
+}
+
+fn unread(part: &str) -> SheetSettings {
+    SheetSettings {
+        elements: Elements::unread(part),
+        ..SheetSettings::default()
+    }
 }
 
 // The view of the first workbook window, else the first view: the one IronCalc keeps.
@@ -1871,6 +1878,18 @@ mod tests {
             kept.push(changed.from);
         }
         assert_eq!(kept, [2]);
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_read_tells_whether_it_named_validations() {
+        let lost = |part: &str| {
+            let settings = read(part, &mut ElementBudget::workbook());
+            settings.elements.validations_lost()
+        };
+        for (open, close) in [("<worksheet><unclosed>", "</worksheet>"), ("<a>", "</a>")] {
+            assert!(lost(&format!("{open}<dataValidations/>{close}")), "{open}");
+            assert!(!lost(&format!("{open}<sheetData/>{close}")), "{open}");
+        }
     }
 
     #[test]
