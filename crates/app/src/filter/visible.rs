@@ -49,13 +49,14 @@ pub fn paste_route(
     let Some(view) = view.filter(|view| !view.filtered_out.is_empty()) else {
         return PasteRoute::Plain;
     };
+    let over_hidden = hides_rows(view, layout, target);
     if action == PasteAction::Copy
         && payload == (1, 1)
         && selection.cell_count() > 1
-        && selection.intersects(&view.range)
+        && (selection.intersects(&view.range) || over_hidden)
     {
         PasteRoute::FillSelection
-    } else if hides_rows(view, layout, target) {
+    } else if over_hidden {
         PasteRoute::Refuse
     } else {
         PasteRoute::Plain
