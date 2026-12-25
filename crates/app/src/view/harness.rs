@@ -460,6 +460,13 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn choose_new_path(&mut self, path: &std::path::Path) {
+        self.settle();
+        let path = path.to_path_buf();
+        self.cx.simulate_new_path_selection(|_| Some(path));
+        self.settle();
+    }
+
     pub(super) fn undo(&mut self) {
         self.dispatch(Undo);
     }

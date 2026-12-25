@@ -24,6 +24,105 @@ fn empty_format(dxfs: &mut Vec<Dxf>, found: &mut Option<u32>) -> u32 {
     })
 }
 
+/// The rules read from a workbook, over all its sheets. Each one costs memory and time at
+/// every calculation, and a small part can hold hundreds of thousands.
+const MAX_RULES: usize = 262_144;
+/// The text those rules hold: ranges, formulas, values and colors. Every rule of a block holds
+/// the ranges of the block, and every data bar the thresholds of the extension it names, so
+/// many rules grow far past the bytes of their part.
+const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
+
+/// What a workbook can still hold of its rules.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RuleRoom {
+    rules: usize,
+    text_bytes: usize,
+}
+
+impl RuleRoom {
+    pub(super) fn workbook() -> RuleRoom {
+        RuleRoom {
+            rules: MAX_RULES,
+            text_bytes: MAX_TEXT_BYTES,
+        }
+    }
+
+    /// Whether `rule` over `range` fits; it is charged when it does.
+    fn take(&mut self, range: &str, rule: &CfRule) -> bool {
+        let (Some(rules), Some(text_bytes)) = (
+            self.rules.checked_sub(1),
+            self.text_bytes
+                .checked_sub(range.len() + rule_text_bytes(rule)),
+        ) else {
+            return false;
+        };
+        *self = RuleRoom { rules, text_bytes };
+        true
+    }
+}
+
+fn rule_text_bytes(rule: &CfRule) -> usize {
+    let cfvo = |cfvo: &Cfvo| match cfvo {
+        Cfvo::Formula(formula) => formula.len(),
+        Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => 0,
+    };
+    let color = |color: &Color| match color {
+        Color::Rgb(rgb) => rgb.len(),
+        Color::Theme(..) | Color::None => 0,
+    };
+    let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+    match rule {
+        CfRule::ColorScale { thresholds } => thresholds
+            .iter()
+            .map(|t| cfvo(&t.cfvo) + color(&t.color))
+            .sum(),
+        CfRule::IconSet { thresholds, .. } => thresholds
+            .iter()
+            .map(|t| cfvo(&t.cfvo) + color(&t.color))
+            .sum(),
+        CfRule::IconRating {
+            thresholds,
+            color: icon_color,
+            ..
+        } => thresholds.iter().map(|(t, _)| cfvo(t)).sum::<usize>() + color(icon_color),
+        CfRule::DataBar {
+            min,
+            max,
+            positive_color,
+            negative_color,
+            ..
+        } => {
+            min.iter().chain(max).map(cfvo).sum::<usize>()
+                + color(positive_color)
+                + color(negative_color)
+        }
+        CfRule::CellIs {
+            formula, formula2, ..
+        } => formula.len() + text(formula2),
+        CfRule::Formula { formula, .. } => formula.len(),
+        CfRule::Text { value, .. } => value.len(),
+        CfRule::TimePeriod { date1, date2, .. } => text(date1) + text(date2),
+        CfRule::DuplicateValues { .. }
+        | CfRule::UniqueValues { .. }
+        | CfRule::Blanks { .. }
+        | CfRule::NotBlanks { .. }
+        | CfRule::Errors { .. }
+        | CfRule::NoErrors { .. }
+        | CfRule::AboveAverage { .. }
+        | CfRule::BelowAverage { .. }
+        | CfRule::Top10 { .. }
+        | CfRule::Bottom10 { .. } => 0,
+    }
+}
+
+/// What a sheet's rules are read into.
+#[derive(Debug)]
+pub(super) struct LoadedRules {
+    pub(super) rules: Vec<ConditionalFormatting>,
+    /// The sheet holds more rules than `room` had place for.
+    pub(super) cut: bool,
+}
+
 fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
     let val = node.attribute("val").unwrap_or("0");
     match node.attribute("type").unwrap_or("num") {
@@ -205,7 +304,8 @@ fn parse_x14_standalone_rules(
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
     empty: &mut Option<u32>,
-) -> Result<Vec<ConditionalFormatting>, XlsxError> {
+    room: &mut RuleRoom,
+) -> Result<LoadedRules, XlsxError> {
     let mut result = Vec::new();
     for ext_lst in ws.children().filter(|n| n.has_tag_name("extLst")) {
         for ext in ext_lst.children().filter(|n| n.has_tag_name("ext")) {
@@ -244,6 +344,12 @@ fn parse_x14_standalone_rules(
                             _ => continue,
                         };
 
+                        if !room.take(&range, &cf_rule) {
+                            return Ok(LoadedRules {
+                                rules: result,
+                                cut: true,
+                            });
+                        }
                         result.push(ConditionalFormatting {
                             range: range.clone(),
                             cf_rule,
@@ -254,7 +360,10 @@ fn parse_x14_standalone_rules(
             }
         }
     }
-    Ok(result)
+    Ok(LoadedRules {
+        rules: result,
+        cut: false,
+    })
 }
 
 /// Builds a [`CfRule`] from an x14 `iconSet` cfRule node, or `None` if the node
@@ -433,12 +542,14 @@ pub(super) fn load_conditional_formatting(
     ws: Node,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
-) -> Result<Vec<ConditionalFormatting>, XlsxError> {
+    room: &mut RuleRoom,
+) -> Result<LoadedRules, XlsxError> {
     let x14_data_bars = parse_x14_data_bars(ws, theme);
     let mut empty = None;
     let mut result = Vec::new();
+    let mut cut = false;
 
-    for cf in ws
+    'sheet: for cf in ws
         .children()
         .filter(|n| n.has_tag_name("conditionalFormatting"))
     {
@@ -734,6 +845,10 @@ pub(super) fn load_conditional_formatting(
                 _ => continue,
             };
 
+            if !room.take(&range, &rule) {
+                cut = true;
+                break 'sheet;
+            }
             result.push(ConditionalFormatting {
                 range: range.clone(),
                 cf_rule: rule,
@@ -742,7 +857,9 @@ pub(super) fn load_conditional_formatting(
         }
     }
 
-    result.extend(parse_x14_standalone_rules(ws, theme, dxfs, &mut empty)?);
+    let extended = parse_x14_standalone_rules(ws, theme, dxfs, &mut empty, room)?;
+    cut |= extended.cut;
+    result.extend(extended.rules);
 
     // Excel: priority=1 is the most important rule (lowest number wins).
     // IronCalc: the highest priority number wins (new rules get max+1 and override old ones).
@@ -754,7 +871,7 @@ pub(super) fn load_conditional_formatting(
         }
     }
 
-    Ok(result)
+    Ok(LoadedRules { rules: result, cut })
 }
 
 #[cfg(test)]
@@ -791,8 +908,14 @@ mod tests {
             ..Dxf::default()
         };
         let mut dxfs = vec![first.clone()];
-        let rules =
-            load_conditional_formatting(doc.root_element(), &dummy_theme(), &mut dxfs).unwrap();
+        let rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut dxfs,
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
         let ids: Vec<Option<u32>> = rules.iter().map(|cf| cf.cf_rule.dxf_id()).collect();
         assert_eq!(ids, [Some(1), Some(0), Some(1), Some(1)]);
         assert_eq!(dxfs, [first, Dxf::default()]);
@@ -806,8 +929,14 @@ mod tests {
             </colorScale></cfRule></conditionalFormatting></worksheet>"#,
         );
         let mut dxfs = Vec::new();
-        let rules =
-            load_conditional_formatting(doc.root_element(), &dummy_theme(), &mut dxfs).unwrap();
+        let rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut dxfs,
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
         assert_eq!((rules.len(), dxfs.len()), (1, 0));
     }
 
@@ -844,7 +973,10 @@ mod tests {
         let doc = parse_ws(xml);
         let ws = doc.root_element();
         let mut dxfs: Vec<Dxf> = Vec::new();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut dxfs).unwrap();
+        let rules =
+            load_conditional_formatting(ws, &dummy_theme(), &mut dxfs, &mut RuleRoom::workbook())
+                .unwrap()
+                .rules;
 
         // Both expression rules are imported.
         assert_eq!(rules.len(), 2);
@@ -893,7 +1025,14 @@ mod tests {
         </worksheet>"#;
         let doc = parse_ws(xml);
         let ws = doc.root_element();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new()).unwrap();
+        let rules = load_conditional_formatting(
+            ws,
+            &dummy_theme(),
+            &mut Vec::new(),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
         assert_eq!(rules.len(), 3);
         // Excel priority=1 (most important) must map to the highest IronCalc number (3).
         let p: Vec<u32> = rules.iter().map(|r| r.priority).collect();
@@ -927,7 +1066,14 @@ mod tests {
         </worksheet>"#;
         let doc = parse_ws(xml);
         let ws = doc.root_element();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new()).unwrap();
+        let rules = load_conditional_formatting(
+            ws,
+            &dummy_theme(),
+            &mut Vec::new(),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
         assert_eq!(rules.len(), 1);
         // Single rule: max+1-priority = 5+1-5 = 1
         assert_eq!(rules[0].priority, 1);
@@ -944,7 +1090,14 @@ mod tests {
         </worksheet>"#;
         let doc = parse_ws(xml);
         let ws = doc.root_element();
-        let rules = load_conditional_formatting(ws, &dummy_theme(), &mut Vec::new()).unwrap();
+        let rules = load_conditional_formatting(
+            ws,
+            &dummy_theme(),
+            &mut Vec::new(),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
         assert_eq!(rules.len(), 2);
         let above = rules
             .iter()
@@ -956,5 +1109,145 @@ mod tests {
             .unwrap();
         // Excel priority=1 should be highest in IronCalc.
         assert!(above.priority > dup.priority);
+    }
+
+    #[test]
+    fn rules_past_the_room_left_are_not_read_and_the_sheet_says_so() {
+        let rule = |kind: &str| format!(r#"<cfRule type="{kind}" priority="1"/>"#);
+        let xml = format!(
+            r#"<worksheet xmlns:x14="x" xmlns:xm="y">
+            <conditionalFormatting sqref="A1">{}{}</conditionalFormatting>
+            <extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting>
+              <x14:cfRule type="dataBar" id="1"/>
+              <x14:cfRule type="expression" priority="1"><xm:f>TRUE</xm:f></x14:cfRule>
+              <xm:sqref>A1</xm:sqref>
+            </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>
+        </worksheet>"#,
+            rule("containsBlanks"),
+            rule("containsErrors")
+        );
+        let doc = parse_ws(&xml);
+        // Each range takes two bytes, and the formula of the last rule, `=TRUE`, five.
+        for (rules, text_bytes, read) in [
+            (0, 100, 0),
+            (1, 100, 1),
+            (2, 100, 2),
+            (3, 100, 3),
+            (100, 0, 0),
+            (100, 3, 1),
+            (100, 10, 2),
+            (100, 11, 3),
+        ] {
+            let loaded = load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut Vec::new(),
+                &mut RuleRoom { rules, text_bytes },
+            )
+            .unwrap();
+            assert_eq!(
+                loaded.rules.len(),
+                read,
+                "{rules} rules, {text_bytes} bytes"
+            );
+            assert_eq!(loaded.cut, read < 3, "{rules} rules, {text_bytes} bytes");
+        }
+    }
+
+    #[test]
+    fn a_rule_that_is_never_read_past_a_full_room_is_not_told() {
+        let doc = parse_ws(
+            r#"<worksheet><conditionalFormatting sqref="A1">
+            <cfRule type="containsBlanks" priority="1"/><cfRule type="unknown" priority="2"/>
+        </conditionalFormatting></worksheet>"#,
+        );
+        let mut room = RuleRoom {
+            rules: 1,
+            text_bytes: 100,
+        };
+        let loaded = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut Vec::new(),
+            &mut room,
+        )
+        .unwrap();
+        assert_eq!(loaded.rules.len(), 1);
+        assert!(!loaded.cut);
+    }
+
+    #[test]
+    fn the_thresholds_data_bars_share_are_charged_to_each_of_them() {
+        let bar = r#"<cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext><x14:id>a</x14:id></ext></extLst></cfRule>"#;
+        let xml = |formula: &str| {
+            format!(
+                r#"<worksheet xmlns:x14="x" xmlns:xm="y">
+                <conditionalFormatting sqref="A1">{}</conditionalFormatting>
+                <extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting>
+                  <x14:cfRule type="dataBar" id="a"><x14:dataBar>
+                    <x14:cfvo type="formula"><xm:f>{formula}</xm:f></x14:cfvo>
+                    <x14:cfvo type="formula"><xm:f>{formula}</xm:f></x14:cfvo>
+                  </x14:dataBar></x14:cfRule>
+                </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>
+            </worksheet>"#,
+                bar.repeat(4)
+            )
+        };
+        let load = |formula: &str| {
+            let xml = xml(formula);
+            let doc = parse_ws(&xml);
+            load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut Vec::new(),
+                &mut RuleRoom {
+                    rules: 100,
+                    text_bytes: 5_000,
+                },
+            )
+            .unwrap()
+        };
+        let short = load("1");
+        assert_eq!((short.rules.len(), short.cut), (4, false));
+        // Two thresholds of 1,000 bytes for each bar.
+        let long = load(&"1".repeat(1_000));
+        assert_eq!((long.rules.len(), long.cut), (2, true));
+    }
+
+    #[test]
+    fn a_sheet_whose_rules_still_fit_after_one_cut_is_read_whole() {
+        let mut room = RuleRoom {
+            rules: 100,
+            text_bytes: 10,
+        };
+        let mut load = |sqref: &str| {
+            let xml = format!(
+                r#"<worksheet><conditionalFormatting sqref="{sqref}"><cfRule type="containsBlanks" priority="1"/></conditionalFormatting></worksheet>"#
+            );
+            let doc = parse_ws(&xml);
+            load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut Vec::new(),
+                &mut room,
+            )
+            .unwrap()
+        };
+        let long = load("A1:A10 C1:C10");
+        assert_eq!((long.rules.len(), long.cut), (0, true));
+        let short = load("A1");
+        assert_eq!((short.rules.len(), short.cut), (1, false));
+    }
+
+    #[test]
+    fn a_workbook_holds_64_mb_of_the_text_of_its_rules() {
+        let mut room = RuleRoom::workbook();
+        let megabyte = "A".repeat(1024 * 1024);
+        let blanks = CfRule::Blanks {
+            dxf_id: 0,
+            stop_if_true: false,
+        };
+        let held = (0..100).filter(|_| room.take(&megabyte, &blanks)).count();
+        assert_eq!(held, 64);
     }
 }

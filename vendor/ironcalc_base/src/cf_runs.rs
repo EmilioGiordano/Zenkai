@@ -26,6 +26,10 @@ const MAX_PARTIAL_CELLS: usize = 4096;
 // 16 bytes, so this bounds the list to 256 KiB however many ranges a hostile file gives
 // the rule. Past it the rule is evaluated over its whole range.
 const MAX_PARTIAL_VISITS: usize = 16_384;
+// A reference that moves with the cell lists the same reader once for each changed cell it reads.
+// The room for `MAX_PARTIAL_CELLS` holds one such reference to about a quarter of this, so only a
+// rule with several long ones passes it, and is then evaluated over its whole range.
+const MAX_LISTED_READERS: usize = MAX_PARTIAL_CELLS * MAX_PARTIAL_CELLS;
 // Checking a cell against every range of a rule is skipped past this many ranges, for the
 // box around them: a cell outside it is outside every range, one inside it only makes the
 // rule be evaluated over its whole range, which is always right.
@@ -247,24 +251,39 @@ impl CfRun {
             .collect()
     }
 
-    // The cells of the range whose formula reads one of the `changed` cells.
-    fn cells_reading(&self, readers: &Readers, changed: &CellSet) -> Refresh {
+    // The cells of the range whose formula reads one of the `changed` cells, or the whole range
+    // once more than `most_listed` readers were listed.
+    fn cells_reading(&self, readers: &Readers, changed: &CellSet, most_listed: usize) -> Refresh {
         let mut cells: HashSet<(i32, i32)> = HashSet::new();
+        // Changed cells read through an absolute reference all have the same readers.
+        let mut areas_listed: HashSet<Rect> = HashSet::new();
+        let may_repeat = changed.len() > 1;
+        let mut listed = 0;
         for cell in changed.iter() {
             for precedent in &readers.precedents {
                 let Some(area) = precedent.readers_of(cell, readers.anchor) else {
                     continue;
                 };
                 for &rect in &self.ranges {
-                    let Some((row1, column1, row2, column2)) = intersection(area, rect) else {
+                    let Some(area) = intersection(area, rect) else {
                         continue;
                     };
+                    if may_repeat && !areas_listed.insert(area) {
+                        continue;
+                    }
+                    let (row1, column1, row2, column2) = area;
                     let size = (i64::from(row2) - i64::from(row1) + 1)
                         * (i64::from(column2) - i64::from(column1) + 1);
                     let room = MAX_PARTIAL_CELLS.saturating_sub(cells.len());
-                    if !usize::try_from(size).is_ok_and(|size| size <= room) {
+                    let Some(size) = usize::try_from(size).ok().filter(|&size| size <= room) else {
+                        return Refresh::Whole;
+                    };
+                    listed += size;
+                    if listed > most_listed {
                         return Refresh::Whole;
                     }
+                    #[cfg(test)]
+                    crate::cf_index::checks::count(size);
                     for row in row1..=row2 {
                         for column in column1..=column2 {
                             cells.insert((row, column));
@@ -335,6 +354,22 @@ impl Model<'_> {
         }
         self.cf_runs = sheets;
         self.range_totals.finish();
+    }
+
+    // How many times `reevaluate_conditional_formatting` may look at one of the `changed` cells
+    // to find what they change: at each for every range of a rule and every cell it reads.
+    pub(crate) fn formats_checks(&self, changed: &CellSet) -> usize {
+        let runs = self.cf_runs.iter().flat_map(|cf_sheet| &cf_sheet.runs);
+        let checks_per_cell = runs.fold(0usize, |checks, run| {
+            let ranges = run.ranges.len().min(MAX_CHECKED_RANGES);
+            let reads = match (&run.readers, &run.reads) {
+                (Some(readers), _) => ranges.saturating_mul(readers.precedents.len()),
+                (None, Reads::Cells(rects)) => rects.len(),
+                (None, _) => 0,
+            };
+            checks.saturating_add(ranges).saturating_add(reads)
+        });
+        changed.len().saturating_mul(checks_per_cell)
     }
 
     // Evaluates again only the rules the `changed` cells, or the rows shown or hidden on
@@ -419,7 +454,9 @@ impl Model<'_> {
                 }
             }
             Scope::Formula => match &run.readers {
-                Some(readers) if !run.many_ranges() => run.cells_reading(readers, changed),
+                Some(readers) if !run.many_ranges() => {
+                    run.cells_reading(readers, changed, MAX_LISTED_READERS)
+                }
                 _ if run.reads_changed(changed) => Refresh::Whole,
                 _ => Refresh::Nothing,
             },
@@ -687,7 +724,12 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{cell_with_value, inside, CellSet, MAX_CHECKED_RANGES, MAX_PARTIAL_CELLS};
+    use std::collections::HashMap;
+
+    use super::{
+        cell_with_value, inside, CellSet, CfRun, Rect, Refresh, MAX_CHECKED_RANGES,
+        MAX_LISTED_READERS, MAX_PARTIAL_CELLS,
+    };
     use crate::cf_index::checks;
     use crate::cf_types::{
         CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, PeriodType, TextOperator,
@@ -899,6 +941,105 @@ mod tests {
                 .collect();
             model.reevaluate_conditional_formatting(&changed, &[]);
             assert_eq!(survives(&model, last_row), kept, "{edited} cells");
+        }
+    }
+
+    // The run of a formula rule over `range`, before it is evaluated.
+    fn formula_run(formula: &str, range: Rect) -> CfRun {
+        let rule = CfRule::Formula {
+            formula: formula.to_string(),
+            dxf_id: 0,
+            stop_if_true: false,
+        };
+        let ranges = vec![range];
+        let (reads, readers, hidden_rows_read) = new_empty_model().cf_reads(0, &rule, &ranges);
+        CfRun {
+            rule,
+            ranges,
+            bounds: range,
+            reads,
+            readers,
+            hidden_rows_read,
+            day: None,
+            results: HashMap::new(),
+            blanks: Vec::new(),
+        }
+    }
+
+    // The readers listed when `edited` cells of column A change from row 5000 on, and the cells
+    // to evaluate, or None for the whole range.
+    fn listed(run: &CfRun, edited: i32, most_listed: usize) -> (usize, Option<usize>) {
+        let changed: CellSet = (5000..5000 + edited).map(|row| (0, row, 1)).collect();
+        checks::take();
+        let refresh = run.cells_reading(run.readers.as_ref().unwrap(), &changed, most_listed);
+        let cells = match refresh {
+            Refresh::Nothing => Some(0),
+            Refresh::Cells(cells) => Some(cells.len()),
+            Refresh::Whole => None,
+        };
+        (checks::take(), cells)
+    }
+
+    #[test]
+    fn the_readers_of_an_absolute_range_are_listed_once() {
+        let run = formula_run("COUNTIF($A$1:$A$1000000,C1)>1", (1, 3, 2048, 3));
+        for edited in [1, 2, 900_000] {
+            assert_eq!(
+                listed(&run, edited, MAX_LISTED_READERS),
+                (2048, Some(2048)),
+                "{edited} cells"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_window_over_a_long_range_is_evaluated_at_its_readers_only() {
+        let run = formula_run("SUM(A1:A1000)>0", (1, 3, 900_000, 3));
+        assert_eq!(
+            listed(&run, 2000, MAX_LISTED_READERS),
+            (2_000_000, Some(2999))
+        );
+    }
+
+    #[test]
+    fn a_rule_that_lists_too_many_readers_is_evaluated_whole() {
+        let run = formula_run("SUM(A1:A10,A1:A20)>0", (1, 3, 900_000, 3));
+        assert_eq!(listed(&run, 50, 1500), (1500, Some(69)));
+        assert_eq!(listed(&run, 50, 1499).1, None);
+    }
+
+    #[test]
+    fn many_changed_cells_give_the_results_of_the_whole_rule() {
+        let results = |model: &Model| -> Vec<usize> {
+            (1..=60)
+                .map(|row| model.cf_results(0, row, 3).len())
+                .collect()
+        };
+        for rule in [
+            "=SUM(A1:A10)>30",
+            "=COUNTIF($A$1:$A$70,C1)>1",
+            "=SUM(A1:A10)>SUM($A$1:$A$70)/10",
+        ] {
+            let mut model = new_empty_model();
+            for row in 1..=70 {
+                model._set(&format!("A{row}"), &(row % 7).to_string());
+                model._set(&format!("C{row}"), &(row % 13).to_string());
+            }
+            model
+                .add_conditional_formatting(0, "C1:C60", formula(rule))
+                .unwrap();
+            model.evaluate_indexed();
+            let before = results(&model);
+            let edited: Vec<_> = (20..45).map(|row| (0, row, 1)).collect();
+            for (_, row, _) in &edited {
+                model._set(&format!("A{row}"), &(row % 13).to_string());
+            }
+            model.evaluate_incremental(&edits_of(&edited));
+            assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+            let updated = results(&model);
+            assert_ne!(updated, before, "{rule}");
+            model.evaluate_conditional_formatting();
+            assert_eq!(updated, results(&model), "{rule}");
         }
     }
 

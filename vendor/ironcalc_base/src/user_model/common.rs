@@ -3258,7 +3258,7 @@ impl<'a> UserModel<'a> {
         );
         self.model.set_auto_filter(sheet, auto_filter)?;
         self.push_diff_list(vec![diff]);
-        // SUBTOTAL skips the rows a filter hides.
+        // SUBTOTAL 1 to 11 skip hidden rows only while a filter is applied.
         self.evaluate_if_not_paused();
         Ok(())
     }

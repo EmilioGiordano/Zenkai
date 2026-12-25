@@ -110,10 +110,10 @@ impl Workspace {
             *job_outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(settled);
             result
         });
-        self.clipboard_source = keep;
         if !queued {
             return;
         }
+        self.clipboard_source = keep;
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(&[], cx);
             grid.select(target.start, target.end, cx);
