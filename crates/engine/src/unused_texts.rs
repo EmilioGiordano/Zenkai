@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use ironcalc::base::types::{Cell, Worksheet};
+use ironcalc::base::types::{CachedValue, Cell, FormulaValue, StoredKind, Worksheet};
 use zenkai_xlsx_reader::limits::{MAX_ENTRY_BYTES, MAX_WHOLE_PART_BYTES, RATIO_GATE_BYTES};
 
 use crate::save_parts::Packing;
@@ -89,10 +89,30 @@ pub(crate) fn packing(texts: &[String], emptied: &[usize], most_empty_bytes: u64
 fn named_in<'s>(sheets: impl Iterator<Item = &'s Worksheet>) -> impl Iterator<Item = usize> {
     sheets
         .flat_map(|sheet| sheet.sheet_data.iter())
-        .filter_map(|(_, _, cell)| match cell {
-            Cell::SharedString { si, .. } => usize::try_from(*si).ok(),
-            _ => None,
-        })
+        .filter_map(|(_, _, cell)| text_named_by(cell))
+}
+
+// A formula Zenkai cannot calculate is written back with the text number its file gave it.
+fn text_named_by(cell: &Cell) -> Option<usize> {
+    let value = match cell {
+        Cell::SharedString { si, .. } => return usize::try_from(*si).ok(),
+        Cell::CellFormula { v, .. } => v,
+        Cell::ArrayFormula(formula) => &formula.v,
+        _ => return None,
+    };
+    let error = match value {
+        FormulaValue::Error(error) => error.as_ref(),
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match cached.as_ref() {
+            CachedValue::Error(error) => error,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let stored = error.stored.as_ref()?;
+    match stored.kind {
+        StoredKind::SharedString => stored.text.trim().parse().ok(),
+        StoredKind::Error | StoredKind::Date => None,
+    }
 }
 
 #[cfg(test)]
