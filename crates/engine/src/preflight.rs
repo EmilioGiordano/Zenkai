@@ -238,6 +238,35 @@ mod tests {
     }
 
     #[test]
+    fn a_formula_split_in_parts_is_checked_whole() {
+        // Each half is within the limits, and both together are past them.
+        let deep = ["(".repeat(200), format!("{}1", "(".repeat(200))];
+        let long = ["1+".repeat(2_500), format!("{}1", "1+".repeat(2_500))];
+        for [first, second] in [deep, long] {
+            for split in [
+                format!("{first}<!-- x -->{second}"),
+                format!("<!-- x -->{first}{second}"),
+                format!("{first}<![CDATA[{second}]]>"),
+                format!("{first}<?x y?>{second}"),
+            ] {
+                let formula = sheet(&format!("<c r=\"A1\"><f>{split}</f></c>"));
+                let name = format!(
+                    r#"<workbook><definedNames><definedName name="Foo">{split}</definedName></definedNames></workbook>"#
+                );
+                for part in [formula, name] {
+                    let refused = check_part(part.as_bytes());
+                    assert!(
+                        matches!(refused, Err(EngineError::Unsafe(_))),
+                        "{part:.300}"
+                    );
+                }
+            }
+        }
+        let fine = sheet("<c r=\"A1\"><f>1+<!-- x -->1</f></c>");
+        assert!(check_part(fine.as_bytes()).is_ok());
+    }
+
+    #[test]
     fn rejects_long_operator_chains_and_huge_areas() {
         let long = sheet(&format!("<c r=\"A1\"><f>{}1</f></c>", "1+".repeat(5_000)));
         assert!(check_part(long.as_bytes()).is_err());
