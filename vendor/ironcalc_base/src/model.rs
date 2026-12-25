@@ -4436,7 +4436,7 @@ impl<'a> Model<'a> {
         scope: Option<u32>,
         new_name: &str,
         new_scope: Option<u32>,
-        internal_formula: String,
+        mut internal_formula: String,
         renamed: Option<&RenamedTexts>,
     ) -> Result<RenamedTexts, String> {
         // A file can hold names this check refuses, and they have to follow their cells.
@@ -4488,7 +4488,9 @@ impl<'a> Model<'a> {
                     RenamedTexts::default()
                 }
                 None if is_renamed => {
-                    self.check_no_variable_hides(name, scope, new_name)?;
+                    self.check_reads_the_same(name, scope, new_name, &internal_formula)?;
+                    internal_formula =
+                        self.rename_in_its_formula(internal_formula, name, scope, new_name);
                     RenamedTexts {
                         names: self.rename_in_names(i, name, scope, new_name),
                         formulas: self.rename_in_cells(name, scope, new_name),

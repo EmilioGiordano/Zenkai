@@ -9,7 +9,7 @@ use crate::{
     expressions::{
         parser::{
             static_analysis::{gives_one_value, run_static_analysis_on_node},
-            stringify::{rename_defined_name_in_node, to_english_string},
+            stringify::to_english_string,
             structured_reference::{any_node, change_leaves, push_children},
             NamedVariable, Node,
         },
@@ -403,9 +403,8 @@ impl Model<'_> {
             } = self.workbook.defined_names[listed].clone();
             let reader = sheet_id.and_then(|id| self.get_sheet_index_by_sheet_id(id));
             let mut node = self.parse_name_formula(&formula, reader);
-            let before = node.clone();
-            rename_defined_name_in_node(&mut node, name, scope, new_name);
-            if node == before {
+            let renamed = self.renamed_for_name(&node, reader, name, scope, new_name);
+            if !renamed.rename_in(&mut node) {
                 continue;
             }
             let new_formula = with_text_of(&formula, &node, &self.defined_name_context());
@@ -414,6 +413,22 @@ impl Model<'_> {
             defined.formula = new_formula;
         }
         rewritten
+    }
+
+    /// The formula of a name that is renamed, which may call itself, as a recursive LAMBDA does.
+    pub(crate) fn rename_in_its_formula(
+        &mut self,
+        formula: String,
+        name: &str,
+        scope: Option<u32>,
+        new_name: &str,
+    ) -> String {
+        let mut node = self.parse_name_formula(&formula, scope);
+        let renamed = self.renamed_for_name(&node, scope, name, scope, new_name);
+        if !renamed.rename_in(&mut node) {
+            return formula;
+        }
+        with_text_of(&formula, &node, &self.defined_name_context())
     }
 
     pub(crate) fn name_with_formula(
