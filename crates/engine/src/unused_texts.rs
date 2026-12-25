@@ -1,6 +1,6 @@
-// The model's list of texts only grows, as an undo may name any of them. A save that copies the
-// file leaves out those no cell holds only past a limit or once a sheet was deleted: finding
-// them reads every cell.
+// The model's list of texts only grows, as an undo may name any of them. No save adds to a file
+// one that no cell holds. Those a copied file has are left out only when a sheet was deleted:
+// finding them reads every cell.
 
 use std::collections::BTreeSet;
 
@@ -31,24 +31,8 @@ impl TextLimits {
     };
 }
 
-// `items` are whole <si> elements, the first of them number `first`, that go into a part
-// holding `other_bytes` more. Those no cell of `sheets` holds are left empty when the part
-// would pass `limit`.
-pub(crate) fn fitting<'s>(
-    items: String,
-    first: usize,
-    other_bytes: u64,
-    limit: u64,
-    sheets: impl Iterator<Item = &'s Worksheet>,
-) -> (String, Vec<usize>) {
-    if fits(&items, other_bytes, limit) {
-        return (items, Vec::new());
-    }
-    without_unused(items, first, sheets)
-}
-
-// `sheets` hold every cell that names one of `items`. Also returns the numbers of those left
-// empty, in order.
+// `items` are whole <si> elements, the first of them number `first`, and `sheets` hold every
+// cell that names one of them. Also returns the numbers of those left empty, in order.
 pub(crate) fn without_unused<'s>(
     items: String,
     first: usize,
@@ -183,7 +167,7 @@ mod tests {
     #[test]
     fn millions_of_texts_left_out_are_written_within_the_ratio_an_open_takes() {
         let items = "<si><t>a</t></si>".repeat(PAST_THE_GATE);
-        let (written, emptied) = fitting(items, 0, 0, 1, std::iter::empty());
+        let (written, emptied) = without_unused(items, 0, std::iter::empty());
         assert_eq!(emptied.len(), PAST_THE_GATE);
         write(&written, packing(&[], &emptied, MOST_EMPTY_BYTES)).unwrap();
     }
@@ -211,7 +195,7 @@ mod tests {
     #[test]
     fn a_text_already_empty_is_not_one_left_out() {
         let items = format!("<sst>{EMPTY_ITEM}<si><t>unused</t></si></sst>");
-        let (written, emptied) = fitting(items, 5, 0, 1, std::iter::empty());
+        let (written, emptied) = without_unused(items, 5, std::iter::empty());
         assert_eq!(written, format!("<sst>{EMPTY_ITEM}{EMPTY_ITEM}</sst>"));
         assert_eq!(emptied, [6]);
     }

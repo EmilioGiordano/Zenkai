@@ -12,7 +12,7 @@ use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
 use ironcalc::export::{LoadCalculation, ValueMetadata, get_package_parts, write_worksheet_xml};
 use zenkai_xlsx_reader::{
-    EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
+    EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, TextUsers, Written,
 };
 
 use crate::carried_moves::{Counts, Restored};
@@ -370,6 +370,7 @@ fn package_plan(
             count: texts.len(),
             spaces: EndSpaces::Marked,
             bytes: written.len() as u64,
+            users: TextUsers::Worksheets,
             emptied: emptied.into(),
         });
         *xml = written;

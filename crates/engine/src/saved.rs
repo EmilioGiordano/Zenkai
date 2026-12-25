@@ -7,7 +7,9 @@ use std::time::SystemTime;
 use ironcalc::base::types::{SheetState, Workbook};
 use ironcalc::export::{LoadCalculation, ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
-use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
+use zenkai_xlsx_reader::{
+    EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings, TextUsers,
+};
 
 use crate::error::EngineError;
 use crate::external_links::names_unlisted;
@@ -67,6 +69,7 @@ pub(crate) struct FileStrings {
     pub(crate) spaces: EndSpaces,
     // Never less than the part takes: a copy may drop its counts.
     pub(crate) bytes: u64,
+    pub(crate) users: TextUsers,
     // The numbers, in order, of the strings no cell held, which are empty in it. A save that
     // copies the part writes back those a cell holds again.
     pub(crate) emptied: Arc<[usize]>,
@@ -592,10 +595,12 @@ pub(crate) fn opened(
             items,
             bytes,
             spaces,
+            users,
         } => Strings::Aligned(FileStrings {
             count: items,
             spaces,
             bytes,
+            users,
             emptied: Arc::default(),
         }),
         SharedStrings::Unaligned => {

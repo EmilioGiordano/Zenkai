@@ -2,6 +2,7 @@
 // copied without inflating it, and only the changed sheets, or their changed rows, are
 // written again.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
@@ -13,9 +14,10 @@ use ironcalc::export::{
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
     NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet, RowFormulas,
-    SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix, TabMark, ViewEdit,
-    WORKBOOK_PART, Written, active_sheet, cannot_splice, is_cannot_splice, normalized_part_name,
-    relationships_part, shared_strings_part, with_full_calculation, with_sheets_in_order,
+    SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix, TabMark,
+    TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheet, cannot_splice, is_cannot_splice,
+    normalized_part_name, relationships_part, shared_strings_part, with_full_calculation,
+    with_sheets_in_order,
 };
 
 use crate::circular_errors::{changed_load, load_calculation};
@@ -42,7 +44,9 @@ use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::SheetTables;
-use crate::unused_texts::{EMPTY_ITEM, TextLimits, fits, fitting, named_among, packing, unused_in};
+use crate::unused_texts::{
+    EMPTY_ITEM, TextLimits, fits, named_among, packing, unused_in, without_unused,
+};
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -125,7 +129,7 @@ struct AppendedStrings {
     // How many strings the file's part holds.
     in_file: usize,
     // By number, in order: the elements that go in the place of those of the file.
-    replaced: Vec<(usize, String)>,
+    replaced: Vec<(usize, Cow<'static, str>)>,
     // Whole <si> elements for the strings the model added since, which go after those.
     added: String,
     // `Unmarked` when the copy must also mark the texts Excel would trim.
@@ -175,12 +179,13 @@ fn strings_plan(
     };
     let cells = || sheets.iter().filter_map(SheetPatch::cells);
     let back = named_among(cells(), &file.emptied);
+    // Only the texts of the file: a new one that no cell holds never gets into it.
     let left_out: Vec<usize> = match after_deletion {
-        Some(sheets) => unused_in(texts, sheets.iter())
+        Some(sheets) if file.users == TextUsers::Worksheets => unused_in(texts, sheets.iter())
             .into_iter()
             .filter(|number| *number < file.count && file.emptied.binary_search(number).is_err())
             .collect(),
-        None => Vec::new(),
+        _ => Vec::new(),
     };
     // A save of the document with an edit repairs the part; one without edits, and a
     // recovery copy, copy it as it is.
@@ -190,15 +195,15 @@ fn strings_plan(
         true => file.spaces,
         false => EndSpaces::Marked,
     };
-    let mut replaced: Vec<(usize, String)> = left_out
+    let mut replaced: Vec<(usize, Cow<'static, str>)> = left_out
         .iter()
-        .map(|number| (*number, EMPTY_ITEM.to_string()))
+        .map(|number| (*number, EMPTY_ITEM.into()))
         .collect();
     let mut back_bytes = 0;
     for number in &back {
         let item = get_shared_string_item_xml(texts.get(*number)?);
         back_bytes += item.len() as u64;
-        replaced.push((*number, item));
+        replaced.push((*number, item.into()));
     }
     replaced.sort_unstable_by_key(|(number, _)| *number);
     if added.is_empty() && replaced.is_empty() && spaces == EndSpaces::Marked {
@@ -206,7 +211,7 @@ fn strings_plan(
     }
     let items = items_of(added);
     let copied = file.bytes + spaces.marking_bytes() + back_bytes;
-    let (items, emptied) = fitting(items, file.count, copied, asked.text_limits.part, cells());
+    let (items, emptied) = without_unused(items, file.count, cells());
     if !fits(&items, copied, asked.text_limits.part) {
         tracing::info!("the texts do not fit after those of the file; the save writes everything");
         return None;
@@ -225,6 +230,7 @@ fn strings_plan(
             false => file.spaces,
         },
         bytes: copied + items.len() as u64,
+        users: file.users,
         emptied: all_emptied.into(),
     };
     Some(StringsPlan {
@@ -247,7 +253,7 @@ fn added_strings(
 ) -> Option<StringsPlan> {
     let cells = sheets.iter().filter_map(SheetPatch::cells);
     let part = shared_strings_part(&items_of(texts));
-    let (part, emptied) = fitting(part, 0, 0, limits.part, cells);
+    let (part, emptied) = without_unused(part, 0, cells);
     if !fits(&part, 0, limits.part) {
         tracing::info!("the texts do not fit in a new part; the save writes everything");
         return None;
@@ -256,6 +262,7 @@ fn added_strings(
         count: texts.len(),
         spaces: EndSpaces::Marked,
         bytes: part.len() as u64,
+        users: TextUsers::Worksheets,
         emptied: emptied.as_slice().into(),
     });
     let packing = packing(texts, &emptied, limits.empty);
@@ -1470,6 +1477,7 @@ mod tests {
                     count: data.book.shared_strings.len(),
                     spaces: EndSpaces::Marked,
                     bytes: 0,
+                    users: TextUsers::Worksheets,
                     emptied: Arc::default(),
                 }),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
