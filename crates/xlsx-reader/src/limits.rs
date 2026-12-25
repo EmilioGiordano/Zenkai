@@ -21,6 +21,8 @@ pub const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 // their items is held to it.
 pub const MAX_WHOLE_PART_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 20_000;
+// The file itself, which the IronCalc fallback reads whole into memory.
+pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 // A part expanding past this ratio is a zip bomb. Repetitive Excel files stay far
 // below it, so the ratio never needs tuning; a legitimate file that trips the gate
 // moves the threshold below, never the ratio.
@@ -55,6 +57,17 @@ pub fn check_archive<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Result
         return Err(ReadError::Unsafe(format!(
             "{} entries in the archive",
             archive.len()
+        )));
+    }
+    Ok(())
+}
+
+pub fn check_file_size(bytes: u64) -> Result<(), ReadError> {
+    if bytes > MAX_FILE_BYTES {
+        return Err(ReadError::Unsafe(format!(
+            "the file is {} MB, larger than the {} MB supported",
+            bytes / 1024 / 1024,
+            MAX_FILE_BYTES / 1024 / 1024
         )));
     }
     Ok(())

@@ -27,6 +27,7 @@ mod test_sheets;
 mod text;
 mod unit_pool;
 mod verify;
+mod written_limits;
 
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek};
@@ -257,7 +258,7 @@ fn read_phases<R: Read + Seek>(
     let (mut archive, meter) = open()?;
     let meter = &meter;
     tracing::info_span!("open_check_archive").in_scope(|| limits::check_archive(&mut archive))?;
-    let budgets = Budgets::with_cells(plan.cells).with_stop(cancel.clone());
+    let budgets = Budgets::with_whole_cap(plan.cells, plan.whole_cap).with_stop(cancel.clone());
     let package = tracing::info_span!("open_read_package")
         .in_scope(|| read_package(&mut archive, meter, &budgets))?;
 

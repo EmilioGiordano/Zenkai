@@ -445,7 +445,7 @@ impl Budgets {
     }
 
     pub(crate) fn with_cells(cells: CellBudget) -> Budgets {
-        Self::with_limits(cells, MAX_ENTRY_BYTES, MAX_WHOLE_PART_BYTES)
+        Self::with_whole_cap(cells, MAX_WHOLE_PART_BYTES)
     }
 
     #[cfg(test)]
@@ -453,7 +453,6 @@ impl Budgets {
         Self::with_limits(cells, entry_cap, MAX_WHOLE_PART_BYTES)
     }
 
-    #[cfg(test)]
     pub(crate) fn with_whole_cap(cells: CellBudget, whole_cap: u64) -> Budgets {
         Self::with_limits(cells, MAX_ENTRY_BYTES, whole_cap)
     }
@@ -588,7 +587,8 @@ impl Budgets {
         Ok(())
     }
 
-    pub(crate) fn admit_written_worksheet(&self, expanded: u64) -> Result<(), ReadError> {
+    // A worksheet, whose rows the open streams, or a part copied from a file already opened.
+    pub(crate) fn admit_to_total(&self, expanded: u64) -> Result<(), ReadError> {
         self.charge(expanded)
     }
 
@@ -661,7 +661,7 @@ fn past_entry_cap(part: &str, cap: u64) -> ReadError {
     ))
 }
 
-fn whole_too_big(part: &str, cap: u64) -> ReadError {
+pub(crate) fn whole_too_big(part: &str, cap: u64) -> ReadError {
     ReadError::Unsafe(format!(
         "part {part} is larger than the {} kept whole",
         limits::describe_bytes(cap),
@@ -1019,10 +1019,10 @@ mod tests {
         budgets.admit_written("xl/styles.xml", 1024).unwrap();
         let error = budgets.admit_written("xl/styles.xml", 1025).unwrap_err();
         assert!(error.to_string().contains("per-part limit"), "{error}");
-        budgets.admit_written_worksheet(1025).unwrap();
+        budgets.admit_to_total(1025).unwrap();
         let left = MAX_TOTAL_BYTES - 1024 - 1025 - 1025;
-        budgets.admit_written_worksheet(left).unwrap();
-        let error = budgets.admit_written_worksheet(1).unwrap_err();
+        budgets.admit_to_total(left).unwrap();
+        let error = budgets.admit_to_total(1).unwrap_err();
         assert!(error.to_string().contains("expands past"), "{error}");
     }
 
