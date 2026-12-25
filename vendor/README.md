@@ -83,6 +83,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   fill, alignment, border); Excel refuses a file with them in another
   (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
   in that file.
+- A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
+  written with them (`src/import/conditional_formatting.rs`,
+  `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
+  (`src/cf_types.rs`). Tests: `crates/engine/tests/save_drops/details.rs`.
 - A conditional formatting rule with no format reads as one with an empty format, instead of
   the first of the file (`src/import/conditional_formatting.rs`). Tests:
   `rules_with_no_format_share_an_empty_one` and `a_color_scale_adds_no_format` in that file.

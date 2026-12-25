@@ -3,6 +3,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{Color, Dxf, Style};
 
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone, Copy)]
+pub enum DataBarDirection {
+    Context,
+    LeftToRight,
+    RightToLeft,
+}
+
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone, Copy)]
+pub enum DataBarAxisPosition {
+    Automatic,
+    Middle,
+    None,
+}
+
+/// What the extension of a data bar says and the evaluation does not use.
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone)]
+pub struct DataBarLook {
+    pub min_length: u32,
+    pub max_length: u32,
+    pub has_border: bool,
+    pub direction: DataBarDirection,
+    pub axis_position: DataBarAxisPosition,
+    pub is_negative_color_same: bool,
+    pub is_negative_border_color_same: bool,
+    pub border_color: Color,
+    pub negative_border_color: Color,
+    pub axis_color: Color,
+}
+
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone)]
 pub enum ValueOperator {
     Equal,
@@ -179,13 +208,9 @@ pub enum CfRule {
         positive_color: Color,
         negative_color: Color,
         is_gradient: bool,
-        // missing:
-        // has_border: bool,
-        // border_color_positive: Color,
-        // border_color_negative: Color,
-        // axis_position: DataBarAxisPosition, (automatic, none, cell_midpoint)
-        // axis_color: Color,
         show_value: bool,
+        // Read from a file and written back to it; a bar made here has none.
+        look: Option<DataBarLook>,
     },
     IconSet {
         // The icon thresholds from highest to lowest value.

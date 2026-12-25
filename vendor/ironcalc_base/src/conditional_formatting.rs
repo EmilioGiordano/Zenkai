@@ -305,6 +305,7 @@ impl<'a> Model<'a> {
                 negative_color,
                 is_gradient,
                 show_value,
+                look: _,
             } => {
                 self.apply_cf_data_bar(
                     sheet,
@@ -1416,6 +1417,7 @@ impl<'a> Model<'a> {
                 negative_color,
                 is_gradient,
                 show_value,
+                look: None,
             },
             CfRuleInput::IconSet {
                 thresholds,

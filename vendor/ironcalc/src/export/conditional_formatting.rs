@@ -1,7 +1,7 @@
 use super::{escape::escape_xml, number_text::NumberText};
 use ironcalc_base::cf_types::{
-    icon_set_icons, CfRule, Cfvo, ConditionalFormatting, Icon, IconThreshold, PeriodType,
-    TextOperator, ValueOperator,
+    icon_set_icons, CfRule, Cfvo, ConditionalFormatting, DataBarAxisPosition, DataBarDirection,
+    DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
 };
 use ironcalc_base::types::Color;
 
@@ -188,6 +188,57 @@ fn text_formula_str(anchor: &str, op: &TextOperator, value: &str) -> String {
         TextOperator::DoesNotContain => format!(r#"ISERROR(SEARCH("{value}",{anchor}))"#),
         TextOperator::BeginsWith => format!(r#"LEFT({anchor},LEN("{value}"))="{value}""#),
         TextOperator::EndsWith => format!(r#"RIGHT({anchor},LEN("{value}"))="{value}""#),
+    }
+}
+
+// How a bar made here is written.
+fn plain_bar() -> DataBarLook {
+    DataBarLook {
+        min_length: 0,
+        max_length: 100,
+        has_border: false,
+        direction: DataBarDirection::Context,
+        axis_position: DataBarAxisPosition::Automatic,
+        is_negative_color_same: false,
+        is_negative_border_color_same: true,
+        border_color: Color::None,
+        negative_border_color: Color::None,
+        axis_color: Color::Rgb("#000000".to_string()),
+    }
+}
+
+// An attribute with the default of CT_DataBar is left out, as Excel does, but the lengths.
+fn look_attributes(look: &DataBarLook) -> String {
+    let mut out = format!(
+        r#" minLength="{}" maxLength="{}""#,
+        look.min_length, look.max_length
+    );
+    if look.has_border {
+        out.push_str(r#" border="1""#);
+    }
+    match look.direction {
+        DataBarDirection::Context => {}
+        DataBarDirection::LeftToRight => out.push_str(r#" direction="leftToRight""#),
+        DataBarDirection::RightToLeft => out.push_str(r#" direction="rightToLeft""#),
+    }
+    if look.is_negative_color_same {
+        out.push_str(r#" negativeBarColorSameAsPositive="1""#);
+    }
+    if !look.is_negative_border_color_same {
+        out.push_str(r#" negativeBarBorderColorSameAsPositive="0""#);
+    }
+    match look.axis_position {
+        DataBarAxisPosition::Automatic => {}
+        DataBarAxisPosition::Middle => out.push_str(r#" axisPosition="middle""#),
+        DataBarAxisPosition::None => out.push_str(r#" axisPosition="none""#),
+    }
+    out
+}
+
+fn x14_color(name: &str, color: &Color) -> String {
+    match color {
+        Color::None => String::new(),
+        color => format!("<x14:{name} {}/>", color_to_hex(color)),
     }
 }
 
@@ -466,6 +517,7 @@ fn build_cf_rule_xml(
             negative_color,
             is_gradient,
             show_value,
+            look,
         } => {
             let guid = make_guid(*databar_guid_idx);
             *databar_guid_idx += 1;
@@ -501,8 +553,13 @@ fn build_cf_rule_xml(
                 r#"<x14:negativeFillColor {} />"#,
                 color_to_hex(negative_color)
             );
+            let look = look.clone().unwrap_or_else(plain_bar);
+            let look_attributes = look_attributes(&look);
+            let border = x14_color("borderColor", &look.border_color);
+            let negative_border = x14_color("negativeBorderColor", &look.negative_border_color);
+            let axis = x14_color("axisColor", &look.axis_color);
             let x14_entry = format!(
-                r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{guid}"><x14:dataBar minLength="0" maxLength="100"{gradient_attr}>{x14_min}{x14_max}{neg_color_xml}<x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule><xm:sqref>{range}</xm:sqref></x14:conditionalFormatting>"#
+                r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{guid}"><x14:dataBar{look_attributes}{gradient_attr}>{x14_min}{x14_max}{border}{neg_color_xml}{negative_border}{axis}</x14:dataBar></x14:cfRule><xm:sqref>{range}</xm:sqref></x14:conditionalFormatting>"#
             );
             x14_parts.push(x14_entry);
             main
