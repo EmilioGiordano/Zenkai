@@ -2288,6 +2288,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
   (`src/model.rs`). Stands on its own. Tests: `src/test/test_exclamation_sheet_names.rs`.
+- The parser finds the sheet a reference names whatever its case, as `Model` already did, and gives
+  the reference the name as the sheet spells it, so `=sales!A1` reads `Sales` and is shown as
+  `=Sales!A1` (`sheet_of_reference` in `src/expressions/parser/mod.rs`). Stands on its own. Tests:
+  `src/test/test_sheet_names.rs` and `crates/engine/tests/sheet_name_case.rs`.
 
 Zenkai-only, not for upstream:
 
