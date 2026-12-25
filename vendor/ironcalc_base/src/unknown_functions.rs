@@ -77,6 +77,33 @@ pub fn reads_a_name_over_names(root: &Node) -> bool {
     )
 }
 
+/// Whether the formula reads a name that may call a function, itself or through other names. As in
+/// [reads_a_name_over_names], only the text of the names it reads itself is known.
+pub fn reads_a_name_that_may_call(root: &Node) -> bool {
+    any_node(root, &|node| {
+        matches!(node, Node::DefinedNameKind((_, _, formula))
+            if may_read_a_name(formula) || calls_a_function(formula))
+    })
+}
+
+fn calls_a_function(formula: &str) -> bool {
+    let mut quote = None;
+    formula.chars().any(|c| match quote {
+        Some(open) => {
+            if c == open {
+                quote = None;
+            }
+            false
+        }
+        None => {
+            if matches!(c, '"' | '\'') {
+                quote = Some(c);
+            }
+            c == '('
+        }
+    })
+}
+
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
 // the evaluation resolves it.
 fn lambda_key(name: &str, sheet: u32, names: &ParsedNames) -> Option<NameKey> {

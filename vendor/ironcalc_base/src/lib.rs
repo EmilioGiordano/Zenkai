@@ -113,6 +113,7 @@ pub use model::Model;
 pub use trace::Dependents;
 pub use unknown_functions::{
     has_parse_error, may_keep_stored_value, reads_a_link, reads_a_name_over_names,
+    reads_a_name_that_may_call,
 };
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;

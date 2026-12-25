@@ -103,7 +103,7 @@ fn get_selected_sheet(workbook: &Workbook) -> u32 {
 pub enum LoadCalculation {
     /// What the calculation settings of the workbook say.
     AsSet,
-    /// To calculate everything, as some cell is written without a value.
+    /// To calculate everything, as some cell is written with a 0 for its circular error.
     Full,
 }
 

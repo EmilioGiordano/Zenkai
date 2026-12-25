@@ -207,13 +207,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   settings patch in `ironcalc_base`. Tests:
   `the_calculation_settings_round_trip_without_the_state_of_the_last_calculation` in
   `src/export/test/test_export.rs` and `crates/engine/tests/calc_settings.rs`.
-- The xlsx export writes no value for a formula, or a cell an array fills, that shows `#CIRC!`,
-  and `get_package_parts` takes whether the package then asks for `fullCalcOnLoad`
-  (`LoadCalculation`, a new argument): Excel calculates a circle again only when the file asks.
-  `save_xlsx_to_writer` finds it by looking at the cells (`src/export/mod.rs`,
-  `src/export/workbook.rs`, `src/export/worksheets.rs`). Needs `Cell::shows_circular_error` from
-  the `ironcalc_base` patches and the export of the calculation settings above. Tests:
-  `a_circular_error_is_written_without_a_value_and_asks_for_a_calculation` in
+- The xlsx export writes a 0 for a formula, or a cell an array fills, that shows `#CIRC!`, and
+  `get_package_parts` takes whether the package then asks for `fullCalcOnLoad`
+  (`LoadCalculation`, a new argument). Excel saves the 0 for a circle it does not iterate, and
+  asked to calculate it iterates from it; from no value or an error it gives `#VALUE!` for good.
+  A formula that may lead to a function not known here has no value instead, as the import would
+  keep the 0. `save_xlsx_to_writer` finds the cells by looking at all (`src/export/mod.rs`,
+  `src/export/workbook.rs`, `src/export/worksheets.rs`). Needs `Cell::shows_circular_error` and
+  `reads_a_name_that_may_call` from the `ironcalc_base` patches and the export of the calculation
+  settings above. Tests: `a_circular_error_is_written_as_0_and_asks_for_a_calculation` in
   `src/export/test/test_export.rs` and `crates/engine/tests/circular_saves.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
@@ -1275,6 +1277,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::set_full_calculation_on_load` changes that calculation setting of an opened file
   outside the undo history (`src/user_model/common.rs`). Needs the calculation settings patch.
   Tests: `a_file_read_again_asks_only_while_it_has_the_circle` and the ones after it in
+  `crates/engine/tests/circular_saves.rs`.
+- `reads_a_name_that_may_call` tells whether a formula reads a name that may call a function
+  (`src/unknown_functions.rs`, `src/lib.rs`). Needs the unknown function cached values patch.
+  Test: `a_circle_through_a_name_is_saved_as_0_unless_the_name_may_call_a_function` in
   `crates/engine/tests/circular_saves.rs`.
 - A formula reads a cell that holds `#CIRC!` as a constant as `#VALUE!`, which is what the export
   writes for it, so only the formulas of a circle, and what reads them, show `#CIRC!`
