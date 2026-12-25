@@ -71,6 +71,16 @@ const CARRIED: [(&str, Place); 15] = [
 const TABLE_PARTS: &str = "tableParts";
 const LEGACY_DRAWING: &str = "legacyDrawing";
 
+// The children of CT_Worksheet written after the rules that `sheet_settings` holds.
+const PRINT_SETTINGS: [&str; 6] = [
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
+];
+
 // Those a renamed sheet is named in, besides the validations.
 const LOCATED: [&str; 3] = ["hyperlinks", "oleObjects", "controls"];
 
@@ -301,9 +311,10 @@ pub struct Elements {
 }
 
 impl Elements {
-    // `sheet` is the root of the sheet part as `sheet_settings::read` parsed it.
-    pub fn read(sheet: Node, budget: &mut ElementBudget) -> Elements {
-        let mut read = Elements::read_kept(sheet, budget);
+    // `sheet` is the root of the sheet part as `sheet_settings::read` parsed it, and
+    // `after_rules` its `holder_after_rules`.
+    pub fn read(sheet: Node, after_rules: Node, budget: &mut ElementBudget) -> Elements {
+        let mut read = Elements::read_kept(sheet, after_rules, budget);
         // By name alone, as the scan that reports what a file holds.
         let mut names = sheet.descendants().filter(Node::is_element);
         read.validations_lost =
@@ -319,7 +330,7 @@ impl Elements {
         }
     }
 
-    fn read_kept(sheet: Node, budget: &mut ElementBudget) -> Elements {
+    fn read_kept(sheet: Node, after_rules: Node, budget: &mut ElementBudget) -> Elements {
         if sheet.tag_name().namespace() != Some(MAIN) {
             return Elements::default();
         }
@@ -330,7 +341,11 @@ impl Elements {
         let extended = extended_names(sheet);
         let extended_validations = data_validations::extension_lists(sheet);
         for (order, (name, place)) in CARRIED.into_iter().enumerate() {
-            let own = sheet
+            let holder = match place {
+                Place::AfterCellData | Place::AfterFilter => sheet,
+                Place::BeforePrint | Place::AfterBreaks => after_rules,
+            };
+            let own = holder
                 .children()
                 .find(|n| n.is_element() && n.tag_name().name() == name && in_main(*n));
             let lists = match name {
@@ -1079,6 +1094,30 @@ fn table_parts_element(rel_ids: &[String]) -> Option<Element> {
     })
 }
 
+// The element holding what goes after the rules: the sheet, except in a part that Zenkai 0.1.4
+// or older saved, which wrote it all inside the rule of the first data bar.
+pub(crate) fn holder_after_rules<'a, 'input>(sheet: Node<'a, 'input>) -> Node<'a, 'input> {
+    let goes_after_rules = |name: &str| {
+        PRINT_SETTINGS.contains(&name)
+            || CARRIED.iter().any(|(carried, place)| {
+                *carried == name && matches!(place, Place::BeforePrint | Place::AfterBreaks)
+            })
+    };
+    let holds_some = |node: &Node| {
+        node.children()
+            .any(|n| n.is_element() && in_main(n) && goes_after_rules(n.tag_name().name()))
+    };
+    if holds_some(&sheet) {
+        return sheet;
+    }
+    sheet
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "conditionalFormatting")
+        .flat_map(|formatting| formatting.children())
+        .find(holds_some)
+        .unwrap_or(sheet)
+}
+
 pub(crate) fn in_main(node: Node) -> bool {
     node.tag_name().namespace() == Some(MAIN)
 }
@@ -1402,7 +1441,8 @@ mod tests {
 
     fn parsed(sheet: &str) -> Elements {
         let document = roxmltree::Document::parse(sheet).unwrap();
-        Elements::read(document.root_element(), &mut ElementBudget::workbook())
+        let sheet = document.root_element();
+        Elements::read(sheet, sheet, &mut ElementBudget::workbook())
     }
 
     fn elements(body: &str) -> Elements {
@@ -1412,7 +1452,8 @@ mod tests {
     fn elements_within(body: &str, budget: &mut ElementBudget) -> Elements {
         let sheet = format!("{ROOT}{body}</worksheet>");
         let document = roxmltree::Document::parse(&sheet).unwrap();
-        Elements::read(document.root_element(), budget)
+        let sheet = document.root_element();
+        Elements::read(sheet, sheet, budget)
     }
 
     fn at(elements: &Elements, place: Place) -> String {

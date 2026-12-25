@@ -26,7 +26,9 @@ use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML};
+use crate::sheet_elements::{
+    ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML, holder_after_rules,
+};
 use crate::sheet_zoom::zoom_of;
 use crate::table_columns::lost_columns;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
@@ -272,6 +274,9 @@ pub struct SheetSettings {
     pub rows: Indexed,
     pub columns: Indexed,
     pub elements: Elements,
+    // The part holds them inside a rule, so a save that keeps what is around the rows of the
+    // sheet would keep them there.
+    pub misplaced: bool,
 }
 
 impl SheetSettings {
@@ -427,6 +432,7 @@ impl SheetSettings {
             rows: self.rows.clone(),
             columns: self.columns.clone(),
             elements: self.elements.left_in(remains),
+            misplaced: self.misplaced,
         }
     }
 }
@@ -1434,6 +1440,7 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         return unread(part);
     }
     let view = child(sheet, "sheetViews").and_then(main_view);
+    let after_rules = holder_after_rules(sheet);
     let mut settings = SheetSettings {
         properties: properties(sheet),
         view: view
@@ -1445,13 +1452,14 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
             .map(|pane| attributes(pane, PANE))
             .unwrap_or_default(),
         format: child(sheet, "sheetFormatPr").map(|format| attributes(format, SHEET_FORMAT)),
-        print: print(sheet),
-        elements: Elements::read(sheet, budget),
+        print: print(after_rules),
+        elements: Elements::read(sheet, after_rules, budget),
+        misplaced: after_rules != sheet,
         ..SheetSettings::default()
     };
     read_column_outline(sheet, &mut settings.columns);
-    read_breaks(sheet, "rowBreaks", MAX_ROW, &mut settings.rows);
-    read_breaks(sheet, "colBreaks", MAX_COLUMN, &mut settings.columns);
+    read_breaks(after_rules, "rowBreaks", MAX_ROW, &mut settings.rows);
+    read_breaks(after_rules, "colBreaks", MAX_COLUMN, &mut settings.columns);
     if data.contains("outlineLevel") || data.contains("collapsed") {
         read_row_outline(data, &mut settings.rows);
     }
