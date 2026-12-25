@@ -361,6 +361,7 @@ impl<'a> Model<'a> {
                 show_value,
                 thresholds,
                 reversed,
+                is_boxes: _,
             } => {
                 self.apply_cf_icon_rating(
                     sheet,
@@ -1451,6 +1452,7 @@ impl<'a> Model<'a> {
                 thresholds,
                 show_value,
                 reversed: false,
+                is_boxes: false,
             },
         }
     }

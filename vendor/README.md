@@ -90,6 +90,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - An icon set read with `reverse` has its icons in that order, and is written with it (the same
   two files); a rating fills in the most icons for the lowest values (`src/cf_types.rs`,
   `src/conditional_formatting.rs` of `ironcalc_base`). Tests: the same file.
+- `3Stars`, `3Triangles` and `5Boxes` are written in the extension list, as the main schema does
+  not have them, and `5Boxes` keeps its name (`src/export/conditional_formatting.rs`,
+  `src/import/conditional_formatting.rs`, `is_boxes` in `src/cf_types.rs` of `ironcalc_base`).
+  Tests: `crates/engine/tests/save_drops/details.rs`.
 - A conditional formatting rule with no format reads as one with an empty format, instead of
   the first of the file (`src/import/conditional_formatting.rs`). Tests:
   `rules_with_no_format_share_an_empty_one` and `a_color_scale_adds_no_format` in that file.

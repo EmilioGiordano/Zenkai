@@ -233,6 +233,8 @@ pub enum CfRule {
         show_value: bool,
         // The lowest values get the most icons filled in.
         reversed: bool,
+        // Excel's `5Boxes`, which has the same icons as its `5Rating` here.
+        is_boxes: bool,
     },
 }
 
