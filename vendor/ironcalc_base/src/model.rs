@@ -345,6 +345,15 @@ pub(crate) struct KnownFormulas {
     by_text: Option<HashMap<String, i32>>,
 }
 
+// Fewer inputs look their formulas up one by one: the index reads every formula of the sheet.
+const INPUTS_WORTH_AN_INDEX: usize = 16;
+
+impl KnownFormulas {
+    pub(crate) fn worth_for(inputs: usize) -> bool {
+        inputs > INPUTS_WORTH_AN_INDEX
+    }
+}
+
 impl<'a> Model<'a> {
     pub(crate) fn get_next_variable_id(&mut self) -> usize {
         let id = self.last_variable_id;
