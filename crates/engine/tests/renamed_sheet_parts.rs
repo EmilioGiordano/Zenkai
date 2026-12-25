@@ -1,0 +1,544 @@
+// Spec: renaming a sheet keeps the charts, links, tables, pivot sources and everything else the
+// file holds, and gives each the new name, in the next save, after an undo and in any path.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use proptest::prelude::*;
+use rust_xlsxwriter::{
+    Chart, ChartType, ConditionalFormatFormula, DataValidation, Format, Formula, Note, Shape,
+    Sparkline, Table, TableColumn, Workbook as Source,
+};
+use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_types::{CellPos, RowIdx, SheetId};
+
+const NAMES: [&str; 3] = ["Data", "Plots", "Q&A's"];
+const DATA: SheetId = SheetId(0);
+const PLOTS: SheetId = SheetId(1);
+
+const PIVOT_CACHE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" recordCount="0"><cacheSource type="worksheet"><worksheetSource ref="A1:B4" sheet="Data"/></cacheSource><cacheFields count="0"/></pivotCacheDefinition>"#;
+
+type Parts = BTreeMap<String, String>;
+
+fn pos(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn parts(path: &Path) -> Parts {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    (0..archive.len())
+        .map(|index| {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut content = String::new();
+            entry.read_to_string(&mut content).unwrap();
+            (entry.name().to_string(), content)
+        })
+        .collect()
+}
+
+fn write_parts(path: &Path, parts: &Parts) {
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options =
+        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, content) in parts {
+        writer.start_file(name.as_str(), options).unwrap();
+        writer.write_all(content.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn edit_part(path: &Path, name: &str, from: &str, to: &str) {
+    let mut held = parts(path);
+    let part = held.get_mut(name).unwrap();
+    assert!(part.contains(from), "{name}: {part}");
+    *part = part.replacen(from, to, 1);
+    write_parts(path, &held);
+}
+
+// Sheet `Data` with a table, `Plots` with all that reads the others, and `Q&A's`.
+fn source(dir: &Path) -> PathBuf {
+    let path = dir.join("source.xlsx");
+    let mut book = Source::new();
+    let data = book.add_worksheet().set_name(NAMES[0]).unwrap();
+    for row in 1..4u32 {
+        data.write_number(row, 0, f64::from(row)).unwrap();
+    }
+    let columns = [
+        TableColumn::new().set_header("Item"),
+        TableColumn::new()
+            .set_header("Total")
+            .set_formula("[@Item]*'Q&A''s'!$A$1"),
+    ];
+    data.add_table(
+        0,
+        0,
+        3,
+        1,
+        &Table::new().set_name("Sales").set_columns(&columns),
+    )
+    .unwrap();
+    let plots = book.add_worksheet().set_name(NAMES[1]).unwrap();
+    plots.write_number(0, 0, 7.0).unwrap();
+    plots
+        .write_formula(1, 0, Formula::new("=Data!A2+'Q&A''s'!A1").set_result("6"))
+        .unwrap();
+    plots.write_url(2, 0, "internal:Data!A1").unwrap();
+    plots
+        .write_url(3, 0, "https://example.com/#Data!A1")
+        .unwrap();
+    plots.insert_note(4, 0, &Note::new("Data!A1")).unwrap();
+    let list = DataValidation::new().allow_list_formula(Formula::new("=Data!$A$2:$A$4"));
+    plots.add_data_validation(5, 0, 5, 0, &list).unwrap();
+    let line = Sparkline::new().set_range("Data!A2:A4");
+    plots.add_sparkline(6, 0, &line).unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    for (values, name) in [
+        ("Data!$A$2:$A$4", "Data!$B$1"),
+        ("'Q&A''s'!$A$1:$A$2", "Plots!$A$1"),
+    ] {
+        chart.add_series().set_values(values).set_name(name);
+    }
+    plots.insert_chart(8, 4, &chart).unwrap();
+    let shape = Shape::textbox().set_text_link("=Data!$A$2");
+    plots.insert_shape(20, 4, &shape).unwrap();
+    let questions = book.add_worksheet().set_name(NAMES[2]).unwrap();
+    for row in 0..2u32 {
+        questions.write_number(row, 0, 5.0).unwrap();
+    }
+    book.define_name("Items", "=Data!$A$2:$A$4").unwrap();
+    book.save(&path).unwrap();
+
+    let mut held = parts(&path);
+    held.insert(
+        "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+        PIVOT_CACHE.into(),
+    );
+    write_parts(&path, &held);
+    edit_part(
+        &path,
+        "[Content_Types].xml",
+        "</Types>",
+        r#"<Override PartName="/xl/pivotCache/pivotCacheDefinition1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/></Types>"#,
+    );
+    edit_part(
+        &path,
+        "xl/_rels/workbook.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="rIdPivot" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#,
+    );
+    let drawing_rels = "xl/drawings/_rels/drawing1.xml.rels";
+    edit_part(
+        &path,
+        drawing_rels,
+        "</Relationships>",
+        r##"<Relationship Id="rIdLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="#Data!A1"/></Relationships>"##,
+    );
+    path
+}
+
+fn open(path: &Path) -> Workbook {
+    open_xlsx(path).unwrap().workbook
+}
+
+// Saves, and answers what the save said it drops.
+fn save(book: &Workbook, path: &Path) -> Vec<Unsupported> {
+    let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
+    let dropped = snapshot.dropped().to_vec();
+    save_xlsx(snapshot).unwrap();
+    dropped
+}
+
+fn unescaped(text: &str) -> String {
+    text.replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+// What a save must keep of a part: a worksheet without its rows, which the model writes.
+fn around_rows(part: &str) -> String {
+    match (part.find("<sheetData"), part.find("</sheetData>")) {
+        (Some(start), Some(end)) => format!("{}{}", &part[..start], &part[end..]),
+        _ => part.to_string(),
+    }
+}
+
+fn quoted(name: &str) -> String {
+    let plain = name.chars().all(char::is_alphanumeric);
+    match plain && !name.ends_with(|c: char| c.is_ascii_digit()) {
+        true => name.to_string(),
+        false => format!("'{}'", name.replace('\'', "''")),
+    }
+}
+
+// `part` of the source as it must be once its sheets are called `names`.
+fn expected(part: &str, names: [&str; 3]) -> String {
+    let mut text = unescaped(&around_rows(part))
+        .replace("display=\"Data!", "display=\"\u{1}")
+        .replace(".com/#Data!", ".com/#\u{1}");
+    for (index, old) in NAMES.iter().enumerate() {
+        text = text
+            .replace(&format!("#{old}!"), &format!("#\u{2}{index}"))
+            .replace(&format!("{}!", quoted(old)), &format!("\u{3}{index}"))
+            .replace(
+                &format!("sheet=\"{old}\""),
+                &format!("sheet=\"\u{4}{index}\""),
+            );
+    }
+    for (index, new) in names.iter().enumerate() {
+        text = text
+            .replace(
+                &format!("\u{2}{index}"),
+                &format!("{}!", quoted(new).replace(' ', "%20")),
+            )
+            .replace(&format!("\u{3}{index}"), &format!("{}!", quoted(new)))
+            .replace(&format!("\u{4}{index}"), new);
+    }
+    text.replace('\u{1}', "Data!")
+}
+
+const PARTS_OF_THE_MODEL: [&str; 6] = [
+    "xl/workbook.xml",
+    "xl/sharedStrings.xml",
+    "xl/styles.xml",
+    "xl/calcChain.xml",
+    "docProps/app.xml",
+    "docProps/core.xml",
+];
+
+fn assert_follows(source: &Parts, saved: &Path, names: [&str; 3]) {
+    let saved = parts(saved);
+    assert_eq!(
+        source.keys().collect::<Vec<_>>(),
+        saved.keys().collect::<Vec<_>>()
+    );
+    for (name, part) in source {
+        if PARTS_OF_THE_MODEL.contains(&name.as_str()) || name.starts_with("xl/comments") {
+            continue;
+        }
+        let written = unescaped(&around_rows(&saved[name]));
+        assert_eq!(written, expected(part, names), "{name}");
+    }
+    assert!(!saved["docProps/app.xml"].contains("TitlesOfParts"));
+    for part in saved.values() {
+        roxmltree::Document::parse(part).unwrap();
+    }
+}
+
+fn names_of(book: &Workbook) -> Vec<String> {
+    book.sheets().into_iter().map(|sheet| sheet.name).collect()
+}
+
+fn assert_same_model(book: &Workbook, saved: &Path) {
+    let reopened = open(saved);
+    assert_eq!(names_of(&reopened), names_of(book));
+    for sheet in (0..3).map(SheetId) {
+        for at in ["A1", "A2", "A3", "B2", "B4"].map(pos) {
+            assert_eq!(reopened.input(sheet, at), book.input(sheet, at));
+            assert_eq!(reopened.cell(sheet, at).text, book.cell(sheet, at).text);
+        }
+    }
+}
+
+#[test]
+fn every_part_that_names_a_renamed_sheet_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    for new in ["Sales", "R&D <'x'> \"y\"", "Año 2024", "data", "A1"] {
+        let mut book = open(&path);
+        book.rename_sheet(DATA, new).unwrap();
+        let saved = dir.path().join("renamed.xlsx");
+        assert_eq!(save(&book, &saved), [], "{new}");
+        assert_follows(&held, &saved, [new, NAMES[1], NAMES[2]]);
+        assert_same_model(&book, &saved);
+        let workbook = &parts(&saved)["xl/workbook.xml"];
+        let document = roxmltree::Document::parse(workbook).unwrap();
+        let items = document
+            .descendants()
+            .find(|node| node.attribute("name") == Some("Items"))
+            .unwrap();
+        assert_eq!(items.text().unwrap(), format!("{}!$A$2:$A$4", quoted(new)));
+    }
+}
+
+#[test]
+fn an_undone_rename_gives_the_names_back_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "My data").unwrap();
+    assert_eq!(save(&book, &path), []);
+    book.undo().unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_follows(&held, &path, NAMES);
+    book.redo().unwrap();
+    book.set_input(PLOTS, pos("A1"), "8").unwrap();
+    let copy = dir.path().join("copy.xlsx");
+    assert_eq!(save(&book, &copy), []);
+    assert_follows(&held, &copy, ["My data", NAMES[1], NAMES[2]]);
+    assert_same_model(&book, &copy);
+}
+
+#[test]
+fn sheets_that_swap_their_names_are_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "Other").unwrap();
+    book.rename_sheet(PLOTS, "Data").unwrap();
+    book.rename_sheet(DATA, "Plots").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_follows(&held, &path, ["Plots", "Data", NAMES[2]]);
+    assert_same_model(&book, &path);
+}
+
+// Nothing is guessed: the save says it cannot, and the next one writes everything and warns.
+#[test]
+fn a_reference_that_cannot_be_read_leaves_the_rename_to_a_whole_save() {
+    for (part, from, to) in [
+        ("xl/charts/chart1.xml", "Data!$B$1", "Data:Plots!$B$1"),
+        ("xl/drawings/drawing1.xml", "textlink=", "unknown="),
+        ("xl/workbook.xml", "Data!$A$2:$A$4", "SUM(Data:Plots!$A$2)"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        edit_part(&path, part, from, to);
+        let before = std::fs::read(&path).unwrap();
+        let mut book = open(&path);
+        book.set_input(SheetId(2), pos("A2"), "6").unwrap();
+        let copy = dir.path().join("copy.xlsx");
+        assert_eq!(save(&book, &copy), [], "{part}");
+        std::fs::write(&path, &before).unwrap();
+
+        let mut book = open(&path);
+        book.rename_sheet(DATA, "Sales").unwrap();
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        let refused = save_xlsx(snapshot);
+        assert!(
+            matches!(refused, Err(EngineError::SheetNamesNotCopied { .. })),
+            "{part}: {refused:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let dropped = save(&book, &path);
+        assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
+        assert_eq!(names_of(&open(&path))[0], "Sales");
+    }
+}
+
+#[test]
+fn a_sheet_no_uncertain_reference_names_can_be_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    edit_part(
+        &path,
+        "xl/charts/chart1.xml",
+        "Data!$B$1",
+        "Data:Plots!$B$1",
+    );
+    let mut book = open(&path);
+    book.rename_sheet(SheetId(2), "Answers").unwrap();
+    assert_eq!(save(&book, &path), []);
+}
+
+// A conditional format lives in the model, so its sheet is written whole, with its chart.
+#[test]
+fn a_conditional_format_follows_and_the_chart_of_its_sheet_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Data").unwrap();
+    let plots = source.add_worksheet().set_name("Plots").unwrap();
+    let rule = ConditionalFormatFormula::new()
+        .set_rule("=Data!$A$1>0")
+        .set_format(Format::new().set_bold());
+    plots.add_conditional_format(0, 0, 2, 0, &rule).unwrap();
+    plots.write_url(2, 0, "internal:Data!A1").unwrap();
+    let mut chart = Chart::new(ChartType::Line);
+    chart.add_series().set_values("Data!$A$1:$A$3");
+    plots.insert_chart(1, 1, &chart).unwrap();
+    source.save(&path).unwrap();
+
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "New one").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let held = parts(&path);
+    let sheet = unescaped(&held["xl/worksheets/sheet2.xml"]);
+    assert!(
+        sheet.contains("<formula>'New one'!$A$1>0</formula>"),
+        "{sheet}"
+    );
+    assert!(sheet.contains("location=\"'New one'!A1\""), "{sheet}");
+    assert!(sheet.contains("<drawing"), "{sheet}");
+    assert!(unescaped(&held["xl/charts/chart1.xml"]).contains("<c:f>'New one'!$A$1:$A$3</c:f>"));
+
+    book.undo().unwrap();
+    assert_eq!(save(&book, &path), []);
+    let sheet = &parts(&path)["xl/worksheets/sheet2.xml"];
+    assert!(sheet.contains("location=\"Data!A1\""), "{sheet}");
+}
+
+// The table lost its part, and SUBTOTAL then took in the rows its filter still hid.
+#[test]
+fn a_filtered_table_keeps_its_filter_and_its_subtotal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("filtered.xlsx");
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    data.write_string(0, 0, "Item").unwrap();
+    for row in 1..=6u32 {
+        data.write_number(row, 0, f64::from(row)).unwrap();
+    }
+    for row in [2, 5] {
+        data.set_row_hidden(row).unwrap();
+    }
+    let table = Table::new().set_name("Sales");
+    data.add_table(0, 0, 6, 0, &table).unwrap();
+    let total = Formula::new("=SUBTOTAL(9,A2:A7)").set_result("14");
+    data.write_formula(9, 2, total).unwrap();
+    source.save(&path).unwrap();
+    edit_part(
+        &path,
+        "xl/tables/table1.xml",
+        r#"<autoFilter ref="A1:A7"/>"#,
+        r#"<autoFilter ref="A1:A7"><filterColumn colId="0"><filters><filter val="1"/><filter val="3"/><filter val="4"/><filter val="6"/></filters></filterColumn></autoFilter>"#,
+    );
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "Sold").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert!(parts(&path)["xl/tables/table1.xml"].contains("<filterColumn"));
+    let mut reopened = open(&path);
+    reopened.set_input(DATA, pos("A2"), "11").unwrap();
+    assert_eq!(reopened.cell(DATA, pos("C10")).text, "24");
+}
+
+#[test]
+fn an_undone_deletion_leaves_the_tables_with_their_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let held = parts(&path);
+    let mut book = open(&path);
+    book.delete_sheet(DATA).unwrap();
+    let added = book.add_sheet().unwrap();
+    book.rename_sheet(added, "Data").unwrap();
+    for _ in 0..3 {
+        book.undo().unwrap();
+    }
+    book.set_input(SheetId(2), pos("A2"), "6").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let tables = "xl/tables/table1.xml";
+    assert_eq!(parts(&path)[tables], held[tables]);
+    assert_same_model(&book, &path);
+}
+
+#[test]
+fn a_formula_of_a_table_moves_with_the_rows_of_the_renamed_sheet_it_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let mut book = open(&path);
+    let formula = |path: &Path| {
+        let table = parts(path)["xl/tables/table1.xml"].clone();
+        let document = roxmltree::Document::parse(&table).unwrap();
+        let formula = document
+            .descendants()
+            .find(|node| node.tag_name().name() == "calculatedColumnFormula");
+        formula.unwrap().text().unwrap().to_string()
+    };
+    book.rename_sheet(SheetId(2), "Rates").unwrap();
+    book.insert_rows(SheetId(2), RowIdx::clamped(0), 1).unwrap();
+    save(&book, &path);
+    assert!(formula(&path).ends_with("Rates!$A$2"), "{}", formula(&path));
+    book.undo().unwrap();
+    book.undo().unwrap();
+    save(&book, &path);
+    assert!(
+        formula(&path).ends_with("'Q&A''s'!$A$1"),
+        "{}",
+        formula(&path)
+    );
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Rename(u32, &'static str),
+    Set(u32, i32),
+    Undo,
+    Redo,
+    Save,
+    SaveElsewhere,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let names = [
+        "Data",
+        "Plots",
+        "Q&A's",
+        "Sales",
+        "My <data>",
+        "it's",
+        "R1C1",
+        "Año",
+    ];
+    prop_oneof![
+        4 => (0u32..3, prop::sample::select(names.to_vec())).prop_map(|(s, n)| Step::Rename(s, n)),
+        2 => (0u32..3, -9i32..9).prop_map(|(s, n)| Step::Set(s, n)),
+        2 => Just(Step::Undo),
+        1 => Just(Step::Redo),
+        2 => Just(Step::Save),
+        1 => Just(Step::SaveElsewhere),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn any_renames_edits_and_undos_leave_the_file_with_the_names_of_the_model(
+        steps in prop::collection::vec(step(), 1..14),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        let held = parts(&path);
+        let mut book = open(&path);
+        for (at, step) in steps.into_iter().chain([Step::Save]).enumerate() {
+            let saved = match step {
+                // Refused when another sheet has the name.
+                Step::Rename(sheet, name) => {
+                    let taken = names_of(&book).iter().any(|held| held == name);
+                    prop_assert!(book.rename_sheet(SheetId(sheet), name).is_ok() || taken);
+                    continue;
+                }
+                Step::Set(sheet, value) => {
+                    book.set_input(SheetId(sheet), pos("A2"), &value.to_string()).unwrap();
+                    continue;
+                }
+                Step::Undo => {
+                    book.undo().unwrap();
+                    continue;
+                }
+                Step::Redo => {
+                    book.redo().unwrap();
+                    continue;
+                }
+                Step::Save => path.clone(),
+                Step::SaveElsewhere => dir.path().join(format!("copy{at}.xlsx")),
+            };
+            prop_assert_eq!(save(&book, &saved), []);
+            let names = names_of(&book);
+            let renamed = [names[0].as_str(), names[1].as_str(), names[2].as_str()];
+            // The first save that renames nothing leaves the titles of the sheets.
+            if parts(&saved)["docProps/app.xml"].contains("TitlesOfParts") {
+                prop_assert_eq!(renamed, NAMES);
+                continue;
+            }
+            assert_follows(&held, &saved, renamed);
+            assert_same_model(&book, &saved);
+        }
+    }
+}
