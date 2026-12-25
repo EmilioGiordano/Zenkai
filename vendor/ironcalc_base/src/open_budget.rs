@@ -330,7 +330,7 @@ fn formula_text_len(value: &FormulaValue) -> usize {
     match value {
         FormulaValue::Text(text) => text.len(),
         FormulaValue::Error(error) => error_text_len(error),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Text(text) => text.len(),
             CachedValue::Error(error) => error_text_len(error),
             CachedValue::Boolean(_) | CachedValue::Number(_) => 0,
@@ -351,6 +351,7 @@ impl Model<'_> {
         };
         self.result_text = ResultText::Left(allowance.result_text_bytes());
         self.evaluate_indexed();
+        self.restore_circles();
         let spent = self.result_text.is_spent();
         self.result_text = ResultText::Unbounded;
         if spent {

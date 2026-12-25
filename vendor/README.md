@@ -168,6 +168,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   function cached values patch in `ironcalc_base`. Test:
   `cached_unknown_function_values_export_with_their_formula_and_type` in
   `src/export/test/test_export.rs`.
+- The xlsx export writes no value for a formula that reads another workbook and has none kept
+  from a file, instead of what it evaluates to here, which the import would then keep as if it
+  came from the other workbook. The same goes for a `#REF!` or `#NAME?` of a formula with a name
+  that reads other names, as those may be links. Each formula is walked once per sheet, or per
+  call of `write_rows_xml`, and a cell under a shared formula is judged as any other
+  (`src/export/worksheets.rs`). Needs `reads_a_link` and `reads_a_name_over_names` from the
+  `ironcalc_base` patches. Tests: `a_typed_link_is_saved_without_a_value` in
+  `crates/engine/tests/external_link_values.rs` and
+  `a_typed_link_under_a_shared_formula_is_written_without_a_value` in
+  `src/export/test/test_export.rs`.
 - The xlsx import keeps what a formula cell of type `e`, `s` or `d` wrote, with its `vm`,
   through `FormulaValue::read_as_error`, and the export writes a cached value kept that way
   with its original `t`, text and, when the package written holds the file's metadata part
@@ -185,6 +195,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads the options of `calcPr` into `WorkbookSettings::calculation` and the
+  export writes those that differ from the defaults of the schema, where it wrote a bare
+  `<calcPr/>`: `calcMode`, `fullCalcOnLoad`, `refMode`, `iterate`, `iterateCount`,
+  `iterateDelta`, `fullPrecision`, `calcOnSave`, `concurrentCalc`, `concurrentManualCount` and
+  `forceFullCalc`. `calcId` and `calcCompleted` are left out: they say which Excel calculated the
+  values and whether it finished, and the values written are IronCalc's. A value outside the schema, a count of iterations outside 1 to 32,767,
+  one of threads outside 1 to 1,024 and a negative or infinite change read as the default
+  (`load_calculation` in `src/import/workbook.rs`, `src/import/worksheets.rs`,
+  `src/import/mod.rs`, `get_calculation_xml` in `src/export/workbook.rs`). Needs the calculation
+  settings patch in `ironcalc_base`. Tests:
+  `the_calculation_settings_round_trip_without_the_state_of_the_last_calculation` in
+  `src/export/test/test_export.rs` and `crates/engine/tests/calc_settings.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
   byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
@@ -315,6 +337,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `a_spelling_two_entries_share_is_an_error_and_one_above_the_root_names_no_entry` in
   `src/import/part_names.rs` and `test_two_spellings_of_a_part_read_by_name_fail_the_import`
   in `tests/test.rs`.
+- `load_from_xlsx_bytes_with_strings` loads a workbook with shared strings its caller has
+  already read, and `read_shared_strings_from_string`, which reads them from XML, is public.
+  A caller can then read a very large part piece by piece instead of holding its whole tree
+  (`src/import/mod.rs`, `src/import/shared_strings.rs`). Stands on its own. Test:
+  `given_shared_strings_take_the_place_of_the_part` in `src/import/mod.rs`.
+- A shared string inside another, which the schema does not allow, fails the import. Each
+  level held the text of the ones inside it, so a small file could ask for many gigabytes
+  (`read_shared_strings_from_string` in `src/import/shared_strings.rs`). Stands on its own.
+  Test: `test_an_item_inside_an_item_is_an_error` in the same file.
+- A text a cell holds itself (`inlineStr` or `str`) finds its shared string in an index
+  instead of being compared with every string, which grew with the square of their number
+  (`SharedStrings` in `src/import/shared_strings.rs`, `src/import/worksheets.rs`,
+  `src/import/mod.rs`). The strings and their numbers are the same. Stands on its own; its
+  test loads with `load_from_xlsx_bytes_with_strings`. Test:
+  `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -352,6 +389,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Anything that is not a full structured reference, such as `A1[`, is read as before. Stands
   on its own. Tests: `src/expressions/lexer/test/test_tables.rs` and
   `src/expressions/parser/tests/test_tables.rs`.
+- A reference to a sheet of another workbook as files write it without quotes, `[1]Sheet1!A1`,
+  reads as `'[1]Sheet1'!A1` does, a reference to a sheet that is not there, instead of not
+  parsing (`consume_linked_sheet` in `src/expressions/lexer/mod.rs`). The other cells of its
+  formula then move with inserted lines and shift with a fill, and typed it gives `#REF!`, as
+  the quoted form does. `[1]!Name`, `[1]Jan:Mar!A1` and `[Book.xlsx]Sheet1!A1` still do not parse.
+  Stands on its own. Tests: `src/expressions/lexer/test/test_links.rs`.
 - A structured reference whose column name has no closing `]`, such as `tbInfo[Qty`, is an
   illegal token instead of a reference to a column named `Qty`
   (`src/expressions/lexer/structured_references.rs`). Stands on its own. Test:
@@ -532,6 +575,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
   rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
   `src/test/user_model/test_filtered_subtotal.rs`.
+- SUBTOTAL 110 and 111 leave out the rows hidden by hand, as 101 to 109 do
+  (`src/functions/subtotal.rs`). Tests in the same file.
 - Hiding or showing a sheet leaves nothing to recalculate: a sheet's visibility changes no
   value, so `Diff::SetSheetState` no longer makes the next evaluation a full one
   (`src/user_model/recalculation.rs`). Needs the incremental recalculation. Test:
@@ -833,6 +878,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `fill_style` now reads its source's index and calls it. Needs the `fill_style` patch above
   (`src/user_model/fill_style.rs`). Tests: `fill_style_index_puts_back_a_format_read_before_it_was_cleared`
   and `fill_style_index_rejects_a_style_the_workbook_lacks` in
+  `src/test/user_model/test_fill_style.rs`.
+- `UserModel::set_cells_style_index` gives scattered cells a style index each, as one undo step of
+  the cells it changes; a cell that already shows its format is neither written nor created
+  (`src/user_model/fill_style.rs`). `set_cells_number_format` works out its styles and calls it.
+  Needs `UserModel::paint_format` and the `set_cells_number_format` patch above. Tests:
+  `scattered_cells_take_styles_and_only_those_that_change_are_written` and
+  `a_style_the_workbook_lacks_or_a_cell_outside_the_sheet_changes_nothing` in
   `src/test/user_model/test_fill_style.rs`.
 - `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
   `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
@@ -1196,6 +1248,48 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   for it (`src/unknown_functions.rs`). Needs the unknown function cached values patch and
   the R1C1 parse patch below. Test:
   `formulas_that_do_not_parse_keep_their_cached_values` in `src/unknown_functions.rs`.
+- A formula from an opened file that reads another workbook, itself or through a name that is a
+  link, keeps its cached value like an unknown function instead of evaluating to `#REF!` or
+  `#NAME?`, and dependents read the kept value; no name is reported for it. A reference to a
+  sheet this workbook lacks is still `#REF!`. `reads_a_link` tells such a formula, and
+  `reads_a_name_over_names` one whose names may be links further down
+  (`src/unknown_functions.rs`, `reads_another_workbook` in `src/line_edit/name_text.rs`,
+  `src/lib.rs`). Needs the unknown function cached values patch. Tests:
+  `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
+  and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- The cells of a circular reference of an opened file keep its values (`FormulaValue::Circular`)
+  instead of evaluating to `#CIRC!`, and what reads them is evaluated from those. `evaluate_opened`
+  holds the values of the file from the first circle it meets, up to `MAX_OPENED_BYTES`, finds the
+  whole circle in the dependency index and evaluates again. A circle is kept whole or not at all:
+  not when a cell of it has no value, an error Excel does not leave in one, or fills other cells,
+  when a reference it writes reads a circle that is not kept, or when only an `OFFSET` or an `INDIRECT` closes it.
+  No circle is kept, and nothing says so as this crate has no log, past `MAX_CIRCULAR_CELLS`
+  (100,000 cells met twice), `MAX_WALKED_CELLS` (1,000,000 cells followed) or
+  `MAX_DEPENDENT_VISITS` (4,000,000 readers looked at); past `MAX_OPENED_BYTES` (64 MB), none
+  with a value that did not fit.
+  A `UserModel` edit that reaches what a circle reads leaves its cells to the evaluation, as steps
+  of the same edit, so undo gives the values back; undo and redo never do it themselves, nor does
+  a table change that follows no edit, as after a dump is read. Row and column inserts keep the
+  values where blank cells change nothing (`other_values` of a line plan). A name whose formula asks for the sheets of the book, itself or through others, tells it in
+  `depends_on_the_sheets`. Once no cell keeps a value the edits stop looking for circles
+  (`keeps_circles`) until undo or redo may give one back (`history_keeps_circles`).
+  The dump with the history says whether it may hold such values, so its layout changed
+  (`src/circles.rs`, `src/incremental.rs`, `src/line_plan.rs`, `src/name_formulas.rs`,
+  `src/user_model/common.rs`, `src/user_model/undo_redo.rs`, `src/user_model/history.rs`,
+  `src/types.rs`; `ironcalc` writes the value in
+  `src/export/worksheets.rs`). Needs the unknown function cached values patch, the incremental
+  recalculation patches and the patch below. Tests: `src/circles.rs`,
+  `src/test/user_model/test_circular_values.rs`, `crates/engine/tests/circular_values.rs` and
+  `crates/engine/tests/incremental_recalc.rs`.
+- `N` and `T` count as functions that give the same value wherever their formula is, so a row or
+  column edit does not evaluate them again (`src/line_plan.rs`). Needs the patch that works out
+  which formulas such an edit may change. Test: `src/test/test_line_recalculation.rs`.
+- The direct dependents of a cell include the formulas that keep the value of the file because
+  they read another workbook or do not parse, which the dependency index leaves out as it does
+  those that call an unknown function (`Model::keeps_file_values` in `src/model.rs`, set in
+  `src/unknown_functions.rs` and read in `src/trace.rs`, `src/new_empty.rs`). Needs the three
+  patches that keep those values. Test:
+  `a_formula_that_keeps_the_value_of_a_link_depends_on_the_cells_it_reads` in `src/trace.rs`.
 - `any_node`, `Function` and `may_keep_stored_value`, which tells whether opening a file may keep
   the value it stores for a formula, are public, so the export can judge a formula
   (`src/expressions/parser/structured_reference.rs`, `src/unknown_functions.rs`, `src/lib.rs`).
@@ -1373,6 +1467,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
   `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
+- A row that `remove_duplicate_rows` or `reorder_rows` moves leaves the references to another
+  workbook as they are in a cell that keeps the value of the file, as that value came from the
+  cells they name, and moves those of this workbook as usual
+  (`Model::formula_moved_with_kept_value` in `src/unknown_functions.rs`,
+  `src/user_model/remove_duplicates.rs`; `Model::parsed_formula_node` in `src/trace.rs` is seen
+  by the crate). Needs the `reorder_rows` patch, the one that keeps the value of a formula that
+  reads another workbook, and `change_leaves`. Test:
+  `a_kept_value_moves_with_the_cells_of_another_workbook_it_came_from` in
+  `src/test/user_model/test_remove_duplicates.rs`.
 - `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, returning `Some(Area)` when a diff was recorded or `None` when nothing changed, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing, with a typed `PaintFormatError` (`PastSheetEdge`, `PatternNotSupported`, `TooManyCells`), blocks past the sheet edge, patterns that cannot cover whole columns or the whole sheet, more than a million changes (a cell style or a row entry each, counted as planned so memory follows the cap) and plans that would look at more than 2^24 positions, snapshotting the source before writing when ranges overlap, using row and column styles (`plan_column_styles`, `plan_row_styles` with a change limit, `Worksheet::row_styles` and `Worksheet::column_styles` read from the first entries) for whole-row, whole-column and whole-sheet ranges, walking only source columns while keeping only cells whose style differs from the covering row or column style, skipping rows outside 1 to 1,048,576 that IronCalc's own reader can leave, checking every cell change before writing so a paint, undo or redo applies whole or not at all, and keeping the first of a row's repeated entries in place when it clears its style (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Keeps its own `extent` tiling helper in `src/user_model/paint_format.rs` because `ironcalc_base` cannot depend on Zenkai crates (Zenkai shares `zenkai_engine::tiled_extent` and `tiled_range`). `Area` derives `Debug` and `PartialEq` so the tests can compare painted areas (`src/expressions/types.rs`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
 - Excel's 1904 date system: `WorkbookSettings::date_system` (`DateSystem::Date1900` or
   `Date1904`, `src/types.rs`), set by the xlsx import. Every conversion in
@@ -1392,6 +1495,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`
   in `src/test/test_criteria.rs` and the 1904 tests at the end of
   `src/test/conditional_formatting/time_period.rs`.
+- `WorkbookSettings::calculation` (`CalculationSettings`, `src/types.rs`) holds the calculation
+  options of a file for its next export; IronCalc calculates in the same way with any of them.
+  `WorkbookSettings` is no longer `Eq`, as it holds a number, and its bitcode encoding changed, so
+  `.ic` files written by earlier builds do not load. Stands on its own; the `calcPr` import and
+  export in `ironcalc` need it.
 - `Font::sz` is an `f64`, so a size such as 10.5 points is kept; the `font.size` style path
   takes one and refuses a size outside Excel's 1 to 409 points, as the other font size paths
   do (`src/types.rs`, `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own.

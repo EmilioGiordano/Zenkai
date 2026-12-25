@@ -74,13 +74,20 @@ pub(crate) struct Dependencies {
     pub(crate) index: DependencyIndex,
     spills: Vec<Spill>,
     // The cells a circular reference was found at when the index was built.
-    circular: Vec<CellKey>,
+    pub(crate) circular: Vec<CellKey>,
+    // Whether a cell keeps the value a file held for it as part of a circle.
+    holds_circular_values: bool,
     // The cells and everything that reads them, worked out the first time an edit needs it.
     // An edit that gives a cell a formula may add readers, so it drops a known set; one that
     // only writes a value or clears a cell cannot, and the stale entries left by cleared
     // formulas only make the check more cautious. `TooMany` lasts until the index is rebuilt,
     // which the full evaluation it forces does at once.
     tainted: Taint,
+}
+
+// The index holds the cells that keep the value of a circle, for an edit to find those it changes.
+fn is_left_out(cell: &Cell) -> bool {
+    cell.is_cached_value() && !cell.is_circular_value()
 }
 
 fn reference((sheet, row, column): CellKey) -> CellReferenceIndex {
@@ -99,7 +106,11 @@ impl Model<'_> {
             self.criteria_ranges = CriteriaRanges::new();
         }
         if circular_cells_fit(self.circular_cells.len()) {
-            self.dependencies = Some(Box::new(self.build_dependencies()));
+            let dependencies = self.build_dependencies();
+            // The copy of a workbook, as goal seek takes, brings kept values with it.
+            self.keeps_circles = dependencies.holds_circular_values;
+            self.history_keeps_circles |= self.keeps_circles;
+            self.dependencies = Some(Box::new(dependencies));
         }
     }
 
@@ -318,9 +329,10 @@ impl Model<'_> {
         self.criteria_deltas
     }
 
-    fn build_dependencies(&self) -> Dependencies {
+    pub(crate) fn build_dependencies(&self) -> Dependencies {
         let mut index = DependencyIndex::new();
         let mut spills = Vec::new();
+        let mut holds_circular_values = false;
         for (sheet, worksheet) in (0u32..).zip(&self.workbook.worksheets) {
             if worksheet.shared_formulas.is_empty() {
                 continue;
@@ -330,7 +342,9 @@ impl Model<'_> {
                 if let Some(node) = self.formula_node(key) {
                     index.add(key, node, self.names_read());
                 }
-                if !cell.is_cached_value() && self.may_spill(sheet, cell) {
+                if cell.is_cached_value() {
+                    holds_circular_values |= cell.is_circular_value();
+                } else if self.may_spill(sheet, cell) {
                     if let Some(size) = cell.dynamic_range() {
                         spills.push(Spill { anchor: key, size });
                     }
@@ -345,17 +359,18 @@ impl Model<'_> {
             index,
             spills,
             circular,
+            holds_circular_values,
             tainted: Taint::Unknown,
         }
     }
 
-    fn formula_node(&self, (sheet, row, column): CellKey) -> Option<&Node> {
+    pub(crate) fn formula_node(&self, (sheet, row, column): CellKey) -> Option<&Node> {
         let cell = self
             .workbook
             .worksheets
             .get(sheet as usize)?
             .cell(row, column)?;
-        if cell.is_cached_value() {
+        if is_left_out(cell) {
             return None;
         }
         let formula = cell.get_formula()?;
@@ -366,14 +381,14 @@ impl Model<'_> {
     }
 
     fn is_formula(&self, sheet: u32, cell: &Cell) -> bool {
-        !cell.is_cached_value()
+        !is_left_out(cell)
             && cell.get_formula().is_some_and(|formula| {
                 let formulas = self.parsed_formulas.get(sheet as usize);
                 formulas.is_some_and(|formulas| (formula as usize) < formulas.len())
             })
     }
 
-    fn formulas_in(&self, area: &CellArea) -> impl Iterator<Item = CellKey> + '_ {
+    pub(crate) fn formulas_in(&self, area: &CellArea) -> impl Iterator<Item = CellKey> + '_ {
         let sheet = area.sheet;
         self.cells_between(area)
             .filter(move |(_, _, cell)| self.is_formula(sheet, cell))
@@ -469,6 +484,29 @@ impl Model<'_> {
             Some(cell) => cell.dynamic_range(),
             _ => None,
         }
+    }
+
+    /// Whether `edited`, that reach `formulas` and those of `areas`, may change what a spill
+    /// covers or holds.
+    pub(crate) fn may_change_spills(
+        &self,
+        dependencies: &Dependencies,
+        edited: &Edits,
+        formulas: &[CellKey],
+        areas: &[CellArea],
+    ) -> bool {
+        self.edits_touch_spills(&dependencies.spills, edited)
+            || self.computes_array(formulas, areas)
+    }
+
+    pub(crate) fn has_spills_on(&self, sheet: u32) -> bool {
+        self.workbook
+            .worksheets
+            .get(sheet as usize)
+            .is_some_and(|worksheet| {
+                let mut cells = worksheet.sheet_data.iter();
+                cells.any(|(_, _, cell)| !cell.is_cached_value() && self.may_spill(sheet, cell))
+            })
     }
 
     // Whether the edits may grow, shrink, block or unblock a spill.

@@ -1,8 +1,65 @@
-use std::io::Read;
+use std::{
+    collections::{hash_map::RandomState, HashMap},
+    hash::BuildHasher,
+    io::Read,
+};
 
 use roxmltree::Node;
 
 use crate::error::XlsxError;
+
+/// The shared strings while the sheets are read. A text that a cell holds itself becomes one.
+pub(crate) struct SharedStrings {
+    strings: Vec<String>,
+    // The first string of each text, by the hash of the text. Most files have no such cell,
+    // so it is built for the first one.
+    first: Option<HashMap<u64, Vec<usize>>>,
+    hasher: RandomState,
+}
+
+impl SharedStrings {
+    pub(crate) fn new(strings: Vec<String>) -> SharedStrings {
+        SharedStrings {
+            strings,
+            first: None,
+            hasher: RandomState::new(),
+        }
+    }
+
+    /// The index of the first string equal to `text`, which is added when there is none
+    pub(crate) fn index_of(&mut self, text: &str) -> usize {
+        let strings = &self.strings;
+        let hasher = &self.hasher;
+        let find = |indexes: &[usize], text: &str| {
+            indexes
+                .iter()
+                .copied()
+                .find(|index| strings.get(*index).is_some_and(|string| string == text))
+        };
+        let first = self.first.get_or_insert_with(|| {
+            let mut first: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
+            for (index, string) in strings.iter().enumerate() {
+                let indexes = first.entry(hasher.hash_one(string.as_str())).or_default();
+                if find(indexes, string).is_none() {
+                    indexes.push(index);
+                }
+            }
+            first
+        });
+        let indexes = first.entry(hasher.hash_one(text)).or_default();
+        if let Some(index) = find(indexes, text) {
+            return index;
+        }
+        let index = strings.len();
+        indexes.push(index);
+        self.strings.push(text.to_string());
+        index
+    }
+
+    pub(crate) fn into_strings(self) -> Vec<String> {
+        self.strings
+    }
+}
 
 /// Reads the list of shared strings in an Excel workbook
 /// Note than in IronCalc we lose _internal_ styling of a string
@@ -21,17 +78,23 @@ pub(crate) fn read_shared_strings<R: Read + std::io::Seek>(
     }
 }
 
-fn read_shared_strings_from_string(text: &str) -> Result<Vec<String>, XlsxError> {
+/// Reads the list of shared strings from the XML of the part
+pub fn read_shared_strings_from_string(text: &str) -> Result<Vec<String>, XlsxError> {
     let doc = roxmltree::Document::parse(text)?;
     let mut shared_strings = Vec::new();
-    let nodes: Vec<Node> = doc.descendants().filter(|n| n.has_tag_name("si")).collect();
-    for node in nodes {
-        let text = node
-            .descendants()
-            .filter(|n| n.has_tag_name("t") && !is_phonetic_run_text(*n))
-            .map(|n| decode_xlsx_escapes(n.text().unwrap_or("")))
-            .collect::<Vec<String>>()
-            .join("");
+    for node in doc.descendants().filter(|n| n.has_tag_name("si")) {
+        let mut text = String::new();
+        for inner in node.descendants().skip(1) {
+            // The schema has no such thing, and every level would hold the text again.
+            if inner.has_tag_name("si") {
+                return Err(XlsxError::Xml(
+                    "A shared string is inside another".to_string(),
+                ));
+            }
+            if inner.has_tag_name("t") && !is_phonetic_run_text(inner) {
+                text.push_str(&decode_xlsx_escapes(inner.text().unwrap_or("")));
+            }
+        }
         shared_strings.push(text);
     }
     Ok(shared_strings)
@@ -122,6 +185,20 @@ mod tests {
                 "A second String".to_string(),
                 "Hello World".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn test_an_item_inside_an_item_is_an_error() {
+        for inner in ["<si/>", "<r><si><t>b</t></si></r>"] {
+            let xml = format!("<sst><si><t>a</t>{inner}</si></sst>");
+            let error = read_shared_strings_from_string(&xml).unwrap_err();
+            assert!(error.to_string().contains("inside another"), "{error}");
+        }
+        let siblings = "<sst><si><t>a</t></si><si/><extLst><si><t>b</t></si></extLst></sst>";
+        assert_eq!(
+            read_shared_strings_from_string(siblings).unwrap(),
+            ["a", "", "b"]
         );
     }
 

@@ -23,6 +23,7 @@ mod extended_rules;
 mod external_links;
 mod file;
 mod fill;
+mod fill_formats;
 mod fill_moments;
 #[cfg(test)]
 mod filled_table_columns_tests;

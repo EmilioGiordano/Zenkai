@@ -15,8 +15,9 @@ use ironcalc_base::{
     },
     open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
-        ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
-        SheetState, SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
+        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf,
+        FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
+        WorksheetView,
     },
     LAST_COLUMN, MAX_ROW_HEIGHT,
 };
@@ -29,7 +30,7 @@ use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
     part_names::{relationship_part_name, relationships_part, PartEntries},
-    shared_strings::{decode_xlsx_escapes, is_phonetic_run_text},
+    shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, SharedStrings},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
@@ -49,6 +50,7 @@ pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
     pub(crate) defined_names: Vec<DefinedName>,
     pub(crate) date_system: DateSystem,
+    pub(crate) calculation: CalculationSettings,
 }
 
 pub(crate) struct Relationship {
@@ -396,7 +398,7 @@ fn get_cell_from_excel(
     formula_index: i32,
     sheet_name: &str,
     cell_ref: &str,
-    shared_strings: &mut Vec<String>,
+    shared_strings: &mut SharedStrings,
     rich_text_inline: Option<String>,
     anchor_cell: Option<(i32, i32)>,
     array_kind: CellArrayKind,
@@ -477,12 +479,7 @@ fn get_cell_from_excel(
             },
             "str" => {
                 let s = decode_xlsx_escapes(cell_value.unwrap_or(""));
-                let si = if let Some(i) = shared_strings.iter().position(|r| r == &s) {
-                    i
-                } else {
-                    shared_strings.push(s.clone());
-                    shared_strings.len() - 1
-                } as i32;
+                let si = shared_strings.index_of(&s) as i32;
 
                 if let Some(anchor) = anchor_cell {
                     Cell::new_spill_cell(cell_style, anchor, SpillValue::Text(s))
@@ -499,12 +496,7 @@ fn get_cell_from_excel(
             }
             "inlineStr" => {
                 let s = rich_text_inline.unwrap_or_default();
-                let si = if let Some(i) = shared_strings.iter().position(|r| r == &s) {
-                    i
-                } else {
-                    shared_strings.push(s.to_string());
-                    shared_strings.len() - 1
-                } as i32;
+                let si = shared_strings.index_of(&s) as i32;
 
                 Cell::SharedString { si, s: cell_style }
             }
@@ -818,7 +810,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     settings: SheetSettings,
     worksheets: &[String],
     tables: &HashMap<String, Table>,
-    shared_strings: &mut Vec<String>,
+    shared_strings: &mut SharedStrings,
     defined_names: Vec<DefinedNameS>,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
@@ -1313,7 +1305,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     rels: &HashMap<String, Relationship>,
     workbook: &WorkbookXML,
     tables: &mut HashMap<String, Table>,
-    shared_strings: &mut Vec<String>,
+    shared_strings: &mut SharedStrings,
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
     style_count: usize,

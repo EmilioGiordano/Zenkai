@@ -171,7 +171,7 @@ fn hash_formula_value(hasher: &mut DefaultHasher, value: &FormulaValue) {
             error.m.hash(hasher);
             error.stored.hash(hasher);
         }
-        FormulaValue::Cached(cached) => {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => {
             std::mem::discriminant(&**cached).hash(hasher);
             match &**cached {
                 CachedValue::Boolean(v) => v.hash(hasher),

@@ -112,11 +112,78 @@ pub enum DateSystem {
     Date1904,
 }
 
-#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+/// When Excel calculates a workbook (`calcPr calcMode` in xlsx).
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum CalculationMode {
+    #[default]
+    Automatic,
+    /// Automatic but for the data tables.
+    AutomaticExceptTables,
+    Manual,
+}
+
+/// How Excel shows references (`calcPr refMode` in xlsx). A file always holds them as A1.
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum ReferenceStyle {
+    #[default]
+    A1,
+    R1C1,
+}
+
+/// The calculation options a workbook keeps for Excel (`calcPr` in xlsx). They are only
+/// carried from the import to the export: IronCalc calculates in the same way with any of them.
+#[derive(Encode, Decode, Debug, PartialEq, Clone)]
+pub struct CalculationSettings {
+    pub mode: CalculationMode,
+    pub full_calculation_on_load: bool,
+    pub reference_style: ReferenceStyle,
+    pub iterate: bool,
+    /// The most iterations of a circular reference, from 1 to [Self::MAX_ITERATIONS].
+    pub iterate_count: u32,
+    /// The iterations end once no value changes by more than this, which is never negative.
+    pub iterate_delta: f64,
+    /// False calculates with the numbers as displayed.
+    pub full_precision: bool,
+    /// Whether a workbook in manual mode is calculated before each save.
+    pub calculate_on_save: bool,
+    pub concurrent: bool,
+    /// The threads the user chose, from 1 to [Self::MAX_THREADS]; `None` leaves it to Excel.
+    pub concurrent_threads: Option<u32>,
+    pub force_full_calculation: bool,
+}
+
+impl CalculationSettings {
+    /// The most iterations Excel takes.
+    pub const MAX_ITERATIONS: u32 = 32_767;
+    /// The most calculation threads Excel takes.
+    pub const MAX_THREADS: u32 = 1_024;
+}
+
+/// What a file that says nothing means.
+impl Default for CalculationSettings {
+    fn default() -> Self {
+        CalculationSettings {
+            mode: CalculationMode::Automatic,
+            full_calculation_on_load: false,
+            reference_style: ReferenceStyle::A1,
+            iterate: false,
+            iterate_count: 100,
+            iterate_delta: 0.001,
+            full_precision: true,
+            calculate_on_save: true,
+            concurrent: true,
+            concurrent_threads: None,
+            force_full_calculation: false,
+        }
+    }
+}
+
+#[derive(Encode, Decode, Debug, PartialEq, Clone)]
 pub struct WorkbookSettings {
     pub tz: String,
     pub locale: String,
     pub date_system: DateSystem,
+    pub calculation: CalculationSettings,
 }
 
 /// A Workbook View tracks of the selected sheet for each view
@@ -380,6 +447,9 @@ pub enum FormulaValue {
     Error(Box<ErrorValue>),
     // Kept from an opened file for a formula calling an unknown function; never recalculated.
     Cached(Box<CachedValue>),
+    // Kept from an opened file for a formula of a circular reference, until an edit changes
+    // what it reads. Never recalculated while it is kept.
+    Circular(Box<CachedValue>),
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
@@ -458,29 +528,43 @@ impl FormulaValue {
     }
 
     pub fn is_cached(&self) -> bool {
-        matches!(self, FormulaValue::Cached(_))
+        matches!(self, FormulaValue::Cached(_) | FormulaValue::Circular(_))
     }
 
     pub fn freeze(&mut self) -> bool {
-        let cached = match std::mem::replace(self, FormulaValue::Unevaluated) {
-            FormulaValue::Unevaluated => return false,
+        if self.is_cached() {
+            return true;
+        }
+        match std::mem::replace(self, FormulaValue::Unevaluated).into_cached() {
+            Some(cached) => {
+                *self = FormulaValue::Cached(cached);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn into_cached(self) -> Option<Box<CachedValue>> {
+        let cached = match self {
+            FormulaValue::Unevaluated => return None,
             FormulaValue::Boolean(b) => CachedValue::Boolean(b),
             FormulaValue::Number(n) => CachedValue::Number(n),
             FormulaValue::Text(s) => CachedValue::Text(s),
             FormulaValue::Error(error) => CachedValue::Error(*error),
-            already @ FormulaValue::Cached(_) => {
-                *self = already;
-                return true;
-            }
+            FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => return Some(cached),
         };
-        *self = FormulaValue::Cached(Box::new(cached));
-        true
+        Some(Box::new(cached))
+    }
+
+    /// The value kept as that of a cell in a circular reference, when there is one.
+    pub(crate) fn into_circular(self) -> Option<FormulaValue> {
+        self.into_cached().map(FormulaValue::Circular)
     }
 
     /// Gives a frozen value back to the evaluation, which replaces it.
     pub(crate) fn thaw(&mut self) {
         *self = match std::mem::replace(self, FormulaValue::Unevaluated) {
-            FormulaValue::Cached(cached) => match *cached {
+            FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match *cached {
                 CachedValue::Boolean(b) => FormulaValue::Boolean(b),
                 CachedValue::Number(n) => FormulaValue::Number(n),
                 CachedValue::Text(s) => FormulaValue::Text(s),
@@ -493,7 +577,7 @@ impl FormulaValue {
     pub fn number(&self) -> Option<f64> {
         match self {
             FormulaValue::Number(n) => Some(*n),
-            FormulaValue::Cached(cached) => match &**cached {
+            FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
                 CachedValue::Number(n) => Some(*n),
                 CachedValue::Boolean(_) | CachedValue::Text(_) | CachedValue::Error(_) => None,
             },

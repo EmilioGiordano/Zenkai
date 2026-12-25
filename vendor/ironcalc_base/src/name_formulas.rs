@@ -51,11 +51,13 @@ struct Traits {
     // it, can make it so.
     may_change: bool,
     reads_other_cells_from_each: bool,
+    depends_on_the_sheets: bool,
 }
 
 impl Traits {
     fn of(node: &Node) -> Traits {
-        match node {
+        let depends_on_the_sheets = asks_for_the_sheets(node);
+        let traits = match node {
             Node::FunctionKind { kind, .. } => Traits {
                 is_random: matches!(
                     kind,
@@ -78,6 +80,10 @@ impl Traits {
                 ..Traits::default()
             },
             _ => Traits::default(),
+        };
+        Traits {
+            depends_on_the_sheets,
+            ..traits
         }
     }
 
@@ -87,6 +93,7 @@ impl Traits {
             may_change: self.may_change || other.may_change,
             reads_other_cells_from_each: self.reads_other_cells_from_each
                 || other.reads_other_cells_from_each,
+            depends_on_the_sheets: self.depends_on_the_sheets || other.depends_on_the_sheets,
         }
     }
 }
@@ -197,6 +204,45 @@ pub(crate) fn gives_one_value_by_names(
         }
     });
     is_one_value(&node)
+}
+
+// Whether adding, renaming or moving a sheet may change what the node gives.
+fn asks_for_the_sheets(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::WrongReferenceKind { .. }
+            | Node::WrongRangeKind { .. }
+            | Node::FunctionKind {
+                kind: Function::Sheet | Function::Sheets,
+                ..
+            }
+    )
+}
+
+// Whether the name may be of a sheet that is still to come.
+fn is_unresolved(name: &ParsedDefinedName) -> bool {
+    matches!(
+        name,
+        ParsedDefinedName::MissingReference | ParsedDefinedName::InvalidDefinedNameFormula
+    )
+}
+
+/// Whether adding, renaming or moving a sheet may change what the formula gives, itself or
+/// through the names it reads.
+pub(crate) fn depends_on_the_sheets(
+    node: &Node,
+    names: &HashMap<NameKey, ParsedDefinedName>,
+) -> bool {
+    any_node(node, &|node| match node {
+        Node::DefinedNameKind((name, scope, _)) => {
+            match names.get(&(*scope, name.to_lowercase())) {
+                Some(ParsedDefinedName::Formula(formula)) => formula.traits.depends_on_the_sheets,
+                Some(name) => is_unresolved(name),
+                None => false,
+            }
+        }
+        node => asks_for_the_sheets(node),
+    })
 }
 
 fn is_one_value(node: &Node) -> bool {
@@ -583,9 +629,10 @@ fn names_read(names: &HashMap<NameKey, ParsedDefinedName>, keys: &[NameKey]) -> 
                 Some(ParsedDefinedName::LambdaDefinition(lambda)) => {
                     (&lambda.parameters, &lambda.body)
                 }
-                _ => {
+                other => {
                     let mut reads = Reads::default();
                     reads.traits.may_change = true;
+                    reads.traits.depends_on_the_sheets = other.is_some_and(is_unresolved);
                     return reads;
                 }
             };

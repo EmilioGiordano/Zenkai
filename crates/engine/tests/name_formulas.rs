@@ -308,11 +308,15 @@ fn a_name_that_reads_itself_gives_name_and_one_that_reads_its_cell_is_circular()
         "=alone", "=first", "=second", "=reader", "=careful", "=back", "=through", "=rate",
     ];
     let mut book = opened(&names, &formulas, &path);
-    let expected = [
-        "#NAME?", "#NAME?", "#NAME?", "#NAME?", "7", "#NAME?", "#CIRC!", "#NAME?",
+    // A circle shows the value of the file until something it reads changes.
+    let mut expected = [
+        "#NAME?", "#NAME?", "#NAME?", "#NAME?", "7", "#NAME?", "999", "#NAME?",
     ];
     assert_eq!(shown(&book, 8), expected);
     book.set_input(DATA, pos("A1"), "2").unwrap();
+    assert_eq!(shown(&book, 8), expected);
+    book.set_input(USES, pos("A7"), "=through").unwrap();
+    expected[6] = "#CIRC!";
     assert_eq!(shown(&book, 8), expected);
 }
 

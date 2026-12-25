@@ -168,7 +168,7 @@ impl NameText {
                     true => name[1..name.len() - 1].replace("''", "'"),
                     false => name.to_string(),
                 };
-                let external = before == Before::Bracket || sheet.contains('[');
+                let external = before == Before::Bracket || is_of_another_workbook(&sheet);
                 if !external && (before == Before::WordAndColon || sheet.contains(':')) {
                     return None;
                 }
@@ -213,6 +213,74 @@ impl NameText {
 /// not be what it gives.
 pub(crate) fn reads_lost_cells(formula: &str) -> bool {
     NameText::read(formula).is_some_and(|name| name.lost && !name.calls)
+}
+
+/// Whether the sheet of a reference is one of another workbook, as `[1]Sheet1`: no sheet of this
+/// one has a bracket in its name.
+pub(crate) fn is_of_another_workbook(sheet: &str) -> bool {
+    sheet.contains('[')
+}
+
+/// Whether the text of a name reads another workbook, as `[1]Sheet1!$A$1`, `'[1]My Sheet'!$A$1`
+/// and `[1]!Rate` do.
+pub(crate) fn reads_another_workbook(formula: &str) -> bool {
+    let mut at = 0;
+    while let Some(c) = formula[at..].chars().next() {
+        let rest = &formula[at..];
+        let table = word(rest).len();
+        let length = match c {
+            '"' | '\'' => quoted(rest, c),
+            _ if rest[table..].starts_with('[') => {
+                bracketed(&rest[table..]).map(|brackets| table + brackets)
+            }
+            _ => Some(table.max(c.len_utf8())),
+        };
+        let Some(length) = length else {
+            return false;
+        };
+        let after = &rest[length..];
+        let is_link = match c {
+            '\'' => is_of_another_workbook(&rest[..length]) && after.starts_with('!'),
+            '[' => after.starts_with(|c| c == '!' || is_in_word(c)),
+            _ => false,
+        };
+        if is_link {
+            return true;
+        }
+        at += length;
+    }
+    false
+}
+
+/// Whether the text of a name may read another name, as `Rate*2` and `Sheet1!Rate` do.
+pub(crate) fn may_read_a_name(formula: &str) -> bool {
+    let mut at = 0;
+    while let Some(c) = formula[at..].chars().next() {
+        let rest = &formula[at..];
+        let length = match c {
+            '"' | '\'' => quoted(rest, c),
+            '[' => bracketed(rest),
+            '#' => Some(1 + word(&rest[1..]).len()),
+            _ => Some(word(rest).len().max(c.len_utf8())),
+        };
+        let Some(length) = length else {
+            return false;
+        };
+        let read = &rest[..length];
+        let is_cell = read.contains('$') || is_end(read) && read.contains(char::is_numeric);
+        let is_line = formula[..at].ends_with(':') || rest[length..].starts_with(':');
+        let starts_a_name = match c.is_ascii() {
+            true => c.is_ascii_alphabetic() || matches!(c, '_' | '\\'),
+            false => is_in_word(c),
+        };
+        let is_name =
+            starts_a_name && !is_cell && !is_line && !rest[length..].starts_with(['(', '!', '[']);
+        if is_name {
+            return true;
+        }
+        at += length;
+    }
+    false
 }
 
 fn names_sheet(reference: &Written, sheet: &str) -> bool {
@@ -339,6 +407,64 @@ mod tests {
         }
         let external = with_sheets_renamed("[1]!Total+Data!A1", |_| Some("New"));
         assert_eq!(external.as_deref(), Some("[1]!Total+New!A1"));
+    }
+
+    #[test]
+    fn a_name_reads_another_workbook_only_through_a_link() {
+        for link in [
+            "[1]Sheet1!$A$1",
+            "'[1]My Sheet'!$A$1",
+            "'[12]It''s'!$A$1:$B$2",
+            "[1]!Rate",
+            "SUM(Sales[Qty],[1]Jan:Mar!$A$1)",
+            "\"a\"&[1]Sheet1!$A$1",
+            "[1]😀Data!$A$1",
+        ] {
+            assert!(reads_another_workbook(link), "{link}");
+        }
+        for own in [
+            "Sheet1!$A$1",
+            "'My Sheet'!$A$1",
+            "\"[1]Sheet1!$A$1\"",
+            "Sales[Qty]*2",
+            "Sales[[#Data],[Qty]]",
+            "SUM([Qty])",
+            "[1",
+            "'[1]Sheet1",
+            "",
+        ] {
+            assert!(!reads_another_workbook(own), "{own}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_may_read_another_is_told_from_one_that_reads_cells() {
+        for reads in [
+            "Rate",
+            "Rate*2",
+            "SUM(Sheet1!$A$1,Tax)",
+            "'My Sheet'!Rate",
+            "😀Rate",
+            "Data😀!Rate",
+        ] {
+            assert!(may_read_a_name(reads), "{reads}");
+        }
+        for own in [
+            "Sheet1!$A$1",
+            "Sheet1!A1*2",
+            "'My Sheet'!$A:$B",
+            "Sheet1!A:B",
+            "Data😀!$A$1",
+            "Sheet1!#REF!",
+            "#REF!",
+            "#NAME?",
+            "SUM(Sales[Qty])*1E5",
+            "\"Rate\"",
+            "'Rate",
+            "",
+        ] {
+            assert!(!may_read_a_name(own), "{own}");
+        }
     }
 
     #[test]

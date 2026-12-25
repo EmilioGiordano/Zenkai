@@ -777,6 +777,45 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
 }
 
 #[test]
+fn a_typed_link_under_a_shared_formula_is_written_without_a_value() {
+    use crate::export::SharedFormula;
+
+    let mut model = new_empty_model();
+    for row in 2..=3 {
+        model
+            .set_user_input(0, row, 2, format!("=[1]Sheet1!A{row}"))
+            .unwrap();
+    }
+    model.evaluate();
+    let worksheet = &model.workbook.worksheets[0];
+    let mut written = Vec::new();
+    crate::export::write_rows_xml(
+        &mut written,
+        worksheet,
+        &model.parsed_formulas[0],
+        &crate::export::row_styles(worksheet),
+        &[2, 3],
+        |row, _| match row {
+            2 => SharedFormula::Anchor {
+                si: 5,
+                last_row: 3,
+                last_column: 2,
+            },
+            _ => SharedFormula::Follower { si: 5 },
+        },
+        crate::export::ValueMetadata::Dropped,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        concat!(
+            r#"<row r="2"><c r="B2"><f t="shared" ref="B2:B3" si="5">[1]Sheet1!A2</f></c></row>"#,
+            r#"<row r="3"><c r="B3"><f t="shared" si="5"/></c></row>"#,
+        )
+    );
+}
+
+#[test]
 fn a_row_entry_without_a_height_is_written_without_ht() {
     use ironcalc_base::types::Row;
 
@@ -1546,4 +1585,74 @@ fn text_results_with_white_space_at_an_end_preserve_it() {
     // The formula, the anchor of the dynamic array and the cell it spills into.
     assert_eq!(part.matches("<v xml:space=\"preserve\"> a </v>").count(), 2);
     assert_eq!(part.matches("<v>b</v>").count(), 2);
+}
+
+// The `calcPr` written for a workbook whose file holds `calc_pr`.
+fn calculation_settings_written(calc_pr: &str) -> String {
+    use std::io::{Cursor, Read, Write};
+
+    let bytes = crate::export::save_xlsx_to_writer(&new_empty_model(), Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let mut plain = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..plain.len() {
+        let mut entry = plain.by_index(index).unwrap();
+        if entry.is_dir() {
+            continue;
+        }
+        let mut text = String::new();
+        entry.read_to_string(&mut text).unwrap();
+        if entry.name() == "xl/workbook.xml" {
+            assert!(text.contains("<calcPr/>"), "{text}");
+            text = text.replacen("<calcPr/>", calc_pr, 1);
+        }
+        zip.start_file(entry.name(), zip::write::FileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let workbook = crate::import::load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+    let model = Model::from_workbook(workbook, "en").unwrap();
+    let saved = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let part = worksheet_part(&saved, "xl/workbook.xml");
+    let start = part.find("<calcPr").unwrap();
+    let end = start + part[start..].find("/>").unwrap() + "/>".len();
+    part[start..end].to_string()
+}
+
+#[test]
+fn the_calculation_settings_round_trip_without_the_state_of_the_last_calculation() {
+    let settings = r#"calcMode="autoNoTable" fullCalcOnLoad="1" refMode="R1C1" iterate="1" iterateCount="32767" iterateDelta="9.5E-6" fullPrecision="0" calcOnSave="0" concurrentCalc="0" concurrentManualCount="8" forceFullCalc="1""#;
+    assert_eq!(
+        calculation_settings_written(&format!(
+            r#"<calcPr calcId="191029" calcCompleted="0" {settings}/>"#
+        )),
+        format!("<calcPr {settings}/>")
+    );
+    for plain in [
+        "",
+        "<calcPr/>",
+        r#"<calcPr calcId="191029" calcMode="auto" iterateCount="100" iterateDelta="1E-3"/>"#,
+        r#"<calcPr iterateCount="32768" iterateDelta="-1" refMode="&quot;" fullPrecision="no"/>"#,
+        r#"<x:calcPr xmlns:x="urn:x" iterate="1"/>"#,
+    ] {
+        assert_eq!(calculation_settings_written(plain), "<calcPr/>", "{plain}");
+    }
+}
+
+#[test]
+fn the_first_calculation_settings_of_the_workbook_itself_are_the_ones_read() {
+    let wrapped = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><calcPr iterateCount="5"/></mc:Fallback></mc:AlternateContent>"#;
+    let twice = r#"<calcPr iterate="1"/><calcPr iterateCount="7"/>"#;
+    assert_eq!(
+        calculation_settings_written(&format!("{wrapped}{twice}")),
+        r#"<calcPr iterate="1"/>"#
+    );
+    assert_eq!(
+        calculation_settings_written(r#"<calcPr iterateDelta="-0"/>"#),
+        r#"<calcPr iterateDelta="0"/>"#
+    );
 }

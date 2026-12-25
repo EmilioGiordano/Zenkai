@@ -13,7 +13,10 @@ use crate::layout::{PartNames, names_in_order, part_names_of};
 use crate::limits;
 use crate::links::relationships_part;
 use crate::package::read_package;
+use crate::shared_strings::SHARED_STRINGS_PART;
+use crate::skipped_part;
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted};
+use crate::written_limits::{OpenLimits, WrittenPart};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Written {
@@ -49,13 +52,25 @@ fn open(
 // Proves a file just written reads back without building a model: the archive holds
 // exactly the planned parts in order, every copied part is byte for byte the base
 // file's, and every generated part's compressed bytes, checksum and sizes on disk are
-// the ones its writer recorded and inflate to the XML it checked, within the reader's
-// caps. The workbook and its relationships parse, so the sheets resolve.
+// the ones its writer recorded and inflate to the XML it checked, within the limits an
+// open refuses a file for. The memory an open may take is not one of them: it depends on
+// the machine, and here it would keep work this one already holds from being saved. The
+// workbook and its relationships parse, so the sheets resolve.
 pub fn check_written(
     written: &Path,
     base: Option<&Path>,
     parts: &[(String, Written)],
 ) -> Result<(), ReadError> {
+    check_written_within(written, base, parts, &Budgets::production())
+}
+
+fn check_written_within(
+    written: &Path,
+    base: Option<&Path>,
+    parts: &[(String, Written)],
+    budgets: &Budgets,
+) -> Result<(), ReadError> {
+    limits::check_file_size(std::fs::metadata(written).map_err(unreadable)?.len())?;
     let meter = CompressedMeter::new();
     let mut archive = open(written, &meter)?;
     limits::check_archive(&mut archive)?;
@@ -68,9 +83,9 @@ pub fn check_written(
             "the written file holds other parts than planned",
         ));
     }
-    let budgets = Budgets::production();
     let package = tracing::debug_span!("verify_package")
-        .in_scope(|| read_package(&mut archive, &meter, &budgets))?;
+        .in_scope(|| read_package(&mut archive, &meter, budgets))?;
+    let strings_name = PartEntries::default().entry_name(&mut archive, SHARED_STRINGS_PART)?;
     if let Some(missing) = package
         .worksheets
         .iter()
@@ -121,7 +136,7 @@ pub fn check_written(
         left_out.sort_unstable();
         for (name, index) in left_out {
             let entry = archive.by_index(index).map_err(unreadable)?;
-            if !peeks_calc_chain(entry, &base_meter, name, &budgets) {
+            if !peeks_calc_chain(entry, &base_meter, name, budgets) {
                 return Err(unreadable(format!("{name} is missing")));
             }
         }
@@ -138,17 +153,25 @@ pub fn check_written(
                     .ok_or_else(|| unreadable(format!("{name} is not in the base file")))?;
                 same_raw_entry(&mut archive, index, base, at)
                     .map_err(|e| unreadable(format!("{name}: {e}")))?;
+                if !skipped_part(name) {
+                    let size = archive.by_index_raw(index).map_err(unreadable)?.size();
+                    budgets.admit_to_total(size)?;
+                }
             }
             Written::Generated(digest) => {
                 let _span =
                     tracing::debug_span!("verify_part", kind = "generated", part = %name).entered();
-                if package.worksheets.iter().any(|sheet| &sheet.path == name) {
-                    budgets.admit_written_worksheet(digest.size)?;
+                let kind = if package.worksheets.iter().any(|sheet| &sheet.path == name) {
+                    WrittenPart::Worksheet
+                } else if *name == strings_name {
+                    WrittenPart::SharedStrings
                 } else {
-                    budgets.admit_written(name, digest.size)?;
-                }
-                as_recorded(&mut archive, index, digest)
+                    WrittenPart::Other
+                };
+                let mut open_limits = OpenLimits::admit(name, kind, digest.size, budgets)?;
+                as_recorded(&mut archive, index, digest, &mut open_limits)
                     .map_err(|e| unreadable(format!("{name}: {e}")))?;
+                open_limits.finish(name, budgets)?;
             }
         }
     }
@@ -159,6 +182,7 @@ fn as_recorded<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     index: usize,
     digest: &PartDigest,
+    open_limits: &mut OpenLimits<'_>,
 ) -> Result<(), String> {
     let mut entry = archive.by_index_raw(index).map_err(|e| e.to_string())?;
     let on_disk = (
@@ -195,12 +219,17 @@ fn as_recorded<R: Read + Seek>(
     drop(entry);
     let _span = tracing::debug_span!("verify_inflate").entered();
     let entry = archive.by_index(index).map_err(|e| e.to_string())?;
-    inflates_to(entry, digest).map_err(|e| format!("it does not inflate to the XML written: {e}"))
+    inflates_to(entry, digest, open_limits)
+        .map_err(|e| format!("it does not inflate to the XML written: {e}"))
 }
 
 // The encoder is not trusted: the compressed bytes must inflate to exactly the XML the
 // writer was fed and checked.
-fn inflates_to(mut entry: impl Read, digest: &PartDigest) -> Result<(), String> {
+fn inflates_to(
+    mut entry: impl Read,
+    digest: &PartDigest,
+    open_limits: &mut OpenLimits<'_>,
+) -> Result<(), String> {
     let mut hasher = crc32fast::Hasher::new();
     let mut inflated = 0u64;
     let mut chunk = vec![0u8; CHUNK_BYTES];
@@ -214,6 +243,7 @@ fn inflates_to(mut entry: impl Read, digest: &PartDigest) -> Result<(), String> 
         if inflated > digest.size {
             return Err("it is longer".to_string());
         }
+        open_limits.push(&chunk[..bytes]);
     }
     if inflated != digest.size || hasher.finalize() != digest.crc32 {
         return Err("its checksum or length differs".to_string());
@@ -287,6 +317,7 @@ mod tests {
     use std::io::{Cursor, Write};
 
     use super::*;
+    use crate::parallel::ReadPlan;
 
     const WORKBOOK: &[u8] = b"<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
     const RELS: &[u8] = b"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>";
@@ -440,6 +471,105 @@ mod tests {
         rels.size = limits::MAX_ENTRY_BYTES + 1;
         let error = check_written(&path, None, &parts).unwrap_err();
         assert!(error.to_string().contains("per-part limit"), "{error}");
+    }
+
+    fn strings_of(count: usize, item: &str) -> String {
+        format!(
+            "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">{}</sst>",
+            item.repeat(count)
+        )
+    }
+
+    // The invariant a save rests on, with the caps lowered: whatever passes here opens.
+    #[test]
+    fn what_passes_is_read_back_and_what_would_not_open_fails() {
+        const CAP: u64 = 1_000;
+        const STYLES: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs>PAD</styleSheet>";
+        let styles = |pad: usize| STYLES.replace("PAD", &" ".repeat(pad));
+        let sheet = |rows: usize, tail: usize| {
+            let rows: String = (1..=rows)
+                .map(|row| format!("<row r=\"{row}\"><c r=\"A{row}\" t=\"s\"><v>0</v></c></row>"))
+                .collect();
+            let text = String::from_utf8(SHEET.to_vec()).unwrap();
+            let (head, _) = text.split_once("<row").unwrap();
+            format!("{head}{rows}</sheetData>{}</worksheet>", " ".repeat(tail))
+        };
+        let text = "<si><t>a text</t></si>";
+        let long = format!("<si><t>{}</t></si>", "a".repeat(1_000));
+        let cases = [
+            ("small", styles(0), strings_of(1, text), sheet(1, 0), true),
+            ("texts", styles(0), strings_of(200, text), sheet(1, 0), true),
+            ("rows", styles(0), strings_of(1, text), sheet(100, 0), true),
+            (
+                "one text",
+                styles(0),
+                strings_of(1, &long),
+                sheet(1, 0),
+                false,
+            ),
+            (
+                "tail",
+                styles(0),
+                strings_of(1, text),
+                sheet(100, 1_000),
+                false,
+            ),
+            (
+                "styles",
+                styles(1_000),
+                strings_of(1, text),
+                sheet(1, 0),
+                false,
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("case.xlsx");
+        for (case, styles, strings, sheet, opens) in cases {
+            let entries = [
+                SOUND[0],
+                SOUND[1],
+                (SOUND[2].0, sheet.as_bytes()),
+                ("xl/styles.xml", styles.as_bytes()),
+                ("xl/sharedStrings.xml", strings.as_bytes()),
+            ];
+            write_zip(&path, &entries);
+            let budgets = Budgets::with_whole_cap(limits::CellBudget::production(), CAP);
+            let checked = check_written_within(&path, None, &recorded(&path, &[]), &budgets);
+            assert_eq!(checked.is_ok(), opens, "{case}: {checked:?}");
+            let bytes = std::fs::read(&path).unwrap();
+            let plan = ReadPlan {
+                whole_cap: CAP,
+                ..ReadPlan::with_threads(0)
+            };
+            let read = crate::read_xlsx_planned(&bytes, &plan, "b", "en", "UTC", &|_, _| Ok(()));
+            assert_eq!(
+                read.is_ok(),
+                opens,
+                "{case}: {:?}",
+                read.err().map(|e| e.to_string())
+            );
+            if let Err(error) = checked {
+                let error = error.to_string();
+                assert!(
+                    error.contains("kept whole") || error.contains("shorten it"),
+                    "{case}: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_larger_than_an_open_takes_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, parts) = sound(dir.path());
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(limits::MAX_FILE_BYTES + 1).unwrap();
+        drop(file);
+        let error = check_written(&path, None, &parts).unwrap_err();
+        assert!(
+            error.to_string().contains("larger than the 512 MB"),
+            "{error}"
+        );
     }
 
     #[test]

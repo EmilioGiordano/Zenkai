@@ -31,7 +31,9 @@ mod name_text;
 mod names;
 
 pub use lost_columns::LostColumns;
-pub(crate) use name_text::reads_lost_cells;
+pub(crate) use name_text::{
+    is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_lost_cells,
+};
 pub use name_text::{with_sheet_lost, with_sheet_renamed, with_sheets_renamed};
 pub(crate) use names::LostName;
 
@@ -278,6 +280,10 @@ impl LineEdit {
 
     pub(crate) fn is_shift(&self) -> bool {
         matches!(self.change, LineChange::Shift(_))
+    }
+
+    pub(crate) fn is_insert(&self) -> bool {
+        matches!(self.change, LineChange::Shift(LineMove::Insert { .. }))
     }
 
     fn check_lines(&self) -> Result<(), String> {

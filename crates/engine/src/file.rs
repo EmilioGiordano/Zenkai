@@ -102,13 +102,7 @@ pub fn open_xlsx_cancellable(
         source,
     };
     let size = fs::metadata(path).map_err(read_error)?.len();
-    if size > preflight::MAX_FILE_BYTES {
-        return Err(EngineError::Unsafe(format!(
-            "the file is {} MB, larger than the {} MB supported",
-            size / 1024 / 1024,
-            preflight::MAX_FILE_BYTES / 1024 / 1024
-        )));
-    }
+    zenkai_xlsx_reader::limits::check_file_size(size).map_err(crate::xlsx_read::engine_error)?;
     let name = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())

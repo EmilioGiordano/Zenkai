@@ -989,6 +989,26 @@ impl History {
         self.drop_oldest();
     }
 
+    /// Whether an edit, not an undo or a redo, was the last to change the history.
+    pub(crate) fn ends_in_an_edit(&self) -> bool {
+        self.edited
+    }
+
+    /// Adds to the newest step what followed from it.
+    pub(crate) fn extend_newest(&mut self, diffs: DiffList) {
+        if let Some(step) = self.undo_stack.back_mut() {
+            let before = step.total();
+            let beside = step.beside;
+            let mut all = std::mem::take(&mut step.diffs);
+            all.extend(diffs);
+            *step = Step {
+                beside,
+                ..Step::new(all)
+            };
+            self.bytes = self.bytes - before + step.total();
+        }
+    }
+
     pub(crate) fn take_undo(&mut self) -> Option<Step> {
         self.edited = false;
         self.undo_stack.pop_back()

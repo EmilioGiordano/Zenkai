@@ -185,6 +185,15 @@ impl<'a> Harness<'a> {
 
     // What letting go of the fill handle over `target` asks for.
     pub(super) fn drag_fill_handle(&mut self, source: &str, target: &str) {
+        self.fill_by_drag(source, target, FillGesture::Plain);
+    }
+
+    // The same drag with Ctrl held, or Option on macOS.
+    pub(super) fn ctrl_drag_fill_handle(&mut self, source: &str, target: &str) {
+        self.fill_by_drag(source, target, FillGesture::Toggled);
+    }
+
+    fn fill_by_drag(&mut self, source: &str, target: &str, gesture: FillGesture) {
         let [source, target] =
             [source, target].map(|area| Range::parse_a1(area).expect("a range like A1:A3"));
         let grid = self
@@ -194,7 +203,7 @@ impl<'a> Harness<'a> {
             cx.emit(GridEvent::FillRequested {
                 source,
                 target,
-                gesture: FillGesture::Plain,
+                gesture,
             })
         });
         self.settle();

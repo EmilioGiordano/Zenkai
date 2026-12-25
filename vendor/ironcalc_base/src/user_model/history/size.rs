@@ -174,7 +174,7 @@ impl HeapBytes for FormulaValue {
             FormulaValue::Unevaluated | FormulaValue::Boolean(_) | FormulaValue::Number(_) => 0,
             FormulaValue::Text(text) => text.heap_bytes(),
             FormulaValue::Error(error) => error.heap_bytes(),
-            FormulaValue::Cached(cached) => cached.heap_bytes(),
+            FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => cached.heap_bytes(),
         }
     }
 }

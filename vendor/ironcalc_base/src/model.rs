@@ -43,6 +43,7 @@ use crate::{
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
+use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lambda_use::{Lambda, LambdaUse, StoredLambda};
@@ -188,7 +189,7 @@ fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
         FormulaValue::Number(n) => SpillValue::Number(*n),
         FormulaValue::Text(s) => SpillValue::Text(s.clone()),
         FormulaValue::Error(error) => SpillValue::Error(error.ei.clone()),
-        FormulaValue::Cached(cached) => match &**cached {
+        FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
             CachedValue::Boolean(b) => SpillValue::Boolean(*b),
             CachedValue::Number(n) => SpillValue::Number(*n),
             CachedValue::Text(s) => SpillValue::Text(s.clone()),
@@ -269,6 +270,14 @@ pub struct Model<'a> {
     /// The cells that were reached again while being evaluated, since the last full
     /// evaluation, up to one past `MAX_CIRCULAR_CELLS`.
     pub(crate) circular_cells: HashSet<(u32, i32, i32)>,
+    /// What the file being opened held in the cells that may be in a circular reference, until
+    /// its first evaluation ends.
+    pub(crate) opened_values: Option<Box<OpenedValues>>,
+    /// Whether any cell may hold a [FormulaValue::Circular].
+    pub(crate) keeps_circles: bool,
+    /// Whether the undo history may hold one, which undo or redo then gives back to its cell.
+    /// Once true it stays so.
+    pub(crate) history_keeps_circles: bool,
     pub(crate) last_recalculation: Recalculation,
     pub(crate) criteria_ranges: CriteriaRanges,
     pub(crate) lookup_indexes: LookupIndexes,
@@ -290,6 +299,9 @@ pub struct Model<'a> {
     pub(crate) result_text: ResultText,
     /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
     pub(crate) unknown_functions: Vec<String>,
+    /// Whether any formula, when the model was made, was one whose cells may keep the value of
+    /// the file. It stays set, as undoing brings such cells back.
+    pub(crate) keeps_file_values: bool,
     /// The tables the next row or column insert or delete carries along, taken by that edit.
     pub(crate) table_moves: Option<TableMoves>,
 }
@@ -1461,7 +1473,7 @@ impl<'a> Model<'a> {
             FormulaValue::Number(v) => CalcResult::Number(*v),
             FormulaValue::Text(v) => CalcResult::String(v.clone()),
             FormulaValue::Error(error) => self.error_value_result(error, cell_reference),
-            FormulaValue::Cached(cached) => match &**cached {
+            FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
                 CachedValue::Boolean(v) => CalcResult::Boolean(*v),
                 CachedValue::Number(v) => CalcResult::Number(*v),
                 CachedValue::Text(v) => CalcResult::String(v.clone()),
@@ -1764,6 +1776,10 @@ impl<'a> Model<'a> {
                     return CalcResult::new_error(Error::ERROR, cell_reference, e);
                 };
 
+                if self.circular_hits != 0 {
+                    self.keep_opened_value(key, &original_cell);
+                }
+
                 if original_cell.dynamic_range().is_some() {
                     let size = self
                         .fetch_cell(cell_reference)
@@ -1991,6 +2007,10 @@ impl<'a> Model<'a> {
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
+            opened_values: matches!(open, crate::unknown_functions::UnknownFunctionOpen::Freeze)
+                .then(Box::default),
+            keeps_circles: false,
+            history_keeps_circles: false,
             last_recalculation: Recalculation::Full,
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
@@ -2003,6 +2023,7 @@ impl<'a> Model<'a> {
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            keeps_file_values: false,
             table_moves: None,
         };
 
@@ -3661,6 +3682,11 @@ impl<'a> Model<'a> {
     }
 
     fn evaluate_every_cell(&mut self) {
+        // `evaluate_opened` takes the allowance before: this is another evaluation, after which
+        // the cells no longer hold what the file did.
+        if self.open_allowance.is_some() {
+            self.opened_values = None;
+        }
         self.dependencies = None;
         self.settled = false;
         self.last_recalculation = Recalculation::Full;

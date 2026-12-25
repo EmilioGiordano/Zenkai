@@ -135,6 +135,7 @@ impl<'a> UserModel<'a> {
         diff_list: &DiffList,
     ) -> Result<RemovedFormulas, String> {
         let mut needs_evaluation = false;
+        self.model.keeps_circles |= self.model.history_keeps_circles;
         let mut removed = RemovedFormulas::new();
         for (position, diff) in diff_list.iter().enumerate().rev() {
             self.pending_recalculation.add(std::slice::from_ref(diff));
@@ -935,6 +936,7 @@ impl<'a> UserModel<'a> {
     /// Applies diff list
     pub(super) fn apply_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
         let mut needs_evaluation = false;
+        self.model.keeps_circles |= self.model.history_keeps_circles;
         let mut known: Option<HashMap<u32, KnownFormulas>> =
             (inputs_in(diff_list) > DIFFS_WORTH_AN_INDEX).then(HashMap::new);
         for diff in diff_list {

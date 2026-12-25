@@ -59,6 +59,7 @@ mod cell_areas;
 mod cell_hash;
 mod cf_index;
 mod cf_runs;
+mod circles;
 mod conditional_formatting;
 mod constants;
 mod criteria_ranges;
@@ -110,7 +111,9 @@ pub use model::get_milliseconds_since_epoch;
 pub use model::FmtSettings;
 pub use model::Model;
 pub use trace::Dependents;
-pub use unknown_functions::{has_parse_error, may_keep_stored_value};
+pub use unknown_functions::{
+    has_parse_error, may_keep_stored_value, reads_a_link, reads_a_name_over_names,
+};
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;
 pub use user_model::MovedLines;

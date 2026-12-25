@@ -619,7 +619,8 @@ fn unconstrained_random_moves_match_the_model_on_shift_and_fallback_drop() {
     let joined = AtomicUsize::new(0);
 
     let config = ProptestConfig {
-        cases: 40,
+        // About one case in five drops the table: with 40, one run in 23 had fewer than 5.
+        cases: 100,
         failure_persistence: None,
         ..ProptestConfig::default()
     };

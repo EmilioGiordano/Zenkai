@@ -193,6 +193,67 @@ fn fill_style_index_rejects_a_style_the_workbook_lacks() {
     assert!(!model.can_undo());
 }
 
+#[test]
+fn scattered_cells_take_styles_and_only_those_that_change_are_written() {
+    let mut model = new_empty_user_model();
+    let column = area(1, 2, 1, LAST_ROW);
+    model.update_range_style(&column, "font.b", "true").unwrap();
+    model.set_user_input(0, 1, 1, "10%").unwrap();
+    model.set_user_input(0, 3, 1, "x").unwrap();
+    let bold = model.model.get_cell_style_index(0, 1, 2).unwrap();
+    let percent = model.model.get_cell_style_index(0, 1, 1).unwrap();
+    let is_cell = |model: &UserModel, row, column| {
+        let worksheet = model.model.workbook.worksheet(0).unwrap();
+        worksheet.cell(row, column).is_some()
+    };
+    let style = |model: &UserModel, row, column| {
+        let index = model.model.get_cell_style_index(0, row, column);
+        index.unwrap()
+    };
+
+    let cells = [
+        (2, 1, percent),
+        (3, 1, bold),
+        (4, 1, 0),
+        (2, 2, bold),
+        (4, 2, percent),
+    ];
+    model.set_cells_style_index(0, cells).unwrap();
+    let assert_given = |model: &UserModel| {
+        for (row, column, index) in cells {
+            assert_eq!(style(model, row, column), index, "{row}, {column}");
+        }
+        assert!(!is_cell(model, 4, 1));
+        assert!(!is_cell(model, 2, 2));
+        assert_eq!(model.get_formatted_cell_value(0, 3, 1), Ok("x".to_string()));
+    };
+    assert_given(&model);
+    model.undo().unwrap();
+    assert!(!is_cell(&model, 2, 1));
+    assert_eq!(style(&model, 3, 1), 0);
+    assert_eq!(style(&model, 4, 2), bold);
+    model.redo().unwrap();
+    assert_given(&model);
+
+    let depth = model.undo_depth();
+    model.set_cells_style_index(0, cells).unwrap();
+    assert_eq!(model.undo_depth(), depth);
+}
+
+#[test]
+fn a_style_the_workbook_lacks_or_a_cell_outside_the_sheet_changes_nothing() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "10%").unwrap();
+    let percent = model.model.get_cell_style_index(0, 1, 1).unwrap();
+    let depth = model.undo_depth();
+    for wrong in [(3, 1, 1_000), (3, 1, -1), (0, 1, percent), (1, 0, percent)] {
+        let cells = [(2, 1, percent), wrong];
+        assert!(model.set_cells_style_index(0, cells).is_err(), "{wrong:?}");
+    }
+    assert_eq!(model.model.get_cell_style_index(0, 2, 1), Ok(0));
+    assert_eq!(model.undo_depth(), depth);
+}
+
 // (1, 5) gets a format of its own and then a spill, in one step whose undo takes the format
 // back while the spill is still there.
 #[test]
