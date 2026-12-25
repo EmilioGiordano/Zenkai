@@ -193,6 +193,52 @@ fn a_new_rule_adds_its_format_and_keeps_the_charts() {
     }
 }
 
+// Excel refuses a file whose rule points at a format it lacks, or whose format has its parts
+// in another order.
+#[test]
+fn a_rule_with_no_format_shows_none_and_is_saved_with_an_empty_one() {
+    for others in [OwnRule::Held, OwnRule::None] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = Source::new();
+        let sheet = book.add_worksheet();
+        for row in 0..3 {
+            sheet.write_number(row, 0, 1).unwrap();
+            sheet.write_number(row, 1, 1).unwrap();
+        }
+        let rule = ConditionalFormatFormula::new().set_rule("$A$1>0");
+        sheet.add_conditional_format(0, 0, 2, 0, &rule).unwrap();
+        if others == OwnRule::Held {
+            let shown = rule
+                .clone()
+                .set_format(Format::new().set_background_color(OWN.0));
+            sheet.add_conditional_format(0, 1, 2, 1, &shown).unwrap();
+        }
+        book.save(&path).unwrap();
+        assert!(
+            !text(&path, READER_PART).contains("sqref=\"A1:A3\"><cfRule type=\"expression\" dxfId")
+        );
+
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        let shown = (others == OwnRule::Held).then_some(OWN);
+        book.set_input(READER, at("A2"), "5").unwrap();
+        assert_eq!(save(&book, &path), [], "{others:?}");
+        let sheet = text(&path, READER_PART);
+        let held = formats(&path);
+        let pointed: Vec<usize> = sheet
+            .split("dxfId=\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().parse().unwrap())
+            .collect();
+        assert!(!pointed.is_empty(), "{sheet}");
+        assert!(pointed.iter().all(|&id| id < held), "{held} {sheet}");
+        for book in [&book, &open_xlsx(&path).unwrap().workbook] {
+            assert_eq!(fill(book, READER, "A1"), None, "{others:?}");
+            assert_eq!(fill(book, READER, "B1"), shown, "{others:?}");
+        }
+    }
+}
+
 // A copied sheet holds its own format, so the part must not take it on every save.
 #[test]
 fn the_formats_of_rules_do_not_pile_up() {

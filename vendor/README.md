@@ -79,6 +79,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `get_shared_string_item_xml` writes one `<si>` element of the shared
   strings part, so a caller can append strings to an existing part
   (`src/export/shared_strings.rs`). Tests: `src/export/test/test_export.rs`.
+- The xlsx export writes the parts of a `<dxf>` in the order of the schema (number format,
+  fill, alignment, border); Excel refuses a file with them in another
+  (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
+  in that file.
+- A conditional formatting rule with no format reads as one with an empty format, instead of
+  the first of the file (`src/import/conditional_formatting.rs`). Tests:
+  `rules_with_no_format_share_an_empty_one` and `a_color_scale_adds_no_format` in that file.
 - `get_style_items_xml` writes the font, fill, border, number format, cell format and dxf
   elements a styles part lacks past the first N of each list, so a caller can append
   styles to an existing part and keep every existing style index and byte
