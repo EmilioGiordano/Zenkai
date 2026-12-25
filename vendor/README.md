@@ -1253,6 +1253,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_extending_a_text_cell_gives_text_to_type_again` and
   `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
   `src/test/test_actions.rs`.
+- Pasting a copied string cell without the quote prefix types it as `'text` when
+  `set_user_input` would retype it, and the style of the source follows, so `=1+1` or `00123`
+  of a file stays text (`src/user_model/clipboard.rs`). Needs `text_would_retype` above.
+  Test: `pasting_an_unquoted_text_that_would_be_typed_as_something_else_stays_text` in
+  `src/test/user_model/test_cut_n_paste.rs`.
 - `Model::get_localized_cell_content` returns the empty string for an empty cell with the quote
   prefix style instead of a lone `'`, so a cell whose contents were cleared (the style stays)
   reads back empty to the formula bar, Find and the fill handle; a cell holding an empty string
