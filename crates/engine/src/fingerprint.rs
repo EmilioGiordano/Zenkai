@@ -500,15 +500,19 @@ pub(crate) struct BookPrint {
     rest: u64,
     // Which names the workbook has, in order, with the sheet each belongs to.
     names: Vec<(Option<u32>, u64)>,
-    // By the name of the table, with its sheet.
-    tables: BTreeMap<String, (Option<u32>, u64)>,
+    // By the name of the table, with its sheet. The model keeps the tables of a deleted sheet,
+    // which no save writes, so they are left out.
+    tables: BTreeMap<String, (u32, u64)>,
 }
 
 impl BookPrint {
     pub(crate) fn without_sheets(&self, deleted: &HashSet<u32>) -> BookPrint {
         let stays = |sheet: &Option<u32>| sheet.is_none_or(|id| !deleted.contains(&id));
         let names = self.names.iter().filter(|(sheet, _)| stays(sheet));
-        let tables = self.tables.iter().filter(|(_, (sheet, _))| stays(sheet));
+        let tables = self
+            .tables
+            .iter()
+            .filter(|(_, (sheet, _))| !deleted.contains(sheet));
         BookPrint {
             rest: self.rest,
             names: names.copied().collect(),
@@ -528,7 +532,7 @@ impl BookPrint {
     pub(crate) fn tables_of(&self, sheets: &HashSet<u32>) -> BTreeSet<String> {
         self.tables
             .iter()
-            .filter(|(_, (sheet, _))| sheet.is_some_and(|id| sheets.contains(&id)))
+            .filter(|(_, (sheet, _))| sheets.contains(sheet))
             .map(|(name, _)| name.clone())
             .collect()
     }
@@ -570,14 +574,15 @@ pub(crate) fn book_print(book: &Workbook) -> Result<BookPrint, EngineError> {
         .collect();
     let tables = tables
         .iter()
-        .map(|(key, table)| {
+        .filter_map(|(key, table)| Some((key, table, id_of(&table.sheet_name)?)))
+        .map(|(key, table, sheet)| {
             let unplaced = Table {
                 sheet_name: String::new(),
                 ..table.clone()
             };
             let mut hasher = DefaultHasher::new();
             hash_debug(&mut hasher, &unplaced)?;
-            Ok((key.clone(), (id_of(&table.sheet_name), hasher.finish())))
+            Ok((key.clone(), (sheet, hasher.finish())))
         })
         .collect::<Result<_, EngineError>>()?;
     let mut hasher = DefaultHasher::new();
