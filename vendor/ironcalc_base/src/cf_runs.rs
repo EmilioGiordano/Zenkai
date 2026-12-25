@@ -26,6 +26,11 @@ const MAX_PARTIAL_CELLS: usize = 4096;
 // 16 bytes, so this bounds the list to 256 KiB however many ranges a hostile file gives
 // the rule. Past it the rule is evaluated over its whole range.
 const MAX_PARTIAL_VISITS: usize = 16_384;
+// The changed cells may be read by the same cells of a rule, which are listed again for each.
+// Listing one takes about 20 ns and evaluating the rule at one about 1 us, so this many take
+// about as long as evaluating `MAX_PARTIAL_CELLS`. Past it the rule is evaluated over its whole
+// range.
+const MAX_LISTED_READERS: usize = 64 * MAX_PARTIAL_CELLS;
 // Checking a cell against every range of a rule is skipped past this many ranges, for the
 // box around them: a cell outside it is outside every range, one inside it only makes the
 // rule be evaluated over its whole range, which is always right.
@@ -250,6 +255,7 @@ impl CfRun {
     // The cells of the range whose formula reads one of the `changed` cells.
     fn cells_reading(&self, readers: &Readers, changed: &CellSet) -> Refresh {
         let mut cells: HashSet<(i32, i32)> = HashSet::new();
+        let mut listed = 0;
         for cell in changed.iter() {
             for precedent in &readers.precedents {
                 let Some(area) = precedent.readers_of(cell, readers.anchor) else {
@@ -262,9 +268,15 @@ impl CfRun {
                     let size = (i64::from(row2) - i64::from(row1) + 1)
                         * (i64::from(column2) - i64::from(column1) + 1);
                     let room = MAX_PARTIAL_CELLS.saturating_sub(cells.len());
-                    if !usize::try_from(size).is_ok_and(|size| size <= room) {
+                    let Some(size) = usize::try_from(size).ok().filter(|&size| size <= room) else {
+                        return Refresh::Whole;
+                    };
+                    listed += size;
+                    if listed > MAX_LISTED_READERS {
                         return Refresh::Whole;
                     }
+                    #[cfg(test)]
+                    crate::cf_index::checks::count(size);
                     for row in row1..=row2 {
                         for column in column1..=column2 {
                             cells.insert((row, column));
@@ -703,7 +715,10 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{cell_with_value, inside, CellSet, MAX_CHECKED_RANGES, MAX_PARTIAL_CELLS};
+    use super::{
+        cell_with_value, inside, CellSet, Refresh, MAX_CHECKED_RANGES, MAX_LISTED_READERS,
+        MAX_PARTIAL_CELLS,
+    };
     use crate::cf_index::checks;
     use crate::cf_types::{
         CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, PeriodType, TextOperator,
@@ -915,6 +930,38 @@ mod tests {
                 .collect();
             model.reevaluate_conditional_formatting(&changed, &[]);
             assert_eq!(survives(&model, last_row), kept, "{edited} cells");
+        }
+    }
+
+    #[test]
+    fn many_cells_read_by_the_same_cells_of_a_rule_evaluate_it_whole() {
+        const READERS: usize = 2048;
+        let most = MAX_LISTED_READERS / READERS;
+        for (edited, whole) in [(most, false), (most + 1, true), (20 * most, true)] {
+            let mut model = new_empty_model();
+            let last = i32::try_from(edited).unwrap();
+            for row in 1..=3 {
+                model._set(&format!("C{row}"), "1");
+            }
+            let rule = formula("=COUNTIF($A$1:$A$1000000,C1)>1");
+            model
+                .add_conditional_formatting(0, &format!("C1:C{READERS}"), rule)
+                .unwrap();
+            model.evaluate_indexed();
+            for row in 1..=last {
+                model._set(&format!("A{row}"), "1");
+            }
+            let changed: CellSet = (1..=last).map(|row| (0, row, 1)).collect();
+            let run = &model.cf_runs[0].runs[0];
+            checks::take();
+            let refresh = run.cells_reading(run.readers.as_ref().unwrap(), &changed);
+            let listed = checks::take();
+            assert!(listed <= MAX_LISTED_READERS, "{listed} readers listed");
+            assert_eq!(matches!(refresh, Refresh::Whole), whole, "{edited} cells");
+            model.reevaluate_conditional_formatting(&changed, &[]);
+            for (row, results) in [(1, 1), (3, 1), (4, 0)] {
+                assert_eq!(model.cf_results(0, row, 3).len(), results, "C{row}");
+            }
         }
     }
 
