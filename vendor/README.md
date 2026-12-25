@@ -2140,7 +2140,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - COUNTIF, SUMIF and the functions like them take a reference to one cell, or one that INDEX, a
   choice such as IF, XLOOKUP, a name or a variable gives, as a range of one cell instead of refusing
   its value (`criteria_area` in `src/functions/statistical/if_ifs.rs`, through `evaluate_argument`
-  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`). SUMIF and
+  in `src/reference_operand.rs`; LET and LAMBDA remember the cell in `variable_cells`, also the one
+  that IF, IFS, SWITCH, INDEX or XLOOKUP picks: `evaluate_noting_cell`). SUMIF and
   AVERAGEIF add as many cells as the criteria range has, whatever the size of the range to add, and
   keep that total. `src/dependency_index.rs` knows those cells, also where a variable of LET or
   LAMBDA is written as a range, and takes the formula as volatile where only the evaluation tells
