@@ -197,9 +197,7 @@ impl Workspace {
             return;
         };
         let repeat = change.clone();
-        if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
-        }
+        self.end_copy_mode(cx);
         let Some(mark) = self.documents.get(id).map(|document| document.edit_mark()) else {
             return;
         };
