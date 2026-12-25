@@ -41,6 +41,7 @@ mod inputs_plan;
 #[cfg(test)]
 mod inserted_table_columns_tests;
 mod kept_beside;
+mod line_styles;
 mod model;
 #[cfg(test)]
 mod name_fill_tests;
@@ -85,7 +86,6 @@ mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 mod streamed_write;
-mod string_marks;
 mod style_growth;
 #[cfg(test)]
 mod subtotal_tables_tests;
@@ -117,6 +117,7 @@ mod typed_digits;
 mod typed_entry;
 mod typed_time;
 mod undo_limit;
+mod unused_texts;
 #[cfg(test)]
 mod used_end_property;
 mod watch;

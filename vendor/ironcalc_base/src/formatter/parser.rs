@@ -54,7 +54,6 @@ pub struct NumberPart {
     pub is_scientific: bool,
     pub scientific_minus: bool,
     pub exponent_digit_count: i32,
-    pub currency: Option<char>,
 }
 
 pub struct DatePart {
@@ -157,7 +156,6 @@ impl Parser {
         let mut exponent_digit_count = 0;
         let mut number = NumberState::Integer;
         let mut index = 0;
-        let mut currency = None;
         let mut is_time = false;
         let mut sub_second_digits = 0_u8;
 
@@ -223,8 +221,8 @@ impl Parser {
                 Token::Condition(cmp, value) => {
                     condition = Some((cmp, value));
                 }
-                Token::Currency(c) => {
-                    currency = Some(c);
+                Token::Currency(symbol) => {
+                    tokens.push(TextToken::Text(symbol));
                 }
                 Token::QuestionMark => {
                     tokens.push(TextToken::Digit(Digit {
@@ -434,7 +432,6 @@ impl Parser {
                 is_scientific,
                 scientific_minus,
                 exponent_digit_count,
-                currency,
             })
         }
     }

@@ -430,3 +430,16 @@ fn locale_wrong_format() {
     assert_eq!(model._get_text("B19"), *"624.49979984");
     assert_eq!(model._get_text("B20"), *"509.901951359");
 }
+
+#[test]
+fn a_field_name_reads_at_most_fifteen_digits_of_a_numeric_header() {
+    let mut model = new_empty_model();
+    model._set("A1", "=0.1+0.2");
+    model._set("A2", "5");
+    model._set("A3", "7");
+    model._set("C1", "'0.3");
+    model._set("C2", ">0");
+    model._set("E1", "=DSUM(A1:A3,\"0.3\",C1:C2)");
+    model.evaluate();
+    assert_eq!(model._get_text("E1"), "12");
+}

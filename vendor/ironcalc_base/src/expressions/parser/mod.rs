@@ -511,13 +511,24 @@ impl<'a> Parser<'a> {
     }
 
     fn get_sheet_index_by_name(&self, name: &str) -> Option<u32> {
-        let worksheets = &self.worksheets;
-        for (i, sheet) in worksheets.iter().enumerate() {
-            if sheet == name {
-                return Some(i as u32);
-            }
-        }
-        None
+        let exact = self.worksheets.iter().position(|sheet| sheet == name);
+        let index = exact.or_else(|| {
+            self.worksheets.iter().position(|sheet| {
+                let spelled = sheet.chars().flat_map(char::to_uppercase);
+                spelled.eq(name.chars().flat_map(char::to_uppercase))
+            })
+        })?;
+        Some(index as u32)
+    }
+
+    // The sheet a reference reads, and the name it gives it, spelled as the sheet is, as in Excel.
+    fn sheet_of_reference(&self, named: Option<String>) -> (Option<String>, Option<u32>) {
+        let name = named.as_deref().unwrap_or(&self.context.sheet);
+        let Some(index) = self.get_sheet_index_by_name(name) else {
+            return (named, None);
+        };
+        let spelled = named.and_then(|_| self.worksheets.get(index as usize).cloned());
+        (spelled, Some(index))
     }
 
     // Returns:
@@ -899,11 +910,8 @@ impl<'a> Parser<'a> {
                 absolute_column,
                 absolute_row,
             } => {
+                let (sheet, sheet_index) = self.sheet_of_reference(sheet);
                 let context = &self.context;
-                let sheet_index = match &sheet {
-                    Some(name) => self.get_sheet_index_by_name(name),
-                    None => self.get_sheet_index_by_name(&context.sheet),
-                };
                 let a1_mode = self.lexer.is_a1_mode();
                 let row = if absolute_row || !a1_mode {
                     row
@@ -935,11 +943,8 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenType::Range { sheet, left, right } => {
+                let (sheet, sheet_index) = self.sheet_of_reference(sheet);
                 let context = &self.context;
-                let sheet_index = match &sheet {
-                    Some(name) => self.get_sheet_index_by_name(name),
-                    None => self.get_sheet_index_by_name(&context.sheet),
-                };
                 let mut row1 = left.row;
                 let mut column1 = left.column;
                 let mut row2 = right.row;

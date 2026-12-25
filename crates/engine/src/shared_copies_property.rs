@@ -385,30 +385,10 @@ fn is_spilled(book: &Workbook, sheet: SheetId, at: CellPos) -> bool {
     stored(book, sheet, at).is_some_and(|cell| cell.spill_anchor().is_some())
 }
 
-fn spilled(book: &Workbook) -> Vec<(SheetId, CellPos)> {
-    [SHEET, OTHER]
-        .into_iter()
-        .flat_map(|sheet| cells_of(seen()).map(move |at| (sheet, at)))
-        .filter(|(sheet, at)| is_spilled(book, *sheet, *at))
-        .collect()
-}
-
 fn blocked_spills(book: &Workbook, sheet: SheetId) -> impl Iterator<Item = Range> {
     cells_of(seen())
         .filter(move |at| book.cell(sheet, *at).text == "#SPILL!")
         .filter_map(move |at| spill_of(at, &book.input(sheet, at)))
-}
-
-// Whether an array is blocked where another one has just stopped spilling. One evaluated before
-// the other shrinks stays blocked until the next evaluation, also when each cell is written.
-fn has_array_blocked_by_a_spill_that_left(
-    book: &Workbook,
-    spilled_before: &[(SheetId, CellPos)],
-) -> bool {
-    spilled_before.iter().any(|(sheet, at)| {
-        !is_spilled(book, *sheet, *at)
-            && blocked_spills(book, *sheet).any(|spill| spill.contains(*at))
-    })
 }
 
 // Whether an array is blocked by what another one spills: which of the two has the cells
@@ -493,6 +473,7 @@ fn write(book: &mut Workbook, written: &Written, target: Range) -> Result<(), En
                 Orientation::AsCopied,
                 Blanks::Paste,
             )
+            .map(|_| ())
         }
     }
 }
@@ -641,7 +622,6 @@ fn check(
     for writes in writes.chunks(writes_in_a_step) {
         assert_same(&once, &each, &counts.each)?;
         let (before, depth) = (State::of(&once), once.undo_depth());
-        let spilled_before = spilled(&once);
         let result = write_in_step(&mut once, writes, steps, |book, written, target| {
             let is_shared = shares(book, written, target);
             add(&counts.shared, is_shared);
@@ -658,14 +638,11 @@ fn check(
         if once.undo_depth() == depth {
             continue;
         }
-        let mut after = State::of(&once);
-        let is_stale = has_array_blocked_by_a_spill_that_left(&once, &spilled_before);
-        after.has_one_result &= !is_stale;
+        let after = State::of(&once);
         let mut whole = UserModel::from_bytes(&once.model.to_bytes(), "en").unwrap();
         whole.evaluate();
         let (evaluated, kept) = (values(&whole), values(&once.model));
-        let is_repeatable = !is_stale
-            && !has_cycle_with_an_array(&once)
+        let is_repeatable = !has_cycle_with_an_array(&once)
             && !(has_spilling_formula(&once.model) && has_cycle(&evaluated));
         counts.evaluated.add(is_repeatable);
         if is_repeatable {
@@ -789,7 +766,7 @@ fn a_sheet_with_more_than_one_result_is_compared_by_what_was_entered() {
 }
 
 #[test]
-fn an_array_blocked_by_one_that_shrinks_is_not_compared_with_a_whole_evaluation() {
+fn an_array_blocked_by_one_that_shrinks_is_compared_with_a_whole_evaluation() {
     let setups = [set("C8", "=SEQUENCE(1,MAX(1,MIN(3,B5)))"), set("E4", "2")];
     let writes = [(
         Written::Typed(at("A11"), "=SEQUENCE($E8)".to_string()),
@@ -797,7 +774,8 @@ fn an_array_blocked_by_one_that_shrinks_is_not_compared_with_a_whole_evaluation(
     )];
     let counts = Counts::default();
     check(&setups, &writes, Steps::OfEachWrite, &counts).unwrap();
-    assert_eq!(counts.evaluated.left_out.get(), 1);
+    assert_eq!(counts.evaluated.whole.get(), 1);
+    assert_eq!(counts.evaluated.left_out.get(), 0);
 }
 
 // Writing each cell shows C4 as #REF! and D2 as 1 until the paste is redone, and as #CIRC! after.

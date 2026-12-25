@@ -4,6 +4,7 @@ use crate::expressions::utils::parse_reference_a1;
 use crate::formatter::dates::{convert_to_serial_number, from_excel_date};
 use crate::{
     calc_result::CalcResult,
+    cast::number_text,
     cell::CellValue,
     cf_runs::cell_with_value,
     cf_types::{
@@ -189,7 +190,7 @@ fn text_rule_matches(operator: &TextOperator, value: &CalcResult, search: &str) 
         (_, CalcResult::String(text)) => text.to_lowercase(),
         (_, CalcResult::EmptyCell) => String::new(),
         (TextOperator::Equals, _) => return false,
-        (_, CalcResult::Number(number)) => format!("{number}"),
+        (_, CalcResult::Number(number)) => number_text(*number),
         (_, CalcResult::Boolean(boolean)) => boolean.to_string(),
         _ => return false,
     };
@@ -1616,24 +1617,10 @@ impl<'a> Model<'a> {
             .conditional_formatting
             .get(index)
             .ok_or_else(|| format!("Conditional formatting index {index} out of bounds"))?;
-        let dxf_id = match &cf.cf_rule {
-            CfRule::CellIs { dxf_id, .. }
-            | CfRule::Text { dxf_id, .. }
-            | CfRule::TimePeriod { dxf_id, .. }
-            | CfRule::DuplicateValues { dxf_id, .. }
-            | CfRule::UniqueValues { dxf_id, .. }
-            | CfRule::Blanks { dxf_id, .. }
-            | CfRule::NotBlanks { dxf_id, .. }
-            | CfRule::Errors { dxf_id, .. }
-            | CfRule::NoErrors { dxf_id, .. }
-            | CfRule::AboveAverage { dxf_id, .. }
-            | CfRule::BelowAverage { dxf_id, .. }
-            | CfRule::Top10 { dxf_id, .. }
-            | CfRule::Bottom10 { dxf_id, .. }
-            | CfRule::Formula { dxf_id, .. } => *dxf_id,
-            _ => return Ok(None),
-        };
-        Ok(self.workbook.styles.dxfs.get(dxf_id as usize).cloned())
+        Ok(cf
+            .cf_rule
+            .dxf_id()
+            .and_then(|id| self.workbook.styles.dxfs.get(id as usize).cloned()))
     }
 
     /// Translates a formula of a CF rule as typed by the user (in the active language and

@@ -3,6 +3,7 @@
 use crate::{
     constants::{DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, LAST_COLUMN},
     test::{user_model::util::new_empty_user_model, util::new_empty_model},
+    types::Col,
     UserModel,
 };
 
@@ -50,6 +51,59 @@ fn simple_insert_column() {
     );
     assert!(model.redo().is_ok());
     assert_eq!(model.get_formatted_cell_value(sheet, row, 3).unwrap(), "");
+}
+
+fn column_entry(model: &UserModel, column: i32) -> Option<Col> {
+    let cols = &model.model.workbook.worksheets[0].cols;
+    let entry = cols.iter().find(|c| c.min <= column && column <= c.max)?;
+    Some(Col {
+        min: column,
+        max: column,
+        ..entry.clone()
+    })
+}
+
+// A file can hold a width that is not marked as custom, which shows as the default one, and the
+// default one marked as custom.
+#[test]
+fn undoing_a_deleted_column_gives_back_its_entry_as_it_was() {
+    let default_width = DEFAULT_COLUMN_WIDTH / crate::constants::COLUMN_WIDTH_FACTOR;
+    for (width, custom_width) in [
+        (12.0, false),
+        (12.0, true),
+        (11.7109375, true),
+        (default_width, false),
+        (default_width, true),
+    ] {
+        for (min, max) in [(3, 3), (2, 5)] {
+            for hidden in [false, true] {
+                let mut inner = new_empty_model();
+                inner.workbook.worksheets[0].cols = vec![Col {
+                    min,
+                    max,
+                    width,
+                    custom_width,
+                    hidden,
+                    style: None,
+                }];
+                let mut model = UserModel::from_model(inner);
+                let before: Vec<Option<Col>> = (1..=7).map(|c| column_entry(&model, c)).collect();
+                let shown = model.get_column_width(0, 3).unwrap();
+
+                model.delete_columns(0, 3, 1).unwrap();
+                model.undo().unwrap();
+                let after: Vec<Option<Col>> = (1..=7).map(|c| column_entry(&model, c)).collect();
+                let case = format!("{width} {custom_width} {min}:{max} {hidden}");
+                assert_eq!(after, before, "{case}");
+                assert_eq!(model.get_column_width(0, 3).unwrap(), shown, "{case}");
+
+                model.redo().unwrap();
+                model.undo().unwrap();
+                let again: Vec<Option<Col>> = (1..=7).map(|c| column_entry(&model, c)).collect();
+                assert_eq!(again, before, "{case}");
+            }
+        }
+    }
 }
 
 #[test]

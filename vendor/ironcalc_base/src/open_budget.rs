@@ -352,6 +352,7 @@ impl Model<'_> {
         };
         self.result_text = ResultText::Left(allowance.result_text_bytes());
         let without_value = self.without_value_if_asked();
+        self.add_missing_array_cells();
         self.evaluate_indexed();
         self.restore_circles(without_value);
         let spent = self.result_text.is_spent();

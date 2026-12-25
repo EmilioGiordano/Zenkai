@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, open_xlsx, save_xlsx};
 
-use super::support::{external_links, refusals};
+use super::support::{external_links, part, refusals};
 use super::{
     MAIN, Parts, RELATIONSHIPS, Saved, assert_excel_takes, at, edit_parts, link_rels, link_xml,
     linked_file,
@@ -41,9 +41,8 @@ fn a_link_that_cannot_be_kept_is_told_and_the_others_keep_their_place() {
         linked_file(&file);
         edit_parts(&file, damage);
         let mut book = open_xlsx(&file).unwrap().workbook;
-        // The base file has no part for texts, so one makes the save write every part.
-        book.set_input(MAIN, at("D1"), "texto").unwrap();
-        let copy = dir.path().join("copy.xlsx");
+        // Another kind of file makes the save write every part.
+        let copy = dir.path().join("copy.xlsm");
         let snapshot = book.save_snapshot(&copy, SaveTarget::Document).unwrap();
         assert_eq!(snapshot.dropped(), [Unsupported::ExternalLinks], "{way}");
         assert_eq!(snapshot.kept(), [Unsupported::ExternalLinks], "{way}");
@@ -110,9 +109,8 @@ fn a_list_of_links_past_the_limit_is_lost_and_told_without_following_it() {
         let file = dir.path().join("linked.xlsx");
         file_with_links(&file, count);
         let started = Instant::now();
-        let mut book = open_xlsx(&file).unwrap().workbook;
-        book.set_input(MAIN, at("D1"), "texto").unwrap();
-        let copy = dir.path().join("copy.xlsx");
+        let book = open_xlsx(&file).unwrap().workbook;
+        let copy = dir.path().join("copy.xlsm");
         let snapshot = book.save_snapshot(&copy, SaveTarget::Document).unwrap();
         let (dropped, listed) = match kept {
             true => (Vec::new(), count),
@@ -138,13 +136,15 @@ fn a_formula_that_names_a_link_past_the_limit_stops_the_save_and_says_which() {
         let before = std::fs::read(&file).unwrap();
         let mut book = open_xlsx(&file).unwrap().workbook;
         book.set_input(MAIN, at("D1"), "=[5000]Datos!A1+1").unwrap();
-        match way {
-            "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
-            // The base file has no part for texts, so one makes the save write every part.
-            "package" => book.set_input(MAIN, at("D2"), "texto").unwrap(),
-            _ => {}
+        if way == "sheet" {
+            book.set_frozen(MAIN, 1, 0).unwrap();
         }
-        let refused = book.save_snapshot(&file, SaveTarget::Document);
+        // Another kind of file makes the save write every part.
+        let target = match way {
+            "package" => dir.path().join("linked.xlsm"),
+            _ => file.clone(),
+        };
+        let refused = book.save_snapshot(&target, SaveTarget::Document);
         assert!(
             matches!(refused, Err(EngineError::UnlistedLink(5000))),
             "{way}"
@@ -156,9 +156,67 @@ fn a_formula_that_names_a_link_past_the_limit_stops_the_save_and_says_which() {
         assert_eq!(reopened.input(MAIN, at("D1")), "=[5000]Datos!A1+1");
 
         book.set_input(MAIN, at("D1"), "=[2]Datos!A1+1").unwrap();
-        save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
-        assert_eq!(refusals(&file), Vec::<String>::new(), "{way}");
+        save_xlsx(book.save_snapshot(&target, SaveTarget::Document).unwrap()).unwrap();
+        assert_eq!(refusals(&target), Vec::<String>::new(), "{way}");
     }
+}
+
+fn name_link(file: &Path, number: usize) {
+    edit_parts(file, |parts| {
+        for (_, text) in parts
+            .iter_mut()
+            .filter(|(name, _)| name == "xl/workbook.xml")
+        {
+            assert!(text.contains(">[1]Precios!"));
+            *text = text.replace(">[1]Precios!", &format!(">[{number}]Precios!"));
+        }
+    });
+}
+
+// Zenkai writes back the names it read, so one that names such a link stops the save as well.
+#[test]
+fn a_defined_name_that_names_a_link_past_the_limit_stops_the_save_and_says_which() {
+    for way in ["rows", "sheet", "package"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("linked.xlsx");
+        linked_file(&file);
+        name_link(&file, 5_000);
+        let before = std::fs::read(&file).unwrap();
+        let mut book = open_xlsx(&file).unwrap().workbook;
+        match way {
+            "sheet" => book.set_frozen(MAIN, 1, 0).unwrap(),
+            _ => book.set_input(MAIN, at("D1"), "7").unwrap(),
+        }
+        // Another kind of file makes the save write every part.
+        let target = match way {
+            "package" => dir.path().join("linked.xlsm"),
+            _ => file.clone(),
+        };
+        let refused = book.save_snapshot(&target, SaveTarget::Document);
+        assert!(
+            matches!(refused, Err(EngineError::UnlistedLink(5_000))),
+            "{way}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let copy = dir.path().join("copy.xlsx");
+        save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+        assert!(part(&copy, "xl/workbook.xml").contains("[5000]Precios!"));
+    }
+}
+
+#[test]
+fn a_defined_name_may_name_a_link_past_the_limit_while_the_file_lists_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("linked.xlsx");
+    file_with_links(&file, 1_025);
+    name_link(&file, 1_025);
+    let mut book = open_xlsx(&file).unwrap().workbook;
+    book.set_input(MAIN, at("D1"), "7").unwrap();
+    save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
+    assert_eq!(external_links(&file).len(), 1_025);
+    assert!(part(&file, "xl/workbook.xml").contains("[1025]Precios!"));
+    let whole = book.save_snapshot(&file.with_extension("xlsm"), SaveTarget::Document);
+    assert!(matches!(whole, Err(EngineError::UnlistedLink(1_025))));
 }
 
 #[test]
@@ -172,7 +230,6 @@ fn a_formula_may_name_a_link_past_the_limit_while_the_file_lists_it() {
     book.set_input(MAIN, at("D2"), "=[2024]*2").unwrap();
     save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
     assert_eq!(external_links(&file).len(), 1_025);
-    book.set_input(MAIN, at("D3"), "texto").unwrap();
-    let whole = book.save_snapshot(&file, SaveTarget::Document);
+    let whole = book.save_snapshot(&file.with_extension("xlsm"), SaveTarget::Document);
     assert!(matches!(whole, Err(EngineError::UnlistedLink(1_025))));
 }

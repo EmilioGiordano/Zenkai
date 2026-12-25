@@ -13,8 +13,8 @@ use crate::error::EngineError;
 use crate::external_links::names_unlisted;
 use crate::file::Unsupported;
 use crate::fingerprint::{
-    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, name_formulas,
-    sheet_print,
+    BookPrint, FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas,
+    name_formulas, sheet_print,
 };
 use crate::held::Held;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
@@ -54,11 +54,22 @@ impl Stamp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Strings {
     Absent,
-    // The file's shared strings part holds the model's first `n` strings in order.
-    Aligned(usize, EndSpaces),
+    Aligned(FileStrings),
+}
+
+// A shared strings part that holds the model's first `count` strings in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStrings {
+    pub(crate) count: usize,
+    pub(crate) spaces: EndSpaces,
+    // Never less than the part takes: a copy may drop its counts.
+    pub(crate) bytes: u64,
+    // The numbers, in order, of the strings no cell held, which are empty in it. An undo can
+    // bring one back, and then only a save that writes everything writes it.
+    pub(crate) emptied: Arc<[usize]>,
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.
@@ -122,7 +133,7 @@ pub(crate) struct Contents {
     pub(crate) worksheets: Vec<String>,
     pub(crate) strings: Strings,
     pub(crate) styles: StylesBase,
-    pub(crate) book: u64,
+    pub(crate) book: BookPrint,
     // The filter ranges the workbook part names, by sheet position.
     pub(crate) filters: Vec<Option<FilterArea>>,
     // The formulas of the defined names it holds, as `name_formulas` tells them.
@@ -170,35 +181,37 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
-    // Where each sheet of `book` is in the file, None for a new one. Nothing when the file holds
-    // a sheet the book does not, or one that was hidden or shown since.
-    pub(crate) fn origins(&self, book: &Workbook) -> Option<Vec<Option<usize>>> {
+    // Where each sheet of `book` is in the file, None for a new one, which may have the id of one
+    // of `deleted`. Nothing when the file holds another sheet the book does not.
+    pub(crate) fn origins(
+        &self,
+        book: &Workbook,
+        deleted: &HashSet<u32>,
+    ) -> Option<Vec<Option<usize>>> {
         let places: HashMap<u32, usize> = self
             .sheet_ids
             .iter()
             .enumerate()
             .map(|(place, id)| (*id, place))
+            .filter(|(id, _)| !deleted.contains(id))
             .collect();
         let mut origins = Vec::with_capacity(book.worksheets.len());
         for sheet in &book.worksheets {
-            let origin = places.get(&sheet.sheet_id).copied();
-            let in_file = origin.and_then(|place| self.sheet_states.get(place));
-            if *in_file.unwrap_or(&SheetState::Visible) != sheet.state {
-                return None;
-            }
-            origins.push(origin);
+            origins.push(places.get(&sheet.sheet_id).copied());
         }
         let found = origins.iter().flatten().collect::<HashSet<_>>().len();
-        (found == self.sheet_ids.len()).then_some(origins)
+        (found == places.len()).then_some(origins)
     }
 
-    // As if the file held the sheets of `data` where they are now, the new ones empty and in the
-    // parts a save writes them to. `prints` are those of the sheets of `data`.
+    // As if the file held the sheets of `data` where they are now, the new ones visible, empty and
+    // in the parts a save writes them to, and none of `deleted`. `prints` are those of the sheets
+    // of `data`.
     pub(crate) fn arranged(
         &self,
         origins: &[Option<usize>],
         data: ModelData<'_>,
         prints: &[SheetPrint],
+        deleted: &HashSet<u32>,
     ) -> Contents {
         let last_number = self
             .worksheets
@@ -232,10 +245,12 @@ impl Contents {
             sheets: sheets.collect(),
             sheet_ids: sheet_ids(data.book),
             sheet_names: sheet_names.collect(),
-            sheet_states: sheet_states(data.book),
+            sheet_states: arranged(&self.sheet_states, origins, SheetState::Visible),
             filters: arranged(&self.filters, origins, None),
             zooms: arranged(&self.zooms, origins, SheetZoom::default()),
             selected: selected.unwrap_or(self.selected),
+            book: self.book.without_sheets(deleted),
+            names: self.book.left_of(&self.names, deleted),
             held: self.held.arranged(origins),
             remains: arranged(&self.remains, origins, Remains::Nothing),
             kept_table_rels: arranged(&self.kept_table_rels, origins, None),
@@ -467,9 +482,9 @@ impl SavedSlot {
 
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
     // another file by now is left alone.
-    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, part: String) {
+    pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, parts: Vec<String>) {
         let mut unspliceable = base.unspliceable.clone();
-        unspliceable.push(part);
+        unspliceable.extend(parts);
         self.refuse(base, unspliceable, base.sheet_list);
     }
 
@@ -573,7 +588,16 @@ pub(crate) fn opened(
 ) -> Option<SavedFile> {
     let strings = match layout.shared_strings {
         SharedStrings::Absent => Strings::Absent,
-        SharedStrings::Aligned(count, spaces) => Strings::Aligned(count, spaces),
+        SharedStrings::Aligned {
+            items,
+            bytes,
+            spaces,
+        } => Strings::Aligned(FileStrings {
+            count: items,
+            spaces,
+            bytes,
+            emptied: Arc::default(),
+        }),
         SharedStrings::Unaligned => {
             tracing::info!("the shared strings do not line up; the first save writes everything");
             return None;

@@ -348,6 +348,13 @@ pub struct CellStyle {
     pub num_fmt: String,
 }
 
+impl CellStyle {
+    // Excel shows a number under Text as it does under General.
+    pub fn shows_numbers_as_general(&self) -> bool {
+        self.num_fmt == "general" || self.num_fmt == "@"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CellView {
     pub text: String,

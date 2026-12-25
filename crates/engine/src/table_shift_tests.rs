@@ -1045,20 +1045,36 @@ fn deleting_the_sheet_of_a_table_is_no_loss_to_warn_about_on_save() {
     );
 }
 
-// A save that writes every part writes no table part, so a table on a sheet left is still lost.
 #[test]
-fn deleting_a_table_sheet_still_warns_about_the_table_of_a_sheet_left() {
+fn deleting_a_table_sheet_keeps_the_table_of_a_sheet_left() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("two_tables.xlsx");
     let mut book = open_with_tables(&path, &[(0, "Costs"), (1, "Sales")]);
-
     book.delete_sheet(SheetId(1)).unwrap();
-    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+
+    // A save as another kind of file writes every part, and no table part among them.
+    let other = dir.path().join("two_tables.xlsm");
+    let whole = book.save_snapshot(&other, SaveTarget::Copy).unwrap();
     assert!(
-        snapshot.dropped().contains(&Unsupported::Tables),
+        whole.dropped().contains(&Unsupported::Tables),
         "{:?}",
-        snapshot.dropped()
+        whole.dropped()
     );
+
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
+    save_xlsx(snapshot).unwrap();
+    let names: Vec<String> = open_xlsx(&path)
+        .unwrap()
+        .workbook
+        .model
+        .get_model()
+        .workbook
+        .tables
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(names, ["Costs"]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 
-use ironcalc_base::types::{FontUnderline, Style, StyleIncludes};
+use ironcalc_base::types::{Dxf, FontUnderline, NumFmt, Style, StyleIncludes};
 use ironcalc_base::Model;
 
 use crate::error::XlsxError;
@@ -558,6 +558,58 @@ fn test_defined_name_lambda_exports_excel_prefixes() {
 }
 
 #[test]
+fn functions_are_saved_with_the_prefix_excel_expects() {
+    let formulas = [
+        ("FORECAST.LINEAR(4,B1:B3,C1:C3)", "_xlfn."),
+        ("DAYS(10,3)", "_xlfn."),
+        ("GAUSS(1)", "_xlfn."),
+        ("GAMMA.DIST(1,2,3,TRUE)", "_xlfn."),
+        ("CEILING(2.5,1)", ""),
+        ("GAMMALN(4)", ""),
+        ("ISO.CEILING(2.5)", ""),
+    ];
+    let mut model = new_empty_model();
+    for (row, value) in [(1, "1"), (2, "2"), (3, "4")] {
+        for column in [2, 3] {
+            model
+                .set_user_input(0, row, column, value.to_string())
+                .unwrap();
+        }
+    }
+    for (row, (formula, _)) in (1..).zip(formulas) {
+        model
+            .set_user_input(0, row, 1, format!("={formula}"))
+            .unwrap();
+    }
+    model.evaluate();
+
+    let temp_file_name = "temp_file_test_function_prefixes.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let file = fs::File::open(temp_file_name).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut sheet_xml = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("xl/worksheets/sheet1.xml").unwrap(),
+        &mut sheet_xml,
+    )
+    .unwrap();
+    drop(archive);
+    let loaded = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+
+    for (row, (formula, prefix)) in (1..).zip(formulas) {
+        assert!(
+            sheet_xml.contains(&format!(">{prefix}{formula}</f>")),
+            "{prefix}{formula} is not in {sheet_xml}"
+        );
+        assert_eq!(
+            loaded.get_cell_formula(0, row, 1).unwrap(),
+            Some(format!("={formula}"))
+        );
+    }
+}
+
+#[test]
 fn unevaluated_formula_is_an_error_not_a_panic() {
     let mut model = new_empty_model();
     model.set_user_input(0, 1, 1, "=1+1".to_string()).unwrap();
@@ -636,6 +688,7 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
         fills: model.workbook.styles.fills.len(),
         borders: model.workbook.styles.borders.len(),
         cell_xfs: model.workbook.styles.cell_xfs.len(),
+        dxfs: model.workbook.styles.dxfs.len(),
     };
     assert_eq!(
         get_style_items_xml(&model.workbook.styles, before),
@@ -646,6 +699,13 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
     style.fill.color = ironcalc_base::types::Color::Rgb("#FF0000".to_string());
     style.num_fmt = "0.000\" kg\"".to_string();
     model.set_cell_style(0, 1, 1, &style).unwrap();
+    model.workbook.styles.dxfs.push(Dxf {
+        num_fmt: Some(NumFmt {
+            num_fmt_id: 164,
+            format_code: "0.0".to_string(),
+        }),
+        ..Dxf::default()
+    });
 
     let items = get_style_items_xml(&model.workbook.styles, before);
     let styles = crate::export::get_package_parts(&model, crate::export::LoadCalculation::AsSet)
@@ -655,12 +715,14 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
         .unwrap()
         .1;
     assert!(items.num_fmts.starts_with("<numFmt "));
+    assert!(items.dxfs.starts_with("<dxf>"));
     for (items, end) in [
         (&items.num_fmts, "</numFmts>"),
         (&items.fonts, "</fonts>"),
         (&items.fills, "</fills>"),
         (&items.borders, "</borders>"),
         (&items.cell_xfs, "</cellXfs>"),
+        (&items.dxfs, "</dxfs>"),
     ] {
         if !items.is_empty() {
             assert!(styles.contains(&format!("{items}{end}")), "{items}");

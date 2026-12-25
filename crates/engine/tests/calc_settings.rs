@@ -101,19 +101,14 @@ fn written_whole(path: &Path) -> String {
     calc_pr_of(&part).to_string()
 }
 
-// A save after it writes everything.
-fn delete_a_sheet(book: &mut Workbook) {
-    book.delete_sheet(SheetId(1)).unwrap();
-}
-
 // What a save that writes everything makes of `calc_pr`.
 fn saved_whole(calc_pr: &str, reader: XlsxReader) -> String {
     let dir = tempfile::tempdir().unwrap();
-    let path = file_with(dir.path(), calc_pr);
-    let mut book = open(&path, reader);
-    delete_a_sheet(&mut book);
-    save(&book, &path, SaveTarget::Document);
-    written_whole(&path)
+    let book = open(&file_with(dir.path(), calc_pr), reader);
+    // No file of this kind to copy from, so the save writes everything.
+    let other_kind = dir.path().join("book.xlsm");
+    save(&book, &other_kind, SaveTarget::Document);
+    written_whole(&other_kind)
 }
 
 #[test]
@@ -231,19 +226,18 @@ fn undo_a_recovery_copy_and_another_kind_of_file_keep_the_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), ITERATIVE);
     let mut book = open(&path, XlsxReader::Fast);
-    delete_a_sheet(&mut book);
-    let recovery = dir.path().join("recovery.xlsx");
+    book.delete_sheet(SheetId(1)).unwrap();
+    // Each file is of another kind than the one before, so every save writes everything.
+    let recovery = dir.path().join("recovery.xlsm");
     save(&book, &recovery, SaveTarget::Copy);
     assert_eq!(written_whole(&recovery), ITERATIVE_WRITTEN);
 
-    let mut recovered = open(&recovery, XlsxReader::Fast);
-    delete_a_sheet(&mut recovered);
+    let recovered = open(&recovery, XlsxReader::Fast);
     let again = dir.path().join("recovered.xlsx");
     save(&recovered, &again, SaveTarget::Document);
     assert_eq!(written_whole(&again), ITERATIVE_WRITTEN);
 
     book.undo().unwrap();
-    // No file of this kind to copy from, so the save writes everything.
     let other_kind = dir.path().join("book.xlsm");
     save(&book, &other_kind, SaveTarget::Document);
     assert_eq!(written_whole(&other_kind), ITERATIVE_WRITTEN);
@@ -254,11 +248,12 @@ fn a_workbook_that_left_memory_wakes_with_its_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), ITERATIVE);
     let mut book = open(&path, XlsxReader::Fast);
-    delete_a_sheet(&mut book);
+    book.delete_sheet(SheetId(1)).unwrap();
     let dump = dir.path().join("dump.bin");
     let kept = book.hibernate(&dump).unwrap();
     drop(book);
     let woken = Workbook::wake(&dump, &kept).unwrap();
-    save(&woken, &path, SaveTarget::Document);
-    assert_eq!(written_whole(&path), ITERATIVE_WRITTEN);
+    let other_kind = dir.path().join("woken.xlsm");
+    save(&woken, &other_kind, SaveTarget::Document);
+    assert_eq!(written_whole(&other_kind), ITERATIVE_WRITTEN);
 }

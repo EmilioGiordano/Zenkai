@@ -117,7 +117,7 @@ fn a_file_that_cannot_be_written_fails_the_save_with_the_error_of_the_system() {
             if *path == temp && source.raw_os_error().is_some()),
         "{failed:?}"
     );
-    assert!(refused.rows.is_none(), "the sheet can still be copied");
+    assert!(refused.rows.is_empty(), "the sheet can still be copied");
 }
 
 #[test]

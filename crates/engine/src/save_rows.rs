@@ -16,7 +16,7 @@ use ironcalc::base::has_parse_error;
 use ironcalc::base::types::{Cell, Row, Worksheet};
 use ironcalc::export::{SharedFormula, ValueMetadata, row_styles, write_rows_xml};
 use zenkai_xlsx_reader::{
-    AnchorKind, BasePackage, ReachingAnchor, RowSpan, ViewZoom, cannot_splice,
+    AnchorKind, BasePackage, ReachingAnchor, RowSpan, ViewEdit, cannot_splice,
 };
 
 use crate::circular_errors::CircularErrors;
@@ -77,9 +77,9 @@ pub(crate) fn dirty_blocks(
 
 pub(crate) struct RowJob {
     pub(crate) part: String,
-    pub(crate) zoom: Option<ViewZoom>,
+    pub(crate) views: ViewEdit,
     // Only the rows in `spans`, with their formulas renumbered into `formulas`.
-    sheet: Worksheet,
+    pub(crate) sheet: Worksheet,
     pub(crate) formulas: Vec<(Node, StaticResult)>,
     keep_value: HashSet<i32>,
     // Every row written in `spans`, in order.
@@ -272,7 +272,7 @@ pub(crate) fn row_job(
     let keep_value = data.keep_value(index, &formulas, circular_errors)?;
     Ok(RowJob {
         part,
-        zoom: None,
+        views: ViewEdit::default(),
         dimension: bounds_reference(bounds),
         sheet: small,
         formulas,
@@ -391,7 +391,7 @@ pub(crate) fn write_rows<W: Write + Seek>(
     base.splice_rows(
         &job.part,
         &job.dimension,
-        job.zoom.as_ref(),
+        (!job.views.is_empty()).then_some(&job.views),
         &job.spans,
         &mut buffered,
         |span, reaching, out| job.write_span(span, reaching, &styles, value_metadata, out),

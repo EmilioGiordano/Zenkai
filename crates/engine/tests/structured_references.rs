@@ -221,7 +221,7 @@ fn fast_reader_saves_typed_structured_references_as_typed() {
     }
 }
 
-// A save that writes every part drops the table, so a formula that named it is written as
+// A save as another kind of file writes every part and drops the table, so a formula that named it is written as
 // the range it reads: Excel would drop a formula naming a table the file lacks.
 fn a_save_without_the_table_writes_ranges(reader: XlsxReader) {
     let dir = tempfile::tempdir().unwrap();
@@ -232,11 +232,9 @@ fn a_save_without_the_table_writes_ranges(reader: XlsxReader) {
         .unwrap();
     book.set_input(SHEET, at("G3"), "=Tbl1[[#This Row],[Qty]]*2")
         .unwrap();
-    let added = book.add_sheet().unwrap();
-    book.hide_sheet(added).unwrap();
     assert_eq!(book.input(SHEET, at("D1")), "=SUM(Tbl1[Qty])");
 
-    let saved = dir.path().join("saved.xlsx");
+    let saved = dir.path().join("saved.xlsm");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
     assert!(!has_part(&saved, "xl/tables/table1.xml"));
     for (cell, formula, value) in [
