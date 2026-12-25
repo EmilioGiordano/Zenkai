@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 
 use zenkai_xlsx_reader::start_tag_names;
 
+use crate::data_validations::text_of;
 use crate::error::EngineError;
 use crate::extended_rules;
 use crate::file::Unsupported;
@@ -176,7 +177,7 @@ pub(crate) fn element_kind(name: &str) -> Option<Unsupported> {
 
 fn check_formula(node: &roxmltree::Node<'_, '_>) -> Result<(), EngineError> {
     zenkai_xlsx_reader::limits::check_formula(
-        node.text().unwrap_or_default(),
+        &text_of(*node),
         node.attribute("ref"),
         node.attribute("t") == Some("shared"),
     )
@@ -234,6 +235,35 @@ mod tests {
             "(".repeat(64),
             ")".repeat(64)
         ));
+        assert!(check_part(fine.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_formula_split_in_parts_is_checked_whole() {
+        // Each half is within the limits, and both together are past them.
+        let deep = ["(".repeat(200), format!("{}1", "(".repeat(200))];
+        let long = ["1+".repeat(2_500), format!("{}1", "1+".repeat(2_500))];
+        for [first, second] in [deep, long] {
+            for split in [
+                format!("{first}<!-- x -->{second}"),
+                format!("<!-- x -->{first}{second}"),
+                format!("{first}<![CDATA[{second}]]>"),
+                format!("{first}<?x y?>{second}"),
+            ] {
+                let formula = sheet(&format!("<c r=\"A1\"><f>{split}</f></c>"));
+                let name = format!(
+                    r#"<workbook><definedNames><definedName name="Foo">{split}</definedName></definedNames></workbook>"#
+                );
+                for part in [formula, name] {
+                    let refused = check_part(part.as_bytes());
+                    assert!(
+                        matches!(refused, Err(EngineError::Unsafe(_))),
+                        "{part:.300}"
+                    );
+                }
+            }
+        }
+        let fine = sheet("<c r=\"A1\"><f>1+<!-- x -->1</f></c>");
         assert!(check_part(fine.as_bytes()).is_ok());
     }
 
