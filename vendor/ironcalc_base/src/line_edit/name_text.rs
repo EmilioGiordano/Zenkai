@@ -366,15 +366,19 @@ pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
         }
         left.push_str(&formula[copied..reference.start]);
         left.push_str(LOST);
-        // The sheet goes with whatever it was followed by: `Sheet1!#REF!`, `Sheet1!Total`.
+        // The sheet goes with what followed it: `Sheet1!#REF!`, `Sheet1!Total`, `Sheet1!Sales[Qty]`.
         // A word before a `!` is the next reference instead.
         let after = &formula[reference.end..];
         let name = word(after).len();
+        let columns = match after[name..].starts_with('[') {
+            true => bracketed(&after[name..])?,
+            false => 0,
+        };
         copied = reference.end
             + match after.starts_with(LOST) {
                 true => LOST.len(),
                 false if after[name..].starts_with('!') => 0,
-                false => name,
+                false => name + columns,
             };
     }
     if copied == 0 {
@@ -530,6 +534,7 @@ mod tests {
             ("data!$A:$A", "#REF!"),
             ("Data!#REF!", "#REF!"),
             ("Data!Total*2", "#REF!*2"),
+            ("SUM(Data!Sales[[#All],[Qty]])*2", "SUM(#REF!)*2"),
             ("Data!Data!A1", "#REF!#REF!"),
             ("Data!Other!A1", "#REF!Other!A1"),
             ("Data!A1Data!A1", "#REF!A1Data!A1"),
