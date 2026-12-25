@@ -314,10 +314,7 @@ pub(crate) fn patch_plan(
     let moved = !origins.iter().flatten().is_sorted()
         || !origins.iter().is_sorted_by_key(|origin| origin.is_none());
     // A parsed formula holds the place of the sheet it reads, so a move changes it too.
-    let copy = match moved || !renamed.is_empty() {
-        true => RowCopy::WhenPossible,
-        false => RowCopy::WhenCheaper,
-    };
+    let edits_other_sheets = moved || !renamed.is_empty();
     let mut written_whole = BTreeSet::new();
     let mut written_errors = Vec::new();
     let mut pending = changed;
@@ -335,6 +332,14 @@ pub(crate) fn patch_plan(
             // is only right while its tables still match their headers.
             let blocks = if intact && !whole.contains(&index) && !base.unspliceable.contains(&part)
             {
+                let allowed = kept_table_rels.get(index).and_then(Option::as_ref);
+                let copy = match edits_other_sheets
+                    && (loses_when_whole(data, carried, &held, index, in_file, allowed)
+                        || loses_errors_when_whole(saved, &prints[index], index))
+                {
+                    true => RowCopy::WhenPossible,
+                    false => RowCopy::WhenCheaper,
+                };
                 dirty_blocks(&saved.sheets[index], &prints[index], copy)
             } else {
                 None
@@ -590,6 +595,38 @@ pub(crate) fn patch_plan(
         contents,
         dropped,
     }))
+}
+
+// Whether the file holds something of the sheet that is not written with it. `in_file` and
+// `allowed`, the table relationships left there, are what the file holds before the save.
+fn loses_when_whole(
+    data: ModelData<'_>,
+    carried: &Carried,
+    held: &Held,
+    index: usize,
+    in_file: Remains,
+    allowed: Option<&BTreeSet<String>>,
+) -> bool {
+    let settings = data
+        .book
+        .worksheets
+        .get(index)
+        .and_then(|sheet| carried.get(sheet.sheet_id));
+    let elements = settings
+        .map(|settings| settings.elements.left_in(in_file))
+        .unwrap_or_default();
+    allowed.is_some_and(|allowed| elements.with_allowed_table_rels(allowed).1)
+        || !held
+            .lost_if_rewritten(index, elements.kinds(), elements.relationships())
+            .is_empty()
+}
+
+fn loses_errors_when_whole(saved: &Contents, print: &SheetPrint, index: usize) -> bool {
+    let now = print.replaced_errors();
+    saved
+        .stored_errors
+        .get(index)
+        .is_some_and(|in_file| in_file.lost_by(now, now))
 }
 
 // A sheet keeps its relationships only while each of its tables can be checked and its

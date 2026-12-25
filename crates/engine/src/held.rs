@@ -34,6 +34,29 @@ impl Owned {
         self.elements.union(&self.linked).copied().collect()
     }
 
+    fn rewritten(&self, written: BTreeSet<Unsupported>, relationships: Relationships) -> Owned {
+        Owned {
+            elements: written,
+            linked: match relationships {
+                // The page setup is written without the id of its printer settings part
+                // (`sheet_settings`), so that link goes even while the part stays.
+                Relationships::Kept => self
+                    .linked
+                    .iter()
+                    .copied()
+                    .filter(|kind| *kind != Unsupported::PrinterSettings)
+                    .collect(),
+                Relationships::TablesOnly => self
+                    .linked
+                    .iter()
+                    .copied()
+                    .filter(|kind| *kind == Unsupported::Tables)
+                    .collect(),
+                Relationships::Dropped => BTreeSet::new(),
+            },
+        }
+    }
+
     // Compared source by source: an element written without, such as a slicer list, is lost
     // even while the relationships still point at parts of the same kind.
     fn lost_in(&self, after: &Owned) -> BTreeSet<Unsupported> {
@@ -184,29 +207,23 @@ impl Held {
             .sheets
             .get_mut(index)
             .ok_or_else(|| rejected("a rewritten sheet is not in the file it is written into"))?;
-        let after = Owned {
-            elements: written,
-            linked: match relationships {
-                // The page setup is written without the id of its printer settings part
-                // (`sheet_settings`), so that link goes even while the part stays.
-                Relationships::Kept => owned
-                    .linked
-                    .iter()
-                    .copied()
-                    .filter(|kind| *kind != Unsupported::PrinterSettings)
-                    .collect(),
-                Relationships::TablesOnly => owned
-                    .linked
-                    .iter()
-                    .copied()
-                    .filter(|kind| *kind == Unsupported::Tables)
-                    .collect(),
-                Relationships::Dropped => BTreeSet::new(),
-            },
-        };
+        let after = owned.rewritten(written, relationships);
         let lost = owned.lost_in(&after);
         *owned = after;
         Ok(lost)
+    }
+
+    // What `rewrite` would return.
+    pub(crate) fn lost_if_rewritten(
+        &self,
+        index: usize,
+        written: BTreeSet<Unsupported>,
+        relationships: Relationships,
+    ) -> BTreeSet<Unsupported> {
+        self.sheets
+            .get(index)
+            .map(|owned| owned.lost_in(&owned.rewritten(written, relationships)))
+            .unwrap_or_default()
     }
 }
 
