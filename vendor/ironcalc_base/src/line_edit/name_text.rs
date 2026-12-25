@@ -99,7 +99,7 @@ pub(super) fn bracketed(text: &str) -> Option<usize> {
 
 // The length of the error at the start of `text`, 0 if there is none. No sheet follows a `#`, so a
 // word there with a `!` is an error too, as the `#FIELD!` no language here has.
-fn error_literal(text: &str) -> usize {
+pub(super) fn error_literal(text: &str) -> usize {
     let known = errors_of_every_language()
         .flat_map(Errors::texts)
         .filter(|error| text.starts_with(error))
