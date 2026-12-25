@@ -8,7 +8,7 @@ use zenkai_types::{CellPos, CellRef, ContentSpan, Range, SheetChange, SheetId};
 // With more areas written, reading every cell costs less than looking for each in them.
 const MAX_AREAS_COMPARED: usize = 16;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CellChange {
     pub cell: CellRef,
     pub old: String,
@@ -21,7 +21,7 @@ pub struct CellChange {
 
 // The changes of a write and where the engine was when it left them, to follow them from there.
 // The cells are shared, so what runs off the UI thread takes them without copying them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Written {
     // The `sheet_key` of the sheet, whose index changes. A write is in one sheet.
     sheet: Option<u32>,
@@ -143,7 +143,7 @@ fn moved_change(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Batch {
     pub agent: String,
     pub sheet_name: String,
@@ -184,8 +184,8 @@ impl Batch {
                 // The entries repeat the old and new inputs, which count once.
                 change.old.len()
                     + change.new.len()
-                    + change.before.format_bytes()
-                    + change.after.format_bytes()
+                    + change.before.bytes_besides_input()
+                    + change.after.bytes_besides_input()
             })
             .sum()
     }
@@ -206,7 +206,7 @@ fn row_major(change: &CellChange) -> (SheetId, u32, u16) {
 
 // What the agents changed and the user has not decided on yet, oldest write first. The bar
 // works on the oldest batch; a cell written again moves to the newer batch.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Review {
     batches: Vec<Batch>,
     cursor: usize,
