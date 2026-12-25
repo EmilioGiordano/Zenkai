@@ -316,6 +316,11 @@ GitHub Actions, in `.github/workflows/`:
   on macOS. Jobs time out after 45 minutes.
 - `deny.yml` (PRs that change `Cargo.toml`, `Cargo.lock` or `deny.toml`, weekly, and manual
   runs): `cargo deny check` on Linux.
+- `redproof.yml` (pull requests that change Rust files under `crates/` or `vendor/`): takes each
+  changed function back to its old body, runs the PR's new tests and lists in the run summary the
+  functions that no new test notices. Information only: gaps never fail the job. It leaves out
+  `crates/app` and `crates/grid`, whose GPUI build is too long for it. To run it locally, see
+  [redproof](https://github.com/EmilioGiordano/basegraph/blob/main/tools/redproof/README.md).
 - `bench.yml` (manual runs only): builds the benchmark in release on Windows and runs the
   baseline check above. Each run uploads its numbers as the `bench-current` artifact.
 - `app-build.yml` (manual runs): joins the pull requests given on `main` and builds the Windows
