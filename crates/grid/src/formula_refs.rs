@@ -20,8 +20,17 @@ pub fn reference_text(anchor: CellPos, corner: CellPos) -> String {
     range.to_string()
 }
 
-// Byte after the string literal or quoted sheet name that opens at `open`, where a doubled
-// quote does not close it. None while it is still open.
+// Byte after the string literal, quoted sheet name or bracketed table reference that opens
+// at `open`; nothing inside them is a cell reference. None while it is still open.
+fn enclosed_end(text: &str, open: usize) -> Option<usize> {
+    if text.as_bytes()[open] == b'[' {
+        brackets_end(text, open)
+    } else {
+        quoted_end(text, open)
+    }
+}
+
+// A doubled quote does not close the text.
 fn quoted_end(text: &str, open: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let quote = bytes[open];
@@ -38,14 +47,32 @@ fn quoted_end(text: &str, open: usize) -> Option<usize> {
     None
 }
 
-fn is_quoted_at(text: &str, caret: usize) -> bool {
+// In a table reference an apostrophe escapes the next character: `Sales['# Items]`.
+fn brackets_end(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0;
+    let mut chars = text[open..].char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\'' => {
+                chars.next();
+            }
+            '[' => depth += 1,
+            ']' if depth == 1 => return Some(open + at + 1),
+            ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_enclosed_at(text: &str, caret: usize) -> bool {
     let mut from = 0;
-    while let Some(at) = text[from..].find(['"', '\'']) {
+    while let Some(at) = text[from..].find(['"', '\'', '[']) {
         let open = from + at;
         if caret <= open {
             return false;
         }
-        match quoted_end(text, open) {
+        match enclosed_end(text, open) {
             Some(end) if end <= caret => from = end,
             _ => return true,
         }
@@ -64,8 +91,8 @@ pub fn references(formula: &str) -> Vec<Range> {
     let mut i = 1;
     while i < bytes.len() {
         let b = bytes[i];
-        if matches!(b, b'"' | b'\'') {
-            match quoted_end(formula, i) {
+        if matches!(b, b'"' | b'\'' | b'[') {
+            match enclosed_end(formula, i) {
                 Some(end) => i = end,
                 None => break,
             }
@@ -98,7 +125,7 @@ pub fn cycle_reference(text: &str, caret: usize) -> Option<(String, usize)> {
     if !text.starts_with('=') || caret > text.len() || !text.is_char_boundary(caret) {
         return None;
     }
-    if is_quoted_at(text, caret) {
+    if is_enclosed_at(text, caret) {
         return None;
     }
     let is_ref_char = |c: char| c.is_ascii_alphanumeric() || c == '$';
@@ -202,6 +229,13 @@ mod tests {
     }
 
     #[test]
+    fn a_table_reference_holds_no_references_and_hides_none_after_it() {
+        assert_eq!(texts("=SUM(Sales['# Items])+B2"), ["B2"]);
+        assert_eq!(texts("=SUM(Sales[[A1]:[it''s '] D4]])+B2"), ["B2"]);
+        assert_eq!(texts("=B2+Sales[A1"), ["B2"]);
+    }
+
+    #[test]
     fn point_mode_only_after_an_operator_at_the_end() {
         assert!(accepts_reference("=", 1));
         assert!(accepts_reference("=SUM(", 5));
@@ -259,6 +293,16 @@ mod cycle_tests {
     }
 
     #[test]
+    fn f4_cycles_the_reference_after_a_table_reference() {
+        let text = "=SUM(Sales['# Items])+B2";
+        assert_eq!(
+            cycle_reference(text, text.len()).unwrap().0,
+            "=SUM(Sales['# Items])+$B$2"
+        );
+        assert_eq!(cycle_reference("=Sales[A1]", 9), None);
+    }
+
+    #[test]
     fn f4_cycles_the_reference_after_a_quoted_text() {
         assert_eq!(cycle_reference("='x A1'!B2", 10).unwrap().0, "='x A1'!$B$2");
         assert_eq!(cycle_reference("='a\"b'!B2", 9).unwrap().0, "='a\"b'!$B$2");
@@ -279,7 +323,7 @@ mod no_panic {
 
         #[test]
         fn reference_helpers_accept_any_text(
-            text in prop_oneof![any::<String>(), "=[A-Za-z$0-9:!(),.\"ñé +-]{0,24}"],
+            text in prop_oneof![any::<String>(), "=[A-Za-z$0-9:!(),.\"'#\\[\\]ñé +-]{0,24}"],
             caret in 0usize..40,
         ) {
             let caret = caret.min(text.len());
