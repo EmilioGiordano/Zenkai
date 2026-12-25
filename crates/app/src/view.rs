@@ -36,6 +36,8 @@ mod agent_review;
 #[cfg(test)]
 mod agent_review_moves;
 #[cfg(test)]
+mod agent_review_written;
+#[cfg(test)]
 mod alignment_paths;
 #[cfg(test)]
 mod announced_paths;
