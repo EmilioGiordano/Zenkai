@@ -249,6 +249,13 @@ impl EntryContent {
         }
     }
 
+    fn is_stored(&self) -> bool {
+        matches!(
+            self,
+            EntryContent::Stored(_) | EntryContent::StoredPart { .. }
+        )
+    }
+
     // The formula and the cell to write as they are, for one that no input enters. The formula of
     // the cell is set when it is written.
     fn kept_cell(&self, style: i32) -> Option<(Option<String>, Cell)> {
@@ -483,6 +490,9 @@ impl Workbook {
         let mut cells = Vec::new();
         for (down, row) in (0..).zip(rows) {
             for (across, entry) in (0..).zip(row) {
+                if !entry.content.is_stored() {
+                    continue;
+                }
                 let pos = CellPos::new(origin.row.offset(down), origin.col.offset(across));
                 let (row, col) = (row_i32(pos.row), col_i32(pos.col));
                 let style = self

@@ -145,19 +145,22 @@ impl Written {
         if arrays.is_empty() {
             return;
         }
-        let own: HashMap<CellRef, &CellChange> = self
-            .cells
-            .iter()
-            .map(|change| (change.cell, change.as_ref()))
-            .collect();
+        // The changes of a write are kept in row-major order.
+        let own = |older: &CellChange| {
+            let place = row_major(older);
+            let found = self
+                .cells
+                .binary_search_by_key(&place, |change| row_major(change));
+            found.ok().map(|index| &self.cells[index])
+        };
         let taken: HashMap<CellRef, Arc<CellChange>> = arrays
             .into_values()
             .filter(|array| is_whole_array(array))
-            .filter(|array| array.iter().any(|change| own.contains_key(&change.cell)))
+            .filter(|array| array.iter().any(|change| own(change).is_some()))
             .filter_map(|array| {
                 array
                     .into_iter()
-                    .map(|change| match own.get(&change.cell) {
+                    .map(|change| match own(change) {
                         Some(newer) => newer.since(change).map(Arc::new),
                         None => Some(Arc::clone(change)),
                     })
@@ -1382,6 +1385,27 @@ mod tests {
 
     fn values_shown(workbook: &Workbook) -> [String; 7] {
         ["A1", "A2", "A3", "C1", "E1", "E2", "G1"].map(|a1| workbook.cell(SHEET, cell(a1).pos).text)
+    }
+
+    #[test]
+    fn an_array_with_stored_values_an_agent_wrote_over_twice_comes_back() {
+        for (first, again) in [("A1", "A2"), ("E1", "E2")] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut workbook = values_of_an_add_in(&dir.path().join("stored.xlsx"));
+            let whole: &[&[&str]] = if first == "A1" {
+                &[&["x"], &["x"], &["x"]]
+            } else {
+                &[&["x"], &["x"]]
+            };
+            let mut review = Review::default();
+            for (start, rows) in [(first, whole), (again, &[&["y"][..]][..])] {
+                let changes = write_over(&mut workbook, start, rows);
+                record_now(&mut review, &workbook, changes);
+                catch_up(&mut review, &workbook);
+            }
+            reject_every_batch(&mut review, &mut workbook);
+            assert_eq!(values_shown(&workbook), VALUES_OF_THE_ADD_IN, "{first}");
+        }
     }
 
     #[test]
