@@ -2219,6 +2219,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the two patches above. Tests: those about a rename and
   `undo_gives_a_decimal_back_in_a_language_that_writes_a_comma` in
   `src/test/user_model/test_name_formulas.rs`.
+- Renaming a name that holds a LAMBDA renames its calls too, which gave `#NAME?` after it: in the
+  cells, in other names and in its own formula. A call to a variable called like the name stays,
+  and so does one that reaches the name of its sheet. A rename to the name of a function is refused
+  when a formula calls the name, as the call would be one to the function, and so is one when a
+  LAMBDA of the workbook calls the name and another scope has one called like it, as that LAMBDA
+  takes the names of the sheet that uses it (`src/name_rename.rs`, `src/name_formulas.rs`,
+  `src/model.rs`). `rename_defined_name_in_node` is replaced by `Renamed`,
+  and `push_children_mut` holds the walk of `change_leaves_and_calls`
+  (`src/expressions/parser/structured_reference.rs`). Needs the patch above. Tests: those about a
+  LAMBDA that is renamed in `src/test/user_model/test_name_formulas.rs`.
 - A formula that uses a name is no longer volatile. The dependency index keeps what a name reads
   once, as a node of its own that the cells using it read, joined in areas of a column: 20 bytes
   for each stretch of rows, and one entry for a filled area. A constant name adds nothing, and
