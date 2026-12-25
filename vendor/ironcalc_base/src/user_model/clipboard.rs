@@ -159,7 +159,8 @@ impl<'a> UserModel<'a> {
         .map_err(|e| format!("Error converting from utf8: '{e}'"))?;
 
         Ok(Clipboard {
-            csv: csv.trim().to_string(),
+            // The blank cells before the first value say in which column it is.
+            csv: csv.trim_end().to_string(),
             data,
             sheet,
             range: (row_start, column_start, row_end, column_end),

@@ -658,3 +658,78 @@ enum PasteWay {
     Paste,
     Values,
 }
+
+// A row with a blank, a quoted text, a number and a text from a formula.
+fn mixed_row() -> Workbook {
+    book_with(&[("B1", "'00123"), ("C1", "5"), ("D1", "=\"00\"&\"7\"")])
+}
+
+#[gpui_kit::test]
+fn a_text_pasted_in_another_workbook_stays_text(cx: &mut TestAppContext) {
+    for paste in [PasteWay::Paste, PasteWay::Values] {
+        let mut app = Harness::open(cx, mixed_row());
+        app.select("A1:D1");
+        app.dispatch(actions::Copy);
+        app.dispatch(actions::NewWorkbook);
+        assert_eq!(app.input("B1"), "");
+        app.select("A3");
+        match paste {
+            PasteWay::Paste => app.dispatch(actions::Paste),
+            PasteWay::Values => app.dispatch(actions::PasteValues),
+        }
+        assert_eq!(app.input("A3"), "");
+        assert_text(&mut app, "B3", "00123");
+        assert_eq!(app.input("C3"), "5");
+        assert_text(&mut app, "D3", "007");
+    }
+}
+
+#[gpui_kit::test]
+fn one_text_pasted_over_a_selection_of_another_workbook_stays_text(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "'00123")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.dispatch(actions::NewWorkbook);
+    app.select("C2:D3");
+    app.dispatch(actions::Paste);
+    for cell in ["C2", "D2", "C3", "D3"] {
+        assert_text(&mut app, cell, "00123");
+    }
+    app.undo();
+    assert_eq!(inputs(&mut app, &["C2", "D2", "C3", "D3"]), [""; 4]);
+}
+
+#[gpui_kit::test]
+fn an_error_pasted_in_another_workbook_stays_an_error(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "=1/0")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.dispatch(actions::NewWorkbook);
+    app.dispatch(actions::Paste);
+    app.select("B1");
+    app.commit_to_selection("=ISERROR(A1)");
+    assert_eq!(
+        app.with_workbook(|book, sheet| book.cell(sheet, at("B1")).text),
+        "TRUE"
+    );
+}
+
+#[gpui_kit::test]
+fn a_paste_over_the_copied_cells_does_not_change_which_are_texts(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "'00123"), ("B1", "5")]));
+    app.select("A1:B1");
+    app.dispatch(actions::Copy);
+    app.select("B1");
+    app.dispatch(actions::Paste);
+    assert_text(&mut app, "B1", "00123");
+    app.dispatch(actions::NewWorkbook);
+    app.select("A3");
+    app.dispatch(actions::Paste);
+    assert_text(&mut app, "A3", "00123");
+    app.select("C3");
+    app.commit_to_selection("=ISNUMBER(B3)");
+    assert_eq!(
+        app.with_workbook(|book, sheet| book.cell(sheet, at("C3")).text),
+        "TRUE"
+    );
+}

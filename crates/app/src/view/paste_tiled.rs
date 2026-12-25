@@ -7,6 +7,7 @@ use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range, SheetId};
 use super::Workspace;
 use super::paste_special_run::{CancelPaste, PasteKind, Pasting};
 use super::remove_duplicates::Origin;
+use crate::clipboard::PastedValue;
 use crate::internal_clip::{InternalClip, is_whole_line};
 use crate::paste_special::State;
 
@@ -61,7 +62,7 @@ fn filled_area(selection: Range, rows: Block, cols: Block, used_end: CellPos) ->
     Some(Range::new(start, end))
 }
 
-pub(super) fn one_value(rows: &[Vec<String>]) -> Option<&str> {
+pub(super) fn one_value(rows: &[Vec<PastedValue>]) -> Option<&PastedValue> {
     match rows {
         [row] => match row.as_slice() {
             [value] => Some(value),
@@ -92,9 +93,9 @@ impl Workspace {
     }
 
     // A formula in the text is pasted once: which cell Excel reads it from is not known.
-    pub(super) fn one_value_target(&self, value: &str, selection: Range) -> Option<Range> {
-        let document = self.documents.active()?;
-        if document.workbook()?.is_formula(value) {
+    pub(super) fn one_value_target(&self, value: &PastedValue, selection: Range) -> Option<Range> {
+        let workbook = self.documents.active()?.workbook()?;
+        if matches!(value, PastedValue::Typed(input) if workbook.is_formula(input)) {
             return None;
         }
         self.fill_target(selection, Block::ONE, Block::ONE)
@@ -142,13 +143,13 @@ impl Workspace {
     pub(super) fn fill_with_outside_value(
         &mut self,
         sheet: SheetId,
-        value: String,
+        value: PastedValue,
         target: Range,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let written = self.edit_over(sheet, window, cx, move |workbook| {
-            workbook.fill_with(sheet, target.start, &value, target)?;
+            value.fill(workbook, sheet, target.start, target)?;
             workbook.areas_around_skipped(sheet, &[target])
         });
         if !written {
