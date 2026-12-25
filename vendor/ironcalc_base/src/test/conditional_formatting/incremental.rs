@@ -1,8 +1,8 @@
+use crate::cf_runs::{CHECKS_PER_CELL, CHECKS_PER_FORMULA_CELL, MAX_FORMATS_CHECKS};
 use crate::cf_types::{
     CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold, PeriodType, TextOperator,
     ValueOperator,
 };
-use crate::incremental::MAX_FORMATS_CHECKS;
 use crate::test::util::{edits_of, new_empty_model};
 use crate::types::{Color, Dxf, Fill};
 use crate::{Recalculation, UserModel};
@@ -350,34 +350,79 @@ fn incremental_conditional_formatting_matches_a_full_evaluation() {
     );
 }
 
-#[test]
-fn an_edit_of_many_cells_applies_many_rules_whole() {
-    const EDITED: i32 = 5000;
-    let most = MAX_FORMATS_CHECKS / EDITED as usize;
-    for (ranges, whole) in [(most, false), (most + 1, true)] {
-        let mut model = new_empty_model();
-        let mut cells = vec![format!("A1:A{EDITED}")];
-        cells.extend((1..ranges).map(|row| format!("C{row}")));
-        for cells in cells.chunks(64) {
-            let rule = cell_is(ValueOperator::GreaterThan, "2500", None);
-            let range = cells.join(" ");
-            model.add_conditional_formatting(0, &range, rule).unwrap();
-        }
-        model.evaluate_indexed();
-        let before = model.conditional_formatting_evaluations();
-        let mut edited = Vec::new();
-        for row in 1..=EDITED {
-            model._set(&format!("A{row}"), &row.to_string());
-            edited.push((0, row, 1));
-        }
-        model.evaluate_incremental(&edits_of(&edited));
-        assert_eq!(model.last_recalculation(), Recalculation::Incremental);
-        let passes = model.conditional_formatting_evaluations() - before;
-        assert_eq!(passes, u64::from(whole), "{ranges} ranges");
-        for (row, results) in [(1, 0), (2500, 0), (2501, 1), (EDITED, 1)] {
-            assert_eq!(model.cf_results(0, row, 1).len(), results, "A{row}");
-        }
+const EDITED: i32 = 5000;
+
+// How many times every rule was applied after editing `EDITED` cells of Sheet1, all in column A
+// but the last, which is in E below the rules when `around` and in A otherwise. The rules look
+// at a cell of column C in the first of `ranges` ranges of `height` rows, one row apart.
+fn whole_passes(rule: &CfRuleInput, sheet: u32, ranges: i32, height: i32, around: bool) -> u64 {
+    let mut model = new_empty_model();
+    model.new_sheet();
+    let cells: Vec<String> = (1..=ranges)
+        .map(|row| format!("C{row}:C{}", row + height - 1))
+        .collect();
+    for cells in cells.chunks(64) {
+        let range = cells.join(" ");
+        model
+            .add_conditional_formatting(sheet, &range, rule.clone())
+            .unwrap();
     }
+    model
+        .add_conditional_formatting(0, "A1:A3", cell_is(ValueOperator::GreaterThan, "1", None))
+        .unwrap();
+    model.evaluate_indexed();
+    let before = model.conditional_formatting_evaluations();
+    let last = if around {
+        (0, ranges + height, 5)
+    } else {
+        (0, EDITED, 1)
+    };
+    let mut edited: Vec<_> = (1..EDITED).map(|row| (0, row, 1)).collect();
+    edited.push(last);
+    for (_, row, column) in &edited {
+        let input = row.to_string();
+        model.set_user_input(0, *row, *column, input).unwrap();
+    }
+    model.evaluate_incremental(&edits_of(&edited));
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    for (row, results) in [(1, 0), (2, 1), (3, 1), (4, 0)] {
+        assert_eq!(model.cf_results(0, row, 1).len(), results, "A{row}");
+    }
+    model.conditional_formatting_evaluations() - before
+}
+
+// The rule over A1:A3 is one more range.
+#[test]
+fn many_rules_beside_many_changed_cells_are_applied_whole() {
+    let rule = cell_is(ValueOperator::GreaterThan, "2500", None);
+    let most = MAX_FORMATS_CHECKS as i32 / EDITED - 1;
+    assert_eq!(whole_passes(&rule, 0, most, 1, true), 0);
+    assert_eq!(whole_passes(&rule, 0, most + 1, 1, true), 1);
+}
+
+#[test]
+fn rules_dearer_than_the_checks_are_applied_only_where_a_cell_changed() {
+    let ranges = MAX_FORMATS_CHECKS as i32 / EDITED;
+    let rules = [
+        (
+            cell_is(ValueOperator::GreaterThan, "2500", None),
+            CHECKS_PER_CELL,
+        ),
+        (formula("=$C1>2500", 1), CHECKS_PER_FORMULA_CELL),
+    ];
+    for (rule, checks_per_cell) in rules {
+        let height = EDITED / checks_per_cell as i32;
+        assert_eq!(whole_passes(&rule, 0, ranges, height - 1, true), 1);
+        assert_eq!(whole_passes(&rule, 0, ranges, height + 1, true), 0);
+    }
+}
+
+#[test]
+fn rules_away_from_many_changed_cells_are_not_applied_again() {
+    let ranges = MAX_FORMATS_CHECKS as i32 / EDITED;
+    let rule = cell_is(ValueOperator::GreaterThan, "2500", None);
+    assert_eq!(whole_passes(&rule, 1, ranges, 1, true), 0);
+    assert_eq!(whole_passes(&rule, 0, ranges, 1, false), 0);
 }
 
 #[test]

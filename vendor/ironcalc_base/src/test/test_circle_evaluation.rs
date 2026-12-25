@@ -3,9 +3,9 @@
 // Once the circles of an opened file have their values back, only what reads them is evaluated
 // again. The result is the one of evaluating the whole workbook again.
 
+use crate::cf_runs::MAX_FORMATS_CHECKS;
 use crate::cf_types::{CfRuleInput, ValueOperator};
 use crate::circles::MAX_EVALUATED_AGAIN;
-use crate::incremental::MAX_FORMATS_CHECKS;
 use crate::test::util::new_empty_model;
 use crate::types::{Cell, Dxf, FormulaValue, Workbook};
 use crate::{Model, UserModel};
@@ -242,8 +242,8 @@ fn large_ranges_that_hold_what_reads_the_circle_are_read_again() {
     }
 }
 
-// Whether opening applied every rule again, with 5,000 cells that read a circle and rules over
-// `ranges` ranges of a cell none of them reaches.
+// Whether opening applied every rule again, with 5,001 cells that read a circle and rules over
+// `ranges` ranges of a cell between them that none reaches.
 fn applies_every_rule_again(ranges: usize) -> bool {
     let mut model = new_empty_model();
     for (cell, input, _) in CIRCLE {
@@ -252,6 +252,7 @@ fn applies_every_rule_again(ranges: usize) -> bool {
     for row in 4..=5000 {
         model._set(&format!("A{row}"), "=A1");
     }
+    model._set("E20000", "=A1");
     for (cell, value) in [("A1", 5.0), ("A2", 7.0)] {
         store(&mut model, cell, FormulaValue::Number(value));
     }
@@ -274,7 +275,7 @@ fn applies_every_rule_again(ranges: usize) -> bool {
 
 #[test]
 fn formats_are_applied_whole_when_looking_for_the_changed_ones_takes_longer() {
-    let most = MAX_FORMATS_CHECKS / 5000;
+    let most = MAX_FORMATS_CHECKS / 5001;
     assert!(!applies_every_rule_again(most));
     assert!(applies_every_rule_again(most + 1));
 }
