@@ -3453,6 +3453,7 @@ impl Workspace {
             .child(
                 div()
                     .id("add-sheet")
+                    .debug_selector(|| "add-sheet".into())
                     .role(Role::Button)
                     .aria_label(t!("sheet.add"))
                     .key_context("PaneStop")
