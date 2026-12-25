@@ -1383,16 +1383,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   kept. The whole workbook is evaluated again, as before, when it holds a formula that spills or
   one of the cells to evaluate is an array, when a circle was left without its values or another
   comes to light, and past `MAX_EVALUATED_AGAIN` (1,000,000 cells) or `MAX_DEPENDENT_VISITS`
-  readers looked at. The conditional formats are applied whole when finding the ones those cells
-  change would look at cells more than `MAX_FORMATS_CHECKS` (50,000,000) times. In any
-  incremental recalculation the cells of a formula rule that read the changed ones are listed
+  readers looked at. After an edit, as when those cells are evaluated again on opening, a
+  rule looks only at the changed cells of the sheets it covers or reads, and at none away from the
+  box around them. The conditional formats are applied whole when those looks pass
+  `MAX_FORMATS_CHECKS` (50,000,000) and also `CHECKS_PER_CELL` (175) for each cell of the ranges
+  of every rule, `CHECKS_PER_FORMULA_CELL` (325) for those of a formula rule or
+  `CHECKS_PER_RANKED_CELL` (50) for those of a top or bottom rule (`update_formats` in
+  `src/cf_runs.rs`). Otherwise, the cells of a formula rule that read the changed ones are listed
   once for all the changed cells they read through an absolute reference, and the rule is
-  evaluated over its whole range past `MAX_LISTED_READERS` (16,777,216) readers listed, which
-  only several long references that move with the cell reach
+  evaluated over its whole range past `MAX_LISTED_READERS` (16,777,216) readers listed, which only
+  several long references that move with the cell reach
   (`evaluate_over_circles` in `src/incremental.rs`, `src/circles.rs`, `src/open_budget.rs`,
-  `src/dependency_index.rs`, `formats_checks` and `cells_reading` in `src/cf_runs.rs`). Needs
+  `src/dependency_index.rs`, `is_whole_pass_cheaper` and `cells_reading` in `src/cf_runs.rs`). Needs
   the patch above and the conditional formatting one of the incremental recalculation.
-  Tests: `src/test/test_circle_evaluation.rs`, `src/cf_runs.rs`.
+  Tests: `src/test/test_circle_evaluation.rs`, `src/cf_runs.rs`,
+  `src/test/conditional_formatting/incremental.rs`.
 - `N` and `T` count as functions that give the same value wherever their formula is, so a row or
   column edit does not evaluate them again (`src/line_plan.rs`). Needs the patch that works out
   which formulas such an edit may change. Test: `src/test/test_line_recalculation.rs`.
