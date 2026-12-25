@@ -1,8 +1,10 @@
 // The format the fill handle gives each cell: the whole one of the source cell it repeats, also
 // where a series sets the value, as in Excel.
 
+use std::collections::HashMap;
+
 use ironcalc::base::number_format::get_num_fmt_str;
-use ironcalc::base::types::{Cell, SpillValue};
+use ironcalc::base::types::{Cell, SpillValue, Styles};
 use zenkai_types::{CellPos, Range, SheetId};
 
 use crate::auto_filter::worksheet;
@@ -17,13 +19,88 @@ pub(crate) struct SourceFormat {
     // later would be entered as text, so it goes in as General and gets `style` once written.
     pub entered_under: i32,
     pub is_formula: bool,
+    pub is_text: bool,
+    pub quote_prefix: bool,
     // Text entered under the Text format loses the apostrophe it was typed with.
     pub loses_apostrophe: bool,
     // Whether the cell may show another style than `style` once its contents are entered.
     pub given_back: bool,
 }
 
+pub(crate) struct WrittenLine<'a> {
+    pub line: Range,
+    pub rows: &'a [Vec<String>],
+    pub is_series: bool,
+    // Whether one of its sources is `given_back`.
+    pub given_back: bool,
+}
+
+// (row, column, style index)
+pub(crate) type StyledCell = (i32, i32, i32);
+
+// The styles the cells of a fill get before their contents are entered and after.
+#[derive(Default)]
+pub(crate) struct FillStyles {
+    pub before: Vec<StyledCell>,
+    pub after: Vec<StyledCell>,
+}
+
+fn is_text_format(styles: &Styles, style: i32) -> bool {
+    usize::try_from(style)
+        .ok()
+        .and_then(|index| styles.cell_xfs.get(index))
+        .is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@")
+}
+
+// Whether `text`, entered in a cell that is not formatted as Text, leaves it in the style of its
+// source once that style is given to it.
+fn may_be_styled_after(text: &str, format: SourceFormat, line: &WrittenLine) -> bool {
+    if line.given_back || text.is_empty() {
+        return true;
+    }
+    // A series of texts may write one that reads as a date, which brings a format of its own.
+    let quoted = text.starts_with('\'');
+    (quoted || (format.is_text && !line.is_series)) && quoted == format.quote_prefix
+}
+
 impl Workbook {
+    // A cell that does not exist is not created only to hold a style while it is written: the
+    // undo and the recalculation would then go through it twice.
+    pub(crate) fn fill_styles(
+        &self,
+        sheet: SheetId,
+        lines: &[WrittenLine],
+        format_at: impl Fn(CellPos) -> SourceFormat,
+    ) -> Result<FillStyles, EngineError> {
+        let model = self.model.get_model();
+        let ws = worksheet(model, sheet)?;
+        let mut text_formats: HashMap<i32, bool> = HashMap::new();
+        let mut reads_as_text = |style: i32| {
+            *text_formats
+                .entry(style)
+                .or_insert_with(|| is_text_format(&model.workbook.styles, style))
+        };
+        let mut found = FillStyles::default();
+        for written in lines {
+            let texts = written.rows.iter().flatten();
+            for (pos, text) in written.line.positions().zip(texts) {
+                let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+                let format = format_at(pos);
+                let only_after = ws.cell(row, col).is_none()
+                    && may_be_styled_after(text, format, written)
+                    && !reads_as_text(format.entered_under)
+                    && !reads_as_text(ws.get_style(row, col));
+                if !only_after {
+                    found.before.push((row, col, format.entered_under));
+                }
+                if only_after || written.given_back {
+                    found.after.push((row, col, format.style));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     pub(crate) fn source_formats(
         &self,
         sheet: SheetId,
@@ -32,11 +109,6 @@ impl Workbook {
         let model = self.model.get_model();
         let ws = worksheet(model, sheet)?;
         let styles = &model.workbook.styles;
-        let format = |style: i32| {
-            usize::try_from(style)
-                .ok()
-                .and_then(|index| styles.cell_xfs.get(index))
-        };
         Ok(line
             .map(|pos| {
                 let (row, col) = (row_i32(pos.row), col_i32(pos.col));
@@ -49,15 +121,19 @@ impl Workbook {
                     Some(Cell::SpillCell(spill)) => !matches!(spill.v, SpillValue::Text(_)),
                     _ => false,
                 };
-                let xf = format(style);
-                let is_text_format =
-                    xf.is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@");
+                let is_text_format = is_text_format(styles, style);
+                let quote_prefix = usize::try_from(style)
+                    .ok()
+                    .and_then(|index| styles.cell_xfs.get(index))
+                    .is_some_and(|xf| xf.quote_prefix);
                 let as_general = is_formula || (is_value && is_text_format);
-                let loses_apostrophe = is_text_format && xf.is_some_and(|xf| xf.quote_prefix);
+                let loses_apostrophe = is_text_format && quote_prefix;
                 SourceFormat {
                     style,
                     entered_under: if as_general { 0 } else { style },
                     is_formula,
+                    is_text: matches!(cell, Some(Cell::SharedString { .. })),
+                    quote_prefix,
                     loses_apostrophe,
                     // A formula takes the number format of the cells it reads, and a number written
                     // as 1E-06 takes a scientific one.
@@ -70,34 +146,29 @@ impl Workbook {
     pub(crate) fn check_whole_arrays(
         &self,
         sheet: SheetId,
-        lines: &[Range],
+        lines: &[WrittenLine],
     ) -> Result<(), EngineError> {
         let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
         if lines
             .iter()
-            .any(|line| array_split_by(sheet_data, *line).is_some())
+            .any(|written| array_split_by(sheet_data, written.line).is_some())
         {
             return Err(splits_an_array());
         }
         Ok(())
     }
 
-    // The cells of `lines`, which lie in `area`.
+    // `cells` lie in `area`.
     pub(crate) fn give_styles(
         &mut self,
         sheet: SheetId,
         area: Range,
-        lines: &[Range],
-        style_at: impl Fn(CellPos) -> i32,
+        cells: Vec<StyledCell>,
     ) -> Result<(), EngineError> {
-        if lines.is_empty() {
+        if cells.is_empty() {
             return Ok(());
         }
         let _span = tracing::info_span!("fill_styles").entered();
-        let cells = lines
-            .iter()
-            .flat_map(|line| line.positions())
-            .map(|pos| (row_i32(pos.row), col_i32(pos.col), style_at(pos)));
         self.model
             .write_within(sheet, area, |model| {
                 model.set_cells_style_index(sheet.0, cells)
@@ -124,7 +195,56 @@ pub(crate) fn is_dollar_amount(code: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+    use crate::workbook::Engine;
+
+    const SHEET: SheetId = SheetId(0);
+
+    // How many of the nine cells below A1, which A5 is one of, get a style before the write.
+    fn styled_before(text: &str, code: &str, is_series: bool, filled: &str) -> usize {
+        let mut book = Workbook::new_empty().unwrap();
+        let source = CellPos::parse_a1("A1").unwrap();
+        book.set_input(SHEET, source, text).unwrap();
+        book.set_number_format(SHEET, Range::single(source), code)
+            .unwrap();
+        book.set_input(SHEET, CellPos::parse_a1("A5").unwrap(), "old")
+            .unwrap();
+        let format = book.source_formats(SHEET, std::iter::once(source)).unwrap()[0];
+        let rows = vec![vec![filled.to_string()]; 9];
+        let line = WrittenLine {
+            line: Range::parse_a1("A2:A10").unwrap(),
+            rows: &rows,
+            is_series,
+            given_back: format.given_back,
+        };
+        let styles = book.fill_styles(SHEET, &[line], |_| format).unwrap();
+        styles.before.len()
+    }
+
+    #[test]
+    fn only_a_cell_that_exists_is_styled_before_it_is_written() {
+        for (text, code, filled) in [
+            ("5", "general", "5"),
+            ("10%", "0%", "0.1"),
+            ("$10", "$#,##0", "10"),
+            ("3/15/2024", "m/d/yyyy", "45366"),
+            ("5", "@", "5"),
+            ("=1+1", "0%", "=1+1"),
+            ("'10%", "general", "'10%"),
+            ("x", "0%", "x"),
+            ("", "0%", ""),
+        ] {
+            assert_eq!(styled_before(text, code, false, filled), 1, "{text} {code}");
+        }
+    }
+
+    #[test]
+    fn a_new_cell_is_styled_first_where_the_style_decides_what_is_written() {
+        assert_eq!(styled_before("x", "@", false, "x"), 9);
+        assert_eq!(styled_before("Jan 0", "general", true, "Jan 1"), 9);
+    }
 
     #[test]
     fn only_a_plain_dollar_amount_counts_up_from_one_cell() {
