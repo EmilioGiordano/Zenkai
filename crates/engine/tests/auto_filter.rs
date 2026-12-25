@@ -994,7 +994,7 @@ fn subtotal_of_a_filtered_list_is_the_same_after_saving_and_opening() {
     let mut reopened = zenkai_engine::open_xlsx(&path).unwrap().workbook;
     assert_eq!(totals(&reopened), ["150", "2150"]);
     reopened
-        .set_input(SHEET, pos("D1"), "=SUBTOTAL(9,B2:B9)+0")
+        .set_input(SHEET, pos("E1"), "=SUBTOTAL(9,B2:B13)+0")
         .unwrap();
     assert_eq!(totals(&reopened), ["150", "2150"]);
 

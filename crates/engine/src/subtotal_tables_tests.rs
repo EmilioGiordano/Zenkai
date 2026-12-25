@@ -30,6 +30,13 @@ type Edit = fn(&mut Workbook) -> Result<(), crate::EngineError>;
 // it, hidden by hand, which SUBTOTAL leaves out while that filter is on. Readers holds every
 // SUBTOTAL over its first and last columns.
 fn filtered_book(path: &Path) -> Workbook {
+    book_with_filter(path, FILTER_ON_KIND)
+}
+
+const FILTER_ON_KIND: &str =
+    r#"<filterColumn colId="2"><filters><filter val="keep"/></filters></filterColumn>"#;
+
+fn book_with_filter(path: &Path, filter: &str) -> Workbook {
     let mut source = Source::new();
     source.add_worksheet().set_name("Readers").unwrap();
     let sheet = source.add_worksheet().set_name("Data").unwrap();
@@ -53,7 +60,11 @@ fn filtered_book(path: &Path) -> Workbook {
     let columns = columns.map(|name| TableColumn::new().set_header(name));
     let table = Table::new().set_name("Sales").set_columns(&columns);
     sheet.add_table(2, 2, 7, 5, &table).unwrap();
-    std::fs::write(path, with_table_filter(source.save_to_buffer().unwrap())).unwrap();
+    std::fs::write(
+        path,
+        with_table_filter(source.save_to_buffer().unwrap(), filter),
+    )
+    .unwrap();
 
     let mut book = open_xlsx(path).unwrap().workbook;
     for (row, function) in FUNCTIONS.into_iter().enumerate() {
@@ -70,12 +81,9 @@ fn filtered_book(path: &Path) -> Workbook {
 }
 
 // rust_xlsxwriter writes no criteria in the filter of a table.
-fn with_table_filter(file: Vec<u8>) -> Vec<u8> {
+fn with_table_filter(file: Vec<u8>, filter: &str) -> Vec<u8> {
     let bare = r#"<autoFilter ref="C3:F8"/>"#;
-    let filter = concat!(
-        r#"<autoFilter ref="C3:F8"><filterColumn colId="2"><filters><filter val="keep"/>"#,
-        r#"</filters></filterColumn></autoFilter>"#
-    );
+    let filter = format!(r#"<autoFilter ref="C3:F8">{filter}</autoFilter>"#);
     let mut archive = zip::ZipArchive::new(Cursor::new(file)).unwrap();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -86,7 +94,7 @@ fn with_table_filter(file: Vec<u8>) -> Vec<u8> {
         if name == "xl/tables/table1.xml" {
             let text = String::from_utf8(body).unwrap();
             assert!(text.contains(bare), "{text}");
-            body = text.replacen(bare, filter, 1).into_bytes();
+            body = text.replacen(bare, &filter, 1).into_bytes();
         }
         writer
             .start_file(name, zip::write::FileOptions::default())
@@ -225,6 +233,40 @@ fn subtotal_skips_the_filtered_rows_of_a_table_that_moves() {
         book.redo().unwrap();
         assert_eq!(shown(&book), before, "{step}, redone");
         assert_as_a_full_evaluation(&book, step);
+    }
+}
+
+// A hidden button, a sort or blank text in the filter of a table says nothing of its rows.
+#[test]
+fn a_table_filter_without_criteria_leaves_the_rows_hidden_by_hand_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    for filter in [
+        r#"<filterColumn colId="0" hiddenButton="1"/>"#,
+        r#"<filterColumn colId="0" showButton="0"></filterColumn>"#,
+        r#"<sortState ref="C4:F8"><sortCondition ref="C4:C8"/></sortState>"#,
+        "\n  ",
+    ] {
+        let mut book = book_with_filter(&path, filter);
+        assert_eq!(reader(&book, 8, 0), "131", "{filter}");
+        assert_eq!(reader(&book, 19, 0), "11", "{filter}");
+        assert_reads_the_same_with_either_reader(&book, &path, filter);
+        book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+        assert_eq!(reader(&book, 8, 0), "131", "{filter}, moved");
+        assert_as_a_full_evaluation(&book, filter);
+    }
+}
+
+fn assert_reads_the_same_with_either_reader(book: &Workbook, path: &Path, filter: &str) {
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let mut opened = open_xlsx_with(path, reader).unwrap().workbook;
+        let formula = "=SUBTOTAL(9,Data!C4:C10)";
+        opened.set_input(READERS, cell(8, 0), formula).unwrap();
+        assert_eq!(
+            opened.cell(READERS, cell(8, 0)).text,
+            book.cell(READERS, cell(8, 0)).text,
+            "{filter}"
+        );
     }
 }
 
