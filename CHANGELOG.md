@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Linux
 
-- The Linux app starts on Ubuntu 22.04 and later, and on other systems of that age. The 0.1.4 one asked for a newer C library than most of them have, and closed at once.
+- The Linux app starts on Ubuntu 22.04 and later, and on other systems with glibc 2.35 or later. The 0.1.4 one asked for a newer C library than most of them have, and closed at once.
   ([#978](https://github.com/EmilioGiordano/Zenkai/issues/978))
 
 ### Find and replace

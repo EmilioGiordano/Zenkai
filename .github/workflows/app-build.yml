@@ -14,7 +14,7 @@ on:
         options: [windows, linux]
         default: windows
   pull_request:
-    paths: [".github/workflows/app-build.yml"]
+    paths: [".github/workflows/app-build.yml", "packaging/linux/**"]
 
 permissions:
   contents: read
@@ -101,6 +101,8 @@ jobs:
           done
           echo "base $GITHUB_SHA" > app/commit.txt
           if [ -f "$RUNNER_TEMP/commit.txt" ]; then cat "$RUNNER_TEMP/commit.txt" >> app/commit.txt; fi
+          # An artifact loses the permission to run of its files; a tar inside it does not.
+          if [ "$RUNNER_OS" = Linux ]; then tar -czf app.tar.gz app; rm -r app/*; mv app.tar.gz app/; fi
 
       - uses: actions/upload-artifact@v4
         with:
