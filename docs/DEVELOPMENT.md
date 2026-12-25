@@ -313,7 +313,7 @@ GitHub Actions, in `.github/workflows/`:
   to `next` run the same on Linux, Windows and macOS. A push to `main` only warms the cache on all three: it runs
   clippy and builds the test artifacts (`cargo test --workspace --no-run`); runs on `main` are
   never cancelled. The cache is saved on `main` and `next`. A manual dispatch runs everything
-  on macOS. Jobs time out after 30 minutes.
+  on macOS. Jobs time out after 45 minutes.
 - `deny.yml` (PRs that change `Cargo.toml`, `Cargo.lock` or `deny.toml`, weekly, and manual
   runs): `cargo deny check` on Linux.
 - `bench.yml` (manual runs only): builds the benchmark in release on Windows and runs the
