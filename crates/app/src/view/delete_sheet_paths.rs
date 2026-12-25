@@ -40,6 +40,10 @@ fn asked_while_another_opens(cx: &mut TestAppContext) -> (Harness<'_>, WorkbookI
 
     let mut app = Harness::open(cx, two_sheets());
     let asked = active_id(&mut app);
+    // An untitled workbook with no edits would be replaced by the file.
+    app.update(|workspace, _| {
+        workspace.documents.get_mut(asked).unwrap().path = Some("asked.xlsx".into());
+    });
     app.update_in(|workspace, window, cx| {
         workspace.open_path(path, window, cx);
         workspace.delete_sheet(window, cx);
@@ -48,6 +52,7 @@ fn asked_while_another_opens(cx: &mut TestAppContext) -> (Harness<'_>, WorkbookI
     assert!(app.update(|workspace, _| workspace.prompts.blocks_input()));
     let opened = active_id(&mut app);
     assert_ne!(opened, asked, "the file opened behind the question");
+    assert_eq!(sheet_names(&mut app, asked), ["Sheet1", "Sheet2"]);
     (app, asked, opened)
 }
 
@@ -75,15 +80,26 @@ fn nothing_is_deleted_when_the_workbook_of_the_question_is_closed(cx: &mut TestA
 #[gpui_kit::test]
 fn nothing_is_deleted_when_the_workbook_of_the_question_left_memory(cx: &mut TestAppContext) {
     let (mut app, asked, opened) = asked_while_another_opens(cx);
-    app.update(|workspace, _| {
-        let document = workspace.documents.get_mut(asked).unwrap();
-        document.path = Some("asked.xlsx".into());
-        assert!(workspace.documents.unload(asked));
-    });
+    assert!(app.update(|workspace, _| workspace.documents.unload(asked)));
     app.answer_prompt(t!("button.delete"));
     assert_eq!(sheet_names(&mut app, opened), ["Sheet1", "Plan"]);
     assert_eq!(active_id(&mut app), opened);
     assert!(says_not_deleted(&mut app));
+}
+
+#[gpui_kit::test]
+fn a_workbook_still_loading_keeps_its_turn_when_a_sheet_is_deleted(cx: &mut TestAppContext) {
+    let (mut app, asked, opened) = asked_while_another_opens(cx);
+    app.answer_prompt(t!("button.cancel"));
+    app.update_in(|workspace, window, cx| {
+        workspace.switch_to(asked, window, cx);
+        assert!(workspace.documents.unload(opened));
+        workspace.switch_to(opened, window, cx);
+        workspace.delete_confirmed_sheet(asked, "Sheet1".to_string(), window, cx);
+        assert_eq!(workspace.documents.wanted(), Some(opened));
+    });
+    app.settle();
+    assert_eq!(sheet_names(&mut app, asked), ["Sheet2"]);
 }
 
 #[gpui_kit::test]
