@@ -936,7 +936,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `scattered_cells_take_styles_and_only_those_that_change_are_written` and
   `a_style_the_workbook_lacks_or_a_cell_outside_the_sheet_changes_nothing` in
   `src/test/user_model/test_fill_style.rs`.
-- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
+- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths`,
+  `set_column_widths_by_default` (which does not mark them as set by hand) and
   `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
   entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
   and after, and `Diff::SetColumnEntries`, the column entries before and after), where the
@@ -1408,6 +1409,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   row or column when an insert leaves them as they were, which the opposite edit would shrink.
   Needs the patch above that moves cells as they are stored. Test:
   `crates/engine/tests/line_edits.rs`.
+- `UserModel::insert_rows` and `insert_columns` give the new lines the format of the row above
+  or of the column on the left, as Excel does (#778), where IronCalc left them without one:
+  the style of the row or column, and an empty cell where a cell has another one
+  (`src/line_edit/formats.rs`, `CellStore::insert_empty_run` in `src/cell_store.rs`). The
+  quote prefix is left out, as it belongs to the text. `Diff::InsertRows` and
+  `Diff::InsertColumns` keep no format: redo reads the same line again, and undo deletes the
+  new ones with what they hold. `UserModel::insert_rows_with_formats` takes the columns whose
+  new cells look like the row below instead (`RowInsert::from_below`), the ones of a table
+  whose header is above; `Diff::InsertRows` keeps them for redo, so the bitcode encoding of an
+  undo step changed. An insert that would make more than 16 columns of such cells is refused
+  before it changes anything, and `UserModel::check_row_inserts` and `check_column_inserts` tell
+  it for several inserts together. The new lines also take the height set by hand of the row
+  above, or the width of the column on the left when it is not the default one, and are shown
+  even when that line is hidden. A new column with a style and no such width gets the width the
+  caller says a column without an entry has (`UserModel::insert_columns_of_width`), not marked
+  as set by hand. The column entries go in a `Diff::SetColumnEntries` of the same step.
+  `Model::insert_rows` and `insert_columns`, and undoing a deletion, give neither. Needs the patch above that moves cells as they are stored. Tests:
+  in the module, `crates/engine/tests/line_formats.rs` and `crates/engine/tests/line_edits.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:

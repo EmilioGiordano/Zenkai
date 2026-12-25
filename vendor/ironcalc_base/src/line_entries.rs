@@ -8,6 +8,7 @@
 //! exactly.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use crate::auto_filter::ListedRows;
 use crate::constants::{self, LAST_COLUMN, LAST_ROW};
@@ -254,6 +255,41 @@ impl Worksheet {
         slots
     }
 
+    pub(crate) fn column_entry(&self, column: i32) -> Option<Col> {
+        self.column_slots(column, column).pop().flatten()
+    }
+
+    /// The entries of the sheet's columns once the inserted `columns` have `entry`, at the
+    /// width `by_default` when it is one of the default width. `None` when nothing changes, as
+    /// for columns inserted inside a run that already gives them the same.
+    pub(crate) fn plan_inserted_columns(
+        &self,
+        columns: RangeInclusive<i32>,
+        entry: Option<Col>,
+        by_default: f64,
+    ) -> Option<Vec<Col>> {
+        let (first, last) = columns.into_inner();
+        let slots = self.column_slots(first, last);
+        let is_given = |slot: &Option<Col>| match (slot, &entry) {
+            (Some(slot), Some(entry)) => same_column_properties(slot, entry),
+            (Some(slot), None) => {
+                !slot.hidden && slot.style.unwrap_or(0) == 0 && slot.has_default_width()
+            }
+            (None, None) => true,
+            (None, Some(_)) => false,
+        };
+        if slots.iter().all(is_given) {
+            return None;
+        }
+        let entry = entry.map(|mut entry| {
+            if entry.has_default_width() {
+                entry.width = by_default;
+            }
+            entry
+        });
+        self.cols_with_slots(first, last, &vec![entry; slots.len()])
+    }
+
     // `self.cols` with the columns `first` to `last` given as `slots`. An entry that
     // reaches outside is cut at the edge, and the entries outside keep their order.
     // `None` when that changes nothing.
@@ -296,8 +332,12 @@ impl Worksheet {
     /// The entries of the sheet's columns after each column of the runs
     /// `(first, last, width)` takes its width (in the unit of
     /// [crate::Model::set_column_width]), keeping its style and whether it is hidden.
-    /// `None` when nothing changes.
-    pub(crate) fn plan_column_widths(&self, runs: &[(i32, i32, f64)]) -> Option<Vec<Col>> {
+    /// `custom` marks the widths as set by hand. `None` when nothing changes.
+    pub(crate) fn plan_column_widths(
+        &self,
+        runs: &[(i32, i32, f64)],
+        custom: bool,
+    ) -> Option<Vec<Col>> {
         let runs: Vec<(i32, i32, f64)> = runs
             .iter()
             .map(|(first, last, width)| ((*first).max(1), (*last).min(LAST_COLUMN), *width))
@@ -312,14 +352,14 @@ impl Worksheet {
                 match &mut slots[(at - first) as usize] {
                     Some(col) => {
                         col.width = width;
-                        col.custom_width = true;
+                        col.custom_width = custom;
                     }
                     slot => {
                         *slot = Some(Col {
                             min: at,
                             max: at,
                             width,
-                            custom_width: true,
+                            custom_width: custom,
                             hidden: false,
                             style: None,
                         })

@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Rows, columns and sheets
 
+- An inserted column takes the format and the width of the column on its left, and an inserted row the format and the height of the row above, as in Excel. A row inserted right under the header of a table takes the format of the first data row instead of the header's. Before, the new cells had no format, so `007` typed in a column inserted beside a Text one lost its zeros.
+  ([#778](https://github.com/EmilioGiordano/Zenkai/issues/778))
 - Each sheet opens at the zoom its file holds and keeps its own while the workbook is open, instead of one zoom for the whole window. Saving writes the zooms that changed and leaves the other sheets as they were. A zoom alone does not mark the workbook as modified. Zoom now goes up to 400%; a sheet saved below 50% is shown at 50% and its file keeps the zoom it had.
   ([#680](https://github.com/EmilioGiordano/Zenkai/issues/680))
 - Inserting or deleting rows and columns, and undoing it, is faster on large sheets: only the formulas the change can affect are calculated again, instead of all of them.

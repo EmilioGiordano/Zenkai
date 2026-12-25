@@ -1,5 +1,6 @@
 // Spec: inserting, deleting or moving rows and columns moves every cell as it is stored: its
-// type, number bits, text, style, formula and value. Undo brings back the exact sheet and
+// type, number bits, text, style, formula and value. Inserted lines take the format of the line
+// before them. Undo brings back the exact sheet and
 // redo the exact edited one, and an edit that is refused changes nothing.
 #![allow(clippy::unwrap_used)]
 
@@ -365,6 +366,16 @@ impl Edit {
             Edit::InsertColumns(at, count) => model.insert_columns(sheet, at, count),
             Edit::DeleteColumns(at, count) => model.delete_columns(sheet, at, count),
             Edit::MoveColumns(at, count, by) => model.move_columns_action(sheet, at, count, by),
+        }
+    }
+
+    // The cell an inserted one takes its format from.
+    fn origin_of_format(self, row: i32, column: i32) -> Option<(i32, i32)> {
+        let inserted = |line: i32, at: i32, count: i32| at > 1 && (at..at + count).contains(&line);
+        match self {
+            Edit::InsertRows(at, count) => inserted(row, at, count).then_some((at - 1, column)),
+            Edit::InsertColumns(at, count) => inserted(column, at, count).then_some((row, at - 1)),
+            _ => None,
         }
     }
 
@@ -824,12 +835,91 @@ fn check_moved(sheet: &Sheet, edit: Edit, before: &Cells, after: &Cells) -> usiz
         .filter_map(|(_, row, column)| edit.position(*row, *column))
         .collect::<std::collections::BTreeSet<_>>();
     for ((on, row, column), cell) in after {
+        let is_new = edit.origin_of_format(*row, *column).is_some() && cell.kind == "empty";
         assert!(
-            *on != 0 || is_spilled(cell) || landed.contains(&(*row, *column)),
+            *on != 0 || is_spilled(cell) || is_new || landed.contains(&(*row, *column)),
             "{edit:?} made {row},{column}: {cell:?}"
         );
     }
     moved
+}
+
+// The cells the generators reach, some lines past them included.
+const LOOKED_AT: (i32, i32) = (ROWS + 6, SPILL_COLUMN + 5);
+
+// The format of each cell, without the apostrophe, which belongs to its text.
+fn formats(model: &UserModel) -> BTreeMap<(i32, i32), Style> {
+    (1..=LOOKED_AT.0)
+        .flat_map(|row| (1..=LOOKED_AT.1).map(move |column| (row, column)))
+        .map(|(row, column)| {
+            let mut style = model
+                .get_model()
+                .get_style_for_cell(0, row, column)
+                .unwrap();
+            style.quote_prefix = false;
+            ((row, column), style)
+        })
+        .collect()
+}
+
+fn line_style(worksheet: &Worksheet, row: i32, column: i32) -> i32 {
+    let of_row = worksheet.rows.iter().find(|entry| entry.r == row);
+    if let Some(entry) = of_row.filter(|entry| entry.custom_format) {
+        return entry.s;
+    }
+    worksheet
+        .cols
+        .iter()
+        .find(|col| (col.min..=col.max).contains(&column))
+        .and_then(|col| col.style)
+        .unwrap_or(0)
+}
+
+// Each inserted cell shows the format of the one before it, and is stored only when its row
+// and column do not give it.
+fn check_inherited(
+    edit: Edit,
+    before: &BTreeMap<(i32, i32), Style>,
+    model: &UserModel,
+    after: &Cells,
+) {
+    let worksheet = &model.get_model().workbook.worksheets[0];
+    for ((row, column), style) in formats(model) {
+        let Some(origin) = edit.origin_of_format(row, column) else {
+            continue;
+        };
+        assert_eq!(style, before[&origin], "{edit:?} at {row},{column}");
+        if let Some(cell) = after
+            .get(&(0, row, column))
+            .filter(|cell| !is_spilled(cell))
+        {
+            let line = line_style(worksheet, row, column);
+            assert_ne!(cell.style, line, "{edit:?} at {row},{column}");
+        }
+    }
+}
+
+// The width or the height, set by hand, of a line.
+fn custom_size(worksheet: &Worksheet, edit: Edit, line: i32) -> Option<f64> {
+    if edit.on_rows() {
+        let entry = worksheet.rows.iter().find(|entry| entry.r == line)?;
+        entry.custom_height.then_some(entry.height)
+    } else {
+        let mut entries = worksheet.cols.iter();
+        let entry = entries.find(|col| (col.min..=col.max).contains(&line))?;
+        entry.custom_width.then_some(entry.width)
+    }
+}
+
+fn check_inherited_size(edit: Edit, model: &UserModel) {
+    let (Edit::InsertRows(at, count) | Edit::InsertColumns(at, count)) = edit else {
+        return;
+    };
+    let worksheet = &model.get_model().workbook.worksheets[0];
+    for line in at..at + count {
+        let expected = custom_size(worksheet, edit, at - 1);
+        assert_eq!(custom_size(worksheet, edit, line), expected, "{edit:?}");
+    }
 }
 
 proptest! {
@@ -844,6 +934,7 @@ proptest! {
         static MOVED: AtomicU32 = AtomicU32::new(0);
         let mut model = built(&sheet);
         let start = whole(&model);
+        let formatted = formats(&model);
         if edit.apply(&mut model).is_err() {
             prop_assert_eq!(&whole(&model), &start);
             return Ok(());
@@ -866,7 +957,10 @@ proptest! {
         let names = &model.get_model().workbook.defined_names;
         let formulas: Vec<String> = names.iter().map(|name| name.formula.clone()).collect();
         prop_assert_eq!(formulas, targets);
-        let moved = check_moved(&sheet, edit, &start.cells, &cells(&model));
+        let edited = cells(&model);
+        let moved = check_moved(&sheet, edit, &start.cells, &edited);
+        check_inherited(edit, &formatted, &model, &edited);
+        check_inherited_size(edit, &model);
         let total = MOVED.fetch_add(u32::try_from(moved).unwrap(), Ordering::Relaxed);
         if total / 1000 != (total + u32::try_from(moved).unwrap()) / 1000 {
             writeln!(std::io::stderr(), "{total} cells moved").unwrap();

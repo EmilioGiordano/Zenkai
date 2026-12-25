@@ -31,7 +31,8 @@ fn diff_invariant_insert_rows() {
         Diff::InsertRows {
             sheet: 0,
             row: 5,
-            count: 3
+            count: 3,
+            ..
         }
     ));
 }
@@ -281,7 +282,8 @@ fn bulk_insert_rows_undo_redo() {
         Diff::InsertRows {
             sheet: 0,
             row: 3,
-            count: 3
+            count: 3,
+            ..
         }
     ));
 
@@ -603,7 +605,8 @@ fn bulk_operations_large_count() {
         Diff::InsertRows {
             sheet: 0,
             row: 50,
-            count: 100
+            count: 100,
+            ..
         }
     ));
 
