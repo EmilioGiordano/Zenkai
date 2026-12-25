@@ -82,7 +82,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#954](https://github.com/EmilioGiordano/Zenkai/issues/954))
 - A conditional format that calls a newer function, such as `=DAYS(B1,A1)>5`, is saved the way Excel expects. Before, Excel no longer applied the rule.
   ([#849](https://github.com/EmilioGiordano/Zenkai/issues/849))
-- A deleted text, or one of a deleted sheet, no longer stays readable inside the saved file.
+- After a sheet is deleted, or when Zenkai writes the whole file, deleted texts no longer stay readable inside the saved file, except in a copy of a file with macro or dialog sheets. Other saves can still keep the text of a deleted cell that the file already had.
   ([#752](https://github.com/EmilioGiordano/Zenkai/issues/752))
 - Deleting the header row of a table no longer loses the notes of its sheet when saving.
   ([#556](https://github.com/EmilioGiordano/Zenkai/issues/556))
@@ -151,13 +151,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#713](https://github.com/EmilioGiordano/Zenkai/issues/713))
 - Text being typed in a cell is kept when you go to another sheet, add, delete, copy, move or hide one, press Ctrl+Z or save, and while a change of the sheets runs. Before, it was lost without a word.
   ([#904](https://github.com/EmilioGiordano/Zenkai/issues/904), [#930](https://github.com/EmilioGiordano/Zenkai/issues/930), [#947](https://github.com/EmilioGiordano/Zenkai/issues/947), [#949](https://github.com/EmilioGiordano/Zenkai/issues/949))
-- Using the formula bar on a cell with several lines keeps the lines, as in Excel. Before, one key joined them into one.
+- Using the formula bar on a cell with several lines keeps the lines, as in Excel. Before, typing in it, or only opening and leaving it, joined them into one.
   ([#903](https://github.com/EmilioGiordano/Zenkai/issues/903), [#936](https://github.com/EmilioGiordano/Zenkai/issues/936))
 - A text such as `00123`, `+5`, `TRUE` or `=1+1` stays text when it is copied and pasted, also with Paste Values, over filtered rows or in another workbook, instead of becoming a number, a logical value or a formula.
   ([#937](https://github.com/EmilioGiordano/Zenkai/issues/937), [#950](https://github.com/EmilioGiordano/Zenkai/issues/950))
-- Pasting over a whole column or row, or one value copied in another program over a selection, fills the selection, as in Excel.
+- A copy that starts with blank cells keeps its place when pasted in another workbook or another program. Before, the first value moved to the first cell.
+  ([#950](https://github.com/EmilioGiordano/Zenkai/issues/950))
+- Pasting over a whole column or row fills it as far as the sheet is in use, and one value copied in another program fills every selected cell. Before, the paste landed once.
   ([#544](https://github.com/EmilioGiordano/Zenkai/issues/544))
-- In a read-only workbook, inserting and deleting say so first, and a Paste Special that is refused keeps what was cut.
+- In a read-only workbook, Ctrl+- and Ctrl+Shift+= say so before asking for whole rows or columns. A Paste Special that is refused keeps what was cut.
   ([#510](https://github.com/EmilioGiordano/Zenkai/issues/510))
 
 ### Undo and redo
@@ -234,7 +236,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#749](https://github.com/EmilioGiordano/Zenkai/issues/749))
 - Sorting more than 1,000,000 cells is refused with a notice in the language of the app that says the limit.
   ([#464](https://github.com/EmilioGiordano/Zenkai/issues/464))
-- With a filter on, `SUBTOTAL(9)` leaves out the rows hidden by hand too, as in Excel.
+- With a filter on, SUBTOTAL with the functions 1 to 11 leaves out the rows hidden by hand too, as in Excel.
   ([#884](https://github.com/EmilioGiordano/Zenkai/issues/884))
 
 ### Find and replace
