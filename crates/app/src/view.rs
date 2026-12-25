@@ -198,6 +198,8 @@ mod texts;
 mod trace_select;
 #[cfg(test)]
 mod typed_dates_paths;
+#[cfg(test)]
+mod typed_text_paths;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
