@@ -8,7 +8,7 @@
 use std::io::Read;
 use std::path::Path;
 
-use rust_xlsxwriter::{Chart, ChartType, Formula, Workbook as Source};
+use rust_xlsxwriter::{Chart, ChartType, Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, DefinedName, SheetId};
 
@@ -123,6 +123,55 @@ fn a_new_sheet_does_not_take_the_names_of_a_deleted_one() {
     save(&book, &saved, SaveTarget::Document);
     let reopened = open_xlsx(&saved).unwrap().workbook;
     assert_eq!(names(&reopened), ["Global"]);
+}
+
+#[test]
+fn names_lose_the_tables_of_a_deleted_sheet() {
+    let cases = [
+        ("Column", "Other[Q]", "#REF!"),
+        ("Mixed", "SUM(Sales!$A$2,Other[Q])", "SUM(#REF!,#REF!)"),
+        ("Similar", "SUM(Others[Q])", "SUM(Others[Q])"),
+        ("Whole", "ROWS(Other)", "ROWS(#REF!)"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tables.xlsx");
+    let mut source = Source::new();
+    for (sheet, table) in [("Summary", "Others"), ("Sales", "Other")] {
+        let held = source.add_worksheet().set_name(sheet).unwrap();
+        let columns = [TableColumn::new().set_header("Q")];
+        let table = Table::new().set_name(table).set_columns(&columns);
+        held.add_table(0, 0, 2, 0, &table).unwrap();
+        held.write_number(1, 0, 10).unwrap();
+        held.write_number(2, 0, 20).unwrap();
+    }
+    for (name, formula, _) in cases {
+        source.define_name(name, &format!("={formula}")).unwrap();
+    }
+    source.save(&path).unwrap();
+    let expect = |book: &Workbook, target: SaveTarget, is_deleted: bool| {
+        let saved = dir.path().join("saved.xlsx");
+        save(book, &saved, target);
+        let xml = workbook_xml(&saved);
+        for (name, before, after) in cases {
+            let formula = if is_deleted { after } else { before };
+            let written = format!("<definedName name=\"{name}\">{formula}</definedName>");
+            assert!(xml.contains(&written), "{written} in {xml}");
+        }
+    };
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let before = book.defined_names();
+    for target in [SaveTarget::Copy, SaveTarget::Document] {
+        book.delete_sheet(SALES).unwrap();
+        expect(&book, SaveTarget::Copy, true);
+        book.undo().unwrap();
+        assert_eq!(book.defined_names(), before);
+        expect(&book, SaveTarget::Copy, false);
+        book.redo().unwrap();
+        expect(&book, target, true);
+        book.undo().unwrap();
+    }
+    assert_eq!(book.defined_names(), before);
 }
 
 // A chart sheet is not opened, so a save that writes every part has no sheet to write a name that
