@@ -123,6 +123,9 @@ impl Model<'_> {
         let missing = deleted.name.to_uppercase();
         let is_lost = |node: &Node| reads_sheet(node, sheet) || names_missing_sheet(node, &missing);
         let formulas = self.rewrite_formulas(&|node| {
+            if let Node::ParseErrorKind { formula, .. } = node {
+                return with_sheet_lost(formula, &deleted.name);
+            }
             if !any_node(node, &is_lost) {
                 return None;
             }

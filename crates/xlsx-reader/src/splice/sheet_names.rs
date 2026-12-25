@@ -15,6 +15,7 @@ use super::{MAX_FORMULA_BYTES, Markup, Scanner, cannot_splice, scanner, skip_spa
 use crate::drawing_cells::declares_utf8;
 use crate::limits::MAX_FORMULA_CHARS;
 use crate::stream::CHUNK_BYTES;
+use crate::text::with_line_feeds;
 
 // The roots of parts that name no sheet, or only as text a rename leaves alone in Excel.
 const ROOTS_WITHOUT_REFERENCES: [&[u8]; 12] = [
@@ -266,6 +267,14 @@ fn unescaped(raw: &[u8]) -> io::Result<Cow<'_, str>> {
     quick_xml::escape::unescape(text).map_err(cannot_splice)
 }
 
+// An attribute turns its line ends into spaces instead, so this is only for an element.
+fn unescaped_text(raw: &[u8]) -> io::Result<String> {
+    let text = std::str::from_utf8(raw).map_err(cannot_splice)?;
+    let text = with_line_feeds(text.into());
+    let text = quick_xml::escape::unescape(&text).map_err(cannot_splice)?;
+    Ok(text.into_owned())
+}
+
 // Of the markup a part starts with, which may be its XML declaration.
 pub(crate) fn is_utf8_after(markup: &[u8]) -> bool {
     if !markup
@@ -485,8 +494,8 @@ impl<'r, R: Read> Renamed<'r, R> {
         self.scan.text_into(&mut raw)?;
         let renamed = match (may_hold_reference(&raw), self.text) {
             (false, _) => None,
-            (true, Text::PivotSource) => self.renames.in_pivot_source(&unescaped(&raw)?)?,
-            (true, _) => self.renames.in_formula(&unescaped(&raw)?)?,
+            (true, Text::PivotSource) => self.renames.in_pivot_source(&unescaped_text(&raw)?)?,
+            (true, _) => self.renames.in_formula(&unescaped_text(&raw)?)?,
         };
         match renamed {
             Some(renamed) => {

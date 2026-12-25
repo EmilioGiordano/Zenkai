@@ -1,7 +1,11 @@
+use crate::cf_runs::{
+    forced, CHECKS_PER_CELL, CHECKS_PER_FORMULA_CELL, CHECKS_PER_RANKED_CELL, MAX_FORMATS_CHECKS,
+};
 use crate::cf_types::{
     CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold, PeriodType, TextOperator,
     ValueOperator,
 };
+use crate::test::util::{edits_of, new_empty_model};
 use crate::types::{Color, Dxf, Fill};
 use crate::{Recalculation, UserModel};
 
@@ -259,6 +263,39 @@ impl Random {
     }
 }
 
+impl Random {
+    // One that reads only cells of the columns before it, so that none is circular.
+    fn input_at(&mut self, column: i32) -> String {
+        let before = u64::try_from(column - 1).unwrap();
+        if before == 0 || self.below(4) != 0 {
+            return match self.below(9) {
+                0..=5 => self.below(13).to_string(),
+                6 => ["a", "ab", "b"][usize::try_from(self.below(3)).unwrap()].to_string(),
+                7 => "=1/0".to_string(),
+                _ => String::new(),
+            };
+        }
+        let read = char::from(b'A' + u8::try_from(self.below(before)).unwrap());
+        let sheet = 1 + self.below(2);
+        let (first, second) = (1 + self.below(20), 1 + self.below(20));
+        match self.below(3) {
+            0 => format!("=SUM(Sheet{sheet}!{read}{first}:{read}{second})"),
+            1 => format!("=SUBTOTAL(109,Sheet{sheet}!{read}{first}:{read}{second})"),
+            _ => format!("=Sheet{sheet}!{read}{first}+1"),
+        }
+    }
+
+    fn inputs(&mut self, most: u64) -> Vec<(i32, i32, String)> {
+        (0..1 + self.below(most))
+            .map(|_| {
+                let row = 1 + i32::try_from(self.below(20)).unwrap();
+                let column = 1 + i32::try_from(self.below(12)).unwrap();
+                (row, column, self.input_at(column))
+            })
+            .collect()
+    }
+}
+
 fn model_with_rules(random: &mut Random) -> UserModel<'static> {
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     model.new_sheet().unwrap();
@@ -346,6 +383,172 @@ fn incremental_conditional_formatting_matches_a_full_evaluation() {
         incremental_steps * 4 > steps,
         "only {incremental_steps} of {steps} steps were incremental"
     );
+}
+
+const EDITED: i32 = 5000;
+
+// How many times every rule was applied after editing `EDITED` cells of Sheet1, all in column A
+// but the last, which is in E below the rules when `around` and in A otherwise. The rules look
+// at a cell of column C in the first of `ranges` ranges of `height` rows, one row apart.
+fn whole_passes(rule: &CfRuleInput, sheet: u32, ranges: i32, height: i32, around: bool) -> u64 {
+    let mut model = new_empty_model();
+    model.new_sheet();
+    let cells: Vec<String> = (1..=ranges)
+        .map(|row| format!("C{row}:C{}", row + height - 1))
+        .collect();
+    for cells in cells.chunks(64) {
+        let range = cells.join(" ");
+        model
+            .add_conditional_formatting(sheet, &range, rule.clone())
+            .unwrap();
+    }
+    model
+        .add_conditional_formatting(0, "A1:A3", cell_is(ValueOperator::GreaterThan, "1", None))
+        .unwrap();
+    model.evaluate_indexed();
+    let before = model.conditional_formatting_evaluations();
+    let last = if around {
+        (0, ranges + height, 5)
+    } else {
+        (0, EDITED, 1)
+    };
+    let mut edited: Vec<_> = (1..EDITED).map(|row| (0, row, 1)).collect();
+    edited.push(last);
+    for (_, row, column) in &edited {
+        let input = row.to_string();
+        model.set_user_input(0, *row, *column, input).unwrap();
+    }
+    model.evaluate_incremental(&edits_of(&edited));
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    for (row, results) in [(1, 0), (2, 1), (3, 1), (4, 0)] {
+        assert_eq!(model.cf_results(0, row, 1).len(), results, "A{row}");
+    }
+    model.conditional_formatting_evaluations() - before
+}
+
+// The rule over A1:A3 is one more range.
+#[test]
+fn many_rules_beside_many_changed_cells_are_applied_whole() {
+    let rule = cell_is(ValueOperator::GreaterThan, "2500", None);
+    let most = MAX_FORMATS_CHECKS as i32 / EDITED - 1;
+    assert_eq!(whole_passes(&rule, 0, most, 1, true), 0);
+    assert_eq!(whole_passes(&rule, 0, most + 1, 1, true), 1);
+}
+
+#[test]
+fn rules_dearer_than_the_checks_are_applied_only_where_a_cell_changed() {
+    let ranges = MAX_FORMATS_CHECKS as i32 / EDITED;
+    let rules = [
+        (
+            cell_is(ValueOperator::GreaterThan, "2500", None),
+            CHECKS_PER_CELL,
+        ),
+        (formula("=$C1>2500", 1), CHECKS_PER_FORMULA_CELL),
+        (
+            CfRuleInput::Top10 {
+                rank: 10,
+                percent: false,
+                format: dxf(2),
+                stop_if_true: false,
+            },
+            CHECKS_PER_RANKED_CELL,
+        ),
+    ];
+    for (rule, checks_per_cell) in rules {
+        let height = EDITED / checks_per_cell as i32;
+        assert_eq!(whole_passes(&rule, 0, ranges, height - 1, true), 1);
+        assert_eq!(whole_passes(&rule, 0, ranges, height + 1, true), 0);
+    }
+}
+
+#[test]
+fn rules_away_from_many_changed_cells_are_not_applied_again() {
+    let ranges = MAX_FORMATS_CHECKS as i32 / EDITED;
+    let rule = cell_is(ValueOperator::GreaterThan, "2500", None);
+    assert_eq!(whole_passes(&rule, 1, ranges, 1, true), 0);
+    assert_eq!(whole_passes(&rule, 0, ranges, 1, false), 0);
+}
+
+fn model_without_circles(seed: u64) -> UserModel<'static> {
+    let mut random = Random(seed);
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    model.new_sheet().unwrap();
+    for (sheet, range, rule) in rules() {
+        model
+            .add_conditional_formatting(sheet, range, rule)
+            .unwrap();
+    }
+    let subtotal = formula("=SUBTOTAL(109,$A$1:$A$20)>20", 19);
+    model
+        .add_conditional_formatting(1, "C1:C10", subtotal)
+        .unwrap();
+    for sheet in 0..SHEETS {
+        model.set_user_inputs(sheet, random.inputs(150)).unwrap();
+    }
+    model
+}
+
+fn cells(model: &UserModel) -> Vec<String> {
+    let sheets = model.get_model().workbook.worksheets.iter();
+    sheets
+        .map(|sheet| {
+            let mut cells: Vec<_> = sheet.sheet_data.iter().collect();
+            cells.sort_unstable_by_key(|(row, column, _)| (*row, *column));
+            format!("{cells:?} {:?}", sheet.rows)
+        })
+        .collect()
+}
+
+// Applying the formats whole, only where a cell changed or as it costs less gives the same.
+#[test]
+fn both_ways_to_update_the_formats_leave_the_same_workbook() {
+    const WAYS: [Option<bool>; 3] = [Some(true), Some(false), None];
+    let (mut edits, mut incremental, mut applied_whole) = (0u64, 0u64, 0u64);
+    for seed in 0..20u64 {
+        let mut models = WAYS.map(|_| model_without_circles(seed));
+        let mut random = Random(1000 + seed);
+        for step in 0..12 {
+            let what = format!("seed {seed}, step {step}");
+            let kind = random.below(8);
+            let sheet = u32::try_from(random.below(2)).unwrap();
+            let first = 1 + i32::try_from(random.below(20)).unwrap();
+            let hidden = random.below(2) == 0;
+            let inputs = random.inputs(60);
+            let mut outcomes = Vec::new();
+            for (model, way) in models.iter_mut().zip(WAYS) {
+                let before = model.get_model().conditional_formatting_evaluations();
+                outcomes.push(forced::with(way, || match kind {
+                    0 | 1 => model.undo(),
+                    2 => model.redo(),
+                    3 => model.set_rows_hidden(sheet, first, first + 2, hidden),
+                    _ => model.set_user_inputs(sheet, inputs.clone()).map(|_| ()),
+                }));
+                let model = model.get_model();
+                let passes = model.conditional_formatting_evaluations() - before;
+                if kind > 3 {
+                    let is_incremental = model.last_recalculation() == Recalculation::Incremental;
+                    if way == Some(true) {
+                        edits += 1;
+                        incremental += u64::from(is_incremental);
+                        applied_whole += passes;
+                    } else if is_incremental {
+                        assert_eq!(passes, 0, "{what}");
+                    }
+                }
+                let missing = model.missing_dependencies().unwrap_or_default();
+                assert!(missing.is_empty(), "{what}: {missing:?}");
+            }
+            let [whole, others @ ..] = &models;
+            for (other, outcome) in others.iter().zip(&outcomes[1..]) {
+                assert_eq!(outcome, &outcomes[0], "{what}");
+                assert_eq!(results(other), results(whole), "{what}");
+                assert_eq!(styles(other), styles(whole), "{what}");
+                assert_eq!(cells(other), cells(whole), "{what}");
+            }
+        }
+    }
+    assert!(incremental * 2 > edits, "{incremental} of {edits}");
+    assert!(applied_whole * 2 > edits, "{applied_whole} of {edits}");
 }
 
 #[test]

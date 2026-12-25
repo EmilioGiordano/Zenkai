@@ -6,7 +6,7 @@ use crate::ReadError;
 use crate::base::NamesPlace;
 use crate::end_spaces::{EndSpaces, SpaceMarker};
 use crate::links::SheetLinks;
-use crate::package::Package;
+use crate::package::{Package, TextUsers};
 use crate::shared_strings::{SST_HEAD_BYTES, sst_root};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter};
 use crate::styles_part::StyleCounts;
@@ -73,6 +73,7 @@ pub enum SharedStrings {
         items: usize,
         bytes: u64,
         spaces: EndSpaces,
+        users: TextUsers,
     },
     Unaligned,
 }
@@ -120,6 +121,7 @@ pub(crate) fn shared_strings_layout<R: Read + Seek>(
             items,
             bytes,
             spaces,
+            users: package.text_users,
         },
         _ => SharedStrings::Unaligned,
     })
@@ -143,6 +145,15 @@ pub(crate) struct StringScan {
     head: Vec<u8>,
     root_end: RootEnd,
     closing_at: u64,
+    // Where the items start and end, only while a copy asks for it.
+    item_marks: Option<Vec<ItemMark>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ItemMark {
+    Start(u64),
+    // Where the end tag starts; <si/> has none.
+    End(u64),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -182,6 +193,18 @@ impl StringScan {
     // Where the closing tag starts, once one is seen.
     pub(crate) fn closing_at(&self) -> Option<u64> {
         (self.root_end != RootEnd::Unseen).then_some(self.closing_at)
+    }
+
+    pub(crate) fn keep_item_marks(&mut self) {
+        self.item_marks = Some(Vec::new());
+    }
+
+    // Those found since the last call.
+    pub(crate) fn take_item_marks(&mut self) -> Vec<ItemMark> {
+        self.item_marks
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     // How much of the part has been looked at; the rest waits for more bytes.
@@ -248,6 +271,9 @@ impl StringScan {
             RootEnd::Unseen if rest.starts_with(b"<") => {
                 if delimited(b"<si") {
                     self.items += 1;
+                    self.mark(ItemMark::Start(position));
+                } else if delimited(b"</si") {
+                    self.mark(ItemMark::End(position));
                 } else if delimited(b"<sst") {
                     self.unprefixed_root = true;
                 } else if delimited(b"</sst") {
@@ -261,6 +287,12 @@ impl StringScan {
             RootEnd::InTag if rest.starts_with(b">") => self.root_end = RootEnd::Closed,
             RootEnd::InTag | RootEnd::Closed if !space => self.root_end = RootEnd::Followed,
             _ => {}
+        }
+    }
+
+    fn mark(&mut self, mark: ItemMark) {
+        if let Some(marks) = &mut self.item_marks {
+            marks.push(mark);
         }
     }
 
@@ -337,7 +369,7 @@ mod read_tests {
 
     use ironcalc::base::Model;
 
-    use super::{EndSpaces, SharedStrings};
+    use super::{EndSpaces, SharedStrings, TextUsers};
     use crate::styles_part::StylesShape;
 
     fn saved(model: &Model) -> Vec<u8> {
@@ -367,6 +399,7 @@ mod read_tests {
                 items: 2,
                 bytes,
                 spaces: EndSpaces::Marked,
+                users: TextUsers::Worksheets,
             }
         );
         let nothing = crate::SheetLinks::Known(Default::default());

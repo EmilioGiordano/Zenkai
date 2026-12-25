@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     cell_areas::{CellArea, CellSet},
+    cell_hash::CellHashMap,
     cell_store::CellStore,
     cf_index::CfIndex,
     cf_types::{CfCellResult, CfRule, Cfvo},
@@ -34,6 +35,20 @@ const MAX_LISTED_READERS: usize = MAX_PARTIAL_CELLS * MAX_PARTIAL_CELLS;
 // box around them: a cell outside it is outside every range, one inside it only makes the
 // rule be evaluated over its whole range, which is always right.
 const MAX_CHECKED_RANGES: usize = 64;
+// The most checks made to find what changed cells change in the conditional formats without
+// comparing them with applying the formats whole. In a release build a check took 0.4 to 0.9 ns,
+// so this is under 0.05 s, which is not worth a comparison of estimates.
+pub(crate) const MAX_FORMATS_CHECKS: usize = 50_000_000;
+// The checks taken to be worth half of applying a rule to a cell of its range: the low end of the
+// 170 to 800 measured, for opening a file with 200 long rules to apply them whole, which is faster.
+// It costs up to some 5 times the checks when no changed cell reaches the rules.
+pub(crate) const CHECKS_PER_CELL: usize = 175;
+// As above for a formula rule, whose cells took up to 0.8 us with cheaper checks. One that reads
+// long ranges takes longer, which is not counted.
+pub(crate) const CHECKS_PER_FORMULA_CELL: usize = 325;
+// As above for a rule that formats only the first or last values, at 0.1 us a cell. Most of the
+// time of the others goes into keeping what they give to each cell.
+pub(crate) const CHECKS_PER_RANKED_CELL: usize = 50;
 
 // What decides the result of a rule at a cell.
 enum Scope {
@@ -141,6 +156,12 @@ pub(crate) fn inside((row1, column1, row2, column2): Rect, row: i32, column: i32
     (row1..=row2).contains(&row) && (column1..=column2).contains(&column)
 }
 
+fn cells_in((row1, column1, row2, column2): Rect) -> usize {
+    let lines = |first: i32, last: i32| i64::from(last) - i64::from(first) + 1;
+    let lines = |first, last| usize::try_from(lines(first, last)).unwrap_or(0);
+    lines(row1, row2).saturating_mul(lines(column1, column2))
+}
+
 pub(crate) fn bounding_box(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
     rects.reduce(|one, other| {
         (
@@ -210,19 +231,129 @@ fn reads_of(rects: Vec<PrecedentRect>) -> Reads {
     }
 }
 
+struct ChangedOnSheet {
+    sheet: u32,
+    cells: Vec<(i32, i32)>,
+    bounds: Rect,
+}
+
+// Changed cells by sheet, so that a rule looks only at those of the sheets it covers or reads,
+// and at none when it is away from the box around them.
+struct Changed<'c> {
+    set: &'c CellSet,
+    sheets: CellHashMap<u32, ChangedOnSheet>,
+}
+
+impl<'c> Changed<'c> {
+    fn of(set: &'c CellSet) -> Changed<'c> {
+        let mut sheets: CellHashMap<u32, ChangedOnSheet> = CellHashMap::default();
+        for (sheet, row, column) in set.iter() {
+            let on_sheet = sheets.entry(sheet).or_insert_with(|| ChangedOnSheet {
+                sheet,
+                cells: Vec::new(),
+                bounds: (row, column, row, column),
+            });
+            let (row1, column1, row2, column2) = on_sheet.bounds;
+            on_sheet.bounds = (
+                row1.min(row),
+                column1.min(column),
+                row2.max(row),
+                column2.max(column),
+            );
+            on_sheet.cells.push((row, column));
+        }
+        Changed { set, sheets }
+    }
+
+    // The changed cells of the sheet, when the box around them meets `rect`.
+    fn near(&self, sheet: u32, rect: Rect) -> Option<&ChangedOnSheet> {
+        let on_sheet = self.sheets.get(&sheet)?;
+        intersection(on_sheet.bounds, rect).map(|_| on_sheet)
+    }
+
+    fn near_precedent(
+        &self,
+        &(sheet, row1, column1, row2, column2): &PrecedentRect,
+    ) -> Option<&ChangedOnSheet> {
+        self.near(sheet, (row1, column1, row2, column2))
+    }
+
+    fn has_any_in(&self, precedent: &PrecedentRect) -> bool {
+        let &(sheet, row1, column1, row2, column2) = precedent;
+        self.near_precedent(precedent).is_some()
+            && self.set.has_any_in(&CellArea {
+                sheet,
+                first: (row1, column1),
+                last: (row2, column2),
+            })
+    }
+}
+
 impl CfRun {
-    fn reads_changed(&self, changed: &CellSet) -> bool {
+    fn reads_changed(&self, changed: &Changed) -> bool {
         match &self.reads {
             Reads::Nothing => false,
             Reads::Always => true,
-            Reads::Cells(rects) => rects.iter().any(|&(sheet, row1, column1, row2, column2)| {
-                changed.has_any_in(&CellArea {
-                    sheet,
-                    first: (row1, column1),
-                    last: (row2, column2),
-                })
-            }),
+            Reads::Cells(rects) => rects.iter().any(|rect| changed.has_any_in(rect)),
         }
+    }
+
+    // The precedents of a formula rule that may read a changed cell, each with those of its
+    // sheet. `reads` holds the box each one reaches, in the same order.
+    fn precedents_near<'r>(
+        &'r self,
+        readers: &'r Readers,
+        changed: &'r Changed<'r>,
+    ) -> impl Iterator<Item = (&'r OffsetPrecedent, &'r ChangedOnSheet)> {
+        let rects = match &self.reads {
+            Reads::Cells(rects) => rects.as_slice(),
+            Reads::Nothing | Reads::Always => &[],
+        };
+        let precedents = readers.precedents.iter().zip(rects);
+        precedents
+            .filter_map(move |(precedent, rect)| Some((precedent, changed.near_precedent(rect)?)))
+    }
+
+    // How many times `refresh_cf_run` may look at a changed cell to find what it changes.
+    fn checks(&self, sheet: u32, changed: &Changed) -> usize {
+        let ranges = if self.many_ranges() {
+            1
+        } else {
+            self.ranges.len()
+        };
+        let reads = || match &self.reads {
+            Reads::Cells(rects) => {
+                let near = rects.iter().filter_map(|rect| changed.near_precedent(rect));
+                let looked_at = changed.set.areas().len() + changed.set.single_cells().len();
+                near.count().saturating_mul(looked_at)
+            }
+            Reads::Nothing | Reads::Always => 0,
+        };
+        match (scope(&self.rule), &self.readers) {
+            _ if matches!(self.reads, Reads::Always) => 0,
+            (Scope::Formula, Some(readers)) if !self.many_ranges() => self
+                .precedents_near(readers, changed)
+                .map(|(_, on_sheet)| on_sheet.cells.len().saturating_mul(ranges))
+                .fold(0, usize::saturating_add),
+            (Scope::Formula, _) => reads(),
+            (Scope::Cell | Scope::Range, _) => {
+                let own = changed.near(sheet, self.bounds);
+                let own = own.map_or(0, |on_sheet| on_sheet.cells.len().saturating_mul(ranges));
+                own.saturating_add(reads())
+            }
+        }
+    }
+
+    // What evaluating the rule over its whole range costs, as the checks taken for half of it.
+    fn checks_worth_evaluating(&self) -> usize {
+        let checks_per_cell = match &self.rule {
+            CfRule::Formula { .. } => CHECKS_PER_FORMULA_CELL,
+            CfRule::Top10 { .. } | CfRule::Bottom10 { .. } => CHECKS_PER_RANKED_CELL,
+            _ => CHECKS_PER_CELL,
+        };
+        self.ranges.iter().fold(0usize, |checks, &rect| {
+            checks.saturating_add(cells_in(rect).saturating_mul(checks_per_cell))
+        })
     }
 
     fn many_ranges(&self) -> bool {
@@ -253,14 +384,15 @@ impl CfRun {
 
     // The cells of the range whose formula reads one of the `changed` cells, or the whole range
     // once more than `most_listed` readers were listed.
-    fn cells_reading(&self, readers: &Readers, changed: &CellSet, most_listed: usize) -> Refresh {
+    fn cells_reading(&self, readers: &Readers, changed: &Changed, most_listed: usize) -> Refresh {
         let mut cells: HashSet<(i32, i32)> = HashSet::new();
         // Changed cells read through an absolute reference all have the same readers.
         let mut areas_listed: HashSet<Rect> = HashSet::new();
-        let may_repeat = changed.len() > 1;
+        let may_repeat = changed.set.len() > 1;
         let mut listed = 0;
-        for cell in changed.iter() {
-            for precedent in &readers.precedents {
+        for (precedent, on_sheet) in self.precedents_near(readers, changed) {
+            for &(row, column) in &on_sheet.cells {
+                let cell = (on_sheet.sheet, row, column);
                 let Some(area) = precedent.readers_of(cell, readers.anchor) else {
                     continue;
                 };
@@ -272,12 +404,10 @@ impl CfRun {
                         continue;
                     }
                     let (row1, column1, row2, column2) = area;
-                    let size = (i64::from(row2) - i64::from(row1) + 1)
-                        * (i64::from(column2) - i64::from(column1) + 1);
-                    let room = MAX_PARTIAL_CELLS.saturating_sub(cells.len());
-                    let Some(size) = usize::try_from(size).ok().filter(|&size| size <= room) else {
+                    let size = cells_in(area);
+                    if size > MAX_PARTIAL_CELLS.saturating_sub(cells.len()) {
                         return Refresh::Whole;
-                    };
+                    }
                     listed += size;
                     if listed > most_listed {
                         return Refresh::Whole;
@@ -312,6 +442,8 @@ impl Model<'_> {
 
     fn evaluate_every_rule(&mut self) {
         self.conditional_formatting_evaluations += 1;
+        // No rule reads what another gave, and keeping it would hold every result twice.
+        self.cf_runs = Vec::new();
         // Working out a rule changes no cell, so the ranges its formulas read are shared too.
         self.range_totals.start();
         let today = self.cf_today();
@@ -356,20 +488,41 @@ impl Model<'_> {
         self.range_totals.finish();
     }
 
-    // How many times `reevaluate_conditional_formatting` may look at one of the `changed` cells
-    // to find what they change: at each for every range of a rule and every cell it reads.
-    pub(crate) fn formats_checks(&self, changed: &CellSet) -> usize {
-        let runs = self.cf_runs.iter().flat_map(|cf_sheet| &cf_sheet.runs);
-        let checks_per_cell = runs.fold(0usize, |checks, run| {
-            let ranges = run.ranges.len().min(MAX_CHECKED_RANGES);
-            let reads = match (&run.readers, &run.reads) {
-                (Some(readers), _) => ranges.saturating_mul(readers.precedents.len()),
-                (None, Reads::Cells(rects)) => rects.len(),
-                (None, _) => 0,
-            };
-            checks.saturating_add(ranges).saturating_add(reads)
+    // Whether finding what the `changed` cells change costs clearly more than applying every rule.
+    fn is_whole_pass_cheaper(&self, changed: &Changed) -> bool {
+        let runs = || {
+            let sheets = (0u32..).zip(&self.cf_runs);
+            sheets.flat_map(|(sheet, cf_sheet)| cf_sheet.runs.iter().map(move |run| (sheet, run)))
+        };
+        let checks = runs().fold(0usize, |checks, (sheet, run)| {
+            checks.saturating_add(run.checks(sheet, changed))
         });
-        changed.len().saturating_mul(checks_per_cell)
+        checks > MAX_FORMATS_CHECKS
+            && checks
+                > runs().fold(0usize, |worth, (_, run)| {
+                    worth.saturating_add(run.checks_worth_evaluating())
+                })
+    }
+
+    /// Updates the conditional formats after the `changed` cells were evaluated: only where they
+    /// can change something, or whole when finding that costs clearly more. Both give the same.
+    pub(crate) fn update_formats(
+        &mut self,
+        changed: &CellSet,
+        sheets_with_rows_shown_or_hidden: &[u32],
+    ) {
+        if self.cf_runs.iter().all(|cf_sheet| cf_sheet.runs.is_empty()) {
+            return;
+        }
+        let changed = Changed::of(changed);
+        let is_whole = self.is_whole_pass_cheaper(&changed);
+        #[cfg(test)]
+        let is_whole = forced::is_whole().unwrap_or(is_whole);
+        if is_whole {
+            self.evaluate_conditional_formatting();
+        } else {
+            self.reevaluate_conditional_formatting(&changed, sheets_with_rows_shown_or_hidden);
+        }
     }
 
     // Evaluates again only the rules the `changed` cells, or the rows shown or hidden on
@@ -377,9 +530,9 @@ impl Model<'_> {
     // change when the rule looks at one cell at a time. The result is the one
     // `evaluate_conditional_formatting` gives, provided nothing but the `changed` cells and
     // which rows of those sheets are hidden changed since it ran.
-    pub(crate) fn reevaluate_conditional_formatting(
+    fn reevaluate_conditional_formatting(
         &mut self,
-        changed: &CellSet,
+        changed: &Changed,
         sheets_with_rows_shown_or_hidden: &[u32],
     ) {
         let today = self.cf_today();
@@ -390,11 +543,6 @@ impl Model<'_> {
                 continue;
             }
             let sheet = sheet as u32;
-            let on_sheet: Vec<(i32, i32)> = changed
-                .iter()
-                .filter(|(changed_sheet, _, _)| *changed_sheet == sheet)
-                .map(|(_, row, column)| (row, column))
-                .collect();
             let mut blanks_changed = false;
             for at in 0..cf_sheet.runs.len() {
                 let formatted_blanks = cf_sheet.runs[at].formats_blanks();
@@ -404,7 +552,7 @@ impl Model<'_> {
                 {
                     self.evaluate_cf_run(sheet, cf_sheet, at, today);
                 } else {
-                    self.refresh_cf_run(sheet, cf_sheet, at, changed, &on_sheet, today);
+                    self.refresh_cf_run(sheet, cf_sheet, at, changed, today);
                 }
                 blanks_changed |= cf_sheet.runs[at].formats_blanks() != formatted_blanks;
             }
@@ -421,8 +569,7 @@ impl Model<'_> {
         sheet: u32,
         cf_sheet: &mut CfSheet,
         at: usize,
-        changed: &CellSet,
-        on_sheet: &[(i32, i32)],
+        changed: &Changed,
         today: Option<i64>,
     ) {
         let run = &cf_sheet.runs[at];
@@ -431,10 +578,12 @@ impl Model<'_> {
             self.evaluate_cf_run(sheet, cf_sheet, at, today);
             return;
         }
+        let own = changed.near(sheet, run.bounds);
+        let own = own.map_or(&[][..], |on_sheet| on_sheet.cells.as_slice());
         let refresh = match scope(&run.rule) {
             Scope::Range => {
                 if run.reads_changed(changed)
-                    || on_sheet.iter().any(|&(row, column)| run.holds(row, column))
+                    || own.iter().any(|&(row, column)| run.holds(row, column))
                 {
                     Refresh::Whole
                 } else {
@@ -445,7 +594,7 @@ impl Model<'_> {
                 if run.reads_changed(changed) {
                     Refresh::Whole
                 } else {
-                    let own = run.cells_changed_inside(on_sheet);
+                    let own = run.cells_changed_inside(own);
                     if own.is_empty() {
                         Refresh::Nothing
                     } else {
@@ -720,6 +869,28 @@ impl Model<'_> {
     }
 }
 
+// Lets a test choose how the formats are updated on its thread, to compare both ways.
+#[cfg(test)]
+pub(crate) mod forced {
+    use std::cell::Cell;
+
+    thread_local! {
+        static WHOLE: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn is_whole() -> Option<bool> {
+        WHOLE.get()
+    }
+
+    /// Runs `edit` applying the formats whole, only where they change, or as it costs less.
+    pub(crate) fn with<T>(is_whole: Option<bool>, edit: impl FnOnce() -> T) -> T {
+        WHOLE.set(is_whole);
+        let given = edit();
+        WHOLE.set(None);
+        given
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -727,8 +898,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        cell_with_value, inside, CellSet, CfRun, Rect, Refresh, MAX_CHECKED_RANGES,
-        MAX_LISTED_READERS, MAX_PARTIAL_CELLS,
+        cell_with_value, inside, CellSet, CfRun, CfSheet, Changed, Rect, Refresh,
+        MAX_CHECKED_RANGES, MAX_LISTED_READERS, MAX_PARTIAL_CELLS,
     };
     use crate::cf_index::checks;
     use crate::cf_types::{
@@ -905,10 +1076,10 @@ mod tests {
             stop_if_true: false,
         };
         let mut model = planted("A1:A10", rule, 9);
-        model.reevaluate_conditional_formatting(&CellSet::default(), &[]);
+        model.update_formats(&CellSet::default(), &[]);
         assert!(survives(&model, 9));
         model.cf_runs[0].runs[0].day = Some(0);
-        model.reevaluate_conditional_formatting(&CellSet::default(), &[]);
+        model.update_formats(&CellSet::default(), &[]);
         assert!(!survives(&model, 9));
     }
 
@@ -920,7 +1091,7 @@ mod tests {
         let changed: CellSet = (1..=4096).map(|row| (0, row, 1)).collect();
         for (count, kept) in [(4, true), (5, false)] {
             let mut model = planted(&areas(count), text_contains_a(), 5000);
-            model.reevaluate_conditional_formatting(&changed, &[]);
+            model.update_formats(&changed, &[]);
             assert_eq!(survives(&model, 5000), kept, "{count} areas");
         }
     }
@@ -939,7 +1110,7 @@ mod tests {
             let changed: CellSet = (1..=i32::try_from(edited).unwrap())
                 .map(|row| (0, row, 1))
                 .collect();
-            model.reevaluate_conditional_formatting(&changed, &[]);
+            model.update_formats(&changed, &[]);
             assert_eq!(survives(&model, last_row), kept, "{edited} cells");
         }
     }
@@ -951,8 +1122,13 @@ mod tests {
             dxf_id: 0,
             stop_if_true: false,
         };
+        run_of(&mut new_empty_model(), 0, rule, range)
+    }
+
+    // The run of a rule of `sheet`, before it is evaluated.
+    fn run_of(model: &mut Model, sheet: u32, rule: CfRule, range: Rect) -> CfRun {
         let ranges = vec![range];
-        let (reads, readers, hidden_rows_read) = new_empty_model().cf_reads(0, &rule, &ranges);
+        let (reads, readers, hidden_rows_read) = model.cf_reads(sheet, &rule, &ranges);
         CfRun {
             rule,
             ranges,
@@ -971,7 +1147,11 @@ mod tests {
     fn listed(run: &CfRun, edited: i32, most_listed: usize) -> (usize, Option<usize>) {
         let changed: CellSet = (5000..5000 + edited).map(|row| (0, row, 1)).collect();
         checks::take();
-        let refresh = run.cells_reading(run.readers.as_ref().unwrap(), &changed, most_listed);
+        let refresh = run.cells_reading(
+            run.readers.as_ref().unwrap(),
+            &Changed::of(&changed),
+            most_listed,
+        );
         let cells = match refresh {
             Refresh::Nothing => Some(0),
             Refresh::Cells(cells) => Some(cells.len()),
@@ -1006,6 +1186,98 @@ mod tests {
         let run = formula_run("SUM(A1:A10,A1:A20)>0", (1, 3, 900_000, 3));
         assert_eq!(listed(&run, 50, 1500), (1500, Some(69)));
         assert_eq!(listed(&run, 50, 1499).1, None);
+    }
+
+    // A rule that looks at the cell, one with `formula` or one over its range.
+    fn rule_of_kind(kind: i32, formula: String) -> CfRule {
+        let (dxf_id, stop_if_true) = (0, false);
+        match kind % 3 {
+            0 => CfRule::CellIs {
+                operator: ValueOperator::GreaterThan,
+                formula: "50".to_string(),
+                formula2: None,
+                dxf_id,
+                stop_if_true,
+            },
+            1 => CfRule::Formula {
+                formula,
+                dxf_id,
+                stop_if_true,
+            },
+            _ => CfRule::Top10 {
+                rank: 10,
+                percent: false,
+                dxf_id,
+                stop_if_true,
+            },
+        }
+    }
+
+    fn is_whole_after(model: &Model, changed: &[Rect]) -> bool {
+        let cells = changed.iter().flat_map(|&(row1, column1, row2, column2)| {
+            (row1..=row2)
+                .flat_map(move |row| (column1..=column2).map(move |column| (0, row, column)))
+        });
+        model.is_whole_pass_cheaper(&Changed::of(&cells.collect()))
+    }
+
+    // The workbooks of the issue: H1, which 900,000 formulas of column B read, is edited.
+    #[test]
+    fn many_rules_over_or_beside_very_many_changed_cells_are_applied_whole() {
+        const ROWS: i32 = 900_000;
+        let changed = [(1, 2, ROWS, 2), (1, 8, 1, 8)];
+        // Opening evaluates only column B again: 180 million checks for 200 rules over it, and none
+        // for those beside it.
+        let opened = [(1, 2, ROWS, 2)];
+        let mut model = new_empty_model();
+        for rules in [200, 2000, 20_000] {
+            for over in [true, false] {
+                let (column, block) = if over { (2, ROWS / rules) } else { (4, 20) };
+                let runs = (0..rules).map(|at| {
+                    let first = at * block + 1;
+                    let formula = if over {
+                        format!("$B{first}>$D{first}")
+                    } else {
+                        format!("$D{first}>9")
+                    };
+                    let range = (first, column, first + block - 1, column);
+                    run_of(&mut model, 0, rule_of_kind(at, formula), range)
+                });
+                let runs = runs.collect();
+                model.cf_runs = vec![CfSheet {
+                    runs,
+                    ..CfSheet::default()
+                }];
+                assert!(is_whole_after(&model, &changed), "{rules}, over {over}");
+                assert_eq!(is_whole_after(&model, &opened), over, "{rules} on opening");
+                assert!(!is_whole_after(&model, &[(1, 8, 1, 8)]));
+            }
+        }
+    }
+
+    // 60,000 cells pasted where no rule looks, with 1,000 rules over 100,000 rows each.
+    #[test]
+    fn long_rules_the_changed_cells_do_not_reach_are_never_applied_whole() {
+        let pasted = [(1, 1, 60_000, 1)];
+        for sheet in [0, 1] {
+            let mut model = new_empty_model();
+            model.new_sheet();
+            let runs = (0..1000).map(|at| {
+                let rule = rule_of_kind(at, "$D1>9".to_string());
+                run_of(&mut model, sheet, rule, (1, 4, 100_000, 4))
+            });
+            let runs = runs.collect();
+            model.cf_runs = vec![CfSheet::default(), CfSheet::default()];
+            model.cf_runs[sheet as usize].runs = runs;
+            assert!(!is_whole_after(&model, &pasted), "sheet {sheet}");
+            // Nor when the box around the changed cells holds the rules.
+            assert!(!is_whole_after(&model, &[pasted[0], (1, 6, 1, 6)]));
+            let changed: CellSet = (1..=60_000).map(|row| (0, row, 1)).collect();
+            let changed = Changed::of(&changed);
+            let checks = model.cf_runs[sheet as usize].runs.iter();
+            let checks: usize = checks.map(|run| run.checks(sheet, &changed)).sum();
+            assert_eq!(checks, 0, "sheet {sheet}");
+        }
     }
 
     #[test]

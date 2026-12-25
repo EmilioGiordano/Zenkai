@@ -7,7 +7,9 @@ use std::time::SystemTime;
 use ironcalc::base::types::{SheetState, Workbook};
 use ironcalc::export::{LoadCalculation, ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
-use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
+use zenkai_xlsx_reader::{
+    EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings, TextUsers,
+};
 
 use crate::error::EngineError;
 use crate::external_links::names_unlisted;
@@ -67,8 +69,9 @@ pub(crate) struct FileStrings {
     pub(crate) spaces: EndSpaces,
     // Never less than the part takes: a copy may drop its counts.
     pub(crate) bytes: u64,
-    // The numbers, in order, of the strings no cell held, which are empty in it. An undo can
-    // bring one back, and then only a save that writes everything writes it.
+    pub(crate) users: TextUsers,
+    // The numbers, in order, of the strings no cell held, which are empty in it. A save that
+    // copies the part writes back those a cell holds again.
     pub(crate) emptied: Arc<[usize]>,
 }
 
@@ -127,6 +130,15 @@ impl Remains {
     }
 }
 
+// A sheet some save took out of the file, which an undo may bring back.
+#[derive(Clone, Debug)]
+pub(crate) struct TakenOut {
+    id: u32,
+    // `Contents::deletion` of the last file that held it.
+    deletion: u64,
+    held: BTreeSet<Unsupported>,
+}
+
 // What a save knows about the file it writes before the rename gives it a stamp.
 #[derive(Clone, Debug)]
 pub(crate) struct Contents {
@@ -168,6 +180,7 @@ pub(crate) struct Contents {
     // `Carried::deletion` when the file was written. A deleted sheet changes what the others
     // read, also in what a save copies without reading.
     pub(crate) deletion: u64,
+    pub(crate) taken_out: Vec<TakenOut>,
     // By position, as `worksheets`: whether the part holds something Excel refuses, which an
     // earlier Zenkai wrote. The next save writes the sheet whole, edited or not.
     pub(crate) refused_by_excel: Vec<bool>,
@@ -277,6 +290,48 @@ impl Contents {
                 Some(&self.held.of_sheet(source) - &written)
             })
             .flatten()
+            .collect()
+    }
+
+    // What the file held of the sheets that are back in the book since a save took them out, and
+    // `written`, what a save writes of each sheet of the book, lacks.
+    pub(crate) fn lost_with_deletions(
+        &self,
+        data: ModelData<'_>,
+        carried: &Carried,
+        written: &[BTreeSet<Unsupported>],
+    ) -> BTreeSet<Unsupported> {
+        let mut lost = BTreeSet::new();
+        for (id, written) in sheet_ids(data.book).into_iter().zip(written) {
+            let back = self
+                .taken_out
+                .iter()
+                .filter(|sheet| sheet.id == id && !carried.deleted_since(id, sheet.deletion));
+            lost.extend(back.flat_map(|sheet| &sheet.held - written));
+        }
+        lost
+    }
+
+    // The `taken_out` of the file a save of `data` writes after this one.
+    pub(crate) fn taken_out_by(&self, data: ModelData<'_>, carried: &Carried) -> Vec<TakenOut> {
+        let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
+        let in_file = self
+            .sheet_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| TakenOut {
+                id: *id,
+                deletion: self.deletion,
+                held: self.held.of_sheet(index),
+            });
+        self.taken_out
+            .iter()
+            .cloned()
+            .chain(in_file)
+            .filter(|sheet| !sheet.held.is_empty())
+            .filter(|sheet| {
+                !live.contains(&sheet.id) || carried.deleted_since(sheet.id, sheet.deletion)
+            })
             .collect()
     }
 
@@ -592,10 +647,12 @@ pub(crate) fn opened(
             items,
             bytes,
             spaces,
+            users,
         } => Strings::Aligned(FileStrings {
             count: items,
             spaces,
             bytes,
+            users,
             emptied: Arc::default(),
         }),
         SharedStrings::Unaligned => {
@@ -648,6 +705,7 @@ pub(crate) fn opened(
                 held,
                 losses_through: carried.losses(),
                 deletion: carried.deletion(),
+                taken_out: Vec::new(),
                 refused_by_excel,
                 links: carried.links().listed(),
                 load: LoadCalculation::AsSet,

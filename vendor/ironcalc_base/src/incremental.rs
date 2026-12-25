@@ -64,11 +64,6 @@ pub(crate) fn circular_cells_fit(count: usize) -> bool {
 // starts the set again, so a workbook whose cycle readers shrink gets incremental edits back.
 pub(crate) const MAX_TAINTED_CELLS: usize = 250_000;
 
-// The most checks made to find what the changed cells of a circle change in the conditional
-// formats. A check takes about 2 ns, so this is 0.1 s, a quarter of applying rules over 900,000
-// cells whole. Past it they are applied whole, as looking at each rule could take minutes.
-pub(crate) const MAX_FORMATS_CHECKS: usize = 50_000_000;
-
 enum Taint {
     Unknown,
     TooMany,
@@ -174,10 +169,7 @@ impl Model<'_> {
     // sheets are hidden, changed since the last evaluation; `UserModel` tracks that.
     pub(crate) fn evaluate_incremental(&mut self, edited: &Edits) {
         if let Some(changed) = self.evaluate_changed(edited) {
-            self.reevaluate_conditional_formatting(
-                &changed,
-                &edited.sheets_with_rows_shown_or_hidden,
-            );
+            self.update_formats(&changed, &edited.sheets_with_rows_shown_or_hidden);
         }
     }
 
@@ -269,10 +261,7 @@ impl Model<'_> {
     /// `restored`, as `evaluate_indexed` does. What cannot have read a circle is left as it is.
     pub(crate) fn evaluate_over_circles(&mut self, restored: &[CellKey], max_cells: usize) {
         match self.evaluate_readers_of_circles(restored, max_cells) {
-            Some(changed) if self.formats_checks(&changed) <= MAX_FORMATS_CHECKS => {
-                self.reevaluate_conditional_formatting(&changed, &[]);
-            }
-            Some(_) => self.evaluate_conditional_formatting(),
+            Some(changed) => self.update_formats(&changed, &[]),
             None => self.evaluate_indexed(),
         }
     }
