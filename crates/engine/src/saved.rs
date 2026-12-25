@@ -59,6 +59,9 @@ pub(crate) enum Strings {
     Absent,
     // The file's shared strings part holds the model's first `n` strings in order.
     Aligned(usize, EndSpaces),
+    // As `Aligned`, but the strings no cell held are empty in it, and an undo can bring one
+    // back: a save that writes cells writes everything.
+    OnlyUsed,
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.

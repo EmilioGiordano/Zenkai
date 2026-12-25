@@ -11,7 +11,7 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
 use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
-use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
+use zenkai_xlsx_reader::limits::MAX_ENTRY_BYTES;
 use zenkai_xlsx_reader::{
     EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, Written,
 };
@@ -38,6 +38,7 @@ use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::string_marks::{MARKS_LEFT_OUT, within_limit};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
+use crate::unused_texts::{UnusedTexts, fitting};
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -381,7 +382,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     Ok(FullPlan {
         parts: package_parts(model, links)?,
         sheets,
-        strings_limit: MAX_WHOLE_PART_BYTES,
+        strings_limit: MAX_ENTRY_BYTES,
     })
 }
 
@@ -591,7 +592,7 @@ pub(crate) fn snapshot(
             parts: tracing::info_span!("save_package_parts")
                 .in_scope(|| package_parts(model, links))?,
             sheets,
-            strings_limit: MAX_WHOLE_PART_BYTES,
+            strings_limit: MAX_ENTRY_BYTES,
         }),
     };
     Ok(SaveSnapshot {
@@ -635,12 +636,16 @@ pub(crate) fn write_sheet<W: Write + Seek>(
 pub(crate) fn write_full<W: Write + Seek>(
     plan: FullPlan,
     writer: W,
+    refused: &mut Refused,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     let mut parts = PartWriter::new(writer)?;
     for (name, mut content) in plan.parts {
         if name == SHARED_STRINGS_PART {
-            let marked = content.len();
             let items = String::from_utf8(content).map_err(rejected)?;
+            let sheets = plan.sheets.iter().map(|job| &job.sheet);
+            let (items, unused) = fitting(items, 0, 0, plan.strings_limit, sheets);
+            refused.unused_texts = unused;
+            let marked = items.len();
             content = within_limit(items, 0, plan.strings_limit).into_bytes();
             if content.len() < marked {
                 tracing::warn!("{MARKS_LEFT_OUT}");
@@ -671,7 +676,7 @@ fn write_plan<W: Write + Seek>(
     refused: &mut Refused,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     tracing::info_span!("save_write").in_scope(|| match plan {
-        Plan::Full(plan) => write_full(plan, writer),
+        Plan::Full(plan) => write_full(plan, writer, refused),
         Plan::Patch(plan) => write_patch(*plan, writer, refused),
     })
 }
@@ -887,6 +892,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
     if let Some(mut contents) = adoption {
         if let Some(base) = &held {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
+        }
+        if refused.unused_texts == UnusedTexts::LeftOut {
+            contents.strings = Strings::OnlyUsed;
         }
         adopt(&slot, &path, contents);
         restored.forget(&seen);

@@ -4274,7 +4274,8 @@ impl Engine for Workbook {
 
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError> {
         let plan = crate::save::full_plan(self.model.get_model(), &self.carried)?;
-        let (xlsx, _) = crate::save::write_full(plan, Cursor::new(Vec::new()))?;
+        let (xlsx, _) =
+            crate::save::write_full(plan, Cursor::new(Vec::new()), &mut Default::default())?;
         Ok(xlsx.into_inner())
     }
 
