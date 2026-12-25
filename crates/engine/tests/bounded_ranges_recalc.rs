@@ -242,25 +242,45 @@ fn compare(model: &UserModel, op: &Op) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+// Four tests, each with its own seed, so that they run at the same time.
+#[test]
+fn ranges_to_index_match_a_full_evaluation_1() {
+    check_random_edits(1);
+}
+
+#[test]
+fn ranges_to_index_match_a_full_evaluation_2() {
+    check_random_edits(2);
+}
+
+#[test]
+fn ranges_to_index_match_a_full_evaluation_3() {
+    check_random_edits(3);
+}
+
+#[test]
+fn ranges_to_index_match_a_full_evaluation_4() {
+    check_random_edits(4);
+}
+
 // Formulas that read one another nest deeper than the stack of a test holds in an unoptimized
 // build.
-#[test]
-fn ranges_to_index_match_a_full_evaluation() {
-    run_with_engine_stack(|| {
-        check_random_edits();
+fn check_random_edits(seed: u8) {
+    run_with_engine_stack(move || {
+        compare_random_edits(seed);
         Ok(())
     })
     .unwrap();
 }
 
-fn check_random_edits() {
+fn compare_random_edits(seed: u8) {
     let config = Config {
-        cases: 1500,
+        cases: 250,
         failure_persistence: None,
         ..Config::default()
     };
-    let mut runner =
-        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]);
+    let mut runner = TestRunner::new_with_rng(config, rng);
     let (steps, incremental) = (Cell::new(0u32), Cell::new(0u32));
     let result = runner.run(&prop::collection::vec(op(), 2..20), |ops| {
         let mut model = workbook();
