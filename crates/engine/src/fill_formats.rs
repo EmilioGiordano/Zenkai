@@ -2,7 +2,7 @@
 // where a series sets the value, as in Excel.
 
 use ironcalc::base::number_format::get_num_fmt_str;
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{Cell, SpillValue};
 use zenkai_types::{CellPos, Range, SheetId};
 
 use crate::auto_filter::worksheet;
@@ -42,12 +42,13 @@ impl Workbook {
                 let (row, col) = (row_i32(pos.row), col_i32(pos.col));
                 let (cell, style) = (ws.cell(row, col), ws.get_style(row, col));
                 let is_formula = cell.and_then(Cell::get_formula).is_some();
-                let is_value = matches!(
-                    cell,
+                let is_value = match cell {
                     Some(
-                        Cell::NumberCell { .. } | Cell::BooleanCell { .. } | Cell::ErrorCell { .. }
-                    )
-                );
+                        Cell::NumberCell { .. } | Cell::BooleanCell { .. } | Cell::ErrorCell { .. },
+                    ) => true,
+                    Some(Cell::SpillCell(spill)) => !matches!(spill.v, SpillValue::Text(_)),
+                    _ => false,
+                };
                 let xf = format(style);
                 let is_text_format =
                     xf.is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@");
