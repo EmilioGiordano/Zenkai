@@ -50,6 +50,7 @@ fn paste_over(
         orientation,
         Blanks::Paste,
     )
+    .map(|_| ())
 }
 
 #[test]
