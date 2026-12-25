@@ -1416,8 +1416,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `src/test/user_model/test_cached_arrays.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
-  of the old one (`check_formula_length` in `src/user_model/clipboard.rs`). Stands on its own.
-  Tests: `crates/engine/tests/paste_formula_limit.rs`.
+  of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a
+  conditional format too long is refused too, and taken back (`check_formula_length` in
+  `src/cut_paste.rs`, `src/user_model/clipboard.rs`). Needs the cut and cached array patches
+  above. Tests: `crates/engine/tests/paste_formula_limit.rs`,
+  `src/test/user_model/test_cut_n_paste.rs` and `src/test/user_model/test_cached_arrays.rs`.
 - A formula value a file wrote that the model reads as an error keeps what the file wrote
   (`ErrorValue::stored`: its `t` of `e`, `s` or `d`, the text of its `<v>` and its `vm`)
   whenever the error would not write it back: an error with no name in the model, such as

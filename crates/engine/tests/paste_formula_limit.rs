@@ -136,6 +136,35 @@ fn a_cut_whose_references_gain_a_sheet_name_past_the_limit_is_refused() {
 }
 
 #[test]
+fn a_cut_that_lengthens_a_formula_reading_it_past_the_limit_is_refused() {
+    let reader = longest_formula("A1");
+    let mut book = book_with(&[("A1", "7"), ("B1", &reader), ("D1", "=A1*2")]);
+    book.add_sheet().unwrap();
+    let other = SheetId(1);
+    book.set_input(other, at("B2"), "kept").unwrap();
+    let depth = book.undo_depth();
+    let copied = book.copy(SHEET, range("A1")).unwrap();
+    for (sheet, target) in [(other, "B2"), (SHEET, "A10")] {
+        assert!(book.paste(sheet, at(target), &copied, true).is_err());
+        assert_eq!(
+            inputs(&book, "A1:D1"),
+            ["7", reader.as_str(), "", "=A1*2"],
+            "{target}"
+        );
+        assert_eq!(book.input(other, at("B2")), "kept", "{target}");
+        assert_eq!(book.input(SHEET, at("A10")), "", "{target}");
+        assert_eq!(book.undo_depth(), depth, "{target}");
+        assert_eq!(book.cell(SHEET, at("D1")).text, "14", "{target}");
+    }
+
+    book.paste(SHEET, at("A9"), &copied, true).unwrap();
+    assert_eq!(book.input(SHEET, at("B1")), longest_formula("A9"));
+    assert_eq!(book.cell(SHEET, at("D1")).text, "14");
+    book.undo().unwrap();
+    assert_eq!(inputs(&book, "A1:D1"), ["7", reader.as_str(), "", "=A1*2"]);
+}
+
+#[test]
 fn a_text_that_starts_like_a_formula_is_pasted_whatever_its_length() {
     let text = format!("'={}", "x".repeat(LIMIT));
     let mut book = book_with(&[("A1", &text)]);
