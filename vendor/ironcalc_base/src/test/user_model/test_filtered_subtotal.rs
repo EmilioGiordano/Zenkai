@@ -26,9 +26,9 @@ fn filter_on_column_a(filtered_rows: Vec<i32>) -> AutoFilter {
     }
 }
 
-// Excel's SUBTOTAL 1 to 11 count rows hidden by hand but never rows a filter hides.
+// Excel's SUBTOTAL 1 to 11 count rows hidden by hand only while no filter is applied.
 #[test]
-fn subtotal_skips_filtered_rows_but_counts_hidden_ones() {
+fn subtotal_counts_rows_hidden_by_hand_until_a_filter_is_applied() {
     let mut model = UserModel::from_model(new_empty_model());
     for row in 2..=6 {
         model.set_user_input(0, row, 1, &row.to_string()).unwrap();
@@ -45,10 +45,63 @@ fn subtotal_skips_filtered_rows_but_counts_hidden_ones() {
     model
         .set_auto_filter(0, Some(filter_on_column_a(vec![5])))
         .unwrap();
-    assert_eq!(model.get_formatted_cell_value(0, 8, 1).unwrap(), "15");
+    assert_eq!(model.get_formatted_cell_value(0, 8, 1).unwrap(), "12");
     assert_eq!(model.get_formatted_cell_value(0, 9, 1).unwrap(), "12");
     model.undo().unwrap();
     assert_eq!(model.get_formatted_cell_value(0, 8, 1).unwrap(), "20");
+}
+
+// Measured in Excel 2021: criteria that hide no row are a filter applied too, and it reaches
+// the rows below its range and formulas on other sheets, but not the rows of other sheets.
+#[test]
+fn a_filter_leaves_out_every_hidden_row_of_its_sheet_only() {
+    let mut base = new_empty_model();
+    base.new_sheet();
+    let mut model = UserModel::from_model(base);
+    for (row, value) in [(2, "1"), (3, "2"), (12, "4"), (13, "8")] {
+        model.set_user_input(0, row, 1, value).unwrap();
+        model.set_user_input(1, row, 1, value).unwrap();
+    }
+    for (sheet, column, formula) in [
+        (0, 3, "=SUBTOTAL(9,A2:A13)"),
+        (1, 3, "=SUBTOTAL(9,Sheet1!A2:A13)"),
+        (0, 4, "=SUBTOTAL(9,Sheet2!A2:A13)"),
+        (0, 5, "=C1*2"),
+    ] {
+        model.set_user_input(sheet, 1, column, formula).unwrap();
+    }
+    for sheet in [0, 1] {
+        model
+            .set_scattered_rows_hidden(sheet, &[(12, true)])
+            .unwrap();
+    }
+    let shown = |model: &UserModel| {
+        [(0, 3), (1, 3), (0, 4), (0, 5)]
+            .map(|(sheet, column)| model.get_formatted_cell_value(sheet, 1, column).unwrap())
+    };
+    assert_eq!(shown(&model), ["15", "15", "15", "30"]);
+
+    let without_criteria = AutoFilter {
+        columns: Vec::new(),
+        ..filter_on_column_a(Vec::new())
+    };
+    let hides_nothing = filter_on_column_a(Vec::new());
+    model
+        .set_auto_filter(0, Some(without_criteria.clone()))
+        .unwrap();
+    assert_eq!(shown(&model), ["15", "15", "15", "30"]);
+    model.set_auto_filter(0, Some(hides_nothing)).unwrap();
+    assert_eq!(shown(&model), ["11", "11", "15", "22"]);
+    model.set_auto_filter(0, Some(without_criteria)).unwrap();
+    assert_eq!(shown(&model), ["15", "15", "15", "30"]);
+    model.undo().unwrap();
+    assert_eq!(shown(&model), ["11", "11", "15", "22"]);
+    model.undo().unwrap();
+    assert_eq!(shown(&model), ["15", "15", "15", "30"]);
+    model.redo().unwrap();
+    assert_eq!(shown(&model), ["11", "11", "15", "22"]);
+    model.set_auto_filter(0, None).unwrap();
+    assert_eq!(shown(&model), ["15", "15", "15", "30"]);
 }
 
 // Excel's SUBTOTAL 101 to 111 are 1 to 11 without the rows hidden by hand.

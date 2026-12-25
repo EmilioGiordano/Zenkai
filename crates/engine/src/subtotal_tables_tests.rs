@@ -27,8 +27,16 @@ const FUNCTIONS: [u32; 22] = [
 type Edit = fn(&mut Workbook) -> Result<(), crate::EngineError>;
 
 // The table Sales over C3:F8 of Data, whose filter on Kind hides rows 6 and 8, and row 10 below
-// it, hidden by hand. Readers holds every SUBTOTAL over its first and last columns.
+// it, hidden by hand, which SUBTOTAL leaves out while that filter is on. Readers holds every
+// SUBTOTAL over its first and last columns.
 fn filtered_book(path: &Path) -> Workbook {
+    book_with_filter(path, FILTER_ON_KIND)
+}
+
+const FILTER_ON_KIND: &str =
+    r#"<filterColumn colId="2"><filters><filter val="keep"/></filters></filterColumn>"#;
+
+fn book_with_filter(path: &Path, filter: &str) -> Workbook {
     let mut source = Source::new();
     source.add_worksheet().set_name("Readers").unwrap();
     let sheet = source.add_worksheet().set_name("Data").unwrap();
@@ -52,7 +60,11 @@ fn filtered_book(path: &Path) -> Workbook {
     let columns = columns.map(|name| TableColumn::new().set_header(name));
     let table = Table::new().set_name("Sales").set_columns(&columns);
     sheet.add_table(2, 2, 7, 5, &table).unwrap();
-    std::fs::write(path, with_table_filter(source.save_to_buffer().unwrap())).unwrap();
+    std::fs::write(
+        path,
+        with_table_filter(source.save_to_buffer().unwrap(), filter),
+    )
+    .unwrap();
 
     let mut book = open_xlsx(path).unwrap().workbook;
     for (row, function) in FUNCTIONS.into_iter().enumerate() {
@@ -69,12 +81,9 @@ fn filtered_book(path: &Path) -> Workbook {
 }
 
 // rust_xlsxwriter writes no criteria in the filter of a table.
-fn with_table_filter(file: Vec<u8>) -> Vec<u8> {
+fn with_table_filter(file: Vec<u8>, filter: &str) -> Vec<u8> {
     let bare = r#"<autoFilter ref="C3:F8"/>"#;
-    let filter = concat!(
-        r#"<autoFilter ref="C3:F8"><filterColumn colId="2"><filters><filter val="keep"/>"#,
-        r#"</filters></filterColumn></autoFilter>"#
-    );
+    let filter = format!(r#"<autoFilter ref="C3:F8">{filter}</autoFilter>"#);
     let mut archive = zip::ZipArchive::new(Cursor::new(file)).unwrap();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -85,7 +94,7 @@ fn with_table_filter(file: Vec<u8>) -> Vec<u8> {
         if name == "xl/tables/table1.xml" {
             let text = String::from_utf8(body).unwrap();
             assert!(text.contains(bare), "{text}");
-            body = text.replacen(bare, filter, 1).into_bytes();
+            body = text.replacen(bare, &filter, 1).into_bytes();
         }
         writer
             .start_file(name, zip::write::FileOptions::default())
@@ -208,10 +217,10 @@ fn subtotal_skips_the_filtered_rows_of_a_table_that_moves() {
     for (step, edit) in edits {
         let mut book = filtered_book(&path);
         let before = shown(&book);
-        assert_eq!(reader(&book, 8, 0), "111");
+        assert_eq!(reader(&book, 8, 0), "11");
         assert_eq!(reader(&book, 19, 0), "11");
-        assert_eq!(reader(&book, 8, 1), "1110");
-        assert_eq!(reader(&book, 0, 2), "222");
+        assert_eq!(reader(&book, 8, 1), "110");
+        assert_eq!(reader(&book, 0, 2), "22");
         assert_eq!(reader(&book, 0, 3), "110");
 
         edit(&mut book).unwrap();
@@ -224,6 +233,54 @@ fn subtotal_skips_the_filtered_rows_of_a_table_that_moves() {
         book.redo().unwrap();
         assert_eq!(shown(&book), before, "{step}, redone");
         assert_as_a_full_evaluation(&book, step);
+    }
+}
+
+// A hidden button, a sort or blank text in the filter of a table says nothing of its rows.
+#[test]
+fn a_table_filter_without_criteria_leaves_the_rows_hidden_by_hand_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    for filter in [
+        r#"<filterColumn colId="0" hiddenButton="1"/>"#,
+        r#"<filterColumn colId="0" showButton="0"></filterColumn>"#,
+        r#"<sortState ref="C4:F8"><sortCondition ref="C4:C8"/></sortState>"#,
+        "\n  ",
+    ] {
+        let mut book = book_with_filter(&path, filter);
+        assert_eq!(reader(&book, 8, 0), "131", "{filter}");
+        assert_eq!(reader(&book, 19, 0), "11", "{filter}");
+        assert_reads_the_same_with_either_reader(&book, &path, filter);
+        book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
+        assert_eq!(reader(&book, 8, 0), "131", "{filter}, moved");
+        assert_as_a_full_evaluation(&book, filter);
+    }
+}
+
+// The column that stays holds only its hidden button, which is no criterion.
+#[test]
+fn deleting_the_only_column_with_criteria_ends_the_filter_of_a_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let filter = format!(r#"<filterColumn colId="0" hiddenButton="1"/>{FILTER_ON_KIND}"#);
+    let mut book = book_with_filter(&dir.path().join("sales.xlsx"), &filter);
+    assert_eq!(reader(&book, 8, 0), "11");
+    book.delete_columns(DATA, cell(0, 4).col, 1).unwrap();
+    assert_eq!(reader(&book, 8, 0), "131");
+    assert_as_a_full_evaluation(&book, "deleted");
+    book.undo().unwrap();
+    assert_eq!(reader(&book, 8, 0), "11");
+}
+
+fn assert_reads_the_same_with_either_reader(book: &Workbook, path: &Path, filter: &str) {
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let mut opened = open_xlsx_with(path, reader).unwrap().workbook;
+        let formula = "=SUBTOTAL(9,Data!C4:C10)";
+        opened.set_input(READERS, cell(8, 0), formula).unwrap();
+        assert_eq!(
+            opened.cell(READERS, cell(8, 0)).text,
+            book.cell(READERS, cell(8, 0)).text,
+            "{filter}"
+        );
     }
 }
 
@@ -432,9 +489,9 @@ fn goal_seek_reads_a_table_where_it_moved() {
     book.insert_rows(DATA, cell(0, 0).row, 1).unwrap();
     let change = cell(0, 5);
     book.set_input(READERS, change, "0").unwrap();
-    // 111 and 310 before what the changing cell adds.
+    // 11 and 310 before what the changing cell adds.
     for (row, read, target) in [
-        (0, "SUBTOTAL(9,Data!C5:C11)", 120.0),
+        (0, "SUBTOTAL(9,Data!C5:C11)", 20.0),
         (1, "SUM(Sales[Price])", 319.0),
     ] {
         let set = cell(row, 6);
@@ -477,7 +534,7 @@ fn random_edits_leave_the_subtotals_a_full_evaluation_and_the_saved_file_give() 
     let (mut incremental, mut moved) = (0, 0);
     for round in 0..40 {
         let mut book = filtered_book(&path);
-        assert_eq!(reader(&book, 8, 0), "111");
+        assert_eq!(reader(&book, 8, 0), "11");
         for step in 0..12 {
             let before = book.model.get_model().full_evaluations();
             if random_edit(&mut random, &mut book).is_err() {

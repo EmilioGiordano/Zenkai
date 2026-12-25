@@ -116,6 +116,8 @@ mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
 mod format_summary;
+#[cfg(test)]
+mod formula_bar_paths;
 mod goal_seek;
 mod goal_seek_dialog;
 #[cfg(test)]
@@ -200,6 +202,8 @@ mod texts;
 mod trace_select;
 #[cfg(test)]
 mod typed_dates_paths;
+#[cfg(test)]
+mod typed_text_paths;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
@@ -331,7 +335,7 @@ struct FormulaBarEdit {
     // The edit only lands where it started: same document, same sheet.
     sheet: SheetId,
     generation: u64,
-    original: String,
+    original: SharedString,
     _events: Subscription,
 }
 
@@ -1454,6 +1458,7 @@ impl Workspace {
                 self.grid.update(cx, |grid, cx| {
                     let caret = text.len();
                     grid.begin_edit(pos, text, caret, EditMode::Edit, cx);
+                    grid.opened_on_the_cell_text();
                     if filled {
                         grid.enter_only_if_changed();
                     }
@@ -1698,7 +1703,7 @@ impl Workspace {
                 };
                 let sheets_before = document.sheets.len();
                 let sheet_before = document.sheet;
-                let pending_sheet = document.pending_sheet.take();
+                let sheet_after_batch = document.take_sheet_after_batch();
                 let lossy_state = |document: &Document| {
                     document
                         .csv
@@ -1724,7 +1729,7 @@ impl Workspace {
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();
                 let review = document.finish_review();
-                if let Some(target) = pending_sheet
+                if let Some(target) = sheet_after_batch
                     && errors.is_empty()
                 {
                     document.sheet = target;
@@ -1861,6 +1866,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_to_save_a_preview(id, window, cx) {
+            return;
+        }
         let Some(document) = self.documents.get_mut(id) else {
             self.save_ended(id, false, window, cx);
             return;
@@ -2105,8 +2113,11 @@ impl Workspace {
         if self.refuse_during_goal_seek_preview(cx) {
             return;
         }
-        // Text typed in the formula bar is entered before saving, as in Excel.
-        self.close_formula_bar(true, window, cx);
+        // Text typed in a cell or in the formula bar is entered before saving, as in Excel. What
+        // cannot be entered now would be missing from the file, so then nothing is saved.
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.save_text(id, window, cx);
             return;
@@ -2184,10 +2195,7 @@ impl Workspace {
         if self.refuse_during_save_as(id, cx) {
             return;
         }
-        // The preview can come up while the save waits for another job.
-        if self.goal_seek_previews(id) {
-            self.notify(Severity::Warning, t!("goal.finish_first"), cx);
-            self.save_ended(id, false, window, cx);
+        if self.refuse_to_save_a_preview(id, window, cx) {
             return;
         }
         let Some(document) = self.documents.get(id) else {
@@ -2263,7 +2271,9 @@ impl Workspace {
         if self.refuse_during_goal_seek_preview(cx) {
             return;
         }
-        self.close_formula_bar(true, window, cx);
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.save_text_as(id, window, cx);
         } else if let Some(id) = self.documents.active_id() {
@@ -2272,6 +2282,9 @@ impl Workspace {
     }
 
     fn save_as_dialog(&mut self, id: WorkbookId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_to_save_a_preview(id, window, cx) {
+            return;
+        }
         if !self.begin_save_as(id, cx) {
             return;
         }
@@ -2574,6 +2587,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_to_save_a_preview(id, window, cx) {
+            return;
+        }
         let Some(document) = self.documents.get_mut(id) else {
             self.save_ended(id, false, window, cx);
             return;
@@ -3235,12 +3251,18 @@ impl Workspace {
         if self.condfmt_sheet_locked() {
             return;
         }
-        let Some(document) = self.documents.active_mut() else {
+        let Some(document) = self.documents.active() else {
             return;
         };
         if sheet == document.sheet || !document.is_shown(sheet) {
             return;
         }
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
+        let Some(document) = self.documents.active_mut() else {
+            return;
+        };
         document.sheet = sheet;
         self.tab_color = None;
         self.unhide = None;
@@ -3396,7 +3418,7 @@ impl Workspace {
                 .aria_label(shown.description.clone())
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     if let Err(error) = entity.update(cx, |this, cx| {
-                        if this.commit_open_edit(window, cx) {
+                        if this.enter_typed_text(window, cx) {
                             this.switch_sheet(id, window, cx);
                         }
                     }) {
@@ -3601,7 +3623,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.grid.read(cx).editor().is_some() {
+        if self.grid.read(cx).editor().is_some() || self.refuse_read_only(cx) {
             return;
         }
         let areas = self.selected_areas(cx);
@@ -3788,14 +3810,16 @@ impl Workspace {
         let pos = self.grid.read(cx).selection().active;
         // While a recalculation has the workbook the cell's text is unknown; opening
         // with an empty bar would then clear the cell on Enter.
-        let Some(original) = document
+        let Some(text) = document
             .workbook()
             .map(|wb| wb.edit_text(document.sheet, pos, zenkai_i18n::active().language()))
         else {
             return;
         };
         let (sheet, generation) = (document.sheet, document.generation());
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(original.clone()));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        // The input drops the line breaks of the cell: only another text than this one was typed.
+        let original = input.read(cx).value();
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 this.close_formula_bar(true, window, cx)
@@ -3826,9 +3850,9 @@ impl Workspace {
             .active()
             .is_some_and(|document| document.generation() == bar.generation);
         if commit && same_document {
-            let text = bar.input.read(cx).value().to_string();
+            let text = bar.input.read(cx).value();
             if text != bar.original {
-                self.commit_text(bar.sheet, bar.pos, text, window, cx);
+                self.commit_text(bar.sheet, bar.pos, text.to_string(), window, cx);
             }
         }
         let focus = self.grid.focus_handle(cx);
@@ -3945,17 +3969,23 @@ impl Workspace {
     }
 
     fn duplicate_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
         if self.edit(window, cx, move |wb| wb.duplicate_sheet(sheet))
             && let Some(document) = self.documents.active_mut()
         {
-            document.pending_sheet = Some(SheetId(sheet.0 + 1));
+            document.show_sheet_after_edit(SheetId(sheet.0 + 1));
         }
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -3963,7 +3993,7 @@ impl Workspace {
         if self.edit(window, cx, |wb| wb.add_sheet().map(|_| ()))
             && let Some(document) = self.documents.active_mut()
         {
-            document.pending_sheet = Some(new_sheet);
+            document.show_sheet_after_edit(new_sheet);
         }
     }
 
@@ -4015,6 +4045,9 @@ impl Workspace {
         match go_to::resolve_areas(target, separator, current, &sheets, &names) {
             Ok((sheet, ranges)) => {
                 self.switch_sheet(sheet, window, cx);
+                if self.active_sheet() != Some(sheet) {
+                    return;
+                }
                 self.grid
                     .update(cx, |grid, cx| grid.select_ranges(&ranges, cx));
             }
@@ -4147,7 +4180,7 @@ impl Workspace {
                     if this.edit(window, cx, move |wb| wb.delete_sheet(sheet))
                         && let Some(document) = this.documents.active_mut()
                     {
-                        document.pending_sheet = Some(SheetId(sheet.0.min(last_after)));
+                        document.show_sheet_after_edit(SheetId(sheet.0.min(last_after)));
                     }
                 })
             {
@@ -4158,6 +4191,9 @@ impl Workspace {
     }
 
     fn move_sheet(&mut self, left: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enter_typed_text(window, cx) {
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -4170,7 +4206,7 @@ impl Workspace {
         if self.edit(window, cx, move |wb| wb.move_sheet(sheet, target))
             && let Some(document) = self.documents.active_mut()
         {
-            document.pending_sheet = Some(SheetId(target));
+            document.show_sheet_after_edit(SheetId(target));
         }
     }
 

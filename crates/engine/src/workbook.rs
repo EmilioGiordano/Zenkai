@@ -16,7 +16,7 @@ use ironcalc::base::types::{
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
 };
-use ironcalc::import::{load_from_xlsx_bytes, load_from_xlsx_bytes_with_strings};
+use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
 use crate::cell_moves::CellMove;
 use crate::column_units;
@@ -27,7 +27,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
-use crate::fill_formats::{SourceFormat, is_dollar_amount};
+use crate::fill_formats::{SourceFormat, WrittenLine, is_dollar_amount};
 use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
@@ -482,17 +482,10 @@ pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-pub(crate) fn read_book(
-    bytes: &[u8],
-    name: &str,
-) -> Result<ironcalc::base::types::Workbook, EngineError> {
-    match zenkai_xlsx_reader::importer_strings(bytes).map_err(crate::xlsx_read::engine_error)? {
-        Some(strings) => {
-            load_from_xlsx_bytes_with_strings(bytes, strings, name, LOCALE, timezone())
-        }
-        None => load_from_xlsx_bytes(bytes, name, LOCALE, timezone()),
-    }
-    .map_err(read_error)
+pub(crate) fn read_book(bytes: &[u8], name: &str) -> Result<LoadedWorkbook, EngineError> {
+    let strings =
+        zenkai_xlsx_reader::importer_strings(bytes).map_err(crate::xlsx_read::engine_error)?;
+    load_from_xlsx_bytes_reporting(bytes, strings, name, LOCALE, timezone()).map_err(read_error)
 }
 
 fn read_error(error: ironcalc::error::XlsxError) -> EngineError {
@@ -515,9 +508,8 @@ pub(crate) fn read_book_fast(
     bytes: &[u8],
     name: &str,
     inspect: &zenkai_xlsx_reader::Inspect<'_>,
-) -> Result<ironcalc::base::types::Workbook, zenkai_xlsx_reader::ReadError> {
+) -> Result<zenkai_xlsx_reader::OpenedBook, zenkai_xlsx_reader::ReadError> {
     zenkai_xlsx_reader::read_xlsx(bytes, name, LOCALE, timezone(), inspect)
-        .map(|opened| opened.book)
 }
 
 pub(crate) fn read_book_streaming(
@@ -1373,30 +1365,35 @@ impl Workbook {
                 .map_err(rejected)
         };
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
-        let texts: Vec<Range> = prepared
+        let written: Vec<WrittenLine> = prepared
             .iter()
             .filter_map(|prepared| match prepared {
-                PreparedLine::Texts { line, .. } => Some(*line),
+                PreparedLine::Texts { line, rows, .. } => {
+                    let index = line_and_step(line.start).0 as usize;
+                    let formats = &formats[index];
+                    Some(WrittenLine {
+                        line: *line,
+                        rows,
+                        is_series: matches!(lines.get(index), Some(Some(_))),
+                        given_back: formats.iter().any(|format| format.given_back),
+                        entered_as_default: formats.iter().all(|format| format.entered_under == 0),
+                    })
+                }
                 PreparedLine::Shared { .. } => None,
             })
             .collect();
-        let formatted_after: Vec<Range> = texts
-            .iter()
-            .filter(|line| {
-                let index = line_and_step(line.start).0 as usize;
-                formats[index].iter().any(|format| format.given_back)
-            })
-            .copied()
-            .collect();
         // Asked before any format is written, so a fill that is refused changes nothing.
-        self.check_whole_arrays(sheet, &texts)?;
+        self.check_whole_arrays(sheet, &written)?;
         self.check_lines(sheet, &prepared)?;
+        let styles = self.fill_styles(sheet, &written, format_at)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.in_fill_group(sheet, rest, |book| {
-            book.give_styles(sheet, rest, &texts, |pos| format_at(pos).entered_under)?;
+            book.give_styles(sheet, rest, &styles.before, |pos| {
+                format_at(pos).entered_under
+            })?;
             book.write_lines(sheet, prepared)?;
-            book.give_styles(sheet, rest, &formatted_after, |pos| format_at(pos).style)
+            book.give_styles(sheet, rest, &styles.after, |pos| format_at(pos).style)
         });
         self.settled(filled).inspect(|()| {
             if styled {
@@ -1841,7 +1838,7 @@ impl Workbook {
     }
 
     pub fn from_xlsx_bytes(bytes: &[u8], name: &str) -> Result<Workbook, EngineError> {
-        Workbook::from_book(read_book(bytes, name)?)
+        Workbook::from_book(read_book(bytes, name)?.workbook)
     }
 
     pub(crate) fn from_book(

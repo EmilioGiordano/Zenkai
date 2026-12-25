@@ -11,7 +11,7 @@ use crate::ReadError;
 use crate::base::peeks_calc_chain;
 use crate::layout::{PartNames, names_in_order, part_names_of};
 use crate::limits;
-use crate::links::{relationships_part, resolve};
+use crate::links::resolve;
 use crate::package::read_package;
 use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::sheet_removal::leads_to;
@@ -26,6 +26,9 @@ pub enum Written {
     Generated(PartDigest),
     // A part of the base file only a deleted sheet led to; the file has no entry for it.
     LeftOut,
+    // The relationships of a sheet written again without what points into them; the file has
+    // no entry for them.
+    RelationshipsDropped,
 }
 
 // What the writer saw of a generated part: its XML, which it checked as it went, and the
@@ -81,9 +84,19 @@ fn check_written_within(
     if part_names_of(&names) == PartNames::Duplicated {
         return Err(unreadable("the written file holds a part twice"));
     }
-    let (left_out, parts): (Vec<_>, Vec<_>) = parts
+    let named = |wanted: Written| -> HashSet<&str> {
+        parts
+            .iter()
+            .filter(|(_, kind)| *kind == wanted)
+            .map(|(name, _)| name.as_str())
+            .collect()
+    };
+    let deleted = named(Written::LeftOut);
+    let dropped_relationships = named(Written::RelationshipsDropped);
+    let parts: Vec<_> = parts
         .iter()
-        .partition(|(_, kind)| *kind == Written::LeftOut);
+        .filter(|(_, kind)| matches!(kind, Written::Copied | Written::Generated(_)))
+        .collect();
     if !names.iter().eq(parts.iter().map(|(name, _)| name)) {
         return Err(unreadable(
             "the written file holds other parts than planned",
@@ -99,7 +112,6 @@ fn check_written_within(
     {
         return Err(unreadable(format!("{} is missing", missing.path)));
     }
-    let deleted: HashSet<&str> = left_out.iter().map(|(name, _)| name.as_str()).collect();
     check_unreferenced(&deleted, &names, &mut archive, &meter, budgets)?;
     let base_meter = CompressedMeter::new();
     let mut base = match base {
@@ -119,27 +131,16 @@ fn check_written_within(
         None => None,
     };
     // A save leaves out of its base only what goes with a deleted sheet, a calculation chain and
-    // the relationships of a sheet it wrote again, under whatever spelling the base keeps them;
-    // any other part the base holds and the file lacks is lost.
+    // the relationships it dropped from a sheet it wrote again; any other part the base holds
+    // and the file lacks is lost.
     if let Some((archive, indexes)) = base.as_mut() {
-        let mut entries = PartEntries::default();
-        let rewritten_relationships: HashSet<String> = package
-            .worksheets
-            .iter()
-            .filter(|sheet| {
-                parts.iter().any(|(name, kind)| {
-                    *name == sheet.path && matches!(kind, Written::Generated(_))
-                })
-            })
-            .map(|sheet| entries.entry_name(archive, &relationships_part(&sheet.path)))
-            .collect::<Result<_, _>>()?;
         let written: HashSet<&str> = names.iter().map(String::as_str).collect();
         let mut left_out: Vec<(&str, usize)> = indexes
             .iter()
             .filter(|(name, _)| {
                 !written.contains(name.as_str())
                     && !deleted.contains(name.as_str())
-                    && !rewritten_relationships.contains(*name)
+                    && !dropped_relationships.contains(name.as_str())
             })
             .map(|(name, &index)| (name.as_str(), index))
             .collect();
@@ -183,7 +184,7 @@ fn check_written_within(
                     .map_err(|e| unreadable(format!("{name}: {e}")))?;
                 open_limits.finish(name, budgets)?;
             }
-            Written::LeftOut => {}
+            Written::LeftOut | Written::RelationshipsDropped => {}
         }
     }
     Ok(())
@@ -690,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_calc_chain_or_a_rewritten_sheets_relationships_may_be_left_out() {
+    fn only_a_calc_chain_or_the_relationships_a_save_dropped_may_be_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("base.xlsx");
         let chain: &[u8] =
@@ -705,16 +706,35 @@ mod tests {
         let mut kept = SOUND.to_vec();
         kept.push(("xl/media/a.bin", b"kept"));
         write_zip(&rewritten, &kept);
-        check_written(&rewritten, Some(&base), &recorded(&rewritten, &[])).unwrap();
-        let copied = recorded(&rewritten, &["xl/worksheets/sheet1.xml"]);
-        let error = check_written(&rewritten, Some(&base), &copied).unwrap_err();
-        assert!(
-            error.to_string().contains("sheet1.xml.rels is missing"),
-            "{error}"
-        );
+        for copied in [&[] as &[&str], &["xl/worksheets/sheet1.xml"]] {
+            let parts = recorded(&rewritten, copied);
+            let error = check_written(&rewritten, Some(&base), &parts).unwrap_err();
+            assert!(
+                error.to_string().contains("sheet1.xml.rels is missing"),
+                "{error}"
+            );
+        }
+        let dropped = || {
+            let rels = "xl/worksheets/_rels/sheet1.xml.rels".to_string();
+            (rels, Written::RelationshipsDropped)
+        };
+        let mut parts = recorded(&rewritten, &[]);
+        parts.push(dropped());
+        check_written(&rewritten, Some(&base), &parts).unwrap();
         let lost = dir.path().join("lost.xlsx");
         write_zip(&lost, &SOUND);
-        let error = check_written(&lost, Some(&base), &recorded(&lost, &[])).unwrap_err();
+        let mut parts = recorded(&lost, &[]);
+        parts.push(dropped());
+        let error = check_written(&lost, Some(&base), &parts).unwrap_err();
         assert!(error.to_string().contains("a.bin is missing"), "{error}");
+        entries.push(("xl/worksheets/_rels/sheet2.xml.rels", sheet_rels));
+        write_zip(&base, &entries);
+        let mut parts = recorded(&rewritten, &[]);
+        parts.push(dropped());
+        let error = check_written(&rewritten, Some(&base), &parts).unwrap_err();
+        assert!(
+            error.to_string().contains("sheet2.xml.rels is missing"),
+            "{error}"
+        );
     }
 }

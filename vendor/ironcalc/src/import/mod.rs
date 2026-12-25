@@ -42,7 +42,15 @@ use metadata::load_metadata;
 use styles::load_styles;
 use util::get_attribute;
 use workbook::load_workbook;
-use worksheets::{load_sheets, Relationship};
+use worksheets::{load_sheets, LoadedSheets, Relationship};
+
+/// A workbook read from a file, and what the read left out of it.
+pub struct LoadedWorkbook {
+    pub workbook: Workbook,
+    /// The positions of the sheets that hold conditional formatting rules past the most a
+    /// workbook is read with, which were left out.
+    pub sheets_with_rules_cut: Vec<usize>,
+}
 
 fn load_relationships<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
@@ -125,7 +133,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     shared_strings: Option<Vec<String>>,
     locale: &str,
     tz: &str,
-) -> Result<Workbook, XlsxError> {
+) -> Result<LoadedWorkbook, XlsxError> {
     let mut archive = zip::ZipArchive::new(reader)?;
     let mut entries = PartEntries::default();
 
@@ -178,7 +186,11 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             budget,
         )?;
     }
-    let (worksheets, selected_sheet) = load_sheets(
+    let LoadedSheets {
+        worksheets,
+        selected: selected_sheet,
+        rules_cut: sheets_with_rules_cut,
+    } = load_sheets(
         &mut archive,
         &mut entries,
         &rels,
@@ -231,7 +243,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             window_height: 600,
         },
     );
-    Ok(Workbook {
+    let workbook = Workbook {
         shared_strings: shared_strings.into_strings(),
         defined_names: workbook.defined_names,
         worksheets,
@@ -247,6 +259,10 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         tables,
         views,
         theme,
+    };
+    Ok(LoadedWorkbook {
+        workbook,
+        sheets_with_rules_cut,
     })
 }
 
@@ -260,7 +276,7 @@ fn load_from_excel(file_name: &str, locale: &str, tz: &str) -> Result<Workbook, 
         .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_string()))?
         .to_string_lossy()
         .to_string();
-    load_xlsx_from_reader(name, reader, None, locale, tz)
+    load_xlsx_from_reader(name, reader, None, locale, tz).map(|loaded| loaded.workbook)
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file.
@@ -271,9 +287,20 @@ pub fn load_from_xlsx_bytes(
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
-    let cursor = Cursor::new(bytes);
-    let reader = BufReader::new(cursor);
-    load_xlsx_from_reader(name.to_string(), reader, None, locale, tz)
+    load_from_xlsx_bytes_reporting(bytes, None, name, locale, tz).map(|loaded| loaded.workbook)
+}
+
+/// Loads a workbook as [load_from_xlsx_bytes] does, or as [load_from_xlsx_bytes_with_strings]
+/// when given the shared strings, and tells what the read left out.
+pub fn load_from_xlsx_bytes_reporting(
+    bytes: &[u8],
+    shared_strings: Option<Vec<String>>,
+    name: &str,
+    locale: &str,
+    tz: &str,
+) -> Result<LoadedWorkbook, XlsxError> {
+    let reader = BufReader::new(Cursor::new(bytes));
+    load_xlsx_from_reader(name.to_string(), reader, shared_strings, locale, tz)
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file whose shared strings the caller has
@@ -286,8 +313,8 @@ pub fn load_from_xlsx_bytes_with_strings(
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
-    let reader = BufReader::new(Cursor::new(bytes));
-    load_xlsx_from_reader(name.to_string(), reader, Some(shared_strings), locale, tz)
+    load_from_xlsx_bytes_reporting(bytes, Some(shared_strings), name, locale, tz)
+        .map(|loaded| loaded.workbook)
 }
 
 /// Loads a [Model] from an xlsx file
