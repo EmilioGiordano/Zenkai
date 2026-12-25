@@ -1,11 +1,12 @@
 // Spec: a save that cannot write its new file says so with the system's reason, wherever it
 // stops, and never blames the file the unchanged parts are copied from.
+use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use zenkai_types::{CellPos, SheetId, SheetZoom};
 
-use super::{Plan, SaveTarget, save_xlsx, watching_writes, write_plan};
+use super::{Plan, SaveTarget, save_xlsx, watching_writes, write_plan, write_temp};
 use crate::error::EngineError;
 use crate::save_patch::Refused;
 use crate::workbook::{Engine, Workbook};
@@ -95,6 +96,28 @@ fn a_full_disk_while_a_zoom_is_written_is_a_failed_write() {
     let key = book.sheet_key(SheetId(0)).unwrap();
     book.set_zoom(key, SheetZoom::new(150).unwrap());
     assert_every_stop_is_a_failed_write(&book, &path);
+}
+
+// A file open only for reading refuses every write with an error of the system.
+#[test]
+fn a_file_that_cannot_be_written_fails_the_save_with_the_error_of_the_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = saved_book(&path);
+    book.set_input(SheetId(0), CellPos::default(), "changed")
+        .unwrap();
+    let temp = dir.path().join("temp.xlsx");
+    std::fs::write(&temp, b"").unwrap();
+    let read_only = BufWriter::new(File::open(&temp).unwrap());
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    let mut refused = Refused::default();
+    let failed = write_temp(snapshot.plan, read_only, &temp, &mut refused);
+    assert!(
+        matches!(&failed, Err(EngineError::Write { path, source })
+            if *path == temp && source.raw_os_error().is_some()),
+        "{failed:?}"
+    );
+    assert!(refused.rows.is_none(), "the sheet can still be copied");
 }
 
 #[test]

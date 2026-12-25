@@ -687,7 +687,8 @@ impl<W> WatchedWriter<W> {
                 return error;
             }
             let passed_on = io::Error::new(error.kind(), error.to_string());
-            self.failure.set(Some(error));
+            // Dropping an unfinished archive writes again, and fails for less clear reasons.
+            self.failure.set(self.failure.take().or(Some(error)));
             passed_on
         })
     }
