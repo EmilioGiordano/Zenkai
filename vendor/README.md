@@ -330,6 +330,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/import/mod.rs`). The strings and their numbers are the same. Stands on its own; its
   test loads with `load_from_xlsx_bytes_with_strings`. Test:
   `a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it` in `src/import/mod.rs`.
+- The import splits the cell a formula is in, `<sheet>!<cell>`, at the last `!` instead of the
+  first, so a workbook with a formula on a sheet such as `hey!` opens (`parse_reference` in
+  `src/import/worksheets.rs`). Stands on its own. Test:
+  `parse_reference_splits_at_the_last_exclamation_mark` in the same file.
 
 Zenkai-only, not for upstream:
 
