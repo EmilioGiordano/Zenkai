@@ -313,11 +313,16 @@ GitHub Actions, in `.github/workflows/`:
   to `next` run the same on Linux, Windows and macOS. A push to `main` only warms the cache on all three: it runs
   clippy and builds the test artifacts (`cargo test --workspace --no-run`); runs on `main` are
   never cancelled. The cache is saved on `main` and `next`. A manual dispatch runs everything
-  on macOS. Jobs time out after 30 minutes.
+  on macOS. Jobs time out after 45 minutes.
 - `deny.yml` (PRs that change `Cargo.toml`, `Cargo.lock` or `deny.toml`, weekly, and manual
   runs): `cargo deny check` on Linux.
 - `bench.yml` (manual runs only): builds the benchmark in release on Windows and runs the
   baseline check above. Each run uploads its numbers as the `bench-current` artifact.
+- `app-build.yml` (manual runs): joins the pull requests given on `main` and builds the Windows
+  app in release, to try them by hand: `gh workflow run app-build.yml -f prs="828 829"`. The
+  `zenkai-test-build` artifact holds the programs, without `pdfium.dll`, and a `commit.txt`
+  with the commits. It refuses pull requests from forks, whose code would run beside the cache
+  of `main`. It is not signed and is kept 7 days. It also runs on PRs that change it.
 - `release.yml` (`v*` tags): builds and packages every platform, signs the update zips in a
   separate job behind the `release-signing` environment, and publishes the release. The
   signing keys and the release procedure are in [`RELEASING.md`](RELEASING.md).
