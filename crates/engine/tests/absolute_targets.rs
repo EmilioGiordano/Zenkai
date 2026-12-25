@@ -1,7 +1,8 @@
 // Spec: open + save without edits leaves the file equivalent. The package format lets a
 // relationship name its part from the package root (`/xl/comments1.xml`), as openpyxl
 // writes it; Excel opens such a file like its relative twin, and so must the fast reader.
-// A target that climbs out of the package, is external or is absurdly long is refused.
+// A target that climbs out of the package or is absurdly long is refused, and an external
+// one of a sheet leaves out only the part it names.
 #![allow(
     clippy::unwrap_used,
     reason = "a failed unwrap in a test is a failed test"
@@ -10,9 +11,9 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{Format, Formula, Image, Note, Workbook as Source};
+use rust_xlsxwriter::{Format, Formula, Image, Note, Table, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, CellView, SheetId};
 
@@ -242,7 +243,7 @@ fn a_relative_target_with_dot_segments_opens_like_its_plain_twin() {
 // A target past the package root names nothing: it is never clamped to the root, where a
 // part an attacker planted would be read in its place.
 #[test]
-fn a_target_that_escapes_the_package_or_is_external_or_overlong_is_refused() {
+fn a_target_that_escapes_the_package_or_is_overlong_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let relative = relative_twin(dir.path());
     let sheet = part(
@@ -271,11 +272,6 @@ fn a_target_that_escapes_the_package_or_is_external_or_overlong_is_refused() {
         (
             DATA_RELS,
             r#"Target="../comments1.xml""#,
-            r#"Target="../comments1.xml" TargetMode="External""#.to_string(),
-        ),
-        (
-            DATA_RELS,
-            r#"Target="../comments1.xml""#,
             format!(r#"Target="{overlong}""#),
         ),
     ];
@@ -291,6 +287,91 @@ fn a_target_that_escapes_the_package_or_is_external_or_overlong_is_refused() {
         with_part_replaced(&path, rels, from, to);
         assert!(open_xlsx(&path).is_err(), "{rels}: {to}");
     }
+}
+
+// Opens `path` with both readers, edits a cell of each sheet and saves: the file must keep
+// its relationships as they were, and `unread` must be told.
+fn assert_opens_edits_and_keeps_its_links(path: &Path, twin: &Path, unread: Unsupported) {
+    let rels = part(&std::fs::read(path).unwrap(), DATA_RELS).unwrap();
+    assert!(rels.contains(r#"TargetMode="External""#), "{rels}");
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let opened = open_xlsx_with(path, reader).unwrap();
+        assert_eq!(opened.fallback, None, "{reader:?}");
+        assert!(
+            opened.unsupported.contains(&unread),
+            "{reader:?}: {:?}",
+            opened.unsupported
+        );
+        let mut book = opened.workbook;
+        let whole = open_xlsx_with(twin, reader).unwrap().workbook;
+        assert_eq!(cells(&book), cells(&whole), "{reader:?}");
+        for sheet in [SheetId(0), SheetId(1)] {
+            book.set_input(sheet, CellPos::parse_a1("D10").unwrap(), "5")
+                .unwrap();
+        }
+        let expected = cells(&book);
+        let target = path.with_file_name("edited.xlsx");
+        std::fs::copy(path, &target).unwrap();
+        let saved = save(&book, &target);
+        assert_eq!(
+            part(&saved, DATA_RELS).as_deref(),
+            Some(&*rels),
+            "{reader:?}"
+        );
+        let reopened = open_xlsx_with(&target, reader).unwrap().workbook;
+        assert_eq!(cells(&reopened), expected, "{reader:?}");
+    }
+}
+
+#[test]
+fn an_external_comments_target_leaves_out_the_notes_and_opens_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let relative = relative_twin(dir.path());
+    for (index, target) in ["../comments1.xml", "https://example.com/c.xml"]
+        .iter()
+        .enumerate()
+    {
+        let external = dir.path().join(format!("external{index}.xlsx"));
+        std::fs::copy(&relative, &external).unwrap();
+        with_part_replaced(
+            &external,
+            DATA_RELS,
+            r#"Target="../comments1.xml""#,
+            &format!(r#"Target="{target}" TargetMode="External""#),
+        );
+        assert_opens_edits_and_keeps_its_links(&external, &relative, Unsupported::Comments);
+    }
+}
+
+#[test]
+fn an_external_table_target_leaves_out_the_table_and_opens_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let relative = dir.path().join("table.xlsx");
+    let mut book = Source::new();
+    let data = book.add_worksheet().set_name("Data").unwrap();
+    data.write_number(1, 0, 3.0).unwrap();
+    data.write_number(2, 0, 4.0).unwrap();
+    data.add_table(0, 0, 2, 0, &Table::new().set_name("Sales"))
+        .unwrap();
+    let other = book.add_worksheet().set_name("Other").unwrap();
+    other.write_number(0, 0, 7.0).unwrap();
+    other
+        .write_formula(6, 0, Formula::new("=SUM(Sales[Column1])").set_result("7"))
+        .unwrap();
+    book.save(&relative).unwrap();
+
+    let external = dir.path().join("external.xlsx");
+    std::fs::copy(&relative, &external).unwrap();
+    with_part_replaced(
+        &external,
+        DATA_RELS,
+        r#"Target="../tables/table1.xml""#,
+        r#"Target="../tables/table1.xml" TargetMode="External""#,
+    );
+    assert_opens_edits_and_keeps_its_links(&external, &relative, Unsupported::Tables);
+    let edited = std::fs::read(external.with_file_name("edited.xlsx")).unwrap();
+    let other = part(&edited, "xl/worksheets/sheet2.xml").unwrap();
+    assert!(other.contains("SUM(Sales[Column1])"), "{other}");
 }
 
 fn renamed(path: &Path, from: &str, to: &str) {
