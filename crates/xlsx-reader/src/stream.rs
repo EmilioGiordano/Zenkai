@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::ReadError;
-use crate::limits::{self, CellBudget, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, Route, Usage};
+use crate::limits::{
+    self, BYTES_PER_UNIQUE_STRING, CellBudget, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES,
+    MAX_WHOLE_PART_BYTES, Route, Usage,
+};
 use crate::nesting::{NestingCheck, is_xml_part};
 
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
@@ -30,8 +33,13 @@ const CHECKED_ELEMENTS: [&[u8]; 19] = [
     b"slicerList",
     b"timelineRefs",
     b"workbookProtection",
-    b"rPh",
+    PHONETIC_RUN,
 ];
+
+// The only checked element the shared strings can hold.
+const PHONETIC_RUN: &[u8] = b"rPh";
+// What is handed over for shared strings with phonetic runs, instead of the whole part.
+const PHONETIC_RUN_TAG: &[u8] = b"<rPh/>";
 
 // XML forbids entities or whitespace between '<' and an element name, so a part with
 // no '<name' or '<prefix:name' start tag for these names cannot contain them; the
@@ -57,12 +65,12 @@ const LONGEST_CHECKED: usize = {
 };
 
 // Where the name that starts `rest`, right after a '<', ends; None when `rest` ends first.
-fn name_end(rest: &[u8]) -> Option<usize> {
+pub(crate) fn name_end(rest: &[u8]) -> Option<usize> {
     rest.iter()
         .position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/' | b'<'))
 }
 
-fn local_part(name: &[u8]) -> &[u8] {
+pub(crate) fn local_part(name: &[u8]) -> &[u8] {
     name.rsplit(|b| *b == b':').next().unwrap_or(name)
 }
 
@@ -80,6 +88,7 @@ pub fn start_tag_names(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 // is: only its local part after the last ':' is kept, and of that no more than a checked
 // name could take, so the state stays a few bytes.
 pub(crate) struct Prefilter {
+    names: &'static [&'static [u8]],
     // The local part read so far of the name the last chunk ended in.
     unfinished: Option<Vec<u8>>,
     hit: bool,
@@ -87,7 +96,12 @@ pub(crate) struct Prefilter {
 
 impl Prefilter {
     pub(crate) fn new() -> Prefilter {
+        Prefilter::watching(&CHECKED_ELEMENTS)
+    }
+
+    fn watching(names: &'static [&'static [u8]]) -> Prefilter {
         Prefilter {
+            names,
             unfinished: None,
             hit: false,
         }
@@ -105,7 +119,7 @@ impl Prefilter {
                 self.unfinished = Some(local);
                 return;
             };
-            if is_checked(&local) {
+            if self.watches(&local) {
                 self.hit = true;
                 return;
             }
@@ -119,7 +133,7 @@ impl Prefilter {
                 self.unfinished = Some(local);
                 return;
             };
-            if is_checked(local_part(&rest[..end])) {
+            if self.watches(local_part(&rest[..end])) {
                 self.hit = true;
                 return;
             }
@@ -128,7 +142,15 @@ impl Prefilter {
 
     // A name the bytes end in counts, as `has_checked_element` counts it.
     pub(crate) fn hit(&self) -> bool {
-        self.hit || self.unfinished.as_deref().is_some_and(is_checked)
+        self.hit
+            || self
+                .unfinished
+                .as_deref()
+                .is_some_and(|local| self.watches(local))
+    }
+
+    fn watches(&self, local: &[u8]) -> bool {
+        self.names.contains(&local)
     }
 }
 
@@ -410,6 +432,7 @@ pub(crate) struct Budgets {
     sheet_declared: AtomicU64,
     sheet_read: AtomicU64,
     entry_cap: u64,
+    whole_cap: u64,
     // Set once the open has failed, so worksheets still streaming on other threads stop.
     cancelled: AtomicBool,
     // Raised by the caller to abandon the read; checked wherever `cancelled` is.
@@ -422,15 +445,19 @@ impl Budgets {
     }
 
     pub(crate) fn with_cells(cells: CellBudget) -> Budgets {
-        Self::with_limits(cells, MAX_ENTRY_BYTES)
+        Self::with_whole_cap(cells, MAX_WHOLE_PART_BYTES)
     }
 
     #[cfg(test)]
     pub(crate) fn with_entry_cap(cells: CellBudget, entry_cap: u64) -> Budgets {
-        Self::with_limits(cells, entry_cap)
+        Self::with_limits(cells, entry_cap, MAX_WHOLE_PART_BYTES)
     }
 
-    fn with_limits(cells: CellBudget, entry_cap: u64) -> Budgets {
+    pub(crate) fn with_whole_cap(cells: CellBudget, whole_cap: u64) -> Budgets {
+        Self::with_limits(cells, MAX_ENTRY_BYTES, whole_cap)
+    }
+
+    fn with_limits(cells: CellBudget, entry_cap: u64, whole_cap: u64) -> Budgets {
         Budgets {
             total: AtomicU64::new(MAX_TOTAL_BYTES),
             cells,
@@ -443,6 +470,7 @@ impl Budgets {
             sheet_declared: AtomicU64::new(0),
             sheet_read: AtomicU64::new(0),
             entry_cap,
+            whole_cap,
             cancelled: AtomicBool::new(false),
             stop: Arc::default(),
         }
@@ -459,6 +487,30 @@ impl Budgets {
 
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed) || self.stop.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn whole_cap(&self) -> u64 {
+        self.whole_cap
+    }
+
+    pub(crate) fn check_tree(&self, part: &str, bytes: u64) -> Result<(), ReadError> {
+        self.cells.check_dom_part(part, bytes)
+    }
+
+    // Every string read so far, as the model build charges them, beside what the cells hold.
+    // The caller asks again with a larger total, so nothing is added to what is used.
+    pub(crate) fn check_strings(&self, strings: u64, text_bytes: u64) -> Result<(), ReadError> {
+        self.cells.check(Usage {
+            cells: self.used_cells.load(Ordering::Relaxed),
+            formulas: self.used_formulas.load(Ordering::Relaxed),
+            shapes: self.used_shapes.load(Ordering::Relaxed),
+            bytes: strings
+                .saturating_mul(BYTES_PER_UNIQUE_STRING)
+                .saturating_add(text_bytes)
+                .saturating_add(self.used_bytes.load(Ordering::Relaxed)),
+            rows: self.used_rows.load(Ordering::Relaxed),
+            result_text: self.used_result_text.load(Ordering::Relaxed),
+        })
     }
 
     pub(crate) fn expect_sheet_bytes(&self, declared: u64) {
@@ -540,7 +592,8 @@ impl Budgets {
         Ok(())
     }
 
-    pub(crate) fn admit_written_worksheet(&self, expanded: u64) -> Result<(), ReadError> {
+    // A worksheet, whose rows the open streams, or a part copied from a file already opened.
+    pub(crate) fn admit_to_total(&self, expanded: u64) -> Result<(), ReadError> {
         self.charge(expanded)
     }
 
@@ -613,17 +666,24 @@ fn past_entry_cap(part: &str, cap: u64) -> ReadError {
     ))
 }
 
-fn whole_too_big(part: &str) -> ReadError {
+pub(crate) fn whole_too_big(part: &str, cap: u64) -> ReadError {
     ReadError::Unsafe(format!(
         "part {part} is larger than the {} kept whole",
-        limits::describe_bytes(limits::MAX_WHOLE_PART_BYTES),
+        limits::describe_bytes(cap),
+    ))
+}
+
+pub(crate) fn item_too_big(part: &str, cap: u64) -> ReadError {
+    ReadError::Unsafe(format!(
+        "a cell holds a text larger than {}; shorten it (part {part})",
+        limits::describe_bytes(cap),
     ))
 }
 
 impl<R: Read> Guard<'_, R> {
     pub(crate) fn whole_fits(&self, bytes: u64) -> Result<(), ReadError> {
-        if bytes > limits::MAX_WHOLE_PART_BYTES {
-            return Err(whole_too_big(&self.part));
+        if bytes > self.budgets.whole_cap {
+            return Err(whole_too_big(&self.part, self.budgets.whole_cap));
         }
         Ok(())
     }
@@ -751,13 +811,23 @@ fn read_part_with<R: Read>(
     }
 }
 
+// What becomes of a part once this walk is past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PartUse {
+    // IronCalc holds it as one tree.
+    Whole,
+    // IronCalc's importer reads its cells, which are counted here.
+    ImportedWorksheet,
+    // Read again a piece at a time, so only its items have to fit in memory.
+    SharedStrings,
+}
+
 // Streams one part through the budgets and inflates it whole only when it may hold
 // something the preflight checks; anything else is decided by entry name and needs
 // no bytes. A re-read part is measured again but not charged twice to the total.
-// Every part here ends up in the stub IronCalc DOM-parses, prefilter hit or not, so
-// the whole-part cap and the DOM charge apply to the bytes really inflated. The
-// shared strings take the DOM factor too: no measurement backs a lower one.
-// With cell counting the cells and rows stream past a counter on the same pass,
+// Every part but the shared strings ends up in the stub IronCalc DOM-parses, prefilter
+// hit or not, so the whole-part cap and the DOM charge apply to the bytes really
+// inflated. The cells and rows of a worksheet stream past a counter on the same pass,
 // so the caller can charge them without reading the part again. The DOM charge is
 // multiplied by `dom_loads`, the times the importer parses the part.
 pub(crate) fn read_part_if_checked<R: Read + Seek>(
@@ -765,7 +835,7 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
     index: usize,
     meter: &CompressedMeter,
     budgets: &Budgets,
-    count_cells: bool,
+    part_use: PartUse,
     dom_loads: NonZeroU64,
 ) -> Result<(String, Vec<u8>, Usage), ReadError> {
     let (name, usage) = {
@@ -774,7 +844,10 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
             .map_err(|e| ReadError::Unreadable(e.to_string()))?;
         let name = entry.name().to_string();
         let mut guard = budgets.stream(entry, meter, &name);
-        let mut filter = Prefilter::new();
+        let mut filter = match part_use {
+            PartUse::SharedStrings => Prefilter::watching(&[PHONETIC_RUN]),
+            PartUse::Whole | PartUse::ImportedWorksheet => Prefilter::new(),
+        };
         let mut counter = CellCounter::new();
         let mut nesting = is_xml_part(&name).then(|| NestingCheck::new(&name));
         let mut chunk = [0u8; CHUNK_BYTES];
@@ -784,32 +857,33 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
                 0 => break,
                 read => {
                     inflated += read as u64;
-                    if !count_cells {
+                    if part_use == PartUse::Whole {
                         guard.whole_fits(inflated)?;
                     }
                     if let Some(nesting) = &mut nesting {
                         nesting.push(&chunk[..read])?;
                     }
                     filter.push(&chunk[..read]);
-                    if count_cells {
+                    if part_use == PartUse::ImportedWorksheet {
                         counter.push(&chunk[..read]);
                     }
                 }
             }
         }
         counter.finish();
-        budgets
-            .cells
-            .check_dom_part(&name, inflated.saturating_mul(dom_loads.get()))?;
+        if part_use != PartUse::SharedStrings {
+            budgets.check_tree(&name, inflated.saturating_mul(dom_loads.get()))?;
+        }
         let usage = counter.usage();
         if !filter.hit() {
             return Ok((name, Vec::new(), usage));
         }
         (name, usage)
     };
-    let limit = match count_cells {
-        true => WholeLimit::DomCharged,
-        false => WholeLimit::KeptWhole,
+    let limit = match part_use {
+        PartUse::SharedStrings => return Ok((name, PHONETIC_RUN_TAG.to_vec(), usage)),
+        PartUse::ImportedWorksheet => WholeLimit::DomCharged,
+        PartUse::Whole => WholeLimit::KeptWhole,
     };
     let entry = archive
         .by_name(&name)
@@ -950,10 +1024,10 @@ mod tests {
         budgets.admit_written("xl/styles.xml", 1024).unwrap();
         let error = budgets.admit_written("xl/styles.xml", 1025).unwrap_err();
         assert!(error.to_string().contains("per-part limit"), "{error}");
-        budgets.admit_written_worksheet(1025).unwrap();
+        budgets.admit_to_total(1025).unwrap();
         let left = MAX_TOTAL_BYTES - 1024 - 1025 - 1025;
-        budgets.admit_written_worksheet(left).unwrap();
-        let error = budgets.admit_written_worksheet(1).unwrap_err();
+        budgets.admit_to_total(left).unwrap();
+        let error = budgets.admit_to_total(1).unwrap_err();
         assert!(error.to_string().contains("expands past"), "{error}");
     }
 
@@ -1143,14 +1217,26 @@ mod tests {
         let meter = CompressedMeter::new();
         let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes.as_slice()))).unwrap();
         let budgets = budgets();
-        let (name, clean, _) =
-            read_part_if_checked(&mut archive, 0, &meter, &budgets, false, NonZeroU64::MIN)
-                .unwrap();
+        let (name, clean, _) = read_part_if_checked(
+            &mut archive,
+            0,
+            &meter,
+            &budgets,
+            PartUse::Whole,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
         assert_eq!(name, "xl/styles.xml");
         assert!(clean.is_empty(), "a clean part needs no bytes");
-        let (name, checked, _) =
-            read_part_if_checked(&mut archive, 1, &meter, &budgets, false, NonZeroU64::MIN)
-                .unwrap();
+        let (name, checked, _) = read_part_if_checked(
+            &mut archive,
+            1,
+            &meter,
+            &budgets,
+            PartUse::Whole,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
         assert_eq!(name, "xl/workbook.xml");
         assert!(!checked.is_empty(), "a checked part is inflated");
     }
@@ -1168,19 +1254,12 @@ mod tests {
     fn read_checked(
         bytes: &[u8],
         budgets: &Budgets,
-        count_cells: bool,
+        part_use: PartUse,
     ) -> Result<usize, ReadError> {
         let meter = CompressedMeter::new();
         let mut archive = zip::ZipArchive::new(meter.wrap(std::io::Cursor::new(bytes))).unwrap();
-        read_part_if_checked(
-            &mut archive,
-            0,
-            &meter,
-            budgets,
-            count_cells,
-            NonZeroU64::MIN,
-        )
-        .map(|(_, part, _)| part.len())
+        read_part_if_checked(&mut archive, 0, &meter, budgets, part_use, NonZeroU64::MIN)
+            .map(|(_, part, _)| part.len())
     }
 
     #[test]
@@ -1189,14 +1268,17 @@ mod tests {
         let rows = row.repeat(limits::MAX_WHOLE_PART_BYTES as usize / row.len() + 1);
         let sheet = format!("<worksheet><sheetData>{rows}</sheetData></worksheet>");
         let bytes = stored_zip("xl/worksheets/sheet1.xml", sheet.as_bytes());
-        assert_eq!(read_checked(&bytes, &budgets(), true).unwrap(), sheet.len());
-        let error = read_checked(&bytes, &budgets(), false).unwrap_err();
+        assert_eq!(
+            read_checked(&bytes, &budgets(), PartUse::ImportedWorksheet).unwrap(),
+            sheet.len()
+        );
+        let error = read_checked(&bytes, &budgets(), PartUse::Whole).unwrap_err();
         assert!(error.to_string().contains("kept whole"), "{error}");
         let small = Budgets::with_cells(CellBudget::max_cells_for_test(1_000));
-        let error = read_checked(&bytes, &small, true).unwrap_err();
+        let error = read_checked(&bytes, &small, PartUse::ImportedWorksheet).unwrap_err();
         assert!(matches!(error, ReadError::Unsafe(_)), "{error}");
         let capped = Budgets::with_entry_cap(CellBudget::max_cells_for_test(u64::MAX), 1024);
-        let error = read_checked(&bytes, &capped, true).unwrap_err();
+        let error = read_checked(&bytes, &capped, PartUse::ImportedWorksheet).unwrap_err();
         assert!(error.to_string().contains("per-part limit"), "{error}");
     }
 
@@ -1204,13 +1286,43 @@ mod tests {
     fn a_part_without_checked_elements_is_still_capped_and_charged() {
         let body = vec![b'a'; limits::MAX_WHOLE_PART_BYTES as usize + 1];
         let bytes = stored_zip("xl/styles.xml", &body);
-        let error = read_checked(&bytes, &budgets(), false).unwrap_err();
+        let error = read_checked(&bytes, &budgets(), PartUse::Whole).unwrap_err();
         assert!(error.to_string().contains("kept whole"), "{error}");
         let small = stored_zip("xl/styles.xml", &[b'a'; 1_000]);
         let tight = Budgets::with_cells(CellBudget::max_cells_for_test(1));
-        let error = read_checked(&small, &tight, false).unwrap_err();
+        let error = read_checked(&small, &tight, PartUse::Whole).unwrap_err();
         assert!(matches!(error, ReadError::Unsafe(_)), "{error}");
-        assert_eq!(read_checked(&small, &budgets(), false).unwrap(), 0);
+        assert_eq!(read_checked(&small, &budgets(), PartUse::Whole).unwrap(), 0);
+    }
+
+    #[test]
+    fn shared_strings_past_the_whole_cap_keep_the_other_limits() {
+        let xml = format!("<sst>{}</sst>", "<si><t>a</t></si>".repeat(100));
+        let bytes = stored_zip("xl/sharedStrings.xml", xml.as_bytes());
+        let lowered = || Budgets::with_whole_cap(CellBudget::max_cells_for_test(100), 1_000);
+        assert!(read_checked(&bytes, &lowered(), PartUse::Whole).is_err());
+        assert_eq!(
+            read_checked(&bytes, &lowered(), PartUse::SharedStrings).unwrap(),
+            0
+        );
+        let capped = Budgets::with_entry_cap(CellBudget::max_cells_for_test(u64::MAX), 1_000);
+        let error = read_checked(&bytes, &capped, PartUse::SharedStrings).unwrap_err();
+        assert!(error.to_string().contains("per-part limit"), "{error}");
+        let deep = format!("<sst>{}</sst>", "<a>".repeat(300));
+        let bytes = stored_zip("xl/sharedStrings.xml", deep.as_bytes());
+        let error = read_checked(&bytes, &budgets(), PartUse::SharedStrings).unwrap_err();
+        assert!(error.to_string().contains("nests"), "{error}");
+    }
+
+    #[test]
+    fn shared_strings_hand_over_only_that_they_hold_phonetic_runs() {
+        let runs = "<sst><si><t>x</t><rPh sb=\"0\" eb=\"1\"><t>y</t></rPh></si></sst>";
+        let bytes = stored_zip("xl/sharedStrings.xml", runs.as_bytes());
+        assert_eq!(
+            read_checked(&bytes, &budgets(), PartUse::SharedStrings).unwrap(),
+            PHONETIC_RUN_TAG.len()
+        );
+        assert!(has_checked_element(PHONETIC_RUN_TAG));
     }
 
     #[test]

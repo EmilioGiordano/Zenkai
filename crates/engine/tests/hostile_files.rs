@@ -299,9 +299,31 @@ fn shared_strings_with_a_forged_small_size_are_capped_on_their_real_size() {
     patch_declared_size(&mut bytes, "xl/sharedStrings.xml", 1_000);
     let started = Instant::now();
     let error = open_fast(bytes).unwrap_err();
-    assert!(error.contains("kept whole"), "{error}");
+    assert!(error.contains("before its first item"), "{error}");
     assert!(error.contains("harm"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+// Each level would hold the text again: 250 of them over 60 MB of text in a file of 60 KB.
+#[test]
+fn shared_strings_inside_another_are_refused_by_both_readers() {
+    let nested = |levels: usize| {
+        format!(
+            "<sst>{}<t>text</t>{}</sst>",
+            "<si>".repeat(levels),
+            "</si>".repeat(levels)
+        )
+    };
+    let cell = sheet(r#"<c r="A1" t="s"><v>0</v></c>"#);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested.xlsx");
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        for (levels, opens) in [(1, true), (2, false), (250, false)] {
+            std::fs::write(&path, workbook_with_strings(&cell, &nested(levels))).unwrap();
+            let opened = open_xlsx_with(&path, reader).map(|_| ());
+            assert_eq!(opened.is_ok(), opens, "{reader:?} {levels}: {opened:?}");
+        }
+    }
 }
 
 #[test]
@@ -377,7 +399,7 @@ fn large_sheet_elements_save_and_reopen() {
 fn deeply_nested_elements_are_refused_not_a_stack_overflow() {
     let deep = format!(
         r#"<autoFilter ref="A1:B2">{}{}</autoFilter>"#,
-        r#"<filterColumn colId="0">"#.repeat(100_000),
+        "<filterColumn>".repeat(100_000),
         "</filterColumn>".repeat(100_000)
     );
     let sheet_xml = format!(

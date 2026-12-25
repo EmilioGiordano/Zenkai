@@ -8,7 +8,6 @@ use crate::extended_rules;
 use crate::file::Unsupported;
 use crate::sheet_settings::split_at_cell_data;
 
-pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 // Engine parsing and evaluation recurse on the formula tree; a dedicated stack
 // this large keeps any formula within MAX_FORMULA_CHARS far from overflowing.
 pub const ENGINE_STACK_BYTES: usize = 256 * 1024 * 1024;

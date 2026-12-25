@@ -29,7 +29,9 @@ use ironcalc_base::{
 
 use crate::error::XlsxError;
 
-use shared_strings::read_shared_strings;
+use shared_strings::{read_shared_strings, SharedStrings};
+
+pub use shared_strings::read_shared_strings_from_string;
 
 pub use auto_filter::is_auto_filter_damaged;
 pub use part_names::{
@@ -120,6 +122,7 @@ fn oversized_part<R: Read + std::io::Seek>(
 fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     name: String,
     reader: R,
+    shared_strings: Option<Vec<String>>,
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
@@ -135,13 +138,19 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     let core_path = entries.entry_name(&mut archive, "docProps/core.xml")?;
 
     let budget = ironcalc_base::open_budget::production_budget_bytes();
-    oversized_part(
-        &mut archive,
-        &shared_strings_path,
-        ironcalc_base::open_budget::SST_BYTES_PER_XML_BYTE,
-        budget,
-    )?;
-    let mut shared_strings = read_shared_strings(&mut archive, &shared_strings_path)?;
+    let shared_strings = match shared_strings {
+        Some(shared_strings) => shared_strings,
+        None => {
+            oversized_part(
+                &mut archive,
+                &shared_strings_path,
+                ironcalc_base::open_budget::SST_BYTES_PER_XML_BYTE,
+                budget,
+            )?;
+            read_shared_strings(&mut archive, &shared_strings_path)?
+        }
+    };
+    let mut shared_strings = SharedStrings::new(shared_strings);
     let mut workbook = load_workbook(&mut archive, &workbook_path)?;
     let rels = load_relationships(&mut archive, &rels_path)?;
     let theme_path = resolve_theme_path(&rels)
@@ -223,7 +232,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         },
     );
     Ok(Workbook {
-        shared_strings,
+        shared_strings: shared_strings.into_strings(),
         defined_names: workbook.defined_names,
         worksheets,
         styles,
@@ -250,7 +259,7 @@ fn load_from_excel(file_name: &str, locale: &str, tz: &str) -> Result<Workbook, 
         .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_string()))?
         .to_string_lossy()
         .to_string();
-    load_xlsx_from_reader(name, reader, locale, tz)
+    load_xlsx_from_reader(name, reader, None, locale, tz)
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file.
@@ -263,7 +272,21 @@ pub fn load_from_xlsx_bytes(
 ) -> Result<Workbook, XlsxError> {
     let cursor = Cursor::new(bytes);
     let reader = BufReader::new(cursor);
-    load_xlsx_from_reader(name.to_string(), reader, locale, tz)
+    load_xlsx_from_reader(name.to_string(), reader, None, locale, tz)
+}
+
+/// Loads a [Workbook] from the bytes of an xlsx file whose shared strings the caller has
+/// already read, for instance piece by piece because the part is too large to parse at once.
+/// The part itself is not read.
+pub fn load_from_xlsx_bytes_with_strings(
+    bytes: &[u8],
+    shared_strings: Vec<String>,
+    name: &str,
+    locale: &str,
+    tz: &str,
+) -> Result<Workbook, XlsxError> {
+    let reader = BufReader::new(Cursor::new(bytes));
+    load_xlsx_from_reader(name.to_string(), reader, Some(shared_strings), locale, tz)
 }
 
 /// Loads a [Model] from an xlsx file
@@ -304,6 +327,72 @@ mod tests {
 
     fn archived(bytes: &[u8]) -> zip::ZipArchive<Cursor<&[u8]>> {
         zip::ZipArchive::new(Cursor::new(bytes)).unwrap()
+    }
+
+    #[test]
+    fn given_shared_strings_take_the_place_of_the_part() {
+        let mut model = Model::new_empty("b", "en", "UTC", "en").unwrap();
+        model.set_user_input(0, 1, 1, "read".to_string()).unwrap();
+        let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let read = load_from_xlsx_bytes(&bytes, "b", "en", "UTC").unwrap();
+        assert_eq!(read.shared_strings, ["read"]);
+        let given = vec!["given".to_string()];
+        let read = load_from_xlsx_bytes_with_strings(&bytes, given, "b", "en", "UTC").unwrap();
+        assert_eq!(read.shared_strings, ["given"]);
+        let model = Model::from_workbook(read, "en").unwrap();
+        assert_eq!(
+            model.get_formatted_cell_value(0, 1, 1),
+            Ok("given".to_string())
+        );
+    }
+
+    #[test]
+    fn a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it() {
+        let model = Model::new_empty("b", "en", "UTC", "en").unwrap();
+        let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let sheet = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<sheetData><row r="1">"#,
+            r#"<c r="A1" t="inlineStr"><is><t>a</t></is></c>"#,
+            r#"<c r="B1" t="inlineStr"><is><t>new</t></is></c>"#,
+            r#"<c r="C1" t="str"><v>new</v></c>"#,
+            r#"<c r="D1" t="str"><v>b</v></c>"#,
+            r#"<c r="E1" t="str"><v>last</v></c>"#,
+            r#"<c r="F1" t="inlineStr"><is><t>last</t></is></c>"#,
+            r#"</row></sheetData></worksheet>"#
+        );
+        let mut archive = archived(&bytes);
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).unwrap();
+            if entry.name() == "xl/worksheets/sheet1.xml" {
+                body = sheet.as_bytes().to_vec();
+            }
+            entries.push((entry.name().to_string(), body));
+        }
+        let entries: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_slice()))
+            .collect();
+        let given = ["a", "b", "a"].map(str::to_string).to_vec();
+        let read =
+            load_from_xlsx_bytes_with_strings(&zipped(&entries), given, "b", "en", "UTC").unwrap();
+        assert_eq!(read.shared_strings, ["a", "b", "a", "new", "last"]);
+        let numbers: Vec<i32> = read.worksheets[0]
+            .sheet_data
+            .iter()
+            .map(|(_, _, cell)| match cell {
+                ironcalc_base::types::Cell::SharedString { si, .. } => *si,
+                other => panic!("{other:?} is not a shared string"),
+            })
+            .collect();
+        assert_eq!(numbers, [0, 3, 3, 1, 4, 4]);
     }
 
     #[test]
