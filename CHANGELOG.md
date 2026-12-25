@@ -228,6 +228,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
 - A workbook with links to other workbooks keeps them however it is saved. Before, some saves left out the links while the formulas still named them, and Excel refused the copy. A link that cannot be read is lost alone, with a warning, and so are all of them in a workbook with more than 1,024. A save stops and says which link when a formula names one past that limit that the file does not have.
   ([#758](https://github.com/EmilioGiordano/Zenkai/issues/758))
+- A workbook with more than 64 MB of text opens. Before, Zenkai saved it without a word and then refused to open it, recovery copies included. A save that would write a file Zenkai cannot open again stops with an error and leaves the one on disk as it was.
+  ([#772](https://github.com/EmilioGiordano/Zenkai/issues/772))
 
 ### Window and appearance
 
