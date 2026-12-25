@@ -3653,7 +3653,7 @@ impl<'a> Model<'a> {
     /// areas are populated before any other cell reads from them.  When a spill cell reaches
     /// a position that an earlier spill cell depends on, directly or through other formulas,
     /// the two cells are reordered and the phase restarts.  It also restarts when a spill that
-    /// blocked another cell shrinks.  A restart bound of N*N prevents
+    /// blocked another cell shrinks, once for each such spill.  A restart bound of N*N prevents
     /// infinite loops caused by circular dependencies between spill cells.
     ///
     /// Phase 2 evaluates every remaining cell in natural order.  Because all spill areas have
@@ -3706,10 +3706,13 @@ impl<'a> Model<'a> {
         self.circular_hits = 0;
         self.circular_cells.clear();
         let n = self.spill_cells.len();
-        // A restart keeps what each spill covers, so another one needs a spill that grew again.
+        // A restart for the order keeps what each spill covers, so another one needs a spill
+        // that grew again.
         let max_restarts = n * n + 1;
         let mut retry = true;
         let mut restart_count = 0;
+        // One restart for each spill that shrinks: with a random size it may shrink every time.
+        let mut freed_by = HashSet::new();
 
         while retry && restart_count < max_restarts {
             retry = false;
@@ -3732,9 +3735,10 @@ impl<'a> Model<'a> {
                 }
             }
             // The cells it left stay empty, so whatever it blocked fits in the next round.
-            if !retry && self.spill_reads.freed_cells() {
-                retry = true;
-                restart_count += 1;
+            if !retry {
+                for anchor in self.spill_reads.take_freed_by() {
+                    retry |= freed_by.insert(anchor);
+                }
             }
         }
         self.spill_reads.finish();

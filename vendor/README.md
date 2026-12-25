@@ -550,7 +550,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `order_grown_spills`). Upstream has the fault. Tests:
   `src/test/dynamic_evaluation/test_evaluation_order.rs`.
 - A formula that a spill blocked is evaluated again when that spill shrinks later in the same
-  evaluation, instead of keeping `#SPILL!` over empty cells until the next one
+  evaluation, instead of keeping `#SPILL!` over empty cells until the next one; each spill
+  that shrinks repeats the evaluation of the spills once at most
   (`src/spill_reads.rs`, `evaluate_cells` and `set_cells_with_result` in `src/model.rs`).
   Needs the patch before this one. Tests:
   `src/test/dynamic_evaluation/test_spill_after_shrink.rs` and

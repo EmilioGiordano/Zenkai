@@ -16,7 +16,8 @@ pub(crate) struct SpillReads {
     grown: Vec<CellReferenceIndex>,
     // The anchors whose cells kept another formula from spilling.
     blockers: HashSet<CellKey>,
-    freed_cells: bool,
+    // Those of them that shrank after it.
+    freed_by: Vec<CellKey>,
 }
 
 impl SpillReads {
@@ -72,12 +73,14 @@ impl SpillReads {
     /// before may have room now.
     pub(crate) fn shrank(&mut self, anchor: CellReferenceIndex) {
         let key = (anchor.sheet, anchor.row, anchor.column);
-        self.freed_cells |= self.blockers.contains(&key);
+        if self.blockers.contains(&key) {
+            self.freed_by.push(key);
+        }
     }
 
-    /// Whether a spill shrank after it blocked a formula.
-    pub(crate) fn freed_cells(&self) -> bool {
-        self.freed_cells
+    /// The anchors whose spills shrank after they blocked a formula.
+    pub(crate) fn take_freed_by(&mut self) -> Vec<CellKey> {
+        std::mem::take(&mut self.freed_by)
     }
 
     /// The place of the first formula that read a cell of the area, itself or through others.
@@ -144,11 +147,14 @@ mod tests {
         reads.shrank(at(8, 3));
         reads.blocked_by((0, 8, 3));
         reads.shrank(at(9, 3));
-        assert!(!reads.freed_cells());
+        assert!(reads.take_freed_by().is_empty());
         reads.shrank(at(8, 3));
-        assert!(reads.freed_cells());
         reads.start();
-        assert!(!reads.freed_cells());
+        assert!(reads.take_freed_by().is_empty());
+        reads.set_reader(0);
+        reads.blocked_by((0, 8, 3));
+        reads.shrank(at(8, 3));
+        assert_eq!(reads.take_freed_by(), vec![(0, 8, 3)]);
     }
 
     #[test]

@@ -88,3 +88,56 @@ fn formulas_entered_over_a_range_spill_past_the_one_they_shrink() {
         Ok("#SPILL!".to_string())
     );
 }
+
+// Each of these spills keeps blocking the formula above it, and may shrink in every round.
+#[test]
+fn spills_of_a_random_size_do_not_repeat_the_evaluation_without_end() {
+    const PAIRS: u64 = 20;
+    let mut model = new_empty_model();
+    for pair in 0..PAIRS {
+        model._set(
+            &format!("C{}", 3 * pair + 2),
+            "=SEQUENCE(1,RANDBETWEEN(2,5))",
+        );
+    }
+    model.evaluate();
+    for pair in 0..PAIRS {
+        model._set(&format!("D{}", 3 * pair + 1), "=SEQUENCE(2)");
+    }
+    let before = model.formula_evaluations();
+    model.evaluate();
+    let evaluations = model.formula_evaluations() - before;
+    assert!(evaluations <= (PAIRS + 1) * 2 * PAIRS, "{evaluations}");
+    for pair in 0..PAIRS {
+        assert_eq!(model._get_text(&format!("D{}", 3 * pair + 1)), "#SPILL!");
+    }
+}
+
+// Each spill shrinks only once the formula above it has room, so each needs its own round.
+#[test]
+fn a_chain_of_spills_that_shrink_one_after_the_other_settles_at_once() {
+    const LINKS: i32 = 5;
+    let mut model = new_empty_model();
+    model._set("A1", "3");
+    for link in 0..LINKS {
+        let size = if link == 0 {
+            "A1".to_string()
+        } else {
+            format!("IF(ISERROR(D{}),3,A1)", 3 * link - 2)
+        };
+        model._set(
+            &format!("C{}", 3 * link + 2),
+            &format!("=SEQUENCE(1,{size})"),
+        );
+    }
+    model.evaluate();
+    model._set("A1", "1");
+    for link in 0..LINKS {
+        model._set(&format!("D{}", 3 * link + 1), "=SEQUENCE(2)");
+    }
+    model.evaluate();
+    for link in 0..LINKS {
+        assert_eq!(model._get_text(&format!("D{}", 3 * link + 1)), "1");
+        assert_eq!(model._get_text(&format!("D{}", 3 * link + 2)), "2");
+    }
+}
