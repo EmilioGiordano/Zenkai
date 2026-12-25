@@ -49,7 +49,16 @@ fn file_with(dir: &Path, calc_pr: &str) -> PathBuf {
         }
     }
     save(&book, &path, SaveTarget::Document);
-    let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(&path).unwrap())).unwrap();
+    edit_part(&path, WORKBOOK_PART, |body| {
+        assert!(body.contains(BARE) && body.contains("<bookViews>"));
+        body.replacen(BARE, calc_pr, 1)
+            .replacen("<bookViews>", &format!("{COPIED}<bookViews>"), 1)
+    });
+    path
+}
+
+fn edit_part(path: &Path, name: &str, edit: impl Fn(&str) -> String) {
+    let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..plain.len() {
         let mut entry = plain.by_index(index).unwrap();
@@ -58,20 +67,14 @@ fn file_with(dir: &Path, calc_pr: &str) -> PathBuf {
         }
         let mut body = String::new();
         entry.read_to_string(&mut body).unwrap();
-        if entry.name() == WORKBOOK_PART {
-            assert!(body.contains(BARE) && body.contains("<bookViews>"));
-            body = body.replacen(BARE, calc_pr, 1).replacen(
-                "<bookViews>",
-                &format!("{COPIED}<bookViews>"),
-                1,
-            );
+        if entry.name() == name {
+            body = edit(&body);
         }
         zip.start_file(entry.name(), zip::write::FileOptions::default())
             .unwrap();
         zip.write_all(body.as_bytes()).unwrap();
     }
-    std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
-    path
+    std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
 }
 
 fn open(path: &Path, reader: XlsxReader) -> Workbook {
@@ -405,5 +408,217 @@ fn options_a_save_cannot_edit_make_the_next_one_write_everything() {
     assert_eq!(calc_pr(&path), r#"<calcPr fullCalcOnLoad="1"/>"#);
     for reader in READERS {
         assert_shown(&open(&path, reader), &SHOWN, "wrapped");
+    }
+}
+
+// A file with the circle, saved by Zenkai from one that did not ask for a calculation.
+fn saved_with_circle(dir: &Path) -> PathBuf {
+    let path = file_with(dir, ITERATIVE);
+    let mut book = open(&path, XlsxReader::Fast);
+    type_all(&mut book, &CIRCLE);
+    save(&book, &path, SaveTarget::Document);
+    assert!(asks(&path));
+    path
+}
+
+#[test]
+fn a_file_read_again_asks_only_while_it_has_the_circle() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = saved_with_circle(dir.path());
+        let mut book = open(&path, reader);
+        assert_shown(&book, &SHOWN, "read again");
+        type_all(&mut book, &[(OTHER, "J101", "5")]);
+        save(&book, &path, SaveTarget::Document);
+        assert_eq!(calc_pr(&path).matches("fullCalcOnLoad").count(), 1);
+
+        let mut book = open(&path, reader);
+        type_all(&mut book, &[(OTHER, "C1", "5")]);
+        let other_kind = path.with_file_name("book.xlsm");
+        save(&book, &other_kind, SaveTarget::Copy);
+        assert!(!asks(&other_kind), "{reader:?}");
+        save(&book, &path, SaveTarget::Document);
+        assert!(!asks(&path), "{reader:?}");
+        if reader == XlsxReader::Fast {
+            assert_copied(&path);
+            assert_eq!(calc_pr(&path), ITERATIVE);
+        }
+
+        book.undo().unwrap();
+        save(&book, &path, SaveTarget::Document);
+        assert!(asks(&path), "{reader:?}");
+    }
+}
+
+#[test]
+fn a_recovery_copy_and_a_dump_do_not_pass_the_attribute_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = saved_with_circle(dir.path());
+    let book = open(&path, XlsxReader::Fast);
+    for name in ["recovery.xlsx", "recovery.zkr"] {
+        let recovery = dir.path().join(name);
+        save(&book, &recovery, SaveTarget::Copy);
+        assert!(asks(&recovery), "{name}");
+        let mut recovered = open(&recovery, XlsxReader::Fast);
+        type_all(&mut recovered, &[(OTHER, "C1", "5")]);
+        let repaired = dir.path().join(format!("repaired {name}.xlsx"));
+        save(&recovered, &repaired, SaveTarget::Document);
+        assert!(!asks(&repaired), "{name}");
+    }
+
+    let dump = dir.path().join("dump.bin");
+    let kept = book.hibernate(&dump).unwrap();
+    drop(book);
+    let mut woken = Workbook::wake(&dump, &kept).unwrap();
+    type_all(&mut woken, &[(OTHER, "C1", "5")]);
+    save(&woken, &path, SaveTarget::Document);
+    assert_eq!(calc_pr(&path), ITERATIVE);
+}
+
+// The first formula has no value and is no circle; the second is one with a value.
+#[test]
+fn a_file_that_asks_without_such_a_cell_is_not_taken_for_one_of_ours() {
+    let own = r#"<calcPr fullCalcOnLoad="1" iterate="1"/>"#;
+    for (cell, shown) in [
+        (r#"<c r="C1"><f>J1+1</f></c>"#, "2"),
+        (r#"<c r="C1" t="e"><f>C1</f><v>#VALUE!</v></c>"#, "#CIRC!"),
+    ] {
+        for reader in READERS {
+            let dir = tempfile::tempdir().unwrap();
+            let path = file_with(dir.path(), own);
+            edit_part(&path, SHEET_PARTS[0], |sheet| {
+                let first = r#"<c r="J1""#;
+                assert_eq!(sheet.matches(first).count(), 1);
+                sheet.replacen(first, &format!("{cell}{first}"), 1)
+            });
+            let mut book = open(&path, reader);
+            assert_shown(&book, &[(MAIN, "C1", shown)], "opened");
+            type_all(&mut book, &[(MAIN, "C1", "4")]);
+            save(&book, &path, SaveTarget::Document);
+            assert_eq!(calc_pr(&path), own, "{reader:?} {cell}");
+            let other_kind = path.with_file_name("book.xlsm");
+            save(&book, &other_kind, SaveTarget::Document);
+            assert_eq!(calc_pr(&other_kind), own, "{reader:?} {cell}");
+        }
+    }
+}
+
+// The file has it as #VALUE!, so what reads it shows and is saved as the same.
+#[test]
+fn a_circular_error_pasted_as_a_value_is_no_circle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), BARE);
+    let mut book = open(&path, XlsxReader::Fast);
+    type_all(&mut book, &[(MAIN, "C1", "#CIRC!"), (MAIN, "D1", "=C1")]);
+    assert_shown(
+        &book,
+        &[(MAIN, "C1", "#CIRC!"), (MAIN, "D1", "#VALUE!")],
+        "typed",
+    );
+    for (way, file) in saved_every_way(&book, &path) {
+        for (cell, written) in [
+            ("C1", r#"<c r="C1" t="e"><v>#VALUE!</v></c>"#),
+            ("D1", r#"<c r="D1" t="e"><f>C1</f><v>#VALUE!</v></c>"#),
+        ] {
+            assert_eq!(element(&file, MAIN, cell), written, "{way}");
+        }
+        assert!(!asks(&file), "{way}");
+        for reader in READERS {
+            let reopened = open(&file, reader);
+            assert_shown(
+                &reopened,
+                &[(MAIN, "C1", "#VALUE!"), (MAIN, "D1", "#VALUE!")],
+                way,
+            );
+        }
+    }
+}
+
+const OTHER_CIRCLE: [(SheetId, &str, &str); 2] = [(OTHER, "C1", "=D1"), (OTHER, "D1", "=C1")];
+
+#[test]
+fn a_circle_on_a_hidden_sheet_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), BARE);
+    let mut book = open(&path, XlsxReader::Fast);
+    type_all(&mut book, &OTHER_CIRCLE);
+    book.hide_sheet(OTHER).unwrap();
+    save(&book, &path, SaveTarget::Document);
+    assert!(asks(&path));
+    assert_eq!(element(&path, OTHER, "C1"), r#"<c r="C1"><f>D1</f></c>"#);
+    for reader in READERS {
+        let reopened = open(&path, reader);
+        assert_shown(&reopened, &[(OTHER, "C1", "#CIRC!")], "hidden");
+    }
+    type_all(&mut book, &[(OTHER, "D1", "4")]);
+    save(&book, &path, SaveTarget::Document);
+    assert!(!asks(&path));
+}
+
+#[test]
+fn a_deleted_sheet_takes_its_circle_with_it_until_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), BARE);
+    let mut book = open(&path, XlsxReader::Fast);
+    type_all(&mut book, &OTHER_CIRCLE);
+    save(&book, &path, SaveTarget::Document);
+    assert!(asks(&path));
+    book.delete_sheet(OTHER).unwrap();
+    save(&book, &path, SaveTarget::Document);
+    assert!(!asks(&path));
+    book.undo().unwrap();
+    assert_shown(&book, &[(OTHER, "C1", "#CIRC!")], "undone");
+    save(&book, &path, SaveTarget::Document);
+    assert!(asks(&path));
+}
+
+#[test]
+fn a_failed_save_does_not_count_as_one_that_changed_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), BARE);
+    let nowhere = dir.path().join("missing").join("book.xlsx");
+    let mut book = open(&path, XlsxReader::Fast);
+    let fail = |book: &Workbook| {
+        let failed = book
+            .save_snapshot(&nowhere, SaveTarget::Document)
+            .and_then(save_xlsx);
+        assert!(failed.is_err());
+    };
+    type_all(&mut book, &CIRCLE);
+    fail(&book);
+    assert!(!asks(&path));
+    save(&book, &path, SaveTarget::Document);
+    assert!(asks(&path));
+    type_all(&mut book, &[(OTHER, "C1", "5")]);
+    fail(&book);
+    assert!(asks(&path));
+    save(&book, &path, SaveTarget::Document);
+    assert!(!asks(&path));
+}
+
+#[test]
+fn an_array_formula_that_shows_the_error_is_saved_without_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), BARE);
+    let mut book = open(&path, XlsxReader::Fast);
+    type_all(
+        &mut book,
+        &[
+            (MAIN, "C1", "=C1"),
+            (MAIN, "C2", "5"),
+            (MAIN, "E1", "=C1:C2"),
+        ],
+    );
+    let shown = [(MAIN, "E1", "#CIRC!"), (MAIN, "E2", "5")];
+    assert_shown(&book, &shown, "typed");
+    save(&book, &path, SaveTarget::Document);
+    type_all(&mut book, &[(MAIN, "J1", "2")]);
+    save(&book, &path, SaveTarget::Document);
+    let array = element(&path, MAIN, "E1");
+    assert!(array.contains(r#"t="array""#), "{array}");
+    assert!(!array.contains("<v>"), "{array}");
+    assert!(asks(&path));
+    for reader in READERS {
+        assert_shown(&open(&path, reader), &shown, "array");
     }
 }
