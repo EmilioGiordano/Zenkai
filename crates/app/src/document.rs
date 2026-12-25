@@ -874,11 +874,13 @@ impl Document {
 
     // False when the sheet of that key is gone or hidden, and then the sheet shown is as it was.
     pub fn stay_on_sheet(&mut self, key: u32) -> bool {
-        let found = self
-            .strip_ids
-            .iter()
-            .find(|id| self.sheet_keys.get(id.0 as usize) == Some(&Some(key)));
-        let Some(&sheet) = found else {
+        let has_key = |sheet: &SheetId| self.sheet_keys.get(sheet.0 as usize) == Some(&Some(key));
+        // The sheet shown goes first: a malformed file can give two sheets the same key.
+        let found = std::iter::once(self.sheet)
+            .filter(|sheet| self.strip_ids.contains(sheet))
+            .chain(self.strip_ids.iter().copied())
+            .find(has_key);
+        let Some(sheet) = found else {
             return false;
         };
         if self.sheet != sheet {
@@ -3011,6 +3013,15 @@ mod tests {
         assert_eq!(document.sheet, SheetId(2));
         document.workbook_mut().unwrap().undo().unwrap();
         document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+    }
+
+    #[test]
+    fn staying_on_a_sheet_whose_key_another_one_has_does_not_leave_it() {
+        let mut document = three_sheets();
+        document.sheet = SheetId(1);
+        document.sheet_keys = vec![Some(7), Some(7), Some(8)];
+        assert!(document.stay_on_sheet(7));
         assert_eq!(document.sheet, SheetId(1));
     }
 
