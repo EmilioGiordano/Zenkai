@@ -825,13 +825,31 @@ fn a_copied_sheet_goes_next_to_its_source() {
 #[test]
 fn a_copy_of_a_sheet_that_holds_only_cells_loses_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let path = source(dir.path());
+    let path = dir.path().join("copied.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Data").unwrap();
+    let plots = source.add_worksheet().set_name("Plots").unwrap();
+    plots.write_string(0, 0, "text").unwrap();
+    plots.write_url(2, 0, "internal:Data!A1").unwrap();
+    plots.insert_note(4, 0, &Note::new("a note")).unwrap();
+    let list = DataValidation::new().allow_list_formula(Formula::new("=Data!$A$2:$A$4"));
+    plots.add_data_validation(5, 0, 5, 0, &list).unwrap();
+    let line = Sparkline::new().set_range("Data!A2:A4");
+    plots.add_sparkline(6, 0, &line).unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values("Data!$A$1:$A$3");
+    plots.insert_chart(8, 4, &chart).unwrap();
+    source.save(&path).unwrap();
+    let held = parts(&path);
     let mut book = open(&path);
-    book.duplicate_sheet(SheetId(2)).unwrap();
+    book.duplicate_sheet(DATA).unwrap();
     assert_eq!(save(&book, &path), []);
     let mut book = open(&path);
-    book.duplicate_sheet(PLOTS).unwrap();
+    book.duplicate_sheet(SheetId(2)).unwrap();
     let dropped = save(&book, &path);
+    for part in ["xl/charts/chart1.xml", "xl/comments1.xml"] {
+        assert_eq!(parts(&path)[part], held[part], "{part}");
+    }
     for kind in [
         Unsupported::Charts,
         Unsupported::Images,
@@ -1124,6 +1142,25 @@ fn assert_names_only_its_sheets(saved: &Path, names: &[String]) {
             }
         }
     }
+}
+
+// The model does not read `[@Item]` without its table, and keeps the text of the formula.
+#[test]
+fn a_cell_formula_the_model_does_not_read_follows_the_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let mut book = open(&path);
+    let before = book.input(DATA, pos("B2"));
+    assert!(before.contains("'Q&A''s'!$A$1"), "{before}");
+    book.rename_sheet(SheetId(2), "Rates").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let sheet = unescaped(&parts(&path)["xl/worksheets/sheet1.xml"]);
+    assert_eq!(sheet.matches("*Rates!$A$1</f>").count(), 3, "{sheet}");
+    assert!(!sheet.contains("Q&A"), "{sheet}");
+    book.undo().unwrap();
+    assert_eq!(book.input(DATA, pos("B2")), before);
+    assert_eq!(save(&book, &path), []);
+    assert_same_model(&book, &path);
 }
 
 #[derive(Clone, Debug)]

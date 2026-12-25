@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use proptest::prelude::*;
 use rust_xlsxwriter::{ConditionalFormatFormula, Format, Formula, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
-    scan_unsupported,
+    Engine, EngineError, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with,
+    save_xlsx, scan_unsupported,
 };
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
@@ -152,11 +152,11 @@ struct Written {
 
 impl Written {
     fn in_file(path: &Path) -> Written {
-        Written::in_sheet(path, 1)
+        Written::in_sheet(path, READER_PART)
     }
 
-    fn in_sheet(path: &Path, number: usize) -> Written {
-        let xml = part(path, &format!("xl/worksheets/sheet{number}.xml"));
+    fn in_sheet(path: &Path, sheet: &str) -> Written {
+        let xml = part(path, sheet);
         let mut rules = formulas_in(&xml, "conditionalFormatting", &["formula"]);
         rules.sort();
         Written {
@@ -463,6 +463,13 @@ fn a_formula_cut_by_a_comment_follows_the_rename() {
         });
         let mut book = open_xlsx(&path).unwrap().workbook;
         book.rename_sheet(DATA, "Sales").unwrap();
+        // The parts of the file are copied only when every reference in them reads for sure.
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        let refused = save_xlsx(snapshot);
+        assert!(
+            matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+            "{refused:?}"
+        );
         assert_eq!(Written::of(&book).validations, ["1+Sales!$A$1"], "{cut}");
     }
 }
@@ -549,9 +556,35 @@ fn written(book: &Workbook) -> Vec<Written> {
     in_every_sheet(book, &path)
 }
 
+// In the order of the workbook, as a new sheet goes into a part after the ones the file has.
+fn sheet_parts(path: &Path) -> Vec<String> {
+    let workbook = part(path, "xl/workbook.xml");
+    let relationships = part(path, "xl/_rels/workbook.xml.rels");
+    let workbook = roxmltree::Document::parse(&workbook).unwrap();
+    let relationships = roxmltree::Document::parse(&relationships).unwrap();
+    let target = |sheet: roxmltree::Node| {
+        let id = sheet.attributes().find(|held| held.name() == "id").unwrap();
+        let mut listed = relationships.descendants();
+        let listed = listed.find(|node| node.attribute("Id") == Some(id.value()));
+        let target = listed.unwrap().attribute("Target").unwrap();
+        match target.strip_prefix('/') {
+            Some(target) => target.to_string(),
+            None => format!("xl/{target}"),
+        }
+    };
+    workbook
+        .descendants()
+        .filter(|node| node.tag_name().name() == "sheet")
+        .map(target)
+        .collect()
+}
+
 fn in_every_sheet(book: &Workbook, path: &Path) -> Vec<Written> {
-    (1..=book.sheets().len())
-        .map(|number| Written::in_sheet(path, number))
+    let parts = sheet_parts(path);
+    assert_eq!(parts.len(), book.sheets().len());
+    parts
+        .iter()
+        .map(|sheet| Written::in_sheet(path, sheet))
         .collect()
 }
 
