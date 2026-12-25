@@ -3,8 +3,6 @@
 // Once the circles of an opened file have their values back, only what reads them is evaluated
 // again. The result is the one of evaluating the whole workbook again.
 
-use std::io::Write;
-
 use crate::cf_types::{CfRuleInput, ValueOperator};
 use crate::circles::MAX_EVALUATED_AGAIN;
 use crate::test::util::new_empty_model;
@@ -159,6 +157,60 @@ fn a_circle_met_only_with_the_values_of_another_evaluates_everything_again() {
     assert!(model.full_evaluations() > 1);
 }
 
+// From 1,024 cells on, what a range holds is kept while the formulas are evaluated.
+#[test]
+fn large_ranges_that_hold_what_reads_the_circle_are_read_again() {
+    const LAST: i32 = 1100;
+    let mut model = new_empty_model();
+    for (cell, input, _) in CIRCLE {
+        model._set(cell, input);
+    }
+    for row in 1..=LAST {
+        let input = match row {
+            500 => "=A1".to_string(),
+            700 => "=A3".to_string(),
+            _ => (row % 9).to_string(),
+        };
+        model._set(&format!("D{row}"), &input);
+        model._set(&format!("E{row}"), &format!("=SUM(D$1:D{row})"));
+    }
+    for (cell, input) in [
+        ("F1", "=SUM(D1:D1100)"),
+        ("F2", "=MAX(D1:D1100)"),
+        ("F3", "=SUMIF(D1:D1100,\">4\")"),
+        ("F4", "=SUMIF(D1:D1100,A1,E1:E1100)"),
+        ("F5", "=COUNTIF(D1:D1100,5)"),
+        ("F6", "=MATCH(50,D1:D1100,0)"),
+        // Nothing in these reads the circle.
+        ("F7", "=SUM(D1:D499)"),
+        ("F8", "=COUNTIF(D1:D499,5)"),
+    ] {
+        model._set(cell, input);
+    }
+    for (cell, value) in [("A1", 5.0), ("A2", 7.0)] {
+        store(&mut model, cell, FormulaValue::Number(value));
+    }
+    let book = model.workbook;
+    let model = opened_as_whole(&book);
+    assert_eq!(model.full_evaluations(), 1);
+    assert_eq!(model._get_text("F2"), "50");
+    assert_eq!(model._get_text("F6"), "700");
+
+    let mut model = UserModel::from_model(model);
+    let mut whole = UserModel::from_model(opened(&book, EVERYTHING_AGAIN));
+    for (row, column, input) in [(3, 4, "50"), (500, 4, "8"), (700, 4, ""), (1, 1, "9")] {
+        for model in [&mut model, &mut whole] {
+            model.set_user_input(0, row, column, input).unwrap();
+        }
+        assert_same(model.get_model(), whole.get_model(), input);
+    }
+    for _ in 0..4 {
+        model.undo().unwrap();
+        whole.undo().unwrap();
+        assert_same(model.get_model(), whole.get_model(), "undone");
+    }
+}
+
 const ROWS: i32 = 6;
 const COLUMNS: i32 = 4;
 const SHEETS: u64 = 3;
@@ -234,19 +286,30 @@ impl Random {
 
     fn format_rule(&mut self) -> CfRuleInput {
         let at = self.at();
-        if self.below(2) == 0 {
-            return CfRuleInput::CellIs {
+        let (format, stop_if_true) = (Dxf::default(), false);
+        match self.below(4) {
+            0 => CfRuleInput::CellIs {
                 operator: ValueOperator::GreaterThan,
                 formula: format!("={at}"),
                 formula2: None,
-                format: Dxf::default(),
-                stop_if_true: false,
-            };
-        }
-        CfRuleInput::Formula {
-            formula: format!("={at}>{}", self.cell()),
-            format: Dxf::default(),
-            stop_if_true: false,
+                format,
+                stop_if_true,
+            },
+            1 => CfRuleInput::Formula {
+                formula: format!("={at}>{}", self.cell()),
+                format,
+                stop_if_true,
+            },
+            2 => CfRuleInput::Top10 {
+                rank: 2,
+                percent: false,
+                format,
+                stop_if_true,
+            },
+            _ => CfRuleInput::DuplicateValues {
+                format,
+                stop_if_true,
+            },
         }
     }
 
@@ -329,18 +392,10 @@ fn compare_books(seeds: std::ops::Range<u64>) {
                 model.undo().unwrap();
                 whole.undo().unwrap();
             }
-            assert_eq!(
-                cells(model.get_model()),
-                cells(whole.get_model()),
-                "seed {seed}, step {step}"
-            );
+            let what = format!("seed {seed}, step {step}");
+            assert_same(model.get_model(), whole.get_model(), &what);
         }
     }
-    writeln!(
-        std::io::stderr(),
-        "{books} books, {kept} keep a circle, {apart} evaluated apart, {at_run_time} with an OFFSET or INDIRECT"
-    )
-    .unwrap();
     assert!(kept * 2 > books, "only {kept} of {books} keep a circle");
     assert!(apart * 3 > books, "only {apart} of {books} apart");
     assert!(at_run_time * 10 > books, "only {at_run_time} of {books}");
