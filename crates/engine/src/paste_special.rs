@@ -237,7 +237,11 @@ fn copies_one_formula(
         RowIdx::clamped(i64::from(cell.row) - 1),
         ColIdx::clamped(i64::from(cell.col) - 1),
     );
-    book.can_share_copies(sheet, text, from, target)
+    let shared = book.can_share_copies(sheet, text, from, target)?;
+    if shared {
+        book.check_longest_copy(sheet, from, text, target)?;
+    }
+    Ok(shared)
 }
 
 // Inside a step that is open. Evaluated once at its end: the value of the first cell could

@@ -26,6 +26,19 @@ pub type ClipboardData = HashMap<i32, HashMap<i32, ClipboardCell>>;
 
 pub type ClipboardTuple = (i32, i32, i32, i32);
 
+// The longest formula Excel takes, with its `=`.
+const MAX_FORMULA_CHARS: usize = 8_192;
+
+fn check_formula_length(text: &str) -> Result<(), String> {
+    let chars = text.chars().count();
+    if text.starts_with('=') && chars > MAX_FORMULA_CHARS {
+        return Err(format!(
+            "a formula has {chars} characters, more than the {MAX_FORMULA_CHARS} Excel allows"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PastedInput {
     TextVerbatim,
@@ -314,6 +327,7 @@ impl<'a> UserModel<'a> {
                                 &source_area,
                             )?),
                         };
+                        formula.as_deref().map_or(Ok(()), check_formula_length)?;
                         let old_value = self
                             .model
                             .workbook
@@ -380,6 +394,9 @@ impl<'a> UserModel<'a> {
                         PastedInput::Typed,
                     )
                 };
+                if input == PastedInput::Typed {
+                    check_formula_length(&new_value)?;
+                }
 
                 let old_value = self
                     .model
