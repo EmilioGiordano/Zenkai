@@ -1057,11 +1057,11 @@ fn with_snapshot<T: std::fmt::Debug>(
     let locked_ms = started.elapsed().as_millis();
     let mut first = snapshot.and_then(&attempt);
     // An ordinary edit can leave rows that cannot be copied, one sheet found on each attempt
-    // and written whole by the next. A renamed sheet that cannot be followed is one more attempt,
+    // and written whole by the next. A renamed or new sheet the file cannot take is one more attempt,
     // which writes everything.
     let mut sheets_left = None;
     while let Err(
-        error @ (EngineError::RowsNotCopied { .. } | EngineError::SheetNamesNotCopied { .. }),
+        error @ (EngineError::RowsNotCopied { .. } | EngineError::SheetListNotCopied { .. }),
     ) = &first
     {
         let left = sheets_left.unwrap_or_else(|| read_shared(shared).sheets().len() + 1);

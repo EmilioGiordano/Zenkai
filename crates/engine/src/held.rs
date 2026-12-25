@@ -138,6 +138,12 @@ impl Held {
         }
     }
 
+    // New sheets after the others, which hold nothing yet.
+    pub(crate) fn add_sheets(&mut self, count: usize) {
+        self.sheets
+            .extend(std::iter::repeat_with(Owned::default).take(count));
+    }
+
     pub(crate) fn with_external_links(mut self) -> Held {
         self.book.insert(Unsupported::ExternalLinks);
         self

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use ironcalc::base::types::Workbook;
+use ironcalc::base::types::{SheetState, Workbook};
 use ironcalc::export::{ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings};
@@ -17,7 +17,7 @@ use crate::fingerprint::{
     sheet_print,
 };
 use crate::held::Held;
-use crate::replaced_errors::StoredErrors;
+use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
@@ -142,6 +142,8 @@ pub(crate) struct Contents {
     pub(crate) sheet_ids: Vec<u32>,
     // By position, as `worksheets`.
     pub(crate) sheet_names: Vec<String>,
+    // By position, as `worksheets`.
+    pub(crate) sheet_states: Vec<SheetState>,
     // Table part digests currently on disk, keyed by exact archive part name.
     pub(crate) table_digests: HashMap<String, u64>,
     // For sheets pruned to TablesOnly, the table relationship IDs still present in `.rels`.
@@ -162,6 +164,57 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
+    // Whether the sheets of `book` are those of the file, with no more than new visible ones
+    // after them.
+    pub(crate) fn starts_the_sheets_of(&self, book: &Workbook) -> bool {
+        let states = sheet_states(book);
+        sheet_ids(book).starts_with(&self.sheet_ids)
+            && states
+                .strip_prefix(self.sheet_states.as_slice())
+                .is_some_and(|added| added.iter().all(|state| *state == SheetState::Visible))
+    }
+
+    // As if the file held the sheets of `data` it lacks, empty, in the parts a save writes them
+    // to. `sheets` are the prints of the sheets of `data`.
+    pub(crate) fn with_new_sheets(&self, data: ModelData<'_>, sheets: &[SheetPrint]) -> Contents {
+        let mut grown = self.clone();
+        let count = sheets.len();
+        let first_free = 1 + self
+            .worksheets
+            .iter()
+            .filter_map(|part| {
+                let digits = part.strip_suffix(".xml")?;
+                let stem = digits.trim_end_matches(|c: char| c.is_ascii_digit());
+                digits[stem.len()..].parse::<u32>().ok()
+            })
+            .fold(0u64, |last, number| last.max(u64::from(number)));
+        let added = count.saturating_sub(self.worksheets.len());
+        grown.worksheets.extend(
+            (first_free..)
+                .take(added)
+                .map(|number| format!("xl/worksheets/sheet{number}.xml")),
+        );
+        let prints = sheets.iter().skip(self.sheets.len());
+        grown.sheets.extend(prints.cloned());
+        grown.sheet_ids = sheet_ids(data.book);
+        grown.sheet_names.extend(
+            sheet_names(data.book)
+                .into_iter()
+                .skip(self.sheet_names.len()),
+        );
+        grown.sheet_states = sheet_states(data.book);
+        grown.filters.resize(count, None);
+        grown.zooms.resize(count, SheetZoom::default());
+        grown.held.add_sheets(added);
+        grown.remains.resize(count, Remains::Nothing);
+        grown.kept_table_rels.resize(count, None);
+        grown.refused_by_excel.resize(count, false);
+        grown
+            .stored_errors
+            .resize(count, StoredErrors::Replaced(ReplacedErrors::default()));
+        grown
+    }
+
     // By the sheet's own id, as the sheets may have moved. A sheet the file lacks has none.
     pub(crate) fn stored_errors_of(&self, sheet_id: u32) -> Option<StoredErrors> {
         let index = self.sheet_ids.iter().position(|id| *id == sheet_id)?;
@@ -244,12 +297,17 @@ pub(crate) fn sheet_names(book: &Workbook) -> Vec<String> {
     names.collect()
 }
 
-// Whether a save can give the sheets of a file the names they have now.
+pub(crate) fn sheet_states(book: &Workbook) -> Vec<SheetState> {
+    let states = book.worksheets.iter().map(|sheet| sheet.state.clone());
+    states.collect()
+}
+
+// Whether a save can change which sheets a file lists, and their names, in place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Renaming {
+pub(crate) enum SheetList {
     #[default]
-    Possible,
-    // Some part names a sheet that was renamed where a save cannot follow it.
+    Editable,
+    // Some part names a renamed sheet where a save cannot follow it, or has what a new one needs.
     Refused,
 }
 
@@ -267,7 +325,7 @@ pub(crate) struct SavedFile {
     // Worksheet parts a row-level save found it cannot splice, so the next save writes them
     // whole instead of finding out again after the work is done.
     pub(crate) unspliceable: Vec<String>,
-    pub(crate) renaming: Renaming,
+    pub(crate) sheet_list: SheetList,
 }
 
 impl SavedFile {
@@ -335,15 +393,15 @@ impl SavedSlot {
     pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, part: String) {
         let mut unspliceable = base.unspliceable.clone();
         unspliceable.push(part);
-        self.refuse(base, unspliceable, base.renaming);
+        self.refuse(base, unspliceable, base.sheet_list);
     }
 
-    // As `refuse_splice`, for the new names of its sheets.
-    pub(crate) fn refuse_renaming(&self, base: &Arc<SavedFile>) {
-        self.refuse(base, base.unspliceable.clone(), Renaming::Refused);
+    // As `refuse_splice`, for the list of its sheets.
+    pub(crate) fn refuse_sheet_list(&self, base: &Arc<SavedFile>) {
+        self.refuse(base, base.unspliceable.clone(), SheetList::Refused);
     }
 
-    fn refuse(&self, base: &Arc<SavedFile>, unspliceable: Vec<String>, renaming: Renaming) {
+    fn refuse(&self, base: &Arc<SavedFile>, unspliceable: Vec<String>, sheet_list: SheetList) {
         let mut held = self.lock();
         if !held
             .file
@@ -357,7 +415,7 @@ impl SavedSlot {
             stamp: base.stamp,
             contents: base.contents.clone(),
             unspliceable,
-            renaming,
+            sheet_list,
         }));
     }
 }
@@ -467,6 +525,7 @@ pub(crate) fn opened(
                 remains: vec![Remains::All; layout.worksheets.len()],
                 sheet_ids: sheet_ids(data.book),
                 sheet_names: sheet_names(data.book),
+                sheet_states: sheet_states(data.book),
                 kept_table_rels: vec![None; layout.worksheets.len()],
                 table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,
@@ -491,7 +550,7 @@ pub(crate) fn opened(
                 links: carried.links().listed(),
             },
             unspliceable: Vec::new(),
-            renaming: Renaming::Possible,
+            sheet_list: SheetList::Editable,
         }),
         Err(error) => {
             tracing::warn!(%error, "the first save writes the whole file");

@@ -497,10 +497,10 @@ pub(crate) fn name_formulas(book: &Workbook) -> Vec<u64> {
         .collect()
 }
 
-// What the parts shared by every sheet depend on: the sheet list, the names and the rest
-// of the workbook a save writes outside the sheets. The styles are compared apart
-// (`style_growth`): a patch save appends to them. The shared strings are
-// left out; they only grow, and a save appends them.
+// What the parts shared by every sheet depend on: the names and the rest of the workbook a save
+// writes outside the sheets. The list of sheets is compared apart (`Contents::sheet_ids`), and
+// so are the styles (`style_growth`): a patch save appends to them. The shared strings are left
+// out; they only grow, and a save appends them.
 pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
     let Workbook {
         shared_strings: _,
@@ -518,12 +518,8 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
     let mut hasher = DefaultHasher::new();
     // The filter ranges workbook.xml names are compared apart (`filter_areas`): a patch
     // save writes those names into the part it copies. So are the formulas of the names
-    // (`name_formulas`), which follow the rows and columns, and the names of the sheets
-    // (`Contents::sheet_names`), so a table counts by the id of its sheet.
-    let sheets: Vec<_> = worksheets
-        .iter()
-        .map(|sheet| (sheet.sheet_id, &sheet.state))
-        .collect();
+    // (`name_formulas`), which follow the rows and columns. A table counts by the id of its
+    // sheet, whose name is compared apart too.
     let id_of = |name: &str| {
         let sheet = worksheets.iter().find(|sheet| sheet.name == name);
         sheet.map(|sheet| sheet.sheet_id)
@@ -542,7 +538,7 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
             (key, (id_of(&table.sheet_name), unplaced))
         })
         .collect();
-    hash_debug(&mut hasher, &(&sheets, &names, &tables, name))?;
+    hash_debug(&mut hasher, &(&names, &tables, name))?;
     hash_debug(&mut hasher, &(settings, metadata, theme))?;
     Ok(hasher.finish())
 }
