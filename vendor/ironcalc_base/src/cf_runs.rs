@@ -499,7 +499,7 @@ impl Model<'_> {
 
     /// Updates the conditional formats after the `changed` cells were evaluated: only where they
     /// can change something, or whole when finding that costs clearly more. Both give the same.
-    pub(crate) fn update_conditional_formatting(
+    pub(crate) fn update_formats(
         &mut self,
         changed: &CellSet,
         sheets_with_rows_shown_or_hidden: &[u32],
@@ -1069,10 +1069,10 @@ mod tests {
             stop_if_true: false,
         };
         let mut model = planted("A1:A10", rule, 9);
-        model.update_conditional_formatting(&CellSet::default(), &[]);
+        model.update_formats(&CellSet::default(), &[]);
         assert!(survives(&model, 9));
         model.cf_runs[0].runs[0].day = Some(0);
-        model.update_conditional_formatting(&CellSet::default(), &[]);
+        model.update_formats(&CellSet::default(), &[]);
         assert!(!survives(&model, 9));
     }
 
@@ -1084,7 +1084,7 @@ mod tests {
         let changed: CellSet = (1..=4096).map(|row| (0, row, 1)).collect();
         for (count, kept) in [(4, true), (5, false)] {
             let mut model = planted(&areas(count), text_contains_a(), 5000);
-            model.update_conditional_formatting(&changed, &[]);
+            model.update_formats(&changed, &[]);
             assert_eq!(survives(&model, 5000), kept, "{count} areas");
         }
     }
@@ -1103,7 +1103,7 @@ mod tests {
             let changed: CellSet = (1..=i32::try_from(edited).unwrap())
                 .map(|row| (0, row, 1))
                 .collect();
-            model.update_conditional_formatting(&changed, &[]);
+            model.update_formats(&changed, &[]);
             assert_eq!(survives(&model, last_row), kept, "{edited} cells");
         }
     }

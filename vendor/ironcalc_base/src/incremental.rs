@@ -169,7 +169,7 @@ impl Model<'_> {
     // sheets are hidden, changed since the last evaluation; `UserModel` tracks that.
     pub(crate) fn evaluate_incremental(&mut self, edited: &Edits) {
         if let Some(changed) = self.evaluate_changed(edited) {
-            self.update_conditional_formatting(&changed, &edited.sheets_with_rows_shown_or_hidden);
+            self.update_formats(&changed, &edited.sheets_with_rows_shown_or_hidden);
         }
     }
 
@@ -261,7 +261,7 @@ impl Model<'_> {
     /// `restored`, as `evaluate_indexed` does. What cannot have read a circle is left as it is.
     pub(crate) fn evaluate_over_circles(&mut self, restored: &[CellKey], max_cells: usize) {
         match self.evaluate_readers_of_circles(restored, max_cells) {
-            Some(changed) => self.update_conditional_formatting(&changed, &[]),
+            Some(changed) => self.update_formats(&changed, &[]),
             None => self.evaluate_indexed(),
         }
     }
