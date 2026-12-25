@@ -1,8 +1,14 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
-    expressions::parser::{
-        static_analysis::StaticResult, structured_reference::any_node, NamedVariable, Node,
+    expressions::{
+        parser::{
+            static_analysis::StaticResult,
+            stringify::to_localized_string,
+            structured_reference::{any_node, change_leaves},
+            NamedVariable, Node,
+        },
+        types::CellReferenceRC,
     },
     functions::Function,
     language::get_default_language,
@@ -247,6 +253,36 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
     calls
 }
 
+// Makes the references to another workbook of a formula that goes `rows` down name the cells they
+// named where it was.
+fn hold_links(formula: &mut Node, rows: i32) {
+    let hold = |absolute: bool, row: &mut i32| {
+        if !absolute {
+            *row -= rows;
+        }
+    };
+    change_leaves(formula, &mut |leaf| match leaf {
+        Node::WrongReferenceKind {
+            sheet_name: Some(sheet),
+            absolute_row,
+            row,
+            ..
+        } if is_of_another_workbook(sheet) => hold(*absolute_row, row),
+        Node::WrongRangeKind {
+            sheet_name: Some(sheet),
+            absolute_row1,
+            row1,
+            absolute_row2,
+            row2,
+            ..
+        } if is_of_another_workbook(sheet) => {
+            hold(*absolute_row1, row1);
+            hold(*absolute_row2, row2);
+        }
+        _ => {}
+    });
+}
+
 // The names with a formula a sheet's formulas reach through any chain of calls, each body walked
 // once, and those among them that reach a function IronCalc does not know.
 struct NameReach {
@@ -335,6 +371,32 @@ fn calls_of_sheet(
 }
 
 impl Model<'_> {
+    /// The formula of a cell for the row it moves to together with the value it keeps: as
+    /// [Model::extend_to()], but its references to another workbook stay, as the value came from
+    /// the cells they name.
+    pub(crate) fn formula_moved_with_kept_value(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        target_row: i32,
+    ) -> Result<String, String> {
+        let mut formula = self
+            .parsed_formula_node(sheet, row, column)
+            .ok_or("The cell has no formula")?
+            .clone();
+        hold_links(&mut formula, target_row - row);
+        let target = CellReferenceRC {
+            sheet: self.workbook.worksheet(sheet)?.get_name(),
+            row: target_row,
+            column,
+        };
+        Ok(format!(
+            "={}",
+            to_localized_string(&formula, &target, self.locale, self.language)
+        ))
+    }
+
     // The cells that keep a value of the file which their formula now gives by itself, as a name
     // no longer leads it to a function that is not known. With each array come the cells it fills.
     pub(crate) fn cells_with_outdated_values(&self) -> Vec<(u32, i32, i32)> {
@@ -381,6 +443,7 @@ impl Model<'_> {
 
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
+        let mut keeps_file_values = false;
         let names = &self.parsed_defined_names;
         for (sheet_index, (worksheet, parsed)) in self
             .workbook
@@ -397,6 +460,7 @@ impl Model<'_> {
             if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
                 continue;
             }
+            keeps_file_values = true;
             let mut kept_roots: HashSet<&NameKey> = HashSet::new();
             for (_, _, cell) in worksheet.sheet_data.iter_mut() {
                 let Some(formula_index) = cell.get_formula() else {
@@ -425,6 +489,7 @@ impl Model<'_> {
             reach.unknown_reached_from(kept_roots.into_iter(), &mut reported);
         }
         self.unknown_functions = reported.into_iter().collect();
+        self.keeps_file_values = keeps_file_values;
     }
 }
 

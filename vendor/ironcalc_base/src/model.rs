@@ -296,6 +296,9 @@ pub struct Model<'a> {
     pub(crate) result_text: ResultText,
     /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
     pub(crate) unknown_functions: Vec<String>,
+    /// Whether any formula, when the model was made, was one whose cells may keep the value of
+    /// the file. It stays set, as undoing brings such cells back.
+    pub(crate) keeps_file_values: bool,
     /// The tables the next row or column insert or delete carries along, taken by that edit.
     pub(crate) table_moves: Option<TableMoves>,
 }
@@ -2016,6 +2019,7 @@ impl<'a> Model<'a> {
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            keeps_file_values: false,
             table_moves: None,
         };
 

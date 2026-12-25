@@ -5,8 +5,10 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, RowIdx, SheetId};
+use zenkai_engine::{
+    Engine, HeaderRow, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
+};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
@@ -52,6 +54,10 @@ fn sheet_xml() -> String {
 }
 
 fn write_linked_file(path: &Path) {
+    write_file(path, sheet_xml());
+}
+
+fn write_file(path: &Path, sheet: String) {
     let relationships = |list: &str| {
         format!(r#"<Relationships xmlns="{PACKAGE}/relationships">{list}</Relationships>"#)
     };
@@ -103,7 +109,7 @@ fn write_linked_file(path: &Path) {
                 r#"<Relationship Id="rId1" Type="{RELATIONSHIPS}/externalLinkPath" Target="other.xlsx" TargetMode="External"/>"#
             )),
         ),
-        ("xl/worksheets/sheet1.xml", sheet_xml()),
+        ("xl/worksheets/sheet1.xml", sheet),
     ];
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, body) in parts {
@@ -313,6 +319,138 @@ fn a_workbook_that_hibernates_keeps_the_values_of_its_links() {
         assert_shown(&book, &SHOWN);
         save(&book, &path, SaveTarget::Document);
         assert_all_kept(&path, reader);
+    }
+}
+
+// The links row `linked` had, on row `row`, and a formula that reads one of them.
+fn links_of(linked: u32, row: u32) -> [(&'static str, String, u32); 5] {
+    let number = linked - 1;
+    [
+        ("B", format!("[1]Sheet1!B{linked}"), number * 10),
+        ("C", format!("'[1]My Sheet'!A{linked}"), number * 10 + 1),
+        (
+            "D",
+            format!("'[1]My Sheet'!A{linked}*2+A{row}"),
+            number * 100,
+        ),
+        (
+            "E",
+            format!("SUM([1]Sheet1!A{linked}:B$9)"),
+            number * 10 + 2,
+        ),
+        ("F", format!("B{row}*2"), number * 20),
+    ]
+}
+
+fn stored_cell(column: &str, row: u32, formula: &str, value: u32) -> String {
+    let formula = formula.replace('\'', "&apos;");
+    format!(r#"<c r="{column}{row}"><f>{formula}</f><v>{value}</v></c>"#)
+}
+
+fn rows_of_links(keys: [u32; 3]) -> String {
+    let rows: String = (2..)
+        .zip(keys)
+        .map(|(row, key)| {
+            let cells: String = links_of(row, row)
+                .iter()
+                .map(|(column, formula, value)| stored_cell(column, row, formula, *value))
+                .collect();
+            format!(r#"<row r="{row}"><c r="A{row}"><v>{key}</v></c>{cells}</row>"#)
+        })
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN}"><dimension ref="A2:F4"/><sheetData>{rows}</sheetData></worksheet>"#
+    )
+}
+
+fn assert_links_at(book: &Workbook, rows: &[(u32, u32)]) {
+    for (linked, row) in rows {
+        for (column, formula, value) in links_of(*linked, *row) {
+            let cell = format!("{column}{row}");
+            assert_eq!(book.input(SHEET, at(&cell)), format!("={formula}"));
+            assert_shown(book, &[(cell.as_str(), value.to_string().as_str())]);
+        }
+    }
+}
+
+// Each pair of `moved` is the row a link had in the file and the one `command` takes it to.
+fn assert_rows_move_with_their_links(
+    keys: [u32; 3],
+    command: impl Fn(&mut Workbook),
+    moved: &[(u32, u32)],
+) {
+    let unmoved = [(2, 2), (3, 3), (4, 4)];
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.xlsx");
+        write_file(&path, rows_of_links(keys));
+        let mut book = open(&path, reader);
+        assert_links_at(&book, &unmoved);
+
+        command(&mut book);
+        assert_links_at(&book, moved);
+        book.undo().unwrap();
+        assert_links_at(&book, &unmoved);
+        book.redo().unwrap();
+        assert_links_at(&book, moved);
+
+        save(&book, &path, SaveTarget::Document);
+        for (linked, row) in moved {
+            for (column, formula, value) in &links_of(*linked, *row)[..4] {
+                let stored = stored_cell(column, *row, formula, *value);
+                assert_saved(&path, &[stored.as_str()]);
+            }
+        }
+        assert_links_at(&open(&path, reader), moved);
+
+        book.undo().unwrap();
+        save(&book, &path, SaveTarget::Document);
+        assert_links_at(&open(&path, reader), &unmoved);
+    }
+}
+
+#[test]
+fn a_sort_moves_the_links_with_their_values() {
+    let range = Range::new(at("A2"), at("F4"));
+    assert_rows_move_with_their_links(
+        [3, 2, 1],
+        |book| {
+            book.sort(SHEET, range, ColIdx::clamped(0), false).unwrap();
+        },
+        &[(4, 2), (3, 3), (2, 4)],
+    );
+}
+
+#[test]
+fn removing_duplicates_moves_the_links_with_their_values() {
+    let range = Range::new(at("A2"), at("F4"));
+    assert_rows_move_with_their_links(
+        [1, 1, 2],
+        |book| {
+            book.remove_duplicate_rows(SHEET, range, HeaderRow::Absent, &[ColIdx::clamped(0)])
+                .unwrap();
+        },
+        &[(2, 2), (4, 3)],
+    );
+}
+
+// A copy is a new formula: it reads the cells beside those of the original, and has no value.
+#[test]
+fn a_filled_link_is_a_new_formula_without_a_value() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.xlsx");
+        write_file(&path, rows_of_links([1, 2, 3]));
+        let mut book = open(&path, reader);
+        let copied = book.copy(SHEET, Range::new(at("B4"), at("B4"))).unwrap();
+        book.paste(SHEET, at("B5"), &copied, false).unwrap();
+        assert_eq!(book.input(SHEET, at("B5")), "=[1]Sheet1!B5");
+        assert_shown(&book, &[("B4", "30"), ("B5", "#REF!")]);
+
+        let cut = book.copy(SHEET, Range::new(at("B4"), at("B4"))).unwrap();
+        book.paste(SHEET, at("B9"), &cut, true).unwrap();
+        assert_eq!(book.input(SHEET, at("B9")), "=[1]Sheet1!B4");
+        assert_shown(&book, &[("B9", "30")]);
     }
 }
 
