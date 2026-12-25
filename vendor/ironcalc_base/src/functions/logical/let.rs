@@ -94,42 +94,11 @@ pub(super) fn assign_variable_ids(node: &mut Node, target: &str, id: u32) {
 
 impl<'a> Model<'a> {
     pub(super) fn bind_variable(&mut self, id: usize, node: &Node, cell: CellReferenceIndex) {
-        let value = self.evaluate_noting_cell(node, cell);
-        if let Some(reference) = self.noted_cell.take() {
+        if let Some(reference) = self.cell_named_by(node, cell) {
             self.variable_cells.insert(id, reference);
         }
-        self.set_variable(id, value);
-    }
-
-    // The value of the node, with the cell it was read from in `noted_cell` when it is that of one
-    // cell. The cell is noted last: evaluating a value can bind other variables.
-    fn evaluate_noting_cell(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
-        let node = node.without_parentheses();
-        if let Node::FunctionKind { kind, args } = node {
-            let picked = match kind {
-                Function::If => return self.if_reading(args, cell, Self::evaluate_noting_cell),
-                Function::Ifs => return self.ifs_reading(args, cell, Self::evaluate_noting_cell),
-                Function::Switch => {
-                    return self.switch_reading(args, cell, Self::evaluate_noting_cell)
-                }
-                Function::Index => self.index_reading(args, cell),
-                Function::Xlookup => {
-                    self.xlookup_reading(args, cell, Self::evaluate_node_in_context)
-                }
-                _ => return self.evaluate_node_in_context(node, cell),
-            };
-            return match picked {
-                CalcResult::Range { left, right } if left == right => {
-                    let value = self.evaluate_cell(left);
-                    self.noted_cell = Some(left);
-                    value
-                }
-                picked => picked,
-            };
-        }
         let value = self.evaluate_node_in_context(node, cell);
-        self.noted_cell = self.cell_named_by(node, cell);
-        value
+        self.set_variable(id, value);
     }
 
     pub(super) fn unbind_variable(&mut self, id: usize) {
