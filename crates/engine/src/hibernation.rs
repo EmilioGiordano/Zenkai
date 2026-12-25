@@ -13,7 +13,7 @@ use std::sync::Arc;
 use ironcalc::base::UserModel;
 
 use crate::error::EngineError;
-use crate::file::{Unsupported, remove_temp, temp_path};
+use crate::file::{Unsupported, create_temp, remove_temp};
 use crate::ignored_errors::IgnoredNumbers;
 use crate::preflight::run_with_engine_stack;
 use crate::saved::SavedSlot;
@@ -175,22 +175,7 @@ fn write_dump(
     cap: u64,
     fill: impl FnOnce(&mut Sink) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    let temp = temp_path(path);
-    // The temp name carries our process id, so one left by an earlier hibernation of this
-    // process is ours to replace.
-    match fs::remove_file(&temp) {
-        Ok(()) => {}
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => return Err(EngineError::Write { path: temp, source }),
-    }
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|source| EngineError::Write {
-            path: temp.clone(),
-            source,
-        })?;
+    let (file, temp) = create_temp(path)?;
     let mut sink = Sink {
         file,
         hasher: crc32fast::Hasher::new(),
