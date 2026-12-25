@@ -83,7 +83,7 @@ const LINKABLE: [Unsupported; 9] = [
 ];
 
 // A cell reference rides on a drawing or a hyperlink, whose kind reports its loss.
-fn kind_of(link: SheetLink) -> Option<Unsupported> {
+pub(crate) fn kind_of(link: SheetLink) -> Option<Unsupported> {
     match link {
         SheetLink::Drawing | SheetLink::Image => Some(Unsupported::Images),
         SheetLink::Chart => Some(Unsupported::Charts),

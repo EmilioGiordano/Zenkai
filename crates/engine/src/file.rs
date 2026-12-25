@@ -10,7 +10,7 @@ use crate::saved::{FileOnDisk, KnownFile, Stamp};
 use crate::workbook::Workbook;
 use crate::xlsx_read::{self, XlsxReader};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unsupported {
     Charts,
     Images,

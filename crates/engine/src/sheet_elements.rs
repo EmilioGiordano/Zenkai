@@ -17,6 +17,7 @@ use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks, with_sheets_renamed_i
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
 use crate::file::Unsupported;
+use crate::held::kind_of;
 use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
@@ -211,6 +212,9 @@ enum Linked {
     Kept {
         elements: Vec<Element>,
         pointed: Pointed,
+        // What a save without the part loses and no element names: charts, images, pivot
+        // tables and comments.
+        kinds: BTreeSet<Unsupported>,
     },
     // Only <tableParts> stays linked; the relationships part is rewritten to keep its tables.
     TablesOnly {
@@ -229,6 +233,7 @@ impl Linked {
             Linked::Kept {
                 elements,
                 pointed: Pointed::OwnSheet,
+                ..
             } => elements.iter().all(|e| e.reach != Reach::Workbook),
             Linked::Kept {
                 pointed: Pointed::OwnSheetAndTables | Pointed::AnySheet,
@@ -378,6 +383,7 @@ impl Elements {
         budget.left -= bytes;
         Elements {
             linked: linked.map_or(Linked::Dropped, |elements| Linked::Kept {
+                kinds: drawn_kinds(&elements),
                 elements,
                 pointed: Pointed::AnySheet,
             }),
@@ -436,11 +442,14 @@ impl Elements {
     }
 
     // What an undo that brings these elements back must report when a save cannot write
-    // them: the kinds, and the notes, which no element of the sheet names a kind for.
+    // them: the kinds, and what the relationships point at, which no element names a kind for.
     pub(crate) fn restored_kinds(&self) -> BTreeSet<Unsupported> {
         let mut kinds = self.kinds();
         if self.notes.is_some() {
             kinds.insert(Unsupported::Comments);
+        }
+        if let Linked::Kept { kinds: linked, .. } = &self.linked {
+            kinds.extend(linked);
         }
         kinds
     }
@@ -791,8 +800,14 @@ impl Elements {
 
     // The file's relationships for this sheet point at `links`, as the package was read.
     pub fn links_read(&mut self, links: &SheetLinks) {
-        let (Linked::Kept { elements, pointed }, SheetLinks::Known(links)) =
-            (&mut self.linked, links)
+        let (
+            Linked::Kept {
+                elements,
+                pointed,
+                kinds,
+            },
+            SheetLinks::Known(links),
+        ) = (&mut self.linked, links)
         else {
             return;
         };
@@ -801,6 +816,12 @@ impl Elements {
         if links.is_empty() && !elements.is_empty() {
             return;
         }
+        // `Carried` follows the tables on their own, and an undo brings no printer settings back.
+        *kinds = links
+            .iter()
+            .filter(|link| !matches!(link, SheetLink::Table | SheetLink::PrinterSettings))
+            .filter_map(|link| kind_of(*link))
+            .collect();
         if links.iter().all(|link| names_own_sheet_only(*link)) {
             *pointed = Pointed::OwnSheet;
         } else if links
@@ -942,6 +963,7 @@ impl Elements {
                 Linked::Kept {
                     elements,
                     pointed: Pointed::OwnSheet | Pointed::OwnSheetAndTables,
+                    ..
                 } if elements.iter().all(|e| e.reach != Reach::Workbook) => None,
                 Linked::TablesOnly { .. } | Linked::Dropped => None,
                 Linked::Kept { .. } => Some(
@@ -967,6 +989,15 @@ impl Elements {
         self.keep_standalone(|e| e.reach != Reach::Workbook);
         before
     }
+}
+
+// For a sheet whose relationships are not known, which these elements alone tell.
+fn drawn_kinds(linked: &[Element]) -> BTreeSet<Unsupported> {
+    linked
+        .iter()
+        .filter(|element| matches!(element.name, "drawing" | "drawingHF" | "picture"))
+        .map(|_| Unsupported::Images)
+        .collect()
 }
 
 fn same_ids(some: &[String], others: &[String]) -> bool {
