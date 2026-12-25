@@ -513,6 +513,126 @@ fn a_text_with_an_apostrophe_under_the_text_format_is_copied_whole() {
     }
 }
 
+// What the text is, and what the formula bar shows.
+fn texts(book: &Workbook, cells: &str) -> Vec<(String, String)> {
+    range(cells)
+        .positions()
+        .map(|pos| {
+            let cell = book.cell(SHEET, pos);
+            assert_eq!(cell.kind, ValueKind::Text, "{pos}");
+            (cell.text, book.input(SHEET, pos))
+        })
+        .collect()
+}
+
+#[test]
+fn a_series_of_texts_keeps_the_apostrophe_apart_from_the_text() {
+    // Typed in a General cell the apostrophe is a mark, also when the cell is Text later; typed
+    // in a cell that is Text already it is part of the text.
+    #[derive(Clone, Copy, Debug)]
+    enum Format {
+        General,
+        TextLater,
+        TextBefore,
+    }
+    for (format, mark) in [
+        (Format::General, "'"),
+        (Format::TextLater, "'"),
+        (Format::TextBefore, ""),
+    ] {
+        for (typed, filled) in [
+            (vec!["'007"], ["008", "009", "010"]),
+            (vec!["'007", "'009"], ["011", "013", "015"]),
+        ] {
+            for mode in [FillMode::Auto, FillMode::Series] {
+                let mut book = Workbook::new_empty().unwrap();
+                for (pos, text) in range("A1:A2").positions().zip(&typed) {
+                    if matches!(format, Format::TextBefore) {
+                        book.set_number_format(SHEET, Range::single(pos), "@")
+                            .unwrap();
+                    }
+                    book.set_input(SHEET, pos, text).unwrap();
+                    if matches!(format, Format::TextLater) {
+                        book.set_number_format(SHEET, Range::single(pos), "@")
+                            .unwrap();
+                    }
+                }
+                let last = typed.len();
+                let source = format!("A1:A{last}");
+                let rest = format!("A{}:A{}", last + 1, last + 3);
+                let before = everything(&book, "A1:A6");
+                extend(&mut book, &source, &format!("A1:A{}", last + 3), mode);
+                let expected = filled.map(|digits| {
+                    let input = format!("'{digits}");
+                    let text = if mark.is_empty() {
+                        input.clone()
+                    } else {
+                        digits.to_string()
+                    };
+                    (text, input)
+                });
+                assert_eq!(
+                    texts(&book, &rest),
+                    expected,
+                    "{format:?} {typed:?} {mode:?}"
+                );
+                assert_eq!(style(&book, "A4"), style(&book, "A1"));
+                let after = everything(&book, "A1:A6");
+                book.undo().unwrap();
+                assert_eq!(everything(&book, "A1:A6"), before);
+                book.redo().unwrap();
+                assert_eq!(everything(&book, "A1:A6"), after);
+            }
+        }
+    }
+}
+
+#[test]
+fn numbers_written_in_scientific_notation_keep_their_format() {
+    for number in ["0.000001", "10000000000000000"] {
+        for code in ["general", "0.000000"] {
+            for source in ["A1", "A1:A2"] {
+                for mode in [FillMode::Auto, FillMode::Copy, FillMode::Series] {
+                    let mut book = typed(&[("A1", number), ("A2", number)]);
+                    book.set_number_format(SHEET, range("A1:A2"), code).unwrap();
+                    let first = book.cell(SHEET, at("A1"));
+                    extend(&mut book, source, "A1:A4", mode);
+                    for cell in ["A3", "A4"].map(|a1| book.cell(SHEET, at(a1))) {
+                        assert_eq!(cell.style, first.style, "{number} {code} {source} {mode:?}");
+                        if mode == FillMode::Copy {
+                            assert_eq!(cell, first, "{number} {code} {source}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn values_of_a_spill_or_an_array_under_the_text_format_stay_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut file = rust_xlsxwriter::Workbook::new();
+    file.add_worksheet()
+        .write_array_formula(0, 1, 2, 1, "{=A1:A3}")
+        .unwrap();
+    file.save(&path).unwrap();
+    let mut spilled = Workbook::new_empty().unwrap();
+    spilled.set_input(SHEET, at("B1"), "=A1:A3").unwrap();
+    for mut book in [spilled, open_xlsx(&path).unwrap().workbook] {
+        for (a1, text) in [("A1", "1"), ("A2", "2"), ("A3", "TRUE")] {
+            book.set_input(SHEET, at(a1), text).unwrap();
+        }
+        book.set_number_format(SHEET, range("B2:B3"), "@").unwrap();
+        extend(&mut book, "B2:B3", "B2:C3", FillMode::Auto);
+        let [number, logical] = ["C2", "C3"].map(|a1| book.cell(SHEET, at(a1)));
+        assert_eq!((number.kind, number.number), (ValueKind::Number, Some(2.0)));
+        assert_eq!(logical.kind, ValueKind::Boolean);
+        assert_eq!([number.style.num_fmt, logical.style.num_fmt], ["@", "@"]);
+    }
+}
+
 #[test]
 fn a_long_column_takes_its_formats_and_gives_them_back() {
     const LAST: i64 = 100_000;
