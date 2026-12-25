@@ -103,14 +103,18 @@ pub(crate) fn load_table<R: Read + std::io::Seek>(
     // TODO: Conformant implementations should panic if header_row_dxf_id or data_dxf_id are out of bounds.
 
     // Note that filters are non dynamic
-    // The only thing important for us is whether or not it has filters
+    // The only thing important for us is whether or not it has criteria: a column can hold only
+    // how its button shows, and the filter only a sort.
     let auto_filter = table
         .descendants()
         .filter(|n| n.has_tag_name("autoFilter"))
         .collect::<Vec<Node>>();
 
     let has_filters = if let Some(filter) = auto_filter.first() {
-        filter.children().count() > 0
+        filter
+            .children()
+            .filter(|n| n.has_tag_name("filterColumn"))
+            .any(|column| column.children().any(|n| n.is_element()))
     } else {
         false
     };
