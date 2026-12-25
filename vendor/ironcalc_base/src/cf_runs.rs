@@ -36,15 +36,20 @@ const MAX_LISTED_READERS: usize = MAX_PARTIAL_CELLS * MAX_PARTIAL_CELLS;
 // rule be evaluated over its whole range, which is always right.
 const MAX_CHECKED_RANGES: usize = 64;
 // The most checks made to find what changed cells change in the conditional formats without
-// comparing them with applying the formats whole. A check takes about 2 ns, so this is 0.1 s.
+// comparing them with applying the formats whole. In a release build a check took 0.4 to 0.9 ns,
+// so this is under 0.05 s, which is not worth a comparison of estimates.
 pub(crate) const MAX_FORMATS_CHECKS: usize = 50_000_000;
-// The checks that cost half of what evaluating a rule at a cell does, about 0.5 us. The rules the
-// changed cells reach are evaluated besides the checks, up to all of them, so from half on
-// looking for them gains little and can cost much more than evaluating every rule.
-pub(crate) const CHECKS_PER_CELL: usize = 125;
-// A formula is evaluated for each cell, taken as twice that. One that reads long ranges costs
-// more, which is not counted.
-pub(crate) const CHECKS_PER_FORMULA_CELL: usize = 2 * CHECKS_PER_CELL;
+// The checks that take half as long as applying a rule to a cell of its range, measured in a
+// release build and rounded: 0.7 us a cell. When no changed cell reaches the rules, applying them
+// whole by mistake then takes about twice as long as the checks. The price is that a few long
+// rules that are all reached are still looked for when applying them whole is somewhat faster.
+pub(crate) const CHECKS_PER_CELL: usize = 500;
+// As above for a formula rule, at 0.8 us a cell and a cheaper check. One that reads long ranges
+// takes longer, which is not counted.
+pub(crate) const CHECKS_PER_FORMULA_CELL: usize = 900;
+// As above for a rule that formats only the first or last values, at 0.1 us a cell. Most of the
+// time of the others goes into keeping what they give to each cell.
+pub(crate) const CHECKS_PER_RANKED_CELL: usize = 50;
 
 // What decides the result of a rule at a cell.
 enum Scope {
@@ -342,9 +347,10 @@ impl CfRun {
 
     // What evaluating the rule over its whole range costs, as the checks taken for half of it.
     fn checks_worth_evaluating(&self) -> usize {
-        let checks_per_cell = match scope(&self.rule) {
-            Scope::Formula => CHECKS_PER_FORMULA_CELL,
-            Scope::Cell | Scope::Range => CHECKS_PER_CELL,
+        let checks_per_cell = match &self.rule {
+            CfRule::Formula { .. } => CHECKS_PER_FORMULA_CELL,
+            CfRule::Top10 { .. } | CfRule::Bottom10 { .. } => CHECKS_PER_RANKED_CELL,
+            _ => CHECKS_PER_CELL,
         };
         self.ranges.iter().fold(0usize, |checks, &rect| {
             checks.saturating_add(cells_in(rect).saturating_mul(checks_per_cell))
@@ -1197,7 +1203,9 @@ mod tests {
                 dxf_id,
                 stop_if_true,
             },
-            _ => CfRule::DuplicateValues {
+            _ => CfRule::Top10 {
+                rank: 10,
+                percent: false,
                 dxf_id,
                 stop_if_true,
             },
@@ -1212,9 +1220,10 @@ mod tests {
         model.is_whole_pass_cheaper(&Changed::of(&cells.collect()))
     }
 
-    // The workbooks of the issue: H1, which 900,000 formulas of column B read, is edited.
+    // The workbooks of the issue: H1, which 900,000 formulas of column B read, is edited. Whole
+    // would be faster for 200 rules over them too, but costs too much where it is a mistake.
     #[test]
-    fn many_rules_over_or_beside_very_many_changed_cells_are_applied_whole() {
+    fn thousands_of_rules_over_or_beside_very_many_changed_cells_are_applied_whole() {
         const ROWS: i32 = 900_000;
         let changed = [(1, 2, ROWS, 2), (1, 8, 1, 8)];
         let mut model = new_empty_model();
@@ -1236,7 +1245,12 @@ mod tests {
                     runs,
                     ..CfSheet::default()
                 }];
-                assert!(is_whole_after(&model, &changed), "{rules}, over {over}");
+                let whole = !(over && rules == 200);
+                assert_eq!(
+                    is_whole_after(&model, &changed),
+                    whole,
+                    "{rules}, over {over}"
+                );
                 assert!(!is_whole_after(&model, &[(1, 8, 1, 8)]));
             }
         }

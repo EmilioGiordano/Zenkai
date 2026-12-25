@@ -1,4 +1,6 @@
-use crate::cf_runs::{forced, CHECKS_PER_CELL, CHECKS_PER_FORMULA_CELL, MAX_FORMATS_CHECKS};
+use crate::cf_runs::{
+    forced, CHECKS_PER_CELL, CHECKS_PER_FORMULA_CELL, CHECKS_PER_RANKED_CELL, MAX_FORMATS_CHECKS,
+};
 use crate::cf_types::{
     CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold, PeriodType, TextOperator,
     ValueOperator,
@@ -442,6 +444,15 @@ fn rules_dearer_than_the_checks_are_applied_only_where_a_cell_changed() {
             CHECKS_PER_CELL,
         ),
         (formula("=$C1>2500", 1), CHECKS_PER_FORMULA_CELL),
+        (
+            CfRuleInput::Top10 {
+                rank: 10,
+                percent: false,
+                format: dxf(2),
+                stop_if_true: false,
+            },
+            CHECKS_PER_RANKED_CELL,
+        ),
     ];
     for (rule, checks_per_cell) in rules {
         let height = EDITED / checks_per_cell as i32;
