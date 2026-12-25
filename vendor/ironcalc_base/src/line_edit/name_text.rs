@@ -370,7 +370,9 @@ pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
         // A word before a `!` is the next reference instead.
         let after = &formula[reference.end..];
         let name = word(after).len();
-        let columns = match name > 0 && after[name..].starts_with('[') {
+        // A short name of a table, as `Tax`, was read as cells.
+        let is_named = reference.end + name > reference.cells;
+        let columns = match is_named && after[name..].starts_with('[') {
             true => bracketed(&after[name..])?,
             false => 0,
         };
@@ -540,6 +542,8 @@ mod tests {
             ("Data!#REF!", "#REF!"),
             ("Data!Total*2", "#REF!*2"),
             ("SUM(Data!Sales[[#All],[Qty]])*2", "SUM(#REF!)*2"),
+            ("SUM(Data!Tax[Qty])", "SUM(#REF!)"),
+            ("Data!A1[1]Data!A1", "#REF![1]Data!A1"),
             ("Data![1]Data!A1", "#REF![1]Data!A1"),
             ("Data!Sales[1]Data!A1", "#REF![1]Data!A1"),
             ("Data!Sales[1]'Data'!A1", "#REF![1]'Data'!A1"),
