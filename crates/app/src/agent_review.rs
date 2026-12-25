@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use zenkai_agent::tools::MAX_GENERATE_BYTES;
@@ -17,6 +17,27 @@ pub struct CellChange {
     pub before: CellEntry,
     // What the write left, to tell it from what the user changed since.
     pub after: CellEntry,
+}
+
+impl CellChange {
+    // This change with what the cell held before `older`, which it wrote over. `None` when
+    // something else was written there in between.
+    fn since(&self, older: &CellChange) -> Option<CellChange> {
+        if !self.before.has_content_of(&older.after) {
+            return None;
+        }
+        let before = older.before.clone();
+        let formatted_between = !self.before.has_format_of(&older.after);
+        Some(CellChange {
+            old: older.old.clone(),
+            before: if formatted_between {
+                before.with_format_of(&self.before)
+            } else {
+                before
+            },
+            ..self.clone()
+        })
+    }
 }
 
 // The changes of a write and where the engine was when it left them, to follow them from there.
@@ -109,6 +130,51 @@ impl Written {
         }
     }
 
+    // An array formula comes back whole or not at all, so a write over some cells of one that
+    // `older` wrote over takes the changes of all of them, with what they held before `older`.
+    fn take_arrays_of(&mut self, older: &Written) {
+        if !self.is_placed_as(older) {
+            return;
+        }
+        let mut arrays: HashMap<_, Vec<&Arc<CellChange>>> = HashMap::new();
+        for change in older.cells.iter() {
+            if let Some(array) = shared_array(change) {
+                arrays.entry(array).or_default().push(change);
+            }
+        }
+        if arrays.is_empty() {
+            return;
+        }
+        let own: HashMap<CellRef, &CellChange> = self
+            .cells
+            .iter()
+            .map(|change| (change.cell, change.as_ref()))
+            .collect();
+        let taken: HashMap<CellRef, Arc<CellChange>> = arrays
+            .into_values()
+            .filter(|array| is_whole_array(array))
+            .filter(|array| array.iter().any(|change| own.contains_key(&change.cell)))
+            .filter_map(|array| {
+                array
+                    .into_iter()
+                    .map(|change| match own.get(&change.cell) {
+                        Some(newer) => newer.since(change).map(Arc::new),
+                        None => Some(Arc::clone(change)),
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .flatten()
+            .map(|change| (change.cell, change))
+            .collect();
+        if taken.is_empty() {
+            return;
+        }
+        let cells = Arc::make_mut(&mut self.cells);
+        cells.retain(|change| !taken.contains_key(&change.cell));
+        cells.extend(taken.into_values());
+        cells.sort_by_key(|change| row_major(change));
+    }
+
     // Whether the places of both are those of one moment, so they can be compared.
     fn is_placed_as(&self, other: &Written) -> bool {
         self.sheet == other.sheet && self.moves_seen == other.moves_seen
@@ -159,8 +225,13 @@ impl Batch {
     // Anything that no longer holds what the agent wrote (a hand edit, an undo, a reject) is
     // out, wherever its cell is now. The number of changes that could not be followed.
     fn catch_up(&mut self, workbook: &Workbook) -> usize {
-        let lost = self.written.follow_cells(workbook);
+        let lost = self.follow(workbook);
         self.written.drop_rewritten(workbook);
+        lost
+    }
+
+    fn follow(&mut self, workbook: &Workbook) -> usize {
+        let lost = self.written.follow_cells(workbook);
         let sheet = self
             .written
             .sheet
@@ -233,12 +304,28 @@ impl FollowUp {
         self.lost = self
             .batches
             .iter_mut()
-            .map(|batch| batch.catch_up(workbook))
+            .map(|batch| batch.follow(workbook))
             .sum();
+        // Before the cells that a newer batch wrote again leave the older one.
+        if some_are_new {
+            give_arrays_to_newest(&mut self.batches);
+        }
+        for batch in &mut self.batches {
+            batch.written.drop_rewritten(workbook);
+        }
         if some_are_new {
             keep_newest(&mut self.batches);
         }
         self
+    }
+}
+
+fn give_arrays_to_newest(batches: &mut [Batch]) {
+    for index in 1..batches.len() {
+        let (older, newer) = batches.split_at_mut(index);
+        for batch in older.iter().rev() {
+            newer[0].written.take_arrays_of(&batch.written);
+        }
     }
 }
 
@@ -311,6 +398,9 @@ impl Review {
             return 0;
         }
         Arc::make_mut(&mut written.cells).sort_by_key(|change| row_major(change));
+        for older in self.batches.iter().rev() {
+            written.take_arrays_of(&older.written);
+        }
         let again: HashSet<CellRef> = written.cells.iter().map(|change| change.cell).collect();
         self.take_out(|older, change| older.is_placed_as(&written) && again.contains(&change.cell));
         self.batches.push(Batch {
@@ -536,6 +626,12 @@ fn still_written(workbook: &Workbook, change: &CellChange) -> bool {
 fn shared_array(change: &CellChange) -> Option<(SheetId, CellPos)> {
     let start = change.before.shared_array(change.cell.pos)?;
     Some((change.cell.sheet, start))
+}
+
+fn is_whole_array(changes: &[&Arc<CellChange>]) -> bool {
+    changes
+        .iter()
+        .any(|change| change.before.array_cells() == Some(changes.len()))
 }
 
 // A cell that no longer holds what the agent wrote (changed since by anything the review
