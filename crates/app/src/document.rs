@@ -2774,7 +2774,6 @@ mod tests {
     fn sparklines_beside_a_row_without_its_number(path: &Path) {
         let mut source = rust_xlsxwriter::Workbook::new();
         let sheet = source.add_worksheet();
-        // Without a text the file has no shared strings, and every save writes it all.
         sheet.write_string(0, 1, "text").unwrap();
         for row in 0..200 {
             sheet.write_number(row, 0, f64::from(row)).unwrap();

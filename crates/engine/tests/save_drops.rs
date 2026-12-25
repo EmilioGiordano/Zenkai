@@ -472,21 +472,23 @@ fn a_chart_is_kept_when_its_sheet_is_edited() {
     kept_by_each_path(&path, Some("drawing"));
 }
 
-// A file with no shared strings part cannot take a patch that adds text, so that edit is a
-// whole save and has to say what it drops.
+// The file gets the shared strings part it lacks, so nothing around the cells is lost.
 #[test]
-fn the_first_text_in_a_file_without_shared_strings_is_a_whole_save_that_says_so() {
+fn the_first_text_in_a_file_without_shared_strings_keeps_the_rest_of_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), |held| {
         let mut chart = Chart::new(ChartType::Column);
         chart.add_series().set_values("Held!$A$1:$A$3");
         held.insert_chart(8, 4, &chart).unwrap();
     });
+    let found = scan(&std::fs::read(&path).unwrap());
+    assert!(found.contains(&Unsupported::Charts));
     let mut book = open_xlsx(&path).unwrap().workbook;
     book.set_input(SheetId(1), pos("B1"), "text").unwrap();
     let saved = save(&book, &path);
-    assert!(saved.dropped.contains(&Unsupported::Charts));
-    assert_eq!(saved.kept, scan(&saved.bytes));
+    assert_eq!(saved.dropped, []);
+    assert_eq!(saved.kept, found);
+    assert_eq!(scan(&saved.bytes), found);
 }
 
 const PIVOT_TABLE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

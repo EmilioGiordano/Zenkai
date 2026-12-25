@@ -22,6 +22,7 @@ mod sheet_stream;
 mod splice;
 mod stream;
 mod string_items;
+mod strings_listing;
 mod styles_part;
 #[cfg(test)]
 mod test_sheets;
@@ -61,6 +62,7 @@ pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,
     cannot_splice, is_cannot_splice, with_sheets_renamed_in_xml,
 };
+pub use strings_listing::shared_strings_part;
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use verify::{PartDigest, Written, check_written, check_xml};
 
