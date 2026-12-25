@@ -286,12 +286,14 @@ fn read_streaming(
         .iter()
         .zip(&opened.layout.sheet_links)
         .zip(&opened.notes)
-        .map(|((config, links), notes)| {
+        .enumerate()
+        .map(|(index, ((config, links), notes))| {
             if config.is_empty() {
                 return Ok(SheetSettings::default());
             }
             let mut settings = sheet_settings::read_checked(config, &mut budget)?;
             settings.elements.links_read(links);
+            settings.elements.linked_kinds_read(&held.linked(index));
             if let Some(notes) = notes {
                 settings.elements.notes_read(notes);
             }

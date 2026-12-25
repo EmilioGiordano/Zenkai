@@ -1,5 +1,5 @@
-// Spec: a save keeps the spaces of every text, and writes no list of texts past what an open
-// reads while the texts the cells hold fit.
+// Spec: a save keeps the spaces of every text, and adds none that no cell holds to a file. The
+// ones a file has leave it when it is written whole or when a sheet was deleted.
 use std::io::Read;
 use std::path::Path;
 
@@ -90,43 +90,34 @@ fn type_and_replace(book: &mut Workbook) {
 const REPLACED: &str = "<si><t>replaced</t></si>";
 const EMPTY: &str = "<si><t></t></si>";
 
-// After a save without the replaced text: it comes back with an undo, and goes again.
-fn assert_undone_and_saved_again(book: &mut Workbook, path: &Path, limit: u64) {
+// After a save without the replaced text, which an undo brings back.
+fn assert_undone_and_saved_again(book: &mut Workbook, path: &Path) {
     book.undo().unwrap();
-    let undone = save_within(book, path, limit);
+    let undone = save_within(book, path, u64::MAX);
     assert!(undone.contains(REPLACED), "{undone}");
     assert_reads(path, ["first", "replaced", "a < b"]);
     book.redo().unwrap();
     type_in(book, "A1", "other");
-    let again = save_within(book, path, limit);
-    assert!(!again.contains(REPLACED), "{again}");
+    save_within(book, path, u64::MAX);
     assert_reads(path, ["other", "last", "a < b"]);
 }
 
 #[test]
-fn a_full_save_past_the_limit_leaves_out_the_texts_no_cell_holds() {
+fn a_full_save_leaves_out_the_texts_no_cell_holds() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    let typed = || {
-        let mut book = Workbook::new_empty().unwrap();
-        type_in(&mut book, "A1", "first");
-        type_and_replace(&mut book);
-        book
-    };
-    let whole = save_within(&typed(), &path, u64::MAX);
-    assert!(whole.contains(REPLACED), "{whole}");
-    let limit = whole.len() as u64;
-    assert_eq!(save_within(&typed(), &path, limit), whole);
-
-    let mut book = typed();
-    let used = save_within(&book, &path, limit - 1);
-    assert_eq!(used, whole.replace(REPLACED, EMPTY));
+    let mut book = Workbook::new_empty().unwrap();
+    type_in(&mut book, "A1", "first");
+    type_and_replace(&mut book);
+    let written = save_within(&book, &path, u64::MAX);
+    assert!(!written.contains(REPLACED), "{written}");
+    assert_eq!(written.matches(EMPTY).count(), 1, "{written}");
     assert_reads(&path, ["first", "last", "a < b"]);
-    assert_undone_and_saved_again(&mut book, &path, limit - 1);
+    assert_undone_and_saved_again(&mut book, &path);
 }
 
 #[test]
-fn a_patched_save_past_the_limit_leaves_out_the_texts_no_cell_holds() {
+fn a_patched_save_leaves_out_the_new_texts_no_cell_holds() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let opened = || {
@@ -137,37 +128,32 @@ fn a_patched_save_past_the_limit_leaves_out_the_texts_no_cell_holds() {
         type_and_replace(&mut book);
         book
     };
-    let whole = save_within(&opened(), &path, u64::MAX);
-    assert!(whole.contains(REPLACED), "{whole}");
-    assert!(!whole.contains("uniqueCount"), "not a patch: {whole}");
-
     let mut book = opened();
-    // The limit counts the list of the file with the counts a patch takes out.
-    let added = format!("{REPLACED}<si><t>a &lt; b</t></si><si><t>last</t></si>");
-    let roomy = (strings_part(&path).len() + added.len()) as u64;
-    assert_eq!(save_within(&book, &path, roomy), whole);
-
-    book = opened();
-    let limit = roomy - 1;
-    let used = save_within(&book, &path, limit);
-    assert_eq!(used, whole.replace(REPLACED, EMPTY));
+    let written = save_within(&book, &path, u64::MAX);
+    assert!(!written.contains("uniqueCount"), "not a patch: {written}");
+    let added = format!("{EMPTY}<si><t>a &lt; b</t></si><si><t>last</t></si></sst>");
+    assert!(written.ends_with(&added), "{written}");
     assert_reads(&path, ["first", "last", "a < b"]);
-    assert_undone_and_saved_again(&mut book, &path, limit);
+    assert_undone_and_saved_again(&mut book, &path);
 }
 
 const PICTURE: &str = "xl/media/image1.png";
 
 // Only a save that copies the parts it does not change keeps the picture.
 fn add_picture(path: &Path) {
+    add_part(path, PICTURE, b"picture");
+}
+
+fn add_part(path: &Path, name: &str, content: &[u8]) {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(path);
     let mut writer = zip::ZipWriter::new_append(file.unwrap()).unwrap();
     writer
-        .start_file(PICTURE, zip::write::FileOptions::default())
+        .start_file(name, zip::write::FileOptions::default())
         .unwrap();
-    std::io::Write::write_all(&mut writer, b"picture").unwrap();
+    std::io::Write::write_all(&mut writer, content).unwrap();
     writer.finish().unwrap();
 }
 
@@ -184,6 +170,150 @@ fn opened_with_picture(path: &Path, texts: [&str; 3]) -> Workbook {
     save_within(&book, path, u64::MAX);
     add_picture(path);
     open_xlsx(path).unwrap().workbook
+}
+
+#[test]
+fn the_texts_of_a_deleted_sheet_leave_a_copied_file_and_one_typed_again_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with_picture(&path, ["first", "second", "third"]);
+    let gone = book.add_sheet().unwrap();
+    for (cell, text) in [("A1", "SECRETSHEET"), ("A2", "first")] {
+        book.set_input(gone, CellPos::parse_a1(cell).unwrap(), text)
+            .unwrap();
+    }
+    let held = save_within(&book, &path, u64::MAX);
+    assert!(held.contains("SECRETSHEET"), "{held}");
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(gone).unwrap();
+    let written = save_within(&book, &path, u64::MAX);
+    assert!(!written.contains("SECRET"), "{written}");
+    assert!(has_picture(&path));
+    assert_reads(&path, ["first", "second", "third"]);
+
+    for text in ["SECRETSHEET", "  new", "SECRETSHEET"] {
+        type_in(&mut book, "A2", text);
+        save_within(&book, &path, u64::MAX);
+        assert!(has_picture(&path), "{text}");
+        assert_reads(&path, ["first", text, "third"]);
+    }
+}
+
+#[test]
+fn a_text_of_a_deleted_sheet_that_was_never_saved_is_in_no_later_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let texts = ["first", "second", "third"];
+    for in_cells in [false, true] {
+        let mut book = opened_with_picture(&path, texts);
+        if in_cells {
+            keep_texts_in_the_cells(&path, texts);
+            book = open_xlsx(&path).unwrap().workbook;
+        }
+        let gone = book.add_sheet().unwrap();
+        book.set_input(gone, CellPos::default(), "SECRETSHEET")
+            .unwrap();
+        book.delete_sheet(gone).unwrap();
+        // The first save after it writes no cell when the file already is what the workbook is.
+        save_xlsx(snapshot_within(
+            &book,
+            &path,
+            SaveTarget::Document,
+            u64::MAX,
+        ))
+        .unwrap();
+        type_in(&mut book, "A2", "last");
+        let written = save_within(&book, &path, u64::MAX);
+        assert!(!written.contains("SECRET"), "{written}");
+        assert!(has_picture(&path));
+        assert_reads(&path, ["first", "last", "third"]);
+    }
+}
+
+#[test]
+fn a_file_that_got_a_strings_part_is_still_copied_once_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let texts = ["first", "second", "third"];
+    let mut book = opened_with_picture(&path, texts);
+    let other = book.add_sheet().unwrap();
+    save_xlsx(snapshot_within(
+        &book,
+        &path,
+        SaveTarget::Document,
+        u64::MAX,
+    ))
+    .unwrap();
+    keep_texts_in_the_cells(&path, texts);
+
+    // The first sheet is copied, with its texts in the cells.
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(other, CellPos::default(), "new").unwrap();
+    save_within(&book, &path, u64::MAX);
+    assert_reads(&path, texts);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    type_in(&mut book, "A1", "edited");
+    let snapshot = snapshot_within(&book, &path, SaveTarget::Document, u64::MAX);
+    assert!(!snapshot.dropped().contains(&Unsupported::Images));
+    save_xlsx(snapshot).unwrap();
+    assert!(has_picture(&path));
+    assert_reads(&path, ["edited", "second", "third"]);
+}
+
+// The other cells of an array formula hold their text in the cell. An open adds it to the list.
+#[test]
+fn a_file_with_a_text_only_an_array_shows_is_still_copied_after_a_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with_picture(&path, ["first", "second", "third"]);
+    let gone = book.add_sheet().unwrap();
+    book.set_input(gone, CellPos::default(), "shown").unwrap();
+    save_within(&book, &path, u64::MAX);
+    edit_part(&path, "xl/worksheets/sheet1.xml", |part| {
+        let cells = r#"<row r="4"><c r="A4" t="str"><f t="array" ref="A4:B4">{"top","shown"}</f><v>top</v></c><c r="B4" t="str"><v>shown</v></c></row></sheetData>"#;
+        part.replace("</sheetData>", cells)
+    });
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(gone).unwrap();
+    save_within(&book, &path, u64::MAX);
+    assert!(has_picture(&path));
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    type_in(&mut book, "A1", "edited");
+    save_within(&book, &path, u64::MAX);
+    assert!(has_picture(&path));
+    assert_reads(&path, ["edited", "second", "third"]);
+}
+
+// The model has no macro sheets, so it cannot tell which texts are theirs.
+#[test]
+fn the_texts_of_the_file_stay_when_it_has_a_macro_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with_picture(&path, ["first", "of the macro", "third"]);
+    let gone = book.add_sheet().unwrap();
+    type_in(&mut book, "A2", "");
+    save_within(&book, &path, u64::MAX);
+    edit_part(&path, "xl/workbook.xml", |part| {
+        let sheet = r#"<sheet name="Macro1" sheetId="77" r:id="rIdMacro"/></sheets>"#;
+        part.replace("</sheets>", sheet)
+    });
+    edit_part(&path, "xl/_rels/workbook.xml.rels", |part| {
+        let link = r#"<Relationship Id="rIdMacro" Type="http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet" Target="macrosheets/sheet1.xml"/></Relationships>"#;
+        part.replace("</Relationships>", link)
+    });
+    let macro_sheet = r#"<xm:macrosheet xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></xm:macrosheet>"#;
+    add_part(&path, "xl/macrosheets/sheet1.xml", macro_sheet.as_bytes());
+    let held = strings_part(&path);
+    assert!(held.contains("of the macro"), "{held}");
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(gone).unwrap();
+    assert_eq!(save_within(&book, &path, u64::MAX), held);
+    assert!(has_picture(&path));
 }
 
 // The long text is one the file holds, between two others, and no cell does any more.
@@ -275,28 +405,17 @@ fn keep_texts_in_the_cells(path: &Path, texts: [&str; 3]) {
 }
 
 #[test]
-fn the_strings_part_a_file_gets_leaves_out_the_texts_no_cell_holds_past_the_limit() {
+fn the_strings_part_a_file_gets_leaves_out_the_texts_no_cell_holds() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let texts = ["  first  ", "second", "third"];
-    let opened = || {
-        opened_with_picture(&path, texts);
-        keep_texts_in_the_cells(&path, texts);
-        let mut book = open_xlsx(&path).unwrap().workbook;
-        type_in(&mut book, "A2", "replaced");
-        type_in(&mut book, "A2", "last");
-        book
-    };
+    opened_with_picture(&path, texts);
+    keep_texts_in_the_cells(&path, texts);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    type_in(&mut book, "A2", "replaced");
+    type_in(&mut book, "A2", "last");
     let first = format!("{MARKED}  first  </t></si>");
-    let whole = save_within(&opened(), &path, u64::MAX);
-    assert!(whole.contains(&first), "{whole}");
-    assert!(whole.contains(REPLACED), "{whole}");
-    assert!(has_picture(&path));
-    let limit = whole.len() as u64;
-    assert_eq!(save_within(&opened(), &path, limit), whole);
-
-    let mut book = opened();
-    let used = save_within(&book, &path, limit - 1);
+    let used = save_within(&book, &path, u64::MAX);
     assert!(used.contains(&first), "{used}");
     assert!(!used.contains(REPLACED), "{used}");
     assert!(has_picture(&path));
@@ -341,7 +460,7 @@ fn a_recovery_copy_past_the_limit_leaves_the_next_save_as_it_was() {
 }
 
 #[test]
-fn saves_after_one_that_left_texts_out_copy_the_file_until_a_cell_holds_one() {
+fn saves_after_one_that_left_texts_out_copy_the_file_also_when_a_cell_holds_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let unused = "unused ".repeat(100);
@@ -372,8 +491,9 @@ fn saves_after_one_that_left_texts_out_copy_the_file_until_a_cell_holds_one() {
     }
     let elsewhere = dir.path().join("undone.xlsx");
     let snapshot = snapshot_within(&book, &elsewhere, SaveTarget::Document, u64::MAX);
-    assert!(snapshot.dropped().contains(&Unsupported::Images));
+    assert!(!snapshot.dropped().contains(&Unsupported::Images));
     save_xlsx(snapshot).unwrap();
+    assert!(has_picture(&elsewhere));
     assert_reads(&elsewhere, ["first", &unused, "third"]);
 }
 
@@ -403,7 +523,9 @@ fn texts_left_out_by_two_saves_of_the_same_file_both_come_back() {
         save_xlsx(snapshot_within(&book, &copy, SaveTarget::Copy, u64::MAX)).unwrap();
         assert_reads(&copy, ["first", unused, "third"]);
     }
-    save_within(&book, &path, u64::MAX);
+    let written = save_within(&book, &path, u64::MAX);
+    assert!(has_picture(&path));
+    assert!(!written.contains(later.as_str()), "{written}");
     assert_reads(&path, ["first", &earlier, "third"]);
 }
 
