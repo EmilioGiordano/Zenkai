@@ -6,6 +6,7 @@
     reason = "a failed unwrap in a test is a failed test"
 )]
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{Chart, ChartType, Image, Note, Workbook as Source};
@@ -57,6 +58,40 @@ fn workbook_with(dir: &Path, drawn: Drawn) -> PathBuf {
     other.write_number(0, 0, 1.0).unwrap();
     book.save(&path).unwrap();
     path
+}
+
+// A form control hangs from a relationship of a type the reader does not list, and then what
+// else the sheet points at is not known.
+fn add_a_control(path: &Path) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut parts = Vec::new();
+    for index in 0..archive.len() {
+        let mut part = archive.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        part.read_to_end(&mut bytes).unwrap();
+        parts.push((part.name().to_string(), bytes));
+    }
+    drop(archive);
+    let (_, links) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/_rels/sheet1.xml.rels")
+        .unwrap();
+    let control = r#"<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/ctrlProp1.xml"/></Relationships>"#;
+    let text = String::from_utf8(links.clone()).unwrap();
+    assert!(text.contains("</Relationships>"), "{text}");
+    *links = text.replace("</Relationships>", control).into_bytes();
+    let properties = r#"<formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Button"/>"#;
+    parts.push((
+        "xl/ctrlProps/ctrlProp1.xml".to_string(),
+        properties.as_bytes().to_vec(),
+    ));
+    let mut out = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, bytes) in parts {
+        out.start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    out.finish().unwrap();
 }
 
 fn save(book: &Workbook, path: &Path) -> Vec<Unsupported> {
@@ -112,5 +147,43 @@ fn an_undo_before_any_save_loses_nothing_and_tells_nothing() {
         for kind in drawn.kinds() {
             assert!(reopened.unsupported.contains(kind), "{drawn:?}");
         }
+    }
+}
+
+#[test]
+fn an_undo_beside_a_form_control_tells_everything_the_sheet_points_at() {
+    let dir = tempfile::tempdir().unwrap();
+    for drawn in [Drawn::Chart, Drawn::ImageAndNote] {
+        let path = workbook_with(dir.path(), drawn);
+        add_a_control(&path);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.insert_rows(DRAWN, RowIdx::new(1).unwrap(), 1).unwrap();
+        assert_tells(&save(&book, &path), drawn, "after the move");
+        book.undo().unwrap();
+        assert_tells(&save(&book, &path), drawn, "after the undo");
+    }
+}
+
+#[test]
+fn what_an_undo_brings_back_is_told_once_and_not_after_a_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    for drawn in [Drawn::Chart, Drawn::Image, Drawn::ImageAndNote] {
+        let path = workbook_with(dir.path(), drawn);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.insert_rows(DRAWN, RowIdx::new(1).unwrap(), 1).unwrap();
+        save(&book, &path);
+        book.undo().unwrap();
+        book.redo().unwrap();
+        let dropped = save(&book, &path);
+        assert!(dropped.is_empty(), "{drawn:?} redone: {dropped:?}");
+
+        book.undo().unwrap();
+        assert_tells(&save(&book, &path), drawn, "after the undo");
+        let reopened = open_xlsx(&path).unwrap().unsupported;
+        for kind in drawn.kinds() {
+            assert!(!reopened.contains(kind), "{drawn:?} written: {reopened:?}");
+        }
+        let dropped = save(&book, &path);
+        assert!(dropped.is_empty(), "{drawn:?} told twice: {dropped:?}");
     }
 }
