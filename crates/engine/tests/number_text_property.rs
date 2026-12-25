@@ -101,12 +101,12 @@ proptest! {
 #[derive(Clone, Debug)]
 enum Edit {
     Ignore(i64, i64),
-    Write(i64, i64, u32),
+    Write(i64, i64),
     InsertRows(i64, u32),
     DeleteRows(i64, u32),
     InsertColumns(i64, u16),
     DeleteColumns(i64, u16),
-    PasteTwice(i64, i64, u32),
+    PasteTwice(i64, i64),
     FindNoDuplicates(i64),
     Refused(i64),
     DeleteSheet,
@@ -122,14 +122,12 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     let edit = prop_oneof![
         4 => (0i64..6, 0i64..5).prop_map(|(row, col)| Edit::Ignore(row, col)),
-        2 => (0i64..6, 0i64..5, 1000u32..1_000_000)
-            .prop_map(|(row, col, number)| Edit::Write(row, col, number)),
+        2 => (0i64..6, 0i64..5).prop_map(|(row, col)| Edit::Write(row, col)),
         1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::InsertRows(at, count)),
         1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::DeleteRows(at, count)),
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::InsertColumns(at, count)),
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::DeleteColumns(at, count)),
-        2 => (0i64..5, 0i64..5, 1000u32..1_000_000)
-            .prop_map(|(row, col, number)| Edit::PasteTwice(row, col, number)),
+        2 => (0i64..5, 0i64..5).prop_map(|(row, col)| Edit::PasteTwice(row, col)),
         3 => (0i64..6).prop_map(Edit::FindNoDuplicates),
         3 => (0i64..6).prop_map(Edit::Refused),
         3 => Just(Edit::DeleteSheet),
@@ -152,8 +150,8 @@ fn ignores(book: &Workbook) -> Vec<(CellPos, String, bool)> {
         .collect()
 }
 
-// Whether the edit made an undo step.
-fn apply(book: &mut Workbook, edit: &Edit) -> bool {
+// Whether the edit made an undo step. `number` and the one after it are in no cell yet.
+fn apply(book: &mut Workbook, edit: &Edit, number: usize) -> bool {
     match *edit {
         Edit::Ignore(row, col) => {
             return book
@@ -161,7 +159,7 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
                 .unwrap()
                 > 0;
         }
-        Edit::Write(row, col, number) => {
+        Edit::Write(row, col) => {
             // Cells a move inserted have no Text format, so a number there is not text.
             if book.input(SHEET, pos(row, col)).is_empty() {
                 return false;
@@ -172,7 +170,7 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
         Edit::DeleteRows(at, count) => book.delete_rows(SHEET, RowIdx::clamped(at), count),
         Edit::InsertColumns(at, count) => book.insert_columns(SHEET, ColIdx::clamped(at), count),
         Edit::DeleteColumns(at, count) => book.delete_columns(SHEET, ColIdx::clamped(at), count),
-        Edit::PasteTwice(row, col, number) => {
+        Edit::PasteTwice(row, col) => {
             let cells = [(pos(row, col), number), (pos(row + 1, col), number + 1)];
             if cells
                 .iter()
@@ -270,7 +268,7 @@ fn follow_ignores(ops: Vec<Op>) -> Result<BTreeSet<RarePath>, TestCaseError> {
     book.add_sheet().unwrap();
     let mut steps = vec![ignores(&book)];
     let mut current = 0;
-    for op in ops {
+    for (index, op) in ops.into_iter().enumerate() {
         match op {
             Op::Undo if current == 0 => continue,
             Op::Redo if current + 1 == steps.len() => continue,
@@ -295,7 +293,7 @@ fn follow_ignores(ops: Vec<Op>) -> Result<BTreeSet<RarePath>, TestCaseError> {
                 if let Edit::Ignore(row, col) = edit {
                     ignored.insert(book.input(SHEET, pos(row, col)));
                 }
-                if !apply(&mut book, &edit) {
+                if !apply(&mut book, &edit, 1000 + 2 * index) {
                     prop_assert_eq!(&ignores(&book), &steps[current]);
                     let path = match edit {
                         Edit::Refused(row) => Some((RarePath::Refused, row)),
