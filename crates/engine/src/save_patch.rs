@@ -13,8 +13,8 @@ use ironcalc::export::{
 use zenkai_xlsx_reader::limits::MAX_WHOLE_PART_BYTES;
 use zenkai_xlsx_reader::{
     BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula, NamesPlace, PackageLists,
-    SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, ViewZoom, WORKBOOK_PART, Written,
-    is_cannot_splice, normalized_part_name, relationships_part,
+    RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, ViewZoom,
+    WORKBOOK_PART, Written, is_cannot_splice, normalized_part_name, relationships_part,
 };
 
 use crate::error::EngineError;
@@ -27,7 +27,9 @@ use crate::save::{
 };
 use crate::save_parts::PartWriter;
 use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
-use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings, sheet_ids};
+use crate::saved::{
+    Contents, Metadata, Remains, Renaming, SavedFile, Strings, sheet_ids, sheet_names,
+};
 use crate::sheet_elements::Relationships;
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
@@ -92,6 +94,8 @@ pub(crate) struct PatchPlan {
     notes: Vec<Notes>,
     // The links to other workbooks the formulas name and the file does not list.
     links: Vec<ExternalLink>,
+    // The sheets the file holds under another name.
+    renamed: Vec<RenamedSheet>,
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -140,6 +144,20 @@ fn moved_names(
         .collect()
 }
 
+// By position: a patch save has the sheets of the file in its order.
+fn renamed_sheets(saved: &Contents, names: &[String]) -> Vec<RenamedSheet> {
+    let in_file = saved.sheet_ids.iter().zip(&saved.sheet_names);
+    in_file
+        .zip(names)
+        .filter(|((_, old), new)| old != new)
+        .map(|((&sheet_id, old), new)| RenamedSheet {
+            sheet_id,
+            old: old.clone(),
+            new: new.clone(),
+        })
+        .collect()
+}
+
 // What the written file will hold, for the next save to copy from.
 pub(crate) struct Patched {
     pub(crate) plan: PatchPlan,
@@ -148,8 +166,8 @@ pub(crate) struct Patched {
     pub(crate) dropped: BTreeSet<Unsupported>,
 }
 
-// None when the workbook changed in a way only a full save writes: the sheet list, which
-// names there are, a style the file already holds, or a dynamic array in a file that may
+// None when the workbook changed in a way only a full save writes: which sheets there are,
+// which names, a style the file already holds, or a dynamic array in a file that may
 // lack the metadata part.
 pub(crate) fn patch_plan(
     base: Arc<SavedFile>,
@@ -167,6 +185,13 @@ pub(crate) fn patch_plan(
     }
     if saved.deletion != carried.deletion() {
         tracing::info!("a sheet was deleted; the save writes everything");
+        return Ok(None);
+    }
+    let names_now = sheet_names(data.book);
+    let renamed = renamed_sheets(saved, &names_now);
+    let certain = base.renaming == Renaming::Possible && saved.names_place == NamesPlace::Found;
+    if !renamed.is_empty() && !certain {
+        tracing::info!("the file cannot follow a renamed sheet; the save writes everything");
         return Ok(None);
     }
     if !saved.styles.unchanged(&data.book.styles)? {
@@ -227,7 +252,13 @@ pub(crate) fn patch_plan(
         }
     };
     let filters = filter_areas(data.book);
-    let filter_names = (filters != saved.filters).then(|| FilterNames {
+    let renamed_filter = saved
+        .sheet_names
+        .iter()
+        .zip(&names_now)
+        .zip(&filters)
+        .any(|((old, new), filter)| old != new && filter.is_some());
+    let filter_names = (filters != saved.filters || renamed_filter).then(|| FilterNames {
         replaced: (0..filters.len())
             .filter(|&index| {
                 filters[index].is_some() || saved.filters.get(index).is_some_and(Option::is_some)
@@ -488,6 +519,7 @@ pub(crate) fn patch_plan(
         held,
         remains,
         sheet_ids: sheet_ids(data.book),
+        sheet_names: names_now,
         table_digests,
         kept_table_rels,
         losses_through: carried.losses(),
@@ -511,6 +543,7 @@ pub(crate) fn patch_plan(
             kept_rels,
             notes,
             links,
+            renamed,
         },
         contents,
         dropped,
@@ -596,6 +629,20 @@ pub(crate) struct Refused {
     pub(crate) rows: Option<String>,
     // Their zoom alone: the save went on, and the file keeps the zoom it has.
     pub(crate) zooms: Vec<String>,
+    // The new name of a sheet: the save failed, and the next one writes everything.
+    pub(crate) renaming: Renaming,
+}
+
+// `error` stopped a part from following the renamed sheets.
+fn rename_failed(base: &SavedFile, refused: &mut Refused, error: &std::io::Error) -> EngineError {
+    if !is_cannot_splice(error) {
+        return base_unusable(base)(error);
+    }
+    refused.renaming = Renaming::Refused;
+    EngineError::SheetNamesNotCopied {
+        path: base.path.clone(),
+        reason: error.to_string(),
+    }
 }
 
 // Returns what was written, part by part, for the verification.
@@ -620,6 +667,14 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let writes_cells = plan.sheets.iter().any(SheetPatch::writes_cells);
     let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     check_facts(saved, &mut base)?;
+    let renames = !plan.renamed.is_empty();
+    base.rename_sheets(plan.renamed);
+    let worksheets: HashSet<&str> = saved
+        .contents
+        .worksheets
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut strings_left = plan.strings;
     let mut end_spaces = plan.end_spaces;
     if end_spaces != EndSpaces::Marked || !strings_left.is_empty() {
@@ -694,6 +749,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
         rewritten.insert(workbook_name, lists.workbook.into_bytes());
         rewritten.insert(relationships_name, lists.relationships.into_bytes());
         rewritten.insert(types_name, lists.content_types.into_bytes());
+    }
+    if renames {
+        let (name, workbook) = base
+            .workbook_with_renamed_sheets(&rewritten)
+            .map_err(|error| rename_failed(saved, refused, &error))?;
+        rewritten.insert(name, workbook);
+        match base.properties_without_sheet_titles() {
+            Ok(properties) => rewritten.extend(properties),
+            Err(error) => tracing::warn!(%error, "the extended properties are copied as they are"),
+        }
     }
     match base.core_without_empty_dates() {
         Ok(core) => rewritten.extend(core),
@@ -771,8 +836,12 @@ pub(crate) fn write_patch<W: Write + Seek>(
                         tracing::debug_span!("save_part", kind = "zoom", part = %name).entered();
                     parts.start_generated(&name)?;
                     let mut buffered = BufWriter::with_capacity(SHEET_BUFFER_BYTES, &mut parts);
+                    // The zoom was checked before, so only a renamed sheet can be refused here.
                     base.copy_with_zoom(&name, &zoom, &mut buffered)
-                        .map_err(copy_failed)?;
+                        .map_err(|error| match is_cannot_splice(&error) {
+                            true => rename_failed(saved, refused, &error),
+                            false => copy_failed(error),
+                        })?;
                     buffered.flush().map_err(rejected)?;
                 }
             }
@@ -808,6 +877,24 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
             repair = false;
+        } else if renames {
+            let _span = tracing::debug_span!("save_part", kind = "renamed", part = %name).entered();
+            let rows = match worksheets.contains(name.as_str()) {
+                true => RowFormulas::OfTheModel,
+                false => RowFormulas::OfThePart,
+            };
+            let named = base
+                .names_renamed_sheet(&name, rows)
+                .map_err(|error| rename_failed(saved, refused, &error))?;
+            if named {
+                parts.start_generated(&name)?;
+                let mut buffered = BufWriter::with_capacity(SHEET_BUFFER_BYTES, &mut parts);
+                base.copy_renamed(&name, rows, &mut buffered)
+                    .map_err(|error| rename_failed(saved, refused, &error))?;
+                buffered.flush().map_err(rejected)?;
+            } else {
+                parts.copy(name, |zip| base.copy_raw(index, zip).map_err(copy_failed))?;
+            }
         } else {
             let _span = tracing::debug_span!("save_part", kind = "copied", part = %name).entered();
             parts.copy(name, |zip| base.copy_raw(index, zip).map_err(copy_failed))?;
@@ -843,7 +930,8 @@ mod tests {
     use crate::held::Held;
     use crate::save::{History, ModelData, SaveTarget};
     use crate::saved::{
-        Contents, Metadata, Remains, SavedFile, Stamp, Strings, sheet_ids, sheet_prints,
+        Contents, Metadata, Remains, Renaming, SavedFile, Stamp, Strings, sheet_ids, sheet_names,
+        sheet_prints,
     };
     use crate::sheet_settings::Carried;
     use crate::style_growth::StylesBase;
@@ -878,6 +966,7 @@ mod tests {
                 held: Held::written_whole(vec![BTreeSet::new()]),
                 remains: vec![Remains::All],
                 sheet_ids: sheet_ids(data.book),
+                sheet_names: sheet_names(data.book),
                 table_digests: std::collections::HashMap::new(),
                 kept_table_rels: vec![None],
                 losses_through: 0,
@@ -887,6 +976,7 @@ mod tests {
                 links: 0,
             },
             unspliceable: Vec::new(),
+            renaming: Renaming::Possible,
         };
         let prints = sheet_prints(data, &carried).unwrap();
         let Err(EngineError::Rejected(reason)) = patch_plan(

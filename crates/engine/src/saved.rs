@@ -140,6 +140,8 @@ pub(crate) struct Contents {
     pub(crate) remains: Vec<Remains>,
     // The model's id of each sheet, by position, as `worksheets`.
     pub(crate) sheet_ids: Vec<u32>,
+    // By position, as `worksheets`.
+    pub(crate) sheet_names: Vec<String>,
     // Table part digests currently on disk, keyed by exact archive part name.
     pub(crate) table_digests: HashMap<String, u64>,
     // For sheets pruned to TablesOnly, the table relationship IDs still present in `.rels`.
@@ -237,6 +239,20 @@ impl Contents {
     }
 }
 
+pub(crate) fn sheet_names(book: &Workbook) -> Vec<String> {
+    let names = book.worksheets.iter().map(|sheet| sheet.name.clone());
+    names.collect()
+}
+
+// Whether a save can give the sheets of a file the names they have now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Renaming {
+    #[default]
+    Possible,
+    // Some part names a sheet that was renamed where a save cannot follow it.
+    Refused,
+}
+
 pub(crate) fn sheet_ids(book: &Workbook) -> Vec<u32> {
     book.worksheets.iter().map(|sheet| sheet.sheet_id).collect()
 }
@@ -251,6 +267,7 @@ pub(crate) struct SavedFile {
     // Worksheet parts a row-level save found it cannot splice, so the next save writes them
     // whole instead of finding out again after the work is done.
     pub(crate) unspliceable: Vec<String>,
+    pub(crate) renaming: Renaming,
 }
 
 impl SavedFile {
@@ -316,6 +333,17 @@ impl SavedSlot {
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
     // another file by now is left alone.
     pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, part: String) {
+        let mut unspliceable = base.unspliceable.clone();
+        unspliceable.push(part);
+        self.refuse(base, unspliceable, base.renaming);
+    }
+
+    // As `refuse_splice`, for the new names of its sheets.
+    pub(crate) fn refuse_renaming(&self, base: &Arc<SavedFile>) {
+        self.refuse(base, base.unspliceable.clone(), Renaming::Refused);
+    }
+
+    fn refuse(&self, base: &Arc<SavedFile>, unspliceable: Vec<String>, renaming: Renaming) {
         let mut held = self.lock();
         if !held
             .file
@@ -324,13 +352,12 @@ impl SavedSlot {
         {
             return;
         }
-        let mut unspliceable = base.unspliceable.clone();
-        unspliceable.push(part);
         held.file = Some(Arc::new(SavedFile {
             path: base.path.clone(),
             stamp: base.stamp,
             contents: base.contents.clone(),
             unspliceable,
+            renaming,
         }));
     }
 }
@@ -439,6 +466,7 @@ pub(crate) fn opened(
             contents: Contents {
                 remains: vec![Remains::All; layout.worksheets.len()],
                 sheet_ids: sheet_ids(data.book),
+                sheet_names: sheet_names(data.book),
                 kept_table_rels: vec![None; layout.worksheets.len()],
                 table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,
@@ -463,6 +491,7 @@ pub(crate) fn opened(
                 links: carried.links().listed(),
             },
             unspliceable: Vec::new(),
+            renaming: Renaming::Possible,
         }),
         Err(error) => {
             tracing::warn!(%error, "the first save writes the whole file");

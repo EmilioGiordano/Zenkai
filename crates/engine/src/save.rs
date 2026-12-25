@@ -26,8 +26,8 @@ use crate::save_parts::PartWriter;
 use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
-    Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, Stamp, Strings, same_file,
-    selected_sheet, sheet_ids, sheet_prints,
+    Contents, KnownFile, Metadata, Remains, Renaming, SavedFile, SavedSlot, Stamp, Strings,
+    same_file, selected_sheet, sheet_ids, sheet_names, sheet_prints,
 };
 use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::Relationships;
@@ -399,6 +399,7 @@ fn full_contents(
         worksheets: (0..sheets.len()).map(full_part).collect(),
         remains: vec![Remains::Nothing; sheets.len()],
         sheet_ids: sheet_ids(data.book),
+        sheet_names: sheet_names(data.book),
         table_digests: HashMap::new(),
         kept_table_rels: vec![None; sheets.len()],
         held: match carried.links().kept() {
@@ -730,6 +731,7 @@ fn adopt(slot: &SavedSlot, path: &Path, contents: Contents) {
                 stamp,
                 contents,
                 unspliceable: Vec::new(),
+                renaming: Renaming::Possible,
             }));
         }
         Err(error) => {
@@ -802,6 +804,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
         if let (Some(held), Some(part)) = (&held, refused.rows) {
             tracing::warn!(%error, %part, "a sheet cannot be spliced; the next save writes it whole");
             slot.refuse_splice(held, part);
+        } else if let (Some(held), Renaming::Refused) = (&held, refused.renaming) {
+            tracing::warn!(%error, "a renamed sheet cannot be followed; the next save writes everything");
+            slot.refuse_renaming(held);
         } else if (base.is_some() && base_failed) || matches!(error, EngineError::ChangedOnDisk(_))
         {
             if base.is_some() {

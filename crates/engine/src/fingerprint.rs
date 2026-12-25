@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{
-    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Workbook, Worksheet,
+    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Table, Workbook, Worksheet,
 };
 
 use crate::error::EngineError;
@@ -383,7 +383,8 @@ pub(crate) fn sheet_print(
         dimension: _,
         cols,
         rows,
-        name,
+        // In the workbook part, and compared apart (`Contents::sheet_names`).
+        name: _,
         sheet_data,
         // Which formulas share a text, which the parsed formulas tell too; it grows with
         // every formula entered, so it would make every edit change the frame.
@@ -430,7 +431,7 @@ pub(crate) fn sheet_print(
         .fold(0u64, |sum, (_, hash)| sum.wrapping_add(*hash));
     let mut frame = DefaultHasher::new();
     hash_frame(&mut frame, cols, comments);
-    (name, sheet_id, merge_cells).hash(&mut frame);
+    (sheet_id, merge_cells).hash(&mut frame);
     (
         frozen_rows,
         frozen_columns,
@@ -517,16 +518,30 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
     let mut hasher = DefaultHasher::new();
     // The filter ranges workbook.xml names are compared apart (`filter_areas`): a patch
     // save writes those names into the part it copies. So are the formulas of the names
-    // (`name_formulas`), which follow the rows and columns.
+    // (`name_formulas`), which follow the rows and columns, and the names of the sheets
+    // (`Contents::sheet_names`), so a table counts by the id of its sheet.
     let sheets: Vec<_> = worksheets
         .iter()
-        .map(|sheet| (&sheet.name, sheet.sheet_id, &sheet.state))
+        .map(|sheet| (sheet.sheet_id, &sheet.state))
         .collect();
+    let id_of = |name: &str| {
+        let sheet = worksheets.iter().find(|sheet| sheet.name == name);
+        sheet.map(|sheet| sheet.sheet_id)
+    };
     let names: Vec<_> = defined_names
         .iter()
         .map(|defined| (&defined.name, defined.sheet_id))
         .collect();
-    let tables: BTreeMap<_, _> = tables.iter().collect();
+    let tables: BTreeMap<_, _> = tables
+        .iter()
+        .map(|(key, table)| {
+            let unplaced = Table {
+                sheet_name: String::new(),
+                ..table.clone()
+            };
+            (key, (id_of(&table.sheet_name), unplaced))
+        })
+        .collect();
     hash_debug(&mut hasher, &(&sheets, &names, &tables, name))?;
     hash_debug(&mut hasher, &(settings, metadata, theme))?;
     Ok(hasher.finish())
@@ -730,6 +745,22 @@ mod tests {
         let (before, after) = (print(&base, 1), print(&moved, 1));
         assert!(changed(&before, &after));
         assert_eq!(dirty_blocks(&before, &after), [block(1)]);
+    }
+
+    #[test]
+    fn a_renamed_sheet_changes_only_the_rows_that_read_it() {
+        let base = model();
+        let mut renamed = model();
+        renamed.rename_sheet_by_index(0, "Data").unwrap();
+        renamed.evaluate();
+        assert!(!changed(&print(&base, 0), &print(&renamed, 0)));
+        let (before, after) = (print(&base, 1), print(&renamed, 1));
+        assert!(after.same_frame(&before));
+        assert_eq!(dirty_blocks(&before, &after), [block(1)]);
+        assert_eq!(
+            book_print(&base.workbook).unwrap(),
+            book_print(&renamed.workbook).unwrap()
+        );
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub enum EngineError {
     // Says nothing about who changed what: an edit to the workbook is enough.
     #[error("the unchanged rows of a sheet could not be copied from {} ({reason}); save again to write that sheet whole", .path.display())]
     RowsNotCopied { path: PathBuf, reason: String },
+    #[error("what {} keeps beside its cells could not follow the new name of a sheet ({reason}); save again to write the whole file", .path.display())]
+    SheetNamesNotCopied { path: PathBuf, reason: String },
     #[error(
         "a formula names link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct the formula"
     )]
