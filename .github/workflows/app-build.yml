@@ -11,7 +11,7 @@ on:
       system:
         description: "System the app is built for"
         type: choice
-        options: [windows, linux]
+        options: [windows, linux, macos]
         default: windows
   pull_request:
     paths: [".github/workflows/app-build.yml", "packaging/linux/**"]
@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         system: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "linux"]' || format('["{0}"]', inputs.system)) }}
-    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'windows-latest' }}
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || matrix.system == 'macos' && 'macos-latest' || 'windows-latest' }}
     timeout-minutes: 60
     defaults:
       run:
@@ -85,6 +85,13 @@ jobs:
             libfreetype-dev \
             libvulkan1
 
+      - name: Install the Metal toolchain if Xcode lacks it (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
       - name: Build
         run: cargo build --locked --release -p zenkai -p zenkai-pdf-host -p zenkai-values-host -p zenkai-mcp
 
@@ -104,9 +111,20 @@ jobs:
           # An artifact loses the permission to run of its files; a tar inside it does not.
           if [ "$RUNNER_OS" = Linux ]; then tar -czf app.tar.gz app; rm -r app/*; mv app.tar.gz app/; fi
 
+      - name: Drive the app and take pictures (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/dev/macos-ui.sh app shots
+
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        with:
+          name: macos-pictures
+          path: shots
+          retention-days: 7
+
       - uses: actions/upload-artifact@v4
         with:
-          name: zenkai-test-build${{ matrix.system == 'linux' && '-linux' || '' }}
+          name: zenkai-test-build${{ matrix.system != 'windows' && format('-{0}', matrix.system) || '' }}
           path: app
           if-no-files-found: error
           retention-days: 7
