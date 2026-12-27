@@ -263,6 +263,11 @@ fn a_choice_that_gives_no_positions_reads_as_without_them() {
         ("SUMPRODUCT(B1:B3,#)", "B1:B3"),
         ("NPV(0.1,#,B1:B3)", "C1"),
         ("NPV(0.1,#)", "B1:B3"),
+        ("SUM(#)", "INDEX(B1:B6,{1;2;3})"),
+        ("MAX(#)", "INDEX(B1:B6,ROW(1:3))"),
+        ("SUM(#)", "INDEX(A1:B5,{1},0)"),
+        ("ROWS(#)", "INDEX(B1:B6,{1;2;3})"),
+        ("SUM(#)", "Picked"),
         ("COUNT(#,1)", "C1"),
         ("COUNTA(#)", "B1:B3"),
     ] {
@@ -275,8 +280,12 @@ fn a_choice_that_gives_no_positions_reads_as_without_them() {
     check(&[
         ("SUM(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),C1),1)", "1"),
         ("SUMPRODUCT(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B3))", "60"),
+        ("NPV(0.1,IF(FALSE,OFFSET(B1,ROW(B1:B3),0),INDEX(C1:C3,1)))", "0"),
     ]);
     let mut model = model_with_cells();
+    model
+        .new_defined_name("Picked", None, "INDEX(Sheet1!$B$1:$B$6,{1;2;3})")
+        .unwrap();
     for (row, (mixed, plain)) in (1..).zip(&cases) {
         model._set(&format!("K{row}"), &format!("={mixed}"));
         model._set(&format!("L{row}"), &format!("={plain}"));

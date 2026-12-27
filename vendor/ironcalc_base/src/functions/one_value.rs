@@ -1202,7 +1202,17 @@ impl<'a> Model<'a> {
             return self.first_cells(node, cell);
         }
         self.read_choice(node, cell, Self::read_first_cells)
-            .unwrap_or_else(|| self.evaluate_argument(node, cell))
+            .unwrap_or_else(|| match node.without_parentheses() {
+                // As a reference, one with several positions is an error.
+                Node::FunctionKind {
+                    kind: Function::Index,
+                    args,
+                } => self.index_reading(args, cell),
+                Node::DefinedNameKind((name, scope, _)) if self.is_name_formula(name, *scope) => {
+                    self.evaluate_node_in_context(node, cell)
+                }
+                _ => self.evaluate_argument(node, cell),
+            })
     }
 
     fn read_uncounted_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
