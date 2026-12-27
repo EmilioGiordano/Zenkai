@@ -15,7 +15,8 @@ fn click_a_link_of_the_agent<'a>(cx: &'a mut TestAppContext, url: &str) -> Harne
         panel.update(cx, |panel, cx| panel.answer_in_test(&answer, cx));
         cx.notify();
     });
-    app.settle();
+    // The answer is handed to the text view in the frame after its first one.
+    app.update_in_window(|_, window, cx| window.simulate_next_frame(cx));
     app.click_center("chat-answer");
     app
 }
@@ -25,7 +26,7 @@ fn a_link_of_the_agent_that_is_not_for_zenkai_is_refused(cx: &mut TestAppContext
     for url in [
         "file:///C:/none/report.txt",
         "//localhost/none/report.xlsx",
-        "/none/report.txt",
+        "https:evil.example/a://bank.com",
         "report.xlsx",
         "mailto:someone@example.com",
     ] {

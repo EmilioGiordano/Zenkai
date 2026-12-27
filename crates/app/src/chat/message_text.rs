@@ -10,7 +10,8 @@ use super::badge::ReferencePlugin;
 use super::reference_scan;
 use super::{ChatEvent, ChatPanel};
 use crate::markdown_depth::{self, Refusal};
-use crate::markdown_pane::{Extensions, claim_html_and_math};
+use crate::markdown_links::follows_a_link;
+use crate::markdown_pane::{Extensions, blocked_image, claim_html_and_math};
 
 enum Phase {
     Streaming,
@@ -233,9 +234,14 @@ impl Render for MessageText {
                     .markdown_extensions(extensions(self.panel.clone()))
                     .selectable(true)
                     .line_height(relative(1.6))
+                    // An SVG inside a data: URL can name files and shares, read as it is drawn.
+                    .image_source(|_| blocked_image())
                     .on_link_click({
                         let panel = self.panel.clone();
-                        move |url, _, _, cx| {
+                        move |url, click, _, cx| {
+                            if !follows_a_link(click) {
+                                return;
+                            }
                             let target = url.to_string();
                             if let Err(error) =
                                 panel.update(cx, |_, cx| cx.emit(ChatEvent::OpenLink(target)))

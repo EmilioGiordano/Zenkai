@@ -120,7 +120,7 @@ pub(super) fn extensions() -> MarkdownExtensions {
     claim_html_and_math(MarkdownExtensions::default().parser_revision(2))
 }
 
-pub(super) fn blocked_image() -> ImageSource {
+pub(crate) fn blocked_image() -> ImageSource {
     ImageSource::Custom(Arc::new(|_, _| None))
 }
 

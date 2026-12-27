@@ -1,5 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
+use gpui_kit::{ClickEvent, MouseButton};
+
 use crate::files::{is_openable, is_remote_or_device};
 use crate::text_document::DocumentKind;
 
@@ -131,6 +133,16 @@ pub(crate) fn is_network_style(url: &str) -> bool {
     url.starts_with("//") || url.starts_with("\\\\")
 }
 
+// The text view reports every mouse button, and a right click is not meant to open anything.
+pub(crate) fn follows_a_link(click: &ClickEvent) -> bool {
+    match click {
+        ClickEvent::Mouse(click) => {
+            matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
+        }
+        _ => true,
+    }
+}
+
 // A link in a document is untrusted text: only http and https leave the app (after the user
 // agrees), and only workbooks and Markdown files open inside it.
 pub fn classify_link(url: &str, folder: Option<&Path>) -> LinkTarget {
@@ -139,7 +151,10 @@ pub fn classify_link(url: &str, folder: Option<&Path>) -> LinkTarget {
         return LinkTarget::Anchor;
     }
     if let Some(scheme) = scheme_of(url) {
-        return if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        let is_web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+        // Browsers also take `https:site` and `https:///site`, and the question would name another.
+        let names_its_site = url[scheme.len()..].starts_with("://") && !host_of(url).is_empty();
+        return if is_web && names_its_site {
             LinkTarget::Web(url.to_owned())
         } else {
             LinkTarget::Refused
@@ -168,6 +183,8 @@ pub fn classify_link(url: &str, folder: Option<&Path>) -> LinkTarget {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::MouseClickEvent;
+
     use super::*;
     use crate::markdown_images::image_path;
 
@@ -191,6 +208,10 @@ mod tests {
             "ms-msdt:/id",
             "mailto:a@b.c",
             "ftp://x.y/a",
+            "https:evil.example/a://bank.com",
+            r"https:\\evil.example/a",
+            "https:/evil.example",
+            "https:///evil.example",
             "data:text/html;base64,AAAA",
             "//host/share/a.xlsx",
             r"\\host\share\a.xlsx",
@@ -200,6 +221,19 @@ mod tests {
                 LinkTarget::Refused,
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn a_right_click_does_not_follow_a_link() {
+        for (button, follows) in [
+            (MouseButton::Left, true),
+            (MouseButton::Middle, true),
+            (MouseButton::Right, false),
+        ] {
+            let mut click = MouseClickEvent::default();
+            click.up.button = button;
+            assert_eq!(follows_a_link(&ClickEvent::Mouse(click)), follows);
         }
     }
 
