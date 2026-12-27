@@ -835,15 +835,19 @@ impl Workspace {
             .map_or(goal, |pending| goal.outranking(pending))
     }
 
+    pub(super) fn user_files(&self) -> Option<PathBuf> {
+        match self.persistence {
+            Persistence::UserFiles => recovery::session_directory(),
+            Persistence::Off => None,
+        }
+    }
+
     // The spaces and links are kept even when unsaved work could not be.
     pub(super) fn write_session_and_quit(&mut self, plan: ClosePlan, cx: &mut Context<Self>) {
         let plan = self.with_pending_goal(plan);
         let session = self.snapshot_session_leaving(&plan, cx);
         let order = session::SaveOrder::next();
-        let session_directory = match self.persistence {
-            Persistence::UserFiles => recovery::session_directory(),
-            Persistence::Off => None,
-        };
+        let session_directory = self.user_files();
         let dumps_directory = self.recovery_dir.clone();
         let mut clean: Vec<PathBuf> = self
             .documents

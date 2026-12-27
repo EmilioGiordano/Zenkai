@@ -151,7 +151,10 @@ impl Workspace {
         }
         let workspace = cx.weak_entity();
         let endpoint = self.agent.endpoint();
-        let panel = cx.new(|cx| ChatPanel::new(workspace, endpoint, window, cx));
+        let history = self
+            .user_files()
+            .map(|folder| folder.join("chat-history.json"));
+        let panel = cx.new(|cx| ChatPanel::new(workspace, endpoint, history, window, cx));
         self.chat.events = Some(cx.subscribe_in(
             &panel,
             window,

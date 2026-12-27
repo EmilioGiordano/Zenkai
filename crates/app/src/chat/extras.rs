@@ -21,17 +21,15 @@ pub(super) fn now_seconds() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-fn history_path() -> Option<PathBuf> {
-    Some(crate::recovery::session_directory()?.join("chat-history.json"))
-}
-
 impl ChatPanel {
     // One task writes the file, and only after a successful load, so a save can neither land out
     // of order nor replace history that was never read.
-    pub(super) fn load_history(&mut self, queue: Receiver<History>, cx: &mut Context<Self>) {
-        let Some(path) = history_path() else {
-            return;
-        };
+    pub(super) fn load_history(
+        &mut self,
+        path: PathBuf,
+        queue: Receiver<History>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let load_path = path.clone();
             let loaded = cx
