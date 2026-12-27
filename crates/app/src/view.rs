@@ -297,6 +297,8 @@ mod csv_import;
 mod generate;
 #[cfg(test)]
 mod harness;
+#[cfg(test)]
+mod kept_values_paths;
 mod lifecycle;
 mod line_edit;
 mod line_resize;

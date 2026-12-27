@@ -658,16 +658,23 @@ impl Workspace {
         true
     }
 
-    fn unknown_functions_text(&self, opened: Opened) -> Option<String> {
+    fn kept_values_text(&self, opened: Opened) -> Option<String> {
         if opened == Opened::Woken {
             return None;
         }
         let workbook = self.documents.active()?.workbook()?;
-        document::unknown_functions_notice(workbook.unknown_functions())
+        let sentences = [
+            document::unknown_functions_notice(workbook.unknown_functions()),
+            document::unparsed_formulas_notice(workbook.unparsed_formulas()),
+        ];
+        sentences
+            .into_iter()
+            .flatten()
+            .reduce(|all, next| format!("{all} {next}"))
     }
 
-    fn announce_unknown_functions(&mut self, opened: Opened, cx: &mut Context<Self>) {
-        if let Some(text) = self.unknown_functions_text(opened) {
+    fn announce_kept_values(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        if let Some(text) = self.kept_values_text(opened) {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -678,7 +685,7 @@ impl Workspace {
         opened: Opened,
         cx: &mut Context<Self>,
     ) {
-        let unknown = self.unknown_functions_text(opened);
+        let kept = self.kept_values_text(opened);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -694,11 +701,11 @@ impl Workspace {
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
             let text = with_time(t!("notice.protected_view").to_string(), started);
             self.notify_until_open(Severity::Warning, text, cx);
-        } else if let Some(started) = started.filter(|_| unknown.is_none()) {
+        } else if let Some(started) = started.filter(|_| kept.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
             self.notify(Severity::Info, text, cx);
         }
-        if let Some(text) = unknown {
+        if let Some(text) = kept {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -913,13 +920,13 @@ impl Workspace {
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
             self.notify(Severity::Warning, text, cx);
-            self.announce_unknown_functions(opened, cx);
+            self.announce_kept_values(opened, cx);
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
                     self.notify(Severity::Warning, text, cx);
-                    self.announce_unknown_functions(opened, cx);
+                    self.announce_kept_values(opened, cx);
                 }
                 Provenance::File | Provenance::Dump => self.announce_opened(started, opened, cx),
             }
