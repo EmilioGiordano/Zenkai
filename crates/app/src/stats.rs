@@ -111,6 +111,9 @@ pub fn compute(
     skipped: &[(RowIdx, RowIdx)],
     cancel: &AtomicBool,
 ) -> Option<SelectionStats> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let workers = thread::available_parallelism().map_or(1, NonZero::get) as u32;
     compute_on(workers, shared, sheet, areas, skipped, cancel, &|| {})
 }
