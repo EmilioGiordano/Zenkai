@@ -5459,7 +5459,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &RenameSpace, window, cx| this.rename_space(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &DeleteSpace, _, cx| this.delete_space(cx)))
+            .on_action(
+                cx.listener(|this, _: &DeleteSpace, window, cx| this.delete_space(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CycleSpaceColor, _, cx| this.cycle_space_color(cx)))
             .on_action(
                 cx.listener(|this, _: &CustomizeSpace, window, cx| {

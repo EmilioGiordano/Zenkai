@@ -179,6 +179,7 @@ fn no_shortcut_reaches_the_workbook_behind_the_csv_dialog(cx: &mut TestAppContex
         app.press(keys);
         assert_eq!(behind(&mut app), before, "{keys}");
         assert!(previews_csv(&mut app), "{keys}");
+        assert!(!app.asks_for_a_path(), "{keys}");
     }
 }
 
@@ -208,6 +209,21 @@ fn no_shortcut_changes_the_cells_behind_a_dialog_of_the_sheet(cx: &mut TestAppCo
         app.press("escape");
         assert!(!a_modal_is_open(&mut app), "{name}");
     }
+}
+
+#[gpui_kit::test]
+fn deleting_the_space_being_customized_closes_its_dialog(cx: &mut TestAppContext) {
+    let mut app = edited(cx);
+    app.dispatch(actions::NewSpace);
+    app.press("escape");
+    app.dispatch(actions::CustomizeSpace);
+    assert!(a_modal_is_open(&mut app));
+    app.dispatch(actions::DeleteSpace);
+    assert_eq!(behind(&mut app).spaces, 1);
+    assert!(!a_modal_is_open(&mut app));
+    let before = behind(&mut app);
+    app.dispatch(actions::Undo);
+    assert_eq!(behind(&mut app).edits + 1, before.edits);
 }
 
 // The palette opens over a dialog, and its commands do not come from a key.

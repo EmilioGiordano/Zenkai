@@ -247,7 +247,7 @@ impl Workspace {
     fn sidebar_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.sidebar.cursor {
             Some(Row::File(id)) => self.close_document(id, window, cx),
-            _ => self.delete_space(cx),
+            _ => self.delete_space(window, cx),
         }
     }
 
@@ -307,7 +307,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn delete_space(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn delete_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .sidebar_cursor_space()
             .unwrap_or_else(|| self.documents.current_space());
@@ -315,6 +315,13 @@ impl Workspace {
         if !self.documents.delete_space(target) {
             self.notify(Severity::Warning, t!("notice.last_space"), cx);
             return;
+        }
+        if self
+            .space_panel
+            .as_ref()
+            .is_some_and(|panel| panel.space == target)
+        {
+            self.close_space_panel(window, cx);
         }
         self.sidebar.cursor = None;
         if count > 0 {
