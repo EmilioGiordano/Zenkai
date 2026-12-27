@@ -4340,6 +4340,7 @@ impl Workspace {
             LongJob::Saving => t!("busy.saving"),
             LongJob::SplittingColumns => t!("busy.splitting_columns"),
             LongJob::Calculating => t!("busy.calculating"),
+            LongJob::Copying => t!("busy.copying"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
             LongJob::CondFmt => t!("busy.condfmt"),

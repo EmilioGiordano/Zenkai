@@ -42,7 +42,7 @@ impl Workspace {
         self.running_copy.start(started.document, cut);
         let cancel = self.running_copy.cancel();
         let clipboard_before = cx.read_from_clipboard();
-        self.start_long_job(LongJob::Calculating, cx);
+        self.start_long_job(LongJob::Copying, cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_executor()
@@ -52,7 +52,7 @@ impl Workspace {
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
-                this.end_long_job(LongJob::Calculating, cx);
+                this.end_long_job(LongJob::Copying, cx);
                 if this.running_copy.request() != started.request {
                     return;
                 }
