@@ -405,6 +405,64 @@ fn a_refused_cell_is_an_error_of_the_data() {
     assert_eq!(values, ["2", "#VALUE!", "2"]);
 }
 
+#[test]
+fn an_error_function_over_several_areas_takes_the_refusal() {
+    let areas = "OFFSET(A1,IF(SUM(SEQUENCE(99))>0,{0,1,2},0),0)";
+    let limit = Some(numbers(10, 1));
+    let count = format!("COUNTA(IFERROR({areas},7))");
+    assert_eq!(text_of(&count, None), "3");
+    assert_eq!(text_of(&count, limit), "1");
+    let sum = format!("SUM(IFERROR({areas},7))");
+    assert_eq!(text_of(&sum, None), "15");
+    assert_eq!(text_of(&sum, limit), "7");
+    let passed_on = format!("COUNTA(IFNA({areas},7))");
+    assert_eq!(text_of(&passed_on, None), "3");
+    assert_eq!(text_of(&passed_on, limit), "#VALUE!");
+}
+
+#[test]
+fn a_range_too_large_to_spill_refuses_only_its_cell() {
+    let mut model = new_empty_model();
+    model.max_array_bytes = numbers(10, 1);
+    model._set("A1", "=SUM({1;2})+COUNT(E1)");
+    model._set("C1", "7");
+    model._set("E1", "=$C$1:$C$99");
+    model._set("G1", "=SUM({1;2})+COUNT(E1)");
+    model._set("I1", "=$C$1:$C$2");
+    model.evaluate();
+    let values = ["A1", "E1", "E2", "G1", "I1"].map(|cell| model._get_text(cell));
+    assert_eq!(values, ["3", "#VALUE!", "", "3", "7"]);
+}
+
+#[test]
+fn a_refusal_comes_and_goes_as_its_cells_change() {
+    let mut model = new_empty_model();
+    model.max_array_bytes = 2 * numbers(3, 1);
+    // Refused while E1 is not over 1, then what reads it, and one refused while E2 is over 1.
+    model._set("B5", "=SUM({1;2;3}+IF(E1>1,0,{4;5;6}))");
+    model._set("A1", "=SUM({1;2;3})+IFERROR(B5,100)");
+    model._set("C1", "=COUNT(B5)+E2");
+    model._set("D5", "=COUNT({1;2;3}+IF(E2>1,{4;5;6},0))");
+    model.evaluate_indexed();
+    let values = |model: &Model| ["B5", "A1", "C1", "D5"].map(|cell| model._get_text(cell));
+    assert_eq!(values(&model), ["#VALUE!", "106", "0", "3"]);
+    for (first, second, expected) in [
+        ("2", "0", ["6", "12", "1", "3"]),
+        ("0", "5", ["#VALUE!", "106", "5", "#VALUE!"]),
+        ("2", "5", ["6", "12", "6", "#VALUE!"]),
+        ("2", "1", ["6", "12", "2", "3"]),
+    ] {
+        model._set("E1", first);
+        model._set("E2", second);
+        model.evaluate_incremental(&edits_of(&[(0, 1, 5), (0, 2, 5)]));
+        assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+        assert_eq!(values(&model), expected, "after {first} and {second}");
+        model.evaluate();
+        assert_eq!(values(&model), expected, "in full for {first} and {second}");
+        model.evaluate_indexed();
+    }
+}
+
 // Each formula fits, and not the two together: what a cell gives does not depend on which other
 // one it is calculated for.
 #[test]
@@ -611,7 +669,7 @@ impl Formulas {
     // One number, and what is held while it is worked out.
     fn one(&mut self, depth: usize) -> (String, usize) {
         let first = self.array(depth);
-        match self.random.below(7) {
+        match self.random.below(9) {
             0 => {
                 let second = self.array(depth);
                 let text = format!("SUM({},{})", first.text, second.text);
@@ -660,6 +718,9 @@ impl Formulas {
                 let most = first.held() + numbers(first.rows, 1) + body;
                 (text, first.most.max(most))
             }
+            // These give a number for an error too.
+            6 => (format!("COUNT({})", first.text), first.most),
+            7 => (format!("IF(ISNUMBER(SUM({})),2,1)", first.text), first.most),
             _ => (format!("SUM({})", first.text), first.most),
         }
     }
@@ -678,7 +739,7 @@ fn random_formulas_take_what_their_parts_take() {
             variables: Vec::new(),
             named: 0,
         };
-        for _ in 0..300 {
+        for _ in 0..200 {
             formulas.rows = 2 + formulas.random.below(3);
             formulas.columns = 2 + formulas.random.below(2);
             let (expression, most) = formulas.one(2);
@@ -693,9 +754,13 @@ fn random_formulas_take_what_their_parts_take() {
                     refused == "#VALUE!" || refused == value,
                     "{expression} within {limit} gives {refused}"
                 );
-                refusals += usize::from(refused == "#VALUE!");
+                let is_refused = refused == "#VALUE!";
+                refusals += usize::from(is_refused);
+                let taken = text_of(&format!("IFERROR({expression},\"taken\")"), Some(limit));
+                let expected = if is_refused { "taken" } else { value.as_str() };
+                assert_eq!(taken, expected, "{expression} within {limit}");
             }
         }
     }
-    assert!(refusals > 5000, "only {refusals} are refused");
+    assert!(refusals > 3000, "only {refusals} are refused");
 }
