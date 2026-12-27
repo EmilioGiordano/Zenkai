@@ -6,6 +6,7 @@ use crate::{Model, UserModel};
 
 const TABLE_ROWS: i32 = 60;
 const LOOKUPS: i32 = 80;
+const RESULTS: [&str; 10] = ["E", "F", "G", "H", "I", "J", "K", "L", "M", "N"];
 
 // Values typed into the searched vectors: duplicates, case and Unicode case pairs, numbers
 // around the magnitudes where equality stops being exact, booleans, errors and blanks.
@@ -93,7 +94,7 @@ fn lookup_value(random: &mut Random) -> &'static str {
 }
 
 // Column A and row 1 of Sheet2 hold the searched values, column B and row 2 what is
-// returned; D holds lookup values and E to K one lookup function each.
+// returned; D holds lookup values and E to N one lookup function each.
 fn fill(model: &mut Model, random: &mut Random) {
     model.new_sheet();
     for row in 1..=TABLE_ROWS {
@@ -126,18 +127,18 @@ fn set_lookups(model: &mut Model, row: i32) {
         format!("=MATCH(D{row},A:A,0)"),
         format!("=HLOOKUP(D{row},Sheet2!$A$1:$BH$2,2,FALSE)"),
         format!("=MATCH(D{row},Sheet2!$A$1:$BH$1,0)"),
+        format!("=XMATCH(D{row},$A$1:$A${last})"),
+        format!("=XMATCH(D{row},A:A,0,-1)"),
+        format!("=XMATCH(D{row},Sheet2!$A$1:$BH$1,0,-1)"),
     ];
-    for (column, formula) in ["E", "F", "G", "H", "I", "J", "K"].iter().zip(formulas) {
+    for (column, formula) in RESULTS.iter().zip(formulas) {
         model._set(&format!("{column}{row}"), &formula);
     }
 }
 
 fn results(model: &Model) -> Vec<String> {
     (1..=LOOKUPS)
-        .flat_map(|row| {
-            ["E", "F", "G", "H", "I", "J", "K"]
-                .map(|column| model._get_text(&format!("{column}{row}")))
-        })
+        .flat_map(|row| RESULTS.map(|column| model._get_text(&format!("{column}{row}"))))
         .collect()
 }
 
