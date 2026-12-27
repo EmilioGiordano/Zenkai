@@ -190,11 +190,86 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
     use zenkai_engine::{Engine, Workbook};
-    use zenkai_types::{CellPos, Range, SheetId};
+    use zenkai_types::{CellPos, CellStyle, Range, SheetId, StyleChange};
 
     use super::{Finished, Written, finished};
+    use crate::actions;
+    use crate::internal_clip::special::Content;
+    use crate::view::harness::Harness;
     use crate::whole_history;
+
+    #[gpui_kit::test]
+    fn formulas_of_one_cell_over_many_rows_are_one_formula_and_one_step(cx: &mut TestAppContext) {
+        const ROWS: usize = 6_000;
+        const SHEET: SheetId = SheetId(0);
+        let range = |a1: &str| Range::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        for (cell, text) in [("A1", "4"), ("A6000", "9"), ("B1", "=$A1*2"), ("D2", "old")] {
+            book.set_input(SHEET, range(cell).start, text).unwrap();
+        }
+        book.apply_style(SHEET, range("B1"), StyleChange::Bold(true))
+            .unwrap();
+        book.apply_style(SHEET, range("D2"), StyleChange::Italic(true))
+            .unwrap();
+        let mut app = Harness::open(cx, book);
+        let history = |app: &mut Harness<'_>| {
+            app.with_workbook(|book, _| (book.undo_depth(), book.undo_history_bytes()))
+        };
+        let shown = |app: &mut Harness<'_>| {
+            ["D1", "D2", "D6000", "D6001"].map(|a1| {
+                app.with_workbook(|book, sheet| {
+                    let at = range(a1).start;
+                    let cell = book.cell(sheet, at);
+                    (book.input(sheet, at), cell.text, cell.style)
+                })
+            })
+        };
+        app.select("B1");
+        app.dispatch(actions::Copy);
+        app.select(&format!("D1:D{ROWS}"));
+        let (before, (depth, bytes)) = (shown(&mut app), history(&mut app));
+
+        app.dispatch(actions::PasteSpecial);
+        app.update(|workspace, _| {
+            let dialog = workspace.paste_special.as_mut().unwrap();
+            dialog.state.pick(Content::Formulas);
+        });
+        app.dispatch(actions::ApplyPasteSpecial);
+
+        let after = shown(&mut app);
+        assert_eq!(
+            after
+                .each_ref()
+                .map(|(input, text, _)| (input.as_str(), text.as_str())),
+            [
+                ("=$A1*2", "8"),
+                ("=$A2*2", "0"),
+                ("=$A6000*2", "18"),
+                ("", "")
+            ]
+        );
+        let styles =
+            |cells: &[(String, String, CellStyle); 4]| cells.clone().map(|(_, _, style)| style);
+        assert_eq!(
+            styles(&after),
+            styles(&before),
+            "each cell keeps its format"
+        );
+        let (steps, held) = history(&mut app);
+        assert_eq!(steps, depth + 1);
+        assert!(
+            held - bytes < ROWS,
+            "a text for each cell: {} bytes",
+            held - bytes
+        );
+
+        app.undo();
+        assert_eq!(shown(&mut app), before);
+        app.dispatch(actions::Redo);
+        assert_eq!(shown(&mut app), after);
+    }
 
     #[test]
     fn a_cancel_while_the_paste_is_written_keeps_every_older_step() {
