@@ -313,6 +313,13 @@ fn what_a_save_drops_from_a_sheet_is_told_by_both_readers() {
             vec![Unsupported::UnknownExtensions],
         ),
         (
+            with(
+                "<sheetData>",
+                r#"<sheetData xmlns:q="urn:other" q:note="1">"#,
+            ),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
             with("<mergeCells ", "<dataConsolidate/><mergeCells "),
             vec![Unsupported::OtherSheetContent],
         ),
