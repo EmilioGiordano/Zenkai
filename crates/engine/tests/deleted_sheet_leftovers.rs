@@ -1,6 +1,6 @@
 // Spec: what a save tells and writes after a deletion goes by the sheets of this session: a new
-// sheet that takes the number of a deleted one is another sheet, and the file opens on the sheet
-// that is next to the deleted one among those visible now (#892).
+// sheet that takes the number of a deleted one is another sheet, and the file opens next to the
+// deleted one, also on a sheet shown since (#892).
 #![allow(
     clippy::unwrap_used,
     reason = "a failed unwrap in a test is a failed test"
@@ -129,7 +129,7 @@ fn the_file_opens_on_a_sheet_shown_since_when_it_is_next_to_the_deleted_one() {
 }
 
 #[test]
-fn the_file_does_not_open_away_from_the_deleted_sheet_when_the_next_one_was_hidden_since() {
+fn the_file_opens_on_the_selected_sheet_when_the_next_one_was_hidden_since() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let mut book = listed(&path, &["One", "Two", "Three", "Four"], 1, None);
@@ -137,7 +137,7 @@ fn the_file_does_not_open_away_from_the_deleted_sheet_when_the_next_one_was_hidd
     book.delete_sheet(SheetId(1)).unwrap();
     book.select_sheet(SheetId(0));
     assert_eq!(save(&book, &path), []);
-    assert_eq!(opens_on(&path), "Four");
+    assert_eq!(opens_on(&path), "One");
 }
 
 #[test]

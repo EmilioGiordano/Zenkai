@@ -233,11 +233,15 @@ fn without_listed(
         if !ids.contains(&id) {
             kept_by.insert(relationship.to_string());
             place_now.push(Some(left.len()));
-            let changed = states.changed.iter().find(|(changed, _)| *changed == id);
-            left.push(match changed {
-                Some((_, state)) => *state == SheetState::Visible,
-                None => matches!(sheet.attribute("state"), None | Some("visible")),
-            });
+            // One hidden since still counts: `SheetStates::written_in` then opens the window on the
+            // sheet selected now.
+            let shown = |(changed, state): &(u32, SheetState)| {
+                *changed == id && *state == SheetState::Visible
+            };
+            left.push(
+                matches!(sheet.attribute("state"), None | Some("visible"))
+                    || states.changed.iter().any(shown),
+            );
             continue;
         }
         place_now.push(None);
