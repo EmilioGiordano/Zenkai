@@ -107,16 +107,6 @@ impl<'a> UserModel<'a> {
         )
     }
 
-    /// Returns a copy of the selected area, cut at `last_row` and `last_column`.
-    pub fn copy_to_clipboard_within(
-        &self,
-        last_row: i32,
-        last_column: i32,
-    ) -> Result<Clipboard, String> {
-        let view = self.get_selected_view();
-        self.copy_range_to_clipboard(view.sheet, view.range, last_row, last_column, || Ok(()))
-    }
-
     /// Returns a copy of `range`, its first row and column and its last ones, without
     /// changing the selection. It is cut at `last_row` and `last_column`, which must be those
     /// of the sheet's dimension: a caller that keeps them up to date copies without walking
