@@ -93,6 +93,7 @@ mod scroll_thumb;
 mod selection_menu;
 mod session;
 mod settings_window;
+mod sheet_layouts;
 mod sheet_place;
 mod sheet_tabs;
 mod sheet_zooms;
