@@ -14,6 +14,7 @@ use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 use crate::actions::*;
 use crate::calm::Calm;
 use crate::condfmt::menus::condfmt_menu;
+use crate::csv_preview::controls::focus_ring;
 use crate::document::StepsLeft;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::{self, rem_px};
@@ -35,14 +36,25 @@ fn bar_button(id: &'static str, cx: &App) -> Button {
         .focus_visible(move |style| style.shadow(line))
 }
 
-// The component draws no ring on a color picker that shows an icon.
-fn color_picker(state: &Entity<ColorPickerState>, window: &Window, cx: &App) -> ColorPicker {
+// The component draws no ring on a color picker that shows an icon, and the icon fills it, so a
+// line inside its edge would cross the drawing.
+fn color_picker(
+    state: &Entity<ColorPickerState>,
+    icon: IconName,
+    label: &'static str,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
     let focused = keyboard_focus(&state.focus_handle(cx), window, cx);
-    ColorPicker::new(state).small().when(focused, |picker| {
-        picker
-            .rounded(cx.theme().radius)
-            .shadow(Calm::of(cx).inset_focus())
-    })
+    div()
+        .relative()
+        .child(
+            ColorPicker::new(state)
+                .icon(icon)
+                .accessibility_label(label)
+                .small(),
+        )
+        .when(focused, |wrap| wrap.child(focus_ring(&Calm::of(cx))))
 }
 
 fn tool(
@@ -515,17 +527,25 @@ pub fn render(
         Control::gap("sep3", separator(cx).into_any_element()),
         Control::button(
             "font-color",
-            color_picker(&colors.font, window, cx)
-                .icon(IconName::Baseline)
-                .accessibility_label(t!("toolbar.font_color"))
-                .into_any_element(),
+            color_picker(
+                &colors.font,
+                IconName::Baseline,
+                t!("toolbar.font_color"),
+                window,
+                cx,
+            )
+            .into_any_element(),
         ),
         Control::button(
             "fill-color",
-            color_picker(&colors.fill, window, cx)
-                .icon(IconName::PaintBucket)
-                .accessibility_label(t!("toolbar.fill_color"))
-                .into_any_element(),
+            color_picker(
+                &colors.fill,
+                IconName::PaintBucket,
+                t!("toolbar.fill_color"),
+                window,
+                cx,
+            )
+            .into_any_element(),
         ),
         Control::button(
             "borders",
