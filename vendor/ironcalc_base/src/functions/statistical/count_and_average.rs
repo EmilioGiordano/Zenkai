@@ -952,7 +952,7 @@ impl<'a> Model<'a> {
                     return CalcResult::new_error(error, cell, "Error in array".to_string())
                 }
             },
-            CalcResult::Range { left, right } => match self.values_from_range(left, right) {
+            CalcResult::Range { left, right } => match self.values_from_range(left, right, cell) {
                 Ok(v) => v,
                 Err(e) => return e,
             },

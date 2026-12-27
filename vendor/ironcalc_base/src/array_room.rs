@@ -36,11 +36,23 @@ impl ArrayRoom {
     }
 }
 
-fn array_bytes(rows: usize, columns: usize) -> Option<usize> {
+fn bytes_of_rows<T>(rows: usize, columns: usize) -> Option<usize> {
     columns
-        .checked_mul(size_of::<ArrayNode>())?
-        .checked_add(size_of::<Vec<ArrayNode>>() + ALLOCATION_BYTES)?
+        .checked_mul(size_of::<T>())?
+        .checked_add(size_of::<Vec<T>>() + ALLOCATION_BYTES)?
         .checked_mul(rows)
+}
+
+/// The rows and the columns of a reference.
+pub(crate) fn reference_size(
+    left: CellReferenceIndex,
+    right: CellReferenceIndex,
+) -> (usize, usize) {
+    let length = |first: i32, last: i32| usize::try_from(last - first + 1).unwrap_or(0);
+    (
+        length(left.row, right.row),
+        length(left.column, right.column),
+    )
 }
 
 #[cold]
@@ -60,9 +72,19 @@ impl Model<'_> {
         columns: usize,
         cell: CellReferenceIndex,
     ) -> Result<ArrayRoom, CalcResult> {
-        array_bytes(rows, columns)
-            .and_then(|bytes| self.max_array_bytes.checked_sub(bytes))
+        self.room_for::<ArrayNode>(rows, columns, cell)
             .map(|text_bytes| ArrayRoom { text_bytes })
+    }
+
+    /// The same for rows of any other value, giving the bytes left.
+    pub(crate) fn room_for<T>(
+        &self,
+        rows: usize,
+        columns: usize,
+        cell: CellReferenceIndex,
+    ) -> Result<usize, CalcResult> {
+        bytes_of_rows::<T>(rows, columns)
+            .and_then(|bytes| self.max_array_bytes.checked_sub(bytes))
             .ok_or_else(|| array_too_large(cell))
     }
 }

@@ -16,7 +16,7 @@ impl<'a> Model<'a> {
 
         // Flatten first argument into Vec<Option<f64>> (numeric / non-numeric)
         let values = match array_arg {
-            CalcResult::Range { left, right } => match self.values_from_range(left, right) {
+            CalcResult::Range { left, right } => match self.values_from_range(left, right, cell) {
                 Ok(v) => v,
                 Err(error) => return error,
             },

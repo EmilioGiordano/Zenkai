@@ -1,5 +1,6 @@
 use statrs::distribution::{ChiSquared, Continuous, ContinuousCDF};
 
+use crate::array_room::reference_size;
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
@@ -261,8 +262,12 @@ impl<'a> Model<'a> {
         &mut self,
         left: CellReferenceIndex,
         right: CellReferenceIndex,
+        cell: CellReferenceIndex,
     ) -> Result<Vec<Option<f64>>, CalcResult> {
-        let mut values = Vec::new();
+        let (rows, columns) = reference_size(left, right);
+        let count = rows.saturating_mul(columns);
+        self.room_for::<Option<f64>>(1, count, cell)?;
+        let mut values = Vec::with_capacity(count);
         for row_offset in 0..=(right.row - left.row) {
             for col_offset in 0..=(right.column - left.column) {
                 let cell_ref = CellReferenceIndex {
