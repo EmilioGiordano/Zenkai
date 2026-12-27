@@ -13,7 +13,7 @@ use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, ChartSheet, EndSpaces, ExternalLink, FILTER_DATABASE,
     MovedLinks, NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet,
     RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges,
-    StyleAppendix, TabMark, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets,
+    StyleAppendix, TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets,
     cannot_splice, is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
     with_full_calculation, with_sheets_in_order,
 };
@@ -45,7 +45,7 @@ use crate::table_references::{forget_dropped_tables, kept_tables, names_any_tabl
 use crate::table_shift::{SheetTables, xml_digest};
 use crate::text_runs::TextRuns;
 use crate::unused_texts::{
-    EMPTY_ITEM, TextLimits, fits, named_among, packing, unused_in, with_equal_texts, without_unused,
+    EMPTY_ITEM, TextLimits, fits, packing, unused_in, used_among, with_equal_texts, without_unused,
 };
 
 const EXTERNAL_LINK_RELATIONSHIPS: &str = "xl/externallinks/_rels/";
@@ -186,19 +186,28 @@ fn strings_plan(
         return None;
     };
     let cells = || sheets.iter().filter_map(SheetPatch::cells);
-    let back = with_equal_texts(named_among(cells(), &file.emptied), &file.emptied, texts);
-    // Only the texts of the file: a new one that no cell holds never gets into it.
-    let left_out: Vec<usize> = match file.users {
-        TextUsers::Worksheets if !removed.is_empty() => unused_in(texts, 0, book.worksheets.iter())
-            .into_iter()
-            .filter(|number| *number < file.count && file.emptied.binary_search(number).is_err())
-            .collect(),
-        _ => Vec::new(),
-    };
+    let back = with_equal_texts(
+        used_among(cells(), &file.emptied, texts),
+        &file.emptied,
+        texts,
+    );
     // A save of the document with an edit repairs the part; one without edits, and a
     // recovery copy, copy it as it is.
     let edited =
         asked.target == SaveTarget::Document && (asked.history == History::Edited || writes_cells);
+    let rewritten = asked.target == SaveTarget::Document && writes_cells;
+    // Only the texts of the file: a new one that no cell holds never gets into it.
+    let left_out: Vec<usize> = match file.users {
+        TextUsers::Worksheets if rewritten || !removed.is_empty() => {
+            unused_in(texts, 0, book.worksheets.iter())
+                .into_iter()
+                .filter(|number| {
+                    *number < file.count && file.emptied.binary_search(number).is_err()
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     let spaces = match edited {
         true => file.spaces,
         false => EndSpaces::Marked,
@@ -211,7 +220,10 @@ fn strings_plan(
     let mut copied = file.bytes + spaces.marking_bytes();
     for number in &back {
         let text = std::slice::from_ref(texts.get(*number)?);
-        let item = runs.items_of(text, *number, copied, limit);
+        let item = match file.taken.get(number) {
+            Some(item) if fits(item, copied, limit) => item.to_string(),
+            _ => runs.items_of(text, *number, copied, limit),
+        };
         copied += item.len() as u64;
         replaced.push((*number, item.into()));
     }
@@ -241,6 +253,16 @@ fn strings_plan(
         bytes: copied + items.len() as u64,
         users: file.users,
         emptied: all_emptied.into(),
+        taken: match back.iter().any(|number| file.taken.contains_key(number)) {
+            true => Arc::new(
+                file.taken
+                    .iter()
+                    .filter(|(number, _)| !back.contains(number))
+                    .map(|(number, item)| (*number, Arc::clone(item)))
+                    .collect(),
+            ),
+            false => Arc::clone(&file.taken),
+        },
     };
     Some(StringsPlan {
         patch: Some(StringsPatch::Append(AppendedStrings {
@@ -270,6 +292,7 @@ fn added_strings(book: &Workbook, limits: TextLimits, runs: &TextRuns) -> Option
         bytes: part.len() as u64,
         users: TextUsers::Worksheets,
         emptied: emptied.as_slice().into(),
+        taken: Arc::default(),
     });
     let packing = packing(texts, &emptied, limits.empty);
     Some(StringsPlan {
@@ -957,7 +980,7 @@ fn check_strings(
     Ok(())
 }
 
-// What a save could not write, or not in place.
+// What a save could not write, or not in place, and what it took out of the file.
 #[derive(Debug, Default)]
 pub(crate) struct Refused {
     // Their rows: the save failed, and the next one writes the sheets whole.
@@ -967,6 +990,8 @@ pub(crate) struct Refused {
     // The new, moved, renamed, hidden or shown sheets, or the shared strings part the file lacks:
     // the save failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
+    // Texts no cell holds, that an undo may bring back.
+    pub(crate) taken_items: TakenItems,
 }
 
 // `error` stopped a part from following the sheets of the list.
@@ -1508,16 +1533,17 @@ pub(crate) fn write_patch<W: Write + Seek>(
             let _span = tracing::debug_span!("save_part", kind = "strings", part = %name).entered();
             parts.start_packed(&name, strings.packing)?;
             let mut buffered = BufWriter::new(&mut parts);
-            base.copy_shared_strings(
-                strings.in_file,
-                StringChanges {
-                    replaced: &strings.replaced,
-                    appended: strings.added.as_bytes(),
-                },
-                strings.spaces,
-                &mut buffered,
-            )
-            .map_err(copy_failed)?;
+            refused.taken_items = base
+                .copy_shared_strings(
+                    strings.in_file,
+                    StringChanges {
+                        replaced: &strings.replaced,
+                        appended: strings.added.as_bytes(),
+                    },
+                    strings.spaces,
+                    &mut buffered,
+                )
+                .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
         } else if renames {
             let _span = tracing::debug_span!("save_part", kind = "renamed", part = %name).entered();
@@ -1615,6 +1641,7 @@ mod tests {
                     bytes: 0,
                     users: TextUsers::Worksheets,
                     emptied: Arc::default(),
+                    taken: Arc::default(),
                 }),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
                 book: book.clone(),

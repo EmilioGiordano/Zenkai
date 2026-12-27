@@ -67,7 +67,7 @@ pub use nesting::check_joined_nesting;
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use package::{ChartSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;
-pub use shared_strings::{SHARED_STRINGS_PART, StringChanges};
+pub use shared_strings::{SHARED_STRINGS_PART, StringChanges, TakenItems};
 pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheets, with_sheets_in_order};
 pub use sheet_removal::{Removal, RemovedSheet};
 pub use splice::{
