@@ -432,7 +432,7 @@ impl<'a> Model<'a> {
     ) -> CalcResult {
         match self.index_numbers(positions, args.len(), cell) {
             Ok((row_num, col_num)) => {
-                let source = self.evaluate_node_in_context(&args[0], cell);
+                let source = self.evaluate_argument(&args[0], cell);
                 index_in(&source, row_num, col_num, args.len() == 2, cell)
             }
             Err(error) => error,
@@ -447,7 +447,7 @@ impl<'a> Model<'a> {
         positions: [CalcResult; 3],
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let source = self.evaluate_node_in_context(&args[0], cell);
+        let source = self.evaluate_argument(&args[0], cell);
         let num_rows = match &source {
             CalcResult::Range { left, right } => (right.row - left.row + 1) as usize,
             CalcResult::Array(array) => array.len(),
