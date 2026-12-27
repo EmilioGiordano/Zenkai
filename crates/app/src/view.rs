@@ -1744,7 +1744,7 @@ impl Workspace {
                     let before = EditTrace::of(&document::read_shared(&shared));
                     let errors = document::run_batch_serving(&shared, edits, Some(stale));
                     let workbook = document::read_shared(&shared);
-                    let wrote_nothing = errors.len() == count && before == EditTrace::of(&workbook);
+                    let wrote_nothing = before.nothing_written(&workbook, count, &errors);
                     layouts.follow(&workbook);
                     (errors, layouts, wrote_nothing)
                 })

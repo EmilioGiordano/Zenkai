@@ -1424,6 +1424,20 @@ impl EditTrace {
             changes: workbook.format_edits(),
         }
     }
+
+    // `errors` are those of a batch of `count` edits run since.
+    pub fn nothing_written(
+        &self,
+        workbook: &Workbook,
+        count: usize,
+        errors: &[EngineError],
+    ) -> bool {
+        // An engine that stopped halfway answers with this error, and can have written with no trace.
+        let stopped = errors
+            .iter()
+            .any(|error| matches!(error, EngineError::InvalidFile(_)));
+        !stopped && errors.len() == count && *self == EditTrace::of(workbook)
+    }
 }
 
 // The engine recalculates in place and cannot yield, so the write lock is held for the whole
