@@ -341,7 +341,7 @@ impl<'v> From<&'v CalcResult> for ValueRef<'v> {
 }
 
 /// The types that a sorted search compares, each only with itself.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ValueKind {
     Number,
     Text,

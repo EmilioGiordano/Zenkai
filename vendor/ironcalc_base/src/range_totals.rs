@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::{
     calc_result::CalcResult, constants::LAST_COLUMN, expressions::types::CellReferenceIndex,
-    final_lines::FinalLines, lookup_indexes::Vector, model::Model,
+    final_lines::FinalLines, functions::util::ValueKind, lookup_indexes::Vector, model::Model,
 };
 
 // Shorter ranges are read each time: reading this many cells costs about 0.2 ms, and a column
@@ -193,6 +193,12 @@ impl RangeTotals {
     pub(crate) fn keep_final(&mut self, vector: Vector) {
         if self.active {
             self.final_lines.keep(vector);
+        }
+    }
+
+    pub(crate) fn keep_last_of_kind(&mut self, vector: Vector, kind: ValueKind, last: Option<i32>) {
+        if self.active {
+            self.final_lines.keep_last_of_kind(vector, kind, last);
         }
     }
 

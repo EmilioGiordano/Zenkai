@@ -92,7 +92,7 @@ impl<'a> Model<'a> {
 
         // `lookup_array` may be a range reference or an in-formula array constant `{…}`;
         // either way it must be a single row or single column.
-        let searched = match self.evaluate_node_in_context(&args[1], cell) {
+        let mut searched = match self.evaluate_node_in_context(&args[1], cell) {
             CalcResult::Range { left, right } => {
                 let is_col_vec = left.column == right.column;
                 let is_row_vec = left.row == right.row;
@@ -178,7 +178,7 @@ impl<'a> Model<'a> {
 
         self.per_criteria(values, cell, |model, values, _| {
             model
-                .xmatch_position(&values[0], &values[1], &values[2], &searched, cell)
+                .xmatch_position(&values[0], &values[1], &values[2], &mut searched, cell)
                 .unwrap_or_else(|error| error)
         })
     }
@@ -188,7 +188,7 @@ impl<'a> Model<'a> {
         lookup_value: &CalcResult,
         match_mode: &CalcResult,
         search_mode: &CalcResult,
-        searched: &Searched,
+        searched: &mut Searched,
         cell: CellReferenceIndex,
     ) -> Result<CalcResult, CalcResult> {
         if lookup_value.is_error() {
@@ -212,7 +212,6 @@ impl<'a> Model<'a> {
             _ => return Err(invalid("Invalid search_mode")),
         };
 
-        let line = &searched.line;
         let found = match search_mode {
             SearchMode::FirstToLast => {
                 self.xmatch_linear(lookup_value, match_mode, SearchFrom::First, searched)
@@ -226,6 +225,7 @@ impl<'a> Model<'a> {
                         "Wildcard/regex match cannot be used with binary search",
                     ));
                 }
+                let line = &searched.line;
                 let order = |index: usize| (*line.value(self, index)).cmp(lookup_value);
                 let found = if match_mode == MatchMode::ExactMatchLarger {
                     if search_mode == SearchMode::BinaryAscending {
@@ -261,9 +261,9 @@ impl<'a> Model<'a> {
         lookup_value: &CalcResult,
         match_mode: MatchMode,
         from: SearchFrom,
-        searched: &Searched,
+        searched: &mut Searched,
     ) -> Result<Option<usize>, &'static str> {
-        let line = &searched.line;
+        let line = &mut searched.line;
         let matches = match (match_mode, lookup_value) {
             (MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger, _) => {
                 let is_larger = match_mode == MatchMode::ExactMatchLarger;

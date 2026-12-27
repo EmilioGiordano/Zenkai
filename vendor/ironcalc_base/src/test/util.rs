@@ -14,10 +14,22 @@ pub fn new_empty_model<'a>() -> Model<'a> {
 
 thread_local! {
     static CELLS_READ: Counter<u64> = const { Counter::new(0) };
+    static CELLS_PASSED: Counter<u64> = const { Counter::new(0) };
 }
 
 pub(crate) fn note_cell_read() {
     CELLS_READ.with(|read| read.set(read.get() + 1));
+}
+
+pub(crate) fn note_cell_passed() {
+    CELLS_PASSED.with(|passed| passed.set(passed.get() + 1));
+}
+
+/// How many times `run` looked at the value of a cell where it is, without copying it.
+pub(crate) fn cells_passed_by(run: impl FnOnce()) -> u64 {
+    let before = CELLS_PASSED.with(Counter::get);
+    run();
+    CELLS_PASSED.with(Counter::get) - before
 }
 
 /// How many times `run` copied the value of a cell, having evaluated it or not.

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::{
     calc_result::CalcResult,
+    final_lines::{kind_at, values_back, values_in},
     lookup_indexes::{SearchFrom, Vector},
     model::Model,
 };
@@ -10,6 +11,10 @@ use super::{
     binary_search::{find_sorted, Order},
     util::{compare_lookup_values, compare_neighbours, ValueKind, ValueRef},
 };
+
+// Past this many cells of other types, the sorted searches of a call read once where those of each
+// type are. Looking at one costs a search of its row, so this is far less than that reading.
+const MAX_PASSED: usize = if cfg!(test) { 16 } else { 1024 };
 
 /// What a call evaluates between the first of its searches in a row or column and the last.
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +28,10 @@ pub(crate) struct SearchedLine {
     source: Source,
     // Kept from the first sorted search that needs them.
     positions: Option<Positions>,
+    // How many cells the sorted searches passed over without them.
+    passed: usize,
+    // Whether a search already went over the cells where they are.
+    is_gone_over: bool,
 }
 
 enum Source {
@@ -74,6 +83,8 @@ impl SearchedLine {
         SearchedLine {
             source,
             positions: None,
+            passed: 0,
+            is_gone_over: false,
         }
     }
 
@@ -96,7 +107,7 @@ impl SearchedLine {
 
     pub(crate) fn find_sorted(
         &mut self,
-        model: &Model,
+        model: &mut Model,
         target: &CalcResult,
         order: Order,
     ) -> Option<usize> {
@@ -106,22 +117,55 @@ impl SearchedLine {
             _ => target,
         };
         let kind = ValueRef::from(target).kind()?;
-        if self.positions.is_none() {
-            self.positions = Some(self.read_positions(model));
-        }
-        let positions = self.positions.as_ref()?;
+        let end = match (&self.source, &self.positions) {
+            (Source::Cells(vector), None) => model.last_of_kind(*vector, kind)? + 1,
+            _ => self.length(),
+        };
         find_sorted(self.length(), order, |from, before| {
-            let probed = positions.next(kind, from, before)?;
+            let probed = self.next_of_kind(model, kind, from, before.min(end))?;
             let compared = compare_lookup_values(&self.value(model, probed), target);
             Some((probed, compared))
         })
+    }
+
+    fn next_of_kind(
+        &mut self,
+        model: &Model,
+        kind: ValueKind,
+        from: usize,
+        before: usize,
+    ) -> Option<usize> {
+        if let (Source::Cells(vector), None) = (&self.source, &self.positions) {
+            let end = before.min(from.saturating_add(MAX_PASSED - self.passed));
+            let found =
+                (from..end).find(|index| kind_at(&model.workbook, *vector, *index) == Some(kind));
+            if found.is_some() || end >= before {
+                self.passed += found.unwrap_or(end).saturating_sub(from);
+                return found;
+            }
+        }
+        if self.positions.is_none() {
+            self.positions = Some(self.read_positions(model));
+        }
+        self.positions.as_ref()?.next(kind, from, before)
+    }
+
+    // Before the searches that compare every cell, or a second one that may: from then on the
+    // cost is that of a list, however many values the call looks up.
+    fn read_whole(&mut self, model: &Model) {
+        if let Source::Cells(vector) = self.source {
+            self.source = Source::Values {
+                read: model.final_values(vector),
+                length: vector.length() as usize,
+            };
+        }
     }
 
     fn read_positions(&self, model: &Model) -> Positions {
         let mut positions = Positions::default();
         match &self.source {
             Source::Cells(vector) => {
-                for (offset, value) in model.values_in(*vector) {
+                for (offset, value) in values_in(&model.workbook, *vector) {
                     positions.note(offset, value.kind());
                 }
             }
@@ -135,13 +179,29 @@ impl SearchedLine {
     }
 
     pub(crate) fn position(
-        &self,
+        &mut self,
         model: &Model,
         from: SearchFrom,
         matches: &dyn Fn(ValueRef<'_>) -> bool,
     ) -> Option<usize> {
+        if self.is_gone_over {
+            self.read_whole(model);
+        }
+        self.is_gone_over = true;
+        let workbook = &model.workbook;
         let (read, length) = match &self.source {
-            Source::Cells(vector) => return model.final_position(*vector, from, matches),
+            Source::Cells(vector) => {
+                let length = vector.length() as usize;
+                return match from {
+                    SearchFrom::First => {
+                        first_match(values_in(workbook, *vector), |step| step, length, matches)
+                    }
+                    SearchFrom::Last => {
+                        let place = |step: usize| length - 1 - step;
+                        first_match(values_back(workbook, *vector), place, length, matches)
+                    }
+                };
+            }
             Source::Values { read, length } => (read, *length),
         };
         let ends_in_match = read.len() < length && matches(ValueRef::Blank);
@@ -158,13 +218,14 @@ impl SearchedLine {
     /// The first or last value equal to `lookup_value`, or the next smaller or larger one, in a
     /// line of `whole` cells: those after the line, cut to the used area, are blank.
     pub(crate) fn neighbour(
-        &self,
+        &mut self,
         model: &Model,
         lookup_value: &CalcResult,
         whole: usize,
         from: SearchFrom,
         is_larger: bool,
     ) -> Option<usize> {
+        self.read_whole(model);
         let found = self.neighbour_in_line(model, lookup_value, from, is_larger);
         let is_blank = |value: &CalcResult| matches!(value, CalcResult::EmptyCell);
         let seeks_blank = is_blank(lookup_value);
@@ -216,6 +277,28 @@ impl SearchedLine {
         }
         nearest.map(|(index, _)| index)
     }
+}
+
+// `values` come in the order of the search, whose steps `place` turns into offsets and back. A place
+// among the `length` ones that has no cell is blank.
+fn first_match<'a>(
+    values: impl Iterator<Item = (usize, ValueRef<'a>)>,
+    place: impl Fn(usize) -> usize,
+    length: usize,
+    matches: &dyn Fn(ValueRef<'_>) -> bool,
+) -> Option<usize> {
+    let finds_blanks = matches(ValueRef::Blank);
+    let mut step = 0;
+    for (offset, value) in values {
+        if finds_blanks && place(step) != offset {
+            break;
+        }
+        if matches(value) {
+            return Some(offset);
+        }
+        step = place(offset) + 1;
+    }
+    (finds_blanks && step < length).then(|| place(step))
 }
 
 impl Model<'_> {

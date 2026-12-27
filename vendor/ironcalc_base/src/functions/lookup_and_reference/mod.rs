@@ -184,7 +184,7 @@ fn between_searches(values: &[&CalcResult]) -> BetweenSearches {
 /// linear search for an exact match (supporting wildcards for text) is used.
 /// Returns `None` when the value is not found.
 fn lookup_index(
-    model: &Model,
+    model: &mut Model,
     lookup_value: &CalcResult,
     line: &mut SearchedLine,
     is_sorted: bool,

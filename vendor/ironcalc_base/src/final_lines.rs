@@ -2,17 +2,20 @@ use std::collections::HashMap;
 
 use crate::{
     calc_result::CalcResult,
+    cell_store::CellStore,
     dependency_index::CellKey,
     expressions::types::CellReferenceIndex,
-    functions::util::ValueRef,
-    lookup_indexes::{Line, SearchFrom, Vector},
+    functions::util::{ValueKind, ValueRef},
+    lookup_indexes::{Line, Vector},
     model::{CellState, Model},
-    types::Cell,
+    types::{Cell, Workbook},
 };
 
 // How many rows and columns are remembered; past it they are forgotten and found again. An entry
 // is 20 bytes and its map at most doubles it, so this is about 170 KB.
 const MAX_LINES: usize = 4096;
+// The same for the last value of each type in a row or column: 32 bytes, about 270 KB.
+const MAX_LASTS: usize = 4096;
 
 // Reading one of these cells evaluates nothing and gives the same whenever it is read while the
 // evaluation runs, so a lookup may read only those it compares.
@@ -20,6 +23,8 @@ const MAX_LINES: usize = 4096;
 pub(crate) struct FinalLines {
     // The first and last places of one stretch of each.
     kept: HashMap<Line, (i32, i32)>,
+    // `None` in one without a value of the type.
+    lasts: HashMap<(Vector, ValueKind), Option<i32>>,
     #[cfg(test)]
     walks: u32,
 }
@@ -53,6 +58,17 @@ impl FinalLines {
         } else if last - first > *to - *from {
             (*from, *to) = (first, last);
         }
+    }
+
+    fn last_of_kind(&self, vector: Vector, kind: ValueKind) -> Option<Option<i32>> {
+        self.lasts.get(&(vector, kind)).copied()
+    }
+
+    pub(crate) fn keep_last_of_kind(&mut self, vector: Vector, kind: ValueKind, last: Option<i32>) {
+        if self.lasts.len() >= MAX_LASTS {
+            self.lasts = HashMap::new();
+        }
+        self.lasts.insert((vector, kind), last);
     }
 
     #[cfg(test)]
@@ -141,61 +157,87 @@ impl Model<'_> {
             })
     }
 
-    /// The values of the cells there are in `vector`, which holds final values, with their offsets.
-    pub(crate) fn values_in(
-        &self,
-        vector: Vector,
-    ) -> impl Iterator<Item = (usize, ValueRef<'_>)> + '_ {
-        let strings = &self.workbook.shared_strings;
+    // As `final_value` for the whole of `vector`, without the blank cells that end it.
+    pub(crate) fn final_values(&self, vector: Vector) -> Vec<CalcResult> {
         let (first, last) = vector.corners();
-        self.workbook
-            .worksheets
-            .get(vector.sheet() as usize)
+        let mut values = Vec::new();
+        let cells = sheet_data(&self.workbook, vector)
             .into_iter()
-            .flat_map(move |worksheet| worksheet.sheet_data.iter_between(first, last))
-            .filter_map(move |(row, column, cell)| {
-                let offset = vector.offset_of((vector.sheet(), row, column))?;
-                Some((offset as usize, ValueRef::of_cell(cell, strings)))
-            })
+            .flat_map(|sheet_data| sheet_data.iter_between(first, last));
+        for (row, column, cell) in cells {
+            #[cfg(test)]
+            crate::test::util::note_cell_read();
+            if let Some(offset) = vector.offset_of((vector.sheet(), row, column)) {
+                values.resize(offset as usize, CalcResult::EmptyCell);
+                values.push(self.get_cell_value(cell, vector.at(offset)));
+            }
+        }
+        values
     }
 
-    // Only for a vector that holds final values.
-    pub(crate) fn final_position(
-        &self,
-        vector: Vector,
-        from: SearchFrom,
-        matches: &dyn Fn(ValueRef<'_>) -> bool,
-    ) -> Option<usize> {
-        let sheet_data = &self
-            .workbook
-            .worksheets
-            .get(vector.sheet() as usize)?
-            .sheet_data;
-        let strings = &self.workbook.shared_strings;
-        let is_match = |offset: &i32| {
-            let CellReferenceIndex { row, column, .. } = vector.at(*offset);
-            let cell = sheet_data.get(row, column);
-            matches(cell.map_or(ValueRef::Blank, |cell| ValueRef::of_cell(cell, strings)))
-        };
-        let finds_blanks = matches(ValueRef::Blank);
-        // Without blanks to find, only the cells there are can match.
-        let end = match sheet_data.last_row() {
-            Some(last_row) if !finds_blanks => vector.length_to_row(last_row),
-            _ => vector.length(),
-        };
-        let offset = match from {
-            SearchFrom::First if finds_blanks => (0..end).find(is_match),
-            SearchFrom::First => {
-                let (first, last) = vector.corners();
-                sheet_data
-                    .iter_between(first, last)
-                    .find(|(_, _, cell)| matches(ValueRef::of_cell(cell, strings)))
-                    .and_then(|(row, column, _)| vector.offset_of((vector.sheet(), row, column)))
-            }
-            SearchFrom::Last => (0..end).rev().find(is_match),
-        };
-        offset.map(|offset| offset as usize)
+    /// The offset of the last value of a type in a vector that holds final values: a search does
+    /// not have to look for more past it, such as in the rows only other columns use.
+    pub(crate) fn last_of_kind(&mut self, vector: Vector, kind: ValueKind) -> Option<usize> {
+        if let Some(last) = self.range_totals.final_lines().last_of_kind(vector, kind) {
+            return last.map(|offset| offset as usize);
+        }
+        let last = values_back(&self.workbook, vector)
+            .find(|(_, value)| value.kind() == Some(kind))
+            .map(|(offset, _)| offset);
+        self.range_totals
+            .keep_last_of_kind(vector, kind, last.map(|offset| offset as i32));
+        last
     }
+}
+
+fn sheet_data(workbook: &Workbook, vector: Vector) -> Option<&CellStore> {
+    let worksheet = workbook.worksheets.get(vector.sheet() as usize)?;
+    Some(&worksheet.sheet_data)
+}
+
+// The values of the cells there are, with their offsets.
+pub(crate) fn values_in(
+    workbook: &Workbook,
+    vector: Vector,
+) -> impl Iterator<Item = (usize, ValueRef<'_>)> + '_ {
+    let (first, last) = vector.corners();
+    let cells = sheet_data(workbook, vector)
+        .into_iter()
+        .flat_map(move |sheet_data| sheet_data.iter_between(first, last));
+    with_offsets(workbook, vector, cells)
+}
+
+pub(crate) fn values_back(
+    workbook: &Workbook,
+    vector: Vector,
+) -> impl Iterator<Item = (usize, ValueRef<'_>)> + '_ {
+    let (first, last) = vector.corners();
+    let cells = sheet_data(workbook, vector)
+        .into_iter()
+        .flat_map(move |sheet_data| sheet_data.iter_back_between(first, last));
+    with_offsets(workbook, vector, cells)
+}
+
+fn with_offsets<'a>(
+    workbook: &'a Workbook,
+    vector: Vector,
+    cells: impl Iterator<Item = (i32, i32, &'a Cell)> + 'a,
+) -> impl Iterator<Item = (usize, ValueRef<'a>)> + 'a {
+    cells.filter_map(move |(row, column, cell)| {
+        #[cfg(test)]
+        crate::test::util::note_cell_passed();
+        let offset = vector.offset_of((vector.sheet(), row, column))?;
+        let value = ValueRef::of_cell(cell, &workbook.shared_strings);
+        Some((offset as usize, value))
+    })
+}
+
+pub(crate) fn kind_at(workbook: &Workbook, vector: Vector, offset: usize) -> Option<ValueKind> {
+    #[cfg(test)]
+    crate::test::util::note_cell_passed();
+    let CellReferenceIndex { row, column, .. } = vector.at(offset as i32);
+    let cell = sheet_data(workbook, vector)?.get(row, column)?;
+    ValueRef::of_cell(cell, &workbook.shared_strings).kind()
 }
 
 #[cfg(test)]
@@ -204,8 +246,9 @@ mod tests {
 
     use std::mem::size_of;
 
-    use super::{FinalLines, Line, MAX_LINES};
+    use super::{FinalLines, Line, MAX_LASTS, MAX_LINES};
     use crate::expressions::types::CellReferenceIndex;
+    use crate::functions::util::ValueKind;
     use crate::lookup_indexes::Vector;
     use crate::model::CellState;
     use crate::test::util::new_empty_model;
@@ -277,6 +320,27 @@ mod tests {
         let slots = (MAX_LINES * 8 / 7).next_power_of_two();
         let bytes = slots * (size_of::<(Line, (i32, i32))>() + 1);
         assert!(bytes <= 175_000, "{bytes} bytes");
+    }
+
+    #[test]
+    fn no_more_last_values_are_kept_than_fit_their_memory() {
+        let mut lines = FinalLines::default();
+        let most = MAX_LASTS as i32;
+        for column in 1..=most {
+            lines.keep_last_of_kind(in_column(column, 1, 9), ValueKind::Text, Some(column));
+        }
+        let last_of = |lines: &FinalLines, column| {
+            lines.last_of_kind(in_column(column, 1, 9), ValueKind::Text)
+        };
+        assert_eq!(last_of(&lines, 1), Some(Some(1)));
+        assert_eq!(lines.lasts.len(), MAX_LASTS);
+        lines.keep_last_of_kind(in_column(most + 1, 1, 9), ValueKind::Text, None);
+        assert_eq!(lines.lasts.len(), 1);
+        assert_eq!(last_of(&lines, 1), None);
+        assert_eq!(last_of(&lines, most + 1), Some(None));
+        let slots = (MAX_LASTS * 8 / 7).next_power_of_two();
+        let bytes = slots * (size_of::<((Vector, ValueKind), Option<i32>)>() + 1);
+        assert!(bytes <= 275_000, "{bytes} bytes");
     }
 
     #[test]
