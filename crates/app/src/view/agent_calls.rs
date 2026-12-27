@@ -594,6 +594,7 @@ impl Workspace {
                 consequence: text.consequence,
                 sample: text.sample,
                 offer_show: !text.on_screen,
+                asked_at: pending.asked_at,
                 focus: pending.focus.clone(),
             }
         });

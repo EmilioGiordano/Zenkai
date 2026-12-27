@@ -110,9 +110,9 @@ pub(crate) fn bar_button(
     .debug_selector(|| id.to_string())
 }
 
-// A strip can take the keyboard while the user is still pressing keys meant for the grid, so a
-// button that grants something ignores Enter and Space until the strip has been up for a moment.
-pub(crate) fn ignoring_early_keys(button: Stateful<Div>, shown_at: Instant) -> Stateful<Div> {
+// A strip or a card can take the keyboard while the user is still pressing keys meant for the grid, so a
+// button that grants something ignores Enter and Space until it has been up for a moment.
+pub(crate) fn ignoring_early_keys<E: InteractiveElement>(button: E, shown_at: Instant) -> E {
     button.capture_key_down(move |event, _, cx| {
         let shown_for = cx
             .background_executor()

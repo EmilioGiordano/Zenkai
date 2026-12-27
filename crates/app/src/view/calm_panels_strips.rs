@@ -152,6 +152,18 @@ fn keys_already_on_their_way_when_the_strip_appears_do_not_allow(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_key_held_down_since_before_does_not_allow(cx: &mut TestAppContext) {
+    let (mut app, answer) = asking_to_write(cx, "5");
+    press_tab(&mut app, 2);
+    app.advance(ANSWER_GRACE);
+    app.repeat_held_key("enter");
+    assert_eq!(app.input("A1"), "1");
+    assert!(answer.try_recv().is_err(), "the strip still asks");
+    app.press("enter");
+    allowed_and_written(&mut app, &answer);
+}
+
+#[gpui_kit::test]
 fn a_key_on_deny_answers_as_soon_as_the_strip_appears(cx: &mut TestAppContext) {
     let (mut app, answer) = asking_to_write(cx, "5");
     press_tab(&mut app, 1);
