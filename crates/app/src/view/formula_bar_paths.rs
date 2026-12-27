@@ -152,6 +152,29 @@ fn a_click_past_the_text_of_the_bar_puts_the_cursor_after_it(cx: &mut TestAppCon
     }
 }
 
+// The test platform draws each letter 0.6 times as wide as the font is tall.
+#[gpui_kit::test]
+fn a_click_inside_the_text_of_the_bar_puts_the_cursor_at_the_nearest_letter(
+    cx: &mut TestAppContext,
+) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SheetId(0), CellPos::default(), "plain")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("A1");
+    let bar = app.drawn_bounds("formula-content").unwrap();
+    let text_left = bar.left() + px(9.0);
+    let letter = px(14.0 * 0.6);
+    for (letters, expected) in [(2.2, "pl5ain"), (2.8, "pla5in")] {
+        app.click_at(point(text_left + letter * letters, bar.center().y));
+        app.type_text("5");
+        app.press("enter");
+        assert_eq!(app.input("A1"), expected, "{letters}");
+        app.undo();
+        app.select("A1");
+    }
+}
+
 #[gpui_kit::test]
 fn a_click_before_the_text_of_the_bar_puts_the_cursor_in_front(cx: &mut TestAppContext) {
     let mut book = Workbook::new_empty().unwrap();

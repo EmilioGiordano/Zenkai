@@ -118,6 +118,7 @@ mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
 mod format_summary;
+mod formula_bar_click;
 #[cfg(test)]
 mod formula_bar_paths;
 mod goal_seek;
@@ -3307,6 +3308,8 @@ impl Workspace {
             Some(editor) => editor.text.clone().into(),
             None => self.active_input.clone(),
         };
+        let shown = StyledText::new(content.clone());
+        let layout = shown.layout().clone();
         h_flex()
             .h(rem_px(32.0))
             .px_2()
@@ -3401,10 +3404,11 @@ impl Workspace {
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             this.formula_stop_key(event, window, cx)
                         }))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_formula_bar(window, cx);
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            let caret = formula_bar_click::caret_at(&layout, event);
+                            this.click_formula_bar(caret, window, cx);
                         }))
-                        .child(content),
+                        .child(shown),
                 )
             })
     }
