@@ -1,8 +1,8 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::{h_flex, v_flex};
@@ -250,7 +250,7 @@ use crate::font_names::SystemFonts;
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
-use crate::internal_clip::{CopyOutcome, CopyStamp, InternalClip, copy_still_current};
+use crate::internal_clip::{CopyOutcome, CopyStamp, InternalClip, RunningCopy, copy_still_current};
 use crate::jump::jump_target;
 use crate::keymap;
 use crate::line_size::Lines;
@@ -437,7 +437,7 @@ pub struct Workspace {
     format_painter: crate::format_painter::FormatPainter,
     pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
-    copy_request: u64,
+    running_copy: RunningCopy,
     // The AutoFilter of the sheet on screen, as the grid last drew it.
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
@@ -752,7 +752,7 @@ impl Workspace {
             format_painter: crate::format_painter::FormatPainter::Off,
             pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
-            copy_request: 0,
+            running_copy: RunningCopy::default(),
             filter_bar: None,
             filter_list: None,
             filter_job: None,
@@ -1642,7 +1642,7 @@ impl Workspace {
             return false;
         };
         // A copy still running describes cells this edit is about to change.
-        self.copy_request += 1;
+        self.running_copy.supersede();
         if document.queue_user_edit(Box::new(edit)).is_err() {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
@@ -2873,26 +2873,28 @@ impl Workspace {
         };
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
-        self.copy_request += 1;
-        let scope = self.visible_mark.copy_scope();
-        let layout = self.grid.read(cx).layout();
-        let shape = match &lines {
-            Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, scope, layout),
-            None => CopyShape::of(range, scope, layout),
-        }
-        .leaving_out_rows(filtered_out(self.filter_view()));
+        self.running_copy.supersede();
         let Some(document) = self.documents.active() else {
             return;
         };
         let sheet = document.sheet;
+        let scope = self.visible_mark.copy_scope();
+        let layout = self.grid.read(cx).layout();
+        let hidden_rows = filtered_out(self.filter_view());
+        let shape = match &lines {
+            Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, scope, layout),
+            None => CopyShape::of(range, scope, layout),
+        }
+        .leaving_out_rows(hidden_rows);
         // Several rectangles are several engine copies: they run off the UI thread.
         if shape.block_count() > 1 {
             self.copy_in_background(range, marquee, shape, cut, cx);
             return;
         }
+        let never = AtomicBool::new(false);
         let outcome = document
-            .workbook_mut()
-            .map(|mut workbook| InternalClip::copy(&mut workbook, sheet, range, shape, cut));
+            .workbook()
+            .map(|workbook| InternalClip::copy(&workbook, sheet, range, shape, cut, &never));
         self.finish_copy(outcome, sheet, &marquee, cx);
     }
 
@@ -2915,13 +2917,14 @@ impl Workspace {
         let Some(started) = self.copy_stamp() else {
             return;
         };
+        let cancel = self.running_copy.cancel();
         self.start_long_job(LongJob::Calculating, cx);
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut workbook = shared.write().unwrap_or_else(PoisonError::into_inner);
-                    InternalClip::copy(&mut workbook, sheet, range, shape, cut)
+                    let workbook = document::read_shared(&shared);
+                    InternalClip::copy(&workbook, sheet, range, shape, cut, &cancel)
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -2940,7 +2943,7 @@ impl Workspace {
     fn copy_stamp(&self) -> Option<CopyStamp> {
         let document = self.documents.active()?;
         Some(CopyStamp {
-            request: self.copy_request,
+            request: self.running_copy.request(),
             document: document.id,
             generation: document.generation(),
         })

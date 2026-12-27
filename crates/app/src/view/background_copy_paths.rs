@@ -1,13 +1,16 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui_kit::TestAppContext;
 use zenkai_engine::Workbook;
-use zenkai_types::CellPos;
+use zenkai_types::{CellPos, Range, SheetId};
 
 use super::harness::Harness;
 use crate::actions;
 use crate::document::{SharedWorkbook, read_shared};
+use crate::internal_clip::InternalClip;
+use crate::visible_cells::CopyShape;
 
 // Long enough for a copy of a few cells, short enough for a test that fails.
 const READS_AT_MOST: Duration = Duration::from_secs(5);
@@ -78,6 +81,51 @@ fn a_copy_of_several_areas_ends_while_another_job_reads_the_workbook(cx: &mut Te
     assert_eq!(copied_text(&mut app).as_deref(), Some("1\t3\n2\t4"));
     let copied_meanwhile = stop.send(()).is_ok() && reader.join().unwrap();
     assert!(copied_meanwhile, "the copy waited for the other reader");
+}
+
+#[gpui_kit::test]
+fn the_view_and_cells_scrolled_into_view_are_read_while_a_copy_runs(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    let workbook = shared(&mut app);
+    let (started, copying) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel::<()>();
+    // One copy after another under one lock, so one is running whatever the grid reads.
+    let copies = std::thread::spawn(move || {
+        let reading = read_shared(&workbook);
+        let range = Range::parse_a1("A1:C2").unwrap();
+        let never = AtomicBool::new(false);
+        started.send(()).unwrap();
+        while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            let shape = CopyShape::whole(range);
+            InternalClip::copy(&reading, SheetId(0), range, shape, false, &never).unwrap();
+        }
+    });
+    copying.recv().unwrap();
+
+    app.dispatch(actions::NextSheet);
+    assert_shows_the_second_sheet(&mut app);
+    app.select("A400");
+    let far_cell_is_read =
+        app.update(|workspace, cx| workspace.grid.read(cx).number_as_text_at(at("A400")));
+
+    drop(stop);
+    copies.join().unwrap();
+    assert!(far_cell_is_read);
+}
+
+#[gpui_kit::test]
+fn an_edit_ends_the_copy_that_is_running_and_its_result_is_dropped(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut app = Harness::open(cx, two_sheets());
+    app.select_areas(&["A1:A1048576", "C1:C1048576"]);
+    app.dispatch_unsettled(actions::Copy);
+    let cancel = app.update(|workspace, _| workspace.running_copy.cancel());
+    assert!(!cancel.load(Ordering::Relaxed));
+    app.dispatch_unsettled(actions::ClearAll);
+    assert!(cancel.load(Ordering::Relaxed));
+    app.settle();
+    assert_eq!(copied_text(&mut app), None);
+    assert_eq!(["A1", "C2"].map(|a1| app.input(a1)), ["", ""]);
 }
 
 #[gpui_kit::test]
