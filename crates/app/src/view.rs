@@ -76,6 +76,8 @@ mod delete_sheet_paths;
 pub(crate) mod dialog_button;
 pub(crate) mod dialog_controls;
 #[cfg(test)]
+mod dialog_shortcut_paths;
+#[cfg(test)]
 mod disabled_paths;
 mod display;
 mod duplicate_actions;
