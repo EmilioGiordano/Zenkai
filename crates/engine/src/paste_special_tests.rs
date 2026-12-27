@@ -347,7 +347,7 @@ fn skipping_blanks_in_a_single_block_is_one_undo_step() {
     assert_eq!(snapshot(&book), after);
 }
 
-// Each cell written on its own would keep its old content, its text and its format.
+// Written cell by cell, the undo step would hold a text and a style for each cell.
 #[test]
 fn one_formula_pasted_over_a_column_is_one_formula_in_the_undo_history() {
     const ROWS: usize = 6_000;
