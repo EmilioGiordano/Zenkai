@@ -12,7 +12,7 @@ use crate::document::{self, Document};
 use crate::job_pill::SHOW_AFTER;
 
 // Where the dialog was opened from. Anything that changed it since makes the choice stale.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Origin {
     pub(super) document: WorkbookId,
     pub(super) sheet: SheetId,

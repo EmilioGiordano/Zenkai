@@ -4,7 +4,7 @@ use zenkai_i18n::t;
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PasteCommand {
     Paste,
     Values,
@@ -34,7 +34,12 @@ impl Workspace {
         }
         if let Some(document) = self.documents.sheet_on_screen() {
             let origin = Origin::of(document, self.grid.read(cx).selection());
-            self.waiting_paste = Some(WaitingPaste { command, origin });
+            match &self.waiting_paste {
+                None => self.waiting_paste = Some(WaitingPaste { command, origin }),
+                // The same key pressed again.
+                Some(first) if first.command == command && first.origin == origin => {}
+                Some(_) => self.notify(Severity::Info, t!("notice.still_copying"), cx),
+            }
         }
         true
     }
