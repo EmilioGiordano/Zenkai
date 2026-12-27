@@ -694,6 +694,13 @@ impl Carried {
             .is_some_and(|settings| settings.elements.validations_lost())
     }
 
+    // Whether the sheet is a copy or a new one. Every sheet read from a file has settings, unless
+    // none of that file could be told apart, and then this is false for all.
+    pub(crate) fn was_added(&self, sheet_id: u32) -> bool {
+        self.copy_sources.contains_key(&sheet_id)
+            || !(self.sheets.is_empty() || self.sheets.contains_key(&sheet_id))
+    }
+
     // Whether some sheet accounts for the validations its file held, kept or not.
     pub(crate) fn knows_validations(&self) -> bool {
         self.sheets.values().any(|settings| {

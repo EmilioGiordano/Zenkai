@@ -398,6 +398,36 @@ fn a_copy_of_a_sheet_takes_its_validations_along() {
     assert!(!part(&copy, "xl/worksheets/sheet2.xml").contains("dataValidation"));
 }
 
+// A sheet added once the copy is undone takes the identity the file has for the copy.
+#[test]
+fn an_undone_copy_leaves_no_warning_about_its_validations() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = dir.path().join("whole.xlsm");
+    let saved_with_a_copy = || {
+        let path = source_naming_itself(dir.path());
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.duplicate_sheet(READER).unwrap();
+        assert_eq!(save(&book, &path, SaveTarget::Document), []);
+        book
+    };
+    let mut book = saved_with_a_copy();
+    book.undo().unwrap();
+    book.add_sheet().unwrap();
+    assert_eq!(save(&book, &whole, SaveTarget::Copy), []);
+
+    let mut book = saved_with_a_copy();
+    book.undo().unwrap();
+    book.duplicate_sheet(DATA).unwrap();
+    assert_eq!(save(&book, &whole, SaveTarget::Copy), []);
+
+    let mut book = saved_with_a_copy();
+    let data = book.sheets()[2].id;
+    book.insert_rows(data, RowIdx::clamped(9), 1).unwrap();
+    book.delete_sheet(READER).unwrap();
+    let lost = [Unsupported::DataValidation];
+    assert_eq!(save(&book, &whole, SaveTarget::Copy), lost);
+}
+
 #[test]
 fn a_copy_keeps_the_print_settings_of_its_sheet() {
     let dir = tempfile::tempdir().unwrap();

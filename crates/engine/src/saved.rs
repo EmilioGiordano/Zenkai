@@ -408,7 +408,8 @@ impl Contents {
     }
 
     // Those of a deleted sheet go with it. What the file holds of a sheet tells what it still
-    // can lose; a sheet added since, as a copy of another, tells it itself.
+    // can lose; a sheet added since, as a copy of another, tells it itself, also when the file
+    // holds under its id one whose adding was undone.
     fn loses_validations(
         &self,
         data: ModelData<'_>,
@@ -427,7 +428,7 @@ impl Contents {
                 .zip(written)
                 .filter(|(_, kinds)| !kinds.contains(&kind))
                 .any(|(id, _)| match in_file.get(&id) {
-                    Some(held) => *held,
+                    Some(held) => *held && (!carried.was_added(id) || carried.validations_lost(id)),
                     None => carried.validations_lost(id),
                 })
     }
