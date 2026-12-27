@@ -250,7 +250,9 @@ use crate::font_names::SystemFonts;
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
-use crate::internal_clip::{CopyOutcome, CopyStamp, InternalClip, RunningCopy, copy_still_current};
+use crate::internal_clip::{
+    CopyOutcome, CopyStamp, InternalClip, RunningCopy, copy_still_current, refused_for_areas,
+};
 use crate::jump::jump_target;
 use crate::keymap;
 use crate::line_size::Lines;
@@ -2878,9 +2880,26 @@ impl Workspace {
             return;
         };
         let sheet = document.sheet;
+        let Some(end) = document.workbook().map(|workbook| workbook.used_end(sheet)) else {
+            self.finish_copy(None, sheet, &marquee, cx);
+            return;
+        };
         let scope = self.visible_mark.copy_scope();
         let layout = self.grid.read(cx).layout();
         let hidden_rows = filtered_out(self.filter_view());
+        let selected = match &lines {
+            Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, CopyScope::Plain, layout),
+            None => CopyShape::whole(range),
+        };
+        // A filter can leave a run for every other row: too many are refused before any is
+        // collected.
+        let areas = selected
+            .within(end)
+            .shown_block_count(scope, layout, hidden_rows);
+        if let Some(refused) = refused_for_areas(areas, cut) {
+            self.finish_copy(Some(Ok(refused)), sheet, &marquee, cx);
+            return;
+        }
         let shape = match &lines {
             Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, scope, layout),
             None => CopyShape::of(range, scope, layout),

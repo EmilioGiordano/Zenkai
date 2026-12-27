@@ -104,6 +104,18 @@ fn text_fields(workbook: &Workbook, sheet: SheetId, blocks: &[ClipBlock]) -> Tex
     TextFields::new(fields.collect())
 }
 
+// `areas` is the number of rectangles the copy would take inside the used area.
+pub fn refused_for_areas(areas: u64, cut: bool) -> Option<CopyOutcome> {
+    // Moving several areas one after another can overwrite the source of a later one.
+    if cut && areas > 1 {
+        Some(CopyOutcome::CutNeedsOneArea)
+    } else if areas > MAX_COPY_BLOCKS {
+        Some(CopyOutcome::TooManyAreas)
+    } else {
+        None
+    }
+}
+
 impl InternalClip {
     // Raising `cancel` ends it with `EngineError::Cancelled`.
     pub fn copy(
@@ -128,12 +140,8 @@ impl InternalClip {
         if used.cell_count() > clipboard::MAX_COPY_CELLS {
             return Ok(CopyOutcome::TooLarge);
         }
-        // Moving several areas one after another can overwrite the source of a later one.
-        if cut && used.block_count() > 1 {
-            return Ok(CopyOutcome::CutNeedsOneArea);
-        }
-        if used.block_count() > MAX_COPY_BLOCKS {
-            return Ok(CopyOutcome::TooManyAreas);
+        if let Some(refused) = refused_for_areas(used.block_count(), cut) {
+            return Ok(refused);
         }
         let blocks = used
             .blocks()
