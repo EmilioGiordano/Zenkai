@@ -161,6 +161,8 @@ mod paste_special_letter_paths;
 mod paste_special_letters;
 mod paste_special_render;
 mod paste_special_run;
+#[cfg(test)]
+mod paste_special_sheet_paths;
 mod paste_special_warning;
 mod paste_special_write;
 mod paste_tiled;
