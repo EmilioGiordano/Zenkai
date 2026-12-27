@@ -859,7 +859,8 @@ fn circles_spills_and_cells_not_calculated_yet_read_as_when_the_range_is_read_wh
 // What each call reads after its first search, or after its range, spills into the range.
 #[test]
 fn a_spill_into_the_range_between_two_searches_reads_as_when_the_range_is_read_whole() {
-    let spill_in_results = [("C1", "1"), ("B3", "=SEQUENCE(1,2,7)"), ("B5", "5")];
+    // A search that read the spill too soon would evaluate B5 once more.
+    let spill_in_results = [("C1", "1"), ("B3", "=SEQUENCE(1,2,7)"), ("B5", "=5")];
     let spill_in_looked_up = [("E1", "=SEQUENCE(4)"), ("E6", "9"), ("E7", "10")];
     for (cells, formula, expected) in [
         (
