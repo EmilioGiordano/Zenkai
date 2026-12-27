@@ -9,7 +9,7 @@ use zenkai_engine::{
     Engine, EngineError, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable,
     run_with_engine_stack,
 };
-use zenkai_formats::Delimiter;
+use zenkai_formats::{Delimiter, SheetValues};
 use zenkai_i18n::t;
 use zenkai_pdf_host::process::host_next_to_exe;
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
@@ -290,27 +290,29 @@ pub fn open_values(path: &Path, cancel: &AtomicBool) -> Result<Workbook, String>
             tracing::warn!(%error, ceiling, "values host read failed");
             values_error_text(&error)
         })?;
-    run_with_engine_stack(move || {
-        let mut workbook = Workbook::new_empty()?;
-        for (index, sheet) in (0u32..).zip(&sheets) {
-            if index > 0 {
-                workbook.add_sheet()?;
-            }
-            if let Err(error) = workbook.rename_sheet(SheetId(index), &sheet.name) {
-                tracing::warn!(%error, name = %sheet.name, "kept the default sheet name");
-            }
-            for block in &sheet.blocks {
-                let origin = CellPos::new(
-                    RowIdx::clamped(i64::from(block.first_row)),
-                    ColIdx::clamped(i64::from(block.first_col)),
-                );
-                workbook.set_inputs(SheetId(index), origin, &block.rows)?;
-            }
+    run_with_engine_stack(move || workbook_of_values(&sheets)).map_err(|e| e.to_string())
+}
+
+fn workbook_of_values(sheets: &[SheetValues]) -> Result<Workbook, EngineError> {
+    let mut workbook = Workbook::new_empty()?;
+    for (index, sheet) in (0u32..).zip(sheets) {
+        if index > 0 {
+            workbook.add_sheet()?;
         }
-        workbook.warm_used_areas();
-        Ok(workbook)
-    })
-    .map_err(|e| e.to_string())
+        if let Err(error) = workbook.rename_sheet(SheetId(index), &sheet.name) {
+            tracing::warn!(%error, name = %sheet.name, "kept the default sheet name");
+        }
+        for block in &sheet.blocks {
+            let origin = CellPos::new(
+                RowIdx::clamped(i64::from(block.first_row)),
+                ColIdx::clamped(i64::from(block.first_col)),
+            );
+            workbook.set_inputs(SheetId(index), origin, &block.rows)?;
+        }
+    }
+    workbook.select_sheet(SheetId(0));
+    workbook.warm_used_areas();
+    Ok(workbook)
 }
 
 #[cfg(test)]
@@ -325,6 +327,17 @@ mod tests {
         assert!(!opens_as_itself(Path::new("a.txt")));
         assert!(is_delimited_text(Path::new("a.txt")));
         assert!(is_openable(Path::new("a.txt")));
+    }
+
+    #[test]
+    fn a_workbook_read_for_its_values_opens_on_its_first_sheet() {
+        let sheets = ["One", "Two"].map(|name| SheetValues {
+            name: name.to_string(),
+            blocks: Vec::new(),
+        });
+        let workbook = workbook_of_values(&sheets).unwrap();
+        assert_eq!(workbook.sheets().len(), 2);
+        assert_eq!(workbook.selected_sheet(), SheetId(0));
     }
 
     #[test]
