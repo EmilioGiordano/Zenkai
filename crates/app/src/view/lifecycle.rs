@@ -240,7 +240,7 @@ impl Workspace {
         self.watch_texts(window, cx);
     }
 
-    fn autosave(
+    pub(super) fn autosave(
         &mut self,
         id: WorkbookId,
         every: Duration,

@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, Range, SheetId};
 
+use super::error_convert::ScanKind;
 use super::goal_seek::Session;
 use super::harness::Harness;
 use super::{Overwrite, SAVE_AGAIN_POLL};
@@ -11,6 +13,7 @@ use crate::actions;
 use crate::csv_options::CsvBinding;
 use crate::document::{ChangedFile, FileJob};
 use crate::pending_save::{AfterJob, JobEnd};
+use crate::recovery;
 use crate::whole_history;
 use zenkai_i18n::t;
 
@@ -404,4 +407,79 @@ fn saving_a_csv_over_the_preview_is_refused(cx: &mut TestAppContext) {
     });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "2,6\n");
     assert_save_refused(&mut app, "csv");
+}
+
+fn autosave_after_a_pause(app: &mut Harness<'_>, recovery_directory: &Path) -> PathBuf {
+    let copy = app.update_in(|workspace, window, cx| {
+        workspace.recovery_dir = Some(recovery_directory.to_path_buf());
+        let id = workspace.documents.active_id().unwrap();
+        workspace
+            .documents
+            .get_mut(id)
+            .unwrap()
+            .pause_editing_in_test();
+        workspace.autosave(id, Duration::ZERO, window, cx);
+        recovery::document_file(recovery_directory, id)
+    });
+    app.settle();
+    copy
+}
+
+#[gpui_kit::test]
+fn an_autosave_writes_no_copy_of_the_preview(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(cx, tripled());
+    solve_b1_to_twelve(&mut app);
+    let copy = autosave_after_a_pause(&mut app, directory.path());
+    assert!(!copy.exists(), "the solution is not the user's yet");
+    app.dispatch(actions::KeepGoalSeek);
+    autosave_after_a_pause(&mut app, directory.path());
+    let stored: f64 = stored_a1(&copy).parse().unwrap();
+    assert!((stored - 4.0).abs() < 1e-6, "the copy holds {stored}");
+}
+
+// A search over many cells that ends while the status dialog is open.
+fn convert_c1_over_the_preview(app: &mut Harness<'_>) {
+    solve_b1_to_twelve(app);
+    app.update_in(|workspace, window, cx| {
+        let id = workspace.documents.active_id().unwrap();
+        let c1 = Range::single(at("C1"));
+        workspace.start_background_scan(ScanKind::Convert, id, SHEET, c1, window, cx);
+    });
+    app.settle();
+    assert!(in_status(app));
+    assert!(is_text(app, "C1"), "nothing is written over the preview");
+}
+
+fn is_text(app: &mut Harness<'_>, a1: &str) -> bool {
+    app.with_workbook(|workbook, sheet| workbook.cell(sheet, at(a1)).number.is_none())
+}
+
+fn with_a_number_as_text() -> Workbook {
+    let mut book = tripled();
+    book.set_input(SHEET, at("C1"), "'5").unwrap();
+    book
+}
+
+#[gpui_kit::test]
+fn numbers_found_over_the_preview_are_converted_after_cancel(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, with_a_number_as_text());
+    convert_c1_over_the_preview(&mut app);
+    app.dispatch(actions::CloseGoalSeek);
+    app.advance(SAVE_AGAIN_POLL * 2);
+    assert!(!is_text(&mut app, "C1"));
+    assert_eq!(app.input("A1"), "2");
+    app.undo();
+    assert!(is_text(&mut app, "C1"));
+    assert_eq!(app.input("A1"), "2");
+}
+
+#[gpui_kit::test]
+fn numbers_found_over_the_preview_are_converted_after_ok(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, with_a_number_as_text());
+    convert_c1_over_the_preview(&mut app);
+    app.dispatch(actions::KeepGoalSeek);
+    app.advance(SAVE_AGAIN_POLL * 2);
+    assert!(!is_text(&mut app, "C1"));
+    assert!(solved(&mut app));
 }
