@@ -384,6 +384,7 @@ fn parse_at_cell(
 #[derive(Default)]
 struct StoredFormulas {
     texts: Vec<String>,
+    // The first place of each text, but for the kept ones.
     by_hash: HashMap<u64, Vec<i32>>,
     hasher: RandomState,
 }
@@ -391,28 +392,35 @@ struct StoredFormulas {
 impl StoredFormulas {
     fn add(&mut self, formula: String) -> i32 {
         let known = self.by_hash.get(&self.hasher.hash_one(&formula));
-        let first = known
+        let place = known
             .into_iter()
             .flatten()
-            .copied()
-            .filter(|index| self.texts.get(*index as usize) == Some(&formula))
-            .min();
-        match first {
-            Some(index) => index,
-            None => self.push(formula),
+            .find(|index| self.texts.get(**index as usize) == Some(&formula));
+        if let Some(index) = place {
+            return *index;
         }
-    }
-
-    fn push(&mut self, formula: String) -> i32 {
-        let index = self.texts.len() as i32;
-        self.texts.push(String::new());
+        let index = self.keep_place();
         self.fill(index, formula);
         index
     }
 
+    fn keep_place(&mut self) -> i32 {
+        self.texts.push(String::new());
+        self.texts.len() as i32 - 1
+    }
+
     fn fill(&mut self, index: i32, formula: String) {
-        let hash = self.hasher.hash_one(&formula);
-        self.by_hash.entry(hash).or_default().push(index);
+        let places = self
+            .by_hash
+            .entry(self.hasher.hash_one(&formula))
+            .or_default();
+        let known = places
+            .iter_mut()
+            .find(|place| self.texts.get(**place as usize) == Some(&formula));
+        match known {
+            Some(place) => *place = index.min(*place),
+            None => places.push(index),
+        }
         self.texts[index as usize] = formula;
     }
 }
@@ -1158,7 +1166,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                                     (Some(index), None) => *index,
                                     (None, _) => {
                                         // Haven't bumped into the anchor cell yet: keep its place.
-                                        let index = shared_formulas.push(String::new());
+                                        let index = shared_formulas.keep_place();
                                         index_map.insert(si, index);
                                         waiting.insert(si);
                                         index

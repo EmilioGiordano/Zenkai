@@ -120,8 +120,9 @@ fn moved_reference(
         Some(':') => end_of_word(chars, end + 1),
         _ => end,
     };
-    // The sheets of `Q1:Q4!A1`.
-    if last_end > end && chars.get(last_end) == Some(&'!') {
+    // The sheets of `Q1:Q4!A1`, but not the first cell of `S!A1:S!B2`.
+    let after_sheet = start > 0 && chars[start - 1] == '!';
+    if last_end > end && chars.get(last_end) == Some(&'!') && !after_sheet {
         return Some((chars[start..last_end].iter().collect(), last_end));
     }
     let word: String = chars[start..end].iter().collect();
@@ -222,6 +223,7 @@ mod tests {
                 "SUM(Q1:Q4!B2)+SUM(Jan:Dec!B2:C2)",
                 "SUM(Q1:Q4!C4)+SUM(Jan:Dec!C4:D4)",
             ),
+            ("SUM(S!A1:S!B2)", "SUM(S!B3:S!C4)"),
             ("T1[[#All],[A1']]]+A1", "T1[[#All],[A1']]]+B3"),
             ("A1.B1+_A1+x.A1+1E5+Año1", "A1.B1+_A1+x.A1+1E5+Año1"),
             ("A1#+@A1+-A1%", "B3#+@B3+-B3%"),

@@ -29,6 +29,8 @@ pub(crate) fn split_unparsed(
                 FormulaEvent::SharedAnchor { si, job } => {
                     if converted.cell_texts.contains(&(sheet, *job)) {
                         anchors.insert(*si, (*job, *slot));
+                    } else {
+                        anchors.remove(si);
                     }
                 }
                 FormulaEvent::SharedChild { si } => {
