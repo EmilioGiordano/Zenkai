@@ -854,9 +854,9 @@ impl<'a> Model<'a> {
         }
     }
 
-    // `@ROW(A:A)` needs only the first number, not a million of them. None when `node` is
-    // neither ROW nor COLUMN.
-    pub(crate) fn first_row_or_column(
+    // `@ROW(A:A)` needs only the first number, not a million of them, and `@FORMULATEXT(A:A)`
+    // the first formula. None when `node` is none of ROW, COLUMN and FORMULATEXT.
+    pub(crate) fn first_of_reference(
         &mut self,
         node: &Node,
         cell: CellReferenceIndex,
@@ -867,6 +867,12 @@ impl<'a> Model<'a> {
         let first: fn(&Range) -> i32 = match kind {
             Function::Row => |range| range.left.row.min(range.right.row),
             Function::Column => |range| range.left.column.min(range.right.column),
+            Function::Formulatext if args.len() == 1 => {
+                return Some(match self.formulatext_reference(&args[0], cell) {
+                    Ok(range) => self.formula_text(range.left, cell),
+                    Err(error) => error,
+                });
+            }
             _ => return None,
         };
         Some(match self.numbered_reference(args, cell) {
@@ -1325,36 +1331,12 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let reference = match args[0].without_parentheses() {
-            node @ Node::ImplicitIntersection { .. } => match self.evaluate_argument(node, cell) {
-                error @ CalcResult::Error { .. } => return error,
-                reference => reference,
-            },
-            node => self.evaluate_reference_operand(node, cell),
+        let Range { left, right } = match self.formulatext_reference(&args[0], cell) {
+            Ok(range) => range,
+            Err(error) => return error,
         };
-        let CalcResult::Range { left, right } = reference else {
-            return CalcResult::new_error(
-                Error::ERROR,
-                cell,
-                "Argument must be a reference".to_string(),
-            );
-        };
-        if left.sheet != right.sheet {
-            return CalcResult::new_error(
-                Error::ERROR,
-                cell,
-                "3D ranges not supported".to_string(),
-            );
-        }
         if left == right {
-            return match self.get_english_cell_formula(left.sheet, left.row, left.column) {
-                Ok(Some(formula)) => CalcResult::String(formula),
-                _ => CalcResult::new_error(
-                    Error::NA,
-                    cell,
-                    "Reference does not have a formula".to_string(),
-                ),
-            };
+            return self.formula_text(left, cell);
         }
         let too_large = || {
             CalcResult::new_error(
@@ -1392,6 +1374,57 @@ impl<'a> Model<'a> {
             formulas.push(line);
         }
         CalcResult::Array(formulas)
+    }
+
+    fn formulatext_reference(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<Range, CalcResult> {
+        let (node, is_intersected) = match node.without_parentheses() {
+            Node::ImplicitIntersection { child, .. } => (child.as_ref(), true),
+            node => (node, false),
+        };
+        let CalcResult::Range { left, right } = self.evaluate_reference_operand(node, cell) else {
+            return Err(CalcResult::new_error(
+                Error::ERROR,
+                cell,
+                "Argument must be a reference".to_string(),
+            ));
+        };
+        if left.sheet != right.sheet {
+            return Err(CalcResult::new_error(
+                Error::ERROR,
+                cell,
+                "3D ranges not supported".to_string(),
+            ));
+        }
+        let range = Range { left, right };
+        if !is_intersected {
+            return Ok(range);
+        }
+        match implicit_intersection(&cell, &range) {
+            Some(reference) => Ok(Range {
+                left: reference,
+                right: reference,
+            }),
+            None => Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                format!("Error with Implicit Intersection in cell {cell:?}"),
+            )),
+        }
+    }
+
+    fn formula_text(&self, reference: CellReferenceIndex, cell: CellReferenceIndex) -> CalcResult {
+        match self.get_english_cell_formula(reference.sheet, reference.row, reference.column) {
+            Ok(Some(formula)) => CalcResult::String(formula),
+            _ => CalcResult::new_error(
+                Error::NA,
+                cell,
+                "Reference does not have a formula".to_string(),
+            ),
+        }
     }
 }
 
