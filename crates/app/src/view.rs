@@ -18,8 +18,8 @@ use zenkai_engine::{
 };
 use zenkai_grid::{
     CycleReference, Direction, EditCell, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden,
-    InsertLineBreak, Layout, MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SelectAll, SelectColumn,
-    SelectRow, SheetView, spans_all_columns, spans_all_rows,
+    InsertLineBreak, MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SelectAll, SelectColumn, SelectRow,
+    SheetView, spans_all_columns, spans_all_rows,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -927,19 +927,21 @@ impl Workspace {
         self.filter_bar.as_deref().map(|bar| &bar.view)
     }
 
-    fn sheet_view(&self) -> SheetView {
-        let Some(document) = self.documents.active() else {
+    fn sheet_view(&mut self) -> SheetView {
+        let Some(document) = self.documents.active_mut() else {
             return SheetView::default();
         };
         let sheet = document.sheet;
         let zoom = document.zoom();
+        let layout = document.layout();
         document
             .workbook()
-            .map(|wb| {
+            .zip(layout)
+            .map(|(wb, layout)| {
                 let (frozen_rows, frozen_cols) = wb.frozen(sheet);
                 SheetView {
                     used_end: wb.used_end(sheet),
-                    layout: Arc::new(Layout::from_sizes(&wb.sizes(sheet))),
+                    layout,
                     frozen_rows,
                     frozen_cols,
                     hidden: Hidden {
@@ -1676,6 +1678,7 @@ impl Workspace {
         let Some((shared, edits)) = document.take_batch() else {
             return;
         };
+        let mut layouts = document.take_layouts_before_batch();
         let generation = document.generation();
         let stale = StaleRequest {
             slot: document.stale_slot(),
@@ -1690,9 +1693,13 @@ impl Workspace {
         }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let errors = cx
+            let (errors, layouts) = cx
                 .background_executor()
-                .spawn(async move { document::run_batch_serving(&shared, edits, Some(stale)) })
+                .spawn(async move {
+                    let errors = document::run_batch_serving(&shared, edits, Some(stale));
+                    layouts.follow(&document::read_shared(&shared));
+                    (errors, layouts)
+                })
                 .await;
             let update = this.update(cx, |this, cx| {
                 this.previews.batch_finished(generation);
@@ -1737,6 +1744,7 @@ impl Workspace {
                     this.clear_calculating(quiet, cx);
                     return;
                 }
+                document.keep_layouts(layouts);
                 let lossy_changed = lossy_state(document) != lossy_before;
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();

@@ -10,7 +10,7 @@ use zenkai_engine::{
     Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Separators, Stamp,
     Unsupported, Workbook,
 };
-use zenkai_grid::{GridCell, ViewState};
+use zenkai_grid::{GridCell, Layout, ViewState};
 use zenkai_types::{
     CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, SheetZoom,
     WorkbookId,
@@ -22,6 +22,7 @@ use crate::entry::{FileSeen, display_name};
 use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
+use crate::sheet_layouts::SheetLayouts;
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
@@ -78,6 +79,9 @@ pub struct Document {
     untitled: u32,
     workbook: SharedWorkbook,
     stale: Arc<StaleSlot>,
+    layouts: SheetLayouts,
+    // Not to be read until they have followed the running batch.
+    layouts_before_batch: SheetLayouts,
     batch_running: bool,
     sheets_stale: bool,
     steps_left: StepsLeft,
@@ -247,6 +251,8 @@ impl Document {
             untitled,
             workbook: Arc::new(RwLock::new(workbook)),
             stale: Arc::default(),
+            layouts: SheetLayouts::default(),
+            layouts_before_batch: SheetLayouts::default(),
             batch_running: false,
             sheets_stale: false,
             steps_left,
@@ -307,14 +313,27 @@ impl Document {
 
     // The UI thread never waits: `None` means a recalculation holds the write lock.
     pub fn workbook(&self) -> Option<RwLockReadGuard<'_, Workbook>> {
-        match self.workbook.try_read() {
-            Ok(guard) => Some(guard),
-            Err(TryLockError::WouldBlock) => None,
-            Err(TryLockError::Poisoned(poisoned)) => {
-                tracing::error!("workbook lock poisoned by a failed job; reading it anyway");
-                Some(poisoned.into_inner())
-            }
+        read_if_free(&self.workbook)
+    }
+
+    // The layout of the sheet on screen. A running batch may have changed the sizes already,
+    // so what is built during one is not kept.
+    pub fn layout(&mut self) -> Option<Arc<Layout>> {
+        let workbook = read_if_free(&self.workbook)?;
+        if self.batch_running {
+            return Some(Arc::new(Layout::from_sizes(&workbook.sizes(self.sheet))));
         }
+        Some(self.layouts.get_or_build(&workbook, self.sheet))
+    }
+
+    // For the batch just taken: whoever runs it makes them follow it and gives them back once
+    // it has finished. If they never come back, the layouts are built again.
+    pub fn take_layouts_before_batch(&mut self) -> SheetLayouts {
+        std::mem::take(&mut self.layouts_before_batch)
+    }
+
+    pub fn keep_layouts(&mut self, followed: SheetLayouts) {
+        self.layouts = followed;
     }
 
     // Called when a batch of edits ends. `None` when there was nothing to review.
@@ -516,6 +535,7 @@ impl Document {
             return None;
         }
         self.batch_running = true;
+        self.layouts_before_batch = std::mem::take(&mut self.layouts);
         self.sheet_after_batch = self.sheet_after_queued.take();
         let mut edits = std::mem::take(&mut self.pending);
         if let Some(review) = self.review.follow_up() {
@@ -1079,6 +1099,17 @@ pub fn contents_of(
         .ok()
 }
 
+fn read_if_free(shared: &RwLock<Workbook>) -> Option<RwLockReadGuard<'_, Workbook>> {
+    match shared.try_read() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::WouldBlock) => None,
+        Err(TryLockError::Poisoned(poisoned)) => {
+            tracing::error!("workbook lock poisoned by a failed job; reading it anyway");
+            Some(poisoned.into_inner())
+        }
+    }
+}
+
 pub fn read_shared(shared: &RwLock<Workbook>) -> RwLockReadGuard<'_, Workbook> {
     shared.read().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1385,6 +1416,40 @@ pub fn run_batch_serving(
 mod tests {
     use super::*;
     use zenkai_engine::HighlightRule;
+    use zenkai_types::RowIdx;
+
+    #[test]
+    fn a_layout_is_never_kept_across_a_batch_it_did_not_follow() {
+        let workbook = Workbook::new_empty().unwrap();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+        let first_row = |document: &mut Document| {
+            let layout = document.layout().unwrap();
+            layout.row_height(RowIdx::default())
+        };
+        let resize = |document: &mut Document, pixels: f32| {
+            document.queue_in_test(Box::new(move |book| {
+                book.set_row_height(SheetId(0), RowIdx::default(), pixels)
+            }));
+        };
+        first_row(&mut document);
+
+        resize(&mut document, 50.0);
+        let (shared, edits) = document.take_batch().unwrap();
+        first_row(&mut document);
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+        assert_eq!(first_row(&mut document), 50.0);
+        assert!(document.finish_batch(document.generation()));
+        assert_eq!(first_row(&mut document), 50.0);
+
+        resize(&mut document, 70.0);
+        let (shared, edits) = document.take_batch().unwrap();
+        let mut layouts = document.take_layouts_before_batch();
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+        layouts.follow(&read_shared(&shared));
+        assert!(document.finish_batch(document.generation()));
+        document.keep_layouts(layouts);
+        assert_eq!(first_row(&mut document), 70.0);
+    }
 
     #[test]
     fn formula_view_shows_formulas_and_keeps_values() {
