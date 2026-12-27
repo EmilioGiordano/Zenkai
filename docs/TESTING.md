@@ -31,6 +31,10 @@ or a hang.
 | settings.json | `crates/agent/tests/fuzz_settings.rs` |
 | MCP JSON-RPC messages and tool calls | `crates/agent/tests/fuzz_mcp_message.rs` |
 | Data generation spec JSON | `crates/datagen/tests/fuzz_spec.rs` |
+| Markdown: how deep and how large a document is | `crates/app/tests/fuzz_markdown.rs` |
+| Markdown: colors of the editor | `crates/app/src/markdown_highlight/fuzz.rs` |
+| Markdown: links and images | `crates/app/src/markdown_fuzz.rs` |
+| Markdown: text and links of the release notes | `crates/app/src/markdown_restricted.rs` |
 | PDF host frames, requests and replies | `crates/pdf-host/tests/fuzz_frame.rs` |
 
 The number of cases is the `cases` value in each file. Raise it for a long local run.
