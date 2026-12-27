@@ -86,7 +86,8 @@ pub type TakenItems = Vec<(usize, String)>;
 struct Closing<'a> {
     scan: StringScan,
     held: Vec<u8>,
-    // Where `held` starts in the part.
+    // Where `held` starts in the part, and up to where the part is written or left out.
+    held_from: u64,
     written: u64,
     changes: StringChanges<'a>,
     // How many items have started, and whether the last one is left out.
@@ -106,6 +107,7 @@ impl<'a> Closing<'a> {
         }
         scan.push(root);
         Closing {
+            held_from: root.len() as u64,
             written: root.len() as u64,
             held: Vec::new(),
             scan,
@@ -129,22 +131,22 @@ impl<'a> Closing<'a> {
             let start = match mark {
                 ItemMark::Start(at) => at,
                 ItemMark::End(at) => {
-                    self.write_until(at, out)?;
                     if self.leaving_out {
+                        self.write_until(at, out)?;
                         self.keep_left_out()?;
+                        self.leaving_out = false;
                     }
-                    self.leaving_out = false;
                     continue;
                 }
             };
             self.check_none_left_out()?;
-            self.write_until(start, out)?;
             if let Some(((number, item), rest)) = self.changes.replaced.split_first()
                 && *number == self.items
             {
                 let content = item
                     .strip_suffix(ITEM_END)
                     .ok_or_else(|| invalid("no item"))?;
+                self.write_until(start, out)?;
                 out.write_all(content.as_bytes())?;
                 self.changes.replaced = rest;
                 self.leaving_out = true;
@@ -159,7 +161,11 @@ impl<'a> Closing<'a> {
             out.write_all(self.changes.appended)?;
             self.inserted = true;
         }
-        self.write_until(self.scan.scanned_bytes(), out)
+        self.write_until(self.scan.scanned_bytes(), out)?;
+        self.held
+            .drain(..self.written.saturating_sub(self.held_from) as usize);
+        self.held_from = self.written;
+        Ok(())
     }
 
     fn keep_left_out(&mut self) -> io::Result<()> {
@@ -181,13 +187,14 @@ impl<'a> Closing<'a> {
     }
 
     fn write_until(&mut self, position: u64, out: &mut impl Write) -> io::Result<()> {
-        let count = position.saturating_sub(self.written) as usize;
+        let until = position.max(self.written);
+        let place = |at: u64| at.saturating_sub(self.held_from) as usize;
+        let bytes = &self.held[place(self.written)..place(until)];
         match self.leaving_out {
-            true => self.left_out.extend_from_slice(&self.held[..count]),
-            false => out.write_all(&self.held[..count])?,
+            true => self.left_out.extend_from_slice(bytes),
+            false => out.write_all(bytes)?,
         }
-        self.held.drain(..count);
-        self.written += count as u64;
+        self.written = until;
         Ok(())
     }
 
