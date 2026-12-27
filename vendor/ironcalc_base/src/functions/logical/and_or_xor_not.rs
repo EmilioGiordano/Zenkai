@@ -76,7 +76,11 @@ impl<'a> Model<'a> {
 
         let mut result = None;
         for arg in args {
-            match self.evaluate_argument(arg, cell) {
+            let value = match self.evaluate_node_in_context(arg, cell) {
+                text @ CalcResult::String(_) => self.with_its_cell(text, arg, cell),
+                value => value,
+            };
+            match value {
                 CalcResult::Boolean(value) => result = Some(fold_fn(result, value)),
                 CalcResult::Number(value) => result = Some(fold_fn(result, value != 0.0)),
                 CalcResult::Range { left, right } => {

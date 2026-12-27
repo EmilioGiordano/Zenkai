@@ -99,6 +99,32 @@ impl<'a> Model<'a> {
         }
     }
 
+    // The reference instead of `value`, which `node` gave, when it is that of a cell. Asked only for
+    // a text or a boolean: read as references, the names that hold an array would build it again.
+    pub(crate) fn with_its_cell(
+        &mut self,
+        value: CalcResult,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match node.without_parentheses() {
+            Node::DefinedNameKind(_)
+            | Node::NamedVariableKind { .. }
+            | Node::ImplicitIntersection { .. }
+            | Node::FunctionKind {
+                kind:
+                    Function::Index
+                    | Function::If
+                    | Function::Ifs
+                    | Function::Switch
+                    | Function::Choose
+                    | Function::Xlookup,
+                ..
+            } => self.evaluate_argument(node, cell),
+            _ => value,
+        }
+    }
+
     // Excel takes the top left value of an array with an `@`, whatever the cell's position.
     pub(crate) fn top_left_value(
         &self,
