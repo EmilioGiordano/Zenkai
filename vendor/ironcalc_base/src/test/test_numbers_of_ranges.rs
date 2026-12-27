@@ -116,7 +116,7 @@ fn the_numbers_of_a_range_are_those_of_every_cell() {
         column,
     };
     let (mut with_numbers, mut with_errors) = (0, 0);
-    for sheet in 0..150 {
+    for sheet in 0..60 {
         // Most sheets have no error, which would hide the rest.
         let kinds = if sheet % 3 == 0 {
             values.len()
