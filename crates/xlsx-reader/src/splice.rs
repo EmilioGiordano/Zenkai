@@ -243,7 +243,7 @@ impl<R: Read> Scanner<R> {
     }
 }
 
-fn tag_name(tag: &[u8]) -> &[u8] {
+pub(crate) fn tag_name(tag: &[u8]) -> &[u8] {
     let inner = tag
         .strip_prefix(b"</")
         .or_else(|| tag.strip_prefix(b"<"))

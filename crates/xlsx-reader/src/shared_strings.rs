@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 
 use crate::end_spaces::{EndSpaces, SpaceMarker};
 use crate::layout::{ItemMark, StringScan, skipped_markup};
-use crate::splice::attribute_span;
+use crate::splice::{attribute_span, tag_name};
 use crate::stream::{CHUNK_BYTES, Guard};
 
 // IronCalc's importer reads the shared strings from this path whatever the
@@ -79,7 +79,7 @@ fn declared_as_utf8(prolog: &[u8]) -> Cow<'_, [u8]> {
         0
     };
     let declaration = &prolog[mark..];
-    if !declaration.starts_with(b"<?xml") {
+    if tag_name(declaration) != b"?xml" {
         return Cow::Borrowed(prolog);
     }
     match attribute_span(declaration, b"encoding") {
@@ -319,6 +319,7 @@ mod tests {
         for kept in [
             "",
             "<!-- encoding='x' -->",
+            "<?xml-stylesheet encoding='x'?>",
             "<?xml version='1.0'?>",
             "<?xml version='1.0' encoding='utf-8'?>",
         ] {
