@@ -9,7 +9,7 @@ use ironcalc_base::{
     cell_store::CellStore,
     expressions::{
         parser::{stringify::to_rc_format, DefinedNameS},
-        token::{get_error_by_english_name, Error},
+        token::Error,
         types::CellReferenceRC,
         utils::{column_to_number, is_valid_row, parse_reference_a1},
     },
@@ -31,6 +31,7 @@ use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
     part_names::{is_external, relationship_part_name, relationships_part, PartEntries},
+    rich_errors::{stored_error, ErrorOf, RichErrors},
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, SharedStrings},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
@@ -382,6 +383,7 @@ fn get_cell_from_excel(
     rich_text_inline: Option<String>,
     anchor_cell: Option<(i32, i32)>,
     array_kind: CellArrayKind,
+    rich_errors: Option<&RichErrors>,
 ) -> Cell {
     // Possible cell types:
     // 18.18.11 ST_CellType (Cell Type)
@@ -428,27 +430,16 @@ fn get_cell_from_excel(
                 }
             }
             "e" => {
-                // For compatibility reasons Excel does not put the value #SPILL! but adds it as a metadata
-                // Older engines would just import #VALUE!
-                let mut error_name = cell_value.unwrap_or("#ERROR!");
-                if error_name == "#VALUE!" && value_metadata.is_some() {
-                    error_name = match value_metadata {
-                        Some("1") => "#CALC!",
-                        Some("2") => "#SPILL!",
-                        _ => error_name,
-                    }
-                }
+                let stored = |of| stored_error(cell_value, value_metadata, of, rich_errors);
                 if let Some(anchor) = anchor_cell {
                     Cell::new_spill_cell(
                         cell_style,
                         anchor,
-                        SpillValue::Error(
-                            get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
-                        ),
+                        SpillValue::Error(stored(ErrorOf::Formula)),
                     )
                 } else {
                     Cell::ErrorCell {
-                        ei: get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
+                        ei: stored(ErrorOf::Cell),
                         s: cell_style,
                     }
                 }
@@ -518,25 +509,13 @@ fn get_cell_from_excel(
             "n" => make_cell(FormulaValue::Number(
                 cell_value.unwrap_or("0").parse::<f64>().unwrap_or(0.0),
             )),
-            "e" => {
-                // For compatibility reasons Excel does not put the value #SPILL! but adds it as a metadata
-                // Older engines would just import #VALUE!
-                let mut error_name = cell_value.unwrap_or("#ERROR!");
-                if error_name == "#VALUE!" && value_metadata.is_some() {
-                    error_name = match value_metadata {
-                        Some("1") => "#CALC!",
-                        Some("2") => "#SPILL!",
-                        _ => error_name,
-                    }
-                }
-                make_cell(FormulaValue::read_as_error(
-                    StoredKind::Error,
-                    get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
-                    format!("{sheet_name}!{cell_ref}"),
-                    cell_value,
-                    value_metadata,
-                ))
-            }
+            "e" => make_cell(FormulaValue::read_as_error(
+                StoredKind::Error,
+                stored_error(cell_value, value_metadata, ErrorOf::Formula, rich_errors),
+                format!("{sheet_name}!{cell_ref}"),
+                cell_value,
+                value_metadata,
+            )),
             "s" => {
                 // Not implemented
                 make_cell(FormulaValue::read_as_error(
@@ -800,6 +779,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     dxfs: &mut Vec<Dxf>,
     style_count: usize,
     room_for_rules: &mut RuleRoom,
+    rich_errors: Option<&RichErrors>,
 ) -> Result<LoadedSheet, XlsxError> {
     let sheet_name = &settings.name;
     let sheet_id = settings.id;
@@ -1229,6 +1209,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                 cell_rich_text,
                 anchor_cell,
                 array_kind,
+                rich_errors,
             );
             data_row.push((column_index, cell));
         }
@@ -1314,6 +1295,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     theme: &Theme,
     dxfs: &mut Vec<Dxf>,
     style_count: usize,
+    rich_errors: Option<&RichErrors>,
 ) -> Result<LoadedSheets, XlsxError> {
     // load comments and tables
     let mut comments = HashMap::new();
@@ -1366,6 +1348,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 dxfs,
                 style_count,
                 &mut room_for_rules,
+                rich_errors,
             )?;
             if loaded.is_selected {
                 selected_sheet = sheet_index;
