@@ -2,7 +2,7 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use zenkai_engine::EngineError;
-use zenkai_i18n::t;
+use zenkai_i18n::{number, t};
 
 use crate::files::LoadFailure;
 
@@ -67,6 +67,11 @@ fn engine_reason(error: &EngineError) -> String {
         EngineError::Read { source, .. } => io_error_reason(source, Access::Read),
         EngineError::Write { source, .. } => io_error_reason(source, Access::Write),
         EngineError::UnlistedLink(number) => t!("save.unlisted_link", number = number),
+        EngineError::TooManyLinks { listed, limit } => t!(
+            "save.too_many_links",
+            listed = number(*listed as u64),
+            limit = number(*limit as u64)
+        ),
         other => other.to_string(),
     }
 }
@@ -117,7 +122,10 @@ pub fn save_failure(path: &Path, error: &EngineError) -> Failure {
 
 // Every place refuses the same workbook for what it holds.
 pub fn offers_another_location(error: &EngineError) -> bool {
-    !matches!(error, EngineError::UnlistedLink(_))
+    !matches!(
+        error,
+        EngineError::UnlistedLink(_) | EngineError::TooManyLinks { .. }
+    )
 }
 
 pub fn offer_another_location(failure: Failure) -> Failure {
