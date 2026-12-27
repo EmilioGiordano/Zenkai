@@ -60,7 +60,7 @@ fn unescaped(text: &str) -> String {
 }
 
 struct Folder {
-    // What goes before the first folder in an address: `/C:`, `//server/share` or nothing.
+    // What goes before the first folder: `C:`, `//server/share` or nothing.
     root: String,
     segments: Vec<Segment>,
 }
@@ -78,7 +78,7 @@ impl Folder {
                 Component::Prefix(prefix) => {
                     folder.root = match prefix.kind() {
                         Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-                            format!("/{}:", char::from(letter.to_ascii_uppercase()))
+                            format!("{}:", char::from(letter.to_ascii_uppercase()))
                         }
                         Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
                             let share = Segment::of_folder(share.to_str()?).written;
@@ -153,11 +153,9 @@ impl MovedLinks {
             written.join("/")
         };
         if !self.from.root.eq_ignore_ascii_case(&self.to.root) {
-            let root = match self.from.root.starts_with("//") {
-                true => format!("file:{}", self.from.root),
-                false => format!("file://{}", self.from.root),
-            };
-            return Some(format!("{root}/{}{place}", written(&folders)));
+            // With the separators Excel writes in a full path.
+            let path = format!("{}/{}", self.from.root, written(&folders)).replace('/', "\\");
+            return Some(format!("file:///{path}{place}"));
         }
         let shared = self.to.shared_with(&folders);
         let up = "../".repeat(self.to.segments.len() - shared);
@@ -262,10 +260,10 @@ mod tests {
     #[test]
     fn another_drive_or_server_is_named_in_full() {
         for (from, expected) in [
-            ("C:\\x y\\from.xlsx", "file:///C:/x%20y/Book.xlsx"),
+            ("C:\\x y\\from.xlsx", r"file:///C:\x%20y\Book.xlsx"),
             (
                 "\\\\server\\my share\\x\\from.xlsx",
-                "file://server/my%20share/x/Book.xlsx",
+                r"file:///\\server\my%20share\x\Book.xlsx",
             ),
         ] {
             let written = moved(from, "D:\\to.xlsx", "Book.xlsx");
