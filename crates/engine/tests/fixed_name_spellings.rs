@@ -1,8 +1,8 @@
 // Spec: open + save without edits leaves the file equivalent, and an edit is never lost. The
 // readers open the shared strings, the styles, the document properties and the workbook with
-// its relationships by a fixed name; a writer may spell those entries with other case or with empty or `.`
-// segments. Their contents must still load, and a save write each part where the package
-// keeps it.
+// its relationships by a fixed name; a writer may spell those entries with other case or with
+// empty or `.` segments. Their contents must still load, and a save write each part where the
+// package keeps it.
 #![allow(
     clippy::unwrap_used,
     reason = "a failed unwrap in a test is a failed test"
@@ -12,15 +12,12 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{DocProperties, Format, Formula, Image, Workbook as Source};
+use rust_xlsxwriter::{DocProperties, Format, Formula, Table, Workbook as Source};
 use zenkai_engine::{
     Engine, ReaderComparison, SaveTarget, Unsupported, Workbook, XlsxReader, compare_readers,
     open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, CellView, Range, SheetId, StyleChange};
-
-mod support;
-use support::pixel_png::PIXEL_PNG;
 
 const SHARED_STRINGS: &str = "xl/sharedStrings.xml";
 const STYLES: &str = "xl/styles.xml";
@@ -63,7 +60,8 @@ fn pos(a1: &str) -> CellPos {
 
 // Text cells, which live in the shared strings, a bold number with its own format, which
 // lives in the styles, a formula over the text, an author in the document properties, and a
-// picture, so that the unsupported kinds compared are not two empty lists.
+// table, so that the unsupported kinds compared are not two empty lists. No picture: a part
+// spelled through `xl/media/` that is taken for one has to show.
 fn plain(dir: &Path) -> PathBuf {
     let path = dir.join("plain.xlsx");
     let mut book = Source::new();
@@ -75,8 +73,7 @@ fn plain(dir: &Path) -> PathBuf {
     data.write_number_with_format(0, 1, 1.5, &bold).unwrap();
     data.write_formula(0, 2, Formula::new("=A1&\"!\"").set_result("alpha!"))
         .unwrap();
-    data.insert_image(4, 2, &Image::new_from_buffer(&PIXEL_PNG).unwrap())
-        .unwrap();
+    data.add_table(0, 4, 2, 5, &Table::new()).unwrap();
     book.save(&path).unwrap();
     path
 }
@@ -147,7 +144,7 @@ fn parts_read_by_name_open_under_another_spelling() {
         );
         for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
             let twin = open_xlsx_with(&plain, reader).unwrap();
-            assert!(twin.unsupported.contains(&Unsupported::Images));
+            assert_eq!(twin.unsupported, [Unsupported::Tables]);
             let opened = open_xlsx_with(&spelled, reader).unwrap();
             assert_eq!(opened.fallback, None, "{index} {reader:?}");
             assert_eq!(opened.unsupported, twin.unsupported, "{index} {reader:?}");
