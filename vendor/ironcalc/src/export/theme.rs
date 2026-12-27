@@ -1,9 +1,11 @@
 use ironcalc_base::types::Theme;
 
+use super::escape::escape_xml;
+
 pub(crate) fn get_theme_xml(theme: &Theme) -> String {
     format!(
         include_str!("theme1.xml"),
-        name = &theme.name,
+        name = escape_xml(&theme.name),
         dk1 = &theme.dk1.trim_start_matches('#'),
         lt1 = &theme.lt1.trim_start_matches('#'),
         dk2 = &theme.dk2.trim_start_matches('#'),

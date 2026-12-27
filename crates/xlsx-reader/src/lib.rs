@@ -3,6 +3,7 @@
 mod assemble;
 mod base;
 mod diff;
+mod document_details;
 mod drawing_cells;
 mod end_spaces;
 mod external_links;
@@ -16,6 +17,7 @@ mod nesting;
 mod notes;
 mod package;
 mod parallel;
+mod rich_errors;
 mod shapes;
 mod shared_strings;
 mod sheet_data;
@@ -49,6 +51,7 @@ pub use base::{
     BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
 };
 pub use diff::workbook_differences;
+pub use document_details::{DocumentDetails, document_details};
 pub use end_spaces::EndSpaces;
 pub use external_links::{
     ExternalLink, ExternalLinks, MAX_EXTERNAL_LINK_BYTES, MAX_EXTERNAL_LINKS, PackageLists,
@@ -61,6 +64,7 @@ pub use load_calculation::with_full_calculation;
 pub use nesting::check_joined_nesting;
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use package::TextUsers;
+pub use rich_errors::importer_rich_errors;
 pub use shared_strings::{SHARED_STRINGS_PART, StringChanges};
 pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheet, with_sheets_in_order};
 pub use sheet_removal::{Removal, RemovedSheet};
@@ -275,9 +279,12 @@ fn read_phases<R: Read + Seek>(
     let meter = &meter;
     tracing::info_span!("open_check_archive").in_scope(|| limits::check_archive(&mut archive))?;
     let budgets = Budgets::with_whole_cap(plan.cells, plan.whole_cap).with_stop(cancel.clone());
-    let package = tracing::info_span!("open_read_package")
+    let mut package = tracing::info_span!("open_read_package")
         .in_scope(|| read_package(&mut archive, meter, &budgets))?;
     package.check_no_part_is_skipped()?;
+    let mut entries = PartEntries::default();
+    package.rich_errors = rich_errors::rich_errors(&mut archive, &mut entries, meter, &budgets)?;
+    let package = package;
 
     let positions: std::collections::HashMap<&str, usize> = package
         .worksheets
@@ -301,7 +308,6 @@ fn read_phases<R: Read + Seek>(
     }
     drop(declared_span);
     // The importer reads these two by name, under whatever spelling the archive keeps them.
-    let mut entries = PartEntries::default();
     let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
     let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
     if positions.contains_key(strings_name.as_str()) {
@@ -346,7 +352,7 @@ fn read_phases<R: Read + Seek>(
     drop(entries_span);
     check_not_cancelled(cancel)?;
 
-    let strings = tracing::info_span!("open_shared_strings").in_scope(|| {
+    let shared = tracing::info_span!("open_shared_strings").in_scope(|| {
         guarded(|| string_items::shared_strings(&mut archive, &strings_name, meter, &budgets))
     })?;
     check_not_cancelled(cancel)?;
@@ -381,7 +387,8 @@ fn read_phases<R: Read + Seek>(
         guarded(|| {
             ironcalc::import::load_from_xlsx_bytes_reporting(
                 &stub,
-                Some(strings),
+                Some(shared.strings),
+                None,
                 name,
                 locale,
                 timezone,
@@ -444,6 +451,7 @@ fn read_phases<R: Read + Seek>(
         names_place: package.names_place,
         sheet_links,
         shared_formulas: Vec::new(),
+        text_runs: std::collections::BTreeMap::new(),
         refused_values: cells.iter().map(|cells| cells.refused_value).collect(),
     };
     let names = Names {
@@ -464,7 +472,10 @@ fn read_phases<R: Read + Seek>(
     tracing::info_span!("open_fill")
         .in_scope(|| {
             guarded(|| {
-                layout.shared_formulas = assemble::fill(&mut workbook, cells, converted)?;
+                let filled = assemble::fill(&mut workbook, cells, converted, &shared.runs)?;
+                layout.shared_formulas = filled.shared_formulas;
+                layout.text_runs = shared.runs;
+                layout.text_runs.extend(filled.text_runs);
                 Ok(workbook)
             })
         })

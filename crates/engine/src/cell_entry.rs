@@ -743,6 +743,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_date_refused_by_an_array_leaves_the_format_alone() {
+        let dates = YearlessDates {
+            language: Language::English,
+            this_year: 2026,
+        };
+        let format = |book: &Workbook, a1: &str| book.cell(SHEET, at(a1)).style.num_fmt.clone();
+        let mut book = arrays();
+        let steps = book.model.undo_depth();
+        assert!(book.enter_typed(SHEET, at("A2"), "3/5", dates).is_err());
+        let area = Range::parse_a1("A3:A4").unwrap();
+        assert!(
+            book.fill_typed(SHEET, at("A3"), "3/5", area, dates)
+                .is_err()
+        );
+        for a1 in ["A2", "A3", "A4"] {
+            assert_eq!(format(&book, a1), "general", "{a1}");
+        }
+        assert_eq!(book.model.undo_depth(), steps);
+        book.enter_typed(SHEET, at("A4"), "3/5", dates).unwrap();
+        assert_ne!(format(&book, "A4"), "general");
+    }
+
     // The array now over the cells refuses the write after the formats were given.
     #[test]
     fn a_refused_restore_leaves_the_formats_as_they_were() {

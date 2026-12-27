@@ -174,7 +174,7 @@ impl Workspace {
         let sheet = write.target.sheet;
         let (origin, rows, selection) =
             (write.block.origin, write.block.rows, write.block.selection);
-        self.edit(window, cx, move |workbook| {
+        self.edit_on(sheet, window, cx, move |workbook, sheet| {
             workbook.set_inputs(sheet, origin, &rows)
         });
         self.grid.update(cx, |grid, cx| {
