@@ -1,6 +1,5 @@
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use bitcode::{Decode, Encode};
@@ -112,18 +111,12 @@ impl Block {
             .map_err(|index| low + index)
     }
 
-    // Drops the rows left without cells; one that never had any stays. Whether any cell went.
-    fn move_columns(&mut self, landing: &impl Fn(i32) -> Option<i32>) -> bool {
-        let mut lost_cells = false;
+    // Drops the rows left without cells; one that never had any stays.
+    fn move_columns(&mut self, landing: &impl Fn(i32) -> Option<i32>) {
         let kept: Vec<bool> = self
             .rows
             .iter_mut()
-            .map(|row| {
-                let before = row.cells.len();
-                let kept = before == 0 || row.move_columns(landing);
-                lost_cells |= row.cells.len() < before;
-                kept
-            })
+            .map(|row| row.columns.is_empty() || row.move_columns(landing))
             .collect();
         if kept.contains(&false) {
             let mut keeps = kept.iter();
@@ -131,7 +124,6 @@ impl Block {
             let mut keeps = kept.iter();
             self.rows.retain(|_| keeps.next() == Some(&true));
         }
-        lost_cells
     }
 }
 
@@ -167,9 +159,10 @@ fn over_blocks(blocks: &mut [Block], work: impl Fn(&mut Block) + Sync) {
     });
 }
 
-// How many cells of room the rows may keep once cells are taken out, at 36 bytes each: 38 MB,
-// or twice that after removals one by one, counted each time they reach it. It is one for each
-// row, so undo and redo of one column in turns, even of a full sheet, move no row.
+// How many cells of room the rows may keep after an undo takes cells out, at 36 bytes each:
+// 38 MB. It is one for each row, so undo and redo of one column in turns, even of a full sheet,
+// move no row. Cells removed one by one are counted up to it before the room is looked at, so
+// they can leave just under twice that, 76 MB, on top of the slack of rows that grew.
 const SPARE_CELLS: usize = LAST_ROW as usize;
 
 /// Cells of a worksheet, addressed by (row, column). It is row first, like the xlsx format.
@@ -185,7 +178,7 @@ pub struct CellStore {
     firsts: Vec<i32>,
     blocks: Vec<Block>,
     row_count: usize,
-    // Cells removed one by one since the room they leave was last counted.
+    // Cells `remove_undone` removed since the room they leave was last looked at.
     #[bitcode(skip)]
     removed: usize,
 }
@@ -365,17 +358,32 @@ impl CellStore {
         if cells.columns.is_empty() {
             self.remove_row(row);
         }
-        // Counting reads every row, which is little for each of so many removals.
+        Some(removed)
+    }
+
+    /// `remove` for the undo of an edit that made the cell. The room of so many of them goes
+    /// back; `remove` keeps it, as its undo puts the cells there again.
+    pub(crate) fn remove_undone(&mut self, row: i32, column: i32) {
+        if self.remove(row, column).is_none() {
+            return;
+        }
         self.removed += 1;
         if self.removed >= SPARE_CELLS {
             self.removed = 0;
             self.give_room_back();
         }
-        Some(removed)
     }
 
-    fn give_room_back(&mut self) {
-        if self.spare_cells() > SPARE_CELLS {
+    /// Gives the room of the rows back once they hold too much. Not for an edit that deletes
+    /// cells: its undo would grow each row again, one cell at a time.
+    pub(crate) fn give_room_back(&mut self) {
+        let mut spare = 0;
+        let mut rows = self.blocks.iter().flat_map(|block| &block.rows);
+        let is_too_much = rows.any(|row| {
+            spare += row.spare();
+            spare > SPARE_CELLS
+        });
+        if is_too_much {
             over_blocks(&mut self.blocks, |block| {
                 block.rows.iter_mut().for_each(Row::give_room_back);
             });
@@ -439,16 +447,8 @@ impl CellStore {
     /// Moves the cells of each column to where `landing` puts it, or drops them for `None`.
     /// No two columns can land on the same one. A row left without cells is removed.
     pub(crate) fn move_columns(&mut self, landing: impl Fn(i32) -> Option<i32> + Sync) {
-        let lost_cells = AtomicBool::new(false);
-        over_blocks(&mut self.blocks, |block| {
-            if block.move_columns(&landing) {
-                lost_cells.store(true, Ordering::Relaxed);
-            }
-        });
+        over_blocks(&mut self.blocks, |block| block.move_columns(&landing));
         self.settle_blocks();
-        if lost_cells.into_inner() {
-            self.give_room_back();
-        }
     }
 
     /// Replaces the whole row, keeping it even when `cells` is empty.
@@ -691,10 +691,13 @@ mod tests {
         let first_only = |column| (column == 1).then_some(1);
         let mut kept = store_with_run(1024, 1024);
         kept.move_columns(first_only);
+        kept.give_room_back();
         assert_eq!(kept.spare_cells(), FULL_COLUMN);
 
         let mut given_back = store_with_run(1024, 1025);
         given_back.move_columns(first_only);
+        assert_eq!(given_back.spare_cells(), 1024 * 1025);
+        given_back.give_room_back();
         assert_eq!(given_back.spare_cells(), 0);
         assert_eq!(given_back, kept);
         assert!((1..=1024).all(|row| given_back.get(row, 1) == Some(&cell(row))));
@@ -706,6 +709,7 @@ mod tests {
         store.insert_row(1, (1..=80).map(|column| (column, cell(column))));
         store.insert_empty_run(1, 81..=90, 7);
         store.move_columns(|column| (column <= 80).then_some(column));
+        store.give_room_back();
         assert_eq!(store.row_len(1), 80);
         assert_eq!(store.spare_cells(), 0);
     }
@@ -716,7 +720,7 @@ mod tests {
         let mut gone = 0;
         for row in 1..=1024 {
             for column in (2..=2049).rev() {
-                store.remove(row, column);
+                store.remove_undone(row, column);
                 gone += 1;
             }
             // It counts again from 0 each time it reaches a full column.
@@ -734,10 +738,11 @@ mod tests {
         let room = |store: &CellStore| store.row(2).unwrap().cells.as_ptr();
         let before = room(&store);
         for _ in 0..3 {
-            store.remove(2, 5);
+            store.remove_undone(2, 5);
             assert_eq!(store.spare_cells(), 1);
             store.insert(2, 5, cell(7));
             store.move_columns(|column| (column < 6).then_some(column));
+            store.give_room_back();
             store.insert_empty_run(2, 6..=10, 7);
             assert_eq!(room(&store), before);
         }

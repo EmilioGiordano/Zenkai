@@ -494,6 +494,8 @@ impl<'a> UserModel<'a> {
                     count,
                 } => {
                     self.shift_lines(&LineEdit::delete(*sheet, Axis::Column, *column, *count))?;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    worksheet.sheet_data.give_room_back();
                     needs_evaluation = true;
                 }
                 Diff::DeleteColumns {
