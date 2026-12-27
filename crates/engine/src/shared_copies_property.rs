@@ -923,3 +923,35 @@ fn undoing_a_spill_over_formatted_cells_may_end_the_used_range_earlier() {
     ];
     assert_eq!(undone_whole(&setups, &writes), (2, 0));
 }
+
+// D4:E4 is under what C3 spills by the time the step is done again, as undoing it leaves the
+// circle of A1 with another value.
+#[test]
+fn a_step_that_shares_a_formula_where_a_circle_makes_an_array_spill_is_done_again() {
+    let setups = [
+        set("A1", "=IF(D3>3,A1,\"no\")"),
+        set("B1", "0"),
+        set("E1", "=SEQUENCE(C7)"),
+        set("A3", "0"),
+        set("C3", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
+        set("A4", "0"),
+        Setup::Bold(area("A1:A2")),
+        Setup::IgnoreNumberText(at("C7")),
+    ];
+    let writes = [typed_at_a1("=A1*2", "D4:E4"), typed_at_a1("=A1*2", "A1")];
+    check(&setups, &writes, Steps::OneOpen, &Counts::default()).unwrap();
+}
+
+// Ctrl+Enter over E1:E5 and K1:K2. D2 gives E2 up when K1 is written, and takes it again when
+// the step is undone.
+#[test]
+fn ctrl_enter_over_two_areas_an_array_moves_between_is_done_again() {
+    let setups = [
+        set("K1", "1"),
+        set("D2", "=SEQUENCE(1,IF(OR(K1=1,ISNUMBER(E1)),2,1))"),
+    ];
+    for areas in [["E1:E5", "K1:K2"], ["K1:K2", "E1:E5"]] {
+        let writes = areas.map(|over| typed_at_a1("=$A1*0", over));
+        check(&setups, &writes, Steps::OneOpen, &Counts::default()).unwrap();
+    }
+}
