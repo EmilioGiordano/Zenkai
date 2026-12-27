@@ -181,7 +181,11 @@ impl<'a> Model<'a> {
 
     // The reference a function such as IF gives too, which `evaluate_reference_operand` reads as the
     // value of its cell.
-    fn reference_or_value(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn reference_or_value(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         match node.without_parentheses() {
             node @ Node::FunctionKind { .. } => self.evaluate_argument(node, cell),
             node => self.evaluate_reference_operand(node, cell),

@@ -89,6 +89,18 @@ impl<'a> Model<'a> {
         }
     }
 
+    // SUBTOTAL takes references only. A typed `@` is what lets another value reach it.
+    fn subtotal_operand(&mut self, arg: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let Node::ImplicitIntersection { child, .. } = arg.without_parentheses() else {
+            return self.evaluate_reference_operand(arg, cell);
+        };
+        let operand = self.evaluate_argument(child, cell);
+        match self.intersect(operand, cell) {
+            only @ (CalcResult::Range { .. } | CalcResult::Error { .. }) => only,
+            _ => CalcResult::new_error(Error::VALUE, cell, "Expected a reference".to_string()),
+        }
+    }
+
     fn subtotal_get_values(
         &mut self,
         args: &[Node],
@@ -105,7 +117,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_reference_operand(arg, cell) {
+                    match self.subtotal_operand(arg, cell) {
                         CalcResult::String(_) | CalcResult::Boolean(_) => {
                             // Skip
                         }

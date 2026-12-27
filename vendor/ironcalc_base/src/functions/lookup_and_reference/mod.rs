@@ -1385,12 +1385,16 @@ impl<'a> Model<'a> {
             Node::ImplicitIntersection { child, .. } => (child.as_ref(), true),
             node => (node, false),
         };
-        let CalcResult::Range { left, right } = self.evaluate_reference_operand(node, cell) else {
-            return Err(CalcResult::new_error(
-                Error::ERROR,
-                cell,
-                "Argument must be a reference".to_string(),
-            ));
+        let (left, right) = match self.reference_or_value(node, cell) {
+            CalcResult::Range { left, right } => (left, right),
+            error @ CalcResult::Error { .. } => return Err(error),
+            _ => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "Argument must be a reference".to_string(),
+                ))
+            }
         };
         if left.sheet != right.sheet {
             return Err(CalcResult::new_error(
