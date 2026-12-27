@@ -1,9 +1,11 @@
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use bitcode::{Decode, Encode};
 
+use crate::constants::LAST_ROW;
 use crate::types::Cell;
 
 /// Cells of one row: `columns` is strictly increasing and `cells[i]` sits at `columns[i]`.
@@ -64,6 +66,18 @@ impl Row {
         }
         !self.columns.is_empty()
     }
+
+    fn spare(&self) -> usize {
+        self.cells.capacity() - self.cells.len()
+    }
+
+    // The eighth a row grows by in `CellStore::insert_with_room` stays.
+    fn give_room_back(&mut self) {
+        if self.spare() > self.cells.len() / 8 {
+            self.columns.shrink_to_fit();
+            self.cells.shrink_to_fit();
+        }
+    }
 }
 
 // A row inserted between others moves the rest of its block, at most 52 KB (4 bytes of number
@@ -101,12 +115,18 @@ impl Block {
             .map_err(|index| low + index)
     }
 
-    // Drops the rows left without cells; one that never had any stays.
-    fn move_columns(&mut self, landing: &impl Fn(i32) -> Option<i32>) {
+    // Drops the rows left without cells; one that never had any stays. Whether any cell went.
+    fn move_columns(&mut self, landing: &impl Fn(i32) -> Option<i32>) -> bool {
+        let mut lost_cells = false;
         let kept: Vec<bool> = self
             .rows
             .iter_mut()
-            .map(|row| row.columns.is_empty() || row.move_columns(landing))
+            .map(|row| {
+                let before = row.cells.len();
+                let kept = before == 0 || row.move_columns(landing);
+                lost_cells |= row.cells.len() < before;
+                kept
+            })
             .collect();
         if kept.contains(&false) {
             let mut keeps = kept.iter();
@@ -114,6 +134,7 @@ impl Block {
             let mut keeps = kept.iter();
             self.rows.retain(|_| keeps.next() == Some(&true));
         }
+        lost_cells
     }
 }
 
@@ -149,6 +170,11 @@ fn over_blocks(blocks: &mut [Block], work: impl Fn(&mut Block) + Sync) {
     });
 }
 
+// How many cells of room the rows may keep once cells are taken out, at 36 bytes each: 38 MB,
+// or twice that after removals one by one, counted each time they reach it. It is one for each
+// row, so undo and redo of one column in turns, even of a full sheet, move no row.
+const SPARE_CELLS: usize = LAST_ROW as usize;
+
 /// Cells of a worksheet, addressed by (row, column). It is row first, like the xlsx format.
 /// A row can exist with no cells: the importer keeps the rows of the file, and the exporter
 /// writes them back.
@@ -162,6 +188,9 @@ pub struct CellStore {
     firsts: Vec<i32>,
     blocks: Vec<Block>,
     row_count: usize,
+    // Cells removed one by one since the room they leave was last counted.
+    #[bitcode(skip)]
+    removed: usize,
 }
 
 // How the rows are split into blocks depends on the edits they went through.
@@ -339,7 +368,21 @@ impl CellStore {
         if cells.columns.is_empty() {
             self.remove_row(row);
         }
+        // Counting reads every row, which is little for each of so many removals.
+        self.removed += 1;
+        if self.removed >= SPARE_CELLS {
+            self.removed = 0;
+            self.give_room_back();
+        }
         Some(removed)
+    }
+
+    fn give_room_back(&mut self) {
+        if self.spare_cells() > SPARE_CELLS {
+            over_blocks(&mut self.blocks, |block| {
+                block.rows.iter_mut().for_each(Row::give_room_back);
+            });
+        }
     }
 
     /// Makes room for `count` rows at `at`: that row and the ones below move down, and those
@@ -399,8 +442,16 @@ impl CellStore {
     /// Moves the cells of each column to where `landing` puts it, or drops them for `None`.
     /// No two columns can land on the same one. A row left without cells is removed.
     pub(crate) fn move_columns(&mut self, landing: impl Fn(i32) -> Option<i32> + Sync) {
-        over_blocks(&mut self.blocks, |block| block.move_columns(&landing));
+        let lost_cells = AtomicBool::new(false);
+        over_blocks(&mut self.blocks, |block| {
+            if block.move_columns(&landing) {
+                lost_cells.store(true, Ordering::Relaxed);
+            }
+        });
         self.settle_blocks();
+        if lost_cells.into_inner() {
+            self.give_room_back();
+        }
     }
 
     /// Replaces the whole row, keeping it even when `cells` is empty.
@@ -453,7 +504,7 @@ impl CellStore {
         self.blocks
             .iter()
             .flat_map(|block| &block.rows)
-            .map(|row| row.cells.capacity() - row.cells.len())
+            .map(Row::spare)
             .sum()
     }
 
