@@ -100,14 +100,15 @@ fn blanks_between_the_data_are_passed_over() {
     }
     for last in [9, 12, 40] {
         for target in 0..12 {
-            let ascending = values.iter().rev().find(|(_, value)| *value <= target);
-            let expected = ascending.map_or("#N/A".to_string(), |(row, _)| row.to_string());
-            let descending = format!("MATCH({},B1:B{last},-1)", -target);
+            let last_match = values.iter().rev().find(|(_, value)| *value <= target);
+            let expected = last_match.map_or("#N/A".to_string(), |(row, _)| row.to_string());
+            let up = format!("MATCH({target},A1:A{last})");
+            let down = format!("MATCH({},B1:B{last},-1)", -target);
             check(
                 &mut model,
                 &[
-                    (&format!("MATCH({target},A1:A{last})"), &expected),
-                    (&descending, &expected),
+                    (up.as_str(), expected.as_str()),
+                    (down.as_str(), expected.as_str()),
                 ],
             );
         }
