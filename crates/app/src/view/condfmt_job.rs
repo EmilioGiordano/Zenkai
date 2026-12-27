@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gpui_kit::*;
 use zenkai_engine::{ClearedRules, EngineError, RuleAdded, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::WorkbookId;
+use zenkai_types::{SheetId, WorkbookId};
 
 use super::condfmt::CondFmt;
 use super::{Severity, Workspace};
@@ -131,24 +131,32 @@ fn settle(outcome: Outcome) -> Settled {
 }
 
 impl Workspace {
-    // Queues `write` on the active document and shows the busy pill until it ends. False when
+    // Queues what `write_on` makes for `sheet` on the active document and shows the busy pill
+    // until it ends. False when
     // it was not queued, with the user told why.
-    pub(super) fn start_condfmt_job(
+    pub(super) fn start_condfmt_job<W>(
         &mut self,
         command: Command,
-        write: impl FnOnce(&mut Workbook, &dyn Fn() -> bool) -> Result<Written, EngineError>
-        + Send
-        + 'static,
+        sheet: SheetId,
+        write_on: impl FnOnce(SheetId) -> W + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> bool
+    where
+        W: FnOnce(&mut Workbook, &dyn Fn() -> bool) -> Result<Written, EngineError>
+            + Send
+            + 'static,
+    {
         let Some(document) = self.documents.active() else {
             return false;
         };
         let (document_id, mark) = (document.id, document.edit_mark());
         let slot = Slot::new();
         let cancel = Arc::new(AtomicBool::new(false));
-        let queued = self.edit(window, cx, edit(slot.clone(), Arc::clone(&cancel), write));
+        let (left, stop) = (slot.clone(), Arc::clone(&cancel));
+        let queued = self.edit_on(sheet, window, cx, move |workbook, sheet| {
+            edit(left, stop, write_on(sheet))(workbook)
+        });
         if !queued {
             self.refuse_unqueued_condfmt(cx);
             return false;
