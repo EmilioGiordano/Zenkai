@@ -1,7 +1,8 @@
 use gpui_kit::{MouseButton, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::EditMode;
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_i18n::t;
+use zenkai_types::{CellPos, Language, Range, SheetId};
 
 use super::Workspace;
 use super::harness::Harness;
@@ -100,6 +101,8 @@ fn a_refused_text_stays_in_the_editor(cx: &mut TestAppContext) {
         assert_eq!(app.input("A1"), "5", "{way}");
         assert_eq!(sheets(&mut app), 1, "{way}");
         assert!(app.notice_texts().len() > told, "{way}");
+        let too_long = t!("notice.formula_too_long").to_string();
+        assert!(app.notice_texts().contains(&too_long), "{way}");
         // With a menu open, Esc would close the menu and not the editor.
         app.press("escape");
         let typed = app.update(|workspace, cx| typed_in(workspace, cx));
@@ -134,6 +137,52 @@ fn ctrl_enter_that_would_split_an_array_keeps_the_text_and_the_selection(cx: &mu
     assert_eq!(typed, Some((CellPos::parse_a1("B1").unwrap(), "7".into())));
     assert_eq!(selected, Range::parse_a1("B1:C1").unwrap());
     assert_eq!(app.input("B1"), "");
+}
+
+// Each way of changing part of C1:C2, told with the words of Excel in both languages.
+#[gpui_kit::test]
+fn an_edit_of_part_of_an_array_is_refused_in_the_language_of_the_interface(
+    cx: &mut TestAppContext,
+) {
+    let ways: [(&str, Way); 5] = [
+        ("Enter", |app| {
+            app.select("C2");
+            app.type_text("7");
+            app.press("enter");
+            app.press("escape");
+        }),
+        ("Ctrl+Enter", |app| {
+            app.select("B1:C1");
+            app.type_text("7");
+            app.press("ctrl-enter");
+            app.press("escape");
+        }),
+        ("Delete", |app| {
+            app.select("C2");
+            app.press("delete");
+        }),
+        ("Insert rows", |app| {
+            app.select("A2:XFD2");
+            app.dispatch(actions::InsertRows);
+        }),
+        ("Delete rows", |app| {
+            app.select("A2:XFD2");
+            app.dispatch(actions::DeleteRows);
+        }),
+    ];
+    for (way, change) in ways {
+        let mut app = Harness::open(cx, book_with_an_array());
+        let formula = app.input("C1");
+        change(&mut app);
+        let told = app.notice_texts();
+        assert_eq!(told, [t!("notice.array_cells_kept")], "{way}");
+        assert_eq!(app.input("C1"), formula, "{way}");
+    }
+    let spanish = zenkai_i18n::embedded_catalog(Language::Spanish).unwrap();
+    assert_eq!(
+        spanish.get("notice.array_cells_kept"),
+        Some("No puedes cambiar parte de una matriz.")
+    );
 }
 
 #[gpui_kit::test]

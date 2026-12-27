@@ -129,7 +129,7 @@ impl Workspace {
                     self.focus_condfmt_field(field, window, cx);
                 }
             }
-            Verdict::Failed(error) => self.notify(Severity::Error, error.to_string(), cx),
+            Verdict::Failed(error) => self.notify_edit_error(&error, cx),
         }
     }
 

@@ -3035,7 +3035,7 @@ impl Workspace {
                         .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
                 }
             }
-            Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
+            Some(Err(error)) => self.notify_edit_error(&error, cx),
         }
     }
 

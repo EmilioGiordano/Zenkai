@@ -239,7 +239,7 @@ impl Workspace {
                     wizard.phase = Phase::Editing;
                     window.focus(&wizard.finish_focus.clone(), cx);
                 }
-                self.notify(Severity::Warning, error.to_string(), cx);
+                self.notify_edit_error(&error, cx);
             }
             Ok(plan) => {
                 if plan_is_clean(&plan) {
