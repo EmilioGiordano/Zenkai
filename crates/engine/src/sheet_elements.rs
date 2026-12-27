@@ -2209,14 +2209,16 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_element_naming_another_sheet_drops_every_linked_one() {
+    fn a_linked_element_naming_the_moved_sheet_drops_every_linked_one() {
         let mut sheet = elements(concat!(
             r#"<hyperlinks><hyperlink ref="A7" r:id="rId1"/>"#,
             r#"<hyperlink ref="A8" location="Other!A5"/></hyperlinks><drawing r:id="rId2"/>"#,
             r#"<sheetProtection sheet="1"/>"#
         ));
         sheet.links_read(&known(&OWN_SHEET));
-        sheet.moved_elsewhere("Moved");
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
+        assert_eq!(sheet.relationships(), Relationships::Kept);
+        sheet.moved_elsewhere("Other");
         assert_eq!(sheet.relationships(), Relationships::Dropped);
         assert_eq!(
             sheet.kinds(),
