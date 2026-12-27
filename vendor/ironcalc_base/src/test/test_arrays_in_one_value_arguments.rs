@@ -249,6 +249,8 @@ fn a_choice_gives_the_several_positions_it_holds() {
         ("NPV(0.1,IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "0"),
         ("COUNT(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "3"),
         ("SUM(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "0"),
+        ("SUM(IFNA(OFFSET(B1,ROW(B1:B3),0),0))", "#VALUE!"),
+        ("COUNTA(IFNA(OFFSET(B1,ROW(B1:B3),0),0))", "3"),
     ]);
 }
 
@@ -280,6 +282,7 @@ fn a_choice_that_gives_no_positions_reads_as_without_them() {
     }
     check(&[
         ("SUM(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),C1),1)", "1"),
+        ("AND(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),C1),TRUE)", "TRUE"),
         ("SUMPRODUCT(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B3))", "60"),
     ]);
     let mut model = model_with_cells();
@@ -305,6 +308,8 @@ fn rows_counts_the_positions_of_an_offset() {
         ("ROWS(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B5))", "5"),
         ("ROWS(OFFSET(B1,{1,2},0,2))", "1"),
         ("ROWS(OFFSET(B1,{1},0,2))", "1"),
+        ("ROWS(OFFSET(B1,ROW(B1:B3),NA()))", "3"),
+        ("ROWS(OFFSET(B1,{1,99999999},0))", "1"),
         ("COLUMNS(OFFSET(B1,ROW(B1:B3),0))", "1"),
         ("COLUMNS(OFFSET(B1,{0,1,2},0))", "3"),
         ("ROWS(OFFSET(B1,1,0,2))", "2"),
@@ -323,6 +328,7 @@ fn a_list_of_one_position_is_a_list() {
         ("SUM(INDEX(A1:B5,{1},0))", "1"),
         ("SUBTOTAL(9,OFFSET(B1,{1},0,2))", "50"),
         ("OFFSET(B1,{1},0)", "#VALUE!"),
+        ("INDIRECT({\"B1\"})", "#VALUE!"),
         ("ABS(OFFSET(B1,{1},0))", "#VALUE!"),
         ("MEDIAN(OFFSET(B1,{1},0))", "#VALUE!"),
         ("MEDIAN(OFFSET(B1,{1},0),1)", "#VALUE!"),
