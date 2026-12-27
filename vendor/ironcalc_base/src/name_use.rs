@@ -189,6 +189,8 @@ impl Model<'_> {
     /// The work of evaluating the cell itself is not of the name that reads it: it is done once,
     /// and whether it was done before depends on the order.
     pub(crate) fn evaluate_cell(&mut self, cell: CellReferenceIndex) -> CalcResult {
+        #[cfg(test)]
+        crate::test::util::note_cell_read();
         let is_repeating = std::mem::take(&mut self.name_use.is_repeating);
         if is_repeating {
             self.count_work(1);

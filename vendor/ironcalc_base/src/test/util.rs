@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::cell::Cell as Counter;
+
 use crate::dependency_index::CellKey;
 use crate::expressions::types::{Area, CellReferenceIndex};
 use crate::model::Model;
@@ -8,6 +10,21 @@ use crate::user_model::recalculation::Edits;
 
 pub fn new_empty_model<'a>() -> Model<'a> {
     Model::new_empty("model", "en", "UTC", "en").unwrap()
+}
+
+thread_local! {
+    static CELLS_READ: Counter<u64> = const { Counter::new(0) };
+}
+
+pub(crate) fn note_cell_read() {
+    CELLS_READ.with(|read| read.set(read.get() + 1));
+}
+
+/// How many times `run` copied the value of a cell, having evaluated it or not.
+pub(crate) fn cells_read_by(run: impl FnOnce()) -> u64 {
+    let before = CELLS_READ.with(Counter::get);
+    run();
+    CELLS_READ.with(Counter::get) - before
 }
 
 pub(crate) fn edits_of(cells: &[CellKey]) -> Edits {
