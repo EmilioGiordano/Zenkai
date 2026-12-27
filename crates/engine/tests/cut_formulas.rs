@@ -633,6 +633,28 @@ fn a_name_of_a_whole_column_follows_its_cut_into_the_file() {
     assert!(workbook.contains(">Sheet1!$D:$D<"), "{workbook}");
 }
 
+#[test]
+fn a_name_of_a_whole_row_follows_its_cut_and_still_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("name.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 1.0).unwrap();
+    sheet
+        .write_formula(4, 0, Formula::new("=SUM(All)"))
+        .unwrap();
+    source.define_name("All", "=Sheet1!$1:$1").unwrap();
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    paste_cut(&mut book, row(1), SHEET, at("A8"));
+    book.set_input(SHEET, at("B8"), "2").unwrap();
+    assert_eq!(book.cell(SHEET, at("A5")).text, "3");
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let workbook = part(&path, "xl/workbook.xml");
+    assert!(workbook.contains(">Sheet1!$8:$8<"), "{workbook}");
+}
+
 // Whether a cell the column has no entry for shows as bold, and the width of the column.
 fn look(book: &Workbook, sheet: SheetId, column: &str) -> (bool, Option<f32>) {
     let bold = book.cell(sheet, at(&format!("{column}20"))).style.bold;
