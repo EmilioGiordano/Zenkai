@@ -201,7 +201,7 @@ impl Workspace {
         let depth = Arc::new(AtomicUsize::new(0));
         let reached = Arc::clone(&depth);
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
-        let queued = self.edit(window, cx, move |wb| {
+        let queued = self.edit_on(sheet, window, cx, move |wb, sheet| {
             if change == LineChange::Insert {
                 let inserts: Vec<_> = edit_runs
                     .iter()

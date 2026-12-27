@@ -131,7 +131,11 @@ impl Workspace {
             return false;
         };
         let persistent = active.csv.is_none();
-        let edit = ignore_edit(sheet, target, persistent, slot);
+        let place = active.place_of(sheet);
+        let edit = move |wb: &mut Workbook| {
+            let sheet = place.now(wb)?;
+            ignore_edit(sheet, target, persistent, slot)(wb)
+        };
         if persistent {
             return self.edit_document(document, window, cx, edit);
         }

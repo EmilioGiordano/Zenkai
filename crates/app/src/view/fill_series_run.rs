@@ -73,7 +73,7 @@ impl Workspace {
         let left = Arc::clone(&outcome);
         let stop = Arc::clone(&cancel);
         let watch = Arc::clone(&progress);
-        let queued = self.edit(window, cx, move |workbook| {
+        let queued = self.edit_on(sheet, window, cx, move |workbook, sheet| {
             let settled = match workbook.fill_series(sheet, request, &stop, &watch) {
                 Ok(plan) => match (plan.written(), plan.reach()) {
                     (Some(written), Some(reach)) => RunOutcome::Filled(FilledStats {
