@@ -7,6 +7,7 @@ use regex_lite::Regex;
 
 use crate::{
     arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
+    array_room::array_too_large,
     calc_result::CalcResult,
     cast::{array_node_to_string, calc_result_to_array_node, number_text},
     expressions::{
@@ -386,6 +387,11 @@ impl<'a> Model<'a> {
                 };
                 let locale = self.locale;
                 let date_system = self.workbook.settings.date_system;
+                let columns = arr.first().map_or(0, Vec::len);
+                let mut room = match self.room_for_array(arr.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
                 let mut output = Vec::with_capacity(arr.len());
                 for row in arr {
                     let mut data_row = Vec::with_capacity(row.len());
@@ -421,6 +427,9 @@ impl<'a> Model<'a> {
                             ArrayNode::String(s) => ArrayNode::String(s),
                             e @ ArrayNode::Error(_) => e,
                         };
+                        if !room.fits(&out) {
+                            return array_too_large(cell);
+                        }
                         data_row.push(out);
                     }
                     output.push(data_row);
@@ -561,18 +570,29 @@ impl<'a> Model<'a> {
         }
         match self.get_string_or_array(&args[0], cell) {
             Ok(crate::cast::StringOrArray::String(s)) => CalcResult::String(f(&s)),
-            Ok(crate::cast::StringOrArray::Array(arr)) => CalcResult::Array(
-                arr.iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|n| match crate::cast::array_node_to_string(n) {
-                                Ok(s) => crate::expressions::parser::ArrayNode::String(f(&s)),
-                                Err(e) => crate::expressions::parser::ArrayNode::Error(e),
-                            })
-                            .collect()
-                    })
-                    .collect(),
-            ),
+            Ok(crate::cast::StringOrArray::Array(arr)) => {
+                let columns = arr.first().map_or(0, Vec::len);
+                let mut room = match self.room_for_array(arr.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
+                let mut output = Vec::with_capacity(arr.len());
+                for row in &arr {
+                    let mut data_row = Vec::with_capacity(row.len());
+                    for value in row {
+                        let node = match array_node_to_string(value) {
+                            Ok(s) => ArrayNode::String(f(&s)),
+                            Err(e) => ArrayNode::Error(e),
+                        };
+                        if !room.fits(&node) {
+                            return array_too_large(cell);
+                        }
+                        data_row.push(node);
+                    }
+                    output.push(data_row);
+                }
+                CalcResult::Array(output)
+            }
             Err(e) => e,
         }
     }
