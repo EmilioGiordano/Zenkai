@@ -10,6 +10,8 @@ pub enum CheckState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub text: String,
+    // What the criteria hold for it.
+    value: String,
     pub blank: bool,
     pub checked: bool,
     shown: bool,
@@ -97,7 +99,8 @@ impl ListState {
         }
         let searching = self.searching();
         let row = |item: FilterItem, blank: bool| Row {
-            text: item.text,
+            text: item.label.unwrap_or_else(|| item.text.clone()),
+            value: item.text,
             blank,
             checked: searching || item.shown,
             shown: item.shown,
@@ -180,7 +183,7 @@ impl ListState {
             values: checked
                 .iter()
                 .filter(|row| !row.blank)
-                .map(|row| row.text.clone())
+                .map(|row| row.value.clone())
                 .collect(),
             blanks: checked.iter().any(|row| row.blank),
         })

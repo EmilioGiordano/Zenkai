@@ -2049,6 +2049,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so a cell can be shown in another language without changing the model's locale, which
   formulas and parsing also read (`src/model.rs`). Stands on its own. Test:
   `a_cell_is_formatted_with_the_locale_given` in `src/test/test_locale_names.rs`.
+- `Model::get_formatted_value_of_with_locale` is the same for a cell the caller already has.
+  Zenkai: `the_list_shows_and_searches_the_month_names_the_cells_show` in
+  `crates/engine/tests/auto_filter.rs`.
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the 15 significant digits Excel shows of a number
   instead of its scaled binary value, so `ROUND(1.005,2)` is 1.01, and any count of digits works
   (`src/functions/math_and_trigonometry/decimal_rounding.rs`). ROUNDUP adds its step in binary

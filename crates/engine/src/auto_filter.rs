@@ -6,6 +6,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::cell::CellValue;
+use ironcalc::base::locale::Locale;
 use ironcalc::base::types::{
     AutoFilter, Cell, CellType, FilterColumn, FilterCriteria, SortCondition, SortState, Worksheet,
 };
@@ -15,6 +16,7 @@ use zenkai_types::{
     RowIdx, SheetId, ShownValues,
 };
 
+use crate::date_names::names_of;
 use crate::error::EngineError;
 use crate::filter_criteria::{
     CriteriaRead, MAX_STRING_MEMO_BYTES, RowCriteria, has_style, shown_text,
@@ -100,11 +102,32 @@ impl Ord for ItemOrder {
 // case, and where it goes in the list.
 struct Shown {
     text: String,
+    // What the grid shows instead, in a language other than English.
+    label: Option<String>,
     order: ItemOrder,
 }
 
+// The text with the names of `locale`, when they change it. Only a word can be a name.
+fn label(model: &Model, cell: &Cell, text: &str, locale: Option<&Locale>) -> Option<String> {
+    let locale = locale?;
+    if cell.get_type() != CellType::Number || !text.contains(char::is_alphabetic) {
+        return None;
+    }
+    // A cell that cannot be read was told when its text was.
+    let label = model
+        .get_formatted_value_of_with_locale(cell, locale)
+        .ok()?;
+    (label != text).then_some(label)
+}
+
 // Read as the grid reads a cell, so the list shows what the cells show.
-fn shown(model: &Model, sheet: SheetId, row: i32, column: i32, cell: &Cell) -> Shown {
+fn shown(
+    model: &Model,
+    sheet: SheetId,
+    (row, column): (i32, i32),
+    cell: &Cell,
+    locale: Option<&Locale>,
+) -> Shown {
     let readable = has_style(model, cell.get_style());
     let text = shown_text(model, cell, row, column);
     let (rank, number) = if !readable || matches!(cell.get_type(), CellType::ErrorValue) {
@@ -124,7 +147,20 @@ fn shown(model: &Model, sheet: SheetId, row: i32, column: i32, cell: &Cell) -> S
             number,
             text: text.to_lowercase(),
         },
+        label: label(model, cell, &text, locale),
         text,
+    }
+}
+
+struct ListedItem {
+    text: String,
+    label: Option<String>,
+    rows: u32,
+}
+
+impl ListedItem {
+    fn text_bytes(&self) -> usize {
+        self.text.len() + self.label.as_ref().map_or(0, String::len)
     }
 }
 
@@ -133,7 +169,7 @@ fn shown(model: &Model, sheet: SheetId, row: i32, column: i32, cell: &Cell) -> S
 struct ListedItems {
     // Lowercase; items that do not contain it are left out.
     search: String,
-    items: BTreeMap<ItemOrder, (String, u32)>,
+    items: BTreeMap<ItemOrder, ListedItem>,
     by_text: HashMap<String, ItemOrder>,
     blanks: u32,
     text_bytes: usize,
@@ -156,36 +192,57 @@ impl ListedItems {
         self.blanks = self.blanks.saturating_add(count);
     }
 
-    fn add(&mut self, Shown { text, order }: Shown) {
+    fn add(&mut self, Shown { text, label, order }: Shown) {
         if text.is_empty() {
             self.add_blanks(1);
             return;
         }
-        if !order.text.contains(&self.search) || self.count_again(&order.text, 1) {
+        let found = self.search.is_empty()
+            || match &label {
+                Some(label) => label.to_lowercase().contains(&self.search),
+                None => order.text.contains(&self.search),
+            };
+        if !found || self.count_again(&order.text, label.as_deref(), 1) {
             return;
         }
-        self.text_bytes += text.len();
+        let item = ListedItem {
+            text,
+            label,
+            rows: 1,
+        };
+        self.text_bytes += item.text_bytes();
         self.by_text.insert(order.text.clone(), order.clone());
-        self.items.insert(order, (text, 1));
+        self.items.insert(order, item);
         while self.items.len() > MAX_FILTER_ITEMS || self.text_bytes > MAX_FILTER_LIST_TEXT_BYTES {
             self.truncated = true;
-            let Some((last, (text, _))) = self.items.pop_last() else {
+            let Some((last, item)) = self.items.pop_last() else {
                 break;
             };
-            self.text_bytes -= text.len();
+            self.text_bytes -= item.text_bytes();
             self.by_text.remove(&last.text);
         }
     }
 
-    // Whether the lowercase text has an item, which then counts `count` more rows.
-    fn count_again(&mut self, lower: &str, count: u32) -> bool {
+    // Whether the lowercase text has an item, which then counts `count` more rows. One English
+    // text can be two names, as the J of January and June is E and J in Spanish: then the item
+    // keeps the English one. Its label stays in `text_bytes`, so a cut list takes nothing back.
+    fn count_again(&mut self, lower: &str, label: Option<&str>, count: u32) -> bool {
         let Some(known) = self.by_text.get(lower) else {
             return false;
         };
-        if let Some((_, rows)) = self.items.get_mut(known) {
-            *rows = rows.saturating_add(count);
+        if let Some(item) = self.items.get_mut(known) {
+            item.rows = item.rows.saturating_add(count);
+            if item.label.as_deref() != label {
+                item.label = None;
+            }
         }
         true
+    }
+
+    // A search reads only the cells that match it, and others can hold the same English text
+    // under another name.
+    fn needs_every_cell(&self) -> bool {
+        !self.search.is_empty() && self.items.values().any(|item| item.label.is_some())
     }
 
     // Counts the rows of each shared string after its first.
@@ -199,7 +256,7 @@ impl ListedItems {
                 self.add_blanks(more);
             } else {
                 // Without an item its text does not match the search, or it was cut.
-                self.count_again(&text.to_lowercase(), more);
+                self.count_again(&text.to_lowercase(), None, more);
             }
         }
     }
@@ -676,15 +733,16 @@ impl Workbook {
         }
         let model = self.model.get_model();
         let sheet_data = &worksheet(model, sheet)?.sheet_data;
-        let others = RowCriteria::of(filter, CriteriaRead::AllBut(offset));
+        let other_columns = RowCriteria::of(filter, CriteriaRead::AllBut(offset));
         let data_rows = filter.data_rows().count();
-        let mut others = others.tester(model, sheet_data, data_rows);
+        let mut others = other_columns.tester(model, sheet_data, data_rows);
         let column = filter.first_column + offset;
         let strings = &model.workbook.shared_strings;
         let keeps_strings = strings.len() <= string_bytes / size_of::<u32>();
         // The rows each shared string is in.
         let mut repeats: PerString<u32> = PerString::new(strings.len(), data_rows);
         let mut list = ListedItems::searching(search);
+        let names = names_of(self.display_language);
         for row in filter.data_rows() {
             if !others.passes(row) {
                 continue;
@@ -709,12 +767,27 @@ impl Workbook {
                 }
             }
             let was_cut = list.truncated;
-            list.add(shown(model, sheet, row, column, cell));
+            list.add(shown(model, sheet, (row, column), cell, names));
             if list.truncated && !was_cut {
                 list.add_repeats(strings, &mut repeats);
             }
         }
         list.add_repeats(strings, &mut repeats);
+        if list.needs_every_cell() {
+            for item in list.items.values_mut() {
+                item.rows = 0;
+            }
+            let mut others = other_columns.tester(model, sheet_data, data_rows);
+            for row in filter.data_rows() {
+                if let Some(cell) = sheet_data.get(row, column)
+                    && others.passes(row)
+                {
+                    let Shown { label, order, .. } =
+                        shown(model, sheet, (row, column), cell, names);
+                    list.count_again(&order.text, label.as_deref(), 1);
+                }
+            }
+        }
         let (shown_values, blank_shown) = match &criteria {
             FilterCriteria::Values { values, blank } => (
                 Some(
@@ -736,11 +809,11 @@ impl Workbook {
             items: list
                 .items
                 .into_iter()
-                .map(|(order, (text, count))| FilterItem {
+                .map(|(order, item)| FilterItem {
                     shown: shows(&order.text),
-                    text,
-                    label: None,
-                    count,
+                    text: item.text,
+                    label: item.label,
+                    count: item.rows,
                 })
                 .collect(),
             blanks: (list.blanks > 0 && list.search.is_empty()).then_some(FilterItem {
