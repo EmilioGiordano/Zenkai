@@ -27,4 +27,9 @@ fn undoing_a_large_insertion_of_columns_gives_the_room_of_their_cells_back() {
     assert_eq!(cells_and_spare(&book), (ROWS, 0));
     book.redo().unwrap();
     assert_eq!(cells_and_spare(&book), (11 * ROWS, 0));
+    // Deleting them keeps it for its own undo, which holds the cells anyway.
+    book.delete_columns(SHEET, at("B1").col, 10).unwrap();
+    assert_eq!(cells_and_spare(&book), (ROWS, 10 * ROWS));
+    book.undo().unwrap();
+    assert_eq!(cells_and_spare(&book), (11 * ROWS, 0));
 }
