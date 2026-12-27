@@ -12,12 +12,12 @@ use ironcalc::export::{
     LoadCalculation, get_defined_name_formulas, get_filter_database_xml, get_shared_string_item_xml,
 };
 use zenkai_xlsx_reader::{
-    AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, NameFormula,
-    NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet, RowFormulas,
-    SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix, TabMark,
-    TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheet, cannot_splice, is_cannot_splice,
-    normalized_part_name, relationships_part, shared_strings_part, with_full_calculation,
-    with_sheets_in_order,
+    AddedSheet, BaseFacts, BasePackage, EndSpaces, ExternalLink, FILTER_DATABASE, MovedLinks,
+    NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet,
+    RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix,
+    TabMark, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheet, cannot_splice,
+    is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
+    with_full_calculation, with_sheets_in_order,
 };
 
 use crate::circular_errors::{changed_load, load_calculation};
@@ -117,6 +117,8 @@ pub(crate) struct PatchPlan {
     states: SheetStates,
     // The ids of all of them, once they are not the ones of the file with the new ones after.
     order: Option<Vec<u32>>,
+    // For a file that goes to another folder.
+    moved_links: Option<MovedLinks>,
 }
 
 enum StringsPatch {
@@ -807,6 +809,7 @@ pub(crate) fn patch_plan(
     };
     Ok(Some(Patched {
         plan: PatchPlan {
+            moved_links: MovedLinks::between(&base.path, asked.path),
             base,
             sheets,
             strings: strings.patch,
@@ -1248,6 +1251,32 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .relationships_keeping_ids(&exact, keep_ids)
             .map_err(read_failed)?;
         rewritten.insert(exact, bytes);
+    }
+    if let Some(links) = &plan.moved_links
+        && !base.has_link_base().unwrap_or_else(|error| {
+            tracing::warn!(%error, "whether the links have a base is not known; they are copied as they are");
+            true
+        })
+    {
+        let not_written: HashSet<String> = rels
+            .iter()
+            .chain(&dropped)
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        for part in &worksheets {
+            let name = base
+                .entry_name(&relationships_part(part))
+                .map_err(read_failed)?;
+            if !names.contains(&name) || not_written.contains(&name.to_ascii_lowercase()) {
+                continue;
+            }
+            match base.relationships_with_moved_links(&name, links, &rewritten) {
+                Ok(moved) => rewritten.extend(moved),
+                Err(error) => {
+                    tracing::warn!(%error, %part, "the links of a sheet are copied as they are");
+                }
+            }
+        }
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
     for job in &mut plan.sheets {
