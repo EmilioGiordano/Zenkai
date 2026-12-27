@@ -301,6 +301,8 @@ pub struct Model<'a> {
     pub(crate) result_text: ResultText,
     /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
     pub(crate) unknown_functions: Vec<String>,
+    /// How many cells kept their cached value on open because their formula did not parse.
+    pub(crate) unparsed_formulas: usize,
     /// Whether any formula, when the model was made, was one whose cells may keep the value of
     /// the file. It stays set, as undoing brings such cells back.
     pub(crate) keeps_file_values: bool,
@@ -2053,6 +2055,7 @@ impl<'a> Model<'a> {
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            unparsed_formulas: 0,
             keeps_file_values: false,
             table_moves: None,
         };
@@ -2069,6 +2072,12 @@ impl<'a> Model<'a> {
     /// deduplicated, uppercase, and sorted.
     pub fn unknown_functions(&self) -> &[String] {
         &self.unknown_functions
+    }
+
+    /// How many cells kept their cached value when the workbook was opened because their formula
+    /// did not parse.
+    pub fn unparsed_formulas(&self) -> usize {
+        self.unparsed_formulas
     }
 
     /// Parses a reference like "Sheet1!B4" into {0, 2, 4}

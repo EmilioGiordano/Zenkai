@@ -367,6 +367,7 @@ pub trait Engine: Send {
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
+    fn unparsed_formulas(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -4127,6 +4128,10 @@ impl Engine for Workbook {
 
     fn unknown_functions(&self) -> &[String] {
         self.model.unknown_functions()
+    }
+
+    fn unparsed_formulas(&self) -> usize {
+        self.model.unparsed_formulas()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {

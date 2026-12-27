@@ -555,6 +555,7 @@ const UNPARSED_CELLS: [&str; 4] = [
 fn assert_unparsed_cells_kept(book: &Workbook) {
     let sheet = SheetId(0);
     assert!(book.unknown_functions().is_empty());
+    assert_eq!(book.unparsed_formulas(), 4);
     for (cell, text, kind, input) in [
         ("B1", "42", ValueKind::Number, "=Missing[Qty]"),
         (
@@ -618,6 +619,57 @@ fn formulas_that_do_not_parse_save_their_cached_values_unchanged() {
         assert_eq!(book.cell(sheet, pos("F1")).number, Some(10.0));
         book.undo().unwrap();
         assert_unparsed_cells_kept(&book);
+    }
+}
+
+#[test]
+fn a_files_formula_with_text_left_over_keeps_its_text_and_value() {
+    let sheet = SheetId(0);
+    let cell = r#"<c r="B1"><f>C1:C2 C2:C3</f><v>3</v></c>"#;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:C80"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{cell}</row><row r="2"><c r="C2"><v>3</v></c></row>{FAR_ROWS}</sheetData></worksheet>"#
+    );
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("intersection.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(book.unparsed_formulas(), 1);
+        edit_every_block(&mut book, "5");
+        book.rename_sheet(sheet, "Data").unwrap();
+        assert_eq!(book.input(sheet, pos("B1")), "=C1:C2 C2:C3");
+        assert_eq!(book.cell(sheet, pos("B1")).number, Some(3.0));
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains(cell), "{saved}");
+    }
+}
+
+// The anchor of the file is in the block the edit writes again and its cells in one that is
+// copied, so a copied `si` would be left without a formula.
+#[test]
+fn a_files_shared_formula_that_does_not_parse_is_saved_in_full_in_each_cell() {
+    let sheet = SheetId(0);
+    let filler: String = (3..=600)
+        .map(|row| format!(r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c></row>"#))
+        .collect();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B602"/><sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="B2"><f t="shared" ref="B2:B602" si="0">$A$1+Missing[Qty]</f><v>7</v></c></row>{filler}<row r="601"><c r="B601"><f t="shared" si="0"/><v>8</v></c></row><row r="602"><c r="B602"><f t="shared" si="0"/><v>9</v></c></row></sheetData></worksheet>"#
+    );
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.set_input(sheet, pos("A1"), "11").unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains(r#"<c r="A1"><v>11</v></c>"#), "{saved}");
+        for (cell, value) in [("B2", 7), ("B601", 8), ("B602", 9)] {
+            let full = format!(r#"<c r="{cell}"><f>$A$1+Missing[Qty]</f><v>{value}</v></c>"#);
+            assert!(saved.contains(&full), "{full}");
+        }
+        assert!(!saved.contains(r#"t="shared""#));
     }
 }
 
