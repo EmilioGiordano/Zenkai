@@ -38,6 +38,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
 - When a workbook has more links to other workbooks than Zenkai can keep, the message of the save says how many it has and how many fit.
   ([#779](https://github.com/EmilioGiordano/Zenkai/issues/779))
+- A copy saved in another folder keeps its relative links to other files working, as in Excel. Before, they pointed next to the copy.
+  ([#771](https://github.com/EmilioGiordano/Zenkai/issues/771))
+- No more warning that data validations are lost after a duplicated sheet was saved and then undone.
+  ([#739](https://github.com/EmilioGiordano/Zenkai/issues/739))
 
 ### Editing
 
