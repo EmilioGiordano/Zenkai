@@ -400,18 +400,7 @@ impl Workspace {
                     }
                     window.set_window_title(&this.documents.shown_title());
                     // Kept as this document's own recovery copy until the work is saved.
-                    if let Some(directory) = &this.recovery_dir {
-                        match recovery::adopt(&path, &recovery::document_file(directory, id)) {
-                            Ok(()) => {
-                                if let Some(document) = this.documents.get_mut(id) {
-                                    document.mark_recovery_adopted();
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(?path, %error, "could not adopt the recovery file")
-                            }
-                        }
-                    }
+                    this.adopt_recovery(id, path, cx);
                     this.notify(Severity::Warning, t!("notice.recovered_work"), cx);
                 }
                 Err(error) => this.notify(
