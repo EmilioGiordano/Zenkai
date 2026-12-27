@@ -378,6 +378,31 @@ impl Contents {
         }
     }
 
+    // What only sheets that are gone from the book held, which no save can lose. Tables and
+    // validations have rules of their own.
+    fn gone_with_sheets(&self, data: ModelData<'_>, carried: &Carried) -> BTreeSet<Unsupported> {
+        let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
+        let is_gone =
+            |id: u32, deletion: u64| !live.contains(&id) || carried.deleted_since(id, deletion);
+        let (gone, left): (Vec<usize>, Vec<usize>) = (0..self.sheet_ids.len())
+            .partition(|&index| is_gone(self.sheet_ids[index], self.deletion));
+        let taken_out = self
+            .taken_out
+            .iter()
+            .filter(|sheet| is_gone(sheet.id, sheet.deletion))
+            .flat_map(|sheet| sheet.held.iter().copied());
+        let mut kinds: BTreeSet<Unsupported> = gone
+            .into_iter()
+            .flat_map(|index| self.held.of_sheet(index))
+            .chain(taken_out)
+            .collect();
+        let mut still_held = self.left_out_of_copies(carried);
+        still_held.extend(left.into_iter().flat_map(|index| self.held.of_sheet(index)));
+        still_held.extend([Unsupported::Tables, Unsupported::DataValidation]);
+        kinds.retain(|kind| !still_held.contains(kind) && self.held.goes_with_sheets(*kind));
+        kinds
+    }
+
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
     // `written` is what that save writes of each sheet.
@@ -387,7 +412,7 @@ impl Contents {
         carried: &Carried,
         written: &[BTreeSet<Unsupported>],
     ) -> BTreeSet<Unsupported> {
-        let mut held = self.held.all();
+        let mut held = &self.held.all() - &self.gone_with_sheets(data, carried);
         let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
         let linking_live: Vec<bool> = self
             .sheet_ids
