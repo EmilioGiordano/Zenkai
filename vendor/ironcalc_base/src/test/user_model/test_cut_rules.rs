@@ -154,6 +154,16 @@ fn a_rule_cut_in_one_sheet_follows_the_cells_it_reads() {
     assert_rules(&model, 1, &[("A11:A15", "=A11>$Z$1")]);
 }
 
+// Its formulas are read from the corner of the box around its cells, also when it has no cell there.
+#[test]
+fn a_rule_that_loses_a_corner_reads_the_same_cells() {
+    let mut model = two_sheets();
+    add_rule(&mut model, 0, "A1:B5", "=A1>2");
+    cut(&mut model, (1, 1, 1, 1), (1, 1, 1));
+    assert_rules(&model, 0, &[("B1 A2:B5", "=A1>2")]);
+    assert_rules(&model, 1, &[("A1", "=A1>2")]);
+}
+
 // Deliberate Excel quirk: the other cells of the rule follow too, though what they read stays.
 #[test]
 fn a_rule_follows_the_cell_its_first_cell_reads() {
