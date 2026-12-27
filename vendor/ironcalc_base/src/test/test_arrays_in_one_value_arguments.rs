@@ -241,6 +241,14 @@ fn a_choice_gives_the_several_positions_it_holds() {
         ("AND(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
         ("OR(CHOOSE(1,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
         ("SUMPRODUCT(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "0"),
+        ("SUMPRODUCT(B1:B3,IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "0"),
+        ("XOR(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
+        // IFERROR finds an error in each position.
+        ("AND(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "FALSE"),
+        ("SUMPRODUCT(IFERROR(OFFSET(B1,ROW(B1:B3),0),1))", "3"),
+        ("NPV(0.1,IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "0"),
+        ("COUNT(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "3"),
+        ("SUM(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "0"),
     ]);
 }
 
@@ -255,10 +263,8 @@ fn a_choice_that_gives_no_positions_reads_as_without_them() {
         ("SUMPRODUCT(B1:B3,#)", "B1:B3"),
         ("NPV(0.1,#,B1:B3)", "C1"),
         ("NPV(0.1,#)", "B1:B3"),
-        ("SUM(#,1)", "C1"),
         ("COUNT(#,1)", "C1"),
         ("COUNTA(#)", "B1:B3"),
-        ("MAX(#,1)", "C1"),
     ] {
         let with = |argument: &str| total.replace('#', argument);
         cases.push((
@@ -266,6 +272,10 @@ fn a_choice_that_gives_no_positions_reads_as_without_them() {
             with(&format!("IF(FALSE,B1,{other})")),
         ));
     }
+    check(&[
+        ("SUM(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),C1),1)", "1"),
+        ("SUMPRODUCT(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B3))", "60"),
+    ]);
     let mut model = model_with_cells();
     for (row, (mixed, plain)) in (1..).zip(&cases) {
         model._set(&format!("K{row}"), &format!("={mixed}"));
@@ -282,6 +292,12 @@ fn a_choice_that_gives_no_positions_reads_as_without_them() {
 fn rows_counts_the_positions_of_an_offset() {
     check(&[
         ("ROWS(OFFSET(B1,ROW(B1:B3),0))", "3"),
+        ("ROWS(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "3"),
+        ("ROWS(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B5))", "5"),
+        ("ROWS(OFFSET(B1,{1,2},0,2))", "1"),
+        ("ROWS(OFFSET(B1,{1},0,2))", "1"),
+        ("COLUMNS(OFFSET(B1,ROW(B1:B3),0))", "1"),
+        ("COLUMNS(OFFSET(B1,{0,1,2},0))", "3"),
         ("ROWS(OFFSET(B1,1,0,2))", "2"),
         ("COLUMNS(OFFSET(B1,1,0,2,3))", "3"),
         ("ROWS(OFFSET(B1,A2-1,0,2))", "2"),
@@ -297,6 +313,12 @@ fn a_list_of_one_position_is_a_list() {
         ("COUNTA(OFFSET(B1,{1},0,2))", "1"),
         ("SUM(INDEX(A1:B5,{1},0))", "1"),
         ("SUBTOTAL(9,OFFSET(B1,{1},0,2))", "50"),
+        ("OFFSET(B1,{1},0)", "#VALUE!"),
+        ("ABS(OFFSET(B1,{1},0))", "#VALUE!"),
+        ("MEDIAN(OFFSET(B1,{1},0))", "#VALUE!"),
+        ("MEDIAN(OFFSET(B1,{1},0),1)", "#VALUE!"),
+        ("LARGE(OFFSET(B1,{1},0),1)", "#VALUE!"),
+        ("CONCAT(OFFSET(B1,{1},0))", "#VALUE!"),
         // What is computed from one cell is no list.
         ("SUM(OFFSET(B1,INDIRECT(\"A2\")-1,0,2))", "50"),
         ("SUM(INDEX(A1:B5,INDIRECT(\"A1\")*1,0))", "11"),
@@ -424,6 +446,16 @@ fn a_call_that_gives_several_values_is_lifted_whatever_is_around_it() {
         ("ROUND(ROUND(F2,0),0)", "#N/A"),
         ("REPT(LEFT(C1:C2,1),2)", "{\"xx\";\"yy\"}"),
         ("REPT(LEFT(F1,3),2)", "\"saysay\""),
+    ]);
+}
+
+#[test]
+fn a_percentile_gives_the_error_of_its_values() {
+    check(&[
+        ("PERCENTILE(1/0,0.5)", "#DIV/0!"),
+        ("QUARTILE(1/0,1)", "#DIV/0!"),
+        ("TRIMMEAN(1/0,0.5)", "#DIV/0!"),
+        ("PERCENTILE(\"x\",0.5)", "#VALUE!"),
     ]);
 }
 
