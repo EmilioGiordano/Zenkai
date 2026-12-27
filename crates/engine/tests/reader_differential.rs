@@ -9,7 +9,9 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, ReaderComparison, XlsxReader, compare_readers, open_xlsx_with};
+use zenkai_engine::{
+    Engine, ReaderComparison, Unsupported, XlsxReader, compare_readers, open_xlsx_with,
+};
 
 #[path = "../../../test-support/xlsx_damage.rs"]
 mod xlsx_damage;
@@ -282,6 +284,49 @@ fn a_declined_file_falls_back_and_opens() {
         fast.workbook.input(first, b1),
         plain.workbook.input(first, b1)
     );
+}
+
+// None of these sheets has a formula or another element that has the part parsed whole.
+#[test]
+fn what_a_save_drops_from_a_sheet_is_told_by_both_readers() {
+    let plain = sheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+    let with = |from: &str, to: &str| {
+        assert!(plain.contains(from), "{from}");
+        plain.replace(from, to)
+    };
+    let declared = r#"<worksheet xmlns:q="urn:other" "#;
+    for (sheet, expected) in [
+        (plain.clone(), vec![]),
+        (
+            with("<worksheet ", &format!("{declared}q:note=\"1\" ")),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
+            with("<worksheet ", declared).replace("<mergeCells ", "<mergeCells q:note=\"1\" "),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
+            with(
+                "</worksheet>",
+                r#"<extLst><ext uri="{0}"><q:own xmlns:q="urn:other"/></ext></extLst></worksheet>"#,
+            ),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
+            with("<mergeCells ", "<dataConsolidate/><mergeCells "),
+            vec![Unsupported::OtherSheetContent],
+        ),
+    ] {
+        let bytes = workbook(&[&sheet], None);
+        assert_agree(&sheet, &bytes, false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        std::fs::write(&path, bytes).unwrap();
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let opened = open_xlsx_with(&path, reader).unwrap();
+            assert_eq!(opened.unsupported, expected, "{reader:?}: {sheet}");
+        }
+    }
 }
 
 #[test]
