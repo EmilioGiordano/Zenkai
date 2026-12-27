@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::ops::Range;
 
 use super::{
-    Markup, Scanner, attribute_span, cannot_splice, check_encoding, head, scanner, tag_name,
+    Markup, Scanner, attribute_span, cannot_splice, check_encoding, head, root_prefix, scanner,
+    tag_name,
 };
 
 // A sheet has one view per window of its workbook, each with a few selections; past this they
@@ -177,37 +178,50 @@ pub(crate) fn check_views<R: Read>(part: R, views: &ViewEdit) -> io::Result<()> 
     head(&mut scanner(part), &mut io::sink(), None, Some(views)).map(|_| ())
 }
 
-// A chart sheet with only its views changed. It has no sheet data, and always has views.
+// A chart sheet with only its views changed. It has no sheet data, and always has views. Any other
+// part is refused, as a damaged file can name one as a chart sheet.
 pub(crate) fn copy_chart_sheet_with_views<R: Read, W: Write>(
     part: R,
     views: &ViewEdit,
     out: &mut W,
 ) -> io::Result<()> {
     let mut scan = scanner(part);
+    let mut depth = 0usize;
+    let mut prefix = Vec::new();
     loop {
         if !scan.text(Some(&mut *out))? {
             return Err(cannot_splice("the chart sheet has no views"));
         }
         let kind = scan.markup()?;
         let name = tag_name(&scan.tag);
-        if name == b"?xml" {
-            check_encoding(&scan.tag)?;
-        }
-        let prefix = name
-            .strip_suffix(b"sheetViews")
-            .filter(|prefix| prefix.is_empty() || prefix.ends_with(b":"))
-            .filter(|_| matches!(kind, Markup::Start | Markup::Empty))
-            .map(<[u8]>::to_vec);
-        if let Some(prefix) = prefix {
-            out.write_all(&views.on_views(&mut scan, kind, &prefix)?)?;
-            return scan.rest(out);
+        match kind {
+            Markup::Other if name == b"?xml" => check_encoding(&scan.tag)?,
+            Markup::Other => {}
+            Markup::Start if depth == 0 => {
+                prefix = root_prefix(&scan.tag)
+                    .filter(|prefix| {
+                        name.strip_prefix(prefix.as_slice()) == Some(&b"chartsheet"[..])
+                    })
+                    .ok_or_else(|| cannot_splice("the part is not a chart sheet"))?;
+                depth = 1;
+            }
+            Markup::Start | Markup::Empty
+                if depth == 1
+                    && name.strip_prefix(prefix.as_slice()) == Some(&b"sheetViews"[..]) =>
+            {
+                out.write_all(&views.on_views(&mut scan, kind, &prefix)?)?;
+                return scan.rest(out);
+            }
+            Markup::Start => depth += 1,
+            Markup::End => depth = depth.saturating_sub(1),
+            Markup::Empty => {}
         }
         out.write_all(&scan.tag)?;
     }
 }
 
-// The windows a worksheet or a chart sheet has its tab selected in.
-pub(crate) fn windows_with_tab_selected<R: Read>(part: R) -> io::Result<BTreeSet<usize>> {
+// The windows a worksheet or a chart sheet has a view for, and whether its tab is selected there.
+pub(crate) fn tab_by_window<R: Read>(part: R) -> io::Result<BTreeMap<usize, bool>> {
     let mut scan = scanner(part);
     let mut windows = Vec::new();
     let mut selected = Vec::new();
@@ -235,10 +249,13 @@ pub(crate) fn windows_with_tab_selected<R: Read>(part: R) -> io::Result<BTreeSet
         }
     }
     main_view(&mut windows);
-    let marked = windows.into_iter().zip(selected);
-    Ok(marked
-        .filter_map(|(window, selected)| window.filter(|_| selected))
-        .collect())
+    let mut tabs = BTreeMap::new();
+    for (window, selected) in windows.into_iter().zip(selected) {
+        if let Some(window) = window {
+            *tabs.entry(window).or_default() |= selected;
+        }
+    }
+    Ok(tabs)
 }
 
 #[cfg(test)]
@@ -357,23 +374,28 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_with_the_tab_selected_are_found() {
-        let selected = |views: &str| {
+    fn the_tab_is_read_in_each_window() {
+        let tabs = |views: &str| {
             let sheet = format!("{ROOT}<sheetViews>{views}</sheetViews><sheetData/></worksheet>");
-            let windows = windows_with_tab_selected(sheet.as_bytes()).unwrap();
-            windows.into_iter().collect::<Vec<_>>()
+            let tabs = tab_by_window(sheet.as_bytes()).unwrap();
+            tabs.into_iter().collect::<Vec<_>>()
         };
         let second = r#"<sheetView tabSelected="true" workbookViewId="1"/>"#;
         let first = |mark: &str| format!(r#"<sheetView{mark} workbookViewId="0"/>"#);
-        assert_eq!(selected(&format!("{second}{}", first(""))), [1]);
-        let on = first(r#" tabSelected="1""#);
-        assert_eq!(selected(&format!("{second}{on}")), [0, 1]);
-        assert_eq!(selected(second), [0]);
         assert_eq!(
-            selected(r#"<sheetView/><sheetView tabSelected="0"/>"#),
-            [0; 0]
+            tabs(&format!("{second}{}", first(""))),
+            [(0, false), (1, true)]
         );
-        let error = windows_with_tab_selected(ROOT.as_bytes()).unwrap_err();
+        let on = first(r#" tabSelected="1""#);
+        assert_eq!(tabs(&format!("{second}{on}")), [(0, true), (1, true)]);
+        assert_eq!(tabs(&format!("{on}{}", first(""))), [(0, true)]);
+        assert_eq!(tabs(second), [(0, true)]);
+        assert_eq!(tabs(""), []);
+        assert_eq!(
+            tabs(r#"<sheetView/><sheetView tabSelected="0"/>"#),
+            [(0, false)]
+        );
+        let error = tab_by_window(ROOT.as_bytes()).unwrap_err();
         assert!(is_cannot_splice(&error), "{error}");
     }
 
@@ -391,10 +413,18 @@ mod tests {
             copy_chart_sheet_with_views(sheet("1").as_bytes(), &views, &mut out).unwrap();
             assert_eq!(String::from_utf8(out).unwrap(), sheet("0"));
         }
-        let bare = format!(r#"<chartsheet xmlns="{main}"><sheetPr/></chartsheet>"#);
-        let error =
-            copy_chart_sheet_with_views(bare.as_bytes(), &tabs(&[(0, false)]), &mut Vec::new());
-        assert!(is_cannot_splice(&error.unwrap_err()));
+        let views = r#"<sheetViews><sheetView tabSelected="1"/></sheetViews>"#;
+        for refused in [
+            format!(r#"<chartsheet xmlns="{main}"><sheetPr/></chartsheet>"#),
+            format!(r#"<chartsheet xmlns="{main}"><sheetPr>{views}</sheetPr></chartsheet>"#),
+            format!(r#"<worksheet xmlns="{main}">{views}<sheetData/></worksheet>"#),
+            format!(r#"<chartsheet xmlns="urn:other">{views}</chartsheet>"#),
+            format!(r#"<Relationships xmlns="{main}">{views}</Relationships>"#),
+        ] {
+            let mark = tabs(&[(0, false)]);
+            let error = copy_chart_sheet_with_views(refused.as_bytes(), &mark, &mut Vec::new());
+            assert!(is_cannot_splice(&error.unwrap_err()), "{refused}");
+        }
     }
 
     #[test]

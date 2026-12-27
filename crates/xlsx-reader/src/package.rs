@@ -62,15 +62,15 @@ pub enum TextUsers {
     OtherSheetsToo,
 }
 
-// What sheet parsing needs from workbook.xml, built the way IronCalc's importer builds it:
-// every <sheet> (chart sheets included) names a formula target, and defined names carry
-// their raw formulas, scoped by sheet position.
 // The model does not hold these.
 pub struct ChartSheet {
     pub sheet_id: u32,
     pub part: String,
 }
 
+// What sheet parsing needs from workbook.xml, built the way IronCalc's importer builds it:
+// every <sheet> (chart sheets included) names a formula target, and defined names carry
+// their raw formulas, scoped by sheet position.
 pub(crate) struct Package {
     pub(crate) sheet_names: Vec<String>,
     pub(crate) hidden: Vec<bool>,
@@ -249,6 +249,7 @@ pub(crate) fn read_package<R: Read + Seek>(
     };
     let mut worksheets: Vec<WorksheetPart> = Vec::new();
     let mut chart_sheets = Vec::new();
+    let mut chart_parts = std::collections::HashSet::new();
     let mut importer_sheets = ImporterSheets {
         themes: theme_parts(targets.values()),
         ..ImporterSheets::default()
@@ -262,11 +263,15 @@ pub(crate) fn read_package<R: Read + Seek>(
         if !kind.ends_with("worksheet") {
             if !kind.ends_with("chartsheet") {
                 text_users = TextUsers::OtherSheetsToo;
-            } else if let Ok(part) = entry_of(part) {
-                chart_sheets.push(ChartSheet {
-                    sheet_id: sheet.sheet_id,
-                    part,
-                });
+            } else {
+                match entry_of(part) {
+                    Ok(part) if chart_parts.insert(part.clone()) => chart_sheets.push(ChartSheet {
+                        sheet_id: sheet.sheet_id,
+                        part,
+                    }),
+                    Ok(_) => {}
+                    Err(error) => tracing::debug!(%error, "a chart sheet has no part"),
+                }
             }
             continue;
         }

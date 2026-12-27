@@ -53,6 +53,8 @@ enum SheetPatch {
     Rows(Box<RowJob>),
     // Nothing but its views changed: the part is copied with them.
     Views { part: String, views: ViewEdit },
+    // Its views were checked, and nothing else of it changes.
+    ChartSheet { part: String, views: ViewEdit },
 }
 
 impl SheetPatch {
@@ -60,13 +62,13 @@ impl SheetPatch {
         match self {
             SheetPatch::Whole(job) => &job.part,
             SheetPatch::Rows(job) => &job.part,
-            SheetPatch::Views { part, .. } => part,
+            SheetPatch::Views { part, .. } | SheetPatch::ChartSheet { part, .. } => part,
         }
     }
 
     fn views_in_place(&self) -> Option<(&str, &ViewEdit)> {
         match self {
-            SheetPatch::Whole(_) => None,
+            SheetPatch::Whole(_) | SheetPatch::ChartSheet { .. } => None,
             SheetPatch::Rows(job) => Some((job.part.as_str(), &job.views)),
             SheetPatch::Views { part, views } => Some((part.as_str(), views)),
         }
@@ -77,12 +79,12 @@ impl SheetPatch {
         match self {
             SheetPatch::Whole(job) => Some(&job.sheet),
             SheetPatch::Rows(job) => Some(&job.sheet),
-            SheetPatch::Views { .. } => None,
+            SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => None,
         }
     }
 
     fn writes_cells(&self) -> bool {
-        !matches!(self, SheetPatch::Views { .. })
+        self.cells().is_some()
     }
 }
 
@@ -723,7 +725,7 @@ pub(crate) fn patch_plan(
         let formulas = match sheet {
             SheetPatch::Whole(job) => &mut job.formulas,
             SheetPatch::Rows(job) => &mut job.formulas,
-            SheetPatch::Views { .. } => continue,
+            SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => continue,
         };
         forget_dropped_tables(formulas, data.book, &kept);
     }
@@ -733,7 +735,7 @@ pub(crate) fn patch_plan(
         match sheet {
             SheetPatch::Whole(job) => named_links.add_formulas(&job.formulas),
             SheetPatch::Rows(job) => named_links.add_formulas(&job.formulas),
-            SheetPatch::Views { .. } => {}
+            SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => {}
         }
     }
     let links = named_links.missing_from(saved.links);
@@ -745,7 +747,7 @@ pub(crate) fn patch_plan(
                 match sheet {
                     SheetPatch::Whole(job) => job.add_links_in_cells(&mut written),
                     SheetPatch::Rows(job) => written.add_formulas(&job.formulas),
-                    SheetPatch::Views { .. } => {}
+                    SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => {}
                 }
             }
             written
@@ -1004,7 +1006,7 @@ impl Windows {
         if !changed && !self.moved.contains(&true) {
             return Ok(Vec::new());
         }
-        let selected = base.windows_with_tab_selected(part)?;
+        let tabs = base.tab_by_window(part)?;
         let marks = self.active.iter().zip(&self.moved).enumerate();
         Ok(marks
             .filter(|(_, (_, moved))| changed || **moved)
@@ -1012,22 +1014,30 @@ impl Windows {
                 window,
                 selected: *active == Some(sheet_id),
             })
-            .filter(|mark| selected.contains(&mark.window) != mark.selected)
+            .filter(|mark| match tabs.get(&mark.window) {
+                Some(selected) => *selected != mark.selected,
+                // A sheet without views gets the one of the first window.
+                None => mark.selected && mark.window == 0,
+            })
             .collect())
     }
 
-    // The chart sheet with its tabs selected or unselected; `None` when it stays as it is.
+    // `None` when the chart sheet stays as it is.
     fn chart_sheet(
         &self,
         base: &mut BasePackage,
         sheet: &ChartSheet,
-    ) -> std::io::Result<Option<Vec<u8>>> {
+    ) -> std::io::Result<Option<SheetPatch>> {
         let tabs = self.marks_in(base, sheet.sheet_id, &sheet.part, false)?;
         if tabs.is_empty() {
             return Ok(None);
         }
         let views = ViewEdit { zoom: None, tabs };
-        base.chart_sheet_with_views(&sheet.part, &views).map(Some)
+        base.copy_chart_sheet_with_views(&sheet.part, &views, &mut std::io::sink())?;
+        Ok(Some(SheetPatch::ChartSheet {
+            part: sheet.part.clone(),
+            views,
+        }))
     }
 }
 
@@ -1206,15 +1216,11 @@ pub(crate) fn write_patch<W: Write + Seek>(
         }
         for sheet in &facts.chart_sheets {
             match windows.chart_sheet(&mut base, sheet) {
-                Ok(Some(bytes)) => {
-                    rewritten.insert(sheet.part.clone(), bytes);
-                }
-                Ok(None) => {}
+                Ok(tabs) => plan.sheets.extend(tabs),
                 // A tab is no reason to write everything, which would lose the chart.
-                Err(error) if is_cannot_splice(&error) => {
+                Err(error) => {
                     tracing::warn!(%error, part = %sheet.part, "the tab of a chart sheet stays as it is");
                 }
-                Err(error) => return Err(copy_failed(error)),
             }
         }
         active = windows.active.first().copied().flatten();
@@ -1307,6 +1313,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
             SheetPatch::Views { part, views } => {
                 views.tabs = tabs.remove(part).unwrap_or_default();
             }
+            SheetPatch::ChartSheet { .. } => {}
         }
     }
     let marked = tabs.into_iter().map(|(part, tabs)| SheetPatch::Views {
@@ -1330,7 +1337,9 @@ pub(crate) fn write_patch<W: Write + Seek>(
             refused.zooms.push(part.to_string());
             match &mut job {
                 SheetPatch::Rows(rows) => rows.views = ViewEdit::default(),
-                SheetPatch::Views { .. } | SheetPatch::Whole(_) => continue,
+                SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } | SheetPatch::Whole(_) => {
+                    continue;
+                }
             }
         }
         sheets.insert(job.part().to_string(), job);
@@ -1387,6 +1396,15 @@ pub(crate) fn write_patch<W: Write + Seek>(
                             true => list_failed(saved, refused, &error),
                             false => copy_failed(error),
                         })?;
+                    buffered.flush().map_err(rejected)?;
+                }
+                SheetPatch::ChartSheet { views, .. } => {
+                    let _span =
+                        tracing::debug_span!("save_part", kind = "views", part = %name).entered();
+                    parts.start_generated(&name)?;
+                    let mut buffered = BufWriter::new(&mut parts);
+                    base.copy_chart_sheet_with_views(&name, &views, &mut buffered)
+                        .map_err(copy_failed)?;
                     buffered.flush().map_err(rejected)?;
                 }
             }

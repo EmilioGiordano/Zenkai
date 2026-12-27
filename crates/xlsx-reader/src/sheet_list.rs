@@ -376,11 +376,16 @@ fn active_place(window: &roxmltree::Node<'_, '_>) -> Option<usize> {
     place.trim().parse().ok()
 }
 
+// Far past the windows anyone opens on a workbook. Every sheet has a view for each of them.
+const MAX_WINDOWS: usize = 256;
+
 // The `sheetId` of the sheet each window opens on in `text`, the workbook part, the first one
 // when it lists no windows. It may be the one of a chart sheet. `None` when the part does not tell.
+// Windows past `MAX_WINDOWS` are left out.
 pub fn active_sheets(text: &str) -> io::Result<Vec<Option<u32>>> {
     let document = parsed(text)?;
-    let mut places: Vec<_> = windows(&document)?.iter().map(active_place).collect();
+    let windows = windows(&document)?;
+    let mut places: Vec<_> = windows.iter().take(MAX_WINDOWS).map(active_place).collect();
     if places.is_empty() {
         places.push(Some(0));
     }
@@ -678,6 +683,9 @@ mod tests {
             let found = active_sheets(&with_views(view, sheets));
             assert_eq!(found.unwrap(), active, "{view}");
         }
+        let many = "<workbookView/>".repeat(MAX_WINDOWS + 1);
+        let found = active_sheets(&with_views(&many, sheets)).unwrap();
+        assert_eq!(found, vec![Some(1); MAX_WINDOWS]);
     }
 
     #[test]
