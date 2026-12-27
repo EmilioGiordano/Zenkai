@@ -162,17 +162,25 @@ fn keep_columns(data: Vec<Vec<ArrayNode>>, columns: &[usize]) -> Vec<Vec<ArrayNo
         .collect()
 }
 
+/// Collecting moved rows can keep the room of the ones left out, which nobody counts.
+fn without_spare_room(mut rows: Vec<Vec<ArrayNode>>) -> Vec<Vec<ArrayNode>> {
+    rows.shrink_to_fit();
+    rows
+}
+
 /// The part of an array between these rows and columns, moved too.
 pub(super) fn keep_part(
     data: Vec<Vec<ArrayNode>>,
     rows: Range<usize>,
     columns: Range<usize>,
 ) -> Vec<Vec<ArrayNode>> {
-    data.into_iter()
-        .skip(rows.start)
-        .take(rows.len())
-        .map(|mut row| row.drain(columns.clone()).collect())
-        .collect()
+    without_spare_room(
+        data.into_iter()
+            .skip(rows.start)
+            .take(rows.len())
+            .map(|mut row| row.drain(columns.clone()).collect())
+            .collect(),
+    )
 }
 
 impl<'a> Model<'a> {
@@ -495,7 +503,7 @@ impl<'a> Model<'a> {
                 );
             }
 
-            CalcResult::Array(result)
+            CalcResult::Array(without_spare_room(result))
         } else {
             let num_cols = data[0].len();
 
@@ -621,10 +629,12 @@ impl<'a> Model<'a> {
         }
 
         let filtered: Vec<Vec<ArrayNode>> = if filter_rows {
-            data.into_iter()
-                .enumerate()
-                .filter_map(|(i, row)| if include_flat[i] { Some(row) } else { None })
-                .collect()
+            without_spare_room(
+                data.into_iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| if include_flat[i] { Some(row) } else { None })
+                    .collect(),
+            )
         } else {
             let col_indices: Vec<usize> = include_flat
                 .iter()
