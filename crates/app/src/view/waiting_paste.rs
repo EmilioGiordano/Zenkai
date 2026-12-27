@@ -92,5 +92,14 @@ impl Workspace {
                 cx.stop_propagation();
             }
         }))
+        // A text field reads the clipboard by itself.
+        .capture_action(cx.listener(
+            |this, _: &gpui_kit::component::input::Paste, _, cx| {
+                if this.running_copy.is_running() {
+                    this.notify(Severity::Info, t!("notice.still_copying"), cx);
+                    cx.stop_propagation();
+                }
+            },
+        ))
     }
 }
