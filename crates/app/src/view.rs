@@ -1168,6 +1168,7 @@ impl Workspace {
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
+                .empty(|_, _, cx| nothing_matches(t!("palette.none"), cx))
                 .rounded(rem_px(SHELL_RADIUS))
                 .border_color(Calm::of(cx).hairline_strong)
                 .on_confirm(move |_, window, cx| {
@@ -5657,6 +5658,17 @@ impl OverlayPlace {
             scrim: None,
         }
     }
+}
+
+// The component has this text in English only.
+fn nothing_matches(text: &'static str, cx: &App) -> Div {
+    div()
+        .w_full()
+        .py(rem_px(22.0))
+        .text_center()
+        .text_sm()
+        .text_color(Calm::of(cx).muted_text)
+        .child(text)
 }
 
 // The scrim covers the window: a click outside the panel closes it, and Esc does too.
