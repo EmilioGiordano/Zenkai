@@ -738,3 +738,68 @@ fn a_shared_formula_that_does_not_parse_follows_each_cell() {
         }
     }
 }
+
+fn sheet_of(rows: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#
+    )
+}
+
+#[test]
+fn a_shared_formula_number_used_again_starts_another_group() {
+    let xml = sheet_of(
+        r#"<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1+Missing[Qty]</f></c></row><row r="2"><c r="B2"><f t="shared" si="0"/></c></row><row r="5"><c r="B5"><f t="shared" ref="B5:B6" si="0">C5*2</f></c></row><row r="6"><c r="B6"><f t="shared" si="0"/></c></row>"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("again.xlsx");
+    std::fs::write(&path, build_xlsx(&xml)).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        for (cell, formula) in [
+            ("B1", "=A1+Missing[Qty]"),
+            ("B2", "=A2+Missing[Qty]"),
+            ("B5", "=C5*2"),
+            ("B6", "=C6*2"),
+        ] {
+            assert_eq!(book.input(SheetId(0), pos(cell)), formula, "{cell}");
+        }
+    }
+}
+
+#[test]
+fn a_shared_formula_whose_first_cell_comes_later_moves_no_other() {
+    let xml = sheet_of(
+        r#"<row r="1"><c r="A1"><f t="shared" si="0"/></c><c r="B1"><f>1+1</f></c><c r="C1"><f>2+2</f></c></row><row r="2"><c r="A2"><f t="shared" ref="A1:A2" si="0">D2*2</f></c><c r="B2"><f>3+3</f></c></row>"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("later.xlsx");
+    std::fs::write(&path, build_xlsx(&xml)).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        for (cell, formula) in [
+            ("A1", "=D1*2"),
+            ("B1", "=1+1"),
+            ("C1", "=2+2"),
+            ("A2", "=D2*2"),
+            ("B2", "=3+3"),
+        ] {
+            assert_eq!(book.input(SheetId(0), pos(cell)), formula, "{cell}");
+        }
+    }
+}
+
+// A save would write it, and the file would not open again.
+#[test]
+fn a_shared_formula_too_long_for_one_of_its_cells_is_refused() {
+    let long = "A1+".repeat(2_700);
+    let xml = sheet_of(&format!(
+        r#"<row r="1"><c r="B1"><f t="shared" ref="B1:B100" si="0">{long}</f></c></row><row r="100"><c r="B100"><f t="shared" si="0"/></c></row>"#
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.xlsx");
+    std::fs::write(&path, build_xlsx(&xml)).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let refused = open_xlsx_with(&path, reader).err().unwrap();
+        assert!(refused.to_string().contains("8192"), "{refused}");
+    }
+}
