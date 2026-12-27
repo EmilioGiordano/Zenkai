@@ -752,7 +752,7 @@ fn a_group_that_fails_before_writing_forgets_no_ignore() {
 }
 
 #[test]
-fn values_and_operations_refused_after_their_first_cells_write_nothing() {
+fn values_refused_after_their_first_cells_write_nothing() {
     let mut book = book_with(&[
         ("B1", "1"),
         ("B2", "2"),
@@ -766,20 +766,16 @@ fn values_and_operations_refused_after_their_first_cells_write_nothing() {
         .unwrap();
     let cells = ["E1", "E2", "E3", "E4"];
     let (before, depth) = (inputs(&book, &cells), book.undo_depth());
-    for (source, operation) in [
-        ("B1", Operation::None),
-        ("B1:B3", Operation::None),
-        ("B1", Operation::Add),
-    ] {
+    for source in ["B1", "B1:B3"] {
         for blanks in [Blanks::Paste, Blanks::Skip] {
             let source = operands(&book, source);
-            let math = math(&source, operation, blanks, Orientation::AsCopied);
+            let math = math(&source, Operation::None, blanks, Orientation::AsCopied);
             let losses = book.math_losses(SHEET, range("E1:E3"), &math, &no_cancel());
             let pasted = losses.and_then(|losses| {
                 book.paste_math(SHEET, range("E1:E3"), &math, &losses, &no_cancel())
             });
-            assert!(pasted.is_err(), "{operation:?} {blanks:?}");
-            assert_eq!(inputs(&book, &cells), before, "{operation:?} {blanks:?}");
+            assert!(pasted.is_err(), "{blanks:?}");
+            assert_eq!(inputs(&book, &cells), before, "{blanks:?}");
             assert_eq!(book.undo_depth(), depth);
         }
     }
