@@ -772,3 +772,59 @@ fn an_array_over_the_cell_that_sizes_it_shows_the_same_once_reopened() {
         }
     }
 }
+
+// Two arrays that read each other's size through a cell, two over the cell that sizes them, and
+// a circle of plain cells, which is the only one whose numbers can come back.
+#[test]
+fn the_arrays_of_circles_a_file_holds_with_numbers_show_the_error_and_nothing_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    for row in [1, 11, 21, 31] {
+        for (column, text) in [
+            ("C", "3".to_string()),
+            ("B", format!("=MAX(1,MIN(3,C{row}))")),
+            ("A", format!("=SEQUENCE(B{row})")),
+        ] {
+            let cell = at(&format!("{column}{row}"));
+            book.set_input(MAIN, cell, &text).unwrap();
+        }
+    }
+    book.set_input(MAIN, at("Q1"), "7").unwrap();
+    book.set_input(MAIN, at("P1"), "=Q1").unwrap();
+    save(&book, &path, SaveTarget::Copy);
+    edit_part(&path, SHEET_PARTS[0], |body| {
+        let mut body = body.to_string();
+        for (from, to) in [
+            ("MIN(3,C1)", "MIN(3,A1)"),
+            ("MIN(3,C11)", "MIN(3,A11)"),
+            ("MIN(3,C21)", "MIN(3,A22)"),
+            ("MIN(3,C31)", "MIN(3,A32)"),
+            (r#"<c r="Q1"><v>7</v>"#, r#"<c r="Q1"><f>P1</f><v>7</v>"#),
+        ] {
+            assert!(body.contains(from), "{from} in {body}");
+            body = body.replacen(from, to, 1);
+        }
+        body
+    });
+    let shown = [
+        (MAIN, "A1", "#CIRC!"),
+        (MAIN, "A2", ""),
+        (MAIN, "A11", "#CIRC!"),
+        (MAIN, "A12", ""),
+        (MAIN, "A21", "#CIRC!"),
+        (MAIN, "A22", ""),
+        (MAIN, "B21", "3"),
+        (MAIN, "A31", "#CIRC!"),
+        (MAIN, "A32", ""),
+        (MAIN, "P1", "7"),
+        (MAIN, "Q1", "7"),
+    ];
+    for reader in READERS {
+        let book = open(&path, reader);
+        assert_shown(&book, &shown, &format!("{reader:?}"));
+        let again = dir.path().join("again.xlsx");
+        save(&book, &again, SaveTarget::Copy);
+        assert_shown(&open(&again, reader), &shown, &format!("{reader:?}, again"));
+    }
+}

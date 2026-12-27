@@ -627,18 +627,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the patch before this one. Tests:
   `src/test/dynamic_evaluation/test_spill_after_shrink.rs` and
   `only_a_spill_that_blocked_a_formula_frees_cells` in `src/spill_reads.rs`.
-- What an array that takes part in a circle gives no longer depends on what was spilled before, so
-  it is the same after an edit, after a full evaluation, reopened and in whatever order the cells
-  were typed. An array that covers a cell its own size depends on shows `#CIRC!`: a formula keeps
-  its spill until it has its result, so reading a cell of it is a circle. When a formula that
-  spills is in a circle, or could have covered a cell it read while it needed a spill that comes
-  after it, the spills are evaluated again with nothing spilled and in natural order, and each
-  later edit evaluates everything; otherwise there is no second pass. Two arrays that want the same
-  cells still leave them to the one that had them (`evaluate_cells`, `evaluate_spills`,
-  `fold_spills` and `could_spill_over_its_reads` in `src/model.rs`, `src/spill_reads.rs`,
-  `src/incremental.rs`). ROWS, COLUMNS, ROW and COLUMN only measure a range written in them, so
-  they do not count as reading it (`src/functions/lookup_and_reference/mod.rs`). Upstream has the
-  fault. Needs the two patches before this one and the incremental recalculation. Tests:
+- An array that covers a cell its own size depends on shows `#CIRC!`, the same after an edit, after
+  a full evaluation, reopened and in whatever order the cells were typed. A formula keeps its spill
+  until it has its result, so needing a cell of it is a circle. The first time, the array is
+  evaluated again without its spill, which may be left from before; if it happens again it stays at
+  `#CIRC!` and the rest is evaluated from that. Every array found in a round is dealt with in the
+  same one, so any number of circles apart from each other takes the same few rounds. The arrays
+  outside keep their spills, and the cells two of them want stay with the one that had them. When
+  two arrays size each other, both start from nothing in natural order, so what one of them had
+  spilled before does not decide (`evaluate_spills`, `note_spills_in_circle`, `may_have_come_first`
+  and `fold_spill` in `src/model.rs`, `src/spill_reads.rs`). An edit of a cell such an array would
+  cover evaluates everything; one away from it stays incremental (`Spill::reach` in
+  `src/incremental.rs`). Upstream has the fault. Needs the two patches before this one and the
+  incremental recalculation. Tests:
   `src/test/dynamic_evaluation/test_spill_circles.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency

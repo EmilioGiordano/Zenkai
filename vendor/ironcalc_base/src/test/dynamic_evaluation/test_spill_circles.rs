@@ -116,7 +116,7 @@ fn an_array_over_a_cell_its_size_depends_on_is_a_circle() {
 fn an_array_that_no_other_reads_is_a_circle_too() {
     let model = with_one_result(&[("C8", "=3+E10"), ("E8", "=SEQUENCE(C8)")]);
     assert_eq!(shown(&model, "E8"), "#CIRC!");
-    assert_eq!(shown(&model, "C8"), "#CIRC!");
+    assert_eq!(shown(&model, "C8"), "3");
     assert_eq!(shown(&model, "E10"), "");
 }
 
@@ -140,9 +140,23 @@ fn arrays_that_size_each_other_give_one_result() {
             ("B5", "=SEQUENCE(IF(E4>1,1,2))"),
             ("C4", "=SEQUENCE(1,MAX(1,MIN(3,B6)))"),
         ],
+        // What its spill was does not stay for hiding the error of the circle.
+        [
+            ("C3", "=SEQUENCE(1,MAX(1,MIN(3,E6)))"),
+            ("E6", "=IFERROR(D3,2)"),
+        ],
     ] {
         with_one_result(&cells);
     }
+}
+
+#[test]
+fn an_array_read_by_one_of_two_that_size_each_other_gives_one_result() {
+    with_one_result(&[
+        ("C2", "=SEQUENCE(MAX(1,MIN(3,A3)))"),
+        ("E5", "=SEQUENCE(MAX(1,MIN(3,C3)))"),
+        ("A3", "=SEQUENCE(1,MAX(1,MIN(3,E6)))"),
+    ]);
 }
 
 #[test]
@@ -173,20 +187,133 @@ fn without_an_array_in_a_circle_each_formula_is_evaluated_once() {
         ("A1", "=SEQUENCE(E3)"),
         ("E1", "=SEQUENCE(3)"),
         ("H1", "=ROW(H1:H4)"),
-        ("G1", "=SEQUENCE(ROWS(G1:G5))"),
         // A circle that an array only reads.
         ("A10", "=B10"),
         ("B10", "=A10"),
         ("D8", "=SEQUENCE(IFERROR(A10,2))"),
     ];
     let model = with_one_result(&cells);
-    let evaluations = |model: &UserModel| model.get_model().formula_evaluations();
     assert_eq!(evaluations(&evaluated_again(&model)), cells.len() as u64);
+}
 
+fn evaluations(model: &UserModel) -> u64 {
+    model.get_model().formula_evaluations()
+}
+
+fn evaluated_at_once(cells: &[(String, String)]) -> UserModel<'static> {
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
-    set(&mut model, "H1", "=ROW(H1:H4)");
-    assert_eq!(shown(&model, "H4"), "4");
-    assert_eq!(evaluations(&model), 1);
+    model.pause_evaluation();
+    for (a1, text) in cells {
+        set(&mut model, a1, text);
+    }
+    model.resume_evaluation();
+    model.evaluate();
+    model
+}
+
+// Each array covers the cell that gives it its size.
+fn circles_apart(count: i32) -> Vec<(String, String)> {
+    let circles = (0..count).map(|place| 1 + 4 * place);
+    circles
+        .flat_map(|row| {
+            [
+                (format!("C{row}"), format!("=3+E{}", row + 2)),
+                (format!("E{row}"), format!("=SEQUENCE(C{row})")),
+            ]
+        })
+        .collect()
+}
+
+fn assert_all_circular(model: &UserModel, count: i32) {
+    for row in (0..count).map(|place| 1 + 4 * place) {
+        let found = ["C", "E"].map(|column| shown(model, &format!("{column}{row}")));
+        assert_eq!(found, ["3", "#CIRC!"], "row {row}");
+        assert_eq!(shown(model, &format!("E{}", row + 2)), "", "row {row}");
+    }
+}
+
+#[test]
+fn circles_apart_from_each_other_are_all_found_whatever_the_order() {
+    for count in [5, 20] {
+        for model in in_every_way(&circles_apart(count)) {
+            assert_all_circular(&model, count);
+        }
+    }
+}
+
+#[test]
+fn a_thousand_circles_take_a_few_evaluations_of_each_formula() {
+    let cells = circles_apart(1000);
+    let model = evaluated_at_once(&cells);
+    assert_all_circular(&model, 1000);
+    let bound = 6 * cells.len() as u64;
+    assert!(evaluations(&model) <= bound, "{}", evaluations(&model));
+    let again = evaluated_again(&model);
+    assert_all_circular(&again, 1000);
+    assert!(evaluations(&again) <= bound, "{}", evaluations(&again));
+}
+
+// Each is sized from the second cell of the next one down.
+#[test]
+fn a_circle_does_not_make_the_arrays_far_from_it_spill_again() {
+    let mut cells: Vec<(String, String)> = (0..40)
+        .map(|place| 1 + 3 * place)
+        .map(|row| (format!("A{row}"), format!("=SEQUENCE(MAX(2,A{}))", row + 4)))
+        .collect();
+    cells.extend(owned(&[("G8", "=3+H10"), ("H8", "=SEQUENCE(G8)")]));
+    let model = evaluated_at_once(&cells);
+    assert_eq!(shown(&model, "H8"), "#CIRC!");
+    assert_eq!(shown(&model, "A2"), "2");
+    let again = evaluated_again(&model);
+    assert_eq!(shown(&again, "A2"), "2");
+    let bound = 6 * cells.len() as u64;
+    assert!(evaluations(&again) <= bound, "{}", evaluations(&again));
+}
+
+#[test]
+fn a_circle_leaves_a_contested_cell_to_the_array_that_had_it() {
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    // B3 comes first in the sheet and A5 was there first.
+    set(&mut model, "A5", "=SEQUENCE(1,3)");
+    set(&mut model, "B3", "=SEQUENCE(3)");
+    let contested = |model: &UserModel| ["A5", "B5", "B3"].map(|a1| shown(model, a1));
+    assert_eq!(contested(&model), ["1", "2", "#SPILL!"]);
+    set(&mut model, "G8", "=3+H10");
+    set(&mut model, "H8", "=SEQUENCE(G8)");
+    assert_eq!(shown(&model, "H8"), "#CIRC!");
+    assert_eq!(contested(&model), ["1", "2", "#SPILL!"]);
+    assert_eq!(contested(&evaluated_again(&model)), ["1", "2", "#SPILL!"]);
+}
+
+#[test]
+fn an_edit_away_from_a_circular_array_evaluates_only_what_reads_it() {
+    let mut cells = circles_apart(3);
+    cells.extend(owned(&[("G1", "1"), ("H1", "=G1+1")]));
+    let mut model = evaluated_at_once(&cells);
+    let before = evaluations(&model);
+    set(&mut model, "G1", "2");
+    assert_eq!(shown(&model, "H1"), "3");
+    assert_eq!(evaluations(&model) - before, 1);
+    assert_all_circular(&model, 3);
+}
+
+// Some functions only measure a range, so covering it is no circle.
+#[test]
+fn arrays_over_a_range_they_only_measure_take_one_more_round_between_all() {
+    for measure in ["COLUMNS", "AREAS"] {
+        let cells: Vec<(String, String)> = (1..=300)
+            .map(|row| {
+                (
+                    format!("A{row}"),
+                    format!("=SEQUENCE(1,{measure}(A{row}:C{row})+1)"),
+                )
+            })
+            .collect();
+        let model = evaluated_at_once(&cells);
+        assert_eq!(shown(&model, "B300"), "2");
+        assert!(evaluations(&model) <= 2 * cells.len() as u64);
+        assert_eq!(evaluations(&evaluated_again(&model)), cells.len() as u64);
+    }
 }
 
 struct Random(u64);
@@ -235,6 +362,18 @@ fn random_sheets_give_one_result() {
             }
         }
         let results: Vec<Vec<String>> = in_every_way(&cells).iter().map(texts).collect();
+        let far_circle = owned(&[("G9", "=3+H11"), ("H9", "=SEQUENCE(G9)")]);
+        let beside_a_circle = typed(cells.iter().chain(&far_circle));
+        let in_order = texts(&beside_a_circle);
+        for (place, text) in results[1].iter().enumerate() {
+            // Columns A to F.
+            if place % 8 < 6 {
+                assert_eq!(
+                    *text, in_order[place],
+                    "seed {seed}, place {place}: {cells:?}"
+                );
+            }
+        }
         if results.iter().flatten().any(|text| text == "#SPILL!") {
             assert_eq!(results[0], results[1], "seed {seed}: {cells:?}");
             continue;
@@ -247,4 +386,42 @@ fn random_sheets_give_one_result() {
     }
     assert!(compared > 700, "only {compared} compared");
     assert!(circular > 150, "only {circular} with a circle");
+}
+
+// The numbers feed the two arrays only through plain formulas, and nothing but the arrays reads
+// what they spill.
+#[test]
+fn edits_of_what_feeds_two_arrays_give_what_a_full_evaluation_does() {
+    let (mut circular, mut apart) = (0, 0);
+    for seed in 0..400 {
+        let mut random = Random(seed);
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        set(&mut model, "H5", "=H4+1");
+        for row in 1..=2 {
+            let (at, first, second) = (random.cell(), random.cell(), random.cell());
+            set(
+                &mut model,
+                &format!("G{row}"),
+                &format!("=IF(H{row}>1,{first},{second}+H3)"),
+            );
+            let size = format!("MAX(1,MIN(3,G{row}))");
+            let array = match random.below(2) {
+                0 => format!("=SEQUENCE({size})"),
+                _ => format!("=SEQUENCE(1,{size})"),
+            };
+            set(&mut model, &at, &array);
+        }
+        for _ in 0..12 {
+            let row = 1 + random.below(4);
+            let before = evaluations(&model);
+            set(&mut model, &format!("H{row}"), &random.below(4).to_string());
+            let is_apart = row == 4;
+            apart += u32::from(is_apart && evaluations(&model) - before <= 1);
+            let shown = texts(&model);
+            circular += u32::from(shown.iter().any(|text| text == "#CIRC!"));
+            assert_eq!(shown, texts(&evaluated_again(&model)), "seed {seed}");
+        }
+    }
+    assert!(circular > 200, "only {circular} with a circle");
+    assert!(apart > 200, "only {apart} incremental");
 }

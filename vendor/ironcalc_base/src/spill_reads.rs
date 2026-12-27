@@ -20,11 +20,18 @@ pub(crate) struct SpillReads {
     freed_by: Vec<CellKey>,
     // The formulas being evaluated, each needed by the one before.
     open: Vec<CellKey>,
-    has_array_in_circle: bool,
+    // Where each is in `open`, once a circle was looked for.
+    places: Option<HashMap<CellKey, usize>>,
+    // Where in `open` are the arrays needed for a cell they spill, but those of a circle found.
+    open_spills: Vec<usize>,
+    // Whether the next formula is needed for a cell it spills.
+    is_for_a_spill: bool,
+    // The arrays that were needed for a cell they spill to know what they give, with their size.
+    circular: HashMap<CellKey, (i32, i32)>,
     // The cells and ranges the formula at `reader` was the first to read.
     first_reads: Vec<(CellKey, (i32, i32))>,
-    // Whether it needed a spill that was there from before.
-    needed_old_spill: bool,
+    // The arrays evaluated for it because it needed a cell they had spilled before.
+    old_spills: Vec<CellReferenceIndex>,
 }
 
 impl SpillReads {
@@ -35,45 +42,87 @@ impl SpillReads {
     pub(crate) fn set_reader(&mut self, place: usize) {
         self.reader = Some(place);
         self.first_reads.clear();
-        self.needed_old_spill = false;
-    }
-
-    /// Records nothing until `resume` gets what this returns, for a range that is measured and
-    /// not read.
-    pub(crate) fn pause(&mut self) -> Option<usize> {
-        self.reader.take()
-    }
-
-    pub(crate) fn resume(&mut self, reader: Option<usize>) {
-        self.reader = reader;
+        self.old_spills.clear();
     }
 
     pub(crate) fn finish(&mut self) {
         *self = SpillReads::default();
     }
 
+    /// The next formula to be entered or found open is needed for a cell it spills.
+    pub(crate) fn follow_spill(&mut self) {
+        self.is_for_a_spill = true;
+    }
+
+    /// The formula it was for did not need to be evaluated.
+    pub(crate) fn forget_spill(&mut self) {
+        self.is_for_a_spill = false;
+    }
+
     pub(crate) fn enter(&mut self, formula: CellKey) {
-        if self.reader.is_some() {
-            self.open.push(formula);
+        let is_for_a_spill = std::mem::take(&mut self.is_for_a_spill);
+        if self.reader.is_none() {
+            return;
+        }
+        let place = self.open.len();
+        self.open.push(formula);
+        if is_for_a_spill {
+            self.open_spills.push(place);
+        }
+        if let Some(places) = &mut self.places {
+            places.insert(formula, place);
         }
     }
 
     pub(crate) fn leave(&mut self) {
-        self.open.pop();
+        let Some(formula) = self.open.pop() else {
+            return;
+        };
+        if self.open_spills.last() == Some(&self.open.len()) {
+            self.open_spills.pop();
+        }
+        if let Some(places) = &mut self.places {
+            places.remove(&formula);
+        }
     }
 
-    /// The formulas being evaluated from `formula` on: a circle when the last one reads it.
-    pub(crate) fn open_from(&self, formula: CellKey) -> &[CellKey] {
-        let first = self.open.iter().rposition(|open| *open == formula);
-        first.map_or(&[], |first| &self.open[first..])
+    /// The arrays whose spills close the circle found by needing `formula`, which is open, but
+    /// those of an earlier circle that are still open.
+    pub(crate) fn spills_in_circle(&mut self, formula: CellKey) -> Vec<CellKey> {
+        let closes_it = std::mem::take(&mut self.is_for_a_spill);
+        let mut spills = Vec::new();
+        if closes_it {
+            spills.push(formula);
+        }
+        if self.open_spills.is_empty() {
+            return spills;
+        }
+        let open = &self.open;
+        let places = self
+            .places
+            .get_or_insert_with(|| open.iter().copied().zip(0..).collect());
+        let Some(first) = places.get(&formula) else {
+            return spills;
+        };
+        // What makes `formula` itself needed is not part of the circle.
+        while let Some(place) = self.open_spills.pop_if(|place| *place > *first) {
+            spills.push(self.open[place]);
+        }
+        spills
     }
 
-    pub(crate) fn note_array_in_circle(&mut self) {
-        self.has_array_in_circle = true;
+    pub(crate) fn note_circular(&mut self, array: CellKey, size: (i32, i32)) {
+        if self.reader.is_some() {
+            self.circular.insert(array, size);
+        }
     }
 
-    pub(crate) fn has_array_in_circle(&self) -> bool {
-        self.has_array_in_circle
+    pub(crate) fn found_circles(&self) -> bool {
+        !self.circular.is_empty()
+    }
+
+    pub(crate) fn take_circular(&mut self) -> HashMap<CellKey, (i32, i32)> {
+        std::mem::take(&mut self.circular)
     }
 
     pub(crate) fn record(&mut self, left: CellReferenceIndex, right: CellReferenceIndex) {
@@ -96,23 +145,27 @@ impl SpillReads {
         }
     }
 
-    pub(crate) fn note_old_spill(&mut self) {
-        self.needed_old_spill = true;
+    pub(crate) fn note_old_spill(&mut self, anchor: CellReferenceIndex) {
+        if self.reader.is_some() {
+            self.old_spills.push(anchor);
+        }
     }
 
-    /// Where the areas from `anchor` to each range its evaluation read first end, when it needed
-    /// a spill that was there from before.
-    pub(crate) fn reaches_of_reads(&self, anchor: CellReferenceIndex) -> Vec<(i32, i32)> {
-        if !self.needed_old_spill {
-            return Vec::new();
-        }
-        let ahead = self.first_reads.iter().filter(|(first, last)| {
+    pub(crate) fn old_spills(&self) -> &[CellReferenceIndex] {
+        &self.old_spills
+    }
+
+    /// Where the areas from `anchor` to each range its evaluation read first end.
+    pub(crate) fn reaches_of_reads(
+        &self,
+        anchor: CellReferenceIndex,
+    ) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let ahead = self.first_reads.iter().filter(move |(first, last)| {
             first.0 == anchor.sheet && last.0 >= anchor.row && last.1 >= anchor.column
         });
         ahead
-            .map(|(first, _)| (first.1.max(anchor.row), first.2.max(anchor.column)))
-            .filter(|end| *end != (anchor.row, anchor.column))
-            .collect()
+            .map(move |(first, _)| (first.1.max(anchor.row), first.2.max(anchor.column)))
+            .filter(move |end| *end != (anchor.row, anchor.column))
     }
 
     /// Notes that the spill of `anchor` reached cells it did not cover before. Reading a cell it

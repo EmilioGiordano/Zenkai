@@ -24,12 +24,14 @@ pub enum Recalculation {
 pub(crate) struct Spill {
     anchor: CellKey,
     size: (i32, i32),
+    // What it covers, or would without the circle it is in.
+    reach: (i32, i32),
 }
 
 impl Spill {
     fn covers(&self, (sheet, row, column): CellKey) -> bool {
         let (anchor_sheet, anchor_row, anchor_column) = self.anchor;
-        let (width, height) = self.size;
+        let (width, height) = self.reach;
         sheet == anchor_sheet
             && (anchor_row..anchor_row.saturating_add(height)).contains(&row)
             && (anchor_column..anchor_column.saturating_add(width)).contains(&column)
@@ -37,7 +39,7 @@ impl Spill {
 
     fn meets(&self, area: &CellArea) -> bool {
         let (sheet, row, column) = self.anchor;
-        let (width, height) = self.size;
+        let (width, height) = self.reach;
         let spilled = CellArea {
             sheet,
             first: (row, column),
@@ -190,8 +192,7 @@ impl Model<'_> {
             self.evaluate_indexed();
             return None;
         };
-        // The index does not tell which cells a spill of a circle would take.
-        if self.has_array_in_circle || self.edits_touch_spills(&dependencies.spills, edited) {
+        if self.edits_touch_spills(&dependencies.spills, edited) {
             self.evaluate_indexed();
             return None;
         }
@@ -397,7 +398,12 @@ impl Model<'_> {
                     holds_circular_values |= cell.is_circular_value();
                 } else if self.may_spill(sheet, cell) {
                     if let Some(size) = cell.dynamic_range() {
-                        spills.push(Spill { anchor: key, size });
+                        let reach = self.circular_arrays.get(&key).copied().unwrap_or(size);
+                        spills.push(Spill {
+                            anchor: key,
+                            size,
+                            reach,
+                        });
                     }
                 }
             }

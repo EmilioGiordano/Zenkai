@@ -830,12 +830,6 @@ impl<'a> Model<'a> {
                 left: cell,
                 right: cell,
             }),
-            [range] if matches!(range.without_parentheses(), Node::RangeKind { .. }) => {
-                let reader = self.spill_reads.pause();
-                let range = self.get_reference(range, cell);
-                self.spill_reads.resume(reader);
-                range
-            }
             [reference] => self.get_reference(reference, cell),
             _ => Err(CalcResult::new_args_number_error(cell)),
         }
@@ -889,12 +883,6 @@ impl<'a> Model<'a> {
     ) -> Result<(usize, usize), CalcResult> {
         let measured = match node.without_parentheses() {
             Node::ReferenceKind { .. } => return Ok((1, 1)),
-            Node::RangeKind { .. } => {
-                let reader = self.spill_reads.pause();
-                let range = self.evaluate_node_in_context(node, cell);
-                self.spill_reads.resume(reader);
-                range
-            }
             Node::DefinedNameKind(_)
             | Node::FunctionKind {
                 kind: Function::Index,

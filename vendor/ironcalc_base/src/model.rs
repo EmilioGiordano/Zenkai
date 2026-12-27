@@ -116,12 +116,9 @@ pub(crate) enum CellStructure {
 // So that a sheet of empty cells with a format does not cost a walk for each formula that spills.
 const MAX_CELLS_LOOKED_AT: usize = 4096;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SpillStart {
-    // Each formula holds what it spilled in the evaluation before.
-    AsLeft,
-    Folded,
-}
+// The rounds over the arrays past one for each: a round puts at least one more of a chain in order,
+// and the arrays of a circle are found in two and left out from the next.
+const SPARE_ROUNDS: usize = 64;
 
 /// A cell might be evaluated or being evaluated
 #[derive(Clone)]
@@ -279,8 +276,9 @@ pub struct Model<'a> {
     pub(crate) dependencies: Option<Box<Dependencies>>,
     /// How many times a formula was reached again while it was being evaluated.
     pub(crate) circular_hits: u64,
-    /// Whether a formula that spills took part in a circle in the last full evaluation.
-    pub(crate) has_array_in_circle: bool,
+    /// The arrays left at `#CIRC!` by the last full evaluation, as what they give depends on a
+    /// cell they would cover, with the size they had when it was found.
+    pub(crate) circular_arrays: HashMap<(u32, i32, i32), (i32, i32)>,
     /// The cells that were reached again while being evaluated, since the last full
     /// evaluation, up to one past `MAX_CIRCULAR_CELLS`.
     pub(crate) circular_cells: HashSet<(u32, i32, i32)>,
@@ -1658,9 +1656,11 @@ impl<'a> Model<'a> {
             // evaluate the anchor and discard the result
             let circular_hits = self.circular_hits;
             let evaluations = self.formula_evaluations;
+            self.spill_reads.follow_spill();
             let anchor = self.evaluate_cell(anchor_cell_reference);
+            self.spill_reads.forget_spill();
             if self.formula_evaluations != evaluations {
-                self.spill_reads.note_old_spill();
+                self.spill_reads.note_old_spill(anchor_cell_reference);
             }
             if self.circular_hits != circular_hits && self.is_spilling(anchor_cell_reference) {
                 return anchor;
@@ -1701,7 +1701,7 @@ impl<'a> Model<'a> {
                             if circular_cells_fit(self.circular_cells.len()) {
                                 self.circular_cells.insert(key);
                             }
-                            self.look_for_array_in_circle(key);
+                            self.note_spills_in_circle(key);
                             return CalcResult::new_error(
                                 Error::CIRC,
                                 cell_reference,
@@ -1725,7 +1725,11 @@ impl<'a> Model<'a> {
                     _ => None,
                 };
                 let node = cut.as_deref().unwrap_or(node);
-                let result = self.evaluate_formula_node(node, cell_reference);
+                let result = if self.circular_arrays.contains_key(&key) {
+                    self.result_of_circular_array(cell_reference)
+                } else {
+                    self.evaluate_formula_node(node, cell_reference)
+                };
 
                 // At this point a range needs to be transformed into an array
                 let result = if let CalcResult::Range { left, right } = result {
@@ -1877,20 +1881,30 @@ impl<'a> Model<'a> {
                 .is_some()
     }
 
-    // Not inlined, to take no stack in each cell of a long chain.
+    // These two are not inlined, to take no stack in each cell of a long chain.
     #[inline(never)]
-    fn look_for_array_in_circle(&mut self, read: (u32, i32, i32)) {
-        if self.spill_reads.has_array_in_circle() {
-            return;
-        }
-        let mut circle = self.spill_reads.open_from(read).iter();
-        let has_array = circle.any(|&(sheet, row, column)| {
+    fn note_spills_in_circle(&mut self, needed: (u32, i32, i32)) {
+        for key in self.spill_reads.spills_in_circle(needed) {
+            let (sheet, row, column) = key;
             let cell = self.fetch_cell(CellReferenceIndex { sheet, row, column });
-            cell.is_some_and(|cell| self.is_evaluated_first(sheet, cell))
-        });
-        if has_array {
-            self.spill_reads.note_array_in_circle();
+            if let Some(size) = cell.and_then(Cell::dynamic_range) {
+                self.spill_reads.note_circular(key, size);
+            }
         }
+    }
+
+    #[inline(never)]
+    fn result_of_circular_array(&mut self, anchor: CellReferenceIndex) -> CalcResult {
+        self.circular_hits += 1;
+        if circular_cells_fit(self.circular_cells.len()) {
+            self.circular_cells
+                .insert((anchor.sheet, anchor.row, anchor.column));
+        }
+        CalcResult::new_error(
+            Error::CIRC,
+            anchor,
+            "Circular reference detected".to_string(),
+        )
     }
 
     pub(crate) fn get_sheet_index_by_name(&self, name: &str) -> Option<u32> {
@@ -2070,7 +2084,7 @@ impl<'a> Model<'a> {
             cf_sink: Vec::new(),
             dependencies: None,
             circular_hits: 0,
-            has_array_in_circle: false,
+            circular_arrays: HashMap::new(),
             circular_cells: HashSet::new(),
             opened_values: matches!(open, crate::unknown_functions::UnknownFunctionOpen::Freeze)
                 .then(Box::default),
@@ -3738,56 +3752,64 @@ impl<'a> Model<'a> {
         read_too_early.collect()
     }
 
-    // Moves each spill before the first formula that read a cell it reached. Returns whether any
-    // moved.
-    fn order_grown_spills(&mut self, grown: &[(CellReferenceIndex, CellReferenceIndex)]) -> bool {
-        let mut has_moved = false;
-        for (anchor, reader) in grown.iter().filter(|(anchor, reader)| anchor != reader) {
+    // Moves each spill before the first formula that read a cell it reached.
+    fn order_grown_spills(&mut self, grown: &[(CellReferenceIndex, CellReferenceIndex)]) {
+        for (anchor, reader) in grown {
             self.spill_cells.retain(|cell| cell != anchor);
             let place = self.spill_cells.iter().position(|cell| cell == reader);
             self.spill_cells.insert(place.unwrap_or(0), *anchor);
-            has_moved = true;
         }
-        has_moved
     }
 
-    // Whether a cell that the formula at `anchor` needed is one it could spill into, when it needed
-    // another spill too: had it been evaluated before that one, it might have.
-    fn could_spill_over_its_reads(&self, anchor: CellReferenceIndex) -> bool {
-        let reaches = self.spill_reads.reaches_of_reads(anchor);
+    fn order_spills_by_place(&mut self) {
+        self.spill_cells
+            .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
+    }
+
+    // Whether the formula at `anchor` needed an array that had spilled before and that read a cell
+    // the formula could spill into: which of the two spills would be the one that did before.
+    fn may_have_come_first(&self, anchor: CellReferenceIndex) -> bool {
+        if self.spill_reads.old_spills().is_empty() {
+            return false;
+        }
         let Some(worksheet) = self.workbook.worksheets.get(anchor.sheet as usize) else {
             return false;
         };
         let first = (anchor.row, anchor.column);
-        reaches.into_iter().any(|last| {
-            worksheet
-                .sheet_data
-                .iter_between(first, last)
-                .take(MAX_CELLS_LOOKED_AT)
-                .all(|(row, column, cell)| {
-                    (row, column) == first
-                        || matches!(cell, Cell::EmptyCell { .. } | Cell::SpillCell(_))
-                })
+        let is_spilled = |(row, column)| {
+            let cell = worksheet.sheet_data.get(row, column);
+            cell.is_some_and(|cell| cell.spill_anchor().is_some())
+        };
+        let mut reaches = self.spill_reads.reaches_of_reads(anchor);
+        // A cell that is spilled goes to the array that has it, whatever the formula gives.
+        reaches.any(|last| {
+            !is_spilled(last)
+                && worksheet
+                    .sheet_data
+                    .iter_between(first, last)
+                    .take(MAX_CELLS_LOOKED_AT)
+                    .all(|(row, column, cell)| {
+                        (row, column) == first
+                            || matches!(cell, Cell::EmptyCell { .. } | Cell::SpillCell(_))
+                    })
         })
     }
 
-    // Takes back what every dynamic formula spills, as if none had been evaluated.
-    fn fold_spills(&mut self) {
-        for anchor in self.spill_cells.clone() {
-            let Some(Cell::ArrayFormula(array)) = self.fetch_cell(anchor) else {
-                continue;
-            };
-            let (size, mut folded) = (array.r, array.clone());
-            if size == (1, 1) {
-                continue;
-            }
-            self.clear_own_spill(anchor, size);
-            folded.r = (1, 1);
-            let worksheet = &mut self.workbook.worksheets[anchor.sheet as usize];
-            // We ignore errors here
-            let _ = worksheet.update_cell(anchor.row, anchor.column, Cell::ArrayFormula(folded));
-            let _ = self.remove_cells_left_by_spill(anchor, size);
+    // Takes back what the formula at `anchor` spills, as if it had not been evaluated.
+    fn fold_spill(&mut self, anchor: CellReferenceIndex) {
+        let Some(Cell::ArrayFormula(array)) = self.fetch_cell(anchor) else {
+            return;
+        };
+        let (size, mut folded) = (array.r, array.clone());
+        if size == (1, 1) {
+            return;
         }
+        self.clear_own_spill(anchor, size);
+        folded.r = (1, 1);
+        let worksheet = &mut self.workbook.worksheets[anchor.sheet as usize];
+        // We ignore errors here
+        let _ = worksheet.update_cell(anchor.row, anchor.column, Cell::ArrayFormula(folded));
+        let _ = self.remove_cells_left_by_spill(anchor, size);
     }
 
     /// Evaluates the model using a two-phase algorithm that correctly handles dynamic arrays.
@@ -3797,9 +3819,11 @@ impl<'a> Model<'a> {
     /// a position that an earlier spill cell depends on, directly or through other formulas,
     /// the two cells are reordered and the phase restarts.  It also restarts when a spill that
     /// blocked another cell shrinks, once for each such spill.  A restart bound of N*N prevents
-    /// infinite loops caused by circular dependencies between spill cells.  When a spill takes
-    /// part in a circle, what its formulas find depends on what was spilled before, so the
-    /// phase is done again with nothing spilled and in natural order.
+    /// infinite loops caused by circular dependencies between spill cells.
+    ///
+    /// An array needed for a cell it spills to know what it gives is evaluated again without its
+    /// spill, as that may be left from an evaluation before.  If the same happens once it has
+    /// spilled again it is left at `#CIRC!`, and every other formula is evaluated from that.
     ///
     /// Phase 2 evaluates every remaining cell in natural order.  Because all spill areas have
     /// already been written, regular cells always read the correct spill values.
@@ -3838,8 +3862,7 @@ impl<'a> Model<'a> {
                 break;
             }
             self.spill_cells = known.into_iter().collect();
-            self.spill_cells
-                .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
+            self.order_spills_by_place();
         }
         // Dropped rather than cleared: on a large sheet it holds an entry per formula.
         self.cells = CellHashMap::default();
@@ -3848,32 +3871,34 @@ impl<'a> Model<'a> {
     }
 
     fn evaluate_cells(&mut self) {
-        self.has_array_in_circle = self.evaluate_spills(SpillStart::AsLeft);
-        if self.has_array_in_circle {
-            self.fold_spills();
-            self.spill_cells
-                .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
-            self.evaluate_spills(SpillStart::Folded);
-        }
+        self.evaluate_spills();
         self.evaluate_other_cells();
     }
 
-    // Phase 1. Returns whether a spill takes part in a circle.
-    fn evaluate_spills(&mut self, start: SpillStart) -> bool {
+    // Phase 1.
+    fn evaluate_spills(&mut self) {
         self.circular_hits = 0;
         self.circular_cells.clear();
+        self.circular_arrays.clear();
         let n = self.spill_cells.len();
         // A restart for the order keeps what each spill covers, so another one needs a spill
         // that grew again.
         let max_restarts = n * n + 1;
-        let mut retry = true;
         let mut restart_count = 0;
+        // Once there is a circle every round goes to the end, so all the circles are found in the
+        // same rounds.
+        let mut has_circles = false;
+        let mut whole_rounds = 0;
+        let mut found_once: HashMap<(u32, i32, i32), (i32, i32)> = HashMap::new();
+        let mut folded = HashSet::new();
         let mut was_reordered = false;
+        let mut is_back_in_order = false;
         // One restart for each spill that shrinks: with a random size it may shrink every time.
         let mut freed_by = HashSet::new();
 
-        while retry && restart_count < max_restarts {
-            retry = false;
+        while restart_count < max_restarts && whole_rounds < n + SPARE_ROUNDS {
+            let mut retry = false;
+            let mut is_cut = false;
             self.cells.clear();
             self.spill_reads.start();
             self.criteria_ranges.start_full();
@@ -3882,37 +3907,76 @@ impl<'a> Model<'a> {
             self.clear_variable_stack();
             self.clear_lambdas();
 
+            let mut has_folded = false;
+            let mut read_too_early = Vec::new();
             for i in 0..self.spill_cells.len() {
+                let anchor = self.spill_cells[i];
                 self.spill_reads.set_reader(i);
-                self.evaluate_cell(self.spill_cells[i]);
-                if start == SpillStart::AsLeft
-                    && (self.spill_reads.has_array_in_circle()
-                        || self.could_spill_over_its_reads(self.spill_cells[i]))
-                {
-                    self.spill_reads.finish();
-                    return true;
+                self.evaluate_cell(anchor);
+                if self.may_have_come_first(anchor) && folded.insert(anchor) {
+                    let mut start_again = self.spill_reads.old_spills().to_vec();
+                    start_again.push(anchor);
+                    for spill in start_again {
+                        self.fold_spill(spill);
+                        found_once.remove(&(spill.sheet, spill.row, spill.column));
+                        self.circular_arrays
+                            .remove(&(spill.sheet, spill.row, spill.column));
+                    }
+                    has_folded = true;
+                    has_circles = true;
+                    retry = true;
                 }
                 let grown = self.spills_read_too_early();
-                if !grown.is_empty() {
-                    // Folded, the order stays: a spill made since then is evaluated when read.
-                    if start == SpillStart::AsLeft {
-                        was_reordered |= self.order_grown_spills(&grown);
-                    }
-                    retry = true;
-                    restart_count += 1;
+                retry |= !grown.is_empty();
+                // One that only its own formula read has no order to put right.
+                let moves = grown.into_iter().filter(|(spill, reader)| spill != reader);
+                read_too_early.extend(moves);
+                has_circles |= self.spill_reads.found_circles();
+                if !has_circles && !read_too_early.is_empty() {
+                    is_cut = true;
                     break;
                 }
             }
+            for (array, size) in self.spill_reads.take_circular() {
+                retry = true;
+                if let Some((width, height)) = found_once.insert(array, size) {
+                    let size = (size.0.max(width), size.1.max(height));
+                    self.circular_arrays.insert(array, size);
+                } else {
+                    let (sheet, row, column) = array;
+                    self.fold_spill(CellReferenceIndex { sheet, row, column });
+                    has_folded = true;
+                }
+            }
+            // The order came from what was spilled before too.
+            if has_folded {
+                self.order_spills_by_place();
+                was_reordered = false;
+            } else {
+                was_reordered |= !read_too_early.is_empty();
+                self.order_grown_spills(&read_too_early);
+            }
             // The cells it left stay empty, so whatever it blocked fits in the next round.
-            if !retry {
+            if !is_cut {
                 for anchor in self.spill_reads.take_freed_by() {
                     retry |= freed_by.insert(anchor);
                 }
             }
+            if !retry {
+                // The formula of a circle that is evaluated first decides what it gives.
+                if !was_reordered || self.circular_hits == 0 || is_back_in_order {
+                    break;
+                }
+                is_back_in_order = true;
+                self.order_spills_by_place();
+            }
+            if has_circles {
+                whole_rounds += 1;
+            } else {
+                restart_count += 1;
+            }
         }
         self.spill_reads.finish();
-        // The formula of a circle that is evaluated first decides what it gives.
-        retry || (was_reordered && self.circular_hits != 0)
     }
 
     // Phase 2: evaluates everything else; spill cells are already Evaluated and skipped.
