@@ -381,6 +381,11 @@ impl Contents {
     // What only sheets that are gone from the book held, which no save can lose. Tables and
     // validations have rules of their own.
     fn gone_with_sheets(&self, data: ModelData<'_>, carried: &Carried) -> BTreeSet<Unsupported> {
+        // A deletion is known by the id of its sheet, which a damaged file gives to two.
+        let ids: HashSet<u32> = self.sheet_ids.iter().copied().collect();
+        if ids.len() != self.sheet_ids.len() {
+            return BTreeSet::new();
+        }
         let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
         let is_gone =
             |id: u32, deletion: u64| !live.contains(&id) || carried.deleted_since(id, deletion);

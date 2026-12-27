@@ -422,6 +422,11 @@ fn read_phases<R: Read + Seek>(
     } = tracing::info_span!("open_sheet_links").in_scope(|| {
         links::sheet_links_and_tables(&mut archive, meter, &budgets, &worksheet_paths)
     })?;
+    let only_worksheets = package.worksheets.len() == package.sheet_names.len();
+    let link_owners = match only_worksheets {
+        true => link_owners,
+        false => LinkOwners::OthersToo,
+    };
     let notes = tracing::info_span!("open_sheet_notes").in_scope(|| {
         notes::sheet_notes(
             &mut archive,

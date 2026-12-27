@@ -163,10 +163,15 @@ impl Held {
                 },
             })
             .collect();
+        // What a sheet with unknown links shows may be in parts no kind was found in.
+        let owners = match layout.sheet_links.contains(&SheetLinks::Unknown) {
+            true => LinkOwners::OthersToo,
+            false => layout.link_owners,
+        };
         Held {
             book,
             sheets,
-            owners: layout.link_owners,
+            owners,
         }
     }
 
@@ -217,8 +222,10 @@ impl Held {
 
     // Whether `kind` goes with the worksheets that held it, once none left does.
     pub(crate) fn goes_with_sheets(&self, kind: Unsupported) -> bool {
-        !self.book.contains(&kind)
-            || (self.owners == LinkOwners::Worksheets && SHOWN_BY_SHEETS.contains(&kind))
+        match SHOWN_BY_SHEETS.contains(&kind) {
+            true => self.owners == LinkOwners::Worksheets,
+            false => !self.book.contains(&kind),
+        }
     }
 
     pub(crate) fn has_element(&self, index: usize, kind: Unsupported) -> bool {

@@ -84,7 +84,11 @@ fn link_owners<'a>(
         .iter()
         .map(|part| normalized_part_name(part))
         .collect();
+    // A name with `..` is another part than its folder tells.
     let known = |source: &str| {
+        if source.split('/').any(|segment| segment == "..") {
+            return false;
+        }
         source.is_empty()
             || source == WORKBOOK_PART
             || worksheets.contains(source)
@@ -568,6 +572,7 @@ mod tests {
             "xl/worksheets/_rels/sheet2.xml.rels",
             "xl/richdata/_rels/richvaluerel.xml.rels",
             "xl/theme/_rels/theme1.xml.rels",
+            "xl/drawings/../chartsheets/_rels/sheet1.xml.rels",
         ] {
             assert_eq!(owners(&[other]), LinkOwners::OthersToo, "{other}");
         }
