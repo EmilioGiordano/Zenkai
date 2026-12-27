@@ -424,6 +424,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `load_from_xlsx_bytes_reporting` tells which sheets lack rules (`src/import/mod.rs`). Stands on
   its own. Tests: `rules_past_the_room_left_are_not_read_and_the_sheet_says_so` and those after it
   in `src/import/conditional_formatting.rs`.
+- `load_from_xlsx_bytes_reporting` takes the error each value metadata index stands for, as the
+  caller read them from the rich values: the index only counts them, and the import took 1 as
+  `#CALC!` and 2 as `#SPILL!`, which it still does when given none (`src/import/rich_errors.rs`,
+  `src/import/mod.rs`, `src/import/worksheets.rs`). Needs the patch above. Test:
+  `an_index_stands_for_the_error_of_its_rich_value` in `src/import/rich_errors.rs`.
 
 Zenkai-only, not for upstream:
 

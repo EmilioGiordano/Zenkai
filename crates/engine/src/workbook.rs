@@ -486,7 +486,17 @@ pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
 pub(crate) fn read_book(bytes: &[u8], name: &str) -> Result<LoadedWorkbook, EngineError> {
     let strings =
         zenkai_xlsx_reader::importer_strings(bytes).map_err(crate::xlsx_read::engine_error)?;
-    load_from_xlsx_bytes_reporting(bytes, strings, name, LOCALE, timezone()).map_err(read_error)
+    let rich_errors =
+        zenkai_xlsx_reader::importer_rich_errors(bytes).map_err(crate::xlsx_read::engine_error)?;
+    load_from_xlsx_bytes_reporting(
+        bytes,
+        strings,
+        rich_errors.as_ref(),
+        name,
+        LOCALE,
+        timezone(),
+    )
+    .map_err(read_error)
 }
 
 fn read_error(error: ironcalc::error::XlsxError) -> EngineError {
