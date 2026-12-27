@@ -132,8 +132,7 @@ fn settle(outcome: Outcome) -> Settled {
 
 impl Workspace {
     // Queues what `write_on` makes for `sheet` on the active document and shows the busy pill
-    // until it ends. False when
-    // it was not queued, with the user told why.
+    // until it ends. False when it was not queued, with the user told why.
     pub(super) fn start_condfmt_job<W>(
         &mut self,
         command: Command,
