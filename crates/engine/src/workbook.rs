@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::{TableMoves, columns_named};
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
-use ironcalc::base::formatter::clock::{Clock, ClockForm, read_clock};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
     SpillValue, Style, VerticalAlignment,
@@ -54,6 +53,7 @@ use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
+use crate::typed_time::{TypedTime, read_csv_time};
 use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
@@ -1717,6 +1717,15 @@ impl Workbook {
         rows: &[Vec<String>],
         is_text: impl Fn(ColIdx) -> bool,
     ) -> Result<Workbook, EngineError> {
+        Workbook::from_csv(rows, is_text, Language::English)
+    }
+
+    // As `from_inputs_with_text`, with the dates that have a time written as in `dates`.
+    pub fn from_csv(
+        rows: &[Vec<String>],
+        is_text: impl Fn(ColIdx) -> bool,
+        dates: Language,
+    ) -> Result<Workbook, EngineError> {
         let height = rows.len() as u64;
         let width = rows.iter().map(Vec::len).max().unwrap_or(0) as u64;
         if height > u64::from(zenkai_types::MAX_ROWS) || width > u64::from(zenkai_types::MAX_COLS) {
@@ -1747,7 +1756,7 @@ impl Workbook {
         } else {
             None
         };
-        let mut time_styles: std::collections::HashMap<&'static str, i32> =
+        let mut time_styles: std::collections::HashMap<Option<String>, i32> =
             std::collections::HashMap::new();
         // Cells are populated before `ws.cols` so General columns pay no column-list scan
         // inside `set_user_input`.
@@ -1764,17 +1773,14 @@ impl Workbook {
                     model
                         .set_cell_with_string(0, row_num, col_num, field, style)
                         .map_err(rejected)?;
-                } else if let Some(Clock {
-                    days,
-                    form: ClockForm::TimeOfDay { format },
-                }) = read_clock(field, '.')
+                } else if let Some(TypedTime { value, format }) =
+                    read_csv_time(field, dates, DateSystem::Date1900)
                 {
-                    // The other forms, such as 25:30, stay text until Excel's reading of them in
-                    // a csv is measured.
-                    let style_index = match time_styles.get(format) {
+                    let style_index = match time_styles.get(&format) {
                         Some(&index) => index,
                         None => {
-                            let index = default_style_with_format(&mut model, format)?;
+                            let code = format.as_deref().unwrap_or("general");
+                            let index = default_style_with_format(&mut model, code)?;
                             time_styles.insert(format, index);
                             index
                         }
@@ -1783,7 +1789,7 @@ impl Workbook {
                         .workbook
                         .worksheet_mut(0)
                         .map_err(rejected)?
-                        .set_cell_with_number(row_num, col_num, days, style_index)
+                        .set_cell_with_number(row_num, col_num, value, style_index)
                         .map_err(rejected)?;
                 } else {
                     model
