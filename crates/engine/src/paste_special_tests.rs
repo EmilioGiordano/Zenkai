@@ -347,6 +347,49 @@ fn skipping_blanks_in_a_single_block_is_one_undo_step() {
     assert_eq!(snapshot(&book), after);
 }
 
+// Each cell written on its own would keep its old content, its text and its format.
+#[test]
+fn one_formula_pasted_over_a_column_is_one_formula_in_the_undo_history() {
+    const ROWS: usize = 6_000;
+    for (content, blanks) in [
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Skip),
+        (PasteContent::All, Blanks::Skip),
+    ] {
+        let mut book = Workbook::new_empty().unwrap();
+        for (cell, input) in [("A1", "4"), ("A6000", "9"), ("B1", "=A1*2")] {
+            book.set_input(SHEET, pos(cell), input).unwrap();
+        }
+        book.apply_style(SHEET, range("B1"), StyleChange::Bold(true))
+            .unwrap();
+        let copied = book.copy(SHEET, range("B1")).unwrap();
+        let (depth, bytes) = (book.undo_depth(), book.undo_history_bytes());
+        let written = book
+            .paste_special(
+                SHEET,
+                range(&format!("D1:D{ROWS}")),
+                &copied,
+                content,
+                Orientation::AsCopied,
+                blanks,
+            )
+            .unwrap();
+        assert_eq!(written, [range("D1:D6000")], "{content:?} {blanks:?}");
+        assert_eq!(book.undo_depth(), depth + 1);
+        let step = book.undo_history_bytes() - bytes;
+        assert!(step < ROWS, "{content:?} {blanks:?}: {step} bytes");
+        let cells = ["D1", "D2", "D6000"];
+        let formulas = ["=C1*2", "=C2*2", "=C6000*2"];
+        assert_eq!(inputs(&book, &cells), formulas);
+        assert_eq!(style(&book, "D6000").bold, content == PasteContent::All);
+        book.undo().unwrap();
+        assert_eq!(inputs(&book, &cells), [""; 3]);
+        assert!(!style(&book, "D6000").bold);
+        book.redo().unwrap();
+        assert_eq!(inputs(&book, &cells), formulas);
+    }
+}
+
 #[test]
 fn a_paste_refused_after_its_first_cells_takes_them_back() {
     let mut book = Workbook::new_empty().unwrap();
