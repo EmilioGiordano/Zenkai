@@ -73,5 +73,6 @@ fn a_write_that_fails_removes_nothing() {
         Err(zenkai_engine::EngineError::VerifyFailed("no".to_string()))
     });
     assert!(failed.is_err());
+    std::thread::sleep(Duration::from_millis(500));
     assert!(leftover.exists());
 }

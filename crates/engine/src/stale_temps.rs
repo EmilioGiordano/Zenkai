@@ -8,9 +8,8 @@ use std::time::{Duration, SystemTime};
 // where another computer is saving it.
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
-// What killed saves of a file left beside it, once the file is saved again and they are older
-// than what the user has. On a thread of its own: a long folder takes time to list, and a save
-// that waited for it would note the size and date of the file after another program wrote it.
+// Only after a save of the same file. On its own thread: a save that waited for a long folder
+// would note the size and date of the file after another program wrote it.
 pub(crate) fn remove_stale_temps(saved: &Path) {
     let saved = saved.to_path_buf();
     let started = thread::Builder::new()
