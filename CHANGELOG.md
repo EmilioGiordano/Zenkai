@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Undo and redo
 
-- Undoing the insertion of several columns beside a very long formatted column, or deleting them, gives back the memory their cells took. Before, Zenkai kept it until the workbook was closed.
+- Undoing the insertion of several columns beside a very long formatted column gives back the memory their cells took. Before, Zenkai kept it until the workbook was closed.
   ([#925](https://github.com/EmilioGiordano/Zenkai/issues/925))
 
 ## [0.1.5]
