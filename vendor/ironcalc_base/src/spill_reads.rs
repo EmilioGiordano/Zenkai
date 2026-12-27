@@ -29,6 +29,11 @@ impl SpillReads {
         self.reader = Some(place);
     }
 
+    /// Whether the formulas that may spill are being evaluated.
+    pub(crate) fn is_running(&self) -> bool {
+        self.reader.is_some()
+    }
+
     pub(crate) fn finish(&mut self) {
         *self = SpillReads::default();
     }
