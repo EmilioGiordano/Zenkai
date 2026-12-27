@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::document::read_shared;
 use zenkai_agent::status_summary::SummaryItem;
-use zenkai_engine::{Engine, StoredRows, Workbook};
+use zenkai_engine::{StoredRows, Workbook};
 use zenkai_types::{CellPos, Contents, Range, RowIdx, SheetId};
 
 // Below this many cells the threads cost more than the scan, which the UI thread can do.
@@ -290,6 +290,7 @@ fn tally(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zenkai_engine::Engine;
 
     fn computed(
         workbook: &RwLock<Workbook>,
