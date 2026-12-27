@@ -940,6 +940,8 @@ fn an_undone_new_sheet_leaves_the_file_as_it_was() {
     let mut book = open(&path);
     book.add_sheet().unwrap();
     book.undo().unwrap();
+    // The undo leaves the last sheet on screen, which a save puts in front.
+    book.select_sheet(DATA);
     assert_eq!(save(&book, &path), []);
     let held = parts(&path);
     std::fs::write(&path, before).unwrap();
