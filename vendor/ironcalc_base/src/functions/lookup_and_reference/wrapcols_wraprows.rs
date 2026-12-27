@@ -1,4 +1,5 @@
 use crate::{
+    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -47,13 +48,26 @@ impl<'a> Model<'a> {
         let n = flat.len();
         let num_cols = n.div_ceil(wrap_count);
 
-        let mut result: Vec<Vec<ArrayNode>> = vec![Vec::with_capacity(num_cols); wrap_count];
+        let mut room = match self.room_for_array(wrap_count, num_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
+        // A clone of an empty vector does not keep its capacity, so `vec!` would lose it.
+        let mut result: Vec<Vec<ArrayNode>> = (0..wrap_count)
+            .map(|_| Vec::with_capacity(num_cols))
+            .collect();
         for (i, val) in flat.into_iter().enumerate() {
+            if !room.fits(&val) {
+                return array_too_large(cell);
+            }
             result[i % wrap_count].push(val);
         }
         // Pad the last (partial) column
         for row in &mut result {
             while row.len() < num_cols {
+                if !room.fits(&pad) {
+                    return array_too_large(cell);
+                }
                 row.push(pad.clone());
             }
         }
@@ -96,20 +110,23 @@ impl<'a> Model<'a> {
             Err(e) => return e,
         };
 
-        let mut result: Vec<Vec<ArrayNode>> = Vec::new();
-        let mut chunk = Vec::with_capacity(wrap_count);
-        for val in flat {
-            chunk.push(val);
-            if chunk.len() == wrap_count {
-                result.push(chunk);
-                chunk = Vec::with_capacity(wrap_count);
+        let num_rows = flat.len().div_ceil(wrap_count);
+        let mut room = match self.room_for_array(num_rows, wrap_count, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
+        let mut result: Vec<Vec<ArrayNode>> = Vec::with_capacity(num_rows);
+        let mut values = flat.into_iter();
+        for _ in 0..num_rows {
+            let mut row = Vec::with_capacity(wrap_count);
+            while row.len() < wrap_count {
+                let val = values.next().unwrap_or_else(|| pad.clone());
+                if !room.fits(&val) {
+                    return array_too_large(cell);
+                }
+                row.push(val);
             }
-        }
-        if !chunk.is_empty() {
-            while chunk.len() < wrap_count {
-                chunk.push(pad.clone());
-            }
-            result.push(chunk);
+            result.push(row);
         }
 
         CalcResult::Array(result)

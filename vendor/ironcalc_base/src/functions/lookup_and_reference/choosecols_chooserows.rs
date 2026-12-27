@@ -1,4 +1,5 @@
 use crate::{
+    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     model::Model,
@@ -48,10 +49,21 @@ impl<'a> Model<'a> {
             col_indices.push(idx);
         }
 
-        let result = data
-            .iter()
-            .map(|row| col_indices.iter().map(|&c| row[c].clone()).collect())
-            .collect();
+        let mut room = match self.room_for_array(data.len(), col_indices.len(), cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
+        let mut result = Vec::with_capacity(data.len());
+        for row in &data {
+            let mut chosen = Vec::with_capacity(col_indices.len());
+            for &c in &col_indices {
+                if !room.fits(&row[c]) {
+                    return array_too_large(cell);
+                }
+                chosen.push(row[c].clone());
+            }
+            result.push(chosen);
+        }
 
         CalcResult::Array(result)
     }
@@ -78,6 +90,10 @@ impl<'a> Model<'a> {
 
         let num_rows = data.len() as i64;
 
+        let mut room = match self.room_for_array(args.len() - 1, data[0].len(), cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut result = Vec::with_capacity(args.len() - 1);
         for arg in &args[1..] {
             let n = match self.get_number(arg, cell) {
@@ -96,6 +112,9 @@ impl<'a> Model<'a> {
             } else {
                 (num_rows + n) as usize
             };
+            if !data[idx].iter().all(|value| room.fits(value)) {
+                return array_too_large(cell);
+            }
             result.push(data[idx].clone());
         }
 

@@ -1,4 +1,5 @@
 use crate::{
+    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -34,13 +35,26 @@ impl<'a> Model<'a> {
             return CalcResult::Array(vec![]);
         }
 
+        let num_cols = arrays
+            .iter()
+            .filter_map(|a| a.first().map(|r| r.len()))
+            .sum();
+        let mut room = match self.room_for_array(max_rows, num_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let na = ArrayNode::Error(Error::NA);
         let mut result: Vec<Vec<ArrayNode>> = Vec::with_capacity(max_rows);
         for r in 0..max_rows {
-            let mut row: Vec<ArrayNode> = Vec::new();
+            let mut row: Vec<ArrayNode> = Vec::with_capacity(num_cols);
             for arr in &arrays {
                 if r < arr.len() {
-                    row.extend(arr[r].iter().cloned());
+                    for value in &arr[r] {
+                        if !room.fits(value) {
+                            return array_too_large(cell);
+                        }
+                        row.push(value.clone());
+                    }
                 } else {
                     let ncols = arr.first().map(|r| r.len()).unwrap_or(0);
                     row.extend(std::iter::repeat_n(na.clone(), ncols));
@@ -82,11 +96,20 @@ impl<'a> Model<'a> {
             return CalcResult::Array(vec![]);
         }
 
+        let num_rows = arrays.iter().map(Vec::len).sum();
+        let mut room = match self.room_for_array(num_rows, max_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let na = ArrayNode::Error(Error::NA);
-        let mut result: Vec<Vec<ArrayNode>> = Vec::new();
+        let mut result: Vec<Vec<ArrayNode>> = Vec::with_capacity(num_rows);
         for arr in arrays {
             for row in arr {
+                if !row.iter().all(|value| room.fits(value)) {
+                    return array_too_large(cell);
+                }
                 let mut padded = row;
+                padded.reserve_exact(max_cols.saturating_sub(padded.len()));
                 while padded.len() < max_cols {
                     padded.push(na.clone());
                 }
