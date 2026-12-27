@@ -246,8 +246,12 @@ impl<'a> Harness<'a> {
             .drawn_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is not drawn"))
             .center();
+        self.click_at(center);
+    }
+
+    pub(super) fn click_at(&mut self, position: Point<Pixels>) {
         VisualTestContext::from_window(self.window, self.cx)
-            .simulate_click(center, Modifiers::default());
+            .simulate_click(position, Modifiers::default());
         self.settle();
     }
 

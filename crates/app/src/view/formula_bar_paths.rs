@@ -1,4 +1,4 @@
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, point, px};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
@@ -135,4 +135,33 @@ fn the_bar_keeps_what_was_already_typed_in_the_cell(cx: &mut TestAppContext) {
     app.type_text("y");
     app.press("enter");
     assert_eq!(app.input("A1"), "one\ntwo\nthreexy");
+}
+
+#[gpui_kit::test]
+fn a_click_past_the_text_of_the_bar_puts_the_cursor_after_it(cx: &mut TestAppContext) {
+    for text in ["plain", "=1+1", "señal"] {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SheetId(0), CellPos::default(), text)
+            .unwrap();
+        let mut app = Harness::open(cx, book);
+        app.select("A1");
+        app.click_center("formula-content");
+        app.type_text("5");
+        app.press("enter");
+        assert_eq!(app.input("A1"), format!("{text}5"));
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_before_the_text_of_the_bar_puts_the_cursor_in_front(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SheetId(0), CellPos::default(), "plain")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("A1");
+    let bar = app.drawn_bounds("formula-content").unwrap();
+    app.click_at(point(bar.left() + px(2.0), bar.center().y));
+    app.type_text("5");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "5plain");
 }
