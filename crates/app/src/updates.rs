@@ -39,6 +39,7 @@ pub use launcher_notice::LauncherNotice;
 #[cfg(test)]
 pub use notes::MAX_NOTES;
 pub use notes::{Day, Note, Notes};
+#[cfg(not(test))]
 use record::Record;
 use releases::Releases;
 pub use state::{Report, Source, Status, Updates, known_update};
@@ -46,6 +47,8 @@ use state::{SettingsReading, Snapshot, StartupCheck};
 #[cfg(windows)]
 pub use transfer::{Outcome as DownloadOutcome, Phase as DownloadPhase};
 pub use version::Version;
+#[cfg(test)]
+pub(crate) use {record::Record, releases::parse as parse_releases};
 
 pub const RELEASES_PAGE: &str = "https://github.com/EmilioGiordano/Zenkai/releases";
 pub const INSTALL_PAGE: &str = "https://getzenkai.com";
@@ -211,7 +214,7 @@ pub fn check(cx: &mut App, source: Source) {
     cx.spawn(async move |cx| {
         let result = cx
             .background_executor()
-            .spawn(async move { fetch::latest_releases(installed) })
+            .spawn(async move { fetch::latest_releases() })
             .await;
         cx.update(|cx| finish(cx, installed, started_at, result));
     })
