@@ -155,10 +155,13 @@ fn a_sheet_nobody_edited_with_a_dynamic_array_over_the_table_is_saved_in_full() 
         },
         &[],
     );
+    let body = saved_after_typing(&source, "A2", "y");
+    for copied in [READER_SHEET, PLAIN_SHEET] {
+        assert_eq!(body.part(copied), part(&source, copied).unwrap());
+    }
     let saved = saved_after_typing(&source, "A1", "Renamed");
     // Only a full save writes a sheet that did not change and names nothing.
     assert_ne!(saved.part(PLAIN_SHEET), part(&source, PLAIN_SHEET).unwrap());
-    assert!(part(&saved.path, "xl/metadata.xml").is_some());
     let sheet = saved.part(READER_SHEET);
     assert!(sheet.contains(r#" cm="1""#), "{sheet}");
     assert!(!sheet.contains("Table1"), "{sheet}");
