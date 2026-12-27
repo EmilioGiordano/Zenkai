@@ -2468,10 +2468,10 @@ impl Workbook {
         profile
     }
 
-    // When the file the workbook came from was last read or written by it; `None` if it
-    // did not come from a file it can copy from.
+    // The file the workbook came from as it last read or wrote it, also when a save cannot copy
+    // from it; `None` if it did not come from a file.
     pub fn file_stamp(&self) -> Option<crate::saved::Stamp> {
-        self.saved.current().map(|file| file.stamp)
+        self.saved.known().map(|file| file.stamp)
     }
 
     pub fn format_edits(&self) -> crate::model::FormatEdits {
