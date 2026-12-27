@@ -226,7 +226,7 @@ impl<'a> Model<'a> {
         let mut count = 0.0;
         let mut sum = 0.0;
         for arg in args {
-            let value = self.evaluate_node_in_context(arg, cell);
+            let value = self.evaluate_argument(arg, cell);
             if let CalcResult::Range { left, right } = value {
                 // Ranges over several sheets are refused below.
                 if left.sheet == right.sheet {
