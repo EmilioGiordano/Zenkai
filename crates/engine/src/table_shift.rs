@@ -9,6 +9,7 @@ use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::{SheetRenames, SheetTablePart, with_sheets_renamed_in_xml};
 
 use crate::kept_beside::Weight;
+use crate::table_cells::TablesAsCells;
 use crate::table_columns::{
     columns_after, edit_columns, formulas_without, formulas_without_sheet, inserted_inside,
 };
@@ -91,11 +92,25 @@ impl SheetTables {
         })
     }
 
+    // Writes the tables that are gone as their cells in the formulas of the tables, on `sheet`.
+    // Returns whether one changes.
+    pub(crate) fn read_cells(&mut self, cells: &mut TablesAsCells<'_>, sheet: &str) -> bool {
+        let before = self.replace(|table| {
+            let xml = cells.in_formulas_of(table, sheet)?;
+            Some(CarriedTable {
+                digest: xml_digest(&xml),
+                xml: xml.into(),
+                ..table.clone()
+            })
+        });
+        before.is_some()
+    }
+
     // Puts what `changed` gives in place of each table, `None` for one that stays. Returns the
     // tables as they were when one changes.
     fn replace(
         &mut self,
-        changed: impl Fn(&CarriedTable) -> Option<CarriedTable>,
+        changed: impl FnMut(&CarriedTable) -> Option<CarriedTable>,
     ) -> Option<SheetTables> {
         let SheetTables::Tracked(tables) = self else {
             return None;
@@ -140,7 +155,7 @@ pub(crate) struct MoveOutcome {
     pub(crate) managed: bool,
 }
 
-fn xml_digest(xml: &str) -> u64 {
+pub(crate) fn xml_digest(xml: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     xml.hash(&mut hasher);
     hasher.finish()
@@ -317,7 +332,7 @@ pub(crate) fn move_same_sheet(
             *dropped_by_move = true;
             MoveOutcome {
                 changed,
-                dropped_any: false,
+                dropped_any: changed,
                 managed: false,
             }
         }

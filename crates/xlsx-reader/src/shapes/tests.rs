@@ -167,6 +167,7 @@ impl Book {
             sheet: "Sheet1",
             sheets: &self.sheets,
             defined_names: &self.defined_names,
+            rich_errors: None,
         }
     }
 

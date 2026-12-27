@@ -124,7 +124,7 @@ impl Moves {
     }
 
     // Whether the open step already holds what the sheet's tables were when it began, so a
-    // later move of the step has no need to copy them.
+    // later move of the step does not record them.
     pub(crate) fn step_holds_tables_of(&self, sheet_id: u32) -> bool {
         self.step_entry()
             .is_some_and(|entry| entry.tables.iter().any(|(id, _)| *id == sheet_id))

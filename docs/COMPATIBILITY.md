@@ -36,7 +36,7 @@ What disappears from the file after a save (by part name, top-level element or k
 - **App save, row insert**: a row is inserted above row 2 of the first sheet, then saved the same way. `edit rejected` means the engine refused the edit, so nothing was saved.
 - **Dropped without warning**: what any of the three loses with no warning; the corpus test fails unless it is empty.
 
-Content of a kind Zenkai does not detect (embedded objects, form controls) is never warned about and may be dropped when the sheet holding it is written again. Slicers, timelines and the data model are detected as the engine tests show; the corpus has no file for them yet.
+Content of a kind Zenkai does not detect is never warned about and may be dropped when the sheet holding it is written again. Slicers, timelines and the data model are detected as the engine tests show; the corpus has no file for them yet.
 
 | File | Full save | App save, cell edit | App save, row insert | Dropped without warning |
 | --- | --- | --- | --- | --- |
