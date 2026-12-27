@@ -1,5 +1,6 @@
 // A formula shared over a range, against the longer way to the same cells: Ctrl+Enter with a
-// text for every cell, and one copied cell pasted on each cell of the target in turn.
+// text for every cell, and one copied cell pasted on each cell of the target in turn, whole or
+// with the options of Paste Special.
 #![allow(clippy::unwrap_used)]
 
 use std::cell::Cell;
@@ -47,6 +48,7 @@ enum Setup {
 enum Written {
     Typed(CellPos, String),
     Pasted(SheetId, CellPos),
+    PastedSpecial(SheetId, CellPos, PasteContent, Blanks),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -134,6 +136,19 @@ fn written() -> impl Strategy<Value = Written> {
         (prop::sample::select(vec![SHEET, SHEET, OTHER]), cell())
             .prop_map(|(sheet, from)| Written::Pasted(sheet, from)),
     ]
+}
+
+fn written_special() -> impl Strategy<Value = Written> {
+    let options = prop::sample::select(vec![
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Skip),
+        (PasteContent::All, Blanks::Skip),
+    ]);
+    let sheet = prop::sample::select(vec![SHEET, SHEET, OTHER]);
+    (sheet, cell(), options).prop_map(|(sheet, from, (content, blanks))| {
+        Written::PastedSpecial(sheet, from, content, blanks)
+    })
 }
 
 fn whole_column(at: CellPos) -> Range {
@@ -248,10 +263,14 @@ fn type_each(
     book.fill_rows(SHEET, range, &rows, &skipped)
 }
 
-fn paste_each(book: &mut Workbook, copied: &Copied, range: Range) -> Result<(), EngineError> {
+fn paste_each(
+    book: &mut Workbook,
+    range: Range,
+    paste: impl Fn(&mut Workbook, CellPos) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     let pasted = book.as_one_undo_step_or_nothing(|book| {
         book.forget_ignores(SHEET, &RangeSet::of([range]));
-        cells_of(range).try_for_each(|at| book.paste(SHEET, at, copied, false))
+        cells_of(range).try_for_each(|at| paste(book, at))
     });
     book.settled(pasted)
 }
@@ -460,22 +479,33 @@ fn has_spilling_formula(model: &UserModel) -> bool {
     })
 }
 
+fn paste_with(
+    book: &mut Workbook,
+    copied: &Copied,
+    target: Range,
+    (content, blanks): (PasteContent, Blanks),
+) -> Result<(), EngineError> {
+    book.paste_special(
+        SHEET,
+        target,
+        copied,
+        content,
+        Orientation::AsCopied,
+        blanks,
+    )
+    .map(|_| ())
+}
+
 fn write(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
-    match written {
-        Written::Typed(from, text) => book.fill_with(SHEET, *from, text, target),
-        Written::Pasted(sheet, from) => {
-            let copied = book.copy(*sheet, Range::single(*from))?;
-            book.paste_special(
-                SHEET,
-                target,
-                &copied,
-                PasteContent::All,
-                Orientation::AsCopied,
-                Blanks::Paste,
-            )
-            .map(|_| ())
+    let (sheet, from, options) = match written {
+        Written::Typed(from, text) => return book.fill_with(SHEET, *from, text, target),
+        Written::Pasted(sheet, from) => (*sheet, *from, (PasteContent::All, Blanks::Paste)),
+        Written::PastedSpecial(sheet, from, content, blanks) => {
+            (*sheet, *from, (*content, *blanks))
         }
-    }
+    };
+    let copied = book.copy(sheet, Range::single(from))?;
+    paste_with(book, &copied, target, options)
 }
 
 fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
@@ -483,7 +513,15 @@ fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(
         Written::Typed(from, text) => type_each(book, *from, text, target),
         Written::Pasted(sheet, from) => {
             let copied = book.copy(*sheet, Range::single(*from))?;
-            paste_each(book, &copied, target)
+            paste_each(book, target, |book, at| {
+                book.paste(SHEET, at, &copied, false)
+            })
+        }
+        Written::PastedSpecial(sheet, from, content, blanks) => {
+            let copied = book.copy(*sheet, Range::single(*from))?;
+            paste_each(book, target, |book, at| {
+                paste_with(book, &copied, Range::single(at), (*content, *blanks))
+            })
         }
     }
 }
@@ -491,7 +529,9 @@ fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(
 fn shares(book: &mut Workbook, written: &Written, target: Range) -> bool {
     let (from, text) = match written {
         Written::Typed(from, text) => (*from, text.clone()),
-        Written::Pasted(sheet, from) => (*from, book.input(*sheet, *from)),
+        Written::Pasted(sheet, from) | Written::PastedSpecial(sheet, from, ..) => {
+            (*from, book.input(*sheet, *from))
+        }
     };
     book.can_share_copies(SHEET, &text, from, target).unwrap()
 }
@@ -663,6 +703,15 @@ fn check(
 
 #[test]
 fn a_shared_formula_leaves_what_writing_each_cell_does() {
+    compare_with_each_cell(written());
+}
+
+#[test]
+fn a_formula_pasted_special_leaves_what_pasting_it_on_each_cell_does() {
+    compare_with_each_cell(written_special());
+}
+
+fn compare_with_each_cell(written: impl Strategy<Value = Written>) {
     let counts = Counts::default();
     let cases = 768;
     let config = Config {
@@ -676,13 +725,15 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                 prop::collection::vec(setup(), 8..40),
                 // Most pastes should copy a formula, which few of the cells set hold.
                 prop::collection::vec(formula(), 3),
-                prop::collection::vec((written(), cells()), 1..4),
+                prop::collection::vec((written, cells()), 1..4),
                 prop::sample::select(vec![Steps::OfEachWrite, Steps::OneOpen]),
             ),
             |(mut setups, formulas, writes, steps)| {
                 let sources = writes.iter().map(|(written, _)| match written {
                     Written::Typed(..) => None,
-                    Written::Pasted(sheet, from) => Some((*sheet, *from)),
+                    Written::Pasted(sheet, from) | Written::PastedSpecial(sheet, from, ..) => {
+                        Some((*sheet, *from))
+                    }
                 });
                 setups.extend(sources.zip(formulas).filter_map(|(source, text)| {
                     source.map(|(sheet, from)| Setup::Set(sheet, from, text))
