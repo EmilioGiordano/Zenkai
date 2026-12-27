@@ -181,6 +181,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of the element (`src/import/workbook.rs`). Stands on its own. Test:
   `a_comment_inside_a_defined_name_does_not_cut_its_formula` in Zenkai's
   `crates/engine/tests/comments_in_names.rs`.
+- The import selects the sheet the `activeTab` of the first window names, not the last one
+  with its tab selected, which grouped sheets all have, and never a hidden one while another is
+  visible (`src/import/workbook.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
+  `a_file_with_grouped_sheets_opens_on_the_one_in_front` and
+  `a_hidden_sheet_in_front_gives_its_place_to_a_visible_one` in Zenkai's
+  `crates/engine/tests/selected_sheet.rs`.
 - The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
   reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
   its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.

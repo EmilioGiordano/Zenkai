@@ -50,6 +50,8 @@ pub(crate) struct Sheet {
 
 pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
+    /// The place among `worksheets` of the sheet the first window has in front, when it names one.
+    pub(crate) active_tab: Option<usize>,
     pub(crate) defined_names: Vec<DefinedName>,
     pub(crate) date_system: DateSystem,
     pub(crate) calculation: CalculationSettings,
@@ -1329,12 +1331,14 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     let mut sheets: Vec<Worksheet> = Vec::new();
     let mut rules_cut = Vec::new();
     let mut room_for_rules = RuleRoom::workbook();
-    let mut selected_sheet = 0;
+    let mut in_front = None;
+    let mut first_selected = None;
+    let mut first_visible = None;
     let mut sheet_index = 0;
 
     let defined_names = workbook.get_defined_names_with_scope();
 
-    for sheet in &workbook.worksheets {
+    for (place, sheet) in workbook.worksheets.iter().enumerate() {
         let sheet_name = &sheet.name;
         let rel_id = &sheet.id;
         let state = &sheet.state;
@@ -1364,8 +1368,15 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 &mut room_for_rules,
                 rich_errors,
             )?;
-            if loaded.is_selected {
-                selected_sheet = sheet_index;
+            // Grouped sheets all have their tab selected, and only one of them is in front.
+            if *state == SheetState::Visible {
+                first_visible.get_or_insert(sheet_index);
+                if loaded.is_selected {
+                    first_selected.get_or_insert(sheet_index);
+                }
+                if workbook.active_tab == Some(place) {
+                    in_front = Some(sheet_index);
+                }
             }
             if loaded.rules_cut {
                 rules_cut.push(sheets.len());
@@ -1376,7 +1387,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     }
     Ok(LoadedSheets {
         worksheets: sheets,
-        selected: selected_sheet,
+        selected: in_front.or(first_selected).or(first_visible).unwrap_or(0),
         rules_cut,
     })
 }

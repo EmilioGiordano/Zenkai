@@ -1976,6 +1976,11 @@ impl Workbook {
         }
     }
 
+    // The sheet in front: the one its file was saved on until `select_sheet` or an edit changes it.
+    pub fn selected_sheet(&self) -> SheetId {
+        SheetId(self.model.get_selected_sheet())
+    }
+
     pub fn zoom(&self, sheet: SheetId) -> SheetZoom {
         self.sheet_key(sheet)
             .map_or_else(SheetZoom::default, |id| self.carried.zoom(id))
