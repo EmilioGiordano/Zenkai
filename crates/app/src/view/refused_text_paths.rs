@@ -91,6 +91,7 @@ fn a_refused_text_stays_in_the_editor(cx: &mut TestAppContext) {
     for (way, leave) in ways {
         app.select("A1");
         type_in_the_cell(&mut app, &text);
+        let told = app.notice_texts().len();
         leave(&mut app);
         let typed = app.update(|workspace, cx| typed_in(workspace, cx));
         assert!(typed == Some((CellPos::default(), text.clone())), "{way}");
@@ -98,8 +99,11 @@ fn a_refused_text_stays_in_the_editor(cx: &mut TestAppContext) {
         assert_eq!(selected, Range::single(CellPos::default()), "{way}");
         assert_eq!(app.input("A1"), "5", "{way}");
         assert_eq!(sheets(&mut app), 1, "{way}");
-        assert!(!app.notice_texts().is_empty(), "{way}");
+        assert!(app.notice_texts().len() > told, "{way}");
+        // With a menu open, Esc would close the menu and not the editor.
         app.press("escape");
+        let typed = app.update(|workspace, cx| typed_in(workspace, cx));
+        assert!(typed.is_none(), "{way}");
         assert_eq!(app.input("A1"), "5", "{way}");
     }
 }
@@ -149,6 +153,18 @@ fn a_text_refused_from_the_bar_goes_on_in_the_cell(cx: &mut TestAppContext) {
     let typed = app.update(|workspace, cx| typed_in(workspace, cx));
     assert!(typed == Some((CellPos::default(), too_long())));
     assert_eq!(app.input("A1"), "5");
+}
+
+#[gpui_kit::test]
+fn a_right_click_with_a_refused_text_in_the_bar_opens_no_menu(cx: &mut TestAppContext) {
+    let mut app = open_with_5(cx);
+    type_in_the_bar(&mut app, &too_long());
+    app.press_grid(MouseButton::Right, 1);
+    let typed = app.update(|workspace, cx| typed_in(workspace, cx));
+    assert!(typed == Some((CellPos::default(), too_long())));
+    app.press("escape");
+    let typed = app.update(|workspace, cx| typed_in(workspace, cx));
+    assert!(typed.is_none());
 }
 
 #[gpui_kit::test]
