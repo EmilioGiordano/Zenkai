@@ -3055,7 +3055,7 @@ impl Workspace {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.paste_waits(waiting_paste::PasteCommand::Paste, cx) {
+        if self.paste_waits(waiting_paste::PasteCommand::Paste, window, cx) {
             return;
         }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
@@ -3235,7 +3235,7 @@ impl Workspace {
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
     // formats; works for copies from Zenkai and from other programs alike.
     fn paste_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.paste_waits(waiting_paste::PasteCommand::Values, cx) {
+        if self.paste_waits(waiting_paste::PasteCommand::Values, window, cx) {
             return;
         }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {

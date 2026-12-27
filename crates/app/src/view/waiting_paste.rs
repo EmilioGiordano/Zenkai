@@ -21,11 +21,16 @@ pub(super) struct WaitingPaste {
 impl Workspace {
     // The clipboard still holds what was there before the copy that runs, so nothing is read
     // from it until that copy ends.
-    pub(super) fn paste_waits(&mut self, command: PasteCommand, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste_waits(
+        &mut self,
+        command: PasteCommand,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.running_copy.is_running() {
             return false;
         }
-        if self.cells_are_taken(cx) {
+        if self.is_busy_for(command, window, cx) {
             self.notify(Severity::Info, t!("notice.still_copying"), cx);
             return true;
         }
@@ -44,8 +49,21 @@ impl Workspace {
         true
     }
 
-    fn cells_are_taken(&self, cx: &App) -> bool {
-        self.prompts.blocks_input() || self.another_dialog_is_open() || self.user_is_editing(cx)
+    fn is_busy_for(&self, command: PasteCommand, window: &Window, cx: &App) -> bool {
+        // The dialog would take the keyboard from the field.
+        let typing = command == PasteCommand::Special
+            && (self.typing_in_a_field(cx) || self.chat_has_focus(window, cx));
+        typing
+            || self.prompts.blocks_input()
+            || self.another_dialog_is_open()
+            || self.user_is_editing(cx)
+    }
+
+    fn chat_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.chat
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).has_focus(window, cx))
     }
 
     // The copy ended: the clipboard holds it, unless it was refused and said why.
@@ -67,7 +85,7 @@ impl Workspace {
             .documents
             .sheet_on_screen()
             .is_some_and(|document| origin.is_current(document));
-        if !in_place || self.cells_are_taken(cx) {
+        if !in_place || self.is_busy_for(command, window, cx) {
             self.drop_waiting_paste(cx);
             return;
         }

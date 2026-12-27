@@ -90,7 +90,7 @@ impl Workspace {
         if self.refuse_read_only(cx) || self.refuse_several_areas(cx) {
             return;
         }
-        if self.paste_waits(PasteCommand::Special, cx) {
+        if self.paste_waits(PasteCommand::Special, window, cx) {
             return;
         }
         let Some(clip) = self.current_clip(cx) else {
