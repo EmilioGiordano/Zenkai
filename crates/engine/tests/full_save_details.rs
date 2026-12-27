@@ -43,6 +43,20 @@ fn rewrite(path: &Path, change: impl Fn(&str, String) -> Option<String>) {
     std::fs::write(path, writer.finish().unwrap().into_inner()).unwrap();
 }
 
+fn add_part(path: &Path, name: &str, text: &str) {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let mut writer = zip::ZipWriter::new_append(file).unwrap();
+    writer
+        .start_file(name, zip::write::FileOptions::default())
+        .unwrap();
+    writer.write_all(text.as_bytes()).unwrap();
+    writer.finish().unwrap();
+}
+
 fn file_with_details(dir: &Path) -> PathBuf {
     let path = dir.join("details.xlsx");
     let mut source = rust_xlsxwriter::Workbook::new();
@@ -207,6 +221,95 @@ fn a_file_without_the_details_is_saved_without_them() {
     assert_eq!(properties(&saved), vec![None; 6]);
     assert_eq!(part(&saved, CUSTOM), None);
     assert!(!lists_custom_properties(&saved));
+}
+
+#[test]
+fn the_details_pass_through_a_recovery_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = file_with_details(dir.path());
+    let copy = dir.path().join("recovery.tmp");
+    let mut book = open(&source, XlsxReader::Fast);
+    book.set_input(SheetId(0), CellPos::default(), "2").unwrap();
+    std::fs::remove_file(&source).unwrap();
+    save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+    let saved = saved_whole(&open(&copy, XlsxReader::Fast), dir.path(), "whole.xlsm");
+    assert!(properties(&saved).iter().all(Option::is_some));
+    assert!(lists_custom_properties(&saved));
+}
+
+// Not every program names the part as Excel does.
+#[test]
+fn the_properties_are_read_from_the_part_the_package_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = file_with_details(dir.path());
+    let expected = properties(&source);
+    let core = part(&source, CORE).unwrap();
+    rewrite(&source, |name, text| {
+        Some(match name {
+            "_rels/.rels" => text.replace(CORE, "docProps/other.xml"),
+            CORE => text.replace("Sales", "Old"),
+            _ => text,
+        })
+    });
+    add_part(&source, "docProps/other.xml", &core);
+    let saved = saved_whole(&open(&source, XlsxReader::Fast), dir.path(), "whole.xlsm");
+    assert_eq!(properties(&saved), expected);
+}
+
+#[test]
+fn a_detail_that_cannot_be_read_is_left_out_and_the_others_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let new = dir.path().join("new.xlsx");
+    save(&Workbook::new_empty().unwrap(), &new);
+    let default_fonts = theme_fonts(&new);
+    for (number, custom) in [
+        "<!DOCTYPE Properties SYSTEM \"http://host/x\"><Properties/>",
+        "<Properties>&unknown;</Properties>",
+        "<styleSheet/>",
+        "<q:Properties/>",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = file_with_details(dir.path());
+        let expected = properties(&source);
+        rewrite(&source, |name, text| {
+            Some(match name {
+                CUSTOM => custom.to_string(),
+                THEME => text
+                    .replace("<a:minorFont>", "<a:otherFont>")
+                    .replace("</a:minorFont>", "</a:otherFont>"),
+                _ => text,
+            })
+        });
+        let book = open(&source, XlsxReader::Fast);
+        let saved = saved_whole(&book, dir.path(), &format!("whole{number}.xlsm"));
+        assert_eq!(part(&saved, CUSTOM), None, "{custom}");
+        assert!(!lists_custom_properties(&saved), "{custom}");
+        assert_eq!(theme_fonts(&saved), default_fonts, "{custom}");
+        assert_eq!(properties(&saved), expected, "{custom}");
+    }
+}
+
+#[test]
+fn a_theme_name_with_marks_of_xml_gives_a_file_that_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = file_with_details(dir.path());
+    let fonts = theme_fonts(&source);
+    rewrite(&source, |name, text| {
+        Some(match name {
+            THEME => text.replacen(
+                "name=\"Office Theme\"",
+                "name=\"R&amp;D &lt;a:fontScheme\"",
+                1,
+            ),
+            _ => text,
+        })
+    });
+    assert!(part(&source, THEME).unwrap().contains("R&amp;D"));
+    let saved = saved_whole(&open(&source, XlsxReader::Fast), dir.path(), "whole.xlsm");
+    assert_eq!(theme_fonts(&saved), fonts);
+    open(&saved, XlsxReader::Fast);
 }
 
 // The fonts are written again from what was read, so nothing else of a file gets in.
