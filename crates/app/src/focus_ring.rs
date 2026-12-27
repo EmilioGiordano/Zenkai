@@ -1,7 +1,12 @@
+use gpui_kit::component::FocusableExt;
+use gpui_kit::component::button::Button;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, DispatchPhase, FocusHandle, Global, IntoElement, Keystroke, MouseDownEvent, Styled,
-    Window, canvas,
+    App, DispatchPhase, FocusHandle, Global, InteractiveElement, IntoElement, Keystroke,
+    MouseDownEvent, Styled, Window, canvas,
 };
+
+use crate::calm::Calm;
 
 const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
 
@@ -62,6 +67,17 @@ pub(crate) fn input_mode(cx: &App) -> InputMode {
 
 pub(crate) fn keyboard_in_use(cx: &App) -> bool {
     input_mode(cx) == InputMode::Keyboard
+}
+
+// For a button that keeps its own focus handle. `focus_visible` would drop the line when the
+// mouse only moves, and the component's own ring is half transparent.
+pub(crate) fn keyboard_line(button: Button, cx: &App) -> Button {
+    button
+        .focus_ring(false)
+        .when(keyboard_in_use(cx), |button| {
+            let line = Calm::of(cx).inset_line();
+            button.focus(move |style| style.shadow(line))
+        })
 }
 
 pub(crate) fn keyboard_focus(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
