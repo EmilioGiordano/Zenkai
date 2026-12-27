@@ -1078,6 +1078,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/user_model/test_whole_column_formats.rs`,
   `undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied` in
   `src/test/test_row_entries.rs`.
+- `UserModel::range_clear_formatting` over the whole sheet takes the style off the rows as well
+  as off the columns, and off the cells that have one (`clear_sheet_formatting` in
+  `src/user_model/common.rs`). It cleared column by column, so a row with a style got a cell
+  in each of the 16,384 columns. Needs the bulk row entry edits above. Test:
+  `clearing_the_formats_of_a_sheet_makes_no_cells` in
+  `src/test/user_model/test_whole_column_formats.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
