@@ -1262,11 +1262,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   EXPAND, WRAPROWS, WRAPCOLS, HSTACK, VSTACK, CHOOSECOLS, CHOOSEROWS, TOCOL, TRANSPOSE,
   TEXTSPLIT, TEXT, UPPER, LOWER, MAP, SCAN, BYROW, BYCOL and MAKEARRAY, so EXPAND, WRAPROWS
   and WRAPCOLS, whose sizes come from their arguments, are limited too. The same limit holds
-  for the numbers read from a reference by the functions that keep one for each cell
-  (`values_from_range` in `src/functions/statistical/chisq.rs`: LARGE, PERCENTILE, FREQUENCY,
-  CORREL and others) and by LINEST, LOGEST, TREND and GROWTH (`collect_matrix_from_node` in
-  `src/functions/statistical/linest.rs`), at 16 and 8 bytes for each one. It is not a limit of
-  every vector that a function builds. Rows are also reserved
+  for the numbers read from a reference by the functions that pair two of them by position
+  (`values_from_range` in `src/functions/statistical/chisq.rs`: CORREL, SLOPE, COVARIANCE.P,
+  SUMX2MY2, T.TEST and others) and by LINEST, LOGEST, TREND and GROWTH
+  (`collect_matrix_from_node` in `src/functions/statistical/linest.rs`), at 16 and 8 bytes for
+  each cell. LARGE, SMALL, MODE, FREQUENCY, PROB, TRIMMEAN, Z.TEST, F.TEST and those of ranks,
+  percentiles and quartiles keep only the numbers (`numbers_from_range`, tests in
+  `src/test/test_numbers_of_ranges.rs`), so blank cells take no room and there is no limit.
+  It is not a limit of every vector that a function builds. Rows are also reserved
   at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
   one that grows reserves four elements for a single one. Stands on its own. Tests:
   `src/test/test_array_room.rs`.

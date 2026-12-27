@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
-- A formula that builds an array larger than 1 GB now gives `#VALUE!`. That is about 40 whole columns of numbers, and the limit is the same on every computer. It also holds for the values that functions such as `LARGE`, `PERCENTILE` and `LINEST` read from a range.
+- A formula that builds an array larger than 1 GB now gives `#VALUE!`. That is about 40 whole columns of numbers, and the limit is the same on every computer. It also holds for the values that functions that compare two ranges cell by cell, such as `CORREL`, and regressions, such as `LINEST`, read from a range.
   ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233))
 
 ## [0.1.5]
