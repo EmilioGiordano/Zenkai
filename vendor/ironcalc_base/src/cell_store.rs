@@ -350,6 +350,9 @@ impl CellStore {
     /// Writes empty cells in `columns` of each row of `runs`, given in order with the style of
     /// its cells. The rows are there already and have no cell in those columns.
     pub(crate) fn insert_empty_runs(&mut self, columns: &RangeInclusive<i32>, runs: &[(i32, i32)]) {
+        if runs.is_empty() {
+            return;
+        }
         over_blocks(&mut self.blocks, |block| {
             let (Some(first), Some(last)) = (block.numbers.first(), block.numbers.last()) else {
                 return;
