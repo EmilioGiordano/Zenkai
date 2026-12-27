@@ -101,6 +101,7 @@ mod compatibility;
 mod dynamic_evaluation;
 mod logical;
 mod lookup_and_reference;
+mod test_array_room;
 mod test_arrays;
 mod test_arrays_in_one_value_arguments;
 mod test_cell_info_n_sheets;

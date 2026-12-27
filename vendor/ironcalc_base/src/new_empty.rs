@@ -31,6 +31,7 @@ use crate::{
     utils::ParsedReference,
 };
 
+use crate::array_room::MAX_ARRAY_BYTES;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lambda_use::{Lambda, LambdaUse};
@@ -834,6 +835,7 @@ impl<'a> Model<'a> {
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             lambda_use: LambdaUse::default(),
+            max_array_bytes: MAX_ARRAY_BYTES,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),

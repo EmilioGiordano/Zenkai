@@ -1082,6 +1082,19 @@ fn whole_sheet_ranges_turned_into_arrays_open_as_value_errors() {
     assert_eq!(texts, ["#VALUE!", "#VALUE!", "1048576"]);
 }
 
+// EXPAND and WRAPROWS took the size of their result from their arguments, so one no array can
+// have refused the whole file; now it is #VALUE! and the other formulas keep their values.
+#[test]
+fn arrays_of_an_impossible_size_open_as_value_errors() {
+    let cells = [
+        dynamic_formula("A1", "EXPAND(1,1E+18,1E+18)"),
+        dynamic_formula("B1", "WRAPROWS(1,1E+18)"),
+        dynamic_formula("C1", "SUM(EXPAND(1,3,2,1))"),
+    ];
+    let texts = texts_on_open(&cells.concat(), &["A1", "B1", "C1"]);
+    assert_eq!(texts, ["#VALUE!", "#VALUE!", "6"]);
+}
+
 // A dynamic array formula, so no argument is narrowed to one value as in a legacy formula.
 fn dynamic_formula(cell: &str, formula: &str) -> String {
     format!(r#"<c r="{cell}" cm="1"><f t="array" ref="{cell}">{formula}</f></c>"#)

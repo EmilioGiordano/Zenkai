@@ -1,0 +1,326 @@
+#![allow(clippy::unwrap_used)]
+
+use std::mem::size_of;
+
+use crate::calc_result::CalcResult;
+use crate::expressions::parser::ArrayNode;
+use crate::expressions::token::Error;
+use crate::expressions::types::CellReferenceIndex;
+use crate::test::util::new_empty_model;
+
+type Array = Vec<Vec<ArrayNode>>;
+
+// With the 16 bytes that the allocator adds to a row and to a text.
+const ROW: usize = size_of::<Vec<ArrayNode>>() + 16;
+const TEXT: usize = size_of::<ArrayNode>() + 16;
+const NUMBER: usize = size_of::<ArrayNode>();
+
+// An expression, what its array takes, and the same one with an array a little larger.
+type Case = (&'static str, usize, &'static str);
+
+fn array_of(expression: &str, limit: Option<usize>) -> Result<Array, Error> {
+    let mut model = new_empty_model();
+    if let Some(limit) = limit {
+        model.max_array_bytes = limit;
+    }
+    match model.evaluate_formula_value(expression, 0).unwrap() {
+        CalcResult::Array(array) => Ok(array),
+        CalcResult::Error { error, .. } => Err(error),
+        _ => panic!("{expression} gives no array"),
+    }
+}
+
+fn check(cases: &[Case]) {
+    for (fits, bytes, larger) in cases {
+        let array = array_of(fits, None).unwrap();
+        assert!(array_of(larger, None).is_ok(), "{larger}");
+        assert!(array_of(fits, Some(*bytes)) == Ok(array), "{fits}");
+        for (expression, limit) in [(fits, bytes - 1), (larger, *bytes)] {
+            let refused = array_of(expression, Some(limit)).err();
+            assert_eq!(refused, Some(Error::VALUE), "{expression} within {limit}");
+        }
+    }
+}
+
+#[test]
+fn an_operator_builds_no_more_than_an_array_may_take() {
+    let three_by_two = 3 * (ROW + 2 * NUMBER);
+    check(&[
+        ("{1;2;3}+{1,2}", three_by_two, "{1;2;3;4}+{1,2}"),
+        ("{1;2;3}+{1,2}", three_by_two, "{1;2;3}+{1,2,3}"),
+        ("{1,2}/{1;0;3}", three_by_two, "{1,2,3}/{1;0;3}"),
+        ("{1;2;3}^{1,2}", three_by_two, "{1;2;3;4}^{1,2}"),
+        ("{1;2;3}={1,2}", three_by_two, "{1;2;3;4}={1,2}"),
+        ("{1,2}<{1;2;3}", three_by_two, "{1,2,3}<{1;2;3}"),
+    ]);
+}
+
+#[test]
+fn a_function_that_broadcasts_builds_no_more_than_an_array_may_take() {
+    let three_by_two = 3 * (ROW + 2 * NUMBER);
+    let three_texts = 3 * (ROW + TEXT + 2);
+    check(&[
+        (
+            "IF({TRUE;FALSE;TRUE},{1,2},0)",
+            three_by_two,
+            "IF({TRUE;FALSE;TRUE;TRUE},{1,2},0)",
+        ),
+        ("IF({1;1;1},\"ab\",0)", three_texts, "IF({1;1;1},\"abc\",0)"),
+        (
+            "IFERROR({1;#N/A;3},{7,8})",
+            three_by_two,
+            "IFERROR({1;#N/A;3},{7,8,9})",
+        ),
+        (
+            "IFNA({#N/A;#N/A;#N/A},\"ab\")",
+            three_texts,
+            "IFNA({#N/A;#N/A;#N/A},\"abc\")",
+        ),
+        (
+            "DATE(2020,{1;2;3},{1,2})",
+            three_by_two,
+            "DATE(2020,{1;2;3},{1,2,3})",
+        ),
+        (
+            "MMULT({1;2;3},{1,2})",
+            three_by_two,
+            "MMULT({1;2;3;4},{1,2})",
+        ),
+        (
+            "CHOOSE({1;1;1},\"ab\")",
+            three_texts,
+            "CHOOSE({1;1;1},\"abc\")",
+        ),
+    ]);
+}
+
+#[test]
+fn a_function_that_shapes_an_array_builds_no_more_than_one_may_take() {
+    let column = 3 * (ROW + NUMBER);
+    let two_by_two = 2 * (ROW + 2 * NUMBER);
+    let two_by_three = 2 * (ROW + 3 * NUMBER);
+    let three_by_two = 3 * (ROW + 2 * NUMBER);
+    check(&[
+        ("EXPAND({1,2},3,2,0)", three_by_two, "EXPAND({1,2},4,2,0)"),
+        ("EXPAND({1,2},3)", three_by_two, "EXPAND({1,2},3,3)"),
+        (
+            "EXPAND(1,3,1,\"ab\")",
+            column + 2 * 18,
+            "EXPAND(1,3,1,\"abc\")",
+        ),
+        (
+            "WRAPROWS({1,2,3},2,0)",
+            two_by_two,
+            "WRAPROWS({1,2,3,4,5},2,0)",
+        ),
+        (
+            "WRAPCOLS({1,2,3},2,0)",
+            two_by_two,
+            "WRAPCOLS({1,2,3,4,5},2,0)",
+        ),
+        (
+            "WRAPROWS({1,2,3},2,\"ab\")",
+            two_by_two + 18,
+            "WRAPROWS({1,2,3},2,\"abc\")",
+        ),
+        (
+            "WRAPCOLS({1,2,3},2,\"ab\")",
+            two_by_two + 18,
+            "WRAPCOLS({1,2,3},2,\"abc\")",
+        ),
+        (
+            "HSTACK({1;2},{3;4})",
+            two_by_two,
+            "HSTACK({1;2},{3;4},{5;6})",
+        ),
+        ("HSTACK({1;2},3)", two_by_two, "HSTACK({1;2},{3,4})"),
+        (
+            "HSTACK(\"ab\",\"cd\")",
+            ROW + 2 * (TEXT + 2),
+            "HSTACK(\"ab\",\"cde\")",
+        ),
+        (
+            "VSTACK({1,2},{3,4})",
+            two_by_two,
+            "VSTACK({1,2},{3,4},{5,6})",
+        ),
+        ("VSTACK({1,2},3)", two_by_two, "VSTACK({1,2,3},4)"),
+        (
+            "VSTACK(\"ab\",\"cd\")",
+            2 * (ROW + TEXT + 2),
+            "VSTACK(\"ab\",\"cde\")",
+        ),
+        (
+            "CHOOSECOLS({1,2;3,4},1,1,2)",
+            two_by_three,
+            "CHOOSECOLS({1,2;3,4},1,1,2,2)",
+        ),
+        (
+            "CHOOSEROWS({1,2;3,4},1,1,2)",
+            three_by_two,
+            "CHOOSEROWS({1,2;3,4},1,1,2,2)",
+        ),
+        (
+            "CHOOSECOLS({\"ab\",\"abc\"},1,1)",
+            ROW + 2 * (TEXT + 2),
+            "CHOOSECOLS({\"ab\",\"abc\"},1,2)",
+        ),
+        (
+            "CHOOSEROWS({\"ab\";\"abc\"},1,1)",
+            2 * (ROW + TEXT + 2),
+            "CHOOSEROWS({\"ab\";\"abc\"},1,2)",
+        ),
+        ("TOCOL({1,2,3})", column, "TOCOL({1,2,3,4})"),
+        ("TRANSPOSE({1,2,3})", column, "TRANSPOSE({1,2,3,4})"),
+    ]);
+}
+
+#[test]
+fn a_text_function_builds_no_more_than_an_array_may_take() {
+    check(&[
+        (
+            "TEXTSPLIT(\"a,b;c\",\",\",\";\")",
+            2 * (ROW + 2 * NUMBER) + 3 * 17,
+            "TEXTSPLIT(\"a,b,c;d\",\",\",\";\")",
+        ),
+        (
+            "TEXTSPLIT(\"a,b;c\",\",\",\";\",FALSE,0,\"xy\")",
+            2 * (ROW + 2 * NUMBER) + 3 * 17 + 18,
+            "TEXTSPLIT(\"a,b;c\",\",\",\";\",FALSE,0,\"xyz\")",
+        ),
+        (
+            "TEXT({1;2;3},\"00\")",
+            3 * (ROW + TEXT + 2),
+            "TEXT({1;2;3},\"000\")",
+        ),
+        (
+            "UPPER({\"ab\";\"cd\"})",
+            2 * (ROW + TEXT + 2),
+            "UPPER({\"ab\";\"cde\"})",
+        ),
+    ]);
+}
+
+#[test]
+fn a_function_that_calls_a_lambda_builds_no_more_than_an_array_may_take() {
+    let texts = 2 * (ROW + TEXT) + 1 + 2;
+    check(&[
+        (
+            "MAP({1;2},LAMBDA(x,REPT(\"a\",x)))",
+            texts,
+            "MAP({1;3},LAMBDA(x,REPT(\"a\",x)))",
+        ),
+        (
+            "BYROW({1;2},LAMBDA(r,REPT(\"a\",SUM(r))))",
+            texts,
+            "BYROW({1;3},LAMBDA(r,REPT(\"a\",SUM(r))))",
+        ),
+        (
+            "BYCOL({1,2},LAMBDA(c,REPT(\"a\",SUM(c))))",
+            ROW + 2 * TEXT + 1 + 2,
+            "BYCOL({1,3},LAMBDA(c,REPT(\"a\",SUM(c))))",
+        ),
+        (
+            "MAKEARRAY(2,1,LAMBDA(r,c,REPT(\"a\",r)))",
+            texts,
+            "MAKEARRAY(2,1,LAMBDA(r,c,REPT(\"a\",r+1)))",
+        ),
+        (
+            "SCAN(\"\",{\"a\";\"b\"},LAMBDA(all,x,all&x))",
+            texts,
+            "SCAN(\"\",{\"a\";\"bc\"},LAMBDA(all,x,all&x))",
+        ),
+        (
+            "SCAN({\"a\";\"b\"},LAMBDA(all,x,all&x))",
+            texts,
+            "SCAN({\"aa\";\"b\"},LAMBDA(all,x,all&x))",
+        ),
+    ]);
+}
+
+// Memory reserved past the elements would be held and not counted.
+#[test]
+fn an_array_reserves_what_its_elements_take() {
+    let is_exact = |array: &Array| {
+        array.capacity() == array.len() && array.iter().all(|row| row.capacity() == row.len())
+    };
+    for expression in [
+        "{1;2;3}+1",
+        "1+{1;2;3}",
+        "{1;2;3}+{1,2}",
+        "{1;2;3}={1,2}",
+        "SIN({1;2;3})",
+        "A1:A3+0",
+        "+A1:A3",
+        "IF({1;0;1},2,3)",
+        "HSTACK({1;2;3},{4;5;6})",
+        "VSTACK({1,2,3},4)",
+        "EXPAND(1,3,3)",
+        "WRAPROWS({1,2,3},2)",
+        "WRAPCOLS({1,2,3},2)",
+        "TEXTSPLIT(\"a,b,c;d\",\",\",\";\")",
+        "FORMULATEXT(B1:B3)",
+    ] {
+        let array = array_of(expression, None).unwrap();
+        assert!(is_exact(&array), "{expression}");
+    }
+    let cell = |row| CellReferenceIndex {
+        sheet: 0,
+        row,
+        column: 1,
+    };
+    let array = new_empty_model().evaluate_range(cell(1), cell(3), cell(9));
+    assert!(array.is_ok_and(|array| is_exact(&array)));
+}
+
+#[test]
+fn a_size_no_array_can_have_is_an_error() {
+    for expression in [
+        "EXPAND(1,1E+18)",
+        "EXPAND(1,1,1E+18)",
+        "EXPAND(1,1048576,1E+18)",
+        "EXPAND(1,1E+18,1E+18)",
+        "EXPAND(1,1E+300,1E+300)",
+        "WRAPROWS({1,2},1E+18)",
+        "WRAPCOLS({1,2},1E+18)",
+    ] {
+        assert_eq!(
+            array_of(expression, None),
+            Err(Error::VALUE),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn the_error_of_an_array_too_large_can_be_handled() {
+    let mut model = new_empty_model();
+    model.max_array_bytes = ROW + 2 * NUMBER;
+    model._set("A1", "=IFERROR(SUM({1;2;3}+{1,2}),7)");
+    model._set("A2", "=SUM(HSTACK(1,2))");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "7");
+    assert_eq!(model._get_text("A2"), "3");
+}
+
+// Past the million elements that SEQUENCE may give and past the rows of a sheet, which are no
+// limit of these arrays.
+#[test]
+fn a_large_array_within_the_limit_gives_its_value() {
+    let mut model = new_empty_model();
+    for (cell, value) in [
+        ("A1", "1"),
+        ("A200000", "2"),
+        ("E1", "1"),
+        ("F1", "2"),
+        ("B1", "5"),
+        ("B200000", "7"),
+    ] {
+        model._set(cell, value);
+    }
+    model._set("P1", "=SUM((A1:A200000=E1:N1)*B1:B200000)");
+    model._set("P2", "=SUM(EXPAND(1,1048577,1,1))");
+    model.evaluate();
+    assert_eq!(model._get_text("P1"), "12");
+    assert_eq!(model._get_text("P2"), "1048577");
+}
