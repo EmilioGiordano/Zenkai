@@ -456,6 +456,20 @@ fn an_array_gives_up_its_cells_before_a_fill_is_done_again() {
 }
 
 #[test]
+fn a_fill_that_is_not_done_again_leaves_the_arrays_as_they_were() {
+    let mut model = with_an_array_that_wants_cells_back();
+    fill_the_cells_it_wants(&mut model);
+    model.undo().unwrap();
+    model
+        .model
+        .set_user_array_formula(0, 4, 5, 1, 2, "=A1:A2")
+        .unwrap();
+    model.pause_evaluation();
+    assert!(model.redo().is_err());
+    assert_eq!(size_of_array(&model, 2, 4), Some((2, 1)));
+}
+
+#[test]
 fn a_fill_from_a_formula_that_shows_the_error_of_a_blocked_array_is_done_again() {
     let mut model = model_with("1");
     model.set_user_input(0, 1, 9, "=SEQUENCE(1,2)").unwrap();

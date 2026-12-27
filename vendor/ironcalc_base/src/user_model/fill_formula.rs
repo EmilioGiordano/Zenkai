@@ -392,6 +392,10 @@ impl UserModel<'_> {
                 self.model.blocks_sharing(target.sheet, cell)
             })
             .collect();
+        for (row, column) in &covered {
+            self.model
+                .structure_to_write_over(target.sheet, *row, *column)?;
+        }
         for (row, column) in covered {
             self.model
                 .prepare_cell_for_user_input(target.sheet, row, column)?;
