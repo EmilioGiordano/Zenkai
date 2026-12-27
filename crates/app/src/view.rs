@@ -2961,8 +2961,9 @@ impl Workspace {
             return;
         };
         let sheet = document.sheet;
-        // Several rectangles are several engine copies: they run off the UI thread.
-        if shape.block_count() > 1 {
+        // Several rectangles are several engine copies: they run off the UI thread. So does a copy
+        // that finds the totals being made, which hold the workbook for a moment at a time.
+        if shape.block_count() > 1 || self.stats_job != StatsJob::Idle {
             self.copy_in_background(range, marquee, shape, cut, cx);
             return;
         }
