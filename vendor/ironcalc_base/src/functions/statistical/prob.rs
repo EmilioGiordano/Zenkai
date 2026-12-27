@@ -102,6 +102,7 @@ impl<'a> Model<'a> {
                 )),
             },
             CalcResult::Number(n) => Ok(vec![n]),
+            error @ CalcResult::Error { .. } => Err(error),
             _ => Err(CalcResult::new_error(
                 Error::VALUE,
                 cell,
