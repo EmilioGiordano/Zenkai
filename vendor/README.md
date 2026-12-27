@@ -1998,6 +1998,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   taken for one of this one (`src/line_edit/lost_columns.rs`). Needs the patch above. Tests:
   `references_to_a_lost_table_become_errors` in that file and Zenkai's
   `crates/engine/tests/deleted_sheet_tables.rs`.
+- `LostColumns::replaced` hands out the text of each such reference, to write something else than
+  `#REF!` in its place and leave the rest of the formula as it is (`src/line_edit/lost_columns.rs`).
+  Needs the patch above. Tests: `each_reference_to_a_lost_table_is_written_apart` in that file and
+  Zenkai's `crates/engine/tests/dropped_table_columns.rs`.
 - Deleting a sheet also turns its tables into `#REF!` in the defined names that read them, and undo
   gives the names back (`lose_sheet_in_names` in `src/sheet_references.rs`). Needs the patch above.
   Test: Zenkai's `names_lose_the_tables_of_a_deleted_sheet` in
