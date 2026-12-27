@@ -82,6 +82,11 @@ pub fn probe_target(source: Option<&Path>, target: &Path) -> TargetProbe {
 }
 
 pub fn is_remote_or_device(path: &Path) -> bool {
+    // `\??\` is Windows' own spelling of `\\?\`, which Rust does not read as a prefix.
+    let mut components = path.components().skip(1);
+    if cfg!(windows) && components.next() == Some(Component::Normal("??".as_ref())) {
+        return true;
+    }
     matches!(
         path.components().next(),
         Some(Component::Prefix(prefix)) if matches!(
