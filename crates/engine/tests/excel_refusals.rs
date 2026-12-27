@@ -21,6 +21,8 @@ use support::{external_links, part, refusals};
 mod error_values;
 #[path = "excel_refusals/hostile_links.rs"]
 mod hostile_links;
+#[path = "excel_refusals/rich_errors.rs"]
+mod rich_errors;
 
 const MAIN: SheetId = SheetId(0);
 const DATA: SheetId = SheetId(1);

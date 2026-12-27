@@ -24,8 +24,7 @@ pub struct PackageLayout {
     pub sheet_links: Vec<SheetLinks>,
     // By position, the model's number of each formula the part writes as a shared one.
     pub shared_formulas: Vec<Vec<i32>>,
-    // By the model's number of the string, the content of the <si> that holds it with its fonts,
-    // for the texts the cells hold themselves.
+    // By the model's number of the string, the content of the <si> that holds it with its fonts.
     pub text_runs: BTreeMap<usize, Arc<str>>,
     // By position, whether the part holds a value Excel refuses the file for.
     pub refused_values: Vec<bool>,

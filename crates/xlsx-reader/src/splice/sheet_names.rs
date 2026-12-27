@@ -3,12 +3,13 @@
 // the part would otherwise point at a sheet that is not there any more.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::ops::Range;
 
 use ironcalc::base::expressions::utils::quote_name;
-use ironcalc::base::with_sheets_renamed;
+use ironcalc::base::{with_sheet_lost, with_sheets_renamed};
 use quick_xml::events::{BytesDecl, BytesStart};
 
 use super::{MAX_FORMULA_BYTES, Markup, Scanner, cannot_splice, scanner, skip_space, tag_name};
@@ -98,12 +99,24 @@ enum Links {
     Stay,
 }
 
+// What a formula has once written in the place of a sheet it names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Named {
+    #[default]
+    NewName,
+    // `#REF!`, for the whole reference.
+    Lost,
+}
+
+const LOST: &str = "#REF!";
+
 // The sheets that get another name, all at once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetRenames {
     // By the old name in upper case, as Excel compares them.
     new_names: HashMap<String, String>,
     links: Links,
+    named: Named,
 }
 
 impl SheetRenames {
@@ -114,6 +127,7 @@ impl SheetRenames {
                 .map(|(old, new)| (old.to_uppercase(), new.to_string()))
                 .collect(),
             links: Links::Follow,
+            named: Named::NewName,
         }
     }
 
@@ -122,6 +136,15 @@ impl SheetRenames {
         SheetRenames {
             links: Links::Stay,
             ..SheetRenames::new(names.into_iter().map(|name| (name, "?")))
+        }
+    }
+
+    // To write a part without its references to sheets that are deleted, where Excel is known to
+    // write `#REF!`: the ranges of a chart and the link of a text box.
+    pub(crate) fn lost<'a>(names: impl IntoIterator<Item = &'a str>) -> SheetRenames {
+        SheetRenames {
+            named: Named::Lost,
+            ..SheetRenames::removed(names)
         }
     }
 
@@ -143,6 +166,7 @@ impl SheetRenames {
     // `None` when `formula` names none of the sheets.
     fn in_formula(&self, formula: &str) -> io::Result<Option<String>> {
         match with_sheets_renamed(formula, |sheet| self.new_name(sheet)) {
+            Some(Cow::Owned(_)) if self.named == Named::Lost => self.lost_whole(formula).map(Some),
             Some(Cow::Owned(renamed)) if renamed.chars().nth(MAX_FORMULA_CHARS).is_some() => Err(
                 cannot_splice("a formula is too long with the new name of a sheet"),
             ),
@@ -153,6 +177,21 @@ impl SheetRenames {
             )),
             None => Ok(None),
         }
+    }
+
+    // Only for a formula that is one reference: what Excel leaves of a longer one is not known.
+    fn lost_whole(&self, formula: &str) -> io::Result<String> {
+        let read = RefCell::new(None);
+        with_sheets_renamed(formula, |sheet| {
+            let new = self.new_name(sheet)?;
+            *read.borrow_mut() = Some(sheet.to_string());
+            Some(new)
+        });
+        let left = read
+            .into_inner()
+            .and_then(|sheet| with_sheet_lost(formula, &sheet));
+        left.filter(|left| left == LOST)
+            .ok_or_else(|| cannot_splice("a formula that reads more than cells of a deleted sheet"))
     }
 
     // The location inside this workbook a relationship points at, as `#'My%20sheet'!A1`.
@@ -180,6 +219,11 @@ impl SheetRenames {
         let Some(new) = self.new_name(quoted.as_deref().unwrap_or(written)) else {
             return Ok(None);
         };
+        if self.named == Named::Lost {
+            return Err(cannot_splice(
+                "a chart shows a pivot table of a deleted sheet",
+            ));
+        }
         let sheet = match quoted {
             Some(_) => format!("'{}'", new.replace('\'', "''")),
             None if quote_name(new) == new || quote_name(written) != written => new.to_string(),
@@ -295,6 +339,10 @@ fn local_name(name: &[u8]) -> &[u8] {
     }
 }
 
+fn prefix(name: &[u8]) -> &[u8] {
+    &name[..name.len() - local_name(name).len()]
+}
+
 // A sheet is named before a `!`, which may be written as a character reference.
 fn may_hold_reference(raw: &[u8]) -> bool {
     raw.contains(&b'!') || raw.windows(2).any(|pair| pair == b"&#")
@@ -386,6 +434,8 @@ pub(crate) struct Renamed<'r, R> {
     place: Place,
     text: Text,
     in_pivot_source: bool,
+    // The prefix of the root, which tells its own elements from those of an extension.
+    root_prefix: Vec<u8>,
     in_utf8: bool,
     // A comment or a processing instruction cuts the text being read in two.
     split: bool,
@@ -406,6 +456,7 @@ impl<'r, R: Read> Renamed<'r, R> {
             place: Place::Start,
             text: Text::Unknown,
             in_pivot_source: false,
+            root_prefix: Vec::new(),
             in_utf8: true,
             split: false,
             has_text: false,
@@ -574,6 +625,7 @@ impl<'r, R: Read> Renamed<'r, R> {
                 true => Place::Rest,
                 false => Place::Content,
             };
+            self.root_prefix = prefix(tag_name(&self.scan.tag)).to_vec();
             if self.place == Place::Content && !self.in_utf8 {
                 return Err(cannot_splice("a part in an encoding other than UTF-8"));
             }
@@ -598,10 +650,18 @@ impl<'r, R: Read> Renamed<'r, R> {
                 self.in_pivot_source |= name == b"pivotSource";
                 self.text = match name {
                     b"name" if self.in_pivot_source => Text::PivotSource,
+                    _ if PROSE_ELEMENTS.contains(&name) => Text::Prose,
+                    // A deleted sheet named there is an error, as in any place not expected.
+                    _ if self.renames.named == Named::Lost
+                        && name != b"sqref"
+                        && !(name == b"f"
+                            && prefix(tag_name(&self.scan.tag)) == self.root_prefix) =>
+                    {
+                        Text::Unknown
+                    }
                     _ if FORMULA_ELEMENTS.contains(&name) || name.starts_with(b"Fmla") => {
                         Text::Formula
                     }
-                    _ if PROSE_ELEMENTS.contains(&name) => Text::Prose,
                     _ => Text::Unknown,
                 };
                 if name == b"sheetData" && self.rows == RowFormulas::OfTheModel {
@@ -656,7 +716,9 @@ impl<'r, R: Read> Renamed<'r, R> {
                 b"Target" if element == b"Relationship" => {
                     self.renames.in_target(&unescaped(raw)?)?
                 }
-                _ if FORMULA_ATTRIBUTES.contains(&name) => {
+                _ if FORMULA_ATTRIBUTES.contains(&name)
+                    && (self.renames.named == Named::NewName || name == b"textlink") =>
+                {
                     self.renames.in_formula(&unescaped(raw)?)?
                 }
                 _ if PROSE_ATTRIBUTES.contains(&name) => None,

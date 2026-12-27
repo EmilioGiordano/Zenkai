@@ -101,6 +101,9 @@ impl RunsXml {
         let (Place::Run | Place::AfterFont) = self.place else {
             return None;
         };
+        if self.xml.len() + text.len() > MAX_RUNS_BYTES {
+            return None;
+        }
         let item = get_shared_string_item_xml(text);
         let written = item.strip_prefix("<si>")?.strip_suffix("</si>")?;
         self.xml.push_str(written);

@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,15 +15,15 @@ use ironcalc::export::{
     LoadCalculation, ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
 };
 use zenkai_xlsx_reader::{
-    EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, TextUsers, Written,
-    shared_strings_part,
+    DocumentDetails, EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART,
+    TextUsers, Written, shared_strings_part,
 };
 
 use crate::carried_moves::{Counts, Restored};
 use crate::circular_errors::{CircularErrors, load_calculation};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
-use crate::file::{Unsupported, create_temp, remove_temp};
+use crate::file::{Unsupported, create_temp, remove_temp, replace_with};
 use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
@@ -347,6 +347,7 @@ fn package_plan(
     model: &Model<'_>,
     sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
+    details: &DocumentDetails,
     limits: TextLimits,
     runs: &TextRuns,
 ) -> Result<(FullPlan, Strings), EngineError> {
@@ -365,6 +366,7 @@ fn package_plan(
     }
     let load = load_of(&sheets);
     let mut parts = get_package_parts(model, load).map_err(|e| rejected(format!("{e:?}")))?;
+    details.put_into(&mut parts).map_err(rejected)?;
     let texts = &model.workbook.shared_strings;
     let mut strings = Strings::Absent;
     let mut strings_packing = Packing::Compressed;
@@ -442,6 +444,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
         model,
         sheets,
         links,
+        carried.details(),
         TextLimits::OF_AN_OPEN,
         carried.text_runs(),
     )?;
@@ -655,7 +658,14 @@ pub(crate) fn snapshot(
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets, links) => {
             let (plan, strings) = tracing::info_span!("save_package_parts").in_scope(|| {
-                package_plan(model, sheets, links, asked.text_limits, carried.text_runs())
+                package_plan(
+                    model,
+                    sheets,
+                    links,
+                    carried.details(),
+                    asked.text_limits,
+                    carried.text_runs(),
+                )
             })?;
             if let Some(contents) = &mut adoption {
                 contents.strings = strings;
@@ -946,11 +956,7 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
     }
     // A write by another program between the last check and the rename goes unnoticed: the
     // check and the rename cannot be one atomic step.
-    let renamed = tracing::info_span!("save_rename").in_scope(|| fs::rename(&temp, &path));
-    if let Err(source) = renamed {
-        remove_temp(&temp);
-        return Err(EngineError::Write { path, source });
-    }
+    tracing::info_span!("save_rename").in_scope(|| replace_with(&temp, &path))?;
     if let Some(mut contents) = adoption {
         if let Some(base) = &held {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
