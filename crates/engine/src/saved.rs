@@ -378,12 +378,25 @@ impl Contents {
         }
     }
 
+    // Whether each copy made since was made from a sheet of the file. One made from another copy,
+    // or from a sheet an undo brought back, may lack what a deleted sheet held.
+    fn traces_copies(&self, carried: &Carried, in_file: &HashSet<u32>) -> bool {
+        carried
+            .copy_sources()
+            .iter()
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source))
+            .all(|(_, source)| {
+                in_file.contains(&source.sheet_id)
+                    && carried.copied_from_file(source, self.deletion)
+            })
+    }
+
     // What only sheets that are gone from the book held, which no save can lose. Tables and
     // validations have rules of their own.
     fn gone_with_sheets(&self, data: ModelData<'_>, carried: &Carried) -> BTreeSet<Unsupported> {
         // A deletion is known by the id of its sheet, which a damaged file gives to two.
         let ids: HashSet<u32> = self.sheet_ids.iter().copied().collect();
-        if ids.len() != self.sheet_ids.len() {
+        if ids.len() != self.sheet_ids.len() || !self.traces_copies(carried, &ids) {
             return BTreeSet::new();
         }
         let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();

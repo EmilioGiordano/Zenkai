@@ -269,6 +269,39 @@ fn a_whole_save_tells_what_a_copy_of_the_deleted_sheet_lost() {
     assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
 }
 
+fn place_of(book: &Workbook, name: &str) -> SheetId {
+    let mut sheets = book.sheets().into_iter();
+    sheets.find(|sheet| sheet.name == name).unwrap().id
+}
+
+#[test]
+fn a_whole_save_tells_what_a_copy_of_a_copy_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = charted(&path);
+    book.duplicate_sheet(LAST).unwrap();
+    let first = names_of(&book)[2].clone();
+    book.duplicate_sheet(place_of(&book, &first)).unwrap();
+    book.delete_sheet(place_of(&book, "Charted")).unwrap();
+    book.delete_sheet(place_of(&book, &first)).unwrap();
+    assert_eq!(names_of(&book).len(), 2);
+    assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
+}
+
+#[test]
+fn a_whole_save_tells_what_a_copy_of_a_sheet_back_since_a_save_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = charted(&path);
+    book.delete_sheet(LAST).unwrap();
+    assert_eq!(save(&book, &path), []);
+    book.undo().unwrap();
+    book.duplicate_sheet(place_of(&book, "Charted")).unwrap();
+    book.delete_sheet(place_of(&book, "Charted")).unwrap();
+    assert_eq!(names_of(&book).len(), 2);
+    assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
+}
+
 // The sheets of `names`, open on the one at `active` and with the one at `hidden` out of sight.
 fn listed(path: &Path, names: &[&str], active: usize, hidden: Option<usize>) -> Workbook {
     let mut source = Source::new();
