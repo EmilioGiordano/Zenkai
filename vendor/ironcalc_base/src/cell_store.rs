@@ -412,6 +412,15 @@ impl CellStore {
         self.row_count
     }
 
+    /// How many more cells the rows could take without growing. It reads every row.
+    pub fn spare_cells(&self) -> usize {
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.rows)
+            .map(|row| row.cells.capacity() - row.cells.len())
+            .sum()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
