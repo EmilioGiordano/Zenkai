@@ -107,6 +107,7 @@ mod spaces;
 mod stale_view;
 mod start_view;
 mod stats;
+mod stats_jobs;
 mod tab_color_card;
 mod tab_colors;
 mod tab_wrap;
