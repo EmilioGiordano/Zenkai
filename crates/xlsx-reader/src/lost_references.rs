@@ -89,6 +89,12 @@ mod tests {
         ] {
             assert_eq!(left(&chart(before)).unwrap(), chart(after));
         }
+        let labels = |cells: &str| {
+            chart(&format!(
+                r#"<e:datalabelsRange xmlns:e="urn:extension"><e:f>{cells}</e:f><e:dlblRangeCache><c:pt idx="0"><c:v>a</c:v></c:pt></e:dlblRangeCache></e:datalabelsRange>"#
+            ))
+        };
+        assert_eq!(left(&labels("Gone!$A$1:$A$3")).unwrap(), labels("#REF!"));
         let linked = |to: &str| drawing(&format!(r#"<sp macro="" textlink="{to}"/>"#));
         assert_eq!(left(&linked("Gone!$A$2")).unwrap(), linked("#REF!"));
     }
@@ -102,6 +108,7 @@ mod tests {
             chart("<c:pivotSource><c:name>[Book.xlsx]Gone!Pivot</c:name></c:pivotSource>"),
             chart("<c:other>Gone!$A$1</c:other>"),
             chart(r#"<e:f xmlns:e="urn:extension">Gone!$A$1</e:f>"#),
+            chart(r#"<e:g xmlns:e="urn:extension"><e:datalabelsRange/><e:f>Gone!$A$1</e:f></e:g>"#),
             drawing(r#"<e:tool xmlns:e="urn:extension" cellRange="Gone!$A$1"/>"#),
             "<xml><ClientData><FmlaLink>Gone!$A$1</FmlaLink></ClientData></xml>".to_string(),
             r#"<formControlPr fmlaLink="Gone!$A$1"/>"#.to_string(),
