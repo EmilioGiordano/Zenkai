@@ -56,7 +56,7 @@ fn opened(targets: &[&str]) -> (tempfile::TempDir, PathBuf, Workbook) {
 
 #[test]
 fn a_copy_in_another_folder_links_to_the_same_files() {
-    let (dir, _, book) = opened(&["external:Book.xlsx", "external:sub/Other.xlsx"]);
+    let (dir, _, book) = opened(&["file:///Book.xlsx", "file:///sub/Other.xlsx"]);
     for (folder, expected) in [
         ("x/sub", ["../Book.xlsx", "Other.xlsx"]),
         ("y", ["../x/Book.xlsx", "../x/sub/Other.xlsx"]),
@@ -70,7 +70,7 @@ fn a_copy_in_another_folder_links_to_the_same_files() {
 
 #[test]
 fn an_edited_copy_links_to_the_same_files() {
-    let (dir, _, mut book) = opened(&["external:Book.xlsx"]);
+    let (dir, _, mut book) = opened(&["file:///Book.xlsx"]);
     let cell = CellPos::parse_a1("C9").unwrap();
     book.set_input(SheetId(0), cell, "5").unwrap();
     let copy = dir.path().join("x/sub/copy.xlsx");
@@ -80,7 +80,7 @@ fn an_edited_copy_links_to_the_same_files() {
 
 #[test]
 fn a_save_in_the_same_folder_leaves_the_links_as_they_are() {
-    let (dir, file, book) = opened(&["external:Book.xlsx", "external:sub/../Other.xlsx"]);
+    let (dir, file, book) = opened(&["file:///Book.xlsx", "file:///sub/../Other.xlsx"]);
     let before = part(&file, RELS);
     let copy = dir.path().join("x/copy.xlsx");
     save(&book, &copy, SaveTarget::Document);
@@ -95,7 +95,7 @@ fn only_relative_links_change() {
         "https://example.com/Book.xlsx",
         "mailto:a@example.com",
         "file:///C:/data/Book.xlsx",
-        "external:Book.xlsx",
+        "file:///Book.xlsx",
     ]);
     let copy = dir.path().join("x/sub/copy.xlsx");
     save(&book, &copy, SaveTarget::Copy);
@@ -113,7 +113,7 @@ fn only_relative_links_change() {
 fn a_folder_whose_name_needs_escaping_is_written_as_an_address() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("50% of #1 & co").join("from.xlsx");
-    linked_book(&file, &["external:Book.xlsx"]);
+    linked_book(&file, &["file:///Book.xlsx"]);
     let book = open_xlsx(&file).unwrap().workbook;
     let copy = dir.path().join("y/copy.xlsx");
     save(&book, &copy, SaveTarget::Copy);
@@ -129,7 +129,7 @@ fn a_folder_whose_name_needs_escaping_is_written_as_an_address() {
 // The work kept in the recovery folder is opened from there and saved where the workbook was.
 #[test]
 fn work_recovered_from_another_folder_links_to_the_same_files() {
-    let (dir, file, book) = opened(&["external:Book.xlsx", "external:sub/Other.xlsx"]);
+    let (dir, file, book) = opened(&["file:///Book.xlsx", "file:///sub/Other.xlsx"]);
     let kept = dir.path().join("app/recovery/kept.xlsx");
     save(&book, &kept, SaveTarget::Copy);
     let recovered = open_xlsx(&kept).unwrap().workbook;
@@ -145,7 +145,7 @@ fn links_read_from_the_base_of_the_workbook_do_not_change() {
     create_dir_all(file.parent().unwrap()).unwrap();
     let mut book = Source::new();
     book.set_properties(&DocProperties::new().set_hyperlink_base("C:/base"));
-    let url = Url::new("external:Book.xlsx");
+    let url = Url::new("file:///Book.xlsx");
     book.add_worksheet().write_url(0, 0, url).unwrap();
     book.save(&file).unwrap();
     let copy = dir.path().join("x/sub/copy.xlsx");
