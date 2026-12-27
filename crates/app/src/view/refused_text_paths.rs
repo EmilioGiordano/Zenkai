@@ -1,5 +1,5 @@
 use gpui_kit::{MouseButton, TestAppContext};
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_grid::EditMode;
 use zenkai_types::{CellPos, Range, SheetId};
 
@@ -254,4 +254,34 @@ fn a_refused_edit_keeps_the_edits_before_it_unsaved(cx: &mut TestAppContext) {
         assert_eq!(app.input("A1"), "6");
         assert!(is_dirty(&mut app));
     }
+}
+
+fn refuse(_: &mut Workbook) -> Result<(), EngineError> {
+    Err(EngineError::Rejected("refused".to_string()))
+}
+
+#[gpui_kit::test]
+fn a_value_written_behind_refused_edits_is_unsaved(cx: &mut TestAppContext) {
+    for refused in 1..=3 {
+        let mut app = open_with_5(cx);
+        app.update_in_window(|workspace, window, cx| {
+            for _ in 0..refused {
+                assert!(workspace.edit(window, cx, refuse));
+            }
+            assert!(workspace.edit(window, cx, |book| {
+                book.set_input(SheetId(0), CellPos::default(), "6")
+            }));
+        });
+        assert_eq!(app.input("A1"), "6");
+        assert!(is_dirty(&mut app), "behind {refused}");
+    }
+}
+
+#[gpui_kit::test]
+fn an_edit_the_engine_stopped_in_leaves_the_workbook_modified(cx: &mut TestAppContext) {
+    let mut app = open_with_5(cx);
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.edit(window, cx, |_| panic!("simulated")));
+    });
+    assert!(is_dirty(&mut app));
 }
