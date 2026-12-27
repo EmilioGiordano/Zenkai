@@ -220,7 +220,8 @@ impl SearchedVector {
     }
 
     /// Binary search for the last value that is not past `target` in the given order. As Excel,
-    /// it passes over blanks, errors and values of another type than the target.
+    /// it passes over blanks, errors and values of another type than the target, and finds the
+    /// last of equal values that ascend but the first of those that descend.
     pub(crate) fn find_sorted(&mut self, target: &CalcResult, order: Order) -> Option<usize> {
         let zero = CalcResult::Number(0.0);
         let target = match target {
@@ -237,6 +238,7 @@ impl SearchedVector {
             _ => return None,
         };
         let mut found = None;
+        let mut first_equal = None;
         let mut l = 0;
         let mut r = self.values.len();
         while l < r {
@@ -247,18 +249,18 @@ impl SearchedVector {
                 continue;
             };
             let compared = compare_lookup_values(&self.values[probed], target);
-            let is_past = match order {
-                Order::Ascending if compared == 0 => return Some(probed),
-                Order::Ascending => compared > 0,
-                Order::Descending => compared < 0,
-            };
-            if is_past {
-                r = m;
-            } else {
-                found = Some(probed);
-                l = probed + 1;
+            match (order, compared) {
+                (Order::Ascending, ..=0) | (Order::Descending, 1..) => {
+                    found = Some(probed);
+                    l = probed + 1;
+                }
+                (Order::Descending, 0) => {
+                    first_equal = Some(probed);
+                    r = m;
+                }
+                _ => r = m,
             }
         }
-        found
+        first_equal.or(found)
     }
 }
