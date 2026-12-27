@@ -274,7 +274,7 @@ fn bytes_of_array(rows: &[Vec<ArrayNode>]) -> usize {
         .sum()
 }
 
-impl Model<'_> {
+impl<'a> Model<'a> {
     /// Evaluates the formula of a cell or of a conditional format.
     #[inline]
     pub(crate) fn evaluate_formula_node(
