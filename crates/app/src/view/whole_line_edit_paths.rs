@@ -306,7 +306,11 @@ fn paste_special_add_over_cells_an_array_fills_changes_nothing_and_says_so(
         app.press("ctrl-c");
         app.select(target);
         paste_special(&mut app, content, Operation::Add);
-        assert_eq!(app.notice_texts().len(), 1, "{target}");
+        assert_eq!(
+            app.notice_texts(),
+            [t!("notice.array_cells_kept")],
+            "{target}"
+        );
         assert_eq!(
             ["A1", "A2", "A3"].map(|a1| app.input(a1)),
             ["=SEQUENCE(3)", "2", "3"],

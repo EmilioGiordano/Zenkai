@@ -872,10 +872,16 @@ fn an_operation_over_cells_an_array_fills_is_refused_and_changes_nothing() {
                         let math = math(&source, operation, blanks, Orientation::AsCopied);
                         let case = format!("{target} {operation:?} {blanks:?}");
                         let losses = book.math_losses(SHEET, range(target), &math, &no_cancel());
-                        assert!(losses.is_err(), "{case}: {losses:?}");
+                        assert!(
+                            matches!(losses, Err(EngineError::ArrayCellsKept)),
+                            "{case}: {losses:?}"
+                        );
                         let pasted =
                             book.paste_math(SHEET, range(target), &math, &[], &no_cancel());
-                        assert!(pasted.is_err(), "{case}: {pasted:?}");
+                        assert!(
+                            matches!(pasted, Err(EngineError::ArrayCellsKept)),
+                            "{case}: {pasted:?}"
+                        );
                         assert_eq!(shown(&book, &cells), before, "{case}");
                         assert_eq!(inputs(&book, &cells), held, "{case}");
                         assert_eq!(book.undo_depth(), depth, "{case}");
