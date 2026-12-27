@@ -4,6 +4,8 @@ use std::time::Duration;
 pub enum RecalcMode {
     Full,
     Incremental,
+    // The step needed no evaluation.
+    Nothing,
 }
 
 // How long the parts of one cell edit took, for the edit benchmark in `bench/`.
