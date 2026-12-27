@@ -133,6 +133,7 @@ impl Default for LambdaUse {
             stacks_in_use: 0,
             #[cfg(test)]
             stacks_made: 0,
+            refused_variables: HashSet::new(),
         }
     }
 }
