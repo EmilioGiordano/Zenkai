@@ -739,11 +739,13 @@ impl Workbook {
                 .map(|(order, (text, count))| FilterItem {
                     shown: shows(&order.text),
                     text,
+                    label: None,
                     count,
                 })
                 .collect(),
             blanks: (list.blanks > 0 && list.search.is_empty()).then_some(FilterItem {
                 text: String::new(),
+                label: None,
                 count: list.blanks,
                 shown: blank_shown,
             }),

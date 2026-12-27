@@ -196,9 +196,31 @@ mod tests {
     fn item(text: &str, shown: bool) -> FilterItem {
         FilterItem {
             text: text.into(),
+            label: None,
             count: 1,
             shown,
         }
+    }
+
+    #[test]
+    fn a_value_shows_its_label_and_filters_by_its_text() {
+        let mut state = ListState::loading();
+        state.set_search("ene");
+        state.load(FilterList {
+            items: vec![FilterItem {
+                label: Some("1-ene".into()),
+                ..item("1-Jan", true)
+            }],
+            ..FilterList::default()
+        });
+        assert_eq!(state.rows()[0].text, "1-ene");
+        assert_eq!(
+            state.outcome(false),
+            Outcome::Set(ShownValues {
+                values: vec!["1-Jan".into()],
+                blanks: false,
+            })
+        );
     }
 
     fn list(shown: &[bool], blanks: Option<bool>) -> FilterList {
