@@ -95,14 +95,20 @@ impl Workspace {
         let keep = (!clip.cut).then(|| clip.clone());
         let outcome: Outcome = Arc::default();
         let job_outcome = outcome.clone();
-        let job = Job {
+        let (cancel, runs, choice) = (
+            pasting.cancel.clone(),
+            pasting.runs.clone(),
+            pasting.state.choice(),
+        );
+        let job_on = move |sheet| Job {
             clip,
-            cancel: pasting.cancel.clone(),
+            cancel,
             sheet,
-            runs: pasting.runs.clone(),
-            choice: pasting.state.choice(),
+            runs,
+            choice,
         };
-        let queued = self.edit(window, cx, move |workbook| {
+        let queued = self.edit_on(sheet, window, cx, move |workbook, sheet| {
+            let job = job_on(sheet);
             let (settled, result) = match write_of(workbook, &job, &approved) {
                 Ok(finished) => (finished, Ok(())),
                 Err(error) => (Finished::Failed, Err(error)),

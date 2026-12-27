@@ -1,7 +1,7 @@
 use ironcalc::base::expressions::token::{Error, get_error_by_english_name};
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, StoredKind};
 
-use super::{CellArray, Scanner, Slot};
+use super::{CellArray, InlineText, Scanner, Slot};
 use crate::text::decode_xlsx_escapes;
 
 // The codes earlier versions of Zenkai saved, which Excel refuses the file for.
@@ -27,7 +27,7 @@ pub(super) struct ValueCell<'a> {
     pub(super) metadata: Option<&'a str>,
     pub(super) style: i32,
     pub(super) anchor: Option<(i32, i32)>,
-    pub(super) inline: Option<String>,
+    pub(super) inline: Option<InlineText>,
     pub(super) place: Slot,
 }
 
@@ -38,7 +38,7 @@ impl Scanner<'_, '_> {
         value: Option<&str>,
         metadata: Option<&str>,
         cell_ref: &str,
-        inline: Option<String>,
+        inline: Option<InlineText>,
     ) -> FormulaValue {
         let origin = || format!("{}!{cell_ref}", self.sheet_name);
         match cell_type {
@@ -68,7 +68,9 @@ impl Scanner<'_, '_> {
                 metadata,
             ),
             "str" => FormulaValue::Text(decode_xlsx_escapes(value.unwrap_or(""))),
-            "inlineStr" => FormulaValue::Text(inline.unwrap_or_default()),
+            "inlineStr" => {
+                FormulaValue::Text(inline.map_or_else(String::new, |inline| inline.text))
+            }
             // A formula written without a cached value (openpyxl and other generators)
             // stays unevaluated until the open evaluates it, as in IronCalc's reader.
             "empty" => FormulaValue::Unevaluated,
@@ -127,7 +129,10 @@ impl Scanner<'_, '_> {
                 ei: Error::NIMPL,
                 s,
             },
-            ("inlineStr", _) => self.string_cell(inline.unwrap_or_default(), s, place),
+            ("inlineStr", _) => match inline {
+                Some(inline) => self.inline_cell(inline, s, place),
+                None => self.string_cell(String::new(), s, place),
+            },
             ("empty", _) => Cell::EmptyCell { s },
             _ => Cell::ErrorCell {
                 ei: Error::ERROR,

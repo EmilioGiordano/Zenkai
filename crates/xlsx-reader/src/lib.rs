@@ -443,6 +443,7 @@ fn read_phases<R: Read + Seek>(
         names_place: package.names_place,
         sheet_links,
         shared_formulas: Vec::new(),
+        text_runs: std::collections::BTreeMap::new(),
         refused_values: cells.iter().map(|cells| cells.refused_value).collect(),
     };
     let names = Names {
@@ -463,7 +464,9 @@ fn read_phases<R: Read + Seek>(
     tracing::info_span!("open_fill")
         .in_scope(|| {
             guarded(|| {
-                layout.shared_formulas = assemble::fill(&mut workbook, cells, converted)?;
+                let filled = assemble::fill(&mut workbook, cells, converted)?;
+                layout.shared_formulas = filled.shared_formulas;
+                layout.text_runs = filled.text_runs;
                 Ok(workbook)
             })
         })

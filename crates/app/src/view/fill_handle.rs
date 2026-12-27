@@ -183,7 +183,7 @@ impl Workspace {
         let (id, sheet, mark) = (document.id, document.sheet, document.edit_mark());
         let outcome = Arc::new(Mutex::new(Outcome::Waiting));
         let left_by_edit = Arc::clone(&outcome);
-        let queued = self.edit(window, cx, move |workbook| {
+        let queued = self.edit_on(sheet, window, cx, move |workbook, sheet| {
             let mode = mode_for(workbook, sheet, source, Some(FillDirection::Down), gesture);
             let result = workbook.fill_down_to_data(sheet, source, mode);
             let settled = match &result {

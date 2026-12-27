@@ -33,7 +33,7 @@ impl Workspace {
         let target = self.active_sheet().zip(LineRuns::of(resize.axis(), areas));
         let written = target.is_some_and(|(sheet, lines)| {
             let size = Size::Pixels(resize.size());
-            self.edit(window, cx, move |workbook| {
+            self.edit_on(sheet, window, cx, move |workbook, sheet| {
                 line_size_apply::apply_runs(workbook, sheet, &lines, size)
             })
         });
