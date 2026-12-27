@@ -9,12 +9,12 @@
 use std::io::Read;
 use std::path::Path;
 
-use rust_xlsxwriter::{Chart, ChartType, Workbook as Source};
+use rust_xlsxwriter::{Chart, ChartType, Note, Table, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, SheetId};
 
 const PLAIN: SheetId = SheetId(0);
-const CHARTED: SheetId = SheetId(1);
+const LAST: SheetId = SheetId(1);
 
 fn part(path: &Path, name: &str) -> String {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
@@ -58,7 +58,7 @@ fn a_copy_of_a_new_sheet_does_not_lose_what_the_deleted_one_held() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let mut book = charted(&path);
-    book.delete_sheet(CHARTED).unwrap();
+    book.delete_sheet(LAST).unwrap();
     let added = book.add_sheet().unwrap();
     book.duplicate_sheet(added).unwrap();
     assert_eq!(save(&book, &path), []);
@@ -69,8 +69,8 @@ fn a_copy_made_before_its_sheet_was_deleted_tells_what_it_lost() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let mut book = charted(&path);
-    book.duplicate_sheet(CHARTED).unwrap();
-    book.delete_sheet(CHARTED).unwrap();
+    book.duplicate_sheet(LAST).unwrap();
+    book.delete_sheet(LAST).unwrap();
     book.add_sheet().unwrap();
     assert!(save(&book, &path).contains(&Unsupported::Charts));
 }
@@ -80,10 +80,147 @@ fn a_copy_of_the_sheet_an_undo_brought_back_tells_what_it_lost() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let mut book = charted(&path);
-    book.delete_sheet(CHARTED).unwrap();
+    book.delete_sheet(LAST).unwrap();
     book.undo().unwrap();
-    book.duplicate_sheet(CHARTED).unwrap();
+    book.duplicate_sheet(LAST).unwrap();
     assert!(save(&book, &path).contains(&Unsupported::Charts));
+}
+
+// Listed, the last sheet, holds a table.
+fn tabled(path: &Path) -> Workbook {
+    let mut source = Source::new();
+    let plain = source.add_worksheet().set_name("Plain").unwrap();
+    plain.write_number(0, 0, 1.0).unwrap();
+    let sheet = source.add_worksheet().set_name("Listed").unwrap();
+    for row in 1..4 {
+        sheet.write_number(row, 0, f64::from(row)).unwrap();
+    }
+    sheet.add_table(0, 0, 3, 1, &Table::new()).unwrap();
+    source.save(path).unwrap();
+    open_xlsx(path).unwrap().workbook
+}
+
+#[test]
+fn a_new_sheet_with_the_name_of_the_deleted_one_does_not_lose_what_that_one_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for (name, open) in [
+        ("Charted", charted as fn(&Path) -> Workbook),
+        ("Listed", tabled),
+    ] {
+        let mut book = open(&path);
+        book.delete_sheet(LAST).unwrap();
+        let added = book.add_sheet().unwrap();
+        book.rename_sheet(added, name).unwrap();
+        assert_eq!(save(&book, &path), [], "{name}");
+        assert_eq!(save(&book, &path), [], "{name} saved again");
+    }
+}
+
+#[test]
+fn a_deletion_done_again_loses_nothing_of_the_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for (name, open) in [
+        ("Charted", charted as fn(&Path) -> Workbook),
+        ("Listed", tabled),
+    ] {
+        for saved_between in [false, true] {
+            let mut book = open(&path);
+            book.delete_sheet(LAST).unwrap();
+            if saved_between {
+                assert_eq!(save(&book, &path), [], "{name} deleted");
+            }
+            book.undo().unwrap();
+            book.redo().unwrap();
+            assert_eq!(names_of(&book), ["Plain"]);
+            assert_eq!(save(&book, &path), [], "{name} deleted again");
+        }
+    }
+}
+
+// As .xlsm, which writes every part again.
+fn save_whole(book: &Workbook, path: &Path) -> Vec<Unsupported> {
+    save(book, &path.with_extension("xlsm"))
+}
+
+#[test]
+fn a_whole_save_loses_nothing_of_a_deleted_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Plain").unwrap();
+    let sheet = source.add_worksheet().set_name("Held").unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values(("Held", 0, 0, 2, 0));
+    sheet.insert_chart(4, 1, &chart).unwrap();
+    sheet.insert_note(1, 0, &Note::new("a note")).unwrap();
+    sheet.set_page_breaks(&[5]).unwrap();
+    source.save(&path).unwrap();
+
+    let opened = open_xlsx(&path).unwrap();
+    for kind in [
+        Unsupported::Charts,
+        Unsupported::Images,
+        Unsupported::Comments,
+    ] {
+        assert!(opened.unsupported.contains(&kind), "{kind:?}");
+    }
+    let mut book = opened.workbook;
+    book.delete_sheet(LAST).unwrap();
+    assert_eq!(save_whole(&book, &path), []);
+
+    // The first save takes the sheet out of the file, the second one writes everything.
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(LAST).unwrap();
+    assert_eq!(save(&book, &path), []);
+    book.add_sheet().unwrap();
+    assert_eq!(save_whole(&book, &path), []);
+}
+
+#[test]
+fn a_whole_save_tells_the_charts_a_sheet_that_stays_loses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    for name in ["Stays", "Goes"] {
+        let sheet = source.add_worksheet().set_name(name).unwrap();
+        let mut chart = Chart::new(ChartType::Column);
+        chart.add_series().set_values((name, 0, 0, 2, 0));
+        sheet.insert_chart(4, 1, &chart).unwrap();
+    }
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(LAST).unwrap();
+    assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
+}
+
+#[test]
+fn a_whole_save_tells_the_charts_a_chart_sheet_loses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Plain").unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values(("Plain", 0, 0, 2, 0));
+    let charted = source.add_worksheet().set_name("Charted").unwrap();
+    charted.insert_chart(4, 1, &chart).unwrap();
+    let alone = source.add_chartsheet().set_name("Graph").unwrap();
+    alone.insert_chart(0, 0, &chart).unwrap();
+    source.save(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(LAST).unwrap();
+    assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
+}
+
+#[test]
+fn a_whole_save_tells_what_a_copy_of_the_deleted_sheet_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = charted(&path);
+    book.duplicate_sheet(LAST).unwrap();
+    book.delete_sheet(LAST).unwrap();
+    assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
 }
 
 // The sheets of `names`, open on the one at `active` and with the one at `hidden` out of sight.
