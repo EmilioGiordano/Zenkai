@@ -57,7 +57,7 @@ impl Crashed {
         self.directory.path().join("recovery")
     }
 
-    fn session(&self) -> Session {
+    fn session(&self, listed: &[&str]) -> Session {
         let modified = std::fs::metadata(self.file()).unwrap().modified().unwrap();
         Session::new(
             true,
@@ -79,7 +79,7 @@ impl Crashed {
                     file_modified: Some(modified),
                     pdf: Default::default(),
                     text_zoom: Default::default(),
-                    unsupported: Vec::new(),
+                    unsupported: listed.iter().map(|kind| kind.to_string()).collect(),
                     active: true,
                     sheet: 0,
                     view: ViewRecord {
@@ -97,8 +97,13 @@ impl Crashed {
 
     // The session file lists the workbook, so it comes back with its file.
     fn reopened<'a>(&self, cx: &'a mut TestAppContext) -> Harness<'a> {
+        self.reopened_listing(&[], cx)
+    }
+
+    // `listed` is what the session says the file holds that Zenkai does not show.
+    fn reopened_listing<'a>(&self, listed: &[&str], cx: &'a mut TestAppContext) -> Harness<'a> {
         let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-        let (session, recovery) = (self.session(), self.recovery());
+        let (session, recovery) = (self.session(listed), self.recovery());
         app.update_in_window(|workspace, window, cx| {
             workspace.recovery_dir = Some(recovery);
             workspace.apply_session(
@@ -176,6 +181,19 @@ fn a_workbook_of_the_last_session_saves_its_chart_and_link(cx: &mut TestAppConte
     let mut app = crashed.reopened(cx);
     app.dispatch(actions::Save);
     assert_holds_everything(&crashed.file(), "mine");
+}
+
+// Save then asks for another name, as the copy might lack what is listed.
+#[gpui_kit::test]
+fn a_workbook_saved_under_the_name_it_asks_for_keeps_its_chart_and_link(cx: &mut TestAppContext) {
+    let crashed = Crashed::new();
+    let mut app = crashed.reopened_listing(&["charts"], cx);
+    let target = crashed.directory.path().join("other.xlsx");
+    app.dispatch(actions::Save);
+    app.answer_prompt(t!("button.save_as"));
+    app.choose_new_path(&target);
+    assert_holds_everything(&target, "mine");
+    assert_holds_everything(&crashed.file(), "old");
 }
 
 #[gpui_kit::test]
