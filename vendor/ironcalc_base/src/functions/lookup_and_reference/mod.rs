@@ -1346,17 +1346,16 @@ impl<'a> Model<'a> {
             )
         };
         let (rows, columns) = (left.row..=right.row, left.column..=right.column);
-        let mut bytes = rows
-            .clone()
-            .count()
-            .saturating_mul(columns.clone().count())
+        let (height, width) = (rows.clone().count(), columns.clone().count());
+        let mut bytes = height
+            .saturating_mul(width)
             .saturating_mul(BYTES_PER_ELEMENT);
         if bytes > MAX_TEXT_ARRAY_BYTES {
             return too_large();
         }
-        let mut formulas = Vec::new();
+        let mut formulas = Vec::with_capacity(height);
         for row in rows {
-            let mut line = Vec::new();
+            let mut line = Vec::with_capacity(width);
             for column in columns.clone() {
                 line.push(
                     match self.get_english_cell_formula(left.sheet, row, column) {

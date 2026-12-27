@@ -1569,9 +1569,10 @@ impl<'a> Model<'a> {
         if bytes > MAX_TEXT_ARRAY_BYTES {
             return Err(too_large());
         }
-        let mut result = Vec::new();
+        // Within the limit above. A row that grows would reserve four elements for a single one.
+        let mut result = Vec::with_capacity(rows as usize);
         for r in left.row..=right.row {
-            let mut row_result = Vec::new();
+            let mut row_result = Vec::with_capacity(columns as usize);
             for c in left.column..=right.column {
                 let cell_reference = CellReferenceIndex {
                     sheet: left.sheet,

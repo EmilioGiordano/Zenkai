@@ -169,9 +169,9 @@ impl<'a> Model<'a> {
             // Case 2: left is Number, right is Array
             // -----------------------------------------------------
             (NumberOrArray::Number(f1), NumberOrArray::Array(a2)) => {
-                let mut array = Vec::new();
+                let mut array = Vec::with_capacity(a2.len());
                 for row in a2 {
-                    let mut data_row = Vec::new();
+                    let mut data_row = Vec::with_capacity(row.len());
                     for node in row {
                         match self.element_to_number(&node) {
                             Ok(f2) => match op(f1, f2) {
@@ -192,9 +192,9 @@ impl<'a> Model<'a> {
             // Case 3: left is Array, right is Number
             // -----------------------------------------------------
             (NumberOrArray::Array(a1), NumberOrArray::Number(f2)) => {
-                let mut array = Vec::new();
+                let mut array = Vec::with_capacity(a1.len());
                 for row in a1 {
-                    let mut data_row = Vec::new();
+                    let mut data_row = Vec::with_capacity(row.len());
                     for node in row {
                         match self.element_to_number(&node) {
                             Ok(f1) => match op(f1, f2) {
