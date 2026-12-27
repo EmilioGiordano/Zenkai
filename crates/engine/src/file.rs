@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::error::EngineError;
 use crate::preflight;
 use crate::saved::{FileOnDisk, KnownFile, Stamp};
-use crate::stale_temps::{StaleTemps, stale_temps};
+use crate::stale_temps::remove_stale_temps;
 use crate::workbook::Workbook;
 use crate::xlsx_read::{self, XlsxReader};
 
@@ -227,7 +227,6 @@ pub fn write_atomic(
     bytes: &[u8],
     verify: impl Fn(&[u8]) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    let stale = stale_temps(path);
     let (file, temp) = create_temp(path)?;
     if let Err(source) = write_new(file, bytes) {
         remove_temp(&temp);
@@ -247,10 +246,10 @@ pub fn write_atomic(
         remove_temp(&temp);
         return Err(error);
     }
-    replace_with(&temp, path, stale)
+    replace_with(&temp, path)
 }
 
-pub(crate) fn replace_with(temp: &Path, path: &Path, stale: StaleTemps) -> Result<(), EngineError> {
+pub(crate) fn replace_with(temp: &Path, path: &Path) -> Result<(), EngineError> {
     if let Err(source) = fs::rename(temp, path) {
         remove_temp(temp);
         return Err(EngineError::Write {
@@ -258,7 +257,7 @@ pub(crate) fn replace_with(temp: &Path, path: &Path, stale: StaleTemps) -> Resul
             source,
         });
     }
-    stale.remove();
+    remove_stale_temps(path);
     Ok(())
 }
 
@@ -298,7 +297,7 @@ thread_local! {
 
 // A killed save leaves its temp file behind. Every attempt takes a fresh name and
 // `create_new` still refuses a file we did not create, so a leftover is skipped, never
-// reused. `StaleTemps` removes it a day later.
+// reused. `remove_stale_temps` removes it once it is old.
 pub(crate) fn create_temp(path: &Path) -> Result<(fs::File, PathBuf), EngineError> {
     #[cfg(not(test))]
     return create_temp_counting(path, &TEMP_COUNTER);

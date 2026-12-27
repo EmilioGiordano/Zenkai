@@ -38,7 +38,6 @@ use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
-use crate::stale_temps::stale_temps;
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
 use crate::unused_texts::{TextLimits, packing, without_unused};
@@ -888,7 +887,6 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
         seen,
         fate: _,
     } = snapshot;
-    let stale = stale_temps(&path);
     let (file, temp) = create_temp(&path)?;
     let file = BufWriter::new(file);
     let held = match &plan {
@@ -935,7 +933,7 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
     }
     // A write by another program between the last check and the rename goes unnoticed: the
     // check and the rename cannot be one atomic step.
-    tracing::info_span!("save_rename").in_scope(|| replace_with(&temp, &path, stale))?;
+    tracing::info_span!("save_rename").in_scope(|| replace_with(&temp, &path))?;
     if let Some(mut contents) = adoption {
         if let Some(base) = &held {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
