@@ -259,8 +259,9 @@ fn a_click_on_the_edge_of_a_line_below_the_drag_minimum_keeps_its_exact_size(
     });
     let (column, row) = (ColIdx::clamped(1), RowIdx::clamped(1));
     let mut view = SheetView::default();
-    view.layout.set_col_width(column, 3.0);
-    view.layout.set_row_height(row, 2.0);
+    let layout = Arc::make_mut(&mut view.layout);
+    layout.set_col_width(column, 3.0);
+    layout.set_row_height(row, 2.0);
     grid.update_in(cx, |grid, _, cx| grid.reset(view, cx));
     // Past the edge, where the line before it is out of reach.
     let past = 3.0;
