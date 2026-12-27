@@ -1492,7 +1492,7 @@ impl Workspace {
                     }
                 }
                 let dates = yearless_dates();
-                self.edit_over(sheet, window, cx, move |wb| {
+                self.edit_over(sheet, window, cx, move |wb, sheet| {
                     in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
                         wb.fill_typed(sheet, pos, &text, range, dates)
                     })?;
@@ -1504,7 +1504,7 @@ impl Workspace {
                     return;
                 };
                 let ranges = ranges.clone();
-                self.edit_over(sheet, window, cx, move |wb| {
+                self.edit_over(sheet, window, cx, move |wb, sheet| {
                     in_every_area(wb, &ranges, Budget::Unlimited, |wb, range| {
                         wb.clear(sheet, range)
                     })?;
@@ -1524,7 +1524,7 @@ impl Workspace {
                     return;
                 };
                 let (source, target, gesture) = (*source, *target, *gesture);
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     let direction = FillDirection::between(source, target);
                     let mode = fill_handle::mode_for(wb, sheet, source, direction, gesture);
                     wb.extend(sheet, source, target, mode)
@@ -1596,6 +1596,24 @@ impl Workspace {
         }
         self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
         self.edit_keeping_format_painter(window, cx, edit)
+    }
+
+    // `edit` is given the place its sheet has when it runs.
+    fn edit_on(
+        &mut self,
+        sheet: SheetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Workbook, SheetId) -> Result<(), EngineError> + Send + 'static,
+    ) -> bool {
+        let Some(document) = self.documents.active() else {
+            return false;
+        };
+        let place = document.place_of(sheet);
+        self.edit(window, cx, move |workbook| {
+            let sheet = place.now(workbook)?;
+            edit(workbook, sheet)
+        })
     }
 
     fn edit_keeping_format_painter(
@@ -2777,7 +2795,7 @@ impl Workspace {
         let areas = self.selected_areas(cx);
         let widens = matches!(change, StyleChange::NumberFormat(_));
         let grows = matches!(change, StyleChange::Wrap(true) | StyleChange::Rotation(_));
-        self.edit(window, cx, move |wb| {
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
             in_areas_step(wb, &areas, Budget::Styled, |wb| {
                 for range in &areas {
                     wb.apply_style(sheet, *range, change.clone())?;
@@ -3088,14 +3106,15 @@ impl Workspace {
         let written = match (internal, external) {
             (Some(clip), _) => {
                 let kept = Arc::clone(&clip);
-                let written =
-                    self.edit_over(sheet, window, cx, move |wb| clip.paste(wb, sheet, origin));
+                let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
+                    clip.paste(wb, sheet, origin)
+                });
                 // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
                 // paste that was refused keeps a cut too.
                 self.clipboard_source = (!written || !kept.cut).then_some(kept);
                 written
             }
-            (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb| {
+            (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb, sheet| {
                 clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
             }),
             (None, None) => false,
@@ -3138,7 +3157,7 @@ impl Workspace {
                     .collect()
             });
         let keep = internal.clone();
-        let queued = self.edit_over(sheet, window, cx, move |wb| {
+        let queued = self.edit_over(sheet, window, cx, move |wb, sheet| {
             match (internal, external) {
                 (Some(clip), _) => match targets {
                     Some(targets) => {
@@ -3236,7 +3255,7 @@ impl Workspace {
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         if route == PasteRoute::FillSelection {
-            let written = self.edit_over(sheet, window, cx, move |wb| {
+            let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => external,
@@ -3252,7 +3271,7 @@ impl Workspace {
             return;
         }
         let covered = vec![Range::new(origin, end)];
-        let written = self.edit_over(sheet, window, cx, move |wb| {
+        let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => external,
@@ -3588,22 +3607,22 @@ impl Workspace {
         }
         match action {
             StructureEdit::Lines(LineAxis::Row, LineChange::Insert) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.insert_rows(sheet, selection.start.row, rows)
                 });
             }
             StructureEdit::Lines(LineAxis::Row, LineChange::Delete) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.delete_rows(sheet, selection.start.row, rows)
                 });
             }
             StructureEdit::Lines(LineAxis::Column, LineChange::Insert) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.insert_columns(sheet, selection.start.col, cols)
                 });
             }
             StructureEdit::Lines(LineAxis::Column, LineChange::Delete) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.delete_columns(sheet, selection.start.col, cols)
                 });
             }
@@ -3627,7 +3646,9 @@ impl Workspace {
                     );
                     return;
                 }
-                self.edit(window, cx, move |wb| wb.set_frozen(sheet, rows, cols));
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
+                    wb.set_frozen(sheet, rows, cols)
+                });
             }
         }
     }
@@ -3693,7 +3714,9 @@ impl Workspace {
             self.notify(Severity::Info, t!("notice.nothing_to_sort"), cx);
             return;
         }
-        self.edit(window, cx, move |wb| wb.sort(sheet, range, key, descending));
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.sort(sheet, range, key, descending)
+        });
     }
 
     // The new format comes from the active cell, as in Excel, and applies to the selection.
@@ -3721,7 +3744,7 @@ impl Workspace {
         ) else {
             return;
         };
-        self.edit(window, cx, move |wb| {
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
             in_areas_step(wb, &areas, Budget::Styled, |wb| {
                 for range in &areas {
                     wb.set_number_format(sheet, *range, &code)?;
@@ -3785,7 +3808,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.cannot_hide_everything"), cx);
             return;
         }
-        self.edit(window, cx, move |wb| {
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
             in_every_area(wb, &areas, Budget::Unlimited, |wb, range| {
                 if rows {
                     wb.set_rows_hidden(sheet, range, hidden)
@@ -3809,7 +3832,7 @@ impl Workspace {
             self.show_typed(Range::single(pos), &text, cx);
         }
         let dates = yearless_dates();
-        self.edit_over(sheet, window, cx, move |wb| {
+        self.edit_over(sheet, window, cx, move |wb, sheet| {
             enter_text(wb, sheet, pos, &text, dates).map(|()| vec![Range::single(pos)])
         })
     }
@@ -3903,7 +3926,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        self.edit(window, cx, move |wb| wb.set_frozen(sheet, rows, cols));
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.set_frozen(sheet, rows, cols)
+        });
     }
 
     fn fill(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3913,7 +3938,9 @@ impl Workspace {
         let Some(range) = self.single_area(cx) else {
             return;
         };
-        self.edit(window, cx, move |wb| wb.fill(sheet, range, down));
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.fill(sheet, range, down)
+        });
     }
 
     // Alt+= proposes =SUM over the numbers right above (or to the left), in edit mode.
@@ -3956,7 +3983,7 @@ impl Workspace {
             match found {
                 Ok(totals) if totals.is_empty() => {}
                 Ok(totals) => {
-                    self.edit_over(sheet, window, cx, move |wb| {
+                    self.edit_over(sheet, window, cx, move |wb, sheet| {
                         auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)?;
                         let targets = totals.iter().map(|total| Range::single(total.target));
                         Ok(targets.collect())
@@ -3988,7 +4015,7 @@ impl Workspace {
             // An ISO date is recognised and formatted by the engine in one undo step.
             let text = now.format("%Y-%m-%d").to_string();
             let dates = yearless_dates();
-            self.edit_over(sheet, window, cx, move |wb| {
+            self.edit_over(sheet, window, cx, move |wb, sheet| {
                 enter_text(wb, sheet, active, &text, dates).map(|()| vec![Range::single(active)])
             });
             return;
@@ -3997,7 +4024,7 @@ impl Workspace {
         // Excel stores a time of day as the fraction of a day.
         let fraction = (now - midnight).num_milliseconds() as f64 / 86_400_000.0;
         let text = fraction.to_string();
-        self.edit_over(sheet, window, cx, move |wb| {
+        self.edit_over(sheet, window, cx, move |wb, sheet| {
             let cell = Range::single(active);
             wb.as_one_undo_step(|wb| {
                 wb.set_input(sheet, active, &text)?;
@@ -4014,8 +4041,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        if self.edit(window, cx, move |wb| wb.duplicate_sheet(sheet))
-            && let Some(document) = self.documents.active_mut()
+        if self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.duplicate_sheet(sheet)
+        }) && let Some(document) = self.documents.active_mut()
         {
             document.show_sheet_after_edit(SheetId(sheet.0 + 1));
         }
@@ -4133,7 +4161,9 @@ impl Workspace {
                 if !name.is_empty()
                     && let Some(sheet) = this.active_sheet()
                 {
-                    this.edit(window, cx, move |wb| wb.rename_sheet(sheet, &name));
+                    this.edit_on(sheet, window, cx, move |wb, sheet| {
+                        wb.rename_sheet(sheet, &name)
+                    });
                 }
             }
         });
@@ -4236,8 +4266,9 @@ impl Workspace {
         let Some(target) = sheet_tabs::move_target(&document.sheets, sheet, left) else {
             return;
         };
-        if self.edit(window, cx, move |wb| wb.move_sheet(sheet, target))
-            && let Some(document) = self.documents.active_mut()
+        if self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.move_sheet(sheet, target)
+        }) && let Some(document) = self.documents.active_mut()
         {
             document.show_sheet_after_edit(SheetId(target));
         }
@@ -5118,7 +5149,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ClearFormats, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
                     let areas = this.selected_areas(cx);
-                    this.edit(window, cx, move |wb| {
+                    this.edit_on(sheet, window, cx, move |wb, sheet| {
                         in_every_area(wb, &areas, Budget::Styled, |wb, range| {
                             wb.clear_formats(sheet, range)
                         })
@@ -5128,7 +5159,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ClearAll, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
                     let areas = this.selected_areas(cx);
-                    this.edit(window, cx, move |wb| {
+                    this.edit_on(sheet, window, cx, move |wb, sheet| {
                         in_every_area(wb, &areas, Budget::Styled, |wb, range| {
                             wb.clear_all(sheet, range)
                         })
