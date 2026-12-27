@@ -59,6 +59,8 @@ pub enum EngineError {
     ArrayInRange(Range),
     #[error("an array formula can only be written back over all its cells")]
     PartOfArray,
+    #[error("part of an array cannot be changed")]
+    ArrayCellsKept,
     #[error("the range has too many cells to remove duplicates from at once")]
     DuplicateKeysTooLarge,
     #[error("the painted format would extend past the edge of the sheet")]

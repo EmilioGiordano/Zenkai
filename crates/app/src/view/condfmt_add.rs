@@ -33,7 +33,8 @@ impl Workspace {
         let (preset, sheet, selection) = (dialog.preset, dialog.origin.sheet, dialog.selection);
         self.start_condfmt_job(
             Command::Add,
-            add_rule_write(sheet, selection, rule, preset),
+            sheet,
+            move |sheet| add_rule_write(sheet, selection, rule, preset),
             window,
             cx,
         );

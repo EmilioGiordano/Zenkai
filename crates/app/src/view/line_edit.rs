@@ -21,7 +21,8 @@ pub(super) struct LinesInserting {
     sheet: SheetId,
     areas: Vec<Range>,
     before: Shifted,
-    shifted: Shifted,
+    // None for an insert asked while another was in flight.
+    shifted: Option<Shifted>,
     inserted: Arc<AtomicBool>,
     depth: Arc<AtomicUsize>,
 }
@@ -201,7 +202,7 @@ impl Workspace {
         let depth = Arc::new(AtomicUsize::new(0));
         let reached = Arc::clone(&depth);
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
-        let queued = self.edit(window, cx, move |wb| {
+        let queued = self.edit_on(sheet, window, cx, move |wb, sheet| {
             if change == LineChange::Insert {
                 let inserts: Vec<_> = edit_runs
                     .iter()
@@ -219,14 +220,11 @@ impl Workspace {
         if !queued || change != LineChange::Insert {
             return;
         }
-        // Two inserts in flight shift the lines twice, so neither moves the selection.
-        if self.lines_inserting.take().is_some() {
-            return;
-        }
-        let Some(shifted) =
-            shifted_selection(selection, &areas, &after_insert(axis, &runs, &areas))
-        else {
-            return;
+        // Inserts in flight together shift the lines several times, so none moves the selection.
+        // The newest keeps the slot: one asked before it ends must still find it.
+        let shifted = match self.lines_inserting.take() {
+            Some(_) => None,
+            None => shifted_selection(selection, &areas, &after_insert(axis, &runs, &areas)),
         };
         let before = Shifted {
             selection,
@@ -258,19 +256,22 @@ impl Workspace {
             }
             return;
         }
+        let Some(shifted) = pending.shifted else {
+            return;
+        };
         let on_screen = self
             .documents
             .active()
             .is_some_and(|document| document.id == id && document.sheet == pending.sheet);
         if on_screen && self.selected_areas(cx) == pending.areas {
             self.grid.update(cx, |grid, cx| {
-                grid.select_ranges_from(pending.shifted.selection, &pending.shifted.rest, cx)
+                grid.select_ranges_from(shifted.selection, &shifted.rest, cx)
             });
             let mut after = vec![Range::new(
-                pending.shifted.selection.active,
-                pending.shifted.selection.corner,
+                shifted.selection.active,
+                shifted.selection.corner,
             )];
-            after.extend(pending.shifted.rest.iter().copied());
+            after.extend(shifted.rest.iter().copied());
             self.inserted_lines = Some(InsertedLines {
                 document: id,
                 sheet: pending.sheet,

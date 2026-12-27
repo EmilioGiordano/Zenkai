@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
-use ironcalc::base::expressions::parser::structured_reference::{TableMoves, columns_named};
+use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::formatter::clock::{Clock, ClockForm, read_clock};
 use ironcalc::base::types::{
@@ -52,7 +52,6 @@ use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
-use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
 use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
@@ -486,7 +485,17 @@ pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
 pub(crate) fn read_book(bytes: &[u8], name: &str) -> Result<LoadedWorkbook, EngineError> {
     let strings =
         zenkai_xlsx_reader::importer_strings(bytes).map_err(crate::xlsx_read::engine_error)?;
-    load_from_xlsx_bytes_reporting(bytes, strings, name, LOCALE, timezone()).map_err(read_error)
+    let rich_errors =
+        zenkai_xlsx_reader::importer_rich_errors(bytes).map_err(crate::xlsx_read::engine_error)?;
+    load_from_xlsx_bytes_reporting(
+        bytes,
+        strings,
+        rich_errors.as_ref(),
+        name,
+        LOCALE,
+        timezone(),
+    )
+    .map_err(read_error)
 }
 
 fn read_error(error: ironcalc::error::XlsxError) -> EngineError {
@@ -690,7 +699,7 @@ impl Workbook {
             return self.set_inputs(sheet, range.start, rows);
         }
         let runs = crate::auto_filter::rows_around(range, skipped);
-        self.as_one_undo_step(|book| {
+        self.as_one_undo_step_or_nothing(|book| {
             runs.iter().try_for_each(|(first, last)| {
                 let offset = (first.get() - range.start.row.get()) as usize;
                 let count = (last.get() - first.get()) as usize + 1;
@@ -1863,8 +1872,10 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried =
-            carried_by_position(&model, beside.settings, beside.tables).with_links(beside.links);
+        let carried = carried_by_position(&model, beside.settings, beside.tables)
+            .with_links(beside.links)
+            .with_details(beside.details)
+            .with_text_runs(beside.text_runs);
         let saved = SavedSlot::default();
         saved.set_known(known);
         if let Some(file) = file {
@@ -2108,58 +2119,7 @@ impl Workbook {
         if book.tables.is_empty() {
             return;
         }
-        let mut sheet_by_name = std::collections::HashMap::with_capacity(book.worksheets.len());
-        let mut name_by_id = std::collections::HashMap::with_capacity(book.worksheets.len());
-        for ws in &book.worksheets {
-            sheet_by_name.insert(ws.name.to_ascii_lowercase(), ws.sheet_id);
-            name_by_id.insert(ws.sheet_id, ws.name.clone());
-        }
-        let mut tracked_by_name = std::collections::HashMap::new();
-        for ws in &book.worksheets {
-            if let Some(SheetTables::Tracked(list)) = self.carried.sheet_tables(ws.sheet_id) {
-                for table in list {
-                    tracked_by_name.insert(table.name.to_ascii_lowercase(), (ws.sheet_id, table));
-                }
-            }
-        }
-        let mut parser_tables = std::collections::HashMap::new();
-        for (key, orig) in &book.tables {
-            if let Some((sheet_id, tracked)) = tracked_by_name.get(&orig.name.to_ascii_lowercase())
-            {
-                let mut updated = orig.clone();
-                updated.reference = format_table_range(tracked.range);
-                updated.columns = columns_named(&orig.columns, &tracked.columns);
-                // A deleted column takes its criteria with it.
-                updated.has_filters = orig.has_filters && has_filters(&tracked.xml);
-                if let Some(current_name) = name_by_id.get(sheet_id) {
-                    updated.sheet_name = current_name.clone();
-                }
-                parser_tables.insert(key.clone(), updated);
-                continue;
-            }
-            let owner = sheet_by_name
-                .get(&orig.sheet_name.to_ascii_lowercase())
-                .copied();
-            match owner.map(|id| self.carried.sheet_tables(id)) {
-                Some(Some(SheetTables::Unmanaged {
-                    dropped_by_move: false,
-                })) => {
-                    parser_tables.insert(key.clone(), orig.clone());
-                }
-                // A row or column edit dropped it.
-                Some(Some(SheetTables::Tracked(_) | SheetTables::Unmanaged { .. })) => {}
-                // No sheet holds the table any more: its sheet was deleted, maybe for a new
-                // one that took its name. Deliberate: known under no sheet, formulas naming it
-                // read #REF! as in Excel, and the new sheet does not inherit it.
-                Some(None) | None => {
-                    let orphan = ironcalc::base::types::Table {
-                        sheet_name: String::new(),
-                        ..orig.clone()
-                    };
-                    parser_tables.insert(key.clone(), orphan);
-                }
-            }
-        }
+        let parser_tables = self.carried.defined_tables(book);
         self.model.edit_keeping_cells(|model| match dropped {
             DroppedTables::KeepTheirReads => {
                 model.set_parser_tables_keeping_dropped_reads(parser_tables)
@@ -2468,10 +2428,10 @@ impl Workbook {
         profile
     }
 
-    // When the file the workbook came from was last read or written by it; `None` if it
-    // did not come from a file it can copy from.
+    // The file the workbook came from as it last read or wrote it, also when a save cannot copy
+    // from it; `None` if it did not come from a file.
     pub fn file_stamp(&self) -> Option<crate::saved::Stamp> {
-        self.saved.current().map(|file| file.stamp)
+        self.saved.known().map(|file| file.stamp)
     }
 
     pub fn format_edits(&self) -> crate::model::FormatEdits {
@@ -4778,11 +4738,12 @@ pub(crate) fn evaluated_user_model(
 }
 
 fn warmed(
-    model: UserModel<'static>,
+    mut model: UserModel<'static>,
     carried: Carried,
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Workbook {
+    model.keep_apart_strings_with_fonts(&carried.text_runs().numbers());
     let ignored = Arc::new(ignored_from_carried(&model, &carried));
     let workbook = Workbook {
         model: CachedModel::new(model),

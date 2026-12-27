@@ -97,33 +97,52 @@ pub(crate) fn formulas_without(xml: &str, table: &str, lost: &LostColumns) -> Op
     if lost.is_empty() {
         return None;
     }
-    with_column_formulas(xml, |formula| lost.taken_out(formula, Some(table)))
+    with_column_formulas(xml, |_, formula| lost.taken_out(formula, Some(table)))
 }
 
 // The XML of a table with `#REF!` in its column formulas where they read the deleted `sheet` or
 // one of its tables, which are in `lost`, `None` when it stays as it is.
 pub(crate) fn formulas_without_sheet(xml: &str, sheet: &str, lost: &LostColumns) -> Option<String> {
-    with_column_formulas(xml, |formula| {
+    with_column_formulas(xml, |_, formula| {
         let left = with_sheet_lost(formula, sheet);
         let without_tables = lost.taken_out(left.as_deref().unwrap_or(formula), None);
         without_tables.or(left)
     })
 }
 
+// Where a table part holds a formula, with the column of the table, from 0.
+#[derive(Clone, Copy)]
+pub(crate) enum FormulaPlace {
+    Data(usize),
+    Totals(usize),
+}
+
 // `changed` gives the new text of a formula, `None` for one that stays.
-fn with_column_formulas(xml: &str, changed: impl Fn(&str) -> Option<String>) -> Option<String> {
+pub(crate) fn with_column_formulas(
+    xml: &str,
+    mut changed: impl FnMut(FormulaPlace, &str) -> Option<String>,
+) -> Option<String> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let mut edits = Vec::new();
+    let mut columns = 0usize;
     for node in doc.root_element().descendants() {
-        if !is_main(node, "calculatedColumnFormula") && !is_main(node, "totalsRowFormula") {
-            continue;
+        if is_main(node, "tableColumn") {
+            columns += 1;
         }
+        let column = columns.saturating_sub(1);
+        let place = if is_main(node, "calculatedColumnFormula") {
+            FormulaPlace::Data(column)
+        } else if is_main(node, "totalsRowFormula") {
+            FormulaPlace::Totals(column)
+        } else {
+            continue;
+        };
         // `rewrite_table_same_sheet` and `rewrite_table_other_sheet` refuse such a formula.
         if !node.children().all(|child| child.is_text()) {
             continue;
         }
         let formula: String = node.children().filter_map(|child| child.text()).collect();
-        if let Some(formula) = changed(&formula) {
+        if let Some(formula) = changed(place, &formula) {
             edits.push((inner_text_range(xml, node)?, escape_xml_text(&formula)));
         }
     }

@@ -4,7 +4,7 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::{OverlayPlace, Workspace, command_overlay};
+use super::{OverlayPlace, Workspace, command_overlay, nothing_matches};
 use crate::actions::CloseSearch;
 use crate::file_search::{self, Group, Target};
 
@@ -102,6 +102,7 @@ impl Workspace {
             })
             .fold(Command::new(&search.state), Command::group)
             .placeholder(t!("search.placeholder"))
+            .empty(|_, _, cx| nothing_matches(t!("search.none"), cx))
             .on_confirm(move |path, window, cx| {
                 let update = entity.update(cx, |this, cx| {
                     this.confirm_search(path.section, path.row, window, cx)
