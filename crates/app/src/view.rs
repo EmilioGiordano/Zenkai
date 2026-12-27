@@ -1655,6 +1655,7 @@ impl Workspace {
         edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
     ) -> bool {
         if self.goal_seek_previews(id) {
+            self.notify(Severity::Warning, t!("goal.finish_first"), cx);
             return false;
         }
         self.inserted_lines = None;
