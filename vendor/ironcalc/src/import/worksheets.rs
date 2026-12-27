@@ -31,7 +31,7 @@ use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
     part_names::{is_external, relationship_part_name, relationships_part, PartEntries},
-    shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, SharedStrings},
+    shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, InlineText, SharedStrings},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
@@ -368,6 +368,15 @@ enum CellArrayKind {
     ArrayFormula(i32, i32),
 }
 
+fn inline_fonts(inline: Node) -> Option<String> {
+    if !inline.descendants().any(|n| n.has_tag_name("rPr")) {
+        return None;
+    }
+    let start = inline.first_child()?.range().start;
+    let end = inline.last_child()?.range().end;
+    Some(inline.document().input_text().get(start..end)?.to_string())
+}
+
 // FIXME
 #[allow(clippy::too_many_arguments)]
 fn get_cell_from_excel(
@@ -379,7 +388,7 @@ fn get_cell_from_excel(
     sheet_name: &str,
     cell_ref: &str,
     shared_strings: &mut SharedStrings,
-    rich_text_inline: Option<String>,
+    rich_text_inline: Option<InlineText>,
     anchor_cell: Option<(i32, i32)>,
     array_kind: CellArrayKind,
 ) -> Cell {
@@ -475,8 +484,10 @@ fn get_cell_from_excel(
                 }
             }
             "inlineStr" => {
-                let s = rich_text_inline.unwrap_or_default();
-                let si = shared_strings.index_of(&s) as i32;
+                let si = match rich_text_inline {
+                    Some(inline) => shared_strings.index_of_inline(&inline),
+                    None => shared_strings.index_of(""),
+                } as i32;
 
                 Cell::SharedString { si, s: cell_style }
             }
@@ -566,7 +577,7 @@ fn get_cell_from_excel(
             "inlineStr" => {
                 // NB: This is untested, I don't know of any engine that uses inline strings in formulas
                 make_cell(FormulaValue::Text(
-                    rich_text_inline.unwrap_or("".to_string()),
+                    rich_text_inline.map_or_else(String::new, |inline| inline.text),
                 ))
             }
             // A formula written without a cached value (openpyxl and other generators)
@@ -963,7 +974,10 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                     .map(|s| s.to_string())
                     .collect();
 
-                Some(texts.join(""))
+                Some(InlineText {
+                    text: texts.join(""),
+                    fonts: inline_fonts(cell_rich_text_nodes[0]),
+                })
             };
 
             let cell_metadata = cell.attribute("cm");

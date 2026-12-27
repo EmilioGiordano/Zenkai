@@ -148,7 +148,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let written = self.edit_over(sheet, window, cx, move |workbook| {
+        let written = self.edit_over(sheet, window, cx, move |workbook, sheet| {
             value.fill(workbook, sheet, target.start, target)?;
             workbook.areas_around_skipped(sheet, &[target])
         });
