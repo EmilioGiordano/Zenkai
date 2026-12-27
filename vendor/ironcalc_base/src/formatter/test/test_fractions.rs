@@ -1,6 +1,7 @@
 use crate::{formatter::format::format_number, locale::get_default_locale};
 
 // What Excel shows with TEXT for each of these under each format, a `|` between them.
+#[allow(clippy::approx_constant)]
 const VALUES: [f64; 29] = [
     0.0,
     1.0,
