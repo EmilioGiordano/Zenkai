@@ -64,7 +64,7 @@ impl Workspace {
                     } else {
                         t!("notice.copy_replaced")
                     };
-                    this.notify_copy_failed(&reason, cx);
+                    this.notify_copy_failed(reason, cx);
                     return;
                 }
                 if copy_still_current(started, this.copy_stamp()) {
@@ -91,7 +91,7 @@ impl Workspace {
                 t!("notice.copy_cancelled")
             };
             self.running_copy.supersede();
-            self.notify_copy_failed(&reason, cx);
+            self.notify_copy_failed(reason, cx);
         }
     }
 
