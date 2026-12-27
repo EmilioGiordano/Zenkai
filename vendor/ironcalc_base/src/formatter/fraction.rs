@@ -5,8 +5,9 @@ use super::{
     parser::{Fraction, NumberPart, TextToken},
 };
 
-// Excel shows an error for a fraction with no whole part and a numerator past it.
-const MAX_NUMERATOR: f64 = i32::MAX as f64;
+// Excel shows an error for a fraction with no whole part and a numerator past these.
+const MAX_NUMERATOR: f64 = 2_147_483_646.0;
+const MAX_NUMERATOR_OF_WRITTEN_DENOMINATOR: f64 = 32_767.0;
 
 // The digits of a denominator that are looked for: a number holds no more of them.
 const MAX_DENOMINATOR_DIGITS: usize = 15;
@@ -35,7 +36,11 @@ pub(super) fn fraction_text(
     };
     if !has_whole {
         numerator += whole * denominator;
-        if numerator > MAX_NUMERATOR {
+        let largest = match fraction.denominator {
+            Some(_) => MAX_NUMERATOR_OF_WRITTEN_DENOMINATOR,
+            None => MAX_NUMERATOR,
+        };
+        if numerator > largest {
             return None;
         }
     } else if numerator == denominator {

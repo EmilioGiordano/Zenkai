@@ -97,15 +97,41 @@ fn a_slash_that_divides_nothing_is_text() {
     assert_eq!(shown(46_244.0, "yyyy/m/d"), "2026/8/10");
 }
 
-// As the numbers of files that hold a date as 10082026 are shown.
+// The largest whole number Excel shows under each, and the next one.
 #[test]
-fn two_bars_are_no_fraction() {
-    assert_eq!(shown(10_082_026.0, "00/00/0000"), "10/08/2026");
+fn a_fraction_alone_has_a_largest_numerator() {
+    for (value, format, expected) in [
+        (4_095.0, "#/8", "32760/8"),
+        (4_096.0, "#/8", "#VALUE!"),
+        (16_383.0, "#/2", "32766/2"),
+        (16_384.0, "#/2", "#VALUE!"),
+        (327.0, "#/100", "32700/100"),
+        (328.0, "#/100", "#VALUE!"),
+        (2_147_483_646.0, "?/?", "2147483646/1"),
+        (2_147_483_647.0, "?/?", "#VALUE!"),
+        (100_000_000_000.0, "# ?/?", "100000000000    "),
+        (2.1, "# ?/?", "2 1/9"),
+    ] {
+        assert_eq!(shown(value, format), expected, "{value} as {format}");
+    }
+}
+
+#[test]
+fn a_digit_that_is_no_place_is_text() {
+    assert_eq!(shown(3.0, "0 5"), "3 5");
+    assert_eq!(shown(3.0, "0;1;0"), "3");
 }
 
 #[test]
 fn a_format_that_is_no_fraction_is_refused() {
-    for format in ["0 5", "# ?/99999999999", "m/5", "# ?/8 0", "0.0 ?/8"] {
+    for format in [
+        "# ?/?/?",
+        "00/00/0000",
+        "# ?/99999999999",
+        "m/5",
+        "# ?/8 0",
+        "0.0 ?/8",
+    ] {
         assert_eq!(shown(1.5, format), "#VALUE!", "{format}");
     }
 }
