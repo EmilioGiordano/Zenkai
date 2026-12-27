@@ -17,8 +17,8 @@ use crate::model::Model;
 type Block = (i32, i32, i32, i32);
 type RuleOver = (String, CfRule);
 
-// Past these many areas that land, the rules of the target lose the whole target instead of only
-// their cells: a file can hold millions of areas.
+// Past these many areas that land, the rules of the target keep their cells, as taking them out
+// would cost too much: a file can hold millions of areas.
 const MAX_HOLES: usize = 256;
 
 /// A rule a cut changes.
@@ -69,6 +69,28 @@ fn without_all(block: Block, holes: &[Block]) -> Vec<Block> {
             .flat_map(|part| without(part, *hole))
             .collect()
     })
+}
+
+// The same cells in fewer blocks: those one under the other become one, and then those side by
+// side. A file often has a rule for each cell of a column.
+fn joined(mut blocks: Vec<Block>) -> Vec<Block> {
+    blocks.sort_unstable_by_key(|block| (block.1, block.3, block.0));
+    blocks.dedup_by(|next, last| {
+        let joins = (next.1, next.3) == (last.1, last.3) && next.0 <= last.2 + 1;
+        if joins {
+            last.2 = last.2.max(next.2);
+        }
+        joins
+    });
+    blocks.sort_unstable_by_key(|block| (block.0, block.2, block.1));
+    blocks.dedup_by(|next, last| {
+        let joins = (next.0, next.2) == (last.0, last.2) && next.1 <= last.3 + 1;
+        if joins {
+            last.3 = last.3.max(next.3);
+        }
+        joins
+    });
+    blocks
 }
 
 fn first_cell(blocks: &[Block]) -> Option<(i32, i32)> {
@@ -213,10 +235,9 @@ impl Model<'_> {
             let landed = cut.landing_of(area.sheet, &rule.range, &parse_sqref(&rule.range));
             cut.landed.extend(landed);
         }
-        cut.landed.sort_unstable();
-        cut.landed.dedup();
+        cut.landed = joined(cut.landed);
         if cut.landed.len() > MAX_HOLES {
-            cut.landed = vec![block_of(target)];
+            cut.landed.clear();
         }
 
         let mut changed = Vec::new();
