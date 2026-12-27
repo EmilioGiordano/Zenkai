@@ -22,8 +22,10 @@ macro_rules! refuse_while {
 
 impl Workspace {
     // Only what is on screen: a job that runs with no dialog leaves the sheet to the user.
-    fn a_dialog_covers_the_cells(&self) -> bool {
+    pub(super) fn a_dialog_covers_the_cells(&self) -> bool {
         self.csv_preview.is_some()
+            || self.close_dialog.is_some()
+            || self.space_panel.is_some()
             || self.format_dialog.is_some()
             || self.size_dialog.is_some()
             || self.unhide.is_some()
@@ -76,7 +78,9 @@ impl Workspace {
             FreezeFirstColumn, FreezePanes, ToggleAutoFilter, ClearAllFilters, OpenFilterList,
             ConvertToNumber, ClearCondRules, SelectCurrentRegion, SelectVisibleCells,
             SelectPrecedents, SelectDependents, InsertChart, ToggleFormulas, ToggleGridlines,
-            ToggleHeadings,
+            ToggleHeadings, zenkai_grid::CycleReference, PaintFormat, IgnoreError,
+            OpenErrorOptions, ShowAgentChange, NextAgentChange, PreviousAgentChange,
+            RejectAgentChange, RejectAllAgentChanges,
         );
         refuse_while!(
             root, cx, the_csv_preview_is_open;
@@ -87,6 +91,8 @@ impl Workspace {
             FormatCellsFont, FormatCellsAlignment, RowHeight, ColumnWidth, FillSeries,
             GenerateData, TextToColumns, RemoveDuplicates, GoalSeek, CondGreaterThan,
             CondLessThan, CondBetween, CondEqual, CondTextContains, CondDuplicates,
+            OpenRecent1, OpenRecent2, OpenRecent3, OpenRecent4, OpenRecent5, SearchFiles,
+            ShowWhatsNew, NewSpace, RenameSpace, DeleteSpace, CustomizeSpace,
         )
     }
 }

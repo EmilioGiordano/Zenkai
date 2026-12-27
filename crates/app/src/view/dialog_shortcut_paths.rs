@@ -2,8 +2,9 @@ use std::path::Path;
 
 use gpui_kit::{Action, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
+use super::calm_panels_paths::with_a_pending_review;
 use super::harness::Harness;
 use crate::actions;
 
@@ -34,7 +35,7 @@ const CELL_KEYS: [&str; 20] = [
 ];
 
 // Shortcuts that change the sheets or the open workbooks, or open another dialog.
-const WORKBOOK_KEYS: [&str; 10] = [
+const WORKBOOK_KEYS: [&str; 14] = [
     "ctrl-pagedown",
     "shift-f11",
     "ctrl-=",
@@ -43,8 +44,12 @@ const WORKBOOK_KEYS: [&str; 10] = [
     "ctrl-alt-g",
     "ctrl-n",
     "ctrl-tab",
-    "ctrl-w",
+    "ctrl-e",
+    "ctrl-alt-n",
+    "ctrl-alt-shift-k",
+    "ctrl-alt-shift-u",
     "ctrl-s",
+    "ctrl-w",
 ];
 
 #[derive(Debug, PartialEq)]
@@ -55,17 +60,25 @@ struct Behind {
     sheet: SheetId,
     areas: Vec<Range>,
     documents: usize,
+    document: Option<WorkbookId>,
+    spaces: usize,
     dirty: bool,
+    zoom: f32,
+    editing: bool,
+    asking: bool,
     formulas_shown: bool,
     chart: bool,
     name_box: bool,
     format_dialog: bool,
     generate: bool,
+    close_dialog: bool,
+    space_panel: bool,
+    search: bool,
 }
 
 fn behind(app: &mut Harness<'_>) -> Behind {
     let (inputs, edits, sheets, sheet) = app.with_workbook(|book, sheet| {
-        let inputs = ["A1", "A2", "A3", "A4", "B1", "B2"]
+        let inputs = ["A1", "A2", "A3", "A4", "B1", "B2", "C1"]
             .map(|a1| book.input(FIRST, CellPos::parse_a1(a1).unwrap()))
             .to_vec();
         (inputs, book.undo_depth(), book.sheets().len(), sheet)
@@ -77,30 +90,49 @@ fn behind(app: &mut Harness<'_>) -> Behind {
         sheet,
         areas: workspace.selected_areas(cx),
         documents: workspace.documents.iter().count(),
+        document: workspace.documents.active_id(),
+        spaces: workspace.documents.spaces().len(),
         dirty: workspace.documents.active().unwrap().dirty,
+        zoom: workspace.grid.read(cx).zoom(),
+        editing: workspace.user_is_editing(cx),
+        asking: workspace.prompts.blocks_input(),
         formulas_shown: workspace.show_formulas,
         chart: workspace.chart.is_some(),
         name_box: workspace.go_to.is_some(),
         format_dialog: workspace.format_dialog.is_some(),
         generate: workspace.generate.is_some(),
+        close_dialog: workspace.close_dialog.is_some(),
+        space_panel: workspace.space_panel.is_some(),
+        search: workspace.search.is_some(),
     })
 }
 
-// Two sheets, with an edit to undo and another to redo.
+// Two sheets and a second workbook, with edits to undo and another to redo. B2 has a cell on
+// each side for the fills, a formula that reads it, and a style that F4 would repeat.
 fn edited(cx: &mut TestAppContext) -> Harness<'_> {
     let mut book = Workbook::new_empty().unwrap();
-    for (a1, text) in [("A1", "1"), ("A2", "2"), ("B1", "=A1*2")] {
+    for (a1, text) in [
+        ("A1", "1"),
+        ("A2", "2"),
+        ("B1", "=A1*2"),
+        ("B2", "5"),
+        ("C1", "=B2"),
+    ] {
         book.set_input(FIRST, CellPos::parse_a1(a1).unwrap(), text)
             .unwrap();
     }
     book.add_sheet().unwrap();
     let mut app = Harness::open(cx, book);
+    app.dispatch(actions::NewWorkbook);
+    app.dispatch(actions::PreviousDocument);
+    app.select("A1");
+    app.dispatch(actions::ToggleBold);
     app.select("A3");
     app.commit_to_selection("3");
     app.select("A4");
     app.commit_to_selection("4");
     app.undo();
-    app.select("A2");
+    app.select("B2");
     app
 }
 
@@ -152,7 +184,7 @@ fn no_shortcut_reaches_the_workbook_behind_the_csv_dialog(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn no_shortcut_changes_the_cells_behind_a_dialog_of_the_sheet(cx: &mut TestAppContext) {
-    let openers: [fn() -> Box<dyn Action>; 8] = [
+    let openers: [fn() -> Box<dyn Action>; 9] = [
         || Box::new(actions::FormatCells),
         || Box::new(actions::RowHeight),
         || Box::new(actions::MoveOrCopySheet),
@@ -161,6 +193,7 @@ fn no_shortcut_changes_the_cells_behind_a_dialog_of_the_sheet(cx: &mut TestAppCo
         || Box::new(actions::TextToColumns),
         || Box::new(actions::GenerateData),
         || Box::new(actions::CondGreaterThan),
+        || Box::new(actions::CustomizeSpace),
     ];
     let mut app = edited(cx);
     for open in openers {
@@ -187,7 +220,35 @@ fn a_command_of_the_palette_stays_out_of_the_cells_behind_a_dialog(cx: &mut Test
     app.dispatch(actions::ClearAll);
     app.dispatch(actions::InsertRows);
     app.dispatch(actions::SortDescending);
+    app.dispatch(zenkai_grid::CycleReference);
     assert_eq!(behind(&mut app), before);
+}
+
+#[gpui_kit::test]
+fn the_format_painter_does_not_paint_behind_a_dialog(cx: &mut TestAppContext) {
+    let mut app = edited(cx);
+    app.select("A1");
+    app.dispatch(actions::FormatPainter);
+    app.select("B2");
+    app.dispatch(actions::FormatCells);
+    let before = behind(&mut app);
+    app.dispatch(actions::PaintFormat);
+    assert_eq!(behind(&mut app), before);
+}
+
+#[gpui_kit::test]
+fn the_change_of_an_agent_is_not_rejected_behind_a_dialog(cx: &mut TestAppContext) {
+    let mut app = with_a_pending_review(cx);
+    app.select("A1");
+    app.dispatch(actions::FormatCells);
+    assert!(a_modal_is_open(&mut app));
+    for keys in ["alt-j", "alt-shift-j"] {
+        app.press(keys);
+        assert_eq!((app.input("A1"), app.input("B1")), ("9".into(), "8".into()));
+    }
+    app.press("escape");
+    app.press("alt-shift-j");
+    assert_eq!((app.input("A1"), app.input("B1")), ("1".into(), "2".into()));
 }
 
 #[gpui_kit::test]
@@ -201,7 +262,7 @@ fn the_shortcuts_work_again_once_the_csv_dialog_is_closed(cx: &mut TestAppContex
     app.press("escape");
     assert!(!previews_csv(&mut app));
     app.press("ctrl-g");
-    app.type_text("B2");
+    app.type_text("A1");
     app.press("enter");
-    assert_eq!(behind(&mut app).areas, [Range::parse_a1("B2").unwrap()]);
+    assert_eq!(behind(&mut app).areas, [Range::parse_a1("A1").unwrap()]);
 }
