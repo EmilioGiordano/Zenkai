@@ -209,7 +209,7 @@ impl Workbook {
         let occupied = occupied_by(
             merges,
             sheet_data,
-            lines.iter().flat_map(|line| &line.runs),
+            lines.iter().flat_map(|line| line.runs.iter().copied()),
             watch,
         )?;
         watch.flush()?;
