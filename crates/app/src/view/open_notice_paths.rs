@@ -121,6 +121,21 @@ fn a_file_that_got_a_chart_while_its_workbook_rested_warns(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_charted_file_that_changed_while_its_workbook_rested_warns_again(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("charted.xlsx");
+    write_file(&path, true);
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let id = open_and_leave(&mut app, &path, true);
+    rest(&mut app, id);
+    write_file(&path, true);
+    come_back(&mut app, id);
+    let charts = t!("unsupported.charts");
+    let told = app.notice_texts();
+    assert_eq!(told.iter().filter(|text| text.contains(charts)).count(), 2);
+}
+
+#[gpui_kit::test]
 fn a_read_only_workbook_warns_the_first_time_it_is_shown_and_no_more(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     let shown = |app: &mut Harness<'_>, provenance: Provenance| {

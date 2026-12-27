@@ -808,6 +808,13 @@ impl Workspace {
                     provenance,
                     csv: file.csv,
                 });
+                // What another program wrote has not been told yet.
+                if file_changed
+                    && provenance == Provenance::File
+                    && let Some(document) = self.documents.get_mut(id)
+                {
+                    document.announced = false;
+                }
                 self.refuse_orphaned_agent_change(window, cx);
                 if let Some(copy) = copy {
                     self.adopt_recovery(id, copy, cx);

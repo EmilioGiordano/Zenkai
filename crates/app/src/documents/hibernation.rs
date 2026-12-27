@@ -112,6 +112,28 @@ fn unsaved_work_leaves_memory_as_a_link_and_comes_back_with_its_history() {
 }
 
 #[test]
+fn a_workbook_that_wakes_remembers_whether_it_told_its_open_warnings() {
+    for announced in [false, true] {
+        let (mut documents, id, dir) = with_unsaved_work();
+        documents.get_mut(id).unwrap().announced = announced;
+        let (dumped, dump) = dump_of(&mut documents, id, &dir).unwrap();
+        let woken = Workbook::wake(&dump, &dumped.kept).unwrap();
+        assert!(documents.finish_hibernation(id, dumped));
+        documents.start_loading(id);
+        documents.install(Loaded {
+            id,
+            workbook: woken,
+            unsupported: Vec::new(),
+            read_only: false,
+            origin: FileOrigin::Local,
+            provenance: Provenance::Dump,
+            csv: None,
+        });
+        assert_eq!(documents.get(id).unwrap().announced, announced);
+    }
+}
+
+#[test]
 fn a_workbook_that_leaves_memory_is_handed_back_to_be_freed_elsewhere() {
     let (mut documents, id, dir) = with_unsaved_work();
     assert!(documents.take_retired().is_empty());
