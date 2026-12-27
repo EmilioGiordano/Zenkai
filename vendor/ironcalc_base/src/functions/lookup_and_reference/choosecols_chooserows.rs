@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     model::Model,
@@ -58,7 +57,7 @@ impl<'a> Model<'a> {
             let mut chosen = Vec::with_capacity(col_indices.len());
             for &c in &col_indices {
                 if !room.fits(&row[c]) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 chosen.push(row[c].clone());
             }
@@ -113,7 +112,7 @@ impl<'a> Model<'a> {
                 (num_rows + n) as usize
             };
             if !data[idx].iter().all(|value| room.fits(value)) {
-                return array_too_large(cell);
+                return self.array_too_large(cell);
             }
             result.push(data[idx].clone());
         }

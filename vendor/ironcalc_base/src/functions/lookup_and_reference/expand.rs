@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -88,7 +87,7 @@ impl<'a> Model<'a> {
                     .cloned()
                     .unwrap_or_else(|| pad.clone());
                 if !room.fits(&val) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 row.push(val);
             }

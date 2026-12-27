@@ -259,7 +259,9 @@ impl<'a> Model<'a> {
                 } else {
                     compute(self, &elements).unwrap_or_else(|failed| ArrayNode::Error(failed.error))
                 };
-                self.live_bytes = held;
+                if self.end_step(held, &node) {
+                    return self.array_too_large(cell);
+                }
                 bytes += BYTES_PER_ELEMENT;
                 if let ArrayNode::String(text) = &node {
                     bytes += text.len();

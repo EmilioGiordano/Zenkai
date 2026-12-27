@@ -8,7 +8,6 @@ mod switch;
 
 use crate::{
     arithmetic::bcast_idx,
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -212,7 +211,7 @@ impl<'a> Model<'a> {
                     },
                 };
                 if !room.fits(&node) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 row.push(node);
             }
@@ -249,6 +248,7 @@ impl<'a> Model<'a> {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
+        let was_array_refused = self.is_array_refused;
         let value = self.evaluate_node_in_context(&args[0], cell);
 
         // Normalize value to a 2-D array, or take the scalar early-return path.
@@ -261,6 +261,7 @@ impl<'a> Model<'a> {
             CalcResult::Error { ref error, .. } if is_handled(error) => {
                 // Scalar handled error: evaluate the fallback branch directly.
                 // The branch result may itself be an array (it will spill).
+                self.is_array_refused = was_array_refused;
                 return self.evaluate_node_in_context(&args[1], cell);
             }
             // A non-error scalar (or an error this function does not handle)
@@ -311,7 +312,7 @@ impl<'a> Model<'a> {
                     None => ArrayNode::Error(Error::NA),
                 };
                 if !room.fits(&node) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 row.push(node);
             }

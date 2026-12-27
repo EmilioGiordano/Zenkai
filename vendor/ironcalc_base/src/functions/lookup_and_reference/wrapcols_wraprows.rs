@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -58,7 +57,7 @@ impl<'a> Model<'a> {
             .collect();
         for (i, val) in flat.into_iter().enumerate() {
             if !room.fits(&val) {
-                return array_too_large(cell);
+                return self.array_too_large(cell);
             }
             result[i % wrap_count].push(val);
         }
@@ -66,7 +65,7 @@ impl<'a> Model<'a> {
         for row in &mut result {
             while row.len() < num_cols {
                 if !room.fits(&pad) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 row.push(pad.clone());
             }
@@ -122,7 +121,7 @@ impl<'a> Model<'a> {
             while row.len() < wrap_count {
                 let val = values.next().unwrap_or_else(|| pad.clone());
                 if !room.fits(&val) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 row.push(val);
             }

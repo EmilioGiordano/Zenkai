@@ -258,6 +258,68 @@ fn the_error_of_what_takes_too_much_can_be_handled() {
     assert_eq!(text_of(&next, limit), "9");
 }
 
+// COUNT skips an error in an element, and would give a smaller number without a word.
+#[test]
+fn a_step_that_takes_too_much_refuses_the_whole_function() {
+    let limit = Some(numbers(10, 1));
+    let large = "SUM(SEQUENCE(IF(x=2,99,1)))";
+    for steps in [
+        format!("MAP({{1;2;3}},LAMBDA(x,{large}))"),
+        format!("BYROW({{1;2;3}},LAMBDA(r,LET(x,SUM(r),{large})))"),
+        format!("BYCOL({{1,2,3}},LAMBDA(c,LET(x,SUM(c),{large})))"),
+        format!("SCAN(0,{{1;2;3}},LAMBDA(all,x,{large}))"),
+        format!("MAKEARRAY(3,1,LAMBDA(x,c,{large}))"),
+        "CHOOSE({1;2;1},1,SUM(SEQUENCE(99)))".to_string(),
+        "LEFT({\"a\";\"b\"},SUM(SEQUENCE(99)))".to_string(),
+        "LET(v,SUM(SEQUENCE(99)),MAP({1;2;3},LAMBDA(x,x+v)))".to_string(),
+    ] {
+        // One -1 for the function, and not one for each element.
+        let handled = format!("SUM(IFERROR({steps},-1))");
+        assert_ne!(text_of(&handled, None), "-1", "{steps}");
+        assert_eq!(text_of(&handled, limit), "-1", "{steps}");
+        assert_eq!(
+            text_of(&format!("SUM({steps})"), limit),
+            "#VALUE!",
+            "{steps}"
+        );
+        for count in ["COUNT", "COUNTA"] {
+            let counted = text_of(&format!("{count}({steps})"), limit);
+            assert_eq!(counted, "#VALUE!", "{count} of {steps}");
+        }
+    }
+    for (steps, count) in [
+        // An error of the data stays in its element.
+        ("MAP({1;2;3},LAMBDA(x,IF(x=2,VALUE(\"a\"),x)))", "2"),
+        ("CHOOSE({1;2;1},1,VALUE(\"a\"))", "2"),
+        // So does what a step gives in place of what it refused.
+        (
+            "MAP({1;2;3},LAMBDA(x,IFERROR(SUM(SEQUENCE(IF(x=2,99,1))),VALUE(\"a\"))))",
+            "2",
+        ),
+        (
+            "MAP({1;2;3},LAMBDA(x,IFERROR(SUM(SEQUENCE(IF(x=2,99,1))),7)))",
+            "3",
+        ),
+    ] {
+        assert_eq!(text_of(&format!("COUNT({steps})"), limit), count, "{steps}");
+    }
+}
+
+// The cell that is refused is not a step of the formula that reads it: as with any other error of
+// a cell, and whichever of the two is calculated first.
+#[test]
+fn a_refused_cell_is_an_error_of_the_data() {
+    let mut model = new_empty_model();
+    model.max_array_bytes = 6 * numbers(3, 1);
+    let reader = "=COUNT(MAP({1;2;3},LAMBDA(x,IF(x=2,$B$5,x))))";
+    model._set("A1", reader);
+    model._set("B5", "=SUM(SEQUENCE(99))");
+    model._set("A9", reader);
+    model.evaluate();
+    let values = ["A1", "B5", "A9"].map(|cell| model._get_text(cell));
+    assert_eq!(values, ["2", "#VALUE!", "2"]);
+}
+
 // Each formula fits, and not the two together: what a cell gives does not depend on which other
 // one it is calculated for.
 #[test]

@@ -1,5 +1,4 @@
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
-use crate::array_room::array_too_large;
 use crate::calc_result::Range;
 use crate::cast::{calc_result_to_array_node, NumberOrArray};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
@@ -239,7 +238,7 @@ fn index_from_array(
     for r in row_start..=row_end {
         let picked = &arr[r - 1][col_start - 1..col_end];
         if !picked.iter().all(|node| room.fits(node)) {
-            return array_too_large(cell);
+            return model.array_too_large(cell);
         }
         result.push(picked.to_vec());
     }
@@ -992,9 +991,8 @@ impl<'a> Model<'a> {
                     for index in index_row {
                         let held = self.live_bytes;
                         let node = self.choose_element(args, index, cell);
-                        self.live_bytes = held;
-                        if !self.has_room_for_text(&node) {
-                            return array_too_large(cell);
+                        if self.end_step(held, &node) || !self.has_room_for_text(&node) {
+                            return self.array_too_large(cell);
                         }
                         row.push(node);
                     }

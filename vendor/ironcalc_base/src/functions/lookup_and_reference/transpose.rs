@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -36,7 +35,7 @@ impl<'a> Model<'a> {
             Err(error) => return error,
         };
         if !data.iter().flatten().all(|value| room.fits(value)) {
-            return array_too_large(cell);
+            return self.array_too_large(cell);
         }
         let result: Vec<Vec<ArrayNode>> = (0..num_cols)
             .map(|j| (0..num_rows).map(|i| data[i][j].clone()).collect())

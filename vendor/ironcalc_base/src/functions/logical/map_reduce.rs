@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{parser::ArrayNode, parser::Node, token::Error, types::CellReferenceIndex},
     model::Model,
@@ -86,13 +85,12 @@ impl<'a> Model<'a> {
                     .collect();
                 let held = self.live_bytes;
                 let cell_result = self.call_lambda_with_values(lambda_result.clone(), values, cell);
-                self.live_bytes = held;
                 if let Some(error) = self.refused_lambda_call(cell) {
                     return error;
                 }
                 let node = calc_result_to_array_node(cell_result);
-                if !self.has_room_for_text(&node) {
-                    return array_too_large(cell);
+                if self.end_step(held, &node) || !self.has_room_for_text(&node) {
+                    return self.array_too_large(cell);
                 }
                 result[i][j] = node;
             }

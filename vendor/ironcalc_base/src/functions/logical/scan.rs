@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{parser::ArrayNode, parser::Node, token::Error, types::CellReferenceIndex},
     model::Model,
@@ -87,7 +86,7 @@ impl<'a> Model<'a> {
         if !has_initial {
             let node = calc_result_to_array_node(accumulator.clone());
             if !self.has_room_for_text(&node) {
-                return array_too_large(cell);
+                return self.array_too_large(cell);
             }
             held = self.live_bytes;
             result[0][0] = node;
@@ -110,7 +109,7 @@ impl<'a> Model<'a> {
                 let node = calc_result_to_array_node(accumulator.clone());
                 let before = self.live_bytes;
                 if !self.has_room_for_text(&node) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 held += self.live_bytes - before;
                 result[i][j] = node;

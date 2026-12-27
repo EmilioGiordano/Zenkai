@@ -42,7 +42,7 @@ use crate::{
 };
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
-use crate::array_room::{array_too_large, MAX_ARRAY_BYTES};
+use crate::array_room::MAX_ARRAY_BYTES;
 use crate::cf_runs::CfSheet;
 use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
@@ -254,6 +254,9 @@ pub struct Model<'a> {
     /// What the arrays of the formula being evaluated take now. A cell it reads has its own. A
     /// function that is done with an argument before the next one, or with a step, sets it back.
     pub(crate) live_bytes: usize,
+    /// Whether an array of that formula was refused and IFERROR did not take the error, so that a
+    /// `#VALUE!` in an element of a result can be told from one of the data.
+    pub(crate) is_array_refused: bool,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
@@ -1593,7 +1596,7 @@ impl<'a> Model<'a> {
                         }
                         let text = ArrayNode::String(s);
                         if !self.has_room_for_text(&text) {
-                            return Err(array_too_large(cell));
+                            return Err(self.array_too_large(cell));
                         }
                         text
                     }
@@ -1785,8 +1788,10 @@ impl<'a> Model<'a> {
                         } else {
                             // Not of the formula that reads this cell, if one does.
                             let outer_bytes = std::mem::take(&mut self.live_bytes);
+                            let outer_refused = self.is_array_refused;
                             let array = self.evaluate_range(left, right, cell_reference);
                             self.live_bytes = outer_bytes;
+                            self.is_array_refused = outer_refused;
                             match array {
                                 Ok(array) => CalcResult::Array(array),
                                 Err(error) => error,
@@ -2043,6 +2048,7 @@ impl<'a> Model<'a> {
             lambda_use: LambdaUse::default(),
             max_array_bytes: MAX_ARRAY_BYTES,
             live_bytes: 0,
+            is_array_refused: false,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),

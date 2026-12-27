@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     cast::number_text,
     expressions::{
@@ -173,13 +172,13 @@ impl<'a> Model<'a> {
             for text in texts {
                 let node = ArrayNode::String(text);
                 if !room.fits(&node) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 row.push(node);
             }
             while row.len() < max_cols {
                 if !room.fits(pad_node) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 row.push(pad_node.clone());
             }

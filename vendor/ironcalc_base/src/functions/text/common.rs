@@ -7,7 +7,6 @@ use regex_lite::Regex;
 
 use crate::{
     arithmetic::{bcast_idx, BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
-    array_room::array_too_large,
     calc_result::CalcResult,
     cast::{array_node_to_string, calc_result_to_array_node, number_text},
     expressions::{
@@ -430,7 +429,7 @@ impl<'a> Model<'a> {
                             e @ ArrayNode::Error(_) => e,
                         };
                         if !room.fits(&out) {
-                            return array_too_large(cell);
+                            return self.array_too_large(cell);
                         }
                         data_row.push(out);
                     }
@@ -587,7 +586,7 @@ impl<'a> Model<'a> {
                             Err(e) => ArrayNode::Error(e),
                         };
                         if !room.fits(&node) {
-                            return array_too_large(cell);
+                            return self.array_too_large(cell);
                         }
                         data_row.push(node);
                     }

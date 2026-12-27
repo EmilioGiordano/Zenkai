@@ -1,5 +1,4 @@
 use crate::{
-    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -51,7 +50,7 @@ impl<'a> Model<'a> {
                 if r < arr.len() {
                     for value in &arr[r] {
                         if !room.fits(value) {
-                            return array_too_large(cell);
+                            return self.array_too_large(cell);
                         }
                         row.push(value.clone());
                     }
@@ -109,7 +108,7 @@ impl<'a> Model<'a> {
         for arr in arrays {
             for row in arr {
                 if !row.iter().all(|value| room.fits(value)) {
-                    return array_too_large(cell);
+                    return self.array_too_large(cell);
                 }
                 let mut padded = row;
                 padded.reserve_exact(max_cols.saturating_sub(padded.len()));

@@ -52,15 +52,6 @@ pub(crate) fn reference_size(
     )
 }
 
-#[cold]
-pub(crate) fn array_too_large(cell: CellReferenceIndex) -> CalcResult {
-    CalcResult::new_error(
-        Error::VALUE,
-        cell,
-        "The array takes too much memory".to_string(),
-    )
-}
-
 // What the text of an element adds to the element itself.
 #[inline]
 fn text_bytes(element: &ArrayNode) -> usize {
@@ -80,6 +71,25 @@ fn bytes_of_array(rows: &[Vec<ArrayNode>]) -> usize {
 }
 
 impl Model<'_> {
+    #[cold]
+    pub(crate) fn array_too_large(&mut self, cell: CellReferenceIndex) -> CalcResult {
+        self.is_array_refused = true;
+        CalcResult::new_error(
+            Error::VALUE,
+            cell,
+            "The array takes too much memory".to_string(),
+        )
+    }
+
+    /// Ends a step of a function, as a call of MAP or one element of a result: only the `held` bytes
+    /// from before it are left. True when it gave `element` as an array takes too much. The function
+    /// is then refused whole, since COUNT and others skip an error in an element.
+    #[inline]
+    pub(crate) fn end_step(&mut self, held: usize, element: &ArrayNode) -> bool {
+        self.live_bytes = held;
+        self.is_array_refused && matches!(element, ArrayNode::Error(Error::VALUE))
+    }
+
     /// To be asked before an array is built, and counts it as held from then on. `#VALUE!` when
     /// its elements alone take too much with what the formula already holds.
     pub(crate) fn room_for_array(
@@ -106,7 +116,7 @@ impl Model<'_> {
                 self.live_bytes += bytes;
                 Ok(bytes)
             }
-            _ => Err(array_too_large(cell)),
+            _ => Err(self.array_too_large(cell)),
         }
     }
 
@@ -148,7 +158,7 @@ impl Model<'_> {
         if self.has_room_for(bytes) {
             self.live_bytes += bytes;
         } else {
-            *value = array_too_large(cell);
+            *value = self.array_too_large(cell);
         }
     }
 }

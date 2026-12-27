@@ -837,6 +837,7 @@ impl<'a> Model<'a> {
             lambda_use: LambdaUse::default(),
             max_array_bytes: MAX_ARRAY_BYTES,
             live_bytes: 0,
+            is_array_refused: false,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),

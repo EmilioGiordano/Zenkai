@@ -2,8 +2,8 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
 use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
-    array_room::array_too_large, calc_result::CalcResult, expressions::parser::Node,
-    expressions::token::Error, model::Model, reference_operand::ReadArgument,
+    calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
+    reference_operand::ReadArgument,
 };
 
 use super::{
@@ -183,7 +183,7 @@ impl<'a> Model<'a> {
                 for line in lines {
                     let picked = &line[first..first + columns];
                     if !picked.iter().all(|node| room.fits(node)) {
-                        return array_too_large(cell);
+                        return self.array_too_large(cell);
                     }
                     elements.push(picked.to_vec());
                 }
