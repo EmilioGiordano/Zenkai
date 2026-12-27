@@ -64,6 +64,8 @@ mod line_size_apply;
 mod line_size_text;
 mod logging;
 mod markdown_depth;
+#[cfg(test)]
+mod markdown_fuzz;
 mod markdown_highlight;
 mod markdown_images;
 mod markdown_links;
