@@ -397,14 +397,8 @@ pub(crate) fn area_positions(node: &Node) -> Option<(usize, &[Node])> {
     }
 }
 
-// Whether a function of the cells of several areas gets them in this argument. The choices are
-// looked into as far as Excel's answers are known; the others give `#VALUE!` through one.
-fn is_over_areas(kind: &Function, node: &Node) -> bool {
-    may_be_several_areas(node)
-        || (!matches!(
-            kind,
-            Function::And | Function::Npv | Function::Or | Function::Sumproduct | Function::Xor
-        ) && may_choose_several_areas(node))
+fn may_give_several_areas(node: &Node) -> bool {
+    may_be_several_areas(node) || may_choose_several_areas(node)
 }
 
 fn may_choose_several_areas(node: &Node) -> bool {
@@ -413,17 +407,6 @@ fn may_choose_several_areas(node: &Node) -> bool {
             .iter()
             .any(|arg| may_be_several_areas(arg) || may_choose_several_areas(arg)),
         _ => false,
-    }
-}
-
-// Deliberate Excel quirk: what these functions read in every cell that several positions give,
-// whatever is in it. COUNT counts none and COUNTA all.
-fn unread_cell(kind: &Function) -> Option<ArrayNode> {
-    match kind {
-        Function::Count | Function::Counta => Some(ArrayNode::Error(Error::VALUE)),
-        Function::And | Function::Or | Function::Xor => Some(ArrayNode::Error(Error::NA)),
-        Function::Sumproduct => Some(ArrayNode::Empty),
-        _ => None,
     }
 }
 
@@ -444,7 +427,7 @@ pub(crate) fn gives_a_list(node: &Node) -> bool {
     }
 }
 
-fn may_be_several_areas(node: &Node) -> bool {
+pub(crate) fn may_be_several_areas(node: &Node) -> bool {
     area_positions(node).is_some_and(|(_, positions)| !positions.iter().all(gives_one_value))
 }
 
@@ -734,7 +717,7 @@ impl Model<'_> {
             Some(OneValue::Areas) if !args.iter().any(may_be_several_areas) => {
                 self.call_function(kind, args, cell)
             }
-            Some(OneValue::CellsOfAreas) if !args.iter().any(|arg| is_over_areas(kind, arg)) => {
+            Some(OneValue::CellsOfAreas) if !args.iter().any(may_give_several_areas) => {
                 self.call_function(kind, args, cell)
             }
             Some(OneValue::Areas) => self.per_area(kind, args, cell, |model, nodes, _| {
@@ -856,28 +839,28 @@ impl Model<'_> {
         args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let unread = unread_cell(kind);
         let counts = matches!(kind, Function::Count | Function::Counta);
+        // Deliberate Excel quirk: some read the same in every cell that several positions give,
+        // whatever is in it. COUNT counts none and COUNTA all.
+        let read: ReadArgument = match kind {
+            Function::Count | Function::Counta => Self::read_uncounted_cells,
+            Function::And | Function::Or | Function::Xor => Self::read_missing_cells,
+            Function::Sumproduct => Self::read_empty_cells,
+            Function::Npv => Self::read_first_cells_or_references,
+            _ => Self::read_first_cells,
+        };
         let mut nodes = Vec::with_capacity(args.len());
         // The function gives them in the order of its arguments, after one that comes before.
         let mut errors = Vec::new();
         for arg in args {
-            if !is_over_areas(kind, arg) {
+            if !may_give_several_areas(arg) {
                 nodes.push(arg.clone());
                 continue;
             }
-            let cells = if counts {
-                self.read_uncounted_cells(arg, cell)
-            } else {
-                match (self.read_first_cells(arg, cell), &unread) {
-                    (error @ CalcResult::Error { .. }, _) => {
-                        errors.push(error.clone());
-                        error
-                    }
-                    (CalcResult::Array(cells), Some(unread)) => all_as(&cells, unread),
-                    (cells, _) => cells,
-                }
-            };
+            let cells = read(self, arg, cell);
+            if cells.is_error() && !counts {
+                errors.push(cells.clone());
+            }
             nodes.push(value_node(cells).unwrap_or_else(|| arg.clone()));
         }
         let result = self.call_function(kind, &nodes, cell);
@@ -889,7 +872,7 @@ impl Model<'_> {
 
     // The first cell of the area at each position of an OFFSET or INDIRECT, or the whole area of
     // one with a single position.
-    fn first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
         let mut has_list = false;
         let cells = self.per_area(
             &Function::Sum,
@@ -1218,24 +1201,53 @@ impl<'a> Model<'a> {
         if may_be_several_areas(node) {
             return self.first_cells(node, cell);
         }
-        match self.read_choice(node, cell, Self::read_first_cells) {
-            Some(value) => value,
-            None => self.evaluate_node_in_context(node, cell),
-        }
+        self.read_choice(node, cell, Self::read_first_cells)
+            .unwrap_or_else(|| self.evaluate_node_in_context(node, cell))
     }
 
-    // The same, with every cell of several areas as COUNT and COUNTA read it.
+    // The same for a function that ignores the text of a cell but not one of its own.
+    fn read_first_cells_or_references(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        if may_be_several_areas(node) {
+            return self.first_cells(node, cell);
+        }
+        self.read_choice(node, cell, Self::read_first_cells_or_references)
+            .unwrap_or_else(|| self.evaluate_argument(node, cell))
+    }
+
     fn read_uncounted_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let unread = ArrayNode::Error(Error::VALUE);
+        self.read_cells_as(&unread, node, cell, Self::read_uncounted_cells)
+    }
+
+    fn read_missing_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        let unread = ArrayNode::Error(Error::NA);
+        self.read_cells_as(&unread, node, cell, Self::read_missing_cells)
+    }
+
+    fn read_empty_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        self.read_cells_as(&ArrayNode::Empty, node, cell, Self::read_empty_cells)
+    }
+
+    // As `read_first_cells`, with `unread` for every cell of several areas.
+    fn read_cells_as(
+        &mut self,
+        unread: &ArrayNode,
+        node: &Node,
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if may_be_several_areas(node) {
             return match self.first_cells(node, cell) {
-                CalcResult::Array(cells) => all_as(&cells, &ArrayNode::Error(Error::VALUE)),
+                CalcResult::Array(cells) => all_as(&cells, unread),
                 area => area,
             };
         }
-        match self.read_choice(node, cell, Self::read_uncounted_cells) {
-            Some(value) => value,
-            None => self.evaluate_node_in_context(node, cell),
-        }
+        self.read_choice(node, cell, read)
+            .unwrap_or_else(|| self.evaluate_node_in_context(node, cell))
     }
 
     fn read_choice(
