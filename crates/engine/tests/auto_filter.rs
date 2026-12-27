@@ -403,10 +403,20 @@ fn a_value_whose_cells_show_different_names_keeps_its_english_text() {
         labels(&book, ""),
         [
             labelled("J", None, 3),
-            labelled("F", None, 2),
+            labelled("F", Some("f"), 2),
             labelled("Jan", None, 1),
         ]
     );
+    // January matches, but choosing the value shows June too.
+    assert_eq!(labels(&book, "e"), [labelled("J", None, 3)]);
+}
+
+#[test]
+fn a_month_name_and_the_same_word_typed_are_one_value_in_english() {
+    let book = dates_shown_as("mmm", Language::Spanish);
+    let january = labelled("Jan", None, 3);
+    assert!(labels(&book, "").contains(&january));
+    assert_eq!(labels(&book, "ene"), [january]);
 }
 
 #[test]
