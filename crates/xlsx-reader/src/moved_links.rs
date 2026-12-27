@@ -5,8 +5,12 @@ use crate::base::spliced;
 use crate::sheet_list::{attribute_edit, parsed};
 use crate::splice::escaped;
 
-// What a link has to escape in the name of a folder.
-const ESCAPED: [char; 5] = ['%', '#', '?', ' ', ':'];
+// What a link has to escape in the name of a folder, the last two because XML refuses them.
+const ESCAPED: [char; 7] = ['%', '#', '?', ' ', ':', '\u{fffe}', '\u{ffff}'];
+
+// Longer than any path a file system takes; one of a file made to be split in millions of
+// folders would fill the memory.
+const MAX_TARGET_BYTES: usize = 32 * 1024;
 
 #[derive(Clone)]
 struct Segment {
@@ -18,9 +22,12 @@ impl Segment {
     fn of_folder(name: &str) -> Segment {
         let mut written = String::with_capacity(name.len());
         for c in name.chars() {
-            match ESCAPED.contains(&c) {
-                true => written.push_str(&format!("%{:02X}", u32::from(c))),
-                false => written.push(c),
+            if ESCAPED.contains(&c) || c.is_control() {
+                for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                    written.push_str(&format!("%{byte:02X}"));
+                }
+            } else {
+                written.push(c);
             }
         }
         Segment {
@@ -135,7 +142,7 @@ impl MovedLinks {
     // None for a link that stays as it is.
     fn target(&self, target: &str) -> Option<String> {
         let (path, place) = target.split_at(target.find(['#', '?']).unwrap_or(target.len()));
-        if !is_relative(path) {
+        if target.len() > MAX_TARGET_BYTES || !is_relative(path) {
             return None;
         }
         let mut folders = self.from.segments.clone();
@@ -235,6 +242,20 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    #[test]
+    fn a_link_too_long_for_a_path_stays() {
+        let long = "a/".repeat(MAX_TARGET_BYTES);
+        assert_eq!(moved("/x/from.xlsx", "/y/to.xlsx", &long), None);
+    }
+
+    #[test]
+    fn a_control_character_of_a_folder_is_escaped() {
+        assert_eq!(
+            Segment::of_folder("a\u{1}b\u{ffff}").written,
+            "a%01b%EF%BF%BF"
+        );
     }
 
     #[test]
