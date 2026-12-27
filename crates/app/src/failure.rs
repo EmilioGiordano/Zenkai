@@ -209,6 +209,18 @@ mod tests {
     }
 
     #[test]
+    fn a_workbook_with_too_many_links_is_told_how_many_it_has_and_how_many_fit() {
+        let error = EngineError::TooManyLinks {
+            listed: 1030,
+            limit: 1024,
+        };
+        let failure = save_failure(Path::new("a.xlsx"), &error);
+        assert!(failure.text.contains("1,030"), "{}", failure.text);
+        assert!(failure.text.contains("1,024"), "{}", failure.text);
+        assert!(!offers_another_location(&error));
+    }
+
+    #[test]
     fn offering_another_location_keeps_the_detail() {
         let error = write_error(ErrorKind::StorageFull, "a.xlsx");
         let plain = save_failure(Path::new("a.xlsx"), &error);
