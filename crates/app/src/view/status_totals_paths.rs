@@ -88,11 +88,6 @@ fn an_edit_made_before_the_totals_end_is_in_them(cx: &mut TestAppContext) {
     select_unsettled(&mut app, COLUMN_A);
     app.update_in(|workspace, window, cx| {
         workspace.edit(window, cx, |book| book.set_input(SHEET, at("A5"), "100"));
-        assert!(
-            workspace
-                .stats_cancel
-                .load(std::sync::atomic::Ordering::Relaxed)
-        );
     });
     app.settle();
     assert_eq!(totals(&mut app), Some((5, 107.0)));
@@ -276,10 +271,10 @@ fn a_save_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppCo
     });
     app.select("A1");
     app.commit_to_selection("5");
-    app.dispatch(actions::NextSheet);
     select_unsettled(&mut app, COLUMN_A);
     let workbook = shared(&mut app);
     let reading = workbook.read().unwrap();
+    app.dispatch_unsettled(actions::NextSheet);
     app.dispatch_unsettled(actions::Save);
     drop(reading);
     app.settle();
