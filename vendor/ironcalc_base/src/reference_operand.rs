@@ -40,6 +40,16 @@ impl<'a> Model<'a> {
         }
     }
 
+    // The argument `@` is written before, once `@` is applied.
+    pub(crate) fn intersected_argument(
+        &mut self,
+        child: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let operand = self.evaluate_argument(child, cell);
+        self.intersect(operand, cell)
+    }
+
     // The reference an operand gives. `INDEX(...)` and a name of one cell give the cell itself,
     // which is not read, while `evaluate_node_with_reference` gives the value in it.
     pub(crate) fn evaluate_reference_operand(
@@ -97,6 +107,7 @@ impl<'a> Model<'a> {
                 Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
                 Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
                 Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
+                Function::Let => self.evaluate_let(args, cell, Self::evaluate_argument),
                 // Deliberate Excel quirk: IFERROR and IFNA give the value of a cell, not the cell.
                 Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
                 _ => self.evaluate_node_in_context(node, cell),

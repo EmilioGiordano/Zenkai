@@ -167,6 +167,10 @@ impl<'a> Model<'a> {
                 self.evaluate_reference_operand(name, cell),
                 CalcResult::Range { .. }
             )),
+            Node::ImplicitIntersection { child, .. } => CalcResult::Boolean(matches!(
+                self.intersected_argument(child, cell),
+                CalcResult::Range { .. }
+            )),
             _ => CalcResult::Boolean(false),
         }
     }
@@ -179,7 +183,7 @@ impl<'a> Model<'a> {
         self.is_parity(args, cell, 0)
     }
 
-    // The reference a function such as IF gives too, which `evaluate_reference_operand` reads as the
+    // The reference a function such as IF or a variable of LET gives too, which `evaluate_reference_operand` reads as the
     // value of its cell.
     pub(crate) fn reference_or_value(
         &mut self,
@@ -187,7 +191,9 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         match node.without_parentheses() {
-            node @ Node::FunctionKind { .. } => self.evaluate_argument(node, cell),
+            node @ (Node::FunctionKind { .. } | Node::NamedVariableKind { .. }) => {
+                self.evaluate_argument(node, cell)
+            }
             node => self.evaluate_reference_operand(node, cell),
         }
     }

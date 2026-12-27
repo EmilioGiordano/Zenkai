@@ -5,6 +5,7 @@ use crate::{
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     functions::Function,
     model::{Model, ParsedDefinedName},
+    reference_operand::ReadArgument,
 };
 
 /// Recursively walks `node`, replacing every `NamedVariableKind { name, id: None }` whose
@@ -184,7 +185,12 @@ impl<'a> Model<'a> {
         }
     }
 
-    pub(crate) fn fn_let(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn let_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         // LET requires an odd number of args >= 3: name1, value1, [name2, value2, ...], body
         if args.len() < 3 || args.len().is_multiple_of(2) {
             return CalcResult::new_args_number_error(cell);
@@ -242,7 +248,7 @@ impl<'a> Model<'a> {
         }
 
         // Evaluate the body with all bindings in scope.
-        let result = self.evaluate_node_in_context(&cloned[args.len() - 1], cell);
+        let result = read(self, &cloned[args.len() - 1], cell);
 
         // Remove only the ids introduced by this LET frame.
         for id in bound_ids {

@@ -73,7 +73,14 @@ fn a_subtotal_takes_the_cell_an_at_leaves_and_no_other_value() {
         ("E2", "=SUBTOTAL(9,@INDEX(A1:A3,0))", "2"),
         ("E2", "=SUBTOTAL(9,@cells)", "2"),
         ("E2", "=SUBTOTAL(9,@SUM(A1:A2))", "#VALUE!"),
+        ("E2", "=SUBTOTAL(9,@LET(x,A1,x))", "1"),
         ("E2", "=SUBTOTAL(9,A1:A3)", "6"),
+        ("E2", "=SUBTOTAL(2,@A1:A3)", "1"),
+        ("E9", "=SUBTOTAL(2,@A1:A3)", "#VALUE!"),
+        ("E2", "=SUBTOTAL(3,@A1:A3)", "1"),
+        ("E9", "=SUBTOTAL(3,@A1:A3)", "#VALUE!"),
+        ("E2", "=SUBTOTAL(2,@SUM(A1:A2))", "#VALUE!"),
+        ("E2", "=SUBTOTAL(3,@SUM(A1:A2))", "#VALUE!"),
     ]);
 }
 
@@ -86,6 +93,27 @@ fn formulatext_gives_the_errors_of_excel() {
         ("E2", "=FORMULATEXT(IF(TRUE,B1))", "=1+1"),
         ("E2", "=FORMULATEXT(CHOOSE(1,B1))", "=1+1"),
         ("E2", "=FORMULATEXT(IF(TRUE,5))", "#VALUE!"),
+    ]);
+}
+
+#[test]
+fn functions_about_a_reference_read_the_cell_an_at_leaves() {
+    check(&[
+        ("E2", "=CELL(\"row\",@A1:A3)", "2"),
+        ("E9", "=CELL(\"row\",@A1:A3)", "#VALUE!"),
+        ("E2", "=ISFORMULA(@A1:A3)", "FALSE"),
+        ("E9", "=ISFORMULA(@A1:A3)", "#VALUE!"),
+        ("E2", "=ISREF(@A1:A3)", "TRUE"),
+        ("E9", "=ISREF(@A1:A3)", "FALSE"),
+    ]);
+}
+
+#[test]
+fn let_gives_and_takes_the_cell_and_not_only_its_value() {
+    check(&[
+        ("E2", "=FORMULATEXT(LET(x,B1,x))", "=1+1"),
+        ("E2", "=LET(x,B1,FORMULATEXT(x))", "=1+1"),
+        ("E2", "=LET(x,B1,ISFORMULA(x))", "TRUE"),
     ]);
 }
 
