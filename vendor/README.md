@@ -2601,7 +2601,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `@` before it. Tests in `src/test/test_intersection_in_functions.rs`.
 - FORMULATEXT, MUNIT, INFO, the first argument of CELL and the field of the D functions give one
   answer for each element, as in Excel, which refuses a range as the field; FORMULATEXT takes the
-  `@` of a plain formula on the whole call (`static_analysis_formulatext` in
+  `@` of a plain formula on the whole call (`static_analysis_of_each_cell` in
   `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
   MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
 
