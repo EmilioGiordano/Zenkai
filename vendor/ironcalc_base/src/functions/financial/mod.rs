@@ -1,6 +1,7 @@
 use chrono::Datelike;
 
 use crate::{
+    array_room::array_too_large,
     calc_result::CalcResult,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
@@ -278,6 +279,9 @@ impl<'a> Model<'a> {
                             }
                         }
                     }
+                    if !self.has_room_for(size_of_val(values.as_slice())) {
+                        return Err(array_too_large(*cell));
+                    }
                 }
             }
             CalcResult::Array(arr) => {
@@ -311,6 +315,7 @@ impl<'a> Model<'a> {
                 handle_non_number_cell()?;
             }
         }
+        self.room_for::<f64>(1, values.len(), *cell)?;
         Ok(values)
     }
 

@@ -1,4 +1,5 @@
 use crate::{
+    array_room::reference_size,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -47,6 +48,11 @@ impl<'a> Model<'a> {
                             cell,
                             "Ranges are in different sheets".to_string(),
                         );
+                    }
+                    let (rows, columns) = reference_size(left, right);
+                    let count = rows.saturating_mul(columns);
+                    if let Err(error) = self.room_for::<u64>(1, count, cell) {
+                        return error;
                     }
                     for row in left.row..=right.row {
                         for column in left.column..=right.column {

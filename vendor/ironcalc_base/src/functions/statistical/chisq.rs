@@ -308,6 +308,7 @@ impl<'a> Model<'a> {
                 _ => {}
             }
         }
+        self.room_for::<f64>(1, numbers.len(), cell)?;
         Ok(numbers)
     }
 
