@@ -456,7 +456,9 @@ pub fn report(dir: &Path, out: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, generate};
+    use std::path::Path;
+
+    use super::{check, generate, report};
     use crate::compat_save::Outcome;
 
     // The corpus must keep opening, matching the cached values and surviving a save.
@@ -503,5 +505,19 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 10);
+    }
+
+    #[test]
+    fn the_report_in_the_docs_is_what_the_corpus_gives_now() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = tempfile::tempdir().unwrap();
+        let written = dir.path().join("report.md");
+        report(&root.join("fixtures/compat"), &written).unwrap();
+        let now = std::fs::read_to_string(&written).unwrap();
+        let committed = std::fs::read_to_string(root.join("docs/COMPATIBILITY.md")).unwrap();
+        assert!(
+            committed.replace("\r\n", "\n") == now,
+            "docs/COMPATIBILITY.md is out of date; it should be:\n{now}"
+        );
     }
 }
