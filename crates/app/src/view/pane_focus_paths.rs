@@ -347,6 +347,29 @@ fn every_stop_draws_its_ring_for_the_keyboard_only(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn both_color_pickers_of_the_toolbar_draw_a_ring_for_the_keyboard_only(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    press_f6_until(&mut app, Pane::Toolbar);
+    let first = focused(&mut app);
+    let mut ringed = 0;
+    for _ in 0..80 {
+        if app.rings_drawn() > 0 {
+            ringed += 1;
+            app.set_input_mode(InputMode::Pointer);
+            assert_eq!(app.rings_drawn(), 0);
+            app.set_input_mode(InputMode::Keyboard);
+        }
+        app.press("tab");
+        if focused(&mut app) == first {
+            break;
+        }
+    }
+    assert!(focused(&mut app) == first);
+    assert_eq!(ringed, 2);
+}
+
+#[gpui_kit::test]
 fn after_a_click_on_the_plus_the_keys_go_to_the_new_sheet(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     app.click_center("add-sheet");

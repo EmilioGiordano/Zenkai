@@ -511,7 +511,6 @@ pub struct Workspace {
     retitle: bool,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
-    autosum_focus: toolbar::AutoSumFocus,
     focus: FocusHandle,
     panes: pane_focus::PaneFocus,
     session_lock: Option<recovery::SessionLock>,
@@ -814,7 +813,6 @@ impl Workspace {
             retitle: false,
             generate: None,
             colors,
-            autosum_focus: toolbar::AutoSumFocus::new(cx),
             focus: cx.focus_handle(),
             panes: pane_focus::PaneFocus::new(cx),
             session_lock: None,
@@ -4670,7 +4668,6 @@ impl Workspace {
                     }),
                     cx,
                 ),
-                &self.autosum_focus,
                 window,
                 cx,
             ))
