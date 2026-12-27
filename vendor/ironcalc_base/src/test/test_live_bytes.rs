@@ -133,7 +133,8 @@ fn a_lambda_gives_back_what_each_step_takes() {
         ),
         (
             "SUM(BYCOL(SEQUENCE(2,1000),LAMBDA(c,SUM(c)+SUM({1,2,3}))))",
-            numbers(2, 1000) + numbers(1, 1000) + numbers(2, 1) + numbers(1, 3),
+            // The column is held as `c`, and copied to be added.
+            numbers(2, 1000) + numbers(1, 1000) + 2 * numbers(2, 1),
         ),
         (
             "SUM(SCAN(0,SEQUENCE(1000),LAMBDA(all,x,all+x+SUM({1,2,3}))))",
