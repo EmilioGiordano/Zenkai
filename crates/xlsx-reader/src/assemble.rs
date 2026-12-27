@@ -130,8 +130,8 @@ pub(crate) fn fill(
         worksheet.mark_filtered_rows();
         worksheet.shared_formulas = shared_formulas;
     }
-    // A typed text, and a plain one of a cell once the file is saved and opened again, take the
-    // last string equal to them, which must not be one with fonts.
+    // Versions up to 0.1.5 give a plain text the last string equal to it, fonts included, when they
+    // open a file saved from this list.
     let mut twinned = HashSet::new();
     plain_twins.retain(|text| twinned.insert(Arc::clone(text)));
     index(workbook.shared_strings.len() + fresh_order.len() + plain_twins.len())?;
