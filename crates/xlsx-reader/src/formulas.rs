@@ -29,17 +29,11 @@ pub(crate) struct Names<'n> {
 pub(crate) struct Converted {
     pub(crate) distinct: Vec<Arc<str>>,
     pub(crate) per_sheet: Vec<Vec<u32>>,
-    // Those of formulas that do not parse.
-    cell_texts: HashSet<Arc<str>>,
+    // The sheet and place of each job that does not parse.
+    pub(crate) cell_texts: HashSet<(usize, usize)>,
 }
 
 impl Converted {
-    pub(crate) fn is_cell_text(&self, id: u32) -> bool {
-        self.distinct
-            .get(id as usize)
-            .is_some_and(|text| self.cell_texts.contains(text))
-    }
-
     // The formulas of jobs each sheet got after the ones converted here.
     pub(crate) fn append(&mut self, later: Converted) -> Result<(), ReadError> {
         let shift = u32::try_from(self.distinct.len())
@@ -49,7 +43,6 @@ impl Converted {
             })
             .ok_or_else(|| ReadError::Unsupported("too many formulas".to_string()))?;
         self.distinct.extend(later.distinct);
-        self.cell_texts.extend(later.cell_texts);
         for (ids, later) in self.per_sheet.iter_mut().zip(later.per_sheet) {
             ids.extend(later.into_iter().map(|id| id + shift));
         }
@@ -65,7 +58,7 @@ struct Chunk {
 
 struct WorkerOutput {
     distinct: Vec<Arc<str>>,
-    cell_texts: HashSet<Arc<str>>,
+    cell_texts: Vec<(usize, usize)>,
     chunks: Vec<(usize, Vec<u32>)>,
 }
 
@@ -163,6 +156,7 @@ fn work(
 ) -> Result<WorkerOutput, ReadError> {
     let mut converter = Converter::new(names);
     let mut chunk_ids = Vec::new();
+    let mut cell_texts = Vec::new();
     loop {
         let index = next.fetch_add(1, Ordering::Relaxed);
         let Some(chunk) = chunks.get(index) else {
@@ -172,15 +166,19 @@ fn work(
             break;
         }
         let (sheet_name, jobs) = sheets[chunk.sheet];
-        let ids = jobs[chunk.start..chunk.end]
-            .iter()
-            .map(|job| converter.convert(sheet_name, job))
-            .collect::<Result<_, _>>()?;
+        let mut ids = Vec::with_capacity(chunk.end - chunk.start);
+        for (place, job) in jobs.iter().enumerate().take(chunk.end).skip(chunk.start) {
+            let (id, keeps_cell_text) = converter.convert(sheet_name, job)?;
+            ids.push(id);
+            if keeps_cell_text {
+                cell_texts.push((chunk.sheet, place));
+            }
+        }
         chunk_ids.push((index, ids));
     }
     Ok(WorkerOutput {
         distinct: converter.distinct,
-        cell_texts: converter.cell_texts,
+        cell_texts,
         chunks: chunk_ids,
     })
 }
@@ -189,7 +187,6 @@ pub(crate) struct Converter<'n> {
     parser: Parser<'n>,
     index_of: HashMap<Arc<str>, u32>,
     distinct: Vec<Arc<str>>,
-    cell_texts: HashSet<Arc<str>>,
 }
 
 impl<'n> Converter<'n> {
@@ -202,25 +199,24 @@ impl<'n> Converter<'n> {
             ),
             index_of: HashMap::new(),
             distinct: Vec::new(),
-            cell_texts: HashSet::new(),
         }
     }
 
     // A job the scan shared between cells must give text that holds for all of them; the
     // scan asked the same parse without the tables, so a disagreement is left to IronCalc.
-    pub(crate) fn convert(&mut self, sheet_name: &str, job: &FormulaJob) -> Result<u32, ReadError> {
+    pub(crate) fn convert(
+        &mut self,
+        sheet_name: &str,
+        job: &FormulaJob,
+    ) -> Result<(u32, bool), ReadError> {
         let node = parse_node(&mut self.parser, sheet_name, job);
-        if job.sharing == Sharing::Shared && keeps_cell_text(&node) {
+        let keeps_cell_text = keeps_cell_text(&node);
+        if job.sharing == Sharing::Shared && keeps_cell_text {
             return Err(ReadError::Unsupported(
                 "a repeated formula that parses differently".to_string(),
             ));
         }
-        let known = self.distinct.len();
-        let id = self.intern(to_rc_format(&node));
-        if self.distinct.len() > known && keeps_cell_text(&node) {
-            self.cell_texts.insert(self.distinct[known].clone());
-        }
-        Ok(id)
+        Ok((self.intern(to_rc_format(&node)), keeps_cell_text))
     }
 
     fn intern(&mut self, text: String) -> u32 {

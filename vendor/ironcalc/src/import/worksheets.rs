@@ -3,21 +3,24 @@
 use ironcalc_base::expressions::parser::{
     new_parser_english, static_analysis::add_implicit_intersection,
 };
-use std::{collections::HashMap, io::Read, num::ParseIntError};
+use std::{
+    collections::{hash_map::RandomState, HashMap, HashSet},
+    hash::BuildHasher,
+    io::Read,
+    num::ParseIntError,
+};
 
 use ironcalc_base::{
     cell_store::CellStore,
     expressions::{
         parser::{stringify::to_rc_format, DefinedNameS, Node as FormulaNode},
-        shifted_text::shifted_text,
+        shifted_text::SharedTexts,
         token::Error,
         types::CellReferenceRC,
         utils::{column_to_number, is_valid_row, parse_reference_a1},
     },
     has_parse_error,
-    open_budget::{
-        ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET, MAX_SHARED_TEXT_BYTES,
-    },
+    open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
         ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf,
         FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
@@ -377,13 +380,41 @@ fn parse_at_cell(
     Ok(t)
 }
 
-fn get_formula_index(formula: &str, shared_formulas: &[String]) -> Option<i32> {
-    for (index, f) in shared_formulas.iter().enumerate() {
-        if f == formula {
-            return Some(index as i32);
+/// The formulas of a sheet, each text once, except for the places kept for formulas read later.
+#[derive(Default)]
+struct StoredFormulas {
+    texts: Vec<String>,
+    by_hash: HashMap<u64, Vec<i32>>,
+    hasher: RandomState,
+}
+
+impl StoredFormulas {
+    fn add(&mut self, formula: String) -> i32 {
+        let known = self.by_hash.get(&self.hasher.hash_one(&formula));
+        let first = known
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|index| self.texts.get(*index as usize) == Some(&formula))
+            .min();
+        match first {
+            Some(index) => index,
+            None => self.push(formula),
         }
     }
-    None
+
+    fn push(&mut self, formula: String) -> i32 {
+        let index = self.texts.len() as i32;
+        self.texts.push(String::new());
+        self.fill(index, formula);
+        index
+    }
+
+    fn fill(&mut self, index: i32, formula: String) {
+        let hash = self.hasher.hash_one(&formula);
+        self.by_hash.entry(hash).or_default().push(index);
+        self.texts[index as usize] = formula;
+    }
 }
 
 enum CellArrayKind {
@@ -813,6 +844,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     dxfs: &mut Vec<Dxf>,
     style_count: usize,
     room_for_rules: &mut RuleRoom,
+    shared_texts: &mut SharedTexts,
     rich_errors: Option<&RichErrors>,
 ) -> Result<LoadedSheet, XlsxError> {
     let sheet_name = &settings.name;
@@ -827,7 +859,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         .root()
         .first_child()
         .ok_or_else(|| XlsxError::Xml("Corrupt XML structure".to_string()))?;
-    let mut shared_formulas = Vec::new();
+    let mut shared_formulas = StoredFormulas::default();
 
     let dimension = load_dimension(ws);
 
@@ -858,9 +890,10 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
     // Map from the formula index in Excel to the index in IronCalc
     let mut index_map = HashMap::new();
+    // The numbers of those whose anchor cell comes after a daughter cell and was not read yet.
+    let mut waiting = HashSet::new();
     // By their number, the shared formulas that do not parse, with the cell that holds each.
-    let mut shared_texts: HashMap<i32, (String, i32, i32)> = HashMap::new();
-    let mut shared_text_bytes = 0;
+    let mut unparsed: HashMap<i32, (String, i32, i32)> = HashMap::new();
 
     // Cells part of an array formula
     let mut array_cell = HashMap::new();
@@ -1092,77 +1125,45 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                                     false,
                                 )?;
                                 if has_parse_error(&node) {
-                                    shared_texts.insert(si, (formula, r_index, column_index));
+                                    unparsed.insert(si, (formula, r_index, column_index));
+                                } else {
+                                    unparsed.remove(&si);
                                 }
                                 let formula = to_rc_format(&node);
-                                match index_map.get(&si) {
-                                    Some(index) => {
-                                        // The index for that formula already exists meaning we bumped into a daughter cell first
-                                        // TODO: Worth assert the content is a placeholder?
-                                        formula_index = *index;
-                                        shared_formulas.insert(formula_index as usize, formula);
+                                formula_index = match index_map.get(&si) {
+                                    Some(index) if waiting.remove(&si) => {
+                                        shared_formulas.fill(*index, formula);
+                                        *index
                                     }
-                                    None => {
-                                        // We haven't met any of the daughter cells
-                                        match get_formula_index(&formula, &shared_formulas) {
-                                            // The formula is already present, use that index
-                                            Some(index) => {
-                                                formula_index = index;
-                                            }
-                                            None => {
-                                                shared_formulas.push(formula);
-                                                formula_index = shared_formulas.len() as i32 - 1;
-                                            }
-                                        };
-                                        index_map.insert(si, formula_index);
-                                    }
-                                }
+                                    _ => shared_formulas.add(formula),
+                                };
+                                index_map.insert(si, formula_index);
                             }
                             None => {
                                 // It's a daughter cell
-                                match (index_map.get(&si), shared_texts.get(&si)) {
+                                formula_index = match (index_map.get(&si), unparsed.get(&si)) {
                                     (Some(_), Some((text, row, column))) => {
-                                        let text = shifted_text(
-                                            text,
-                                            r_index - row,
-                                            column_index - column,
-                                        );
-                                        shared_text_bytes += text.len();
-                                        if shared_text_bytes > MAX_SHARED_TEXT_BYTES {
-                                            return Err(XlsxError::Xml(format!(
-                                                "the shared formulas of sheet {sheet_name} take more than {MAX_SHARED_TEXT_BYTES} bytes"
-                                            )));
-                                        }
-                                        let formula = from_a1_to_rc(
+                                        let text = shared_texts
+                                            .shifted(text, r_index - row, column_index - column)
+                                            .map_err(XlsxError::Xml)?;
+                                        shared_formulas.add(from_a1_to_rc(
                                             text,
                                             worksheets,
                                             format!("{sheet_name}!{cell_ref}"),
                                             tables.clone(),
                                             defined_names.clone(),
                                             false,
-                                        )?;
-                                        match get_formula_index(&formula, &shared_formulas) {
-                                            Some(index) => formula_index = index,
-                                            None => {
-                                                shared_formulas.push(formula);
-                                                formula_index = shared_formulas.len() as i32 - 1;
-                                            }
-                                        }
+                                        )?)
                                     }
-                                    (Some(index), None) => {
-                                        formula_index = *index;
-                                    }
+                                    (Some(index), None) => *index,
                                     (None, _) => {
-                                        // Haven't bumped into the anchor cell yet. We insert a placeholder.
-                                        // Note that it is perfectly possible that the formula of the anchor cell
-                                        // is already in the set of array formulas. This will lead to the above mention duplicity.
-                                        // This is not a problem
-                                        let placeholder = "".to_string();
-                                        shared_formulas.push(placeholder);
-                                        formula_index = shared_formulas.len() as i32 - 1;
-                                        index_map.insert(si, formula_index);
+                                        // Haven't bumped into the anchor cell yet: keep its place.
+                                        let index = shared_formulas.push(String::new());
+                                        index_map.insert(si, index);
+                                        waiting.insert(si);
+                                        index
                                     }
-                                }
+                                };
                             }
                         }
                     }
@@ -1231,13 +1232,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             true,
                         )?;
 
-                        match get_formula_index(&formula, &shared_formulas) {
-                            Some(index) => formula_index = index,
-                            None => {
-                                shared_formulas.push(formula);
-                                formula_index = shared_formulas.len() as i32 - 1;
-                            }
-                        }
+                        formula_index = shared_formulas.add(formula);
                     }
                     "normal" => {
                         // Its a cell with a simple formula
@@ -1252,13 +1247,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             false,
                         )?;
 
-                        match get_formula_index(&formula, &shared_formulas) {
-                            Some(index) => formula_index = index,
-                            None => {
-                                shared_formulas.push(formula);
-                                formula_index = shared_formulas.len() as i32 - 1;
-                            }
-                        }
+                        formula_index = shared_formulas.add(formula);
                     }
                     "hint-volatile" => {}
                     _ => {
@@ -1319,7 +1308,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         dimension,
         cols,
         rows,
-        shared_formulas,
+        shared_formulas: shared_formulas.texts,
         sheet_data,
         name: sheet_name.to_string(),
         sheet_id,
@@ -1387,6 +1376,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     let mut sheets: Vec<Worksheet> = Vec::new();
     let mut rules_cut = Vec::new();
     let mut room_for_rules = RuleRoom::workbook();
+    let mut shared_texts = SharedTexts::default();
     let mut selected_sheet = 0;
     let mut sheet_index = 0;
 
@@ -1420,6 +1410,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 dxfs,
                 style_count,
                 &mut room_for_rules,
+                &mut shared_texts,
                 rich_errors,
             )?;
             if loaded.is_selected {

@@ -36,10 +36,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `crates/engine/tests/unknown_functions.rs`.
 - The cells that follow the first one of a shared formula that does not parse read its text with
   the relative references moved to them, instead of pointing at the text of the first cell. The
-  texts of a sheet may take 1 GiB (`src/import/worksheets.rs`). Needs `shifted_text`
-  (`src/expressions/shifted_text.rs`) and `MAX_SHARED_TEXT_BYTES` (`src/open_budget.rs`), both
-  Zenkai's, and `has_parse_error` from the `ironcalc_base` patches. Tests: in `shifted_text.rs`, and
-  `a_shared_formula_that_does_not_parse_follows_each_cell` in
+  copies of a workbook may take 256 MiB. A stored formula is found by its hash, no longer by
+  comparing it with all of them, and one whose first cell is not the first in the sheet no longer
+  moves the numbers of the formulas after it (`src/import/worksheets.rs`). Needs `SharedTexts`
+  (`src/expressions/shifted_text.rs`) and `has_parse_error` from the `ironcalc_base` patches. Tests:
+  in `shifted_text.rs`, and those with `shared_formula` in their name in
   `crates/engine/tests/unknown_functions.rs`.
 - A formula that a shared formula of a file cannot hold is written in full in each cell: one
   with a reference that names a sheet, its own included, a range between two expressions, an

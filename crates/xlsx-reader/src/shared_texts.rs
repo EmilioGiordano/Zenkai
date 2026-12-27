@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ironcalc::base::expressions::shifted_text::shifted_text;
+use ironcalc::base::expressions::shifted_text::SharedTexts;
 
 use crate::ReadError;
 use crate::formulas::Converted;
@@ -19,14 +19,15 @@ pub(crate) fn split_unparsed(
 ) -> Result<Option<Vec<usize>>, ReadError> {
     let mut had = Vec::with_capacity(sheets.len());
     let mut any = false;
-    for (cells, ids) in sheets.iter_mut().zip(&converted.per_sheet) {
+    let mut texts = SharedTexts::default();
+    for (sheet, cells) in sheets.iter_mut().enumerate() {
         had.push(cells.jobs.len());
         let mut anchors = HashMap::new();
         for (event, slot) in cells.events.iter_mut().zip(&cells.formula_cells) {
             match event {
                 FormulaEvent::Convert { .. } => {}
                 FormulaEvent::SharedAnchor { si, job } => {
-                    if ids.get(*job).is_some_and(|id| converted.is_cell_text(*id)) {
+                    if converted.cell_texts.contains(&(sheet, *job)) {
                         anchors.insert(*si, (*job, *slot));
                     }
                 }
@@ -34,14 +35,17 @@ pub(crate) fn split_unparsed(
                     let Some((anchor, first)) = anchors.get(si) else {
                         continue;
                     };
-                    let text = shifted_text(
-                        &cells.jobs[*anchor].text,
-                        slot.row - first.row,
-                        slot.column - first.column,
-                    );
+                    let text = texts
+                        .shifted(
+                            &cells.jobs[*anchor].text,
+                            slot.row - first.row,
+                            slot.column - first.column,
+                        )
+                        .map_err(ReadError::Unsafe)?;
+                    // The job, the converted text and the stored one are alive together.
                     budgets.check_usage(Usage {
                         shapes: 1,
-                        bytes: text.len() as u64,
+                        bytes: 3 * text.len() as u64,
                         ..Usage::default()
                     })?;
                     *event = FormulaEvent::Convert {

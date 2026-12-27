@@ -1,12 +1,44 @@
 use crate::expressions::utils::{is_valid_row, number_to_column, parse_reference_a1};
 
 const LEFT_THE_SHEET: &str = "#REF!";
+const MAX_FORMULA_CHARS: usize = 8_192;
+// A small file can have a million cells share one long formula, and each gets a copy.
+const MAX_SHARED_TEXT_BYTES: usize = 256 * 1024 * 1024;
 
-/// The A1 text of a formula as the cell `rows` down and `columns` to the right would hold it:
-/// its relative references move, absolute ones and everything else stay. For a formula that does
-/// not parse, so the text is only scanned: what is in quotes or brackets is skipped, and so is a
-/// name followed by `(`, `!` or `[`.
-pub fn shifted_text(formula: &str, rows: i32, columns: i32) -> String {
+/// The copies a workbook makes of its shared formulas that do not parse.
+pub struct SharedTexts {
+    left: usize,
+}
+
+impl Default for SharedTexts {
+    fn default() -> SharedTexts {
+        SharedTexts {
+            left: MAX_SHARED_TEXT_BYTES,
+        }
+    }
+}
+
+impl SharedTexts {
+    /// `shifted_text`, or why the file is refused: a longer formula would not be read again once
+    /// saved.
+    pub fn shifted(&mut self, formula: &str, rows: i32, columns: i32) -> Result<String, String> {
+        let text = shifted_text(formula, rows, columns);
+        self.left = self
+            .left
+            .checked_sub(formula.len().max(text.len()))
+            .ok_or("its shared formulas that could not be read take too much memory")?;
+        if text.chars().count() > MAX_FORMULA_CHARS {
+            return Err(format!(
+                "a shared formula has more than {MAX_FORMULA_CHARS} characters in one of its cells"
+            ));
+        }
+        Ok(text)
+    }
+}
+
+/// The A1 text of a formula that does not parse as the cell `rows` down and `columns` to the right
+/// would hold it. What is in quotes or brackets stays, and so does a name before `(`, `!` or `[`.
+fn shifted_text(formula: &str, rows: i32, columns: i32) -> String {
     let chars: Vec<char> = formula.chars().collect();
     let mut out = String::with_capacity(formula.len());
     let mut at = 0;
@@ -84,15 +116,19 @@ fn moved_reference(
     if names_something(chars, end) {
         return None;
     }
+    let last_end = match chars.get(end) {
+        Some(':') => end_of_word(chars, end + 1),
+        _ => end,
+    };
+    // The sheets of `Q1:Q4!A1`.
+    if last_end > end && chars.get(last_end) == Some(&'!') {
+        return Some((chars[start..last_end].iter().collect(), last_end));
+    }
     let word: String = chars[start..end].iter().collect();
     if let Some(moved) = moved_cell(&word, rows, columns) {
         return Some((moved, end));
     }
-    if chars.get(end) != Some(&':') {
-        return None;
-    }
-    let last_end = end_of_word(chars, end + 1);
-    if names_something(chars, last_end) {
+    if last_end == end || names_something(chars, last_end) {
         return None;
     }
     let last: String = chars[end + 1..last_end].iter().collect();
@@ -164,7 +200,7 @@ fn moved_row(word: &str, rows: i32) -> Option<Moved> {
 
 #[cfg(test)]
 mod tests {
-    use super::shifted_text;
+    use super::{shifted_text, SharedTexts};
 
     #[test]
     fn relative_references_move_and_the_rest_stays() {
@@ -182,6 +218,10 @@ mod tests {
                 "'A1''s A1'!A1+Q1!A1+[1]Q1!A1",
                 "'A1''s A1'!B3+Q1!B3+[1]Q1!B3",
             ),
+            (
+                "SUM(Q1:Q4!B2)+SUM(Jan:Dec!B2:C2)",
+                "SUM(Q1:Q4!C4)+SUM(Jan:Dec!C4:D4)",
+            ),
             ("T1[[#All],[A1']]]+A1", "T1[[#All],[A1']]]+B3"),
             ("A1.B1+_A1+x.A1+1E5+Año1", "A1.B1+_A1+x.A1+1E5+Año1"),
             ("A1#+@A1+-A1%", "B3#+@B3+-B3%"),
@@ -193,6 +233,19 @@ mod tests {
         ] {
             assert_eq!(shifted_text(formula, 2, 1), expected, "{formula}");
         }
+    }
+
+    #[test]
+    fn copies_past_the_limits_are_refused() {
+        let mut texts = SharedTexts { left: 10 };
+        assert_eq!(texts.shifted("A1+", 9, 0).as_deref(), Ok("A10+"));
+        assert_eq!(texts.shifted("$A$1+", 9, 0).as_deref(), Ok("$A$1+"));
+        assert!(texts.shifted("A1", 0, 0).is_err());
+
+        let long = format!("{}(", "A1+".repeat(2_700));
+        let mut texts = SharedTexts::default();
+        assert!(texts.shifted(&long, 0, 0).is_ok());
+        assert!(texts.shifted(&long, 99, 0).is_err());
     }
 
     #[test]
