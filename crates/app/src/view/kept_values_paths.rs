@@ -1,6 +1,6 @@
 use gpui_kit::TestAppContext;
 use rust_xlsxwriter::Formula;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::Workbook;
 use zenkai_i18n::t;
 
 use super::harness::Harness;
