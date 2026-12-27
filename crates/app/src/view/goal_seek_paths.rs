@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, SheetId};
 
-use super::error_convert::ScanKind;
+use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
 use super::goal_seek::Session;
 use super::harness::Harness;
 use super::{Overwrite, SAVE_AGAIN_POLL};
@@ -438,48 +440,33 @@ fn an_autosave_writes_no_copy_of_the_preview(cx: &mut TestAppContext) {
     assert!((stored - 4.0).abs() < 1e-6, "the copy holds {stored}");
 }
 
-// A search over many cells that ends while the status dialog is open.
-fn convert_c1_over_the_preview(app: &mut Harness<'_>) {
-    solve_b1_to_twelve(app);
-    app.update_in(|workspace, window, cx| {
-        let id = workspace.documents.active_id().unwrap();
-        let c1 = Range::single(at("C1"));
-        workspace.start_background_scan(ScanKind::Convert, id, SHEET, c1, window, cx);
+// Convert to number and Ignore error search many cells first and write after; until they end no
+// solution is shown, so what they found is never refused.
+#[gpui_kit::test]
+fn a_solution_found_while_numbers_are_searched_is_not_shown_and_says_so(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, tripled());
+    app.select("B1");
+    app.dispatch(actions::GoalSeek);
+    type_into_entry(&mut app, "12", "A1");
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        workspace.conversion = Some(Conversion {
+            document: document.id,
+            sheet: SHEET,
+            slot: ConversionSlot::new(),
+            mark: document.edit_mark(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            request: 0,
+            phase: ConversionPhase::Scanning,
+            kind: ScanKind::Convert,
+        });
     });
-    app.settle();
-    assert!(in_status(app));
-    assert!(is_text(app, "C1"), "nothing is written over the preview");
-}
-
-fn is_text(app: &mut Harness<'_>, a1: &str) -> bool {
-    app.with_workbook(|workbook, sheet| workbook.cell(sheet, at(a1)).number.is_none())
-}
-
-fn with_a_number_as_text() -> Workbook {
-    let mut book = tripled();
-    book.set_input(SHEET, at("C1"), "'5").unwrap();
-    book
-}
-
-#[gpui_kit::test]
-fn numbers_found_over_the_preview_are_converted_after_cancel(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, with_a_number_as_text());
-    convert_c1_over_the_preview(&mut app);
-    app.dispatch(actions::CloseGoalSeek);
-    app.advance(SAVE_AGAIN_POLL * 2);
-    assert!(!is_text(&mut app, "C1"));
+    app.dispatch(actions::ApplyGoalSeek);
+    assert!(is_idle(&mut app));
     assert_eq!(app.input("A1"), "2");
-    app.undo();
-    assert!(is_text(&mut app, "C1"));
-    assert_eq!(app.input("A1"), "2");
-}
-
-#[gpui_kit::test]
-fn numbers_found_over_the_preview_are_converted_after_ok(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, with_a_number_as_text());
-    convert_c1_over_the_preview(&mut app);
-    app.dispatch(actions::KeepGoalSeek);
-    app.advance(SAVE_AGAIN_POLL * 2);
-    assert!(!is_text(&mut app, "C1"));
-    assert!(solved(&mut app));
+    assert!(
+        app.notice_texts()
+            .contains(&t!("goal.not_shown").to_string())
+    );
+    assert!(app.update(|workspace, _| workspace.conversion.is_some()));
 }
