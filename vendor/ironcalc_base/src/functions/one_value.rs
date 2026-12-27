@@ -823,9 +823,13 @@ impl Model<'_> {
         let mut reread = RereadSize::default();
         let mut ranges = Vec::new();
         for &index in &fixed {
-            // CELL asks about the reference itself, which its value would no longer name.
+            // CELL reads one cell of the reference, which its value would no longer name.
             if *kind == Function::Cell {
-                break;
+                let reference = self.evaluate_reference_operand(&args[index], cell);
+                if let Some(node) = value_node(reference) {
+                    nodes[index] = node;
+                }
+                continue;
             }
             let value = self.evaluate_node_in_context(&args[index], cell);
             if let CalcResult::Range { left, right } = value {
@@ -849,7 +853,23 @@ impl Model<'_> {
                 nodes[index] = node;
             }
         }
-        self.cut_at_used_area(kind, &mut ranges);
+        if rule == FIELD_OF_A_DATABASE {
+            self.cut_database(kind, &mut ranges);
+            if let [database, criteria] = ranges.as_slice() {
+                // Every row is compared with the criteria.
+                let rows = cells_in(
+                    database.left,
+                    CellReferenceIndex {
+                        column: database.left.column,
+                        ..database.right
+                    },
+                );
+                let compared = rows.saturating_mul(cells_in(criteria.left, criteria.right));
+                reread.cells = reread.cells.saturating_add(compared);
+            }
+        } else {
+            self.cut_at_used_area(kind, &mut ranges);
+        }
         for FixedRange { index, left, right } in ranges {
             reread.add(&CalcResult::Range { left, right });
             nodes[index] = range_node(left, right);
@@ -1123,10 +1143,6 @@ impl Model<'_> {
     // that read these ranges skip, except XNPV and XIRR: they cut whole columns and rows only.
     // SERIESSUM tells the power of a coefficient by its place, so its rows keep their width.
     fn cut_at_used_area(&self, kind: &Function, ranges: &mut [FixedRange]) {
-        // A blank row of criteria lets every row through, so it is not past the end.
-        if one_value_rule(kind) == Some(FIELD_OF_A_DATABASE) {
-            return;
-        }
         let is_strict = matches!(kind, Function::Xnpv | Function::Xirr);
         let Some(last) = ranges.first().map(|range| range.right) else {
             return;
@@ -1152,6 +1168,17 @@ impl Model<'_> {
             }
             if cuts_columns {
                 range.right.column = column;
+            }
+        }
+    }
+
+    // Cuts the rows of a database and its criteria past the used area. A blank row of criteria
+    // lets every row through, so one stays; DGET counts the blank rows of the database.
+    fn cut_database(&self, kind: &Function, ranges: &mut [FixedRange]) {
+        for range in ranges {
+            let end = self.used_end(range.left, range.right);
+            if range.index != 0 || *kind != Function::Dget {
+                range.right.row = range.right.row.min(end.row + 1);
             }
         }
     }
